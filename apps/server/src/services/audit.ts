@@ -588,6 +588,7 @@ function buildFilterWhere(
       );
       args.push(query.target.id, query.target.id, query.target.id);
     } else {
+      // page-read-ok: oversight the audit reader's target filter: matches a logged share row by id; rows about a sealed page are excluded in VALID_EVENT_SQL
       parts.push(
         "((e.target_type in ('user', 'invite') and e.target_id = ?) or (e.action = 'artifact.transfer' and (json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)) or (e.action in ('artifact.share', 'artifact.unshare') and json_extract(e.detail, '$.granteeUserId') = ?) or (e.action = 'artifact.share' and exists (select 1 from shares s join users u on u.email = s.email where u.id = ? and s.rowid = json_extract(e.detail, '$.shareRowId') and s.artifact_id = e.target_id and s.share_id is not null and s.share_id = json_extract(e.detail, '$.shareId'))))",
       );
@@ -945,6 +946,7 @@ async function enrichEvents(
     tags.push({ kind: "users", ids });
   }
   for (const ids of chunked([...artifactIds])) {
+    // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
     stmts.push(
       stmt(
         env.DB,
@@ -992,6 +994,7 @@ async function enrichEvents(
     tags.push({ kind: "groups", ids });
   }
   for (const ids of chunked([...shareRowIds])) {
+    // page-read-ok: oversight the audit reader names the grantee of a logged share row (email and user); no page words, sealed pages are excluded in VALID_EVENT_SQL
     stmts.push(
       stmt(
         env.DB,
@@ -1150,6 +1153,7 @@ async function enrichEvents(
     await Promise.all(
       [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
         try {
+          // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
           const t = await runtimeStub(env, artifactId).commentsGet(threadId);
           const map = new Map<string, string>();
           for (const c of t?.comments ?? []) {

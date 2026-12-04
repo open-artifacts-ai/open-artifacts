@@ -77,7 +77,9 @@ for (const width of [1280, 390]) {
       "false",
     );
     await card.locator("[data-option=wide]").click();
-    await expect(card.locator("[data-ask-answer]")).toContainText("picked");
+    await expect(card.locator("[data-ask-answer]")).toHaveText(
+      "Change my answer",
+    );
     await expect(picture).toBeVisible();
     await expect(card.locator("[data-option=compact]")).toHaveCount(0);
     await card.getByRole("button", { name: "Show other options" }).click();

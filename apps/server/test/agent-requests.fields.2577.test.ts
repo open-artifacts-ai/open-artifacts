@@ -191,7 +191,7 @@ const held = async (id: string, details = false) =>
     (r) => r.artifact.id === id,
   );
 const threadsAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, readerOf(id), "all", v)).threads;
+  (await listComments(E, await readerOf(id), "all", v)).threads;
 const firstAs = async (id: string, v: CommentViewer) =>
   (await threadsAs(id, v))[0]?.comments[0];
 /** The daemon's ack of a mention. */
@@ -509,8 +509,9 @@ describe("requestFacts", () => {
             : (t2 as never)[k],
       }),
     } as unknown as Env;
-    const out = (await listComments(down, readerOf(s.id), "all", view(editor)))
-      .threads[0];
+    const out = (
+      await listComments(down, await readerOf(s.id), "all", view(editor))
+    ).threads[0];
     expect(out?.comments[0]?.requestFacts).toBeUndefined();
   });
 

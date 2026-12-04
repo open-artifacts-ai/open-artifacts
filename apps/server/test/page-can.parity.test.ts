@@ -252,6 +252,27 @@ beforeAll(async () => {
     updatedAt: now,
   });
   pages.push({ id: bare, kind: "shared-private-bare" });
+  // A private page that only shareEditor holds a share on: another caller's
+  // share row, on a page that caller cannot read (the colliding-name case).
+  const solo = newId();
+  await db.insert(artifacts).values({
+    id: solo,
+    ownerId: ids.memberA as string,
+    spaceId: personal,
+    title: "solo",
+    format: "html",
+    visibility: "private",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.insert(shares).values({
+    artifactId: solo,
+    email: `shareEditor-${tag}@x.com`,
+    role: "editor",
+    createdBy: ids.memberA as string,
+    createdAt: now,
+  });
+  pages.push({ id: solo, kind: "personal-private-solo" });
 });
 
 const allowed = (w: Who, id: string, action: PageReadAction) =>
@@ -378,13 +399,29 @@ describe("pageCanSql equals authorize() for the read actions", () => {
     ).toEqual(want);
   });
 
-  it("refuses a bare outer id (it would compare the page with itself)", () => {
-    expect(() =>
-      pageCanSql(callers.owner, sql`${artifacts.id}`, "view"),
-    ).toThrow(/aliased/);
-    expect(() =>
-      pageCanQuery(env, callers.owner, "artifacts.id", "view"),
-    ).toThrow(/aliased/);
+  it("rejects an outer expression that is not one qualified column, or that names a private alias", () => {
+    for (const bad of [
+      "pc_a.id",
+      "pc_s.id",
+      "pc_sh.artifact_id",
+      "id",
+      "a.id or 1",
+      "1",
+      "a.id; select 1",
+    ])
+      expect(() => pageCanQuery(env, callers.owner, bad, "view"), bad).toThrow(
+        /pageCanQuery/,
+      );
+    for (const bad of [
+      sql`pc_a.id`,
+      sql`"pc_sh"."artifact_id"`,
+      sql`id`,
+      sql`a.id or 1`,
+      sql`${"x"}`,
+    ])
+      expect(() => pageCanSql(callers.owner, bad, "view")).toThrow(
+        /pageCanSql/,
+      );
   });
 
   it("does not decide write actions at run time either", () => {
@@ -392,4 +429,176 @@ describe("pageCanSql equals authorize() for the read actions", () => {
       pageCanSql(callers.owner, sql`a.id`, "publish" as PageReadAction),
     ).toThrow(/does not decide/);
   });
+});
+
+// The guard in the same statement as rows of another page: the outer statement
+// may use the bare table names (shares, spaces, artifacts) the old inner query
+// bound for itself. Every row's guard must equal authorize() for THAT row's page.
+describe("pageCanSql binds the outer page id, whatever the outer statement is named", () => {
+  const ACTIONS_HERE: PageReadAction[] = ["view", "version.file"];
+  const wantFor = async (w: Who, action: PageReadAction) => {
+    const want: Record<string, boolean> = {};
+    for (const p of pages) want[p.id] = await allowed(w, p.id, action);
+    return want;
+  };
+  const check = (
+    label: string,
+    rows: { id: string; ok: number }[],
+    want: Record<string, boolean>,
+  ) => {
+    expect(rows.length, label).toBeGreaterThan(0);
+    for (const r of rows)
+      expect(r.ok === 1, `${label} ${r.id}`).toBe(want[r.id]);
+  };
+  const ids = () => pages.map((p) => p.id);
+  const marks = () =>
+    ids()
+      .map(() => "?")
+      .join(",");
+
+  it("an outer shares reader: one readable share does not release another page", async () => {
+    let released = 0;
+    for (const w of WHO)
+      for (const action of ACTIONS_HERE) {
+        const want = await wantFor(w, action);
+        const raw = pageCanQuery(env, callers[w], "shares.artifact_id", action);
+        const { results } = await env.DB.prepare(
+          `select shares.artifact_id as id, ${raw.sql} as ok from shares
+            where shares.artifact_id in (${marks()})`,
+        )
+          .bind(...raw.params, ...ids())
+          .all<{ id: string; ok: number }>();
+        check(`raw shares ${w}/${action}`, results, want);
+        const rows = await getDb(env)
+          .select({
+            id: shares.artifactId,
+            ok: pageCanSql(callers[w], sql`${shares.artifactId}`, action),
+          })
+          .from(shares)
+          .where(inArray(shares.artifactId, ids()));
+        check(`drizzle shares ${w}/${action}`, rows, want);
+        // The solo page holds only another caller's share: never released.
+        if (w === "shareViewer")
+          expect(results.find((r) => r.id === pages.at(-1)?.id)?.ok).toBe(0);
+        released += results.filter((r) => r.ok === 1).length;
+      }
+    expect(released).toBeGreaterThan(0);
+  }, 180_000);
+
+  it("outer statements that join shares, spaces and artifacts under their bare names", async () => {
+    for (const w of WHO)
+      for (const action of ACTIONS_HERE) {
+        const want = await wantFor(w, action);
+        for (const col of ["artifacts.id", "shares.artifact_id"]) {
+          const raw = pageCanQuery(env, callers[w], col, action);
+          const { results } = await env.DB.prepare(
+            `select ${col} as id, ${raw.sql} as ok from artifacts
+              join spaces on spaces.id = artifacts.space_id
+              join shares on shares.artifact_id = artifacts.id
+              where artifacts.id in (${marks()})`,
+          )
+            .bind(...raw.params, ...ids())
+            .all<{ id: string; ok: number }>();
+          if (results.length)
+            check(`raw bare ${col} ${w}/${action}`, results, want);
+        }
+        const raw = pageCanQuery(env, callers[w], "artifacts.id", action);
+        const { results } = await env.DB.prepare(
+          `select artifacts.id as id, ${raw.sql} as ok from artifacts
+            left join spaces on spaces.id = artifacts.space_id
+            left join shares on shares.artifact_id = artifacts.id
+            where artifacts.id in (${marks()})`,
+        )
+          .bind(...raw.params, ...ids())
+          .all<{ id: string; ok: number }>();
+        check(`raw left bare ${w}/${action}`, results, want);
+        const rows = await getDb(env)
+          .select({
+            id: artifacts.id,
+            ok: pageCanSql(callers[w], sql`${artifacts.id}`, action),
+          })
+          .from(artifacts)
+          .leftJoin(spaces, sql`${spaces.id} = ${artifacts.spaceId}`)
+          .leftJoin(shares, sql`${shares.artifactId} = ${artifacts.id}`)
+          .where(inArray(artifacts.id, ids()));
+        check(`drizzle bare ${w}/${action}`, rows, want);
+      }
+  }, 180_000);
+
+  it("outer statements under other aliases", async () => {
+    for (const w of ["shareViewer", "guest", "memberB", "anonymous"] as Who[])
+      for (const action of ACTIONS_HERE) {
+        const want = await wantFor(w, action);
+        for (const alias of ["x", "sp", "pc"]) {
+          const raw = pageCanQuery(
+            env,
+            callers[w],
+            `${alias}.artifact_id`,
+            action,
+          );
+          const { results } = await env.DB.prepare(
+            `select ${alias}.artifact_id as id, ${raw.sql} as ok from shares ${alias}
+              where ${alias}.artifact_id in (${marks()})`,
+          )
+            .bind(...raw.params, ...ids())
+            .all<{ id: string; ok: number }>();
+          check(`raw ${alias} ${w}/${action}`, results, want);
+        }
+      }
+  }, 180_000);
+  it("outer statements named like the folder and sealed rules' own tables", async () => {
+    const kindId = (k: string) =>
+      (pages.find((p) => p.kind === k) as { id: string }).id;
+    let folderReleased = 0;
+    for (const w of [
+      "folderOnly",
+      "folderOnlyGuest",
+      "memberB",
+      "owner",
+      "anonymous",
+    ] as Who[])
+      for (const action of ACTIONS_HERE) {
+        const want = await wantFor(w, action);
+        // The inner subqueries name their tables f, fp, pf, sr, sf and hr: an
+        // outer artifacts or share_rows reader under any of them must not
+        // change what the guard resolves.
+        for (const alias of ["f", "fp", "pf", "sr", "sf", "hr", "folders"]) {
+          const raw = pageCanQuery(env, callers[w], `${alias}.id`, action);
+          const { results } = await env.DB.prepare(
+            `select ${alias}.id as id, ${raw.sql} as ok from artifacts ${alias}
+              where ${alias}.id in (${marks()})`,
+          )
+            .bind(...raw.params, ...ids())
+            .all<{ id: string; ok: number }>();
+          check(`raw artifacts as ${alias} ${w}/${action}`, results, want);
+        }
+        // An outer share_rows reader joined to the pages of its folder: a
+        // folder row that grants the caller one page does not release another
+        // (a sealed page in the same folder, a page in a trashed folder).
+        const raw = pageCanQuery(env, callers[w], "pg.id", action);
+        const { results } = await env.DB.prepare(
+          `select pg.id as id, ${raw.sql} as ok from share_rows sr
+            join artifacts pg on pg.folder_id = sr.resource_id
+            where pg.id in (${marks()})`,
+        )
+          .bind(...raw.params, ...ids())
+          .all<{ id: string; ok: number }>();
+        check(`raw share_rows ${w}/${action}`, results, want);
+        const sealed = results.filter((r) =>
+          [kindId("sealed-public"), kindId("sealed-private")].includes(r.id),
+        );
+        for (const r of sealed)
+          expect(r.ok === 1, `sealed ${w}/${action}`).toBe(false);
+        folderReleased += results.filter((r) => r.ok === 1).length;
+        const drizzleRows = await getDb(env)
+          .select({
+            id: artifacts.id,
+            ok: pageCanSql(callers[w], sql`${artifacts.id}`, action),
+          })
+          .from(artifacts)
+          .where(inArray(artifacts.id, ids()));
+        check(`drizzle ${w}/${action}`, drizzleRows, want);
+      }
+    expect(folderReleased).toBeGreaterThan(0);
+  }, 180_000);
 });

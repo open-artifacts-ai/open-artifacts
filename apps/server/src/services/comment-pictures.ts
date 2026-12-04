@@ -22,7 +22,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import type { Authorized } from "../auth/authz.js";
+import { type Authorized, authorizedPage } from "../auth/authz.js";
 import { contentKey } from "../auth/keys.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { stmt } from "../db/stmt.js";
@@ -149,6 +149,7 @@ export async function reservePicture(
     });
   await signingKey(env);
   // Unused reservations first (they expire after an hour), then the day.
+  // page-read-ok: writer picture reservation, after authorize(comments.write)
   const pending = await stmt(
     env.DB,
     `select (select count(*) from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2)
@@ -497,6 +498,7 @@ export async function picturesOf(
 ): Promise<Map<string, CommentPicture[]>> {
   const out = new Map<string, CommentPicture[]>();
   if (commentIds.length === 0) return out;
+  // page-read-ok: after-authorize pictures of comment ids from a thread view built after authorize(comments.read)
   const { results } = await stmt(
     env.DB,
     `select * from comment_pictures where received_at > 0
@@ -542,7 +544,7 @@ export async function getPicture(
   userId: string | null,
   mode: PictureReadMode,
 ): Promise<PictureHit> {
-  const artifactId = access.artifact.id;
+  const artifactId = authorizedPage(access, "comments.read");
   if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
   const row = await stmt(
     env.DB,
@@ -640,6 +642,7 @@ async function deleteWhere(
   column: "comment_id" | "thread_id",
   id: string,
 ): Promise<void> {
+  // page-read-ok: writer deletes pictures
   const { results } = await stmt(
     env.DB,
     `select r2_key from comment_pictures where ${column} = ?1`,

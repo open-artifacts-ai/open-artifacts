@@ -131,6 +131,7 @@ async function serveFile(
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 416, headers: siteHeaders(headers) });
   }
+  // page-read-ok: public bytes of a version liveVersion just read under publicServableRaw
   const obj = await env.FILES.get(
     file.key,
     wanted ? { range: wanted } : undefined,

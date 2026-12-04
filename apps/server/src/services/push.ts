@@ -325,6 +325,7 @@ async function recipients(
   everything = false,
 ): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
+  // page-read-ok: writer push queue read of who to notify; payload is read and guarded at send (stillWanted)
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
@@ -358,6 +359,7 @@ async function pendingInsert(
     : paused.paused
       ? Math.max(next, paused.until)
       : next;
+  // page-read-ok: writer push queue writer
   return stmt(
     env.DB,
     `insert into push_pending
@@ -654,6 +656,7 @@ export async function deliverMemberPush(env: Env, userId: string, now: number) {
     .bind(userId, now - STALE_MS)
     .run();
   if (stale.meta.changes) logDrops(userId, { stale: stale.meta.changes });
+  // page-read-ok: writer claims queued rows; stillWanted guards the words at send
   const { results } = await stmt(
     env.DB,
     `select id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, created_at
@@ -672,6 +675,7 @@ export async function deliverMemberPush(env: Env, userId: string, now: number) {
       now,
     );
   }
+  // page-read-ok: writer claims queued rows; stillWanted guards the words at send
   const next = await stmt(
     env.DB,
     `select min(due) as due from (
@@ -1079,6 +1083,7 @@ async function returningItem(
 ): Promise<PushItem | null> {
   const mention = row.item_id.startsWith("mention:");
   if (!mention && !row.item_id.startsWith("ask:")) return null;
+  // page-read-ok: writer queues a Later return; stillWanted guards the words at send
   const source = await stmt(
     env.DB,
     mention
@@ -1126,6 +1131,7 @@ export async function queueLaterReturns(
   member?: string,
 ): Promise<void> {
   try {
+    // page-read-ok: writer queues Later returns; stillWanted guards the words at send
     const { results } = await stmt(
       env.DB,
       `select user_id, item_id, until from inbox_later

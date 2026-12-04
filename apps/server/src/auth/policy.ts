@@ -204,15 +204,9 @@ export const canSelectChatAgent = (
   artifact: { ownerId: string },
 ): boolean => artifact.ownerId === user.id;
 
-/** The instance owner (the one org owner), by role. */
-export const isInstanceOwner = (u: { role: Role }): boolean =>
+/** Instance ownership, by organization role. */
+export const isInstanceOwner = (u: { role: string }): boolean =>
   u.role === "owner";
-
-/**
- * Hosted billing: who a plan lock caps (read-only): everyone but the org
- * owner, whose own artifacts stay writable.
- */
-export const planCapsRole = (role: Role): boolean => role !== "owner";
 
 /**
  * billing/creators.ts CREATOR: a data write at this level counts its writer

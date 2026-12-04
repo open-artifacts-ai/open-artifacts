@@ -65,9 +65,9 @@ const ALLOWED: readonly Site[] = [
   },
   {
     file: "auth/authz.ts",
-    contains: "left join ${shares}",
+    contains: "left join shares ${sql.raw(GUARD_ALIASES.sh)}",
     reason:
-      "pageCanSql feeds levelSql the way accessQuery does: the caller's own page row; folder rows come through the merged level SQL (mergedLevelRankSql)",
+      "pageCanSql feeds levelSql the way accessQuery does, over its private alias pc_sh: the caller's own page row; folder rows come through the merged level SQL (mergedLevelRankSql), hung off pc_a alone",
   },
   {
     file: "services/trash.ts",

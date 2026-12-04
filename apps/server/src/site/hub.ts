@@ -124,6 +124,7 @@ async function themeText(c: Ctx, name: string): Promise<string | null> {
   const v = await versionFiles(c.env, a.id, a.currentVersion);
   const e = v?.files.get(`theme/${name}`);
   if (!e) return null;
+  // page-read-ok: public bytes of a hub file after the live check in this request
   const o = await c.env.FILES.get(e.key);
   return o ? o.text() : null;
 }
@@ -256,6 +257,7 @@ async function serveEntry(
   e: ManifestEntry,
   unlisted: boolean,
 ): Promise<Response> {
+  // page-read-ok: public bytes of a hub file after the live check in this request
   const o = await c.env.FILES.get(e.key);
   if (!o) return notFound();
   return new Response(o.body, { headers: fileHeaders(c, e, unlisted) });

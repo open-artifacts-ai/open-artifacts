@@ -41,6 +41,7 @@ export async function getChatPicture(
   pictureId: string,
 ) {
   if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
+  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
   const row = await stmt(
     env.DB,
     `select p.* from chat_pictures p join chat_messages m
@@ -49,6 +50,7 @@ export async function getChatPicture(
   )
     .bind(artifactId, pictureId)
     .first<ChatPictureRow>();
+  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
   const obj = row && (await env.FILES.get(row.r2_key));
   if (!row || !obj) throw new ApiError("not_found", "Not found");
   return { ...asPicture(row), body: obj.body };
@@ -103,6 +105,7 @@ export async function listChat(
 ): Promise<Chat> {
   if (!chatOn(artifact)) return { messages: [], agent: null, answering: false };
   const agent = await chatAgentOf(env, artifact.id);
+  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
   const { results } = await stmt(
     env.DB,
     `select id, seq, author_kind, author_ref, author_name, text, data, in_reply_to, done, suggested_by_page, created_at
@@ -113,6 +116,7 @@ export async function listChat(
   const messages = results.reverse().map(toMessage);
   const byId = new Map(messages.map((m) => [m.id, m]));
   if (messages.length) {
+    // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
     const { results: pictures } = await stmt(
       env.DB,
       `select * from chat_pictures where artifact_id = ? and message_id in (select value from json_each(?)) order by position`,
@@ -136,6 +140,7 @@ export async function listChat(
 
 /** The owner-selected binding takes precedence over the original verified publisher. */
 async function chatAgentOf(env: Env, artifactId: string) {
+  // page-read-ok: system the owner's chat agent, after a post's check
   const page = await stmt(
     env.DB,
     `select a.owner_id as owner, a.chat_agent as ref, v.agent_identity as publisher
@@ -261,6 +266,7 @@ export async function deliverUnanswered(
     if (!page || !chatOn(page)) return;
     const target = await chatAgentOf(env, artifactId);
     if (!target?.answering || target.owner !== ownerId) return;
+    // page-read-ok: system delivers unanswered owner messages to the picked agent
     const { results } = await stmt(
       env.DB,
       `select m.id from chat_messages m
@@ -343,9 +349,11 @@ async function insertMessage(
   pictures: CommentPictureRef[] = [],
 ): Promise<ChatMessage> {
   const id = newId();
+  // page-read-ok: writer chat write after authorize
   const photoCheck = `and (select count(*) from chat_pictures
     where artifact_id = ?2 and user_id = ?4 and ${uploadedAndUnclaimed("chat_pictures")}
       and created_at >= ?14 and id in (select value from json_each(?12))) = ?13`;
+  // page-read-ok: writer chat write after authorize
   const insert = stmt(
     env.DB,
     `insert into chat_messages
@@ -377,6 +385,7 @@ async function insertMessage(
   );
   if (pictures.length) {
     // All reservations must qualify for the insert. Bind them in the same D1 transaction.
+    // page-read-ok: writer chat write after authorize
     const [posted, ...claimed] = await env.DB.batch<ChatRow | ChatPictureRow>([
       insert,
       ...pictures.map((p, index) =>

@@ -228,6 +228,7 @@ async function load(
       .first<Row>();
     return row ? { row, data: cached } : null;
   }
+  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818); public files use isPubliclyServable
   const row = await env.DB.prepare(
     `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
        v.format as vformat, ${VIEWER_COLS}
@@ -375,6 +376,7 @@ async function serveFile(
   else if (image) headers.set("Content-Disposition", "inline");
   if (image) headers.set("Content-Security-Policy", IMAGE_CSP);
   if (html) {
+    // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
     const { runtimeTag } = await loadOa(c.env);
@@ -387,6 +389,7 @@ async function serveFile(
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 416, headers });
   }
+  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
   const obj = await c.env.FILES.get(e.key, range ? { range } : undefined);
   if (!obj) throw notFound();
   if (range) {

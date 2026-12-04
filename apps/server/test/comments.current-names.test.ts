@@ -172,7 +172,7 @@ async function scene(mode: Hubs["mode"] = "ok") {
       { moderator: true },
     ) as Promise<Thread>;
   const list = async (v: CommentViewer) =>
-    (await listComments(e2, readerOf(id), "all", v)) as CommentList;
+    (await listComments(e2, await readerOf(id), "all", v)) as CommentList;
   return { owner, other, id, key, hubs, rename, post, list, e2 };
 }
 

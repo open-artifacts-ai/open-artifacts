@@ -413,6 +413,7 @@ export async function publish(
   const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
   if (expected !== undefined && expected !== seen) throw versionConflict(seen);
   if (!plan && input.edits) {
+    // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
     const cur = await db
       .prepare(
         `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
@@ -982,6 +983,7 @@ const publisherOf = (id: string, u: NameCols) => ({
  * Qualified by hand: drizzle drops the table name in a one-table select,
  * and a bare "id" would bind to lu.id.
  */
+// page-read-ok: fragment a correlated subquery embedded in list, trash and search statements that carry the guard
 export const lastPublisherSql = sql<string | null>`(select json_array(
     lv.agent_via, lv.created_by, lu.email, lu.name, lu.display_name,
     lv.agent_name, lv.agent_version, lv.agent_identity, lv.created_at)
@@ -1128,6 +1130,7 @@ const agentCandidateSql = (caller: Caller, agent: string) => {
     ? sql`((v.created_by = ${uid} and v.agent_name = ${agent})
         or (v.agent_via like 'g:%' and trim(v.agent_name) = ${agent} collate nocase))`
     : sql`(v.agent_name = ${agent} and (v.agent_via like 'g:%' or v.created_by = ${uid}))`;
+  // page-read-ok: fragment an agent-filter subquery embedded in the guarded list statement
   return sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
     and v.version = "artifacts"."current_version"
     and v.agent_name is not null
@@ -1177,6 +1180,7 @@ export const agentViaSql = (caller: Caller, via: string) => {
   const owns = via.startsWith("g:")
     ? sql`exists (select 1 from agent_grants ag where ag.grant_id = ${id} and ag.user_id = ${uid})`
     : sql`exists (select 1 from tokens tk where tk.id = ${id} and tk.user_id = ${uid})`;
+  // page-read-ok: fragment an agent-filter subquery embedded in the guarded list statement
   return sql`(${owns} and exists (select 1 from versions vv
     where vv.artifact_id = "artifacts"."id" and vv.agent_via = ${via}))`;
 };
@@ -1272,6 +1276,7 @@ async function sharedByName(
   if (!email) return null;
   // The page's own share row names its sharer; a guest let in by a row on a
   // folder above it names that row's creator (the nearest folder).
+  // page-read-ok: after-guard called by getSummary only after accessLevel passed; names the sharer to a guest who holds that share, folder row as the fallback
   const [row] = await getDb(env)
     .select({
       email: users.email,
@@ -1735,6 +1740,7 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
     );
   }
   if (q.madeByAgent) {
+    // page-read-ok: fragment filter conditions embedded in the guarded list statement
     conds.push(
       hidesAgents(caller)
         ? sql`0`
@@ -1763,6 +1769,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   conds.push(...artifactFilterConditions(caller, q));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
+  // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
   else if (q.audience === "public")
     conds.push(eq(artifacts.visibility, "public"));
@@ -1783,6 +1790,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   // artifact is already in the access filter above, so an ask on one the
   // caller can't list is never counted or matched.
   // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
+  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
   // Full-text over title/description/body (same sanitizer as search).
@@ -1793,6 +1801,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       sql`(${artifacts.updatedAt} < ${c.u} or (${artifacts.updatedAt} = ${c.u} and ${artifacts.id} < ${c.i}))`,
     );
   }
+  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
       a: artifacts,
@@ -2312,7 +2321,7 @@ export async function readVersionFile(
   path: string,
 ): Promise<{ body: R2ObjectBody; contentType: string }> {
   const access = await authorize(env, caller, id, "version.file");
-  return await versionFileFor(env, access, v, path);
+  return await versionFileFor(env, caller, access, v, path);
 }
 
 /** Viewer+. The thumbnail object, or 404. */
@@ -2419,6 +2428,7 @@ export async function restoreVersion(
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
+  // page-read-ok: writer copies a version after authorize(restore)
   const src = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
@@ -2878,6 +2888,7 @@ const parentInTrash = () =>
 
 /** The artifact sits in a folder that is in the trash (#1499). */
 async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
+  // page-read-ok: writer undelete's check after authorize(undelete): a boolean about the page's own folder
   return !!(await env.DB.prepare(
     `select 1 from artifacts a join folders f on f.id = a.folder_id
       where a.id = ? and f.deleted_at is not null`,
@@ -2916,6 +2927,7 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
+    // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
     const [r] = await env.DB.batch([
       env.DB.prepare(
         `update artifacts set deleted_at = null, updated_at = ?
@@ -2969,6 +2981,7 @@ export const THUMB_SWEEP_SPAN_MS = 7 * DAY;
 const LIVE_VIS = VisibilitySchema.options.map((v) => `'${v}'`).join(", ");
 // The visibility list lets the (visibility, updated_at) partial live index
 // serve the updated_at range, so a tick reads only its window's rows.
+// page-read-ok: system the purge cron's statement; no caller
 const sweepSql = (kind: "text" | "thumb") =>
   `select a.id, a.current_version as v from artifacts a
    join versions v on v.artifact_id = a.id and v.version = a.current_version

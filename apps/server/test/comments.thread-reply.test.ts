@@ -1149,13 +1149,13 @@ describe("the thread's agents, removable (#2035)", () => {
       true,
     );
     // A capped (restricted) member reading through the service gets no agents, live or removed.
-    const asCapped = await listComments(E, readerOf(s.id), "open", {
+    const asCapped = await listComments(E, await readerOf(s.id), "open", {
       userId: viewer.userId,
       short: null,
       capped: true,
     });
     expect(asCapped.threads[0]?.agents).toBeUndefined();
-    const asMember = await listComments(E, readerOf(s.id), "open", {
+    const asMember = await listComments(E, await readerOf(s.id), "open", {
       userId: viewer.userId,
       short: null,
     });

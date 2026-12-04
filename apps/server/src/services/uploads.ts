@@ -295,6 +295,7 @@ export async function putUpload(
   let digest: string | null = row.expected_sha256;
   if (!digest && planOf(env.PLAN) === "paid") {
     try {
+      // page-read-ok: writer signed PUT of an upload this user reserved (signature, not a page grant)
       const stored = await env.FILES.get(row.r2_key);
       if (!stored) throw new Error("upload not readable after put");
       const sink = sha256Sink();

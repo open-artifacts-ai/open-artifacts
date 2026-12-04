@@ -12,8 +12,11 @@ import { artifacts } from "../db/schema.js";
  */
 
 /** "P is sealed" over the `artifacts` table of a drizzle statement. */
-export const sealedSql = (): SQL<number> =>
-  sql<number>`exists (select 1 from folders sf where sf.id = ${artifacts.folderId} and sf.kind = 'sealed')`;
+// page-read-ok: fragment the sealed rule itself: reads folders.kind for one page; no words
+export const sealedSql = (
+  folderId: SQL = sql`${artifacts.folderId}`,
+): SQL<number> =>
+  sql<number>`exists (select 1 from folders sf where sf.id = ${folderId} and sf.kind = 'sealed')`;
 
 /**
  * A page that is not in a sealed folder: the predicate every list that is not
@@ -21,6 +24,7 @@ export const sealedSql = (): SQL<number> =>
  * folders_sealed, an ephemeral set), so it plans without a correlated
  * subquery per row; coalesce keeps a null folder_id in.
  */
+// page-read-ok: fragment the sealed rule for lists; reads the set of sealed folder ids, no words
 export const notSealedPageSql = (): SQL =>
   sql`coalesce(${artifacts.folderId}, '') not in (select sf.id from folders sf where sf.kind = 'sealed')`;
 
@@ -30,6 +34,7 @@ export const notSealedPageSql = (): SQL =>
  * successor or a shared space. `alias` is the artifacts table or its alias in
  * the statement.
  */
+// page-read-ok: fragment the sealed rule for raw SQL; no words
 export const notSealedRaw = (alias: string): string =>
   `not exists (select 1 from folders sf where sf.id = ${alias}.folder_id and sf.kind = 'sealed')`;
 
@@ -42,6 +47,7 @@ export const sealedOkRaw = (alias: string, viewerId: string): string =>
   `(${notSealedRaw(alias)} or ${alias}.space_id = ${viewerId})`;
 
 /** The raw "P is sealed" over a table alias (the positive form of notSealedRaw). */
+// page-read-ok: fragment the sealed rule for raw SQL; no words
 export const sealedRaw = (alias: string): string =>
   `exists (select 1 from folders sf where sf.id = ${alias}.folder_id and sf.kind = 'sealed')`;
 

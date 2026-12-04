@@ -1,5 +1,6 @@
 import {
   type Authorized,
+  authorizedPage,
   type Caller,
   type PageReadAction,
   pageCanQuery,
@@ -62,7 +63,10 @@ export const threadsFor = (
   since?: Parameters<ArtifactRuntime["commentsList"]>[1],
 ) =>
   runtimeCall(() =>
-    runtimeStub(env, access.artifact.id).commentsList(status, since),
+    runtimeStub(env, authorizedPage(access, "comments.read")).commentsList(
+      status,
+      since,
+    ),
   );
 
 /** One thread, straight from the store. */
@@ -71,7 +75,11 @@ export const threadFor = (
   access: Authorized<"comments.read">,
   threadId: string,
 ) =>
-  runtimeCall(() => runtimeStub(env, access.artifact.id).commentsGet(threadId));
+  runtimeCall(() =>
+    runtimeStub(env, authorizedPage(access, "comments.read")).commentsGet(
+      threadId,
+    ),
+  );
 
 /** One thread and the page's latest activity (the cursor). */
 export const threadWithLatestFor = (
@@ -80,7 +88,10 @@ export const threadWithLatestFor = (
   threadId: string,
 ) =>
   runtimeCall(() =>
-    runtimeStub(env, access.artifact.id).commentsGetWithLatest(threadId),
+    runtimeStub(
+      env,
+      authorizedPage(access, "comments.read"),
+    ).commentsGetWithLatest(threadId),
   );
 
 // -- The doc room (a Durable Object): unsaved edits newer than the last version.
@@ -94,24 +105,32 @@ export async function docMarkdownFor(
   const rooms = env.DOC_ROOM;
   if (!rooms) return fallback;
   return rooms
-    .get(rooms.idFromName(access.artifact.id))
+    .get(rooms.idFromName(authorizedPage(access, "view")))
     .markdown()
     .catch(() => fallback);
 }
 
 // -- R2: version files and thumbnails.
 
-/** One file of one version, with the manifest's content type. The manifest and the bytes are read for an access already decided. */
+/**
+ * One file of one version, with the manifest's content type. The statement
+ * that selects the manifest carries the guard (pageCanQuery for `who`) and
+ * binds the page id the proof names, so a caller whose access has ended since
+ * authorize() reads nothing, and a version committed after that is not served.
+ */
 export async function versionFileFor(
   env: Env,
+  who: Caller,
   access: Authorized<"version.file">,
   v: number,
   path: string,
 ): Promise<{ body: R2ObjectBody; contentType: string }> {
+  const guard = pageCanQuery(env, who, "v.artifact_id", "version.file");
   const row = await env.DB.prepare(
-    "select manifest from versions where artifact_id = ? and version = ?",
+    `select v.manifest from versions v
+      where v.artifact_id = ? and v.version = ? and ${guard.sql}`,
   )
-    .bind(access.artifact.id, v)
+    .bind(authorizedPage(access, "version.file"), v, ...guard.params)
     .first<{ manifest: string }>();
   if (!row) throw notFound();
   const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
@@ -129,7 +148,9 @@ export async function thumbnailFor(
   access: Authorized<"thumbnail.read">,
 ): Promise<R2ObjectBody> {
   const body = access.artifact.hasThumbnail
-    ? await env.FILES.get(`thumbs/${access.artifact.id}.webp`)
+    ? await env.FILES.get(
+        `thumbs/${authorizedPage(access, "thumbnail.read")}.webp`,
+      )
     : null;
   if (!body) throw notFound();
   return body;

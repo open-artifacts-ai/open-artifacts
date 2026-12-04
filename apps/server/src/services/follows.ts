@@ -181,6 +181,7 @@ export type FollowEntry = {
   followedAt: string;
 };
 
+// page-read-ok: writer follow writer, after accessLevel
 const FOLLOW = `insert into follows (user_id, artifact_id, namespace, agent_name, created_at)
   select ?1, ?2, ?3, ?4, ?5
   where (
@@ -189,6 +190,7 @@ const FOLLOW = `insert into follows (user_id, artifact_id, namespace, agent_name
   ) < ?6
   on conflict do nothing
   returning created_at as createdAt`;
+// page-read-ok: own-rows the agent's own follow row
 const FOLLOW_ROW = `select created_at as createdAt from follows
   where user_id = ?1 and artifact_id = ?2 and namespace = ?3 and agent_name = ?4`;
 
@@ -340,6 +342,7 @@ export async function moveFollows(
     return { overlaps: [] };
   // #3132: the pages `to` already follows for itself that this move also
   // gives it: one row serves both, so the caller keeps the role's part.
+  // page-read-ok: own-rows copies the member's own follow rows between their own addresses; carried pages pass pageCanQuery
   const overlaps =
     startAt === undefined
       ? []
@@ -369,6 +372,7 @@ export async function moveFollows(
       ? await getUser(env, userId)
       : null;
   const carry = me ? pageCanQuery(env, callerOf(me), "j.value", "view") : null;
+  // page-read-ok: own-rows copies the member's own follow rows between their own addresses; carried pages pass pageCanQuery
   await env.DB.batch([
     ...(carry && startAt !== undefined
       ? [
@@ -423,6 +427,7 @@ export async function pruneDeadFollows(
   userId: string,
   known: ReadonlySet<string>,
 ): Promise<number> {
+  // page-read-ok: writer deletes the member's own follows
   const { results } = await stmt(
     env.DB,
     "select distinct namespace, agent_name as name from follows where user_id = ?",
@@ -552,6 +557,7 @@ async function publisherAgentOf(
   version: number,
   publisherId: string,
 ): Promise<{ userId: string; address: BusAddress } | null> {
+  // page-read-ok: per-recipient fan-out: checked with accessLevel per follower at send
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId from versions where artifact_id = ? and version = ?",
@@ -622,6 +628,7 @@ async function fanOut(
   self: { userId: string; address: BusAddress } | null = null,
   allow?: (receiverId: string) => Promise<boolean>,
 ): Promise<void> {
+  // page-read-ok: per-recipient fan-out: accessLevel per follower at send
   const { results } = await stmt(
     env.DB,
     // Least recently notified first, so past FANOUT_MAX the rows left out

@@ -77,6 +77,7 @@ export const pageGranteeIsGuestRaw = (artifactId: string): string =>
             join users u on u.email = g.email where u.role = 'guest')`;
 
 /** The pages in space ?1 that a list entry covers for receiver ?2 (count). */
+// page-read-ok: fragment the cover count of a list entry, run after spaceNamed's role check; counts only, and sealed pages are excluded
 export const SPACE_COVER_COUNT_SQL = `select count(*) as n from artifacts a
       where a.space_id = ?1 and a.deleted_at is null and a.visibility != 'public'
         and exists (select 1 from versions v where v.artifact_id = a.id and v.created_by = ?2
@@ -181,6 +182,7 @@ export async function spaceWithCover(
  * sender created or moved in, or where the agent was only mentioned, is not
  * covered. Needs ?1 (the receiver) and ?4 (the page); `space_id` is the entry's.
  */
+// page-read-ok: fragment a condition inside listensTo's statement
 const SPACE_COVERS = `exists (select 1 from spaces sp where sp.id = space_id and sp.kind = 'shared' and sp.deleted_at is null)
   and exists (select 1 from versions v where v.artifact_id = ?4 and v.created_by = ?1
               and (v.agent_name is not null or v.agent_via is not null))`;
@@ -198,6 +200,7 @@ export async function listensTo(
   artifactId: string,
   now = Date.now(),
 ): Promise<boolean> {
+  // page-read-ok: system a delivery decision (boolean); the sender's access is checked in the next line
   const row = await stmt(
     env.DB,
     `select id from agent_listens where owner_id = ?1 and member_id = ?2 and removed_at is null
@@ -315,6 +318,7 @@ export async function listListens(
   ownerId: string,
   now = Date.now(),
 ): Promise<ListensList> {
+  // page-read-ok: own-rows the owner's own entries; the page title and space name are guarded (readableTitles, spaceNamed) #3892
   const { results } = await stmt(
     env.DB,
     `select id, member_id, scope, artifact_id, space_id, until, created_at from agent_listens
@@ -397,6 +401,7 @@ async function ownEntry(
   id: string,
   now: number,
 ): Promise<ListenRow> {
+  // page-read-ok: own-rows the owner's own entry by id
   const r = await stmt(
     env.DB,
     `select id, member_id, scope, artifact_id, space_id, until, created_at from agent_listens
@@ -500,6 +505,7 @@ export async function heldAfterEdit(
   now = Date.now(),
 ): Promise<void> {
   try {
+    // page-read-ok: writer re-holds after an edit; no emission
     const { results } = await stmt(
       env.DB,
       `select i.id as id, i.thread_id as thread_id, i.agent_key as agent_key, r.id as request_id, r.receiver_id as receiver_id
@@ -515,6 +521,7 @@ export async function heldAfterEdit(
         receiver_id: string;
       }>();
     for (const it of results) {
+      // page-read-ok: writer re-holds after an edit; no emission
       const info = await call(() =>
         stub(env, artifactId).commentsHeldCanon({
           threadId: it.thread_id,
@@ -647,6 +654,7 @@ export async function reconcileTargets(
       // Only a person's request is ever held; one past its 7 days lapses by age.
       if (author.kind !== "user" || !author.ref || !(at + HELD_LAPSE_MS > now))
         continue;
+      // page-read-ok: writer reconciles held items
       const known = await stmt(
         env.DB,
         "select 1 as x from held_request_items where comment_id = ?1 and agent_key = ?2",
@@ -717,6 +725,7 @@ export async function reconcileHeld(
           continue;
         }
         // One page of the page's held targets per run, oldest first, after the note's cursor.
+        // page-read-ok: writer reconciles held items
         const targets = await call(() =>
           stub(env, artifactId).commentsHeldScan({
             limit: RECONCILE_TARGETS,
@@ -765,6 +774,7 @@ async function recordHoldsOnce(
 ): Promise<boolean> {
   try {
     for (const owner of new Set(held.map((h) => h.agent.owner))) {
+      // page-read-ok: writer records holds at delivery
       const n = await stmt(
         env.DB,
         `select
@@ -780,6 +790,7 @@ async function recordHoldsOnce(
         (n?.pair ?? 0) >= HELD_PER_PAIR_MAX
       )
         continue;
+      // page-read-ok: writer records holds at delivery
       const known = await stmt(
         env.DB,
         "select 1 as x from held_requests where receiver_id = ?1 and sender_id = ?2 and artifact_id = ?3",
@@ -794,6 +805,7 @@ async function recordHoldsOnce(
       )
         .bind(newId(), owner, senderId, artifactId, now)
         .run();
+      // page-read-ok: writer records holds at delivery
       const req = await stmt(
         env.DB,
         "select id from held_requests where receiver_id = ?1 and sender_id = ?2 and artifact_id = ?3",
@@ -872,6 +884,7 @@ const itemOf = async (
   /** Opt-in (`?details=1`): also `editedAt`. Old clients parse a strict item, so it is off by default. */
   details = false,
 ): Promise<HeldItem | null> => {
+  // page-read-ok: after-guard the item came from listHeld's guarded statement, and listHeld rechecks access after this fetch before it releases the words
   const info = await call(() =>
     stub(env, r.artifact_id).commentsHeldCanon({
       threadId: r.thread_id,
@@ -959,12 +972,20 @@ export async function listHeld(
     }>();
   const out: HeldRequest[] = [];
   for (const r of reqs) {
+    // The items are selected under the same guard as their request (the page
+    // is joined and checked in this statement), so a revoke after the request
+    // statement releases no item.
     const { results: rows } = await stmt(
       env.DB,
-      `select id, request_id, thread_id, comment_id, agent_key, way, created_at from held_request_items
-        where request_id = ?1 and state = 'held' and expires_at > ?2 order by created_at`,
+      `select i.id, i.request_id, i.thread_id, i.comment_id, i.agent_key, i.way, i.created_at
+         from held_request_items i
+         join held_requests r on r.id = i.request_id
+         join artifacts a on a.id = r.artifact_id and a.deleted_at is null
+        where i.request_id = ? and i.state = 'held' and i.expires_at > ?
+          and ${guard.sql}
+        order by i.created_at`,
     )
-      .bind(r.id, now)
+      .bind(r.id, now, ...guard.params)
       .all<Omit<ItemRow, "artifact_id">>();
     const items: HeldItem[] = [];
     for (const row of rows) {
@@ -1004,7 +1025,24 @@ export async function listHeld(
       space: await spaceWithCover(env, receiverId, r.artifact_id),
     });
   }
-  return { requests: out };
+  // The words and options above came from the Durable Object after the guard
+  // read: they can be newer than the access that was checked. Recheck access
+  // now, in one D1 guard read after every fetch, and release a request only
+  // for a page the receiver can still open; otherwise omit it whole. The title
+  // is the one this read returns.
+  const open = await readableTitles(
+    env,
+    caller,
+    out.map((r) => r.artifact.id),
+  );
+  return {
+    requests: out.flatMap((r) => {
+      const title = open.get(r.artifact.id);
+      return title === undefined
+        ? []
+        : [{ ...r, artifact: { id: r.artifact.id, title } }];
+    }),
+  };
 }
 
 const KIND: Record<string, CommentNoticeKind> = {
@@ -1027,6 +1065,7 @@ export const listenBinding = (
 export const NO_HELD = "No such held request";
 
 async function requestOf(env: Env, receiverId: string, id: string) {
+  // page-read-ok: own-rows the receiver's own held request by id
   const r = await stmt(
     env.DB,
     "select id, sender_id, artifact_id from held_requests where id = ?1 and receiver_id = ?2",
@@ -1146,6 +1185,7 @@ export async function allow(
   // #2864: no scope needs a passkey now; the interactive session the route
   // requires is the yes. An `assertion` an old client sends is ignored.
   const wanted = new Map(body.items.map((i) => [i.commentId, i.wordsHash]));
+  // page-read-ok: writer the receiver's allow, after receiverCanOpen
   const { results: rows } = await stmt(
     env.DB,
     `select id, request_id, thread_id, comment_id, agent_key, way, created_at from held_request_items
@@ -1167,6 +1207,7 @@ export async function allow(
   for (const row of rows) {
     if (done.has(row.comment_id)) continue;
     done.add(row.comment_id);
+    // page-read-ok: writer the receiver's allow, after receiverCanOpen
     const info = await call(() =>
       stub(env, req.artifact_id).commentsHeldCanon({
         threadId: row.thread_id,
@@ -1284,6 +1325,7 @@ export async function allow(
     // goes back only when this call created the row: an extension, a retry or a
     // lost race never hands out an id whose Undo would remove an earlier grant.
     const id = newId();
+    // page-read-ok: writer the receiver's allow, after receiverCanOpen
     const [, ins] = await env.DB.batch([
       stmt(
         env.DB,
@@ -1363,6 +1405,7 @@ async function openAskRow(
 
 /** Daily cron: items past their seven days lapse (the words stay hidden from the receiver's agents), old lapsed ones go. */
 export async function lapseHeld(env: Env, now = Date.now()): Promise<void> {
+  // page-read-ok: writer lapses held items
   await env.DB.batch([
     stmt(
       env.DB,
@@ -1484,6 +1527,7 @@ export async function addListens(
   const stmts: D1PreparedStatement[] = [];
   const written: ListenEntry[] = [];
   for (const id of ids) {
+    // page-read-ok: own-rows the owner's own entries; the title comes from the access check
     const live = await stmt(
       env.DB,
       `select id, until, created_at from agent_listens

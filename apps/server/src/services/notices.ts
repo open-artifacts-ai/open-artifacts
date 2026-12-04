@@ -79,6 +79,7 @@ const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
  * key). It never reads another owner's pages. A pair can come twice (page and
  * folder, or two folders): the caller groups it.
  */
+// page-read-ok: fragment the owner's guest-share list, embedded in myGuestShares and GUEST_SHARE statements that carry readsSharesSql; sealed pages excluded
 const ownerGrants = (ownerId: string) => sql`(
   select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
     from artifacts a
