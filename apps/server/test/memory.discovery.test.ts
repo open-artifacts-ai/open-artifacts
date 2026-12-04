@@ -55,7 +55,6 @@ beforeAll(async () => {
     comments: "everyone",
   } as never);
   memId = mem.id;
-  await new Promise((r) => setTimeout(r, 5));
   normalId = (
     await publish(
       E,
@@ -69,6 +68,13 @@ beforeAll(async () => {
       null,
     )
   ).id;
+  // Pin the order directly: Memory is the first page on the account.
+  await E.DB.prepare("update artifacts set created_at = 1 where id = ?")
+    .bind(memId)
+    .run();
+  await E.DB.prepare("update artifacts set created_at = 2 where id = ?")
+    .bind(normalId)
+    .run();
 });
 
 const OPTS = [
@@ -161,15 +167,13 @@ describe("onboarding", () => {
     });
     expect(c.status).toBe(201);
     const viaToken = await read(t);
-    if (viaToken.firstComment)
-      expect(viaToken.firstComment).toEqual({
-        artifactId: "",
-        title: "a page",
-      });
+    expect(viaToken.firstComment).toEqual({
+      artifactId: "",
+      title: "a page",
+    });
     expect(JSON.stringify(viaToken)).not.toMatch(ID_RE(mem.id));
     const viaSession = await read(l.cookie);
-    if (viaSession.firstComment)
-      expect(viaSession.firstComment.artifactId).toBe(mem.id);
+    expect(viaSession.firstComment?.artifactId).toBe(mem.id);
   });
 });
 
