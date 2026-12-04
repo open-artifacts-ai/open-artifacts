@@ -60,6 +60,11 @@ advice for contributors.
 
 A builder's PR for UI names the design of record for what it changes and lists every other surface drawn by the files it touched.
 
+**Building UI from a mock.**
+1. Open the mock as a rendered page and as HTML, not as extracted text. Start from the mock's own markup and styles for that piece and port them into the product's components.
+2. Before opening the PR, take a shot of the running work next to the mock at the same width (desktop and 390px, light and dark), look at both, and put the pairs in the PR body.
+3. Anything the mock does not draw (more items than fit, long names, empty, error) is a stop and a question to OA Design through the lead. Never fill it with a guess or a stock control.
+
 - Database migrations are additive. To remove or rename a column or table,
   first ship a release that no longer reads or writes it, then drop it in a
   later release.
