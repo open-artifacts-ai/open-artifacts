@@ -2638,21 +2638,42 @@ export async function publishSettings(
   };
 }
 
-/** Owner only (others 404). Sets deleted_at and drops the search row. */
+/** Longest `reason` a soft delete keeps in its audit row. */
+export const SOFT_DELETE_REASON_MAX = 200;
+
+/**
+ * Owner only (others 404). Sets deleted_at and drops the search row.
+ * `expectedVersion` makes the delete a compare-and-set on current_version in
+ * the same UPDATE (like #1216 on publish): a stale value is version_conflict
+ * naming the current version, a row that is gone is not_found. `reason` is
+ * kept in the audit row's detail (`note`; `reason` itself is reserved there).
+ */
 export async function softDelete(
   env: Env,
   user: Member,
   id: string,
   ctx?: Ctx,
+  opts: { expectedVersion?: number; reason?: string } = {},
 ): Promise<void> {
+  const { expectedVersion: ev, reason } = opts;
+  if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
+    throw bad(
+      `reason is at most ${SOFT_DELETE_REASON_MAX} characters.`,
+      "reason",
+    );
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
-  await env.DB.batch([
+  const cas = ev !== undefined;
+  const res = await env.DB.batch([
     env.DB.prepare(
-      "delete from artifact_search where rowid = (select rowid from artifacts where id = ?)",
-    ).bind(id),
+      `delete from artifact_search where rowid = (select rowid from artifacts where id = ?${
+        cas ? " and deleted_at is null and current_version = ?" : ""
+      })`,
+    ).bind(...(cas ? [id, ev] : [id])),
     env.DB.prepare(
-      "update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null",
-    ).bind(Date.now(), id),
+      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null${
+        cas ? " and current_version = ?" : ""
+      }`,
+    ).bind(...(cas ? [Date.now(), id, ev] : [Date.now(), id])),
     // Only when this call moved it to the trash (#824).
     audit(
       env,
@@ -2661,13 +2682,26 @@ export async function softDelete(
       userActor(user.id),
       {
         spaceId: a.spaceId,
+        ...(reason !== undefined && { detail: { note: reason } }),
         when: { sql: "changes() > 0", args: [] },
       },
     ),
     // #1292: deleting an artifact deletes its follows; an undelete doesn't
     // bring them back. After the audit row, which reads changes().
-    deleteFollowsStmt(env, id),
+    cas
+      ? env.DB.prepare(
+          "delete from follows where artifact_id = ? and exists (select 1 from artifacts where id = ? and deleted_at is not null and current_version = ?)",
+        ).bind(id, id, ev)
+      : deleteFollowsStmt(env, id),
   ]);
+  if (cas && !res[1]?.meta.changes) {
+    const row = await env.DB.prepare(
+      "select current_version as v from artifacts where id = ? and deleted_at is null",
+    )
+      .bind(id)
+      .first<{ v: number }>();
+    throw row ? versionConflict(row.v) : notFound();
+  }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id);
 }
