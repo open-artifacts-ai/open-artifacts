@@ -972,7 +972,7 @@ function OptionWeighIns({
           data-own-words-row=""
           data-faces={1}
           data-view-by={p.by.id ?? p.by.name}
-          className={`mt-1.5 flex min-w-0 items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+          className={`mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[12.5px] font-normal ${MUTED}`}
         >
           <WeighFace a={p.by} />
           <span data-weigh-names="" className="shrink-0">
@@ -981,7 +981,7 @@ function OptionWeighIns({
           </span>
           <q
             data-own-words-text=""
-            className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
+            className="max-w-full min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
           >
             {textOf(p)}
           </q>

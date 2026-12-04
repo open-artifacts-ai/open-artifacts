@@ -31,7 +31,9 @@ for (const w of [390, 1280]) {
         else if (!(await panel.isVisible()))
           await page.getByRole("button", { name: /^Comments/ }).click();
         const folded = page.getByRole("button", {
-          name: new RegExp(`^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`),
+          name: new RegExp(
+            `^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
+          ),
         });
         if (await folded.count()) await folded.first().click();
         const card = page
@@ -70,13 +72,14 @@ for (const w of [390, 1280]) {
           expect(labels).toContain("two columns");
           expect(await fold.locator("[data-own-words-row]").count()).toBe(0);
           // The decider's own written text box stays inside the card.
-          const own = await card
-            .locator("[data-own-decided]")
-            .boundingBox();
+          const own = await card.locator("[data-own-decided]").boundingBox();
           if (!own) throw new Error("no decided box");
           expect(own.x + own.width).toBeLessThanOrEqual(cb.x + cb.width + 0.5);
         }
-        if (OUT && ((w === 390 && theme === "dark") || (w === 1280 && theme === "light"))) {
+        if (
+          OUT &&
+          ((w === 390 && theme === "dark") || (w === 1280 && theme === "light"))
+        ) {
           await card.screenshot({
             path: `${OUT}/long-quote-${c.name}-${w}-${theme}.png`,
           });

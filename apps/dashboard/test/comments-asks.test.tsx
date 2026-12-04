@@ -4242,6 +4242,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   }
 
   it("wraps a long unbroken written weigh-in inside its row", async () => {
+    const priya = {
+      kind: "user",
+      id: "priya",
+      name: "Priya Nair",
+      me: false,
+    };
+    const maya = { kind: "user", id: "maya", name: "Maya", me: false };
     const meA = { kind: "user", id: "me", name: "Me", me: true };
     const long = `https://example.org/${"a".repeat(250)}`;
     serveThreads(() => [

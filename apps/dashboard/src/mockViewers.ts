@@ -238,19 +238,12 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
         ],
       },
     ),
-    build(
-      12,
-      "Long link, open: which pricing table?",
-      agent("Maya"),
-      {
-        to: [maya, priya, me],
-        decider: maya,
-        role: "weigh",
-        picks: [
-          { by: priya, at: at(30), typed: true, ownWords: { text: LONG } },
-        ],
-      },
-    ),
+    build(12, "Long link, open: which pricing table?", agent("Maya"), {
+      to: [maya, priya, me],
+      decider: maya,
+      role: "weigh",
+      picks: [{ by: priya, at: at(30), typed: true, ownWords: { text: LONG } }],
+    }),
   ];
   return [
     http.get(A, async ({ request }) => {
