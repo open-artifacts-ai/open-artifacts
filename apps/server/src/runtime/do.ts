@@ -133,6 +133,7 @@ import {
   SKEW_MS,
   socketIndexStub,
 } from "./presence.js";
+import { flushWords, installWordTriggers } from "./user-words.js";
 
 // Errors cross the RPC boundary as plain Error (subclass + fields are lost), so the
 // code rides in the message: "oa:<code>:<message>". B13 maps it back with toRuntimeApiError.
@@ -769,6 +770,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       sql.exec(
         "insert or ignore into totals (id, bytes, day, writes, cols) values (1, 0, 0, 0, '{}')",
       );
+      installWordTriggers(sql);
       this.ready = true;
     }
     return this.ctx.storage.sql;
@@ -2046,6 +2048,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         : null
       : await this.ctx.storage.get<string>("pushRecipient");
     if (recipient) return this.runPush(recipient);
+    await this.syncWords(1);
     const sockets = this.ctx.getWebSockets();
     const job = this.pendingIndex();
     // Gate off: no thumbnail bookkeeping at all (a job queued while it was
@@ -2055,7 +2058,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const heldJob = this.pendingHeldRetry();
     if (!job && !thumb && !heldJob && sockets.length === 0) return;
     const now = this.now();
-    let next = Number.POSITIVE_INFINITY;
+    let next = this.wordsPending() ? now + 60_000 : Number.POSITIVE_INFINITY;
     for (const ws of sockets) {
       const t = (ws.deserializeAttachment() as SocketMeta | null)?.t ?? 0;
       if (now - t >= SOCKET_TTL_MS - SOCKET_TTL_SLACK_MS) {
@@ -2381,6 +2384,53 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.commentRate.set(k, n);
   }
 
+  private async indexedWords<T>(result: T): Promise<T> {
+    await this.syncWords();
+    return result;
+  }
+
+  private wordsPending(): boolean {
+    return (
+      this.sql.exec("select 1 from dirty_words limit 1").toArray().length > 0
+    );
+  }
+
+  // A thread delete can retire 201 comments. A copy can add thousands: its remainder
+  // drains in bounded alarm batches. The local queue survives an interrupted D1 write.
+  private async syncWords(maxBatches = 11): Promise<void> {
+    if (!this.wordsPending()) return;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await this.armAt(this.now() + 60_000);
+      try {
+        await flushWords(this.sql, this.env.DB, this.artifactId(), maxBatches);
+      } catch (error) {
+        // The authoritative comment already committed. A retry of add/reply would duplicate it.
+        logError("user_words_index_failed", error, {
+          artifactId: this.artifactId(),
+        });
+      }
+    });
+  }
+
+  async backfillWords(after: number): Promise<number | null> {
+    const rows = this.sql
+      .exec<{ id: string; thread_id: string; n: number }>(
+        "select id, thread_id, rowid as n from comments where rowid > ? order by rowid limit 20",
+        after,
+      )
+      .toArray();
+    this.ctx.storage.transactionSync(() => {
+      for (const row of rows)
+        this.sql.exec(
+          "insert or replace into dirty_words values (?,?)",
+          row.id,
+          row.thread_id,
+        );
+    });
+    await this.syncWords();
+    return rows.length === 20 ? (rows.at(-1)?.n ?? null) : null;
+  }
+
   /** The events sockets learn only how many threads are open: no text, ids or names. */
   private broadcastComments(): void {
     const msg = JSON.stringify({ type: "comments", open: openCount(this.sql) });
@@ -2510,7 +2560,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     extras?: NewExtras;
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
-  }): StoredThread {
+  }): Promise<StoredThread> {
     this.checkBody(a.body, a.allowEmpty);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
@@ -2520,7 +2570,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return t;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** A reply. It never reopens a resolved thread. At most COMMENTS_MAX_REPLIES a thread (409 conflict). */
@@ -2536,7 +2586,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     participants?: StoredParticipant[];
     /** #2577: the comment this agent reply answers, and the agent's roster key (the service's verified author participant). */
     request?: { commentId: string; key: string; sessionKey?: string };
-  }): StoredComment {
+  }): Promise<StoredComment> {
     this.checkBody(a.body, a.allowEmpty);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
@@ -2584,7 +2634,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getComment(this.sql, a.threadId, c.id) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
@@ -2610,7 +2660,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     canDecide: boolean;
     /** #2381: the caller is a guest-role member (marked on a weigh-in). */
     guest: boolean;
-  }): { comment: StoredComment; unchanged: boolean; decided: boolean } {
+  }): Promise<{
+    comment: StoredComment;
+    unchanged: boolean;
+    decided: boolean;
+  }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2805,7 +2859,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       };
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   commentsPass(
@@ -2815,7 +2869,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       by: StoredActor;
       rate: string;
     },
-  ): StoredComment {
+  ): Promise<StoredComment> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2868,7 +2922,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
@@ -2882,7 +2936,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     by: StoredActor;
     rate: string;
-  }): StoredComment {
+  }): Promise<StoredComment> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2913,7 +2967,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
@@ -2927,7 +2981,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     by: StoredActor;
     rate: string;
     replacedBy?: { artifactId: string; threadId: string; commentId: string };
-  }): { comment: StoredComment; changed: boolean } {
+  }): Promise<{ comment: StoredComment; changed: boolean }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2955,7 +3009,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       };
     });
     if (out.changed) this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** Records how a mention was delivered (the service, after it tried). */
@@ -3054,7 +3108,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     skipPage?: boolean;
     /** #2733: hold every other person's participant for this comment in the same step (fail closed). */
     hold?: { commentId: string; author: string };
-  }): StoredParticipant[] {
+  }): Promise<StoredParticipant[]> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() =>
       takeThreadReply(
@@ -3069,16 +3123,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
     );
     if (a.hold && out.some((p) => p.owner !== a.hold?.author))
       this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** #2733: lets go of the holds a reply took up front, for the agents the service may deliver to. */
-  commentsUnhold(a: { commentId: string; keys: string[] }): void {
+  commentsUnhold(a: { commentId: string; keys: string[] }): Promise<void> {
     this.ensureSchema();
     this.ctx.storage.transactionSync(() =>
       releaseHeldTargets(this.sql, a.commentId, a.keys),
     );
     this.broadcastComments();
+    return this.syncWords();
   }
 
   /** #2035: the participant agents of `threadIds`, removed ones included (the service decides what shows). */
@@ -3273,11 +3328,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     owner: string;
     expect: string;
-  }): {
+  }): Promise<{
     ok: boolean;
     keys: ReturnType<typeof heldOf>;
     comment: StoredComment | null;
-  } {
+  }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       const ok = releaseHeld(
@@ -3299,16 +3354,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
       };
     });
     if (out.ok) this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** #2577: the notices went out; the held rows of these keys are gone. */
-  commentsFinishHeld(a: { commentId: string; keys: string[] }): void {
+  commentsFinishHeld(a: { commentId: string; keys: string[] }): Promise<void> {
     this.ensureSchema();
     this.ctx.storage.transactionSync(() =>
       finishHeld(this.sql, a.commentId, a.keys),
     );
     this.broadcastComments();
+    return this.syncWords();
   }
 
   /** #2035: records who a person's reply also told, and how it went; returns the comment. */
@@ -3391,7 +3447,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
     guestShare?: boolean;
-  }): StoredComment {
+  }): Promise<StoredComment> {
     this.checkBody(a.body);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
@@ -3465,7 +3521,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
@@ -3480,7 +3536,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
     guestShare?: boolean;
-  }): { root: boolean } {
+  }): Promise<{ root: boolean }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       if (a.rate) this.countComment(a.rate, false);
@@ -3532,16 +3588,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return { root };
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
-  commentsImport(threads: ImportThread[]): void {
-    if (threads.length === 0) return;
+  commentsImport(threads: ImportThread[]): Promise<void> {
+    if (threads.length === 0) return Promise.resolve();
     this.ensureSchema();
     this.ctx.storage.transactionSync(() => {
       importThreads(this.sql, threads);
     });
+    return this.syncWords(1);
   }
 
   /** Wipes all data (called by purge). The schema is recreated lazily on next use. */
@@ -3617,6 +3674,7 @@ type RpcMethods =
   | "commentsStatus"
   | "commentsEdit"
   | "commentsDelete"
+  | "backfillWords"
   | "commentsImport"
   | "destroy";
 
