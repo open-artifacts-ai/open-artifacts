@@ -2,6 +2,7 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   dataLimits,
   MCP_PATH,
+  type MEMORY_MCP_PATH,
   type Member,
   mcpBodyLimit,
   mcpTooLargeMessage,
@@ -328,6 +329,9 @@ export async function capMcpBody(
   return new Request(req.url, { method: req.method, headers, body: buf });
 }
 
+/** The MCP endpoints, each its own OAuth resource (#1217). */
+export type McpEndpoint = typeof MCP_PATH | typeof MEMORY_MCP_PATH;
+
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i;
 
 /**
@@ -336,19 +340,26 @@ const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i;
  */
 export function mcpResource(
   env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
+  path: McpEndpoint = MCP_PATH,
 ): string {
   const origin =
     env.ENVIRONMENT === "dev" && !LOOPBACK.test(env.APP_HOST)
       ? `https://${env.APP_HOST}`
       : appOrigin(env);
-  return `${origin}${MCP_PATH}`;
+  return `${origin}${path}`;
 }
+
+/** The OAuth issuer: the origin of the resource URLs (https, except loopback in dev). */
+export const issuerOrigin = (
+  env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
+): string => new URL(mcpResource(env)).origin;
 
 /** RFC 9728 metadata URL for the resource. */
 export function mcpResourceMetadataUrl(
   env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
+  path: McpEndpoint = MCP_PATH,
 ): string {
-  const u = new URL(mcpResource(env));
+  const u = new URL(mcpResource(env, path));
   return `${u.origin}/.well-known/oauth-protected-resource${u.pathname}`;
 }
 
@@ -356,9 +367,10 @@ export function mcpResourceMetadataUrl(
 export function mcpUnauthorized(
   env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
   message = "Invalid or revoked token",
+  path: McpEndpoint = MCP_PATH,
 ): Response {
   return errorJson(401, "unauthorized", message, undefined, {
-    "WWW-Authenticate": `Bearer realm="OAuth", error="invalid_token", resource_metadata="${mcpResourceMetadataUrl(env)}"`,
+    "WWW-Authenticate": `Bearer realm="OAuth", error="invalid_token", resource_metadata="${mcpResourceMetadataUrl(env, path)}"`,
   });
 }
 
@@ -366,9 +378,13 @@ export function mcpUnauthorized(
  * Stateless Streamable HTTP handler: a fresh server per request. No CORS (MCP
  * clients aren't browsers); a browser Origin must be the app host.
  */
-export function mcpHandler(env: Env, factory: () => McpServer) {
+export function mcpHandler(
+  env: Env,
+  factory: () => McpServer,
+  route: McpEndpoint = MCP_PATH,
+) {
   return createMcpHandler(factory, {
-    route: MCP_PATH,
+    route,
     corsOptions: false,
     allowedOriginHostnames: [new URL(`http://${env.APP_HOST}`).hostname],
     maxRequestBodySize: mcpBodyCap(env),

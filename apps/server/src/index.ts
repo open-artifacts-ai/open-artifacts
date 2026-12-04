@@ -1,4 +1,8 @@
-import { MCP_PATH, normalizeHost as normHost } from "@oa/shared";
+import {
+  MCP_PATH,
+  MEMORY_MCP_PATH,
+  normalizeHost as normHost,
+} from "@oa/shared";
 import { app } from "./app.js";
 import { canConnect } from "./auth/agents.js";
 import { withBrokerProps } from "./auth/broker-transport.js";
@@ -12,10 +16,12 @@ import { withReadBudget, withRetries } from "./db/retry.js";
 import type { Env } from "./env.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
+import { createMemoryServer } from "./mcp/memory-server.js";
 import { serveAppHost } from "./mcp/oauth.js";
 import {
   capMcpBody,
   createServer,
+  type McpEndpoint,
   mcpHandler,
   mcpUnauthorized,
 } from "./mcp/server.js";
@@ -98,8 +104,11 @@ function mcpWithPat(
   env: Env,
   ctx: ExecutionContext,
   token: string,
+  endpoint: McpEndpoint,
 ): Promise<Response> {
-  return guardMcpEntry(req, () => mcpWithPatUnguarded(req, env, ctx, token));
+  return guardMcpEntry(req, () =>
+    mcpWithPatUnguarded(req, env, ctx, token, endpoint),
+  );
 }
 
 async function mcpWithPatUnguarded(
@@ -107,15 +116,16 @@ async function mcpWithPatUnguarded(
   env: Env,
   ctx: ExecutionContext,
   token: string,
+  endpoint: McpEndpoint,
 ): Promise<Response> {
   const pat = await verifyPat(env, token, ctx);
   const row = pat ? await getUserWithEpoch(env, pat.userId) : null;
-  if (!pat || !row) return mcpUnauthorized(env);
+  if (!pat || !row) return mcpUnauthorized(env, undefined, endpoint);
   const { user, sessionEpoch } = row;
   // Members only, never a capped caller (a guest, a restricted member): the
   // same rule as an OAuth grant (canConnect).
   if (!canConnect(user))
-    return mcpUnauthorized(env, "Only members can connect agents");
+    return mcpUnauthorized(env, "Only members can connect agents", endpoint);
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
@@ -132,8 +142,13 @@ async function mcpWithPatUnguarded(
   };
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
-    mcpHandler(env, () =>
-      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+    mcpHandler(
+      env,
+      () =>
+        endpoint === MEMORY_MCP_PATH
+          ? createMemoryServer()
+          : createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+      endpoint,
     ).fetch(link.req, {
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.
@@ -207,14 +222,21 @@ async function serve(
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
   observeRunningRelease(env, ctx);
-  const pat =
+  const endpoint: McpEndpoint | null =
     url.pathname === MCP_PATH
-      ? PAT_BEARER.exec(req.headers.get("authorization") ?? "")
-      : null;
-  // PATs at /mcp; everything else through the OAuth provider: OAuth bearer
-  // at /mcp, its token/register/metadata endpoints, then the app.
-  const res = pat?.[1]
-    ? await mcpWithPat(req, env, ctx, pat[1])
-    : await serveAppHost(req, env, ctx, app);
+      ? MCP_PATH
+      : url.pathname === MEMORY_MCP_PATH
+        ? MEMORY_MCP_PATH
+        : null;
+  const pat = endpoint
+    ? PAT_BEARER.exec(req.headers.get("authorization") ?? "")
+    : null;
+  // PATs at /mcp and /memory/mcp (the same PAT works at both); everything
+  // else through the OAuth servers: OAuth bearer at either endpoint, the
+  // token/register/metadata endpoints, then the app.
+  const res =
+    pat?.[1] && endpoint
+      ? await mcpWithPat(req, env, ctx, pat[1], endpoint)
+      : await serveAppHost(req, env, ctx, app);
   return withSecurityHeaders(res, appHostOpts(env, req.method, url.pathname));
 }

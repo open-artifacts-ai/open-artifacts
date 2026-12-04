@@ -2,12 +2,14 @@ import {
   AuthorizationError,
   CimdFetchError,
   type GrantSummary,
-  OAuthProvider,
+  OAuthResourceServer,
 } from "@cloudflare/workers-oauth-provider";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ApprovedFromSchema,
   AUTH,
   MCP_PATH,
+  MEMORY_MCP_PATH,
   type Member,
   type OAuthClient,
   OAuthClientPatchSchema,
@@ -62,13 +64,14 @@ import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { CONSENT_TEMPLATE } from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
+import { createMemoryServer } from "./memory-server.js";
 import {
+  asIssuerRequest,
+  authServer,
   listAllUserGrants,
   lookupUserGrant,
   OAUTH,
   oauthApi,
-  type ProviderOptions,
-  providerOptions,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
 import {
@@ -86,6 +89,8 @@ import {
 import {
   capMcpBody,
   createServer,
+  issuerOrigin,
+  type McpEndpoint,
   mcpHandler,
   mcpResource,
   mcpUnauthorized,
@@ -134,20 +139,22 @@ const grantIdOf = (token: string | undefined): string | null => {
 };
 
 /**
- * Bearer OAuth access tokens at /mcp: the grant's user, attributed to the
- * registered client name and the MCP clientInfo.version. Each request records
- * the grant's use in waitUntil (touchGrant: at most one write a minute).
+ * Bearer OAuth access tokens at /mcp and /memory/mcp: the grant's user,
+ * attributed to the registered client name and the MCP clientInfo.version.
+ * Each request records the grant's use in waitUntil (touchGrant: at most one
+ * write a minute). Both endpoints run the same checks.
  */
-const apiHandler = {
+const apiHandlerFor = (endpoint: McpEndpoint) => ({
   fetch(req: Request, env: Env, ctx: ExecutionContext) {
-    return guardMcpEntry(req, () => apiFetch(req, env, ctx));
+    return guardMcpEntry(req, () => apiFetch(req, env, ctx, endpoint));
   },
-};
+});
 
 async function apiFetch(
   req: Request,
   env: Env,
   ctx: ExecutionContext,
+  endpoint: McpEndpoint,
 ): Promise<Response> {
   {
     const props = (ctx as ExecutionContext & { props?: Partial<GrantProps> })
@@ -163,11 +170,11 @@ async function apiFetch(
       (row.statusChangedAt !== null &&
         !((props?.issuedAt ?? 0) > row.statusChangedAt))
     )
-      return mcpUnauthorized(env);
+      return mcpUnauthorized(env, undefined, endpoint);
     const { user } = row;
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
-      return mcpUnauthorized(env, "Only members can connect agents");
+      return mcpUnauthorized(env, "Only members can connect agents", endpoint);
     const capped0 = await capMcpBody(req, env);
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
@@ -188,20 +195,27 @@ async function apiFetch(
       ...(verdict === "must" ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
-    let server: ReturnType<typeof createServer> | undefined;
+    let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
-      mcpHandler(env, () => {
-        server = createServer({
-          env,
-          user,
-          sessionEpoch: row.sessionEpoch,
-          agent,
-          exec: ctx,
-          clientVersion: true,
-        });
-        return server;
-      })(capped, env, ctx),
+      mcpHandler(
+        env,
+        () => {
+          server =
+            endpoint === MEMORY_MCP_PATH
+              ? createMemoryServer()
+              : createServer({
+                  env,
+                  user,
+                  sessionEpoch: row.sessionEpoch,
+                  agent,
+                  exec: ctx,
+                  clientVersion: true,
+                });
+          return server;
+        },
+        endpoint,
+      )(capped, env, ctx),
     );
     if (grantId) {
       const version = clientVersionOf(
@@ -219,43 +233,70 @@ async function apiFetch(
   }
 }
 
-/** Providers per app instance (the defaultHandler) and resource URL (env-derived). */
-const providers = new WeakMap<object, Map<string, OAuthProvider<Env>>>();
+/**
+ * A failure inside the token check, by the request's store env. The resource
+ * server turns any thrown error into a bare 503; serveAppHost rethrows this
+ * one so its catch answers with the install's own 503 (storage unavailable,
+ * with retry-after, or store misconfigured).
+ */
+const validatorFailures = new WeakMap<object, unknown>();
+
+const resourceServers = new Map<string, OAuthResourceServer<Env, GrantProps>>();
 
 /**
- * The app host's provider: /mcp (OAuth bearer) → apiHandler; /oauth/token,
- * /oauth/register and /.well-known/* are the provider's; everything else → app.
- * Built once per isolate for each (app, resource).
+ * One OAuth resource server per endpoint (built once per isolate and
+ * resource URL): it serves that endpoint's RFC 9728 metadata and accepts only
+ * tokens issued for its own resource, so a token for one endpoint is a 401 at
+ * the other.
  */
-export function oauthProvider(
+export function resourceServer(
   env: Env,
-  app: ProviderOptions["defaultHandler"],
-): OAuthProvider<Env> {
-  let byResource = providers.get(app);
-  if (!byResource) {
-    byResource = new Map();
-    providers.set(app, byResource);
+  endpoint: McpEndpoint,
+): OAuthResourceServer<Env, GrantProps> {
+  const resource = mcpResource(env, endpoint);
+  let rs = resourceServers.get(resource);
+  if (!rs) {
+    rs = new OAuthResourceServer<Env, GrantProps>({
+      resourceMetadata: {
+        resource,
+        authorization_servers: [new URL(resource).origin],
+        bearer_methods_supported: ["header"],
+        resource_name:
+          endpoint === MEMORY_MCP_PATH
+            ? "Open Artifacts memory"
+            : "Open Artifacts",
+      },
+      handler: apiHandlerFor(endpoint),
+      // The store env (oauthEnv) the request came in with: never raw env.
+      validateToken: (store) => async (res, token) => {
+        try {
+          return await authServer(store).validateToken<GrantProps>(
+            res,
+            token,
+            store,
+          );
+        } catch (e) {
+          validatorFailures.set(store, e);
+          throw e;
+        }
+      },
+    });
+    resourceServers.set(resource, rs);
   }
-  const key = mcpResource(env);
-  let p = byResource.get(key);
-  if (!p) {
-    p = new OAuthProvider<Env>(providerOptions(env, apiHandler, app));
-    byResource.set(key, p);
-  }
-  return p;
+  return rs;
 }
 
 // Module-scope warm-up (startup limit, not a request's CPU): the first
-// OAuthProvider construction compiles its validation code, ~1 ms of a cold
-// isolate's first request. The real provider needs env, so it stays lazy;
-// this one uses a placeholder host and is discarded.
-new OAuthProvider<Env>(
-  providerOptions(
-    { APP_HOST: "warmup.invalid", ENVIRONMENT: "production" } as Env,
-    apiHandler,
-    apiHandler,
-  ),
-);
+// OAuthAuthorizationServer and OAuthResourceServer construction compiles their
+// validation code, ~1 ms of a cold isolate's first request. The real ones need
+// env, so they stay lazy; these use a placeholder host and are discarded.
+{
+  const warm = { APP_HOST: "warmup.invalid", ENVIRONMENT: "production" } as Env;
+  authServer(warm);
+  resourceServer(warm, MCP_PATH);
+  resourceServer(warm, MEMORY_MCP_PATH);
+  resourceServers.clear();
+}
 
 /**
  * Dynamic client registration is unauthenticated and each one is a KV write
@@ -348,6 +389,15 @@ async function tokenGate(req: Request, env: Env): Promise<Request | Response> {
   );
 }
 
+/** The MCP endpoint a path belongs to (the endpoint itself or beneath it), else null. */
+const mcpEndpointOf = (path: string): McpEndpoint | null => {
+  for (const e of [MCP_PATH, MEMORY_MCP_PATH] as const)
+    if (path === e || path.startsWith(`${e}/`)) return e;
+  return null;
+};
+
+const PROTECTED_RESOURCE_META = "/.well-known/oauth-protected-resource";
+
 const NO_TOKEN_HINT =
   "No token sent. Check that your MCP client actually sends the token (a client running as a background service may not see your shell's environment), or connect with OAuth instead.";
 
@@ -358,12 +408,15 @@ const NO_TOKEN_HINT =
  * Missing header → invalid_token; empty `Bearer` or a malformed header → invalid_request.
  */
 function explainNoToken(req: Request, res: Response): Response {
-  const path = new URL(req.url).pathname;
-  if (path !== MCP_PATH && !path.startsWith(`${MCP_PATH}/`)) return res;
+  if (mcpEndpointOf(new URL(req.url).pathname) === null) return res;
   const auth = req.headers.get("authorization");
   const empty = auth !== null && /^(bearer)?$/i.test(auth.trim());
-  const body =
-    auth === null || empty
+  // A well-formed bearer token the resource server refused (unknown, expired,
+  // revoked, or issued for the other endpoint).
+  const refused = auth !== null && /^\s*bearer\s+\S+\s*$/i.test(auth);
+  const body = refused
+    ? { error: "invalid_token", error_description: "Invalid access token" }
+    : auth === null || empty
       ? {
           error: auth === null ? "invalid_token" : "invalid_request",
           error_description: NO_TOKEN_HINT,
@@ -412,12 +465,21 @@ function temporarilyUnavailable(req: Request, e: unknown): Response {
   );
 }
 
-/** Everything on the app host except PAT-authenticated /mcp. */
+/** The app: everything on the app host the OAuth servers do not serve. */
+export type AppHandler = {
+  fetch(
+    req: Request,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Response | Promise<Response>;
+};
+
+/** Everything on the app host except PAT-authenticated /mcp and /memory/mcp. */
 export async function serveAppHost(
   req: Request,
   env: Env,
   ctx: ExecutionContext,
-  app: ProviderOptions["defaultHandler"],
+  app: AppHandler,
 ): Promise<Response> {
   const limited = await registrationLimited(req, env);
   if (limited) return limited;
@@ -439,7 +501,32 @@ export async function serveAppHost(
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env);
     const store: OAuthEnv = oauthEnv(env);
-    res = await oauthProvider(env, app).fetch(req, store, ctx);
+    if (path === OAUTH.token || path === OAUTH.register) {
+      res = await authServer(env).fetch(asIssuerRequest(req, env), store, ctx);
+    } else if (path.startsWith("/.well-known/oauth-authorization-server")) {
+      res = await authServer(env).fetch(asIssuerRequest(req, env), store, ctx);
+    } else if (
+      mcpEndpointOf(path) !== null ||
+      path.startsWith(PROTECTED_RESOURCE_META)
+    ) {
+      // Each endpoint is its own resource: its server answers its own paths
+      // and metadata. Any other metadata path is the main one's 404.
+      const endpoint =
+        mcpEndpointOf(path) ??
+        (path === `${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}`
+          ? MEMORY_MCP_PATH
+          : MCP_PATH);
+      res = await resourceServer(env, endpoint).fetch(
+        asIssuerRequest(req, env),
+        store,
+        ctx,
+      );
+      // A failure in the token check: the catch below answers it.
+      const failed = validatorFailures.get(store);
+      if (failed !== undefined) throw failed;
+    } else {
+      res = await app.fetch(req, store, ctx);
+    }
   } catch (e) {
     if (e instanceof OAuthStoreConfigError) return storeMisconfigured(e);
     if (isStorageFailure(e)) return temporarilyUnavailable(req, e);
@@ -497,6 +584,18 @@ function authorizeError(e: unknown): Response {
   throw e;
 }
 
+/** An authorization request for the memory endpoint, which cannot be granted yet. */
+const memoryNotOpen = (
+  env: Env,
+  request: { redirectUri: string; state?: string },
+): AuthorizationError =>
+  new AuthorizationError("invalid_target", {
+    description: "The memory connection is not open yet.",
+    redirectUri: request.redirectUri,
+    state: request.state,
+    issuer: issuerOrigin(env),
+  });
+
 async function showConsent(c: Context<AppEnv>): Promise<Response> {
   const url = new URL(c.req.url);
   const here = `${url.pathname}${url.search}`;
@@ -518,7 +617,12 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     );
   const oauth = oauthApi(c.env);
   try {
-    const request = await oauth.parseAuthRequest(c.req.raw);
+    const request = await oauth.parseAuthRequest(
+      asIssuerRequest(c.req.raw, c.env),
+    );
+    // The memory consent screen is not designed yet: refuse before consent.
+    if (request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
+      throw memoryNotOpen(c.env, request);
     const details = await oauth.describeConsent(request);
     const consent = await oauth.beginConsent(request);
     const settings = await getSettings(c.env);
@@ -571,11 +675,14 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
   if (!canConnect(user)) return membersOnly();
   const oauth = oauthApi(c.env);
   try {
+    const raw = asIssuerRequest(c.req.raw, c.env);
     if (form.get("decision") !== "approve") {
-      const denied = await oauth.denyConsent(c.req.raw, handle);
+      const denied = await oauth.denyConsent(raw, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
-    const approved = await oauth.approveConsent(c.req.raw, handle);
+    const approved = await oauth.approveConsent(raw, handle);
+    if (approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
+      throw memoryNotOpen(c.env, approved.request);
     const client = await oauth.lookupClient(approved.request.clientId);
     const props: GrantProps = {
       userId: user.id,
