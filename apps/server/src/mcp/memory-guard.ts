@@ -180,6 +180,13 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/members/:id": {
     exempt: `${BULK_MEMBER}; only drops the member's shares on others' pages`,
   },
+  // Custom-domain sites (#3313): the host serves `artifactId` publicly, so
+  // binding a memory page would publish it. A person in a browser only; no MCP
+  // tool binds a site.
+  "PUT /api/v1/sites/:host": { targets: ["body.artifactId"] },
+  "DELETE /api/v1/sites/:host": {
+    exempt: "unbinds a host; writes nothing to any artifact",
+  },
 };
 
 /** Walk a dotted path through plain objects; undefined when it breaks. */

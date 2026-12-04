@@ -1,7 +1,7 @@
 // #1218: the memory guard's classification (not wired; the runtime check comes
 // with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
-import { PlaceAskBodySchema } from "@oa/shared";
+import { PlaceAskBodySchema, SitePutSchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { ROUTE_POLICY, TOOL_POLICY } from "../src/auth/route-policy.js";
 import {
@@ -68,10 +68,17 @@ const BULK_MEMBER_ROUTES = [
   "DELETE /api/v1/members/:id",
 ];
 
+/** Routes outside /artifacts and /uploads that take an artifact id in the body or serve one. */
+const BODY_TARGET_ROUTES = [
+  "PUT /api/v1/sites/:host",
+  "DELETE /api/v1/sites/:host",
+];
+
 const touchesArtifact = (key: string): boolean => {
   const [method, path = ""] = key.split(" ");
   if (method === "GET" || method === "HEAD") return false;
   if (BULK_MEMBER_ROUTES.includes(key)) return true;
+  if (BODY_TARGET_ROUTES.includes(key)) return true;
   return (
     path === "/api/v1/artifacts" ||
     path.startsWith("/api/v1/artifacts/:id") ||
@@ -159,6 +166,7 @@ describe("memory guard tool classification (#1218)", () => {
 const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
+  "PUT /api/v1/sites/:host": SitePutSchema,
 };
 
 describe("memory guard route classification (#1218)", () => {
@@ -213,6 +221,21 @@ describe("memory guard route classification (#1218)", () => {
       "PATCH /api/v1/artifacts/:id",
     ])
       expect(MEMORY_GUARD_ROUTES[k], k).toHaveProperty("targets");
+  });
+});
+
+describe("site binding (#1218)", () => {
+  it("PUT names the bound artifact; no MCP tool binds a site", () => {
+    expect(
+      memoryTargets("route", "PUT /api/v1/sites/:host", {
+        params: { host: "a.example.com" },
+        body: { artifactId: "S1", mode: "single" },
+      }),
+    ).toEqual(["S1"]);
+    expect(BODY_TARGET_ROUTES.every((k) => k in ROUTE_POLICY)).toBe(true);
+    expect(
+      TOOL_DEFS.filter((d) => /site/i.test(d.name)).map((d) => d.name),
+    ).toEqual([]);
   });
 });
 
