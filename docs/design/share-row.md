@@ -19,6 +19,11 @@ Revised a fourth time after the read of 220c18f0
 the token binds the capabilities the preview reports, not a list of
 inputs; role changes are classed by gain and loss; "narrowing" has one
 definition.
+Revised a fifth time after the read of f548629a
+(https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7398787876):
+one rule, the effect, defines the preview and the commit check, over
+folders and pages and every person counted once. The stored effect
+replaces the access revision.
 Spec: the folders page (https://artifacts.leourbina.com/a/cqhtKqDRUgMrSivB, v11),
 "Ready to build" picked by Leo on 2026-12-04 01:27Z. Mockups of record:
 https://artifacts.leourbina.com/a/e9DBUcdnK6MVTVUm.
@@ -178,8 +183,9 @@ and live-folder `email` share rows together, through one shared SQL fragment
   `test/d1-rows.test.ts` pins hold for pages outside folders.
 - **`revoke_outbox`** (new): who and what to close after a shrinking write
   (Revocation).
-- **`access_revision`** (new, one row): bumped by every write that decides
-  implicit eligibility (Previews and confirmation).
+- **`confirm_effects`** and **`confirm_effect_members`** (new): the effect
+  a preview computed, stored under its token id until commit or expiry
+  (Previews and confirmation).
 - **Migration**: tables, indexes and `ADD` columns only, so no marker is
   needed (`scripts/ci/check-migration-marker.py`). No triggers, no
   backfill. Every existing page keeps `folder_id` null and stays at the top
@@ -497,65 +503,81 @@ write never needs a token or a size check (below).
   written and the answer is 409 `preview_stale`, so a concurrent unshare
   can never turn a narrowing change into a fresh grant.
 
+**The effect: one rule.** The effect of a widening write is the set of rows
+`(person, resource kind, resource id, capabilities before, capabilities
+after)` where before and after differ, over every affected resource, folders
+and pages, for every person with any path to it before or after, explicit
+or implicit. Each person appears once per resource. The preview, the token
+and the commit check all derive from this set, and nothing else is bound.
+
+- **Affected resources.** A folder share or role change: the folder, its
+  live descendant folders and every live page in them. A move: the moved
+  folder or page, its live descendants and their pages, plus the folder
+  itself even when it holds no page.
+- **Capabilities.** On a page: the level and each action `can()` reports
+  (read, comment, live-data write, edit, manage), with the page's effective
+  `dataWriters`, anonymous writes and the plan, as a request would see
+  them. On a folder: the folder level (How access resolves) and what it
+  allows (see the folder and its name, file into it, manage it).
+- **People.** Every user with any path before or after: a row of their own
+  (`shares`, share rows, `space_members`) on the resource or an ancestor at
+  either end, the grantee, and every member who reaches it with no row of
+  their own (`all_members_role`, the Every-space rank). The anonymous
+  public reader is one more principal on pages whose public link changes.
+- **The same resolver as the read path.** `effectSql` computes the set
+  from `capsSql` (the SQL form of `decide()` then `can()`) and the folder
+  level SQL that `accessQuery` and the folder routes use. The preview and
+  the commit run the same statement, so they cannot disagree on method.
+  `capsSql` is held to `can()` by a parity test (One function, two forms,
+  below).
+- **Grouping is storage only.** Members with no row of their own and
+  identical inputs (cap state, and Every-space rank in every space
+  involved) have identical before and after authority on every affected
+  resource, so `effectSql` stores them as one class row and lists the
+  member ids in `confirm_effect_members`. Members with different inputs
+  are never grouped. Every count the preview shows is of distinct people.
+
 1. **Preview.** A request without a token makes every check the write
    makes, in the same order: rule 11 first, then authority at both ends,
    same space, live, `sealed_folder`, depth, cycle, name, size bounds and the
    200 cap. It returns the same error the write would. Only when every check
-   passes does it answer, with counts and never names or addresses:
-   - people who gain access, and to how many pages, by role;
-   - people who lose access, and from how many pages;
+   passes does it compute the effect and answer, with counts and never names
+   or addresses, each derived from the effect:
+   - people who gain access, by role, with how many pages and how many
+     folders;
+   - people who lose access, with how many pages and how many folders;
    - people whose role changes, from and to;
+   - a change to a folder's audience is shown even when no page is
+     affected ("1 new person can see this folder, 0 pages");
    - pages whose public link turns off (a page moving into a space with
      public links off becomes team), as a flag and a page count, because
      anonymous readers cannot be counted;
    - a `confirmToken`.
-2. **What the token binds.** The server signs the token. It binds:
-   - the canonical operation: actor, action, item, source, destination,
-     **grantee kind and grantee id** (for a share), and role;
-   - the **effect**: for each affected page and each principal, the
-     capabilities before and after, wherever they differ. The fingerprint
-     is a hash of the sorted rows `(principal, page, before, after)`.
-     - A capability vector is the level plus each action the preview
-       reports: read, comment, live-data write, edit, manage. It comes from
-       `decide()` then `can()`, with the page's effective `dataWriters`
-       (`dataWritersOf`), its anonymous-write setting and the plan, exactly
-       as a request on that page would see them.
-     - Principals are every person named by a row on the affected pages,
-       folders and ancestors of both ends (`shares`, share rows,
-       `space_members`), the grantee, and one **class principal** per space
-       involved and cap state for the people who reach a page with no row
-       of their own (`all_members_role`, the Every-space rank), plus the
-       anonymous public reader.
-     - Which people belong to each class principal is bound by the instance's
-       **access revision** (below).
+2. **What the token binds.** The server stores the effect in
+   `confirm_effects` (and `confirm_effect_members`) under a fresh token id,
+   kept for 10 minutes and swept by later previews and the daily cron. It
+   signs a token that binds the token id and the canonical operation:
+   actor, action, item, source, destination, **grantee kind and grantee
+   id** (for a share), and role.
 
-   So any input that changes what the operation grants or removes, whether
-   a listed table, a page's `dataWriters`, its anonymous writes, the plan or
-   a rule added later, changes the fingerprint. An input that changes
-   nothing the operation does leaves it alone, so the commit applies exactly
-   the effect that was confirmed.
-
-   **One function, two forms.** The preview computes the effect with
-   `can()`. D1 has no interactive transactions, so the commit's in-batch
-   recheck uses `capsSql`, the SQL form of `decide()` plus `can()`.
-   `levelSql` is held to `decide()` the same way today. A parity test runs
-   both over every combination of cap state, level, share word,
+   **One function, two forms.** The read path decides with `can()`. D1 has
+   no interactive transactions, so the effect is computed in SQL with
+   `capsSql`. `levelSql` is held to `decide()` the same way today. A parity
+   test runs both over every combination of cap state, level, share word,
    `commenterPath`, `inheritedCommentAccess`, effective `dataWriters`,
    anonymous and plan state. It fails on any difference, so a rule added to
    `can()` without its twin fails CI.
-
-   **Access revision.** A one-row table, `access_revision (id, rev)`. Every
-   write of a column that decides implicit eligibility bumps `rev` in the
-   same batch: `users.role`, `users.status`, `users.restricted_manual`,
-   `users.restricted_sync`, `restricted_groups`, `directory_members`,
-   `org_group_mappings`, `spaces.all_members_role`. A node lint, in the
-   revocation-lint style, fails any such write that does not bump it. The
-   cost is one row write per such change, which is rare next to publishes.
 3. **Commit.** The write requires the `confirmToken`.
-   - The commit recomputes the fingerprint **inside its D1 batch**. The
-     batch's first statement recomputes the effect with `capsSql` and fails
-     when its hash differs from the previewed value, which rolls back the
-     whole batch.
+   - The batch's first statement recomputes the effect with `effectSql`
+     **inside the D1 batch** and compares it with the stored set, both
+     ways (`EXCEPT` each way, members included). If they differ at all, it
+     fails (a guarded insert that breaks a CHECK), which rolls back the
+     whole batch. So any change to what the operation grants or removes,
+     on a folder or a page, for anyone, whether it comes from a share row,
+     a space role, a cap, a directory group, `dataWriters` or a rule added
+     later, makes the commit stale. A change that alters nothing the
+     operation does leaves it valid, and the commit applies exactly the
+     confirmed effect.
    - The capture of the old audience (Revocation) follows, then every write
      statement, in the same transaction, with today's compare-and-set
      rechecks of authority at both ends (as `moveArtifact` and
@@ -595,7 +617,7 @@ Every move is one D1 batch of set-based statements over the subtree read from
 `folder_paths`, never one statement per page. Its statements run in this
 order, and any failure rolls back all of them:
 
-1. **Verify.** Recompute the fingerprint and compare it with the token. Then
+1. **Verify.** Recompute the effect and compare it with the stored set. Then
    recheck authority at both ends, compare-and-set style.
 2. **Capture.** Write the revoke outbox from the state **before** any
    mutation:
@@ -627,13 +649,17 @@ grow past any bound through ordinary filing, so a bound may never stop
 someone removing access.
 
 - **Widening operations are bounded.** A folder share, a widening role
-  change or a move needs exact counts and a fingerprint, so in slice 1 each covers at most
-  2,000 pages and 500 folders. Past that it is refused with
+  change or a move needs its exact effect, so in slice 1 each covers at
+  most 2,000 pages and 500 folders. Past that it is refused with
   `folder_too_large` (after rule 11), which says to share or move a smaller
   folder. Raising the bound is #3827 (Calls made).
-- **Narrowing operations have no bound.** Unshare, a narrowing role change
-  (Previews and confirmation), trash and restore are single batches of a
-  fixed number of set-based statements, so their cost grows with rows written, not with statements. They never
+- **Narrowing and lifecycle operations have no bound.** Unshare and a
+  narrowing role change (Previews and confirmation) narrow access. Trash
+  and restore are lifecycle operations, in neither class: trash removes
+  access, and restore can bring access back (the revocation lint lists it
+  in WIDENS). Both keep the authorization they have today (Restore). All
+  four are single batches of a fixed number of set-based statements, so
+  their cost grows with rows written, not with statements. They never
   depend on exact counts. Their outbox entry is the grantee (unshare, role
   change) or the pages (trash), so it is bounded by the rows they touch.
 - Each operation is one D1 batch, so it fails whole or not at all.
@@ -971,7 +997,7 @@ shared, and no folder stops inheritance from its parent.
   - a commit with nothing written is refused in each of these cases: no
     token, another actor's token, another destination's token, another
     grantee's token (two new recipients with the same prior rows), another
-    role's token, or any change to the fingerprinted state (a row added, a
+    role's token, or any change to the effect (a row added, a
     member added, a role changed, a cap changed, a visibility changed, a new
     private page filed into the shared folder after the preview);
   - an agent's folder share or move waits for the member's own
@@ -991,13 +1017,24 @@ shared, and no folder stops inheritance from its parent.
   - every role replacement, either direction, writes the grantee to the
     outbox, and an unchanged role writes nothing;
   - `capsSql` and `can()` agree on the full input matrix;
+  - an empty folder previewed for a move under a destination folder;
+    before commit, another Manager gives a new person Viewer on the
+    destination: the old commit answers 409 `preview_stale` and nothing
+    moves, and a fresh preview reports one new folder viewer and 0 pages;
+  - a private page moved from a space whose all-members role is Viewer to
+    a space with none, with two uncapped members who have no row of their
+    own, one with Every-space Editor through a directory group: the preview
+    reports exactly one person losing access, and the other keeps edit;
+  - two members swap Every-space rank between preview and commit (same
+    counts, different people): the commit is `preview_stale`;
+  - the effect is stored and compared, never trusted from the client;
   - a capped guest's row changed from Editor to Commenter needs a token,
     its preview reports the comment gain, it succeeds below the bound and
     is `folder_too_large` above it, while Editor to Viewer and removal
     succeed above the bound with no token;
   - a narrowing role change racing an unshare writes nothing and answers
     `preview_stale`, never a fresh row;
-  - the fingerprint check runs inside the batch, so a change injected
+  - the effect check runs inside the batch, so a change injected
     between the check and the write still rolls back;
   - an Editor of the destination who is not its Manager cannot move a
     shared folder in;
