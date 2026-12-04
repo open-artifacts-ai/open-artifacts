@@ -1,6 +1,7 @@
 import { newId, planOf } from "@oa/shared";
 import { logAuth } from "../auth/audit.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import type { GoneReason } from "./do.js";
 import { drainerStub } from "./presence.js";
@@ -9,6 +10,7 @@ import {
   MAX_CLOSE,
   REVOKE_PAGE,
   revokeFanoutCap,
+  revokeGrantsResult,
   revokeUserLiveResult,
   type TargetResult,
 } from "./revoke.js";
@@ -43,6 +45,14 @@ export const STALE_AFTER_MS = 10 * 60_000;
  * Paid 1000) after the run's own D1 and DO calls.
  */
 export const DRAIN_TARGETS = { free: 40, paid: 500 } as const;
+/** The reason of an entry for a guest whose last grant went: their sockets close and their OAuth grants are revoked. */
+export const GUEST_LAPSE_REASON = "guest_lapse";
+/**
+ * People whose OAuth grants one drain run revokes (the `guest_lapse` entries):
+ * each costs a listing and a revoke per grant against the store, so a run
+ * takes few. The rest wait for the next alarm.
+ */
+export const GRANT_TARGETS = { free: 3, paid: 25 } as const;
 
 export type DrainResult = {
   /** Targets whose close was acknowledged (their entries are deleted). */
@@ -76,11 +86,19 @@ export async function drainRevokeOutbox(
       env,
       "user",
       Math.min(revokeFanoutCap(env), budget),
+      "other",
     );
     const pages = await pick(
       env,
       "artifact",
       Math.max(0, Math.min(MAX_CLOSE, budget - uniq(users).length)),
+    );
+    // OAuth grants of lapsed guests: a few people per run (their own bound).
+    const lapsed = await pick(
+      env,
+      "user",
+      GRANT_TARGETS[planOf(env.PLAN)],
+      "lapse",
     );
     const acked: string[] = [];
     const failed: string[] = [];
@@ -108,6 +126,14 @@ export async function drainRevokeOutbox(
         )),
       );
     settle(urs, users);
+    // A lapsed guest: sockets and OAuth grants, both acknowledged to settle.
+    const lrs: TargetResult[] = [];
+    for (const id of uniq(lapsed)) {
+      const sockets = await revokeUserLiveResult(env, id, "guest removed");
+      const grants = await revokeGrantsResult(env, id);
+      lrs.push({ id, ok: sockets.ok && grants.ok });
+    }
+    settle(lrs, lapsed);
     // Pages, grouped by what the sockets are told (a trash says "deleted").
     for (const gone of ["deleted", "changed"] as const) {
       const group = pages.filter((e) => goneOf(e.reason) === gone);
@@ -131,13 +157,20 @@ export async function drainRevokeOutbox(
 
 const uniq = (es: Entry[]): string[] => [...new Set(es.map((e) => e.target))];
 
-async function pick(env: Env, kind: string, limit: number): Promise<Entry[]> {
+async function pick(
+  env: Env,
+  kind: string,
+  limit: number,
+  /** `lapse`: the guest-lapse entries only; `other`: all the rest. */
+  which: "lapse" | "other" | "all" = "all",
+): Promise<Entry[]> {
   if (limit <= 0) return [];
   const { results } = await env.DB.prepare(
     `select id, kind, target_id as target, reason from revoke_outbox
-     where kind = ?1 order by attempts, created_at, id limit ?2`,
+     where kind = ?1 and (?3 = 'all' or (?3 = 'lapse') = (reason = ?4))
+     order by attempts, created_at, id limit ?2`,
   )
-    .bind(kind, limit)
+    .bind(kind, limit, which, GUEST_LAPSE_REASON)
     .all<Entry>();
   return results;
 }
@@ -181,12 +214,14 @@ export function captureMovedPages(
   gate?: MoveGate,
 ): D1PreparedStatement[] {
   const json = JSON.stringify(ids);
-  // The capture only happens when the move's own guarded update would change
-  // a row: a refused move writes nothing, so it closes no one's socket. The
-  // gate is that update's WHERE on `artifacts`, read before the update runs.
+  // The capture only happens for a page the move's own guarded update would
+  // change: a refused move writes nothing, so it closes no one's socket. The
+  // gate is that update's WHERE on `artifacts`, read before the update runs
+  // and tied to each captured page (`a`), so a bulk move captures exactly
+  // the pages its update will move, never the whole preselected list.
   // Its parameters follow ?1 to ?3 (anonymous `?` continue the numbering).
   const g = gate
-    ? ` and exists (select 1 from artifacts where ${gate.sql})`
+    ? ` and exists (select 1 from artifacts where artifacts.id = a.id and (${gate.sql}))`
     : "";
   const extra = gate?.params ?? [];
   return [
@@ -214,10 +249,16 @@ export type MoveGate = { sql: string; params: unknown[] };
 
 /**
  * Runs `write` (the batch that inserts outbox rows and mutates) with the
- * drainer's pending marker around it, then drains after the commit in
- * waitUntil. The marker and its alarm exist BEFORE the batch is sent; the
- * marker is cleared whether the batch committed or failed. Without the
- * USER_PRESENCE binding the request's own drain is all there is (logged).
+ * drainer's pending marker around it, then drains after the commit. The
+ * marker and its alarm are acknowledged BEFORE the batch is sent: when the
+ * drainer cannot take them the write is refused (503 `storage_unavailable`,
+ * safe to retry) and nothing was sent, since a write without its wake-up
+ * could leave a socket open past its bound. The marker is cleared whether the
+ * batch committed or failed. With a `ctx` the drain runs in waitUntil;
+ * without one it is awaited here, so nothing floats. Without the
+ * USER_PRESENCE binding (an install with no presence DO, where sockets keep
+ * only their TTL ceiling) there is no wake-up to arm: logged, and the write
+ * goes on.
  */
 export async function withRevokeDrain<T>(
   env: Env,
@@ -227,8 +268,19 @@ export async function withRevokeDrain<T>(
 ): Promise<T> {
   const drainer = drainerStub(env);
   const writeId = newId();
-  if (drainer) await drainer.markPending(writeId).catch(logPending);
-  else logError("presence_unbound", new Error("USER_PRESENCE is not bound"));
+  if (drainer) {
+    try {
+      await drainer.markPending(writeId);
+    } catch (e) {
+      logPending(e);
+      // The marker may have been recorded before the failure: best-effort clear.
+      await drainer.clearPending(writeId).catch(logPending);
+      throw new ApiError(
+        "storage_unavailable",
+        "That could not be saved right now. Try again.",
+      );
+    }
+  } else logError("presence_unbound", new Error("USER_PRESENCE is not bound"));
   let result: T;
   try {
     result = await write();
@@ -237,7 +289,7 @@ export async function withRevokeDrain<T>(
   }
   // `drain: false`: a caller that loops (the cron's folder purge) drains once
   // itself, awaited, instead of floating one drain per write.
-  if (opts.drain !== false) requestDrain(env, ctx);
+  if (opts.drain !== false) await requestDrain(env, ctx);
   return result;
 }
 

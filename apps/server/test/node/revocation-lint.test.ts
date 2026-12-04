@@ -196,6 +196,9 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #2619: GitHub repository visibility (never an artifact DO runtime socket).
   "services/github.ts:patchGithubRepo":
     "updates github_repos visibility and prunes follows (never opens artifact runtime sockets)",
+  // #1499: the folder write right, as SQL: it reads the actor's status and
+  // restriction columns (live, in the commit) and writes nothing.
+  "services/folders.ts:rightFrag": "a read: the actor's live eligibility",
   // #1499: a restore brings a folder and the rows taken with it back; nothing
   // is lost. (Only a restore and the publish of a new page may be listed here.)
   "services/folders.ts:restoreFolder": "a restore brings access back",
@@ -519,17 +522,70 @@ function check(
   return { missing, unguarded };
 }
 
+const CAPTURE = /revoke_outbox|\bcaptureMovedPages\(/;
+
 /**
- * The unit captures who to close (revoke_outbox, or the capture helper)
- * before its first folder-shrinking statement.
+ * Every statement of every `.batch(...)` in the unit, in order, as text: the
+ * argument's array elements, a spread or a bare identifier resolved to the
+ * `const` it names in the unit (an array of statements, or one statement),
+ * so `...capture` counts only when `capture` is built from a capture call
+ * and the batch really holds it. A `.batch(` whose argument cannot be
+ * resolved yields its own text.
+ */
+function batchesOf(body: string): string[][] {
+  const src = ts.createSourceFile("u.ts", body, ts.ScriptTarget.Latest, true);
+  const decls = new Map<string, ts.Expression>();
+  const collect = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer)
+      decls.set(n.name.text, n.initializer);
+    ts.forEachChild(n, collect);
+  };
+  collect(src);
+  const flatten = (e: ts.Expression, seen: Set<string>): string[] => {
+    const x = unwrap(e);
+    if (ts.isArrayLiteralExpression(x))
+      return x.elements.flatMap((el) =>
+        flatten(ts.isSpreadElement(el) ? el.expression : el, seen),
+      );
+    if (ts.isIdentifier(x)) {
+      const d = decls.get(x.text);
+      if (d && !seen.has(x.text)) return flatten(d, new Set([...seen, x.text]));
+    }
+    return [x.getText(src)];
+  };
+  const out: string[][] = [];
+  const visit = (n: ts.Node): void => {
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === "batch" &&
+      n.arguments[0]
+    )
+      out.push(flatten(n.arguments[0], new Set()));
+    ts.forEachChild(n, visit);
+  };
+  visit(src);
+  return out;
+}
+
+/**
+ * The unit captures who to close (revoke_outbox, or the capture helper) in
+ * the SAME batch as its folder-shrinking statements and before the first of
+ * them: a capture that is built but left out of the batch, or sits after the
+ * mutation, fails. Every batch that shrinks must be so ordered, and the unit
+ * must have one.
  */
 function outboxFirst(body: string | undefined): boolean {
   if (body === undefined) return false;
-  const cap = body.search(/revoke_outbox|\bcaptureMovedPages\(|\bcapture\b/);
-  const first = Math.min(
-    ...FOLDER_SHRINK.map((re) => body.search(re)).filter((i) => i >= 0),
+  const shrinking = batchesOf(body).filter((b) =>
+    b.some((st) => FOLDER_SHRINK.some((re) => re.test(st))),
   );
-  return cap >= 0 && cap < first;
+  if (!shrinking.length) return false;
+  return shrinking.every((b) => {
+    const cap = b.findIndex((st) => CAPTURE.test(st));
+    const first = b.findIndex((st) => FOLDER_SHRINK.some((re) => re.test(st)));
+    return cap >= 0 && cap < first;
+  });
 }
 
 describe("revocation lint (P3 T7)", () => {
@@ -712,6 +768,33 @@ describe("revocation lint (P3 T7)", () => {
         ]);
       }`;
     expect(outboxFirst(unitsOf("l.ts", late).get("l.ts:late"))).toBe(false);
+    // A capture constructed but left out of the batch is caught, though its
+    // word comes first in the text.
+    const omitted = `
+      export async function omitted(env: Env, ids: string[]) {
+        const capture = captureMovedPages(env, "artifacts moved", ids);
+        const move = env.DB.prepare("update artifacts set folder_id = null where id = ?");
+        await env.DB.batch([move]);
+        void capture;
+      }`;
+    expect(outboxFirst(unitsOf("o.ts", omitted).get("o.ts:omitted"))).toBe(
+      false,
+    );
+    // Held in the batch (spread of the built capture) and first: accepted.
+    const held = `
+      export async function held(env: Env, ids: string[]) {
+        const capture = captureMovedPages(env, "artifacts moved", ids);
+        const move = env.DB.prepare("update artifacts set folder_id = null where id = ?");
+        await env.DB.batch([...capture, move]);
+      }`;
+    expect(outboxFirst(unitsOf("h.ts", held).get("h.ts:held"))).toBe(true);
+    // A capture in another batch than the mutation does not count.
+    const apart = `
+      export async function apart(env: Env, ids: string[]) {
+        await env.DB.batch([...captureMovedPages(env, "artifacts moved", ids)]);
+        await env.DB.batch([env.DB.prepare("update artifacts set folder_id = null where id = ?")]);
+      }`;
+    expect(outboxFirst(unitsOf("a.ts", apart).get("a.ts:apart"))).toBe(false);
   });
 
   it("finds a shrinking function that skips the guard (self-test)", () => {

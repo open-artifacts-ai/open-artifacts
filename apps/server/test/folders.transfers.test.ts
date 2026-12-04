@@ -245,6 +245,57 @@ describe("a page that leaves a space leaves its folder", () => {
     expect(await outbox("user", gp.id)).toBe(1);
   });
 
+  it("a bulk transfer whose source was restored since the read captures and closes nobody (the gate is per page)", async () => {
+    const gone = await person("bulk-gone");
+    const admin = await person("bulk-adm", "owner");
+    const f = await makeFolder(ON, gone.m, { name: "Bulk gate" });
+    const gp = await person("bulk-grantee");
+    await insertShareRow({
+      resourceId: f.id,
+      granteeId: gp.email,
+      role: "viewer",
+      createdBy: gone.id,
+    });
+    const pages = [await mkPage(gone.id, f.id), await mkPage(gone.id, null)];
+    await env.DB.prepare("update users set status = 'suspended' where id = ?")
+      .bind(gone.id)
+      .run();
+    // Between the read of the departed member's pages and the batch, they are
+    // restored: the guarded update moves no row, so nothing may be captured.
+    let fired = false;
+    const DB = new Proxy(ON.DB, {
+      get(t, k) {
+        if (k === "batch")
+          return async (st: unknown[]) => {
+            if (!fired) {
+              fired = true;
+              await env.DB.prepare(
+                "update users set status = 'active' where id = ?",
+              )
+                .bind(gone.id)
+                .run();
+            }
+            return t.batch(st as never);
+          };
+        const v = Reflect.get(t, k) as unknown;
+        return typeof v === "function"
+          ? (v as (...a: unknown[]) => unknown).bind(t)
+          : v;
+      },
+    });
+    const racing = { ...(ON as object), DB } as unknown as Env;
+    await expect(
+      transferPersonal(racing, admin.m, gone.id, {
+        to: { kind: "user", userId: successor.id },
+      } as never),
+    ).rejects.toBeInstanceOf(ApiError);
+    for (const p of pages) {
+      expect(await pageOf(p)).toMatchObject({ s: gone.id, o: gone.id });
+      expect(await outbox("artifact", p)).toBe(0);
+    }
+    expect(await outbox("user", gp.id)).toBe(0);
+  });
+
   it("transferArtifact captures a former grantee of the old grandparent", async () => {
     const top = await makeFolder(ON, own.m, { name: "Grand" });
     const mid = await makeFolder(ON, own.m, {
@@ -259,9 +310,11 @@ describe("a page that leaves a space leaves its folder", () => {
       createdBy: own.id,
     });
     const p = await mkPage(own.id, mid.id);
-    await transferArtifact(ON, own.m, p, successor.id);
+    const h = held();
+    await transferArtifact(ON, own.m, p, successor.id, h.ctx);
     expect(await outbox("artifact", p)).toBe(1);
     expect(await outbox("user", gp.id)).toBe(1);
+    await h.run();
   });
 
   it("a departed member's transfer clears folder_id and deleted_via, leaves sealed pages, reaches remaining 0; the trashed page restores alone", async () => {

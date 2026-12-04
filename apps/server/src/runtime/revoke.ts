@@ -14,6 +14,25 @@ export const MAX_CLOSE = 50;
 export type TargetResult = { id: string; ok: boolean };
 
 /**
+ * Revokes every OAuth grant (KV, outside D1) one user holds, as outbox work
+ * (kind `grants`): ok when the revocation ran to the end, not ok when it
+ * threw (the entry stays and is tried again). Never throws.
+ */
+export async function revokeGrantsResult(
+  env: Env,
+  userId: string,
+): Promise<TargetResult> {
+  try {
+    const { revokeAllGrants } = await import("../mcp/oauth-api.js");
+    await revokeAllGrants(env, userId);
+    return { id: userId, ok: true };
+  } catch (e) {
+    logError("revoke_grants_failed", e);
+    return { id: userId, ok: false };
+  }
+}
+
+/**
  * Closes the live-data sockets (4403) of each artifact's runtime DO after an
  * access change (share revoked, visibility changed, deleted, member removed).
  * Subscribers reconnect through the shell, which re-checks access. Returns a
