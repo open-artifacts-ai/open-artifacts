@@ -181,13 +181,12 @@ for (const w of [1280, 720, 390]) {
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?${r.query}`);
         // The panel is open on a wide page; on a phone the Comments button opens it.
-        const toggle = page.getByRole("button", { name: /^Comments/ });
-        if (
-          !(await page
-            .getByRole("complementary", { name: "Comments" })
-            .isVisible())
-        )
-          await toggle.click();
+        // On a phone the visible control is "N asks for you" (there is no Comments button).
+        const panel = page.getByRole("complementary", { name: "Comments" });
+        if (w < 600)
+          await page.getByRole("button", { name: /asks? for you$/ }).click();
+        else if (!(await panel.isVisible()))
+          await page.getByRole("button", { name: /^Comments/ }).click();
         // A decided ask folds to one row; open it.
         const folded = page.getByRole("button", {
           name: new RegExp(
@@ -227,4 +226,43 @@ for (const w of [1280, 720, 390]) {
       });
     }
   }
+}
+
+// Change as the eligible decider: the "Something else" row is offered again on an ordinary ask.
+// (Own words: the seeded own-words fixtures offer no Change, and the viewer-matrix mock cannot
+// record own words; the unit test "Change reopens the box..." covers that path.)
+for (const w of [1280, 390]) {
+  test(`decider decides with an option, then Change offers Something else again at ${w}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+    await page.goto(`/a/${ID}?${DEC}`);
+    const panel = page.getByRole("complementary", { name: "Comments" });
+    if (w < 600)
+      await page.getByRole("button", { name: /asks? for you$/ }).click();
+    else if (!(await panel.isVisible()))
+      await page.getByRole("button", { name: /^Comments/ }).click();
+    const card = page
+      .locator("[data-comment]")
+      .filter({
+        has: page.getByText("Which hero image goes on the launch post?", {
+          exact: true,
+        }),
+      })
+      .first();
+    await expect(
+      card.getByRole("button", { name: /Something else/ }),
+    ).toBeEnabled();
+    await card.locator("[data-option]").first().click();
+    await expect(card.locator("[data-ask-answer]")).toContainText(
+      "You decided A",
+    );
+    await expect(
+      card.getByRole("button", { name: /Something else/ }),
+    ).toHaveCount(0);
+    await card.getByRole("button", { name: "Change" }).click();
+    await expect(
+      card.getByRole("button", { name: /Something else/ }),
+    ).toBeEnabled();
+  });
 }
