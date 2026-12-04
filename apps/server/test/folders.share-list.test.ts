@@ -73,15 +73,11 @@ const direct = (pageId: string, email: string, role: "viewer" | "editor") =>
   });
 /** Every inherited entry, a page at a time. */
 async function allInherited(as: Member, pageId: string) {
-  const [row] = await db()
-    .select()
-    .from(artifacts)
-    .where(eq(artifacts.id, pageId));
   const out: InheritedShare[] = [];
   const sizes: number[] = [];
   let cursor: string | undefined;
   for (let i = 0; i < 50; i++) {
-    const r = await inheritedShares(env, as, row as never, cursor);
+    const r = await inheritedShares(env, as, pageId, cursor);
     sizes.push(r.inherited.length);
     out.push(...r.inherited);
     if (!r.nextCursor) return { out, sizes };
@@ -190,7 +186,7 @@ describe("the share list keeps direct and inherited entries apart", () => {
     expect(await listShares(env, owner, p)).toEqual([]);
   });
 
-  it("names no source folder to a viewer who cannot open it (rule 10), per entry", async () => {
+  it("a caller without share authority over the page reads nothing, not even a nameless grant", async () => {
     const hidden = await insertFolder({
       spaceId: owner.id,
       createdBy: owner.id,
@@ -199,28 +195,20 @@ describe("the share list keeps direct and inherited entries apart", () => {
     const p = await pageIn(hidden);
     const h = `sl-h-${tag}@x.com`;
     await grant(hidden, h, "viewer");
-    const asStranger = (await allInherited(stranger, p)).out;
-    expect(asStranger).toHaveLength(1);
-    const body = JSON.stringify(asStranger);
-    expect(asStranger[0]).toMatchObject({ email: h, role: "viewer" });
-    expect(asStranger[0]).not.toHaveProperty("from");
-    expect(body).not.toContain("Hidden plans");
-    expect(body).not.toContain(hidden);
+    await expect(allInherited(stranger, p)).rejects.toMatchObject({
+      code: "not_found",
+    });
     // The owner, who can open it, sees the source.
-    expect((await allInherited(owner, p)).out[0]?.from).toEqual({
-      id: hidden,
-      name: "Hidden plans",
+    expect((await allInherited(owner, p)).out[0]).toMatchObject({
+      email: h,
+      from: { id: hidden, name: "Hidden plans" },
     });
   });
 
   it("a bad cursor is a 400", async () => {
     const f = await insertFolder({ spaceId: owner.id, createdBy: owner.id });
-    const [row] = await db()
-      .select()
-      .from(artifacts)
-      .where(eq(artifacts.id, await pageIn(f)));
     await expect(
-      inheritedShares(env, owner, row as never, "not a cursor!"),
+      inheritedShares(env, owner, await pageIn(f), "not a cursor!"),
     ).rejects.toMatchObject({ code: "bad_request" });
   });
 

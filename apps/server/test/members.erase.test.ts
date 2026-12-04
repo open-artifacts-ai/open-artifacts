@@ -23,6 +23,7 @@ import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
 import {
+  claimErase,
   eraseMember,
   placeholder,
   reviveFromSync,
@@ -31,6 +32,7 @@ import {
 } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
 import { direct, uniq } from "./auth-helpers.js";
+import { hookAfterFirstD1 } from "./d1-hook.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 import { oauthToken } from "./mcp-helpers.js";
@@ -654,7 +656,11 @@ describe("races: each rule is re-checked inside the batch", () => {
 
   it("a sync revive commits first: 409 member_active, nothing wiped", async () => {
     const u = await syncRemoved();
-    const E = racing(() => reviveFromSync(env, u.userId, u.sub, u.email));
+    // Between erase's read of the row and its claim: the first claim wins
+    // for whoever commits first (a revive after it is refused).
+    const E = hookAfterFirstD1(env, async () => {
+      await reviveFromSync(env, u.userId, u.sub, u.email);
+    });
     await expect(
       eraseMember(E, u.userId, await adminMember()),
     ).rejects.toMatchObject({ code: "member_active" });
@@ -667,6 +673,15 @@ describe("races: each rule is re-checked inside the batch", () => {
     expect(await leftovers(u.userId, u.email)).toEqual(ALL);
     expect(await personalName(u.userId)).toBe(u.email.split("@")[0]);
     expect(await erasedAudits(u.userId)).toEqual([]);
+  });
+
+  it("the claim commits first: a sync revive changes nothing, and erase finishes", async () => {
+    const u = await syncRemoved();
+    expect(await claimErase(env, u.userId, 1, "")).toBe(true);
+    expect(await reviveFromSync(env, u.userId, u.sub, u.email)).toBe(false);
+    expect((await userRow(u.userId))?.status).toBe("removed");
+    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    expect((await userRow(u.userId))?.erased_at).toEqual(expect.any(Number));
   });
 
   it("erase commits first: the revive changes nothing, the row stays erased", async () => {

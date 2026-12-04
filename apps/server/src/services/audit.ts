@@ -1097,6 +1097,26 @@ async function enrichEvents(
     }
   }
 
+  // A sealed page's words (memory, #1218) are its owner's alone, as its title
+  // is: its thread is never fetched, so no option label can be emitted.
+  if (askThreads.size > 0) {
+    const ids = [...new Set([...askThreads.values()].map((t) => t.artifactId))];
+    const sealed = new Set<string>();
+    for (const chunk of chunked(ids)) {
+      const { results } = await stmt(
+        env.DB,
+        `select a.id from artifacts a where a.id in (${placeholders(chunk.length)}) and not ${notSealedSql("a")}`,
+      )
+        .bind(...chunk)
+        .all<{ id: string }>();
+      for (const r of results) sealed.add(r.id);
+    }
+    for (const [key, { artifactId }] of [...askThreads])
+      if (sealed.has(artifactId)) {
+        askThreads.delete(key);
+        cache.askThreads.set(key, null);
+      }
+  }
   // Best-effort ask option label lookup from the artifact's DO (never stored in D1).
   if (askThreads.size > 0 && env.ARTIFACT_RUNTIME) {
     await Promise.all(
