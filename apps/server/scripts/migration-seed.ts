@@ -1347,6 +1347,7 @@ export function seedableTables(db: DatabaseSync): string[] {
         !n.startsWith("sqlite_") &&
         !n.startsWith("_cf_") &&
         n !== "d1_migrations" &&
+        n !== "user_word_vector_deletes" && // 0071: filled only by the drain, empty at migration time.
         n !== "user_words_embed_queue" && // 0071 fills the queue from user_words by trigger.
         n !== "user_words_search" && // 0070 populates the keyword index when seeding user_words.
         n !== "legacy_viewer_comments" && // 0054 populates these when seeding shares.

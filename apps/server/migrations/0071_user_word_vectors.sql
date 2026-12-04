@@ -1,12 +1,17 @@
 -- oa:additive-reviewed
--- oa:verify On a populated fixture, user_words_embed_queue holds one row per user_words row and no existing table changes. On an empty one both new tables are empty.
+-- oa:verify On a populated fixture, user_words_embed_queue holds one row per user_words row, the other two new tables are empty and no existing table changes. On an empty one all three are empty.
 CREATE TABLE user_word_vectors (
   vector_id TEXT PRIMARY KEY,
   artifact_id TEXT NOT NULL, comment_id TEXT NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL,
   at TEXT NOT NULL,
   model TEXT NOT NULL,
+  fa TEXT NOT NULL DEFAULT '', ga TEXT NOT NULL DEFAULT '',
   UNIQUE (artifact_id, comment_id, user_id, kind)
 );
+--> statement-breakpoint
+CREATE TABLE user_word_vector_deletes (
+  vector_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
 --> statement-breakpoint
 CREATE TABLE user_words_embed_queue (
   artifact_id TEXT NOT NULL, comment_id TEXT NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL,

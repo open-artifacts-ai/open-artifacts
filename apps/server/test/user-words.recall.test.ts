@@ -26,7 +26,7 @@ import {
   recallMode,
   vectorId,
 } from "../src/services/user-word-recall.js";
-import { fuseRanks } from "../src/services/user-words.js";
+import { fuseRanks, listUserDecisions } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
@@ -150,6 +150,12 @@ const queued = async () =>
   (
     await env.DB.prepare(
       "select count(*) as n from user_words_embed_queue",
+    ).first<{ n: number }>()
+  )?.n;
+const pendingDeletes = async () =>
+  (
+    await env.DB.prepare(
+      "select count(*) as n from user_word_vector_deletes",
     ).first<{ n: number }>()
   )?.n;
 const OPTS = [
@@ -814,11 +820,14 @@ describe("agent filter and overlapping drains", () => {
       await tool(c, "add_comment", { id, body: "Question", ask: ask(["me"]) })
     ).structuredContent as { threadId: string; commentId: string };
     await decide(id, r, { optionId: "wide" });
-    await env.DB.prepare(
-      "update user_words set filter_agent='claude-code', guest_agent='claude-code' where artifact_id=?",
+    // The asking agent is the one the ask was written through, not set by hand.
+    const written = await env.DB.prepare(
+      "select filter_agent as f from user_words where artifact_id=? and kind='decision'",
     )
       .bind(id)
-      .run();
+      .first<{ f: string | null }>();
+    const asker = written?.f as string;
+    expect(asker).toBeTruthy();
     // 100 vectors that sit nearer to the query than the real entry, all from other agents.
     const near = embedText("design hero layout");
     const other = await agentKey("some-other-agent");
@@ -839,13 +848,13 @@ describe("agent filter and overlapping drains", () => {
     const want = await find(c, {
       artifactId: id,
       q: "design",
-      agent: "claude-code",
+      agent: asker,
     });
     expect(want.recall).toBe("hybrid");
     expect(want.entries).toHaveLength(1);
     expect(want.entries[0]?.kind).toBe("decision");
     const asked = index.queries.at(-1)?.filter as Record<string, unknown>;
-    expect(asked.fa).toBe(await agentKey("claude-code"));
+    expect(asked.fa).toBe(await agentKey(asker));
     // The exact D1 filter still decides: another agent name returns nothing.
     const none = await find(c, {
       artifactId: id,
@@ -910,6 +919,239 @@ describe("agent filter and overlapping drains", () => {
     expect(found.entries[0]).toMatchObject({
       text: "bandaids on top of bandaids",
     });
+  });
+
+  it("18b: the newer drain wins after the older one finished: it deletes the vector it replaced", async () => {
+    const id = await pub();
+    const commentId = await say(owner, id, "saffron for the paella");
+    await drain();
+    const v1 = await currentVector(commentId);
+    const thread = await env.DB.prepare(
+      "select thread_id as t from user_words where comment_id=?",
+    )
+      .bind(commentId)
+      .first<{ t: string }>();
+    const edit = await api(
+      app,
+      R.comment(id, thread?.t as string, commentId),
+      owner.cookie,
+      { method: "PATCH", body: { body: "bandaids on top of bandaids" } },
+    );
+    expect(edit.status).toBe(200);
+    let entered = () => {};
+    const parked = new Promise<void>((res) => {
+      entered = res;
+    });
+    let release = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    ai.holdNext = { entered, release: gate };
+    const next = drain();
+    await parked;
+    expect(index.store.has(v1)).toBe(true);
+    release();
+    await next;
+    const v2 = await currentVector(commentId);
+    expect(v2).not.toBe(v1);
+    expect(index.store.has(v2)).toBe(true);
+    expect(index.store.has(v1)).toBe(false);
+    expect(index.deletes.flat()).toContain(v1);
+    expect(await pendingDeletes()).toBe(0);
+  });
+
+  it("19: a comment deleted while an older drain embeds leaves no vector and no row", async () => {
+    const id = await pub();
+    const commentId = await say(owner, id, "saffron for the paella");
+    await drain();
+    const v0 = await currentVector(commentId);
+    const thread = await env.DB.prepare(
+      "select thread_id as t from user_words where comment_id=?",
+    )
+      .bind(commentId)
+      .first<{ t: string }>();
+    const edit = await api(
+      app,
+      R.comment(id, thread?.t as string, commentId),
+      owner.cookie,
+      { method: "PATCH", body: { body: "bandaids on top of bandaids" } },
+    );
+    expect(edit.status).toBe(200);
+    let entered = () => {};
+    const parked = new Promise<void>((res) => {
+      entered = res;
+    });
+    let release = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    ai.holdNext = { entered, release: gate };
+    const old = drain(); // embeds the edited version and parks
+    await parked;
+    const del = await api(
+      app,
+      R.comment(id, thread?.t as string, commentId),
+      owner.cookie,
+      { method: "DELETE" },
+    );
+    expect(del.ok).toBe(true);
+    await drain(); // the cleanup removes v0 and its row
+    expect(index.store.has(v0)).toBe(false);
+    release();
+    await old; // writes the edited vector, finds the entry gone, removes it
+    await drain();
+    const rows = await env.DB.prepare(
+      "select count(*) as n from user_word_vectors where comment_id=?",
+    )
+      .bind(commentId)
+      .first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+    const left = [...index.store.values()].filter(
+      (v) => v.metadata.u === owner.userId && v.metadata.a === id,
+    );
+    expect(left).toHaveLength(0);
+    expect(await pendingDeletes()).toBe(0);
+    expect(await queued()).toBe(0);
+  });
+
+  it("20: a failed index delete is kept and retried on the next tick", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const id = await pub();
+    const commentId = await say(owner, id, "saffron for the paella");
+    await drain();
+    const vid = await currentVector(commentId);
+    const thread = await env.DB.prepare(
+      "select thread_id as t from user_words where comment_id=?",
+    )
+      .bind(commentId)
+      .first<{ t: string }>();
+    await api(
+      app,
+      R.comment(id, thread?.t as string, commentId),
+      owner.cookie,
+      {
+        method: "DELETE",
+      },
+    );
+    index.failWrites = new Error("delete failed");
+    await drain();
+    // D1 forgot the vector, the index still has it, and the id is recorded.
+    expect(index.store.has(vid)).toBe(true);
+    expect(await pendingDeletes()).toBe(1);
+    index.failWrites = null;
+    await drain();
+    expect(index.store.has(vid)).toBe(false);
+    expect(await pendingDeletes()).toBe(0);
+    warn.mockRestore();
+  });
+
+  it("21: a changed asking agent re-embeds the entry with new metadata, on the same vector id", async () => {
+    const id = await pub();
+    const c = await client(owner);
+    const r = (
+      await tool(c, "add_comment", { id, body: "Question", ask: ask(["me"]) })
+    ).structuredContent as { threadId: string; commentId: string };
+    await decide(id, r, { optionId: "wide" });
+    await drain();
+    const entry = await env.DB.prepare(
+      "select comment_id as c from user_words where artifact_id=? and kind='decision'",
+    )
+      .bind(id)
+      .first<{ c: string }>();
+    const vid = await currentVector(entry?.c as string);
+    await drain();
+    const before = ai.documents().length;
+    await drain();
+    expect(ai.documents().length).toBe(before); // unchanged: no new embedding
+    await env.DB.prepare(
+      "update user_words set filter_agent='renamed-agent', guest_agent='renamed-guest' where artifact_id=? and kind='decision'",
+    )
+      .bind(id)
+      .run();
+    await env.DB.prepare(
+      "insert or ignore into user_words_embed_queue(artifact_id,comment_id,user_id,kind) values(?,?,?,'decision')",
+    )
+      .bind(id, entry?.c, owner.userId)
+      .run();
+    await drain();
+    expect(ai.documents().length).toBe(before + 1);
+    expect(await currentVector(entry?.c as string)).toBe(vid);
+    expect(index.store.get(vid)?.metadata).toMatchObject({
+      fa: await agentKey("renamed-agent"),
+      ga: await agentKey("renamed-guest"),
+    });
+    const row = await env.DB.prepare(
+      "select fa, ga from user_word_vectors where vector_id=?",
+    )
+      .bind(vid)
+      .first<{ fa: string; ga: string }>();
+    expect(row).toEqual({
+      fa: await agentKey("renamed-agent"),
+      ga: await agentKey("renamed-guest"),
+    });
+    const hit = await find(c, {
+      artifactId: id,
+      q: "design",
+      agent: "renamed-agent",
+    });
+    expect(hit.entries).toHaveLength(1);
+    expect(index.queries.at(-1)?.filter?.fa).toBe(
+      await agentKey("renamed-agent"),
+    );
+  });
+
+  it("22: a guest caller filters by the guest-visible agent (ga)", async () => {
+    // A guest cannot connect an agent (index.ts), so the entry is written
+    // while a member and the real service is then called as a guest.
+    const person = await mk("rc-guest");
+    const id = (
+      await publish(
+        E,
+        person.member,
+        {
+          title: "doc",
+          format: "html",
+          content: "<p>hello</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    const c = await client(person);
+    const r = (
+      await tool(c, "add_comment", { id, body: "Question", ask: ask(["me"]) })
+    ).structuredContent as { threadId: string; commentId: string };
+    const done = await api(
+      app,
+      R.commentAnswer(id, r.threadId, r.commentId),
+      person.cookie,
+      { method: "POST", body: { optionId: "wide" } },
+    );
+    expect(done.status).toBe(200);
+    const stored = await env.DB.prepare(
+      "select guest_agent as g from user_words where artifact_id=? and kind='decision'",
+    )
+      .bind(id)
+      .first<{ g: string | null }>();
+    const name = stored?.g as string;
+    expect(name).toBeTruthy();
+    await drain();
+    await env.DB.prepare("update users set role = 'guest' where id = ?")
+      .bind(person.userId)
+      .run();
+    const user = (await getUser(E, person.userId)) as Member;
+    const got = await listUserDecisions(bound(), { kind: "user", user }, null, {
+      artifactId: id,
+      q: "design",
+      agent: name,
+    } as never);
+    expect(got.recall).toBe("hybrid");
+    expect(got.entries).toHaveLength(1);
+    const asked = index.queries.at(-1)?.filter as Record<string, unknown>;
+    expect(asked.ga).toBe(await agentKey(name));
+    expect(asked.fa).toBeUndefined();
   });
 });
 

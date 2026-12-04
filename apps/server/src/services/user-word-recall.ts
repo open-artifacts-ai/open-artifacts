@@ -196,6 +196,8 @@ type QueueRow = {
   guest_agent: string | null;
   vector_id: string | null;
   vat: string | null;
+  vfa: string | null;
+  vga: string | null;
 };
 
 const KEY_JOIN = (t: string) =>
@@ -241,6 +243,41 @@ async function embedRows(
   return { vectors, failed };
 }
 
+/** Pending deletes handled per call, so a long backlog cannot stall a tick. */
+const DELETE_BATCH = 100;
+
+/**
+ * Vector ids waiting to be removed from the index. A drain records an id here
+ * in D1 in the same batch that decides it is an orphan, then deletes it from
+ * the index; a failed index call leaves the row, and the next tick retries.
+ * An id the vectors table points at again is never deleted. Never throws.
+ */
+async function flushDeletes(
+  env: Env,
+  index: NonNullable<Env["RECALL_INDEX"]>,
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      "delete from user_word_vector_deletes where vector_id in (select vector_id from user_word_vectors)",
+    ).run();
+    const { results } = await env.DB.prepare(
+      `select vector_id from user_word_vector_deletes order by vector_id limit ${DELETE_BATCH}`,
+    ).all<{ vector_id: string }>();
+    if (!results.length) return;
+    const ids = results.map((r) => r.vector_id);
+    await index.deleteByIds(ids);
+    await env.DB.batch(
+      ids.map((id) =>
+        env.DB.prepare(
+          "delete from user_word_vector_deletes where vector_id=?",
+        ).bind(id),
+      ),
+    );
+  } catch (e) {
+    logWarn("user_words_vector_delete_failed", e);
+  }
+}
+
 /**
  * The queue is filled by triggers on user_words (insert and delete, so a
  * rewrite, an edit, a deletion and an FK cascade all land here). Each tick
@@ -260,10 +297,11 @@ export async function embedUserWords(
   if (!index) return;
   try {
     if ((await recallPausedUntil(env, now)) !== null) return;
+    await flushDeletes(env, index);
     for (let n = 0; n < BATCHES_PER_TICK; n++) {
       const { results } = await env.DB.prepare(
         `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at,
-          w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.at as vat
+          w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.at as vat, v.fa as vfa, v.ga as vga
          from user_words_embed_queue q
          left join user_words w on ${KEY_JOIN("w")}
          left join user_word_vectors v on ${KEY_JOIN("v")}
@@ -273,24 +311,34 @@ export async function embedUserWords(
       if (!results.length) return;
       const gone = results.filter((r) => r.at === null && r.vector_id);
       if (gone.length) {
-        try {
-          await index.deleteByIds(gone.map((r) => r.vector_id as string));
-        } catch (e) {
-          await pauseRecall(env, now);
-          logWarn("user_words_embed_paused", e, { why: "index_write" });
-          return;
-        }
         await env.DB.batch(
-          gone.map((r) =>
+          gone.flatMap((r) => [
+            env.DB.prepare(
+              "insert or ignore into user_word_vector_deletes(vector_id) values(?)",
+            ).bind(r.vector_id),
             env.DB.prepare(
               "delete from user_word_vectors where vector_id=?",
             ).bind(r.vector_id),
-          ),
+          ]),
         );
+        await flushDeletes(env, index);
       }
-      const stale = results.filter(
-        (r) => r.at !== null && r.guest_text !== null && r.vat !== r.at,
+      // A vector is current when its version and both agent keys match.
+      const keys = new Map<QueueRow, { fa: string; ga: string }>();
+      await Promise.all(
+        results
+          .filter((r) => r.at !== null && r.guest_text !== null)
+          .map(async (r) =>
+            keys.set(r, {
+              fa: await agentKey(r.filter_agent),
+              ga: await agentKey(r.guest_agent),
+            }),
+          ),
       );
+      const stale = results.filter((r) => {
+        const k = keys.get(r);
+        return !!k && (r.vat !== r.at || r.vfa !== k.fa || r.vga !== k.ga);
+      });
       let failed: QueueRow[] = [];
       if (stale.length) {
         let embedded: Awaited<ReturnType<typeof embedRows>>;
@@ -314,10 +362,8 @@ export async function embedUserWords(
               ),
             ),
           );
-          const [fa, ga] = await Promise.all([
-            Promise.all(ok.map((r) => agentKey(r.filter_agent))),
-            Promise.all(ok.map((r) => agentKey(r.guest_agent))),
-          ]);
+          const fa = ok.map((r) => (keys.get(r) as { fa: string }).fa);
+          const ga = ok.map((r) => (keys.get(r) as { ga: string }).ga);
           try {
             await index.upsert(
               ok.map((r, i) => ({
@@ -338,47 +384,39 @@ export async function embedUserWords(
             logWarn("user_words_embed_paused", e, { why: "index_write" });
             return;
           }
-          // One row per key holds the current vector id. A drain of an older
-          // version never replaces a newer one. In one batch: read the row,
-          // compare-and-set it, read it again, so a lost race is detected and
-          // the vector it replaced is known.
+          // One row per key holds the current vector id, and only a live
+          // entry at this version may take it: the row must still exist in
+          // user_words with this at. A drain of an older version never
+          // replaces a newer one. In one batch, every id that turns out to be
+          // an orphan is recorded for deletion: the vector this one replaces
+          // (when it wins) and this one (when it loses or the entry is gone).
           const keyOf = (r: QueueRow) =>
             [r.artifact_id, r.comment_id, r.user_id, r.kind] as const;
-          const readRow = (r: QueueRow) =>
-            env.DB.prepare(
-              "select vector_id from user_word_vectors where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4",
-            ).bind(...keyOf(r));
-          const done = await env.DB.batch<{ vector_id: string }>(
+          const LIVE = (at: string) =>
+            `exists (select 1 from user_words w where w.artifact_id=?2 and w.comment_id=?3 and w.user_id=?4 and w.kind=?5 and w.at=${at})`;
+          await env.DB.batch(
             ok.flatMap((r, i) => [
-              readRow(r),
               env.DB.prepare(
-                `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model)
-                 values(?1,?2,?3,?4,?5,?6,?7)
+                `insert or ignore into user_word_vector_deletes(vector_id)
+                 select v.vector_id from user_word_vectors v
+                 where v.artifact_id=?2 and v.comment_id=?3 and v.user_id=?4 and v.kind=?5
+                 and v.vector_id<>?1 and v.at<=?6 and ${LIVE("?6")}`,
+              ).bind(ids[i], ...keyOf(r), r.at),
+              env.DB.prepare(
+                `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model,fa,ga)
+                 select ?1,?2,?3,?4,?5,?6,?7,?8,?9
+                 where ${LIVE("?6")}
                  on conflict(artifact_id,comment_id,user_id,kind) do update
-                 set vector_id=excluded.vector_id, at=excluded.at, model=excluded.model
+                 set vector_id=excluded.vector_id, at=excluded.at, model=excluded.model, fa=excluded.fa, ga=excluded.ga
                  where excluded.at >= user_word_vectors.at`,
-              ).bind(ids[i], ...keyOf(r), r.at, RECALL_MODEL),
-              readRow(r),
+              ).bind(ids[i], ...keyOf(r), r.at, RECALL_MODEL, fa[i], ga[i]),
+              env.DB.prepare(
+                `insert or ignore into user_word_vector_deletes(vector_id)
+                 select ?1 where not exists (select 1 from user_word_vectors where vector_id=?1)`,
+              ).bind(ids[i]),
             ]),
           );
-          const orphans = new Set<string>();
-          ok.forEach((r, i) => {
-            const before = done[i * 3]?.results[0]?.vector_id;
-            const after = done[i * 3 + 2]?.results[0]?.vector_id;
-            // Lost to a newer version: delete the vector just written.
-            if (after !== ids[i]) orphans.add(ids[i] as string);
-            // Won: delete the older vector it replaced.
-            else if (before && before !== ids[i]) orphans.add(before);
-          });
-          if (orphans.size) {
-            try {
-              await index.deleteByIds([...orphans]);
-            } catch (e) {
-              await pauseRecall(env, now);
-              logWarn("user_words_embed_paused", e, { why: "index_write" });
-              return;
-            }
-          }
+          await flushDeletes(env, index);
         }
       }
       const park = failed.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS);
