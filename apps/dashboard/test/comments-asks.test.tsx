@@ -966,10 +966,16 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
-    expect(
-      await within(c).findByText("Sam decides; you can weigh in"),
-    ).toBeInTheDocument();
-    expect(within(c).getByText("Sam weighs in")).toBeInTheDocument();
+    // One who-decides line: your own user chose Sam, so no second "decides" row.
+    await waitFor(() =>
+      expect(
+        c
+          .querySelector("[data-ask-chosen]")
+          ?.textContent?.replace(/\u00a0/g, " "),
+      ).toMatch(/You asked Sam to decide$/),
+    );
+    expect(within(c).queryByText(/decides/)).toBeNull();
+    expect(within(c).getByText("You weigh in")).toBeInTheDocument();
     expect(within(c).queryByText("You decide")).toBeNull();
     expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
   });
@@ -1102,6 +1108,44 @@ describe("#2381 deciders on the card", () => {
         },
         "Your Codex asked Sam to decide",
       ],
+      [
+        "asker's own user, linked Codex",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: {
+            ...myClaude,
+            name: "Atlas",
+            product: "Codex",
+            linked: true,
+          },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Codex asked Sam to decide",
+      ],
+      [
+        "asker's own user, unlinked Codex (no product)",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: { ...myClaude, name: "Codex", linked: false },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Codex asked Sam to decide",
+      ],
+      [
+        "asker's own user, unknown agent",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: { ...myClaude, name: "Agent", linked: false },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your agent asked Sam to decide",
+      ],
     ];
     for (const [who, over, line] of cases) {
       serveThreads(() => [askThread({}, over)]);
@@ -1123,6 +1167,15 @@ describe("#2381 deciders on the card", () => {
         box.textContent?.replace(/\u00a0/g, " ")?.endsWith(line),
         who,
       ).toBe(true);
+      // Exactly one who-decides line per viewer, then the weigh-in span.
+      const rows = [...c.querySelectorAll("[data-ask-decider] > span")].filter(
+        (e) => !e.hasAttribute("data-ask-weighers"),
+      );
+      expect(rows, who).toHaveLength(1);
+      expect(
+        c.querySelector("[data-ask-decider]")?.textContent,
+        who,
+      ).not.toMatch(/decides/);
       expect(
         within(c).queryByRole("button", { name: "I'll decide this" }),
         who,

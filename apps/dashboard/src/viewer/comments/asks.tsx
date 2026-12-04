@@ -207,11 +207,27 @@ export const factProblemLine = (
 export const HELD_AFTER_MS = 30_000;
 
 /** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
-/** "Claude" for a Claude agent (or one with no product), else its product ("Codex") or kind token. */
-function ownAgentLabel(a: { product?: string; appKind?: string }): string {
+/**
+ * #3801: how the chosen-decider line names the asker's own agent. The card
+ * header names an agent by its `name` (the server's agentFace: the bus name,
+ * the client's own name, or "Agent" when nothing is known), so this uses the
+ * same name; a known product ("Claude Code", "Codex") wins so the line reads
+ * "Your Claude" or "Your Codex" like the mock.
+ */
+function ownAgentLabel(a: {
+  name?: string;
+  product?: string;
+  appKind?: string;
+}): string {
   const product = (a.product ?? a.appKind ?? "").trim();
-  if (!product || /^claude/i.test(product)) return "Claude";
-  return product.split(/\s+/)[0] ?? "Claude";
+  if (product)
+    return /^claude/i.test(product)
+      ? "Claude"
+      : (product.split(/\s+/)[0] ?? "");
+  const name = (a.name ?? "").trim().replace(/^your\s+/i, "");
+  if (/\bclaude\b/i.test(name)) return "Claude";
+  // The header's neutral name is "Agent"; the line reads "Your agent".
+  return !name || /^agent$/i.test(name) ? "agent" : name;
 }
 
 function busyDuration(
@@ -1430,7 +1446,7 @@ export function AskBlock({
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
-  const deciderLine =
+  const deciderLine0 =
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
       : null;
@@ -1446,13 +1462,20 @@ export function AskBlock({
     : "";
   const viewerDecides = !!decider?.me || ask.role === "decide";
   const chosenLine =
-    chosenBy && decider && !risky && (deciderLine || viewerDecides)
+    chosenBy && decider && !risky && (deciderLine0 || viewerDecides)
       ? chosenWho
       : null;
+  // One who-decides line: the chosen line replaces the plain one (the mock).
+  const deciderLine = chosenLine ? null : deciderLine0;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
+  // With the chosen line the viewer is named in the weigh-in span, as in the
+  // mock ("You and Priya weigh in"); without it the deciderLine says so.
   const weighers = ask.to
     .filter(
-      (p) => p.kind !== "agent" && p.id !== decider?.id && !(weighing && p.me),
+      (p) =>
+        p.kind !== "agent" &&
+        p.id !== decider?.id &&
+        !(weighing && p.me && !chosenLine),
     )
     .sort((x, y) => Number(y.me) - Number(x.me));
   const names = weighers.map((p) => (p.me ? "You" : p.name));

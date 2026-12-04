@@ -47,12 +47,10 @@ for (const w of [1280, 390]) {
           .locator("[data-comment]")
           .filter({ has: page.getByText(s.q, { exact: true }) });
         await card.scrollIntoViewIfNeeded();
-        // The shipped words stay; the who-chose line sits under them.
-        if (!s.decider) {
-          await expect(card.locator("[data-ask-decider]")).toContainText(
-            "Sam Rivera decides; you can weigh in",
-          );
-        }
+        // One who-decides line (the mock): the chosen line replaces "<name> decides".
+        await expect(card.locator("[data-ask-decider]")).not.toContainText(
+          /decides/,
+        );
         await expect(
           card.locator("[data-ask-chosen] > span").last(),
         ).toHaveText(s.chose);
@@ -73,7 +71,7 @@ for (const w of [1280, 390]) {
         expect(face.top).toBeGreaterThanOrEqual(text.top - 1);
         expect(face.bottom).toBeLessThanOrEqual(text.bottom + 1);
         expect(face.right).toBeLessThanOrEqual(text.left + 1);
-        // Order in the box: decides, who chose, then who weighs in.
+        // Order in the box: the one who-decides line, then who weighs in.
         const rows = await card
           .locator("[data-ask-decider] > span")
           .evaluateAll((els) =>
@@ -85,9 +83,7 @@ for (const w of [1280, 390]) {
                   : "decides",
             ),
           );
-        if (!s.decider) {
-          expect(rows.indexOf("decides")).toBeLessThan(rows.indexOf("chosen"));
-        }
+        expect(rows.filter((r) => r !== "weighers")).toEqual(["chosen"]);
         // "I'll decide this" is a quiet link AFTER the options, never above.
         const link = card.getByRole("button", { name: "I'll decide this" });
         if (s.takeBack) {
