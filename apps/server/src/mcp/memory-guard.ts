@@ -36,16 +36,22 @@ export type MemoryPredicate = {
   isMemoryFolder(env: unknown, id: string): Promise<boolean>;
 };
 
-/** MCP write tools. `targets` are input field names holding an artifact id. */
+/** MCP write tools. `targets` are input field paths (dotted for nested
+ * fields) holding an artifact id. */
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
   publish_artifact: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
   restore_version: { targets: ["id"] },
   edit_doc: { targets: ["id"] },
-  // Also refused by the sealed-folder rule for every caller.
+  // Also refused by the sealed-folder rule for every caller; this table is the
+  // memory layer on top.
   share_artifact: { targets: ["id"] },
+  // Also refused by the sealed-folder rule for every caller; this table is the
+  // memory layer on top.
   unshare_artifact: { targets: ["id"] },
+  // Also refused by the sealed-folder rule for every caller; this table is the
+  // memory layer on top.
   set_visibility: { targets: ["id"] },
   delete_artifact: { targets: ["id"] },
   undelete_artifact: { targets: ["id"] },
@@ -53,8 +59,12 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   artifact_data_update: { targets: ["id"] },
   artifact_data_delete: { targets: ["id"] },
   post_chat: { targets: ["id"] },
-  add_comment: { targets: ["id"] },
+  // `ask.replaces.artifactId` is a second artifact: the cross-page replace
+  // withdraws the card there, which writes to it.
+  add_comment: { targets: ["id", "ask.replaces.artifactId"] },
   resolve_comment: { targets: ["id"] },
+  // `replacedBy.artifactId` is only read (checkCrossReplace); see
+  // IGNORED_ID_FIELDS in the classify test.
   withdraw_ask: { targets: ["id"] },
   edit_comment: { targets: ["id"] },
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
@@ -68,6 +78,8 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
 const ID = ["param.id"] as const;
 const SIGNED_PUT =
   "signed reservation PUT; the POST that reserves it is guarded";
+const BULK_MEMBER =
+  "bulk, names no artifact id; the sealed-folder rule (folders slice 1) must leave sealed folders out";
 const READ_SHAPED = "read-shaped POST; writes nothing";
 
 /**
@@ -80,10 +92,13 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts": {
     exempt: "create mode; an existing id is refused (not_reserved)",
   },
+  // Settings, visibility and sharing changes: also refused by the sealed-folder
+  // rule for every caller; this table is the memory layer on top.
   "PATCH /api/v1/artifacts/:id": { targets: ID },
   "DELETE /api/v1/artifacts/:id": { targets: ID },
   "POST /api/v1/artifacts/:id/undelete": { targets: ID },
-  // Move: also refused by the sealed-folder rule for every caller.
+  // Move: also refused by the sealed-folder rule for every caller; this table
+  // is the memory layer on top.
   "POST /api/v1/artifacts/:id/move": { targets: ID },
   "POST /api/v1/artifacts/:id/transfer": { targets: ID },
   // The source is the named artifact; a copy out of memory is a write of it.
@@ -92,8 +107,10 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/versions/:v/restore": { targets: ID },
   "PUT /api/v1/artifacts/:id/versions/:v/text": { targets: ID },
   "PUT /api/v1/artifacts/:id/thumbnail": { targets: ID },
-  // Share: also refused by the sealed-folder rule for every caller.
+  // Share: also refused by the sealed-folder rule for every caller; this table
+  // is the memory layer on top.
   "PUT /api/v1/artifacts/:id/shares": { targets: ID },
+  // Same note as the shares PUT above.
   "DELETE /api/v1/artifacts/:id/shares/:email": { targets: ID },
   "POST /api/v1/artifacts/:id/pictures": { targets: ID },
   "PUT /api/v1/artifacts/:id/pictures/:pictureId": { exempt: SIGNED_PUT },
@@ -112,6 +129,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/artifacts/:id/storage/:key": { targets: ID },
   "PUT /api/v1/artifacts/:id/ask-slots/:key": { targets: ID },
   "DELETE /api/v1/artifacts/:id/ask-slots/:key": { targets: ID },
+  // The REST comment bodies take no `ask` (MCP only), so no nested target.
   "POST /api/v1/artifacts/:id/comments": { targets: ID },
   "POST /api/v1/artifacts/:id/chat/pictures": { targets: ID },
   "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId": {
@@ -145,7 +163,31 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
     targets: ID,
   },
+  // Bulk member routes: they name a member, not an artifact id, yet can move or
+  // delete that member's artifacts. Until folders slice 1, nothing here keeps a
+  // memory item out of them; the sealed-folder SQL in transferPersonal and the
+  // erase path must leave sealed folders out (folders share-row design).
+  "POST /api/v1/members/:id/transfer": {
+    exempt: BULK_MEMBER + "; rewrites owner and space of personal artifacts",
+  },
+  "POST /api/v1/members/:id/erase": {
+    exempt: BULK_MEMBER + "; deletes the member's personal artifacts",
+  },
+  "DELETE /api/v1/members/:id": {
+    exempt: BULK_MEMBER + "; only drops the member's shares on others' pages",
+  },
 };
+
+/** Walk a dotted path through plain objects; undefined when it breaks. */
+function valueAt(root: unknown, path: string): unknown {
+  let v = root;
+  for (const k of path.split(".")) {
+    if (typeof v !== "object" || v === null || !Object.hasOwn(v, k))
+      return undefined;
+    v = (v as Record<string, unknown>)[k];
+  }
+  return v;
+}
 
 export type MemoryCallArgs = {
   /** Route path params (kind "route"). */
@@ -174,9 +216,9 @@ export function memoryTargets(
   const ids: string[] = [];
   for (const t of entry.targets) {
     let v: unknown;
-    if (kind === "tool") v = args.input?.[t];
+    if (kind === "tool") v = valueAt(args.input, t);
     else if (t.startsWith("param.")) v = args.params?.[t.slice(6)];
-    else if (t.startsWith("body.")) v = args.body?.[t.slice(5)];
+    else if (t.startsWith("body.")) v = valueAt(args.body, t.slice(5));
     if (typeof v === "string" && v !== "" && !ids.includes(v)) ids.push(v);
   }
   return ids;

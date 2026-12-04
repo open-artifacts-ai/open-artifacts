@@ -11,16 +11,69 @@ import {
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
 
-const shapeOf = (name: string): Record<string, unknown> => {
-  const def = TOOL_DEFS.find((d) => d.name === name);
-  // biome-ignore lint/suspicious/noExplicitAny: zod object shape
-  return (def?.inputSchema as any)?.shape ?? {};
+// biome-ignore lint/suspicious/noExplicitAny: zod internals
+type Z = any;
+
+const schemaOf = (name: string): Z =>
+  TOOL_DEFS.find((d) => d.name === name)?.inputSchema;
+
+const shapeOf = (name: string): Record<string, unknown> =>
+  schemaOf(name)?.shape ?? {};
+
+/** The object shapes a schema can be at one level: unwraps optional, nullable and unions. */
+const objectsIn = (schema: Z): Z[] => {
+  if (!schema) return [];
+  const def = schema.def ?? {};
+  if (schema.shape) return [schema];
+  if (def.innerType) return objectsIn(def.innerType);
+  if (def.in) return objectsIn(def.in);
+  if (Array.isArray(def.options)) return def.options.flatMap(objectsIn);
+  if (def.element) return objectsIn(def.element);
+  return [];
+};
+
+/** True when a dotted path resolves through the schema (through optional or union wrappers). */
+const pathInSchema = (schema: Z, path: string): boolean => {
+  const [head, ...rest] = path.split(".");
+  return objectsIn(schema).some((o) => {
+    const field = o.shape[head as string];
+    if (!field) return false;
+    return rest.length === 0 || pathInSchema(field, rest.join("."));
+  });
+};
+
+/** Every id-like key (id, *artifactId) in a tool's input shape, as a dotted path. */
+const idPaths = (schema: Z, prefix = "", depth = 0): string[] => {
+  if (depth > 6) return [];
+  const out: string[] = [];
+  for (const o of objectsIn(schema))
+    for (const [k, field] of Object.entries<Z>(o.shape)) {
+      const path = prefix ? `${prefix}.${k}` : k;
+      if (/^id$|artifactId$/i.test(k)) out.push(path);
+      out.push(...idPaths(field, path, depth + 1));
+    }
+  return [...new Set(out)];
+};
+
+/** Id-like input fields that name no artifact the tool writes, with the reason. */
+const IGNORED_ID_FIELDS: Record<string, string> = {
+  "add_comment.ask.options.id": "the id of an answer option, not an artifact",
+  "withdraw_ask.replacedBy.artifactId":
+    "only read by checkCrossReplace, which verifies the replacing card; nothing is written there",
 };
 
 /** Write routes that can touch an artifact: under /artifacts or /uploads. */
+/** Bulk member routes rewrite or delete artifacts without naming one. */
+const BULK_MEMBER_ROUTES = [
+  "POST /api/v1/members/:id/transfer",
+  "POST /api/v1/members/:id/erase",
+  "DELETE /api/v1/members/:id",
+];
+
 const touchesArtifact = (key: string): boolean => {
   const [method, path = ""] = key.split(" ");
   if (method === "GET" || method === "HEAD") return false;
+  if (BULK_MEMBER_ROUTES.includes(key)) return true;
   return (
     path === "/api/v1/artifacts" ||
     path.startsWith("/api/v1/artifacts/:id") ||
@@ -54,9 +107,27 @@ describe("memory guard tool classification (#1218)", () => {
       if ("exempt" in e) continue;
       expect(e.targets.length, name).toBeGreaterThan(0);
       for (const t of e.targets)
-        if (!(t in shapeOf(name))) bad.push(`${name}.${t}`);
+        if (!pathInSchema(schemaOf(name), t)) bad.push(`${name}.${t}`);
     }
     expect(bad).toEqual([]);
+  });
+
+  // The reverse check: a new id-like field on a write tool must be a target or
+  // carry a reason it is not one.
+  it("every id-like input field of a classified tool is a target or ignored with a reason", () => {
+    const missing: string[] = [];
+    const used = new Set<string>();
+    for (const [name, e] of Object.entries(MEMORY_GUARD_TOOLS)) {
+      const targets = "targets" in e ? e.targets : [];
+      for (const p of idPaths(schemaOf(name))) {
+        const key = `${name}.${p}`;
+        if (targets.includes(p)) continue;
+        if (key in IGNORED_ID_FIELDS) used.add(key);
+        else if (!("exempt" in e)) missing.push(key);
+      }
+    }
+    expect(missing).toEqual([]);
+    expect([...used].sort()).toEqual(Object.keys(IGNORED_ID_FIELDS).sort());
   });
 
   it("every exempt entry gives a reason", () => {
@@ -86,6 +157,11 @@ describe("memory guard tool classification (#1218)", () => {
   });
 });
 
+/** The body schema of each body-targeted route; a body target with no entry fails. */
+const BODY_SCHEMAS: Record<string, Z> = {
+  "POST /api/v1/uploads": schemaOf("create_upload"),
+};
+
 describe("memory guard route classification (#1218)", () => {
   it("every write route that can touch an artifact is classified", () => {
     const unclassified = Object.keys(ROUTE_POLICY).filter(
@@ -112,8 +188,8 @@ describe("memory guard route classification (#1218)", () => {
           if (!path.split("/").includes(`:${t.slice(6)}`))
             bad.push(`${key} ${t}`);
         } else if (t.startsWith("body.")) {
-          // The only body-targeted route is the upload reservation.
-          if (!(t.slice(5) in shapeOf("create_upload")))
+          const schema = BODY_SCHEMAS[key];
+          if (!schema || !pathInSchema(schema, t.slice(5)))
             bad.push(`${key} ${t}`);
         } else bad.push(`${key} ${t}`);
       }
@@ -135,8 +211,18 @@ describe("memory guard route classification (#1218)", () => {
       "POST /api/v1/artifacts/:id/move",
       "PUT /api/v1/artifacts/:id/shares",
       "POST /api/v1/uploads",
+      "PATCH /api/v1/artifacts/:id",
     ])
       expect(MEMORY_GUARD_ROUTES[k], k).toHaveProperty("targets");
+  });
+});
+
+describe("bulk member routes (#1218)", () => {
+  it("are classified, exempt with a sealed-folder reason", () => {
+    for (const k of BULK_MEMBER_ROUTES) {
+      expect(k in ROUTE_POLICY, k).toBe(true);
+      expect(MEMORY_GUARD_ROUTES[k], k).toHaveProperty("exempt");
+    }
   });
 });
 
@@ -169,6 +255,27 @@ describe("memoryTargets (#1218)", () => {
       memoryTargets("tool", "place_ask", {
         input: { id: "A1", homeArtifactId: "A1" },
       }),
+    ).toEqual(["A1"]);
+  });
+  it("tool with a nested field path", () => {
+    expect(
+      memoryTargets("tool", "add_comment", {
+        input: {
+          id: "A1",
+          ask: {
+            replaces: { artifactId: "M1", threadId: "t", commentId: "c" },
+          },
+        },
+      }),
+    ).toEqual(["A1", "M1"]);
+    // The same-page string form of `replaces` names no second artifact.
+    expect(
+      memoryTargets("tool", "add_comment", {
+        input: { id: "A1", ask: { replaces: "c1" } },
+      }),
+    ).toEqual(["A1"]);
+    expect(
+      memoryTargets("tool", "add_comment", { input: { id: "A1", ask: null } }),
     ).toEqual(["A1"]);
   });
   it("route param", () => {
