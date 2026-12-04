@@ -363,6 +363,13 @@ export const CAPPED_WRITES: readonly string[] = [
   "POST /api/v1/artifacts/:id/comments/:threadId/replies",
 ];
 
+/** Additional middleware exceptions for a guest cap with per-share authorization. */
+export const GUEST_CAPPED_WRITES = [
+  ...CAPPED_WRITES,
+  "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
+];
+
 /**
  * Whether `who` passes an instance route's guard (`{ org }` or `{ user }`)
  * and every rule after it (#839: probes now run past the CSRF check): a

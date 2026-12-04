@@ -11648,8 +11648,9 @@ export class BusHub extends DurableObject<Env> {
         ? "answer"
         : n.kind === "comment" && n.target?.kind === "mention"
           ? "mention"
-          : n.kind === "comment" &&
-              (n.target?.kind === "asker" || n.target?.kind === "reply")
+          : n.kind === "ask_weighed_in" ||
+              (n.kind === "comment" &&
+                (n.target?.kind === "asker" || n.target?.kind === "reply"))
             ? "reply"
             : null;
     if (kind === null) {
@@ -11702,6 +11703,7 @@ export class BusHub extends DurableObject<Env> {
       if (
         n.toIdentity === undefined &&
         (n.kind === "ask_answered" ||
+          n.kind === "ask_weighed_in" ||
           n.kind === "ask_later" ||
           n.kind === "ask_passed") &&
         one(

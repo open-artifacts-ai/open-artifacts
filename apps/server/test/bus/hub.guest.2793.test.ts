@@ -370,6 +370,7 @@ describe("what reaches a guest (#2793 S3b)", () => {
 
   it.each([
     ["ask_answered", {}, "answer"],
+    ["ask_weighed_in", {}, "reply"],
     ["comment", { target: { kind: "mention", key: "k" } }, "mention"],
     ["comment", { target: { kind: "asker", key: "k" } }, "reply"],
     ["comment", { target: { kind: "reply", key: "k" } }, "reply"],

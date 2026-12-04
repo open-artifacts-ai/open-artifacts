@@ -17,6 +17,7 @@ export const THREAD_REPLY_NOTICES_MAX = 20;
 export const COMMENTS_MAX_TOTAL = 5000;
 /** GET: most body bytes across the threads returned (a DO RPC answer is capped near 32 MiB). */
 export const COMMENTS_MAX_BYTES = 4 * 1024 * 1024;
+export const GUEST_EDIT_MS = 15 * 60_000;
 export type CommentStatus = "open" | "resolved";
 
 /** The name a signed-out commenter shows: controls stripped, at most 50 characters; blank is "Guest". */

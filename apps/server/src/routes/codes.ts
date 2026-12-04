@@ -9,9 +9,13 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
-import { HTTPException } from "hono/http-exception";
 import { logAuth } from "../auth/audit.js";
 import { callerOf, capOfCaller } from "../auth/authz.js";
+import {
+  type CodeIntent,
+  matchesLink,
+  sameCodeIntent,
+} from "../auth/code-intent.js";
 import {
   codesKey,
   deliverCode,
@@ -22,7 +26,7 @@ import {
   takeRequestSlot,
   verifyCode,
 } from "../auth/codes.js";
-import { authConfig } from "../auth/config.js";
+import { authConfig, type IdentityProvider } from "../auth/config.js";
 import { safeNext } from "../auth/oidc.js";
 import { sessionCookie, signSession } from "../auth/session.js";
 import { requireTurnstile } from "../auth/turnstile.js";
@@ -41,7 +45,7 @@ import {
 } from "../services/seat-limit.js";
 import {
   getUserWithEpoch,
-  googleLinkStmts,
+  identityLinkStmts,
   insertJoiningMember,
   insertUser,
 } from "../services/users.js";
@@ -80,28 +84,49 @@ const MAX_PENDING_NEXT = 512;
  * the 401 wording (the server-side limit is the row's attempts). Signed with
  * the code-cookie key (codesKey).
  */
-type Pending = {
+type Pending = CodeIntent & {
   ek: string;
   ee: string;
   rid: string;
   next: string;
   exp: number;
   f: number;
-  /** 1: this request was made to link a Google account (see the link cookie). */
-  lk?: 1;
 };
 
+/** Binds a pending link code to one link: a keyed hash of provider and subject. */
+const LINK_BINDING = (l: { p: string; s: string }) =>
+  `oa:link-binding\0${l.p}\0${l.s}`;
+const linkBinding = async (c: Context<AppEnv>, l: { p: string; s: string }) =>
+  hmacSign(await codesKey(c.env, "oa:glink-cookie"), LINK_BINDING(l));
 /**
  * The Google link, in this browser only (#2590 G2): a first Google login that
  * admit() refused with needs_code (weak evidence for its address). { ek, ee,
- * exp, k }: `ee` seals { s: sub, e: email, h: hd, n: name } (AES-GCM, `ek`
- * as AAD). A code requested for exactly this address, and verified, links
- * `s` to the row (or makes the guest row) and signs in with Google. Same
- * signing key and lifetime as the pending code; a cookie, so another browser
- * can't use it.
+ * exp, k }: `ee` seals { s: sub, e: email, h: hd, n: name, p: provider }
+ * (AES-GCM, `ek` as AAD). A code requested for exactly this address, and
+ * verified, links `s` to the row (or makes the guest row) and signs in with
+ * that provider. Same signing key and lifetime as the pending code; a
+ * cookie, so another browser can't use it.
  */
 type Link = { ek: string; ee: string; exp: number; k: "gl" };
-type LinkValue = { s: string; e: string; h: string | null; n: string | null };
+type LinkValue = {
+  s: string;
+  e: string;
+  h: string | null;
+  n: string | null;
+  /** The provider of `s` (#3087). Absent (a cookie sealed before it): google. */
+  p: LinkProvider;
+};
+/**
+ * Providers a link cookie may carry: every identity provider but Access
+ * (which has no identities rows). Each is a session provider too.
+ */
+type LinkProvider = Exclude<IdentityProvider, "access">;
+const LINK_PROVIDERS: readonly string[] = [
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+] satisfies LinkProvider[];
 
 const aesKey = async (c: Context<AppEnv>) =>
   crypto.subtle.importKey(
@@ -186,7 +211,10 @@ async function readPending(c: Context<AppEnv>): Promise<Pending | null> {
       typeof p.rid !== "string" ||
       typeof p.next !== "string" ||
       typeof p.exp !== "number" ||
-      typeof p.f !== "number"
+      typeof p.f !== "number" ||
+      (p.lk !== undefined && p.lk !== 1) ||
+      (p.lk === undefined && p.lb !== undefined) ||
+      (p.lb !== undefined && typeof p.lb !== "string")
     )
       return null;
     return p as Pending;
@@ -201,7 +229,13 @@ async function readPending(c: Context<AppEnv>): Promise<Pending | null> {
  */
 export async function linkSetCookie(
   c: Context<AppEnv>,
-  v: { sub: string; email: string; hd: string | null; name: string | null },
+  v: {
+    sub: string;
+    email: string;
+    hd: string | null;
+    name: string | null;
+    provider?: LinkProvider;
+  },
 ): Promise<string | null> {
   const cfg = authConfig(c.env);
   if (!cfg.emailCodes) return null;
@@ -209,7 +243,13 @@ export async function linkSetCookie(
   if (!email) return null;
   try {
     const ek = await emailKey(c.env, email);
-    const body: LinkValue = { s: v.sub, e: email, h: v.hd, n: v.name };
+    const body: LinkValue = {
+      s: v.sub,
+      e: email,
+      h: v.hd,
+      n: v.name,
+      p: v.provider ?? "google",
+    };
     const p: Link = {
       ek,
       ee: await sealEmail(c, JSON.stringify(body), ek),
@@ -254,6 +294,14 @@ async function readLink(c: Context<AppEnv>): Promise<LinkValue | null> {
     if (!json) return null;
     const out = JSON.parse(json) as Partial<LinkValue>;
     if (typeof out.s !== "string" || typeof out.e !== "string") return null;
+    // Only a missing p (a cookie from before #3087) reads as Google; null or
+    // an unknown provider is refused, never read as Google.
+    const provider = "p" in out ? out.p : "google";
+    if (
+      typeof provider !== "string" ||
+      !LINK_PROVIDERS.includes(provider as LinkProvider)
+    )
+      return null;
     // The sealed address must be the one this key was made for.
     if (p.ek !== (await emailKey(c.env, out.e))) return null;
     return {
@@ -261,6 +309,7 @@ async function readLink(c: Context<AppEnv>): Promise<LinkValue | null> {
       e: out.e,
       h: typeof out.h === "string" ? out.h : null,
       n: typeof out.n === "string" ? out.n : null,
+      p: provider as LinkProvider,
     };
   } catch {
     return null;
@@ -367,10 +416,11 @@ async function ensureUser(
 }
 
 /**
- * The verified code of a Google link: makes the guest row for a share
- * recipient with none, links the Google sub to the row (googleLinkStmts), and
- * signs in with Google as the row's own role. Null when it can't be linked
- * (no eligibility now, or the sub is another person's): the caller refuses.
+ * The verified code of a provider link (Google today): makes the guest row
+ * for a share recipient with none, links the provider's sub to the row
+ * (identityLinkStmts), and signs in with that provider as the row's own
+ * role. Null when it can't be linked (no eligibility now, or the sub is
+ * another person's): the caller refuses.
  * Later logins go straight in by subject.
  */
 async function verifyLink(
@@ -379,11 +429,11 @@ async function verifyLink(
   email: string,
   link: LinkValue,
 ): Promise<Response | null> {
-  let elig = await linkEligibility(c.env, email);
+  let elig = await linkEligibility(c.env, email, link.p);
   if (elig.kind === "none") return null;
   if (elig.userId === null) {
     if (!(await ensureUser(c, email, "guest"))) return null;
-    elig = await linkEligibility(c.env, email);
+    elig = await linkEligibility(c.env, email, link.p);
     if (elig.kind === "none" || elig.userId === null) return null;
   }
   const now = Date.now();
@@ -395,7 +445,8 @@ async function verifyLink(
     subject: string | null;
   }>([
     inviteAcceptAudit(c.env, elig.userId),
-    ...googleLinkStmts(c.env, {
+    ...identityLinkStmts(c.env, {
+      provider: link.p,
       email,
       name: link.n,
       role: elig.kind === "guest" ? "guest" : "member",
@@ -405,13 +456,12 @@ async function verifyLink(
     }),
   ]);
   const linked = results[3]?.results[0];
-  if (!linked || linked.status !== "active" || linked.subject !== link.s)
-    return null;
+  if (linked?.status !== "active" || linked.subject !== link.s) return null;
   const row = await getUserWithEpoch(c.env, linked.id);
-  if (!row) return null;
+  if (!row || row.user.email.toLowerCase() !== email) return null;
   const user: Member = row.user;
   const sess = await signSession(c.env, user.id, now, {
-    provider: "google",
+    provider: link.p,
     epoch: row.sessionEpoch,
     ...(link.h ? { hd: link.h } : {}),
     // A code was just typed: a forced re-authentication, as a code login is.
@@ -422,12 +472,12 @@ async function verifyLink(
       now,
       user.id,
     ),
-    signInAudit(c.env, user.id, "google", undefined),
+    signInAudit(c.env, user.id, link.p, undefined),
     stmt(c.env.DB, HOSTED_FIELDS).bind(user.id),
   ]);
   // #2632: a member's own Welcome, once; never throws.
   await seedWelcomeAfter(c, user);
-  logAuth({ provider: "google", outcome: "ok", uid: user.id });
+  logAuth({ provider: link.p, outcome: "ok", uid: user.id });
   const cap = capOfCaller(callerOf(user));
   const res = c.json({
     next: p.next,
@@ -466,7 +516,6 @@ export function mountCodes(app: AppType): void {
     // { link: true }: the address is the one in this browser's own link cookie.
     const link =
       parsed.success && "link" in parsed.data ? await readLink(c) : null;
-    const linking = link !== null;
     const email = !parsed.success
       ? null
       : "link" in parsed.data
@@ -510,14 +559,20 @@ export function mountCodes(app: AppType): void {
       return rateLimited(slot.retryAfter, slot.scope);
     }
 
-    // Review item 13: a pending request for this same address keeps its id,
+    // Review item 13: a pending request for the same address and intent keeps its id,
     // so a re-request that sends nothing (resend_wait, capped, pool_full,
     // send_failed) leaves the code already in the inbox usable; a resend
     // replaces that code under the same id (createCode). Decided from this
     // browser's own cookie only, never from delivery, so the 202 says nothing.
+    const intent: CodeIntent = link
+      ? { lk: 1, lb: await linkBinding(c, link) }
+      : {};
     const prior = await readPending(c);
     const rid =
-      prior && prior.ek === ek && Date.now() <= prior.exp
+      prior &&
+      prior.ek === ek &&
+      Date.now() <= prior.exp &&
+      sameCodeIntent(prior, intent)
         ? prior.rid
         : b64urlEncode(crypto.getRandomValues(new Uint8Array(16)));
     const next = safeNext(c.env, parsed.data.next);
@@ -528,7 +583,7 @@ export function mountCodes(app: AppType): void {
       next: next.length > MAX_PENDING_NEXT ? "/" : next,
       exp: Date.now() + CODE_POLICY.ttlSec * 1000,
       f: 0,
-      ...(linking ? { lk: 1 as const } : {}),
+      ...intent,
     };
     // Test builds, TEST_DOMAIN only: "pending" before the 202, so the
     // otp/latest hook never reads an older request's outcome for this one.
@@ -544,7 +599,7 @@ export function mountCodes(app: AppType): void {
       rid,
       ip,
       Date.now(),
-      linking,
+      link?.p,
     ).catch(async (e: unknown) => {
       logCodeSend("error", errorClass(e));
       if (noteOtp) await noteOtp(c.env, email, ek, "error");
@@ -595,11 +650,18 @@ export function mountCodes(app: AppType): void {
       logAuth({ provider: "code", outcome: "refused", stage: "ip_locked" });
       return rateLimited(r.ipLocked, "ip");
     }
-    // A code requested to link a Google account (#2590 G2), verified in the
+    // A code requested to link a provider account (#2590 G2), verified in the
     // same browser that holds the link: link it, or refuse like a bad code.
-    const link = r.ok && p.lk === 1 ? await readLink(c) : null;
-    if (link && link.e === email) {
-      const done = await verifyLink(c, p, email, link);
+    if (p.lk === 1) {
+      const link = r.ok ? await readLink(c) : null;
+      // Only the link this code was requested for (#3087): a link cookie
+      // swapped in since (another subject or provider) is refused, never
+      // linked and never signed in.
+      const done =
+        link &&
+        (await matchesLink(p, email, link, (value) => linkBinding(c, value)))
+          ? await verifyLink(c, p, email, link)
+          : null;
       if (done) return done;
       const f = p.f + 1;
       const left = Math.max(0, CODE_POLICY.maxAttempts - f);
