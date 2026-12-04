@@ -9,16 +9,8 @@ const OWNER_PAGE = "Cd5fGhJkLm6nPqRs";
 // Owned by someone else, shared with the signed-in person as an editor.
 const MEMBER_PAGE = "JkBnPqRsTu5vWxYz";
 
-async function pickManager(page: Page) {
-  await page.getByRole("button", { name: "Pick an agent" }).click();
-  await page.getByLabel("Who answers this page?").selectOption({
-    label: "manager (github.com/open-artifacts-ai/open-artifacts)",
-  });
-  await page.getByRole("button", { name: "Save agent" }).click();
-}
-
-async function openChat(page: Page, pageId: string) {
-  await page.goto(`/a/${pageId}?mock=bus&awayName`);
+async function openChat(page: Page, pageId: string, away = true) {
+  await page.goto(`/a/${pageId}?mock=bus${away ? "&awayName" : ""}`);
   await page
     .getByRole("button", { name: /^Comments/ })
     .first()
@@ -33,15 +25,15 @@ for (const theme of ["light", "dark"] as const) {
     }) => {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 844 });
+      // The page is already bound to the away role (the picker no longer
+      // offers one), so the owner sees the stopped line at once.
       await openChat(page, OWNER_PAGE);
-      await expect(page.getByText("No agent is answering.")).toBeVisible();
       const box = page.getByRole("textbox", { name: "Message" });
       await box.fill("dinner");
       await box.press("Enter");
       await expect(
         page.getByRole("log").getByText("dinner", { exact: true }),
       ).toBeVisible();
-      await pickManager(page);
       const line = page.locator(".oa-chat .stop");
       await expect(line).toContainText(
         "manager is stopped. Your message is kept here. Pick a running agent to answer it.",
@@ -93,7 +85,7 @@ for (const theme of ["light", "dark"] as const) {
 test("with no agent at all the panel keeps its line, not the stopped one", async ({
   page,
 }) => {
-  await openChat(page, OWNER_PAGE);
+  await openChat(page, OWNER_PAGE, false);
   await expect(page.getByText("No agent is answering.")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Pick an agent" }),
