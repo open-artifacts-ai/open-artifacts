@@ -138,6 +138,8 @@ export type MockOptions = {
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
   optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -928,6 +930,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     rateLimit: opts.commentsRateLimit,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,

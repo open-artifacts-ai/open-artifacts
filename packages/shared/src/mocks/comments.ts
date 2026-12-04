@@ -128,6 +128,8 @@ type Deps = {
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
   seedAsk?: boolean;
   seedOptionPicture?: boolean;
+  /** #3804: also seed the "Asked" and "Answered" ask cards of the Pictures in Comments mock (a picture on each option). */
+  seedPicturedAsks?: boolean;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
@@ -171,6 +173,7 @@ export function createCommentMock({
   contentHash,
   seedAsk,
   seedOptionPicture,
+  seedPicturedAsks,
   seedDeciders,
   seedDecisions,
   seedWithdrawn,
@@ -516,6 +519,73 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [],
       });
+    }
+    // #3804: the two cards of the "Pictures in Comments" mock, tab "2 Ask options".
+    const picturedAsks: CommentThread[] = [];
+    if (seedPicturedAsks) {
+      const designer: CommentAuthor = {
+        kind: "agent",
+        name: "OA Design",
+        for: "Leo",
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "fox", color: 2 },
+        me: false,
+      };
+      const HERO = "Which hero goes on the landing page?";
+      const heroOptions = [
+        {
+          id: "split",
+          label: "Split",
+          detail: "Headline on the left, the artifact on the right.",
+          picture: { pictureId: "HeroPicA11111111" },
+        },
+        {
+          id: "centred",
+          label: "Centred",
+          detail: "Headline on top, the artifact below it.",
+          picture: { pictureId: "HeroPicB11111111" },
+        },
+        {
+          id: "first",
+          label: "Picture first",
+          detail: "The artifact fills the top; words under it.",
+          picture: { pictureId: "HeroPicC11111111" },
+        },
+        { id: "none", label: "None of these, changes first" },
+      ];
+      for (const answeredByMe of [false, true]) {
+        const c = comment(HERO, designer);
+        c.createdAt = new Date(Date.now() - 10 * 60_000).toISOString();
+        c.ask = {
+          question: HERO,
+          options: heroOptions,
+          ...(answeredByMe ? {} : { recommended: { optionId: "split", why: "It leads with the words." } }),
+          to: [mine()],
+          ...(answeredByMe
+            ? {
+                answer: {
+                  optionId: "split",
+                  by: mine(),
+                  at: iso(),
+                  typed: true,
+                  yes: true,
+                },
+              }
+            : {}),
+          closed: false,
+        };
+        picturedAsks.push({
+          id: newId(),
+          anchor: { kind: "note" },
+          version: 1,
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: c.createdAt,
+          comments: [c],
+        });
+      }
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];
@@ -1158,6 +1228,7 @@ export function createCommentMock({
       },
       ...asked,
       ...deciderAsks,
+      ...picturedAsks,
       ...withdrawnAsks,
       ...decided,
       ...faces,
