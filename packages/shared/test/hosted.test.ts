@@ -846,10 +846,12 @@ describe("hosted contract schemas", () => {
       }).spaces,
     ).toHaveLength(1);
     expect(parseFeatures("guests_read_only,spaces")).toEqual(["spaces"]);
-    expect(parseFeatures("spaces, usage_off,bogus,spaces")).toEqual([
+    expect(parseFeatures("spaces, usage_off,bogus,spaces,page_chat")).toEqual([
       "spaces",
       "usage_off",
+      "page_chat",
     ]);
+    expect(ENV_FEATURE_FLAGS).toContain("page_chat");
     expect(TEST_HOOKS_ALLOWED).toBe(false);
   });
 
@@ -862,8 +864,10 @@ describe("hosted contract schemas", () => {
   });
 
   it("TIER_FEATURES: settable flags only; sync_google is Business only; Team and the trial are frozen; directoryModeOf", () => {
-    for (const fs of Object.values(TIER_FEATURES))
+    for (const fs of Object.values(TIER_FEATURES)) {
       for (const f of fs) expect(ENV_FEATURE_FLAGS).toContain(f);
+      expect(fs).not.toContain("page_chat");
+    }
     expect(TIER_FEATURES.trial).toEqual(TIER_FEATURES.team);
     const team = new Set(TIER_FEATURES.team);
     const business = new Set(TIER_FEATURES.business);
