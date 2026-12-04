@@ -93,19 +93,21 @@ CREATE TABLE revoke_outbox (
 --> statement-breakpoint
 CREATE INDEX revoke_outbox_created ON revoke_outbox (created_at);
 --> statement-breakpoint
--- The effect a widening write's preview computed, stored under its token id
--- until commit or expiry (10 minutes), swept by later previews and the daily
--- cron. principal_key is a class of people with one input tuple (or one pending
--- address, or the anonymous reader); confirm_effect_members lists its users.
+-- The effect a widening write's preview computed (share-row contract,
+-- "Previews and confirmation"), stored under its token id. The commit's first
+-- statement recomputes the effect and compares it with these rows both ways.
+-- principal: a user id, 'email:<canonical address>', 'class:<key>' (people
+-- with one full input tuple, listed in confirm_effect_members) or 'anon'.
+-- resource_kind 'delivery' keys an agent-request outcome as '<sender>/<page>'.
 CREATE TABLE confirm_effects (
   token_id TEXT NOT NULL,
-  principal_key TEXT NOT NULL,
-  resource_kind TEXT NOT NULL,
+  principal TEXT NOT NULL,
+  resource_kind TEXT NOT NULL CHECK (resource_kind IN ('artifact', 'folder', 'account', 'delivery')),
   resource_id TEXT NOT NULL,
-  caps_before TEXT NOT NULL,
-  caps_after TEXT NOT NULL,
+  before TEXT NOT NULL,
+  after TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY (token_id, principal_key, resource_kind, resource_id)
+  PRIMARY KEY (token_id, principal, resource_kind, resource_id)
 ) WITHOUT ROWID;
 --> statement-breakpoint
 CREATE INDEX confirm_effects_created ON confirm_effects (created_at);

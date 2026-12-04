@@ -69,7 +69,8 @@ export async function upsertSite(
   const art = await stmt(
     env.DB,
     `select visibility, format, deleted_at as deletedAt, capabilities,
-       data_writers as dataWriters
+       data_writers as dataWriters,
+       exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'sealed') as sealed
        from artifacts where id = ?1`,
   )
     .bind(input.artifactId)
@@ -79,9 +80,17 @@ export async function upsertSite(
       deletedAt: number | null;
       capabilities: string;
       dataWriters: string;
+      sealed: number;
     }>();
   if (!art || art.deletedAt !== null)
     throw new ApiError("not_found", "No such artifact");
+  // A sealed folder's pages are never public (memory, #1218): the refusal
+  // names its reason before the public check, which would only say "not public".
+  if (art.sealed)
+    throw new ApiError(
+      "sealed_folder",
+      "This page is in a sealed folder and cannot be served as a site",
+    );
   if (art.visibility !== "public")
     throw new ApiError("bad_request", "A site must serve a public artifact");
   if (art.format !== "html")

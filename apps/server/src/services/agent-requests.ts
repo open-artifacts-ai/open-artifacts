@@ -26,6 +26,7 @@ import {
   capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
+import { pageGranteesRaw } from "../auth/grants.js";
 import { isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -61,6 +62,23 @@ export const HELD_PER_PAIR_MAX = 50;
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 const call = runtimeCall;
 
+/**
+ * A guest among a page's grantees (`artifactId` is a SQL expression for the
+ * page): the grantees come first and each looks its user up by the unique email
+ * index (`users.email` is NOCASE and stays the indexed operand), never a scan
+ * of users per page.
+ */
+export const pageGranteeIsGuestRaw = (artifactId: string): string =>
+  `exists (select 1 from (${pageGranteesRaw(artifactId)}) g
+            join users u on u.email = g.email where u.role = 'guest')`;
+
+/** The pages in space ?1 that a list entry covers for receiver ?2 (count). */
+export const SPACE_COVER_COUNT_SQL = `select count(*) as n from artifacts a
+      where a.space_id = ?1 and a.deleted_at is null and a.visibility != 'public'
+        and exists (select 1 from versions v where v.artifact_id = a.id and v.created_by = ?2
+                    and (v.agent_name is not null or v.agent_via is not null))
+        and not ${pageGranteeIsGuestRaw("a.id")}`;
+
 /** The page is open to guests or to anyone with the link: a "listens to" entry never applies there. */
 export async function pageIsOpen(
   env: Env,
@@ -72,8 +90,7 @@ export async function pageIsOpen(
   if (!a || a.visibility === "public") return true;
   const g = await stmt(
     env.DB,
-    `select 1 as x from shares s join users u on lower(u.email) = lower(s.email)
-     where s.artifact_id = ?1 and u.role = 'guest' limit 1`,
+    `select 1 as x where ${pageGranteeIsGuestRaw("?1")}`,
   )
     .bind(artifactId)
     .first();
@@ -132,15 +149,7 @@ export async function spaceWithCover(
   if (!sp) return null;
   // A guest in the space reaches every page in it: the list covers none.
   if (await pageIsOpen(env, artifactId)) return { ...sp, pagesCovered: 0 };
-  const n = await stmt(
-    env.DB,
-    `select count(*) as n from artifacts a
-      where a.space_id = ?1 and a.deleted_at is null and a.visibility != 'public'
-        and not exists (select 1 from shares s join users u on lower(u.email) = lower(s.email)
-                         where s.artifact_id = a.id and u.role = 'guest')
-        and exists (select 1 from versions v where v.artifact_id = a.id and v.created_by = ?2
-                    and (v.agent_name is not null or v.agent_via is not null))`,
-  )
+  const n = await stmt(env.DB, SPACE_COVER_COUNT_SQL)
     .bind(sp.id, receiverId)
     .first<{ n: number }>();
   return { ...sp, pagesCovered: n?.n ?? 0 };

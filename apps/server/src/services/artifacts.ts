@@ -28,7 +28,7 @@ import {
   VisibilitySchema,
   viewerPath,
 } from "@oa/shared";
-import { and, desc, eq, gte, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import {
   type ArtifactRow,
   accessCtx,
@@ -1617,11 +1617,15 @@ const ISO_DATE =
 
 type ArtifactFilters = Pick<
   ListQuery,
-  "format" | "owner" | "agent" | "agentVia" | "updatedSince"
-> & {
-  updatedBefore?: string;
-  madeByAgent?: boolean;
-};
+  | "format"
+  | "owner"
+  | "owners"
+  | "agent"
+  | "agentVia"
+  | "updatedSince"
+  | "updatedBefore"
+  | "madeByAgent"
+>;
 
 export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
   const conds: SQL[] = [];
@@ -1637,6 +1641,7 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
         : [agentCandidateSql(caller, q.agent)]),
     );
   if (q.agentVia !== undefined) conds.push(agentViaSql(caller, q.agentVia));
+  if (q.owners) conds.push(inArray(artifacts.ownerId, q.owners.split(",")));
   // owner "me" (any case) is the caller; anything else is an email.
   if (q.owner !== undefined && q.owner.trim().toLowerCase() === "me") {
     if (caller.kind !== "user") throw bad("Invalid owner email", "owner");

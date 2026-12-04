@@ -564,6 +564,14 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
     m !== "GET" && m !== "HEAD" ? capOfCaller(callerOf(c.var.user)) : null;
   if (cap) {
     const path = c.req.path;
+    if (
+      cap === "guest" &&
+      (m === "PATCH" || m === "DELETE") &&
+      /^\/api\/v1\/artifacts\/[^/]+\/comments\/[^/]+\/comments\/[^/]+$/.test(
+        path,
+      )
+    )
+      return next();
     if (CAPPED_ALLOWED.some(([am, re]) => am === m && re.test(path)))
       return next();
     // Not under a suspension (an operator's stop, not a payment state), where

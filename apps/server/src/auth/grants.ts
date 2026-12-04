@@ -228,18 +228,49 @@ export function folderSharedIdsSql(email: string): SQL {
  * canonicalized here (lower, trim) on the probe side, so an index on either
  * table still serves the lookup.
  */
+/** An `email` share row on a live folder: the folder half of every guest rule. */
+const FOLDER_ROW_HELD = `exists (select 1 from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null
+      where hr.resource_kind = 'folder' and hr.grantee_kind = 'email' and hr.grantee_id = lower(trim({email})))`;
+
 const HOLDS_LIVE_GRANT = `(exists (select 1 from shares hs join artifacts ha on ha.id = hs.artifact_id
       where hs.email = {email} and ha.deleted_at is null)
-    or exists (select 1 from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null
-      where hr.resource_kind = 'folder' and hr.grantee_kind = 'email' and hr.grantee_id = lower(trim({email}))))`;
+    or ${FOLDER_ROW_HELD})`;
+
+/** As above, but a `shares` row on a trashed page still counts (the lapse rule, which never read the page). */
+const HOLDS_GRANT_ANY_PAGE = `(exists (select 1 from shares hs where hs.email = {email})
+    or ${FOLDER_ROW_HELD})`;
 
 /** The fragment for a drizzle query; `email` is a bound value or a column. */
 export const holdsLiveGrantSql = (email: SQL): SQL =>
   fill(HOLDS_LIVE_GRANT, { email });
 
-/** The fragment for a raw D1 string; `emailExpr` is `?1`, `u.email`, ... */
-export const holdsLiveGrantRaw = (emailExpr: string): string =>
-  fillRaw(HOLDS_LIVE_GRANT, { email: emailExpr });
+/**
+ * The fragment for a raw D1 string; `emailExpr` is `?1`, `u.email`, ...
+ * `trashedPages`: a `shares` row on a trashed page also counts, as the guest
+ * lapse (`removeGuestIfUnshared`) has always read it; sign-in never does.
+ */
+export const holdsLiveGrantRaw = (
+  emailExpr: string,
+  opts: { trashedPages?: boolean } = {},
+): string =>
+  fillRaw(opts.trashedPages ? HOLDS_GRANT_ANY_PAGE : HOLDS_LIVE_GRANT, {
+    email: emailExpr,
+  });
+
+/**
+ * Whether any grant, page or live-folder row, names an address outside the
+ * given domains (`domainsParam` is a bound JSON array of the domains, `?1`):
+ * the first-read outside-sharing default's probe. Not a per-address check, so
+ * it reads the tables itself, here, beside the fragment it mirrors.
+ */
+export const anyOutsideGrantRaw = (domainsParam: string): string =>
+  `select 1 as x from shares
+      where lower(substr(email, instr(email, '@') + 1)) not in (select value from json_each(${domainsParam}))
+    union all
+    select 1 as x from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null
+      where hr.resource_kind = 'folder' and hr.grantee_kind = 'email'
+        and lower(substr(hr.grantee_id, instr(hr.grantee_id, '@') + 1)) not in (select value from json_each(${domainsParam}))
+    limit 1`;
 
 // --------------------------------------------------------- audience, counts
 
@@ -312,10 +343,15 @@ export const pageGranteesRaw = (artifactId: string): string =>
  * none). `sharedByName` falls back to it for a guest let in by a folder row.
  * Direct-only otherwise: the page's own `shares` row is read by the caller.
  */
-export function folderSharerSql(email: string, artifactId: string): SQL<string | null> {
+export function folderSharerSql(
+  email: string,
+  artifactId: string,
+): SQL<string | null> {
   const page: PageRef = {
     space: sql`(select pa.space_id from artifacts pa where pa.id = ${artifactId})`,
     folder: sql`(select pa.folder_id from artifacts pa where pa.id = ${artifactId})`,
   };
-  return sql<string | null>`(select sr.created_by ${fill(WALK, page)} and sr.grantee_id = ${email} order by fp.distance limit 1)`;
+  return sql<
+    string | null
+  >`(select sr.created_by ${fill(WALK, page)} and sr.grantee_id = ${email} order by fp.distance limit 1)`;
 }

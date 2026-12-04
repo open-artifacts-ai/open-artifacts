@@ -30,7 +30,11 @@ import {
   folderRefs,
   pageFolderRefs,
 } from "../src/auth/folders.js";
-import { holdsLiveGrantRaw, holdsLiveGrantSql, mergeShares } from "../src/auth/grants.js";
+import {
+  holdsLiveGrantRaw,
+  holdsLiveGrantSql,
+  mergeShares,
+} from "../src/auth/grants.js";
 import { can, dataWritersOf } from "../src/auth/policy.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts, folders, shares, spaces } from "../src/db/schema.js";
@@ -777,6 +781,8 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
       const col = (n: string) => sql.raw(`i.${n}`);
       const v = capsVectorSql(capsStaticOf(c), {
         level: col("level"),
+        sharingLevel: col("sl"),
+        sealed: col("se"),
         shareRole: col("sh"),
         commenterPath: col("cp"),
         inheritedCommentAccess: col("ic"),
@@ -788,6 +794,8 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
         .select({
           id: artifacts.id,
           level: inp.level.as("level"),
+          sl: inp.sharingLevel.as("sl"),
+          se: inp.sealed.as("se"),
           sh: inp.shareRole.as("sh"),
           cp: inp.commenterPath.as("cp"),
           ic: inp.inheritedCommentAccess.as("ic"),
@@ -822,6 +830,8 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
         const art = all.find((x) => x.id === r.id) as (typeof all)[number];
         const want = capsVector({
           level: a?.level ?? null,
+          sharingLevel: a?.level ?? null,
+          sealed: a?.sealed ?? false,
           shareRole: a?.shareRole ?? null,
           commenterPath: a?.commenterPath ?? false,
           inheritedCommentAccess:
@@ -884,9 +894,7 @@ describe("mention candidates (the page tier reads folder rows)", () => {
 
 describe("holds a live grant (the one fragment the guest rules read)", () => {
   const holds = async (email: string) => {
-    const raw = await env.DB.prepare(
-      `select ${holdsLiveGrantRaw("?1")} as h`,
-    )
+    const raw = await env.DB.prepare(`select ${holdsLiveGrantRaw("?1")} as h`)
       .bind(email)
       .first<{ h: number }>();
     const [viaDrizzle] = await db().all<{ h: number }>(
@@ -901,14 +909,52 @@ describe("holds a live grant (the one fragment the guest rules read)", () => {
   it("is a shares row on a live page, or an email row on a live folder", async () => {
     const live = await mkPage(null);
     const dead = await mkPage(null, { deletedAt: Date.now() });
-    await db().insert(shares).values({ artifactId: live, email: addr("page"), role: "viewer", createdBy: who.own.id, createdAt: 1 });
-    await db().insert(shares).values({ artifactId: dead, email: addr("trashed"), role: "viewer", createdBy: who.own.id, createdAt: 1 });
+    await db()
+      .insert(shares)
+      .values({
+        artifactId: live,
+        email: addr("page"),
+        role: "viewer",
+        createdBy: who.own.id,
+        createdAt: 1,
+      });
+    await db()
+      .insert(shares)
+      .values({
+        artifactId: dead,
+        email: addr("trashed"),
+        role: "viewer",
+        createdBy: who.own.id,
+        createdAt: 1,
+      });
     const f = await mkFolder(null);
     const t = await mkFolder(null, { deletedAt: Date.now() });
-    await insertShareRow({ resourceId: f, granteeId: addr("folder"), role: "viewer", createdBy: who.own.id });
-    await insertShareRow({ resourceId: t, granteeId: addr("trashfolder"), role: "editor", createdBy: who.own.id });
-    await insertShareRow({ resourceId: f, granteeId: addr("group"), role: "viewer", granteeKind: "group", createdBy: who.own.id });
-    await insertShareRow({ resourceId: live, granteeId: addr("artifactrow"), role: "viewer", resourceKind: "artifact", createdBy: who.own.id });
+    await insertShareRow({
+      resourceId: f,
+      granteeId: addr("folder"),
+      role: "viewer",
+      createdBy: who.own.id,
+    });
+    await insertShareRow({
+      resourceId: t,
+      granteeId: addr("trashfolder"),
+      role: "editor",
+      createdBy: who.own.id,
+    });
+    await insertShareRow({
+      resourceId: f,
+      granteeId: addr("group"),
+      role: "viewer",
+      granteeKind: "group",
+      createdBy: who.own.id,
+    });
+    await insertShareRow({
+      resourceId: live,
+      granteeId: addr("artifactrow"),
+      role: "viewer",
+      resourceKind: "artifact",
+      createdBy: who.own.id,
+    });
     expect(await holds(addr("page"))).toBe(true);
     expect(await holds(addr("folder"))).toBe(true);
     // The probe side is canonicalized: a stray case or space still finds the row.
@@ -925,13 +971,31 @@ describe("holds a live grant (the one fragment the guest rules read)", () => {
 describe("mergeShares (the pure form of the per-capability combine)", () => {
   it("takes the highest word and remembers any Commenter path", () => {
     expect(mergeShares([])).toEqual({ shareRole: null, commenterPath: false });
-    expect(mergeShares(["viewer", null])).toEqual({ shareRole: "viewer", commenterPath: false });
-    expect(mergeShares(["viewer", "commenter"])).toEqual({ shareRole: "commenter", commenterPath: true });
-    expect(mergeShares(["commenter", "editor"])).toEqual({ shareRole: "editor", commenterPath: true });
-    expect(mergeShares(["editor", "commenter"])).toEqual({ shareRole: "editor", commenterPath: true });
-    expect(mergeShares(["editor", "viewer"])).toEqual({ shareRole: "editor", commenterPath: false });
+    expect(mergeShares(["viewer", null])).toEqual({
+      shareRole: "viewer",
+      commenterPath: false,
+    });
+    expect(mergeShares(["viewer", "commenter"])).toEqual({
+      shareRole: "commenter",
+      commenterPath: true,
+    });
+    expect(mergeShares(["commenter", "editor"])).toEqual({
+      shareRole: "editor",
+      commenterPath: true,
+    });
+    expect(mergeShares(["editor", "commenter"])).toEqual({
+      shareRole: "editor",
+      commenterPath: true,
+    });
+    expect(mergeShares(["editor", "viewer"])).toEqual({
+      shareRole: "editor",
+      commenterPath: false,
+    });
     // An unknown word ranks 0 and never wins.
-    expect(mergeShares(["owner", "viewer"])).toEqual({ shareRole: "viewer", commenterPath: false });
+    expect(mergeShares(["owner", "viewer"])).toEqual({
+      shareRole: "viewer",
+      commenterPath: false,
+    });
   });
 });
 
@@ -944,8 +1008,18 @@ describe("sharedBy for a guest let in by a folder row", () => {
       login(`creator-${suffix}-${tag}@x.com`, "member");
     const farther = await creator("far");
     const nearer = await creator("near");
-    await insertShareRow({ resourceId: top, granteeId: who.gst.email, role: "viewer", createdBy: farther.userId });
-    await insertShareRow({ resourceId: mid, granteeId: who.gst.email, role: "viewer", createdBy: nearer.userId });
+    await insertShareRow({
+      resourceId: top,
+      granteeId: who.gst.email,
+      role: "viewer",
+      createdBy: farther.userId,
+    });
+    await insertShareRow({
+      resourceId: mid,
+      granteeId: who.gst.email,
+      role: "viewer",
+      createdBy: nearer.userId,
+    });
     const s = await getSummary(env, who.gst.caller, p);
     expect(s.sharedBy?.name).toBe(`creator-near-${tag}@x.com`);
     // A page row of its own names its own sharer.

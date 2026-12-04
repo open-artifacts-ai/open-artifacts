@@ -197,7 +197,16 @@ export type SessionPayload = {
   uid: string;
   exp: number;
   iat: number;
-  p: "access" | "google" | "code" | "dev" | "test";
+  /** microsoft, github, apple: a code-verified link of that account (#3087). */
+  p:
+    | "access"
+    | "google"
+    | "microsoft"
+    | "github"
+    | "apple"
+    | "code"
+    | "dev"
+    | "test";
   t?: string;
   /**
    * The signature-checked Google token's `hd` (lowercase), set at the Google
@@ -207,6 +216,8 @@ export type SessionPayload = {
    * AUTH_DOMAINS.
    */
   h?: string;
+  /** Generation of an enabled Microsoft, GitHub or Apple method, checked on every read. */
+  g?: string;
   e: number;
   /**
    * When a forced re-authentication (?reauth=1) completed (ms), set at that

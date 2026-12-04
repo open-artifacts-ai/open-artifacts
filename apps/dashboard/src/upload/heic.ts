@@ -79,8 +79,8 @@ export async function convertHeicPhotos(
   return { files: files.map((f) => done.get(f) ?? f), converted };
 }
 
-/** Chat also decodes HEIF on browsers without native support. Load the fallback on demand. */
-export async function decodeChatHeic(file: File): Promise<File | null> {
+/** Picture attachments also decode HEIF on browsers without native support. Load the fallback on demand. */
+export async function decodePictureHeic(file: File): Promise<File | null> {
   const native = await heicToJpeg(file);
   if (native) return native;
   try {

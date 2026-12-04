@@ -5,9 +5,12 @@ import { describe, expect, it } from "vitest";
 import { type DecisionInput, decide } from "../../src/auth/policy.ts";
 
 // #1499 slice 1, stage A: migration NNNN_folders (found by suffix, never by
-// number). It adds tables, indexes and two nullable columns only, so nobody
-// gains or loses access: every caller's level on every page is the same
-// before and after, by the live policy.
+// number). It adds tables, indexes and two nullable columns only: the
+// migrated rows are the old rows, plus null columns and empty tables. This file
+// proves that shape against decide() (the policy reference). That the new
+// resolver SQL (accessLevel, the list filter) then gives the same level on a
+// pre-migration-shaped page is proven against the real SQL in
+// test/folders.legacy-parity.test.ts.
 const DIR = join(import.meta.dirname, "../../migrations");
 const files = readdirSync(DIR)
   .filter((f) => f.endsWith(".sql"))
@@ -146,7 +149,7 @@ function levels(db: DatabaseSync, pages: string[]): Out {
 }
 
 describe("0070 folders migration", () => {
-  it("leaves every caller's level on every page unchanged", () => {
+  it("leaves every row, and so every decide() level, unchanged", () => {
     const db = before();
     const pages = seed(db);
     const was = levels(db, pages);
