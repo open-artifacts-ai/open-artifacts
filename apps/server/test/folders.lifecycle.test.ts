@@ -976,6 +976,31 @@ describe("a space holding a folder is not empty", () => {
 
 void insertFolder;
 
+/**
+ * Seed many guests of one folder: each gets its share row, then its first
+ * login. Run in chunks of 20 so 50+ guests do not queue 100+ awaits one by
+ * one on a loaded runner. Distinct emails, so the first logins never race.
+ */
+const seedGuests = async (
+  folderId: string,
+  emails: string[],
+  before?: (email: string) => Promise<void>,
+) => {
+  for (let i = 0; i < emails.length; i += 20)
+    await Promise.all(
+      emails.slice(i, i + 20).map(async (e) => {
+        await before?.(e);
+        await insertShareRow({
+          resourceId: folderId,
+          granteeId: e,
+          role: "viewer",
+          createdBy: own.id,
+        });
+        await upsertOnLogin(env, e, null);
+      }),
+    );
+};
+
 describe("guests and the folder lifecycle", () => {
   const addr = (n: string) => `${n}-${tag}@outside.test`;
   const guestOf = (email: string) =>
@@ -1174,15 +1199,7 @@ describe("guests and the folder lifecycle", () => {
   it("every guest lapses in the trash batch itself, however many: none is left for a later cleanup", async () => {
     const f = await makeFolder(OFF, own.m, { name: `G many ${newId()}` });
     const emails = Array.from({ length: 60 }, (_, i) => addr(`many${i}`));
-    for (const e of emails) {
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    await seedGuests(f.id, emails);
     await trashFolder(OFF, own.m, f.id);
     for (const e of emails)
       expect(await guestOf(e)).toMatchObject({ status: "removed", lapsed: 1 });
@@ -1191,15 +1208,7 @@ describe("guests and the folder lifecycle", () => {
   it("a restore before any cleanup leaves no old session or token alive, past any old cap, and the OAuth grants wait as bounded outbox work", async () => {
     const f = await makeFolder(OFF, own.m, { name: `G fresh ${newId()}` });
     const emails = Array.from({ length: 52 }, (_, i) => addr(`fresh${i}`));
-    for (const e of emails) {
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    await seedGuests(f.id, emails);
     // The last guest, beyond the old Free (4) and paid (50) caps, holds a
     // session and a token minted before the trash.
     const last = emails[51] as string;
@@ -1419,7 +1428,7 @@ describe("the purge stays inside its budget", () => {
       { length: 30 },
       (_, i) => `keep${i}-${tag}@outside.test`,
     );
-    for (const e of emails) {
+    await seedGuests(f.id, emails, async (e) => {
       await db().insert(shares).values({
         artifactId: elsewhere,
         email: e,
@@ -1427,14 +1436,7 @@ describe("the purge stays inside its budget", () => {
         createdBy: own.id,
         createdAt: Date.now(),
       });
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    });
     await env.DB.prepare("update folders set deleted_at = ?1 where id = ?2")
       .bind(Date.now() - 40 * DAYS, f.id)
       .run();
@@ -1463,15 +1465,7 @@ describe("the purge stays inside its budget", () => {
       { length: 12 },
       (_, i) => `pl${i}-${tag}@outside.test`,
     );
-    for (const e of emails) {
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    await seedGuests(f.id, emails);
     // Trashed past the window with no cleanup, as an older release left it.
     await env.DB.prepare("update folders set deleted_at = ?1 where id = ?2")
       .bind(Date.now() - 40 * DAYS, f.id)
