@@ -1,16 +1,20 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { withCap } from "../src/auth/authz.js";
 import { getDb } from "../src/db/client.js";
-import { artifacts, spaceMembers, spaces } from "../src/db/schema.js";
+import { artifacts, shares, spaceMembers, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
+import { requestDrainer } from "../src/runtime/revoke-outbox.js";
 import { patch, undelete } from "../src/services/artifacts.js";
 import {
   createSealedFolder,
   createSealedPage,
+  GUEST_LAPSE_QUERIES,
+  MAX_FOLDER_DEPTH,
   makeFolder,
+  PURGE_QUERIES,
   purgeFolders,
   renameFolder,
   restoreFolder,
@@ -18,7 +22,7 @@ import {
 } from "../src/services/folders.js";
 import { seedSearchStmt } from "../src/services/search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
-import { getUser } from "../src/services/users.js";
+import { getUser, upsertOnLogin } from "../src/services/users.js";
 import {
   closureProblems,
   insertFolder,
@@ -410,15 +414,21 @@ describe("trash and restore", () => {
 });
 
 describe("statement counts", () => {
-  /** An env whose DB records the length of every batch. */
+  /** An env whose DB records the length and the rows read and written of every batch. */
   function counting(base: Env) {
     const batches: number[] = [];
+    const meta = { read: 0, written: 0 };
     const DB = new Proxy(base.DB, {
       get(t, k) {
         if (k === "batch")
-          return (s: unknown[]) => {
+          return async (s: unknown[]) => {
             batches.push(s.length);
-            return t.batch(s as never);
+            const out = await t.batch(s as never);
+            for (const r of out) {
+              meta.read += r.meta.rows_read ?? 0;
+              meta.written += r.meta.rows_written ?? 0;
+            }
+            return out;
           };
         const v = Reflect.get(t, k) as unknown;
         return typeof v === "function"
@@ -426,10 +436,19 @@ describe("statement counts", () => {
           : v;
       },
     });
-    return { env: { ...(base as object), DB } as unknown as Env, batches };
+    return {
+      env: { ...(base as object), DB } as unknown as Env,
+      batches,
+      meta,
+    };
   }
 
-  async function bulk(folderId: string, n: number) {
+  /**
+   * `n` live pages in a folder. `seeded`: each with an FTS row (a 750 character
+   * body, so the delete re-tokenizes real text) and a follow, as production
+   * pages have, so the trash's costliest statements run on real rows.
+   */
+  async function bulk(folderId: string, n: number, seeded = false) {
     const tail = newId();
     await env.DB.prepare(
       `with recursive c(i) as (select 1 union all select i + 1 from c where i < ?1)
@@ -438,10 +457,39 @@ describe("statement counts", () => {
     )
       .bind(n, tail, own.id, folderId, Date.now())
       .run();
+    if (!seeded) return;
+    await env.DB.prepare(
+      `insert into artifact_search (rowid, artifact_id, title, description, body)
+       select a.rowid, a.id, 'bulk', '', replace(hex(zeroblob(150)), '00', 'word ')
+       from artifacts a where a.folder_id = ?1`,
+    )
+      .bind(folderId)
+      .run();
+    await env.DB.prepare(
+      `insert into follows (user_id, artifact_id, namespace, agent_name, created_at)
+       select ?2, a.id, 'ns', 'agent', ?3 from artifacts a where a.folder_id = ?1`,
+    )
+      .bind(folderId, own.id, Date.now())
+      .run();
   }
+  const rowsOf = async (folderId: string) =>
+    await env.DB.prepare(
+      `select
+         (select count(*) from artifacts where folder_id = ?1 and deleted_at is null) as live,
+         (select count(*) from artifacts where folder_id = ?1 and deleted_at is not null) as trashed,
+         (select count(*) from artifact_search where artifact_id in (select id from artifacts where folder_id = ?1)) as search,
+         (select count(*) from follows where artifact_id in (select id from artifacts where folder_id = ?1)) as follows`,
+    )
+      .bind(folderId)
+      .first<{
+        live: number;
+        trashed: number;
+        search: number;
+        follows: number;
+      }>();
 
   for (const n of [1, 2000]) {
-    it(`trash and restore are 6 and 5 statements for ${n} page(s)`, async () => {
+    it(`trash and restore are 6 and 7 statements for ${n} page(s)`, async () => {
       const f = await makeFolder(OFF, own.m, { name: `count ${n}` });
       await bulk(f.id, n);
       const t = counting(OFF);
@@ -450,7 +498,7 @@ describe("statement counts", () => {
       expect(t.batches).toEqual([6]);
       const rs = counting(OFF);
       await restoreFolder(rs.env, own.m, f.id);
-      expect(rs.batches).toEqual([5]);
+      expect(rs.batches).toEqual([7]);
       const left = await env.DB.prepare(
         "select count(*) n from artifacts where folder_id = ? and deleted_at is null",
       )
@@ -460,23 +508,129 @@ describe("statement counts", () => {
     });
   }
 
-  it("20,000 pages: still one batch of 6, and the rows written match", async () => {
+  it("20,000 pages with search rows and follows: one batch of 6 and one of 7; rows written pinned; everything comes back", async () => {
     const f = await makeFolder(OFF, own.m, { name: "count 20000" });
-    await bulk(f.id, 20_000);
+    await bulk(f.id, 20_000, true);
+    expect(await rowsOf(f.id)).toEqual({
+      live: 20_000,
+      trashed: 0,
+      search: 20_000,
+      follows: 20_000,
+    });
     const t = counting(OFF);
     const r = await trashFolder(t.env, own.m, f.id);
     expect(r.pages).toBe(20_000);
     expect(t.batches).toEqual([6]);
+    // The FTS delete and the follows delete ran on real rows.
+    expect(await rowsOf(f.id)).toEqual({
+      live: 0,
+      trashed: 20_000,
+      search: 0,
+      follows: 0,
+    });
     const n = await env.DB.prepare(
       "select (select count(*) from artifacts where deleted_via = ?1 and deleted_at is not null) as pages, (select count(*) from revoke_outbox where reason = 'folder_trash' and target_id in (select id from artifacts where deleted_via = ?1)) as outbox",
     )
       .bind(f.id)
       .first<{ pages: number; outbox: number }>();
     expect(n).toEqual({ pages: 20_000, outbox: 20_000 });
+    // Rows read and written grow with the rows touched and no faster: per
+    // page, an outbox row, an FTS delete, a follow delete and a page update,
+    // with their index entries. Measured at 15 read and 11 written per page;
+    // the bounds sit just above, so a scan of the space or a second pass over
+    // the pages fails here.
+    expect(t.meta.written).toBeGreaterThanOrEqual(20_000 * 8);
+    expect(t.meta.written).toBeLessThanOrEqual(20_000 * 12);
+    expect(t.meta.read).toBeLessThanOrEqual(20_000 * 16);
     const rs = counting(OFF);
     await restoreFolder(rs.env, own.m, f.id);
-    expect(rs.batches).toEqual([5]);
+    expect(rs.batches).toEqual([7]);
+    // Every page and its search row came back (follows are not restored).
+    expect(await rowsOf(f.id)).toEqual({
+      live: 20_000,
+      trashed: 0,
+      search: 20_000,
+      follows: 0,
+    });
+    // Measured at 8 read and 6 written per page.
+    expect(rs.meta.written).toBeLessThanOrEqual(20_000 * 7);
+    expect(rs.meta.read).toBeLessThanOrEqual(20_000 * 9);
+  }, 240_000);
+
+  it("a wide tree (500 folders): one batch each, every folder stamped and brought back, rows pinned", async () => {
+    const root = await makeFolder(OFF, own.m, { name: "wide root" });
+    const tail = newId();
+    await env.DB.prepare(
+      `with recursive c(i) as (select 1 union all select i + 1 from c where i < 499)
+       insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at)
+       select 'w' || ?1 || i, ?2, ?3, 'w' || i, 'normal', 2, ?2, ?4, ?4 from c`,
+    )
+      .bind(tail, own.id, root.id, Date.now())
+      .run();
+    await env.DB.prepare(
+      `insert into folder_paths (folder_id, ancestor_id, distance)
+       select id, id, 0 from folders where parent_id = ?1
+       union all select id, ?1, 1 from folders where parent_id = ?1`,
+    )
+      .bind(root.id)
+      .run();
+    await noProblems();
+    const t = counting(OFF);
+    await trashFolder(t.env, own.m, root.id);
+    expect(t.batches).toEqual([6]);
+    const trashed = await env.DB.prepare(
+      "select count(*) n from folders where deleted_via = ? and deleted_at is not null",
+    )
+      .bind(root.id)
+      .first<{ n: number }>();
+    expect(trashed?.n).toBe(500);
+    // Measured at 12 read and 5 written per folder.
+    expect(t.meta.written).toBeLessThanOrEqual(500 * 6);
+    expect(t.meta.read).toBeLessThanOrEqual(500 * 13);
+    const rs = counting(OFF);
+    await restoreFolder(rs.env, own.m, root.id);
+    expect(rs.batches).toEqual([7]);
+    const back = await env.DB.prepare(
+      "select count(*) n from folders where deleted_at is null and (id = ?1 or parent_id = ?1)",
+    )
+      .bind(root.id)
+      .first<{ n: number }>();
+    expect(back?.n).toBe(500);
+    expect(rs.meta.written).toBeLessThanOrEqual(500 * 4);
+    expect(rs.meta.read).toBeLessThanOrEqual(500 * 12);
   }, 120_000);
+
+  it("a 20-deep chain with a page at the bottom: one batch each, all stamped, all back, rows pinned", async () => {
+    let parent: string | undefined;
+    let top = "";
+    for (let d = 1; d <= MAX_FOLDER_DEPTH; d++) {
+      const f = await makeFolder(OFF, own.m, {
+        name: `deep ${d}`,
+        parentId: parent,
+      });
+      parent = f.id;
+      if (d === 1) top = f.id;
+    }
+    const pg = await mkPage(parent as string);
+    const t = counting(OFF);
+    await trashFolder(t.env, own.m, top);
+    expect(t.batches).toEqual([6]);
+    expect((await pageOf(pg))?.d).not.toBeNull();
+    const stamped = await env.DB.prepare(
+      "select count(*) n from folders where deleted_via = ? and deleted_at is not null",
+    )
+      .bind(top)
+      .first<{ n: number }>();
+    expect(stamped?.n).toBe(MAX_FOLDER_DEPTH);
+    expect(t.meta.written).toBeLessThanOrEqual(150);
+    expect(t.meta.read).toBeLessThanOrEqual(900);
+    const rs = counting(OFF);
+    await restoreFolder(rs.env, own.m, top);
+    expect(rs.batches).toEqual([7]);
+    expect((await pageOf(pg))?.d).toBeNull();
+    expect((await folderOf(parent as string))?.d).toBeNull();
+    expect(rs.meta.written).toBeLessThanOrEqual(150);
+  });
 });
 
 describe("the rights table", () => {
@@ -812,3 +966,469 @@ describe("a space holding a folder is not empty", () => {
 });
 
 void insertFolder;
+
+describe("guests and the folder lifecycle", () => {
+  const addr = (n: string) => `${n}-${tag}@outside.test`;
+  const guestOf = (email: string) =>
+    env.DB.prepare(
+      "select id, status, guest_lapsed as lapsed, session_epoch as epoch from users where email = ?",
+    )
+      .bind(email)
+      .first<{ id: string; status: string; lapsed: number; epoch: number }>();
+  const statusAudits = async (userId: string, status: string) =>
+    (
+      await env.DB.prepare(
+        "select count(*) n from audit_events where action = 'user.status' and target_id = ? and json_extract(detail, '$.status') = ?",
+      )
+        .bind(userId, status)
+        .first<{ n: number }>()
+    )?.n;
+  /** A live folder, with a row for `email` and that guest signed in. */
+  async function folderWithGuest(name: string, email: string) {
+    const f = await makeFolder(OFF, own.m, { name: `${name} ${newId()}` });
+    await insertShareRow({
+      resourceId: f.id,
+      granteeId: email,
+      role: "viewer",
+      createdBy: own.id,
+    });
+    expect(await upsertOnLogin(env, email, null)).toMatchObject({
+      role: "guest",
+    });
+    return f;
+  }
+  const DAYS = 86_400_000;
+
+  it("a guest whose only grant is a row on the folder lapses when it is trashed", async () => {
+    const e = addr("trash");
+    const f = await folderWithGuest("G trash", e);
+    const before = await guestOf(e);
+    expect(before).toMatchObject({ status: "active", lapsed: 0 });
+    await trashFolder(OFF, own.m, f.id);
+    const after = await guestOf(e);
+    expect(after).toMatchObject({ status: "removed", lapsed: 1 });
+    expect(after?.epoch).toBe((before?.epoch ?? 0) + 1);
+    expect(await statusAudits(after?.id as string, "removed")).toBe(1);
+  });
+
+  it("a guest who keeps a page share stays active through the trash", async () => {
+    const e = addr("keeps");
+    const f = await folderWithGuest("G keeps", e);
+    const elsewhere = await mkPage(null);
+    await db().insert(shares).values({
+      artifactId: elsewhere,
+      email: e,
+      role: "viewer",
+      createdBy: own.id,
+      createdAt: Date.now(),
+    });
+    await trashFolder(OFF, own.m, f.id);
+    expect(await guestOf(e)).toMatchObject({ status: "active", lapsed: 0 });
+  });
+
+  it("a guest whose only grant is a row on a folder purged later lapses at the purge", async () => {
+    const e = addr("purge");
+    const f = await folderWithGuest("G purge", e);
+    // Trashed past the window with no cleanup (it failed, or an older release).
+    await env.DB.prepare(
+      "update folders set deleted_at = ?1, deleted_via = ?2 where id = ?2",
+    )
+      .bind(Date.now() - 31 * DAYS, f.id)
+      .run();
+    expect(await guestOf(e)).toMatchObject({ status: "active" });
+    await purgeFolders(OFF, Date.now());
+    expect(await folderOf(f.id)).toBeNull();
+    const g = await guestOf(e);
+    expect(g).toMatchObject({ status: "removed", lapsed: 1 });
+    expect(await statusAudits(g?.id as string, "removed")).toBe(1);
+    const rows = await env.DB.prepare(
+      "select count(*) n from share_rows where resource_id = ?",
+    )
+      .bind(f.id)
+      .first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it("a guest lapsed by the trash is reactivated by the restore and signs in again (new session epoch)", async () => {
+    const e = addr("restore");
+    const f = await folderWithGuest("G restore", e);
+    const before = await guestOf(e);
+    await trashFolder(OFF, own.m, f.id);
+    const lapsed = await guestOf(e);
+    expect(lapsed).toMatchObject({ status: "removed", lapsed: 1 });
+    await restoreFolder(OFF, own.m, f.id);
+    const back = await guestOf(e);
+    expect(back).toMatchObject({ status: "active", lapsed: 0 });
+    // The lapse bumped the epoch and the restore keeps it: old sessions stay dead.
+    expect(back?.epoch).toBe(lapsed?.epoch);
+    expect(back?.epoch).toBeGreaterThan(before?.epoch ?? 0);
+    expect(await statusAudits(back?.id as string, "active")).toBe(1);
+    // The row grants again, so sign-in works.
+    expect(await upsertOnLogin(env, e, null)).toMatchObject({
+      role: "guest",
+      email: e,
+    });
+  });
+
+  it("restore leaves admin-removed, suspended and unrelated lapsed people as they are", async () => {
+    const adminRemoved = addr("adminrm");
+    const suspended = addr("susp");
+    const stranger = addr("stranger");
+    const f = await folderWithGuest("G others", adminRemoved);
+    for (const e of [suspended, stranger]) {
+      await insertShareRow({
+        resourceId: f.id,
+        granteeId: e,
+        role: "viewer",
+        createdBy: own.id,
+      });
+    }
+    await upsertOnLogin(env, suspended, null);
+    // The stranger was lapsed with no row on this folder at all.
+    const other = await makeFolder(OFF, own.m, { name: `Other ${newId()}` });
+    await insertShareRow({
+      resourceId: other.id,
+      granteeId: stranger,
+      role: "viewer",
+      createdBy: own.id,
+    });
+    await upsertOnLogin(env, stranger, null);
+    await env.DB.prepare(
+      "delete from share_rows where grantee_id = ? and resource_id = ?",
+    )
+      .bind(stranger, f.id)
+      .run();
+    await env.DB.prepare(
+      "update users set status = 'removed', guest_lapsed = 0 where email = ?",
+    )
+      .bind(adminRemoved)
+      .run();
+    await env.DB.prepare(
+      "update users set status = 'suspended', guest_lapsed = 0 where email = ?",
+    )
+      .bind(suspended)
+      .run();
+    await env.DB.prepare(
+      "update users set status = 'removed', guest_lapsed = 1 where email = ?",
+    )
+      .bind(stranger)
+      .run();
+    await trashFolder(OFF, own.m, f.id);
+    await restoreFolder(OFF, own.m, f.id);
+    expect(await guestOf(adminRemoved)).toMatchObject({
+      status: "removed",
+      lapsed: 0,
+    });
+    expect(await guestOf(suspended)).toMatchObject({
+      status: "suspended",
+      lapsed: 0,
+    });
+    expect(await guestOf(stranger)).toMatchObject({
+      status: "removed",
+      lapsed: 1,
+    });
+  });
+
+  it("a row removed while the tree was in the trash stays removed, and its guest stays lapsed", async () => {
+    const e = addr("gone");
+    const f = await folderWithGuest("G gone", e);
+    await trashFolder(OFF, own.m, f.id);
+    await env.DB.prepare("delete from share_rows where resource_id = ?")
+      .bind(f.id)
+      .run();
+    await restoreFolder(OFF, own.m, f.id);
+    const rows = await env.DB.prepare(
+      "select count(*) n from share_rows where resource_id = ?",
+    )
+      .bind(f.id)
+      .first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+    expect(await guestOf(e)).toMatchObject({ status: "removed", lapsed: 1 });
+  });
+
+  it("past the per-call share, the guests left lapse when the folder is purged (a trash call never exceeds the Free budget)", async () => {
+    const f = await makeFolder(OFF, own.m, { name: `G many ${newId()}` });
+    const emails = Array.from({ length: 6 }, (_, i) => addr(`many${i}`));
+    for (const e of emails) {
+      await insertShareRow({
+        resourceId: f.id,
+        granteeId: e,
+        role: "viewer",
+        createdBy: own.id,
+      });
+      await upsertOnLogin(env, e, null);
+    }
+    await trashFolder(OFF, own.m, f.id);
+    const states = await Promise.all(emails.map(guestOf));
+    const lapsed = states.filter((g) => g?.status === "removed").length;
+    // Free lapses 4 per trash; the others wait for the purge or their next share change.
+    expect(lapsed).toBe(4);
+    await env.DB.prepare("update folders set deleted_at = ?1 where id = ?2")
+      .bind(Date.now() - 31 * DAYS, f.id)
+      .run();
+    await purgeFolders(OFF, Date.now());
+    for (const e of emails)
+      expect(await guestOf(e)).toMatchObject({ status: "removed", lapsed: 1 });
+  });
+});
+
+describe("the purge stays inside its budget", () => {
+  const DAYS = 86_400_000;
+  /** An env whose DB counts queries (a batch is one) and records batch sizes. */
+  function counted(base: Env) {
+    const batches: number[] = [];
+    let n = 0;
+    const wrapStmt = (st: D1PreparedStatement): D1PreparedStatement =>
+      new Proxy(st, {
+        get(s, k) {
+          const f = Reflect.get(s, k) as unknown;
+          if (typeof f !== "function") return f;
+          if (k === "bind")
+            return (...a: unknown[]) =>
+              wrapStmt(
+                (f as (...x: unknown[]) => D1PreparedStatement).apply(s, a),
+              );
+          return (...a: unknown[]) => {
+            if (["first", "all", "run", "raw"].includes(String(k))) n++;
+            return (f as (...x: unknown[]) => unknown).apply(s, a);
+          };
+        },
+      });
+    const DB = new Proxy(base.DB, {
+      get(t, k) {
+        const v = Reflect.get(t, k) as unknown;
+        if (k === "batch")
+          return (s: unknown[]) => {
+            n++;
+            batches.push(s.length);
+            return t.batch(s as never);
+          };
+        if (k === "prepare") return (sql: string) => wrapStmt(t.prepare(sql));
+        return typeof v === "function"
+          ? (v as (...a: unknown[]) => unknown).bind(t)
+          : v;
+      },
+    });
+    return {
+      env: { ...(base as object), DB } as unknown as Env,
+      batches,
+      count: () => n,
+    };
+  }
+  const gone = async (ids: string[]) =>
+    (
+      await env.DB.prepare(
+        "select count(*) n from folders where id in (select value from json_each(?))",
+      )
+        .bind(JSON.stringify(ids))
+        .first<{ n: number }>()
+    )?.n;
+
+  it("a 12-deep trashed chain empties over several calls on Free, each within PURGE_QUERIES, and in one on paid", async () => {
+    const old = Date.now() - 40 * DAYS;
+    const chain = async () => {
+      let parent: string | undefined;
+      const ids: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        parent = await insertFolder({
+          spaceId: own.id,
+          createdBy: own.id,
+          parentId: parent,
+          deletedAt: old,
+        });
+        ids.push(parent);
+      }
+      return ids;
+    };
+    const ids = await chain();
+    let calls = 0;
+    const first = counted(OFF);
+    const purged1 = await purgeFolders(first.env, Date.now());
+    calls++;
+    expect(first.count()).toBeLessThanOrEqual(PURGE_QUERIES.free);
+    // It stopped part way: the rest waits for the next call.
+    expect(purged1).toBeGreaterThan(0);
+    expect(await gone(ids)).toBeGreaterThan(0);
+    while ((await gone(ids)) && calls < 6) {
+      const c = counted(OFF);
+      await purgeFolders(c.env, Date.now());
+      calls++;
+      expect(c.count()).toBeLessThanOrEqual(PURGE_QUERIES.free);
+    }
+    expect(await gone(ids)).toBe(0);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    await noProblems();
+    // Paid: one call, a bigger budget.
+    const more = await chain();
+    const c = counted(ON);
+    await purgeFolders(c.env, Date.now());
+    expect(c.count()).toBeLessThanOrEqual(PURGE_QUERIES.paid);
+    expect(await gone(more)).toBe(0);
+  });
+
+  it("the purge batch is a fixed 5 statements however many folders it takes, with one audit row each", async () => {
+    const old = Date.now() - 40 * DAYS;
+    const tail = newId();
+    await env.DB.prepare(
+      `with recursive c(i) as (select 1 union all select i + 1 from c where i < 60)
+       insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at, deleted_at)
+       select 'pf' || ?1 || i, ?2, null, 'pf' || ?1 || i, 'normal', 1, ?2, ?3, ?3, ?3 from c`,
+    )
+      .bind(tail, own.id, old)
+      .run();
+    await env.DB.prepare(
+      `insert into folder_paths (folder_id, ancestor_id, distance)
+       select id, id, 0 from folders where id like 'pf' || ?1 || '%'`,
+    )
+      .bind(tail)
+      .run();
+    const c = counted(OFF);
+    expect(await purgeFolders(c.env, Date.now())).toBeGreaterThanOrEqual(60);
+    // The purge batch is 5 statements whatever it takes (a later batch is
+    // the drain's acknowledgement, 1 or 2 statements).
+    expect(c.batches.filter((n) => n > 2)).toEqual([5]);
+    const audits = await env.DB.prepare(
+      "select count(*) n from audit_events where action = 'folder.purge' and target_id like 'pf' || ?1 || '%'",
+    )
+      .bind(tail)
+      .first<{ n: number }>();
+    expect(audits?.n).toBe(60);
+  });
+
+  it("the purge drains once, awaited, not once per pass", async () => {
+    const old = Date.now() - 40 * DAYS;
+    let parent: string | undefined;
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      parent = await insertFolder({
+        spaceId: own.id,
+        createdBy: own.id,
+        parentId: parent,
+        deletedAt: old,
+      });
+      ids.push(parent);
+    }
+    const real = requestDrainer.run;
+    let started = 0;
+    let finished = 0;
+    requestDrainer.run = async (e) => {
+      started++;
+      await Promise.resolve();
+      const r = await real(e);
+      finished++;
+      return r;
+    };
+    onTestFinished(() => {
+      requestDrainer.run = real;
+    });
+    await purgeFolders(ON, Date.now());
+    expect(await gone(ids)).toBe(0);
+    expect(started).toBe(1);
+    expect(finished).toBe(1);
+  });
+
+  it("guests are lapsed a few at a time: past the budget the leaf stays and the next call goes on", async () => {
+    const f = await makeFolder(OFF, own.m, { name: `G budget ${newId()}` });
+    const emails = Array.from(
+      { length: 6 },
+      (_, i) => `bud${i}-${tag}@outside.test`,
+    );
+    for (const e of emails) {
+      await insertShareRow({
+        resourceId: f.id,
+        granteeId: e,
+        role: "viewer",
+        createdBy: own.id,
+      });
+      await upsertOnLogin(env, e, null);
+    }
+    // Trashed past the window with no cleanup, as an older release left it.
+    await env.DB.prepare("update folders set deleted_at = ?1 where id = ?2")
+      .bind(Date.now() - 40 * DAYS, f.id)
+      .run();
+    const lapsedCount = async () =>
+      (
+        await env.DB.prepare(
+          "select count(*) n from users where email in (select value from json_each(?)) and status = 'removed'",
+        )
+          .bind(JSON.stringify(emails))
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    const c = counted(OFF);
+    await purgeFolders(c.env, Date.now());
+    expect(c.count()).toBeLessThanOrEqual(PURGE_QUERIES.free);
+    // Some lapsed, the folder (and its rows) is still there for the next call.
+    expect(await lapsedCount()).toBeGreaterThan(0);
+    expect(await lapsedCount()).toBeLessThan(6);
+    expect(await folderOf(f.id)).not.toBeNull();
+    expect(GUEST_LAPSE_QUERIES).toBeGreaterThan(0);
+    for (let i = 0; i < 4 && (await folderOf(f.id)); i++) {
+      const n = counted(OFF);
+      await purgeFolders(n.env, Date.now());
+      expect(n.count()).toBeLessThanOrEqual(PURGE_QUERIES.free);
+    }
+    expect(await folderOf(f.id)).toBeNull();
+    expect(await lapsedCount()).toBe(6);
+  });
+});
+
+describe("a plan lock and the sealed root", () => {
+  it("under a plan lock the owner can still make, rename, trash and restore in My Artifacts", async () => {
+    const locked = await person("locked", { cap: "plan" });
+    const f = await makeFolder(OFF, locked.m, { name: "Locked A" });
+    const kid = await makeFolder(OFF, locked.m, {
+      name: "Locked kid",
+      parentId: f.id,
+    });
+    expect(
+      (await renameFolder(OFF, locked.m, kid.id, "Locked renamed")).name,
+    ).toBe("Locked renamed");
+    await trashFolder(OFF, locked.m, f.id);
+    expect((await folderOf(kid.id))?.d).not.toBeNull();
+    await restoreFolder(OFF, locked.m, f.id);
+    expect((await folderOf(kid.id))?.d).toBeNull();
+  });
+
+  /** A stale pre-read: the first read of the existing root and of the sibling name sees nothing, as a racing create would. */
+  function stale(base: Env): Env {
+    const seen = new Set<string>();
+    const DB = new Proxy(base.DB, {
+      get(t, k) {
+        if (k === "prepare")
+          return (sql: string) => {
+            const preRead =
+              /select 1 from folders where space_id = \? and kind = 'sealed'/.test(
+                sql,
+              ) || /collate nocase/.test(sql);
+            if (preRead && !seen.has(sql)) {
+              seen.add(sql);
+              return { bind: () => ({ first: async () => null }) };
+            }
+            return t.prepare(sql);
+          };
+        const v = Reflect.get(t, k) as unknown;
+        return typeof v === "function"
+          ? (v as (...a: unknown[]) => unknown).bind(t)
+          : v;
+      },
+    });
+    return { ...(base as object), DB } as unknown as Env;
+  }
+
+  it("a racing second Memory root under another name is sealed_folder, not folder_name_taken", async () => {
+    const o = await person("sealrace");
+    const root = await createSealedFolder(OFF, o.id, null, "Memory");
+    expect(
+      await code(createSealedFolder(stale(OFF), o.id, null, "Notes")),
+    ).toBe("sealed_folder");
+    // The same name returns the root that won.
+    const again = await createSealedFolder(stale(OFF), o.id, null, "memory");
+    expect(again.id).toBe(root.id);
+    // A normal folder holding the name is still a name clash.
+    const o2 = await person("sealrace2");
+    await makeFolder(OFF, o2.m, { name: "Memory" });
+    expect(await code(createSealedFolder(OFF, o2.id, null, "Memory"))).toBe(
+      "folder_name_taken",
+    );
+  });
+});

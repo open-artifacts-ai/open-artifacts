@@ -1937,30 +1937,34 @@ export async function moveArtifact(
   const target = roleRankQuery(env, who, to.id);
   const source = roleRankQuery(env, who, a.spaceId ?? "");
   const own = a.spaceId === user.id ? 1 : 0;
-  const out = await withRevokeDrain(env, ctx, () =>
-    env.DB.batch([
-      // #1499: who and what to close, captured before the page leaves its folder.
-      ...captureMovedPages(env, "artifact moved", [id]),
-      env.DB.prepare(
-        `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
-        where id = ? and deleted_at is null and space_id is ? and visibility = ?
+  // The compare-and-set, once: the update's WHERE, and the gate on the capture.
+  const gate = {
+    sql: `id = ? and deleted_at is null and space_id is ? and visibility = ?
           and folder_id is null
           and exists (select 1 from spaces where id = ? and kind = 'shared'
             and deleted_at is null and public_links = ?)
           and ${target.sql} >= 2
           and (? = 1 or ${source.sql} = 3)`,
-      ).bind(
-        to.id,
-        rewrite ? "team" : a.visibility,
-        id,
-        a.spaceId,
-        a.visibility,
-        to.id,
-        to.publicLinks ? 1 : 0,
-        ...target.params,
-        own,
-        ...source.params,
-      ),
+    params: [
+      id,
+      a.spaceId,
+      a.visibility,
+      to.id,
+      to.publicLinks ? 1 : 0,
+      ...target.params,
+      own,
+      ...source.params,
+    ],
+  };
+  const out = await withRevokeDrain(env, ctx, () =>
+    env.DB.batch([
+      // #1499: who and what to close, captured before the page leaves its
+      // folder, and only when the update below would move it.
+      ...captureMovedPages(env, "artifact moved", [id], Date.now(), gate),
+      env.DB.prepare(
+        `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
+        where ${gate.sql}`,
+      ).bind(to.id, rewrite ? "team" : a.visibility, ...gate.params),
       audit(
         env,
         "artifact.move",
@@ -2030,8 +2034,13 @@ export async function transferArtifact(
     "exists (select 1 from artifacts where id = ?1 and owner_id = ?2 and space_id = ?2)";
   const out = await withRevokeDrain(env, ctx, () =>
     env.DB.batch([
-      // #1499: who and what to close, captured before the page leaves its folder.
-      ...captureMovedPages(env, "artifact transferred", [id]),
+      // #1499: who and what to close, captured before the page leaves its
+      // folder, and only when the update below would move it.
+      ...captureMovedPages(env, "artifact transferred", [id], Date.now(), {
+        sql: `id = ?4 and deleted_at is null and space_id = ?5 and owner_id = ?5
+          and ${SUCCESSOR(6)}`,
+        params: [id, user.id, toUserId],
+      }),
       stmt(
         env.DB,
         `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null

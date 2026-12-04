@@ -12,6 +12,7 @@ import {
   type MemberRemovedDetails,
   type MemberStatus,
   orderSignInMethods,
+  planOf,
   type Role,
   type Settings,
   type SettingsPatch,
@@ -1096,8 +1097,14 @@ async function checkNothingLeft(
     );
 }
 
-/** Pages purged per erase call; a person with more finishes on the retry. */
-const SEALED_PURGE_MAX = 200;
+/**
+ * Pages purged per erase call; a person with more finishes on the retry.
+ * Each page is about 3 D1 queries (its row, the trash stamp, the purge
+ * batch) beside R2 and Durable Object calls, and a Workers Free invocation
+ * has 50 D1 queries, so Free takes a small slice and answers the retryable
+ * 409 `member_owns_artifacts` instead of failing the request.
+ */
+export const SEALED_PURGE_MAX = { free: 10, paid: 200 } as const;
 
 /**
  * Erasing a removed person takes their sealed folders with them (memory,
@@ -1110,15 +1117,20 @@ const SEALED_PURGE_MAX = 200;
  * final checkNothingLeft refuse, and the retry continues.
  */
 async function purgeSealed(env: Env, userId: string): Promise<void> {
+  const max = SEALED_PURGE_MAX[planOf(env.PLAN)];
   const { results } = await stmt(
     env.DB,
     `select a.id from artifacts a where a.space_id = ?1
       and exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')
       limit ?2`,
   )
-    .bind(userId, SEALED_PURGE_MAX)
+    .bind(userId, max + 1)
     .all<{ id: string }>();
-  for (const r of results) if (!(await purgeNow(env, r.id))) return;
+  for (const r of results.slice(0, max))
+    if (!(await purgeNow(env, r.id))) return;
+  // More than this call's share: the sealed folders wait for the retry (the
+  // final checkNothingLeft refuses with the retryable 409 until then).
+  if (results.length > max) return;
   const { results: fs } = await stmt(
     env.DB,
     "select id from folders where space_id = ?1 and kind = 'sealed' order by depth desc",

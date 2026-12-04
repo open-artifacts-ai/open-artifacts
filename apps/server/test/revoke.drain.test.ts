@@ -22,6 +22,7 @@ import {
   revokeUserLiveResult,
 } from "../src/runtime/revoke.js";
 import {
+  BACKSTOP_RUNS,
   DRAIN_RETRY_MS,
   DRAIN_TARGETS,
   drainRevokeOutbox,
@@ -29,6 +30,7 @@ import {
   REVOKE_DRAINER,
   requestDrainer,
   revokeOutboxBackstop,
+  withRevokeDrain,
 } from "../src/runtime/revoke-outbox.js";
 import { makeFolder, trashFolder } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
@@ -263,6 +265,78 @@ describe("the outbox and its drain", () => {
     expect(
       await runInDurableObject(drainerStub(), (_p, s) => s.storage.getAlarm()),
     ).toBeNull();
+  });
+
+  it("withRevokeDrain sets the marker and the alarm before the write runs, not after", async () => {
+    await runInDurableObject(drainerStub(), (_p, s) => s.storage.deleteAlarm());
+    const pendingBefore = (await inDrainer((p) => p.pendingWrites())).length;
+    let seen: { pending: number; alarm: number | null } | null = null;
+    await withRevokeDrain(
+      env,
+      undefined,
+      async () => {
+        // The request is inside its write: the batch is not sent yet.
+        seen = {
+          pending: (await inDrainer((p) => p.pendingWrites())).length,
+          alarm: await runInDurableObject(drainerStub(), (_p, s) =>
+            s.storage.getAlarm(),
+          ),
+        };
+        return 1;
+      },
+      { drain: false },
+    );
+    expect(seen).not.toBeNull();
+    const at = seen as unknown as { pending: number; alarm: number | null };
+    expect(at.pending).toBe(pendingBefore + 1);
+    expect(at.alarm).not.toBeNull();
+    // After the write the marker is gone.
+    expect(await inDrainer((p) => p.pendingWrites())).toHaveLength(
+      pendingBefore,
+    );
+  });
+
+  it("an alarm run does not delete the alarm that clearPending set for entries committed during its drain", async () => {
+    const [page] = await mkPages(1);
+    await inDrainer(async (p) => {
+      await p.markPending("w-late");
+      // The run's drain reads D1 and returns "nothing left" while a write
+      // commits and its clearPending runs: it sees the entry and arms an alarm.
+      p.drainer = async () => {
+        await addEntries("artifact", [page as string]);
+        await p.clearPending("w-late");
+        return { remaining: false };
+      };
+    });
+    onTestFinished(() =>
+      inDrainer((p) => {
+        p.drainer = drainRevokeOutbox;
+      }),
+    );
+    expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+    // The marker is gone and the run saw no entries: only clearPending's alarm covers them.
+    expect(await inDrainer((p) => p.pendingWrites())).toEqual([]);
+    expect(
+      await runInDurableObject(drainerStub(), (_p, s) => s.storage.getAlarm()),
+    ).not.toBeNull();
+    // That alarm drains them.
+    await inDrainer((p) => {
+      p.drainer = drainRevokeOutbox;
+    });
+    expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+    expect(await closedAt(page as string)).not.toBeNull();
+    expect(await outboxCount()).toBe(0);
+  });
+
+  it("the daily backstop runs BACKSTOP_RUNS drains on Free and leaves the rest of a backlog to the alarm", async () => {
+    const budget = DRAIN_TARGETS.free;
+    expect(BACKSTOP_RUNS.free).toBe(2);
+    const pages = await mkPages(budget * 2 + 5);
+    await addEntries("artifact", pages);
+    expect(await revokeOutboxBackstop(env, Date.now())).toBe(5);
+    // Paid has the room: the same call drains the rest.
+    const paid = { ...(env as object), PLAN: "paid" } as unknown as Env;
+    expect(await revokeOutboxBackstop(paid, Date.now())).toBe(0);
   });
 
   it("a backlog of three budgets drains in three alarm runs", async () => {

@@ -178,14 +178,23 @@ export function captureMovedPages(
   reason: string,
   ids: readonly string[],
   now: number = Date.now(),
+  gate?: MoveGate,
 ): D1PreparedStatement[] {
   const json = JSON.stringify(ids);
+  // The capture only happens when the move's own guarded update would change
+  // a row: a refused move writes nothing, so it closes no one's socket. The
+  // gate is that update's WHERE on `artifacts`, read before the update runs.
+  // Its parameters follow ?1 to ?3 (anonymous `?` continue the numbering).
+  const g = gate
+    ? ` and exists (select 1 from artifacts where ${gate.sql})`
+    : "";
+  const extra = gate?.params ?? [];
   return [
     env.DB.prepare(
       `insert into revoke_outbox (id, kind, target_id, reason, created_at)
        select lower(hex(randomblob(16))), 'artifact', a.id, ?1, ?2
-       from artifacts a where a.id in (select value from json_each(?3))`,
-    ).bind(reason, now, json),
+       from artifacts a where a.id in (select value from json_each(?3))${g}`,
+    ).bind(reason, now, json, ...extra),
     env.DB.prepare(
       `insert into revoke_outbox (id, kind, target_id, reason, created_at)
        select lower(hex(randomblob(16))), 'user', g.id, ?1, ?2 from (
@@ -195,10 +204,13 @@ export function captureMovedPages(
          join share_rows sr on sr.resource_kind = 'folder'
            and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
          join users u on u.email = sr.grantee_id
-         where a.id in (select value from json_each(?3))) g`,
-    ).bind(reason, now, json),
+         where a.id in (select value from json_each(?3))${g}) g`,
+    ).bind(reason, now, json, ...extra),
   ];
 }
+
+/** The WHERE of a move's guarded update on `artifacts` (no table alias), with its parameters. */
+export type MoveGate = { sql: string; params: unknown[] };
 
 /**
  * Runs `write` (the batch that inserts outbox rows and mutates) with the
@@ -211,6 +223,7 @@ export async function withRevokeDrain<T>(
   env: Env,
   ctx: Ctx | undefined,
   write: () => Promise<T>,
+  opts: { drain?: boolean } = {},
 ): Promise<T> {
   const drainer = drainerStub(env);
   const writeId = newId();
@@ -222,7 +235,9 @@ export async function withRevokeDrain<T>(
   } finally {
     if (drainer) await drainer.clearPending(writeId).catch(logPending);
   }
-  requestDrain(env, ctx);
+  // `drain: false`: a caller that loops (the cron's folder purge) drains once
+  // itself, awaited, instead of floating one drain per write.
+  if (opts.drain !== false) requestDrain(env, ctx);
   return result;
 }
 
@@ -251,15 +266,23 @@ export function requestDrain(env: Env, ctx: Ctx | undefined): Promise<void> {
 }
 
 /**
+ * Drain runs the daily backstop makes in one invocation: a run costs about 5
+ * D1 queries and the cron invocation's 50 (Workers Free) are shared by every
+ * nightly task, so Free leaves the rest of a backlog to the alarm.
+ */
+export const BACKSTOP_RUNS = { free: 2, paid: 20 } as const;
+
+/**
  * The daily cron's backstop: drains until the outbox is empty or a run makes
- * no progress (at most `maxRuns` runs), then logs an alert-level
+ * no progress (at most `maxRuns` runs, BACKSTOP_RUNS by plan), then logs an
+ * alert-level
  * `revoke_outbox_stale` for any entry older than STALE_AFTER_MS. Returns the
  * number of entries left.
  */
 export async function revokeOutboxBackstop(
   env: Env,
   now: number,
-  maxRuns = 20,
+  maxRuns: number = BACKSTOP_RUNS[planOf(env.PLAN)],
 ): Promise<number> {
   for (let i = 0; i < maxRuns; i++) {
     const r = await drainRevokeOutbox(env, now);

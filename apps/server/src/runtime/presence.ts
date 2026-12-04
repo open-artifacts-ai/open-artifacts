@@ -278,9 +278,11 @@ export class UserPresence extends DurableObject<Env> {
     const fresh =
       this.sql.exec<{ n: number }>("select count(*) as n from pending").one()
         .n > 0;
+    // Never deleteAlarm() here: the alarm that fired is already spent, and a
+    // clearPending that ran while the drain awaited D1 may have armed one for
+    // entries committed since. Not re-arming is how this run ends.
     if (remaining || fresh)
       await this.ctx.storage.setAlarm(now + DRAIN_RETRY_MS);
-    else await this.ctx.storage.deleteAlarm();
   }
 
   /** True for the install-wide socket index (INSTALL_INDEX). */

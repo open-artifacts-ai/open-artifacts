@@ -1,12 +1,20 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { getDb } from "../src/db/client.js";
 import { artifacts, spaceMembers, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
+import { ApiError } from "../src/http/errors.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { captureMovedPages } from "../src/runtime/revoke-outbox.js";
 import { undelete } from "../src/services/artifacts.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
-import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import {
+  eraseMember,
+  SEALED_PURGE_MAX,
+  SYSTEM_ACTOR,
+} from "../src/services/members.js";
 import {
   moveArtifact,
   transferArtifact,
@@ -106,6 +114,16 @@ const outbox = (kind: string, target: string) =>
     .first<{ n: number }>()
     .then((r) => r?.n ?? 0);
 
+const closedAt = (id: string) =>
+  runInDurableObject(
+    runtimeStub(env, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+    (o) => o.accessChangedAt(),
+  );
+const outboxTotal = () =>
+  env.DB.prepare("select count(*) as n from revoke_outbox")
+    .first<{ n: number }>()
+    .then((r) => r?.n ?? 0);
+
 /** A context that holds its background work, so the request's own drain waits. */
 const held = () => {
   const jobs: Promise<unknown>[] = [];
@@ -141,8 +159,12 @@ describe("a page that leaves a space leaves its folder", () => {
       code: "in_folder",
     });
     expect(await pageOf(p)).toMatchObject({ f: f.id, s: own.id });
-    // The capture is a safe superset (a reconnect checks access again); the
-    // refused move changed no row.
+    // A refused move writes nothing: no outbox row for the page or the
+    // folder's grantee, and no socket of the page closes.
+    await h.run();
+    expect(await outbox("artifact", p)).toBe(0);
+    expect(await outbox("user", grantee.id)).toBe(0);
+    expect(await closedAt(p)).toBeNull();
     // A page outside a folder (and a stale deleted_via) moves; the page is captured, then drained.
     const q = await mkPage(own.id, null);
     await env.DB.prepare(
@@ -179,6 +201,67 @@ describe("a page that leaves a space leaves its folder", () => {
     expect(await outbox("user", grantee.id)).toBe(1);
     await h.run();
     expect(await outbox("artifact", p)).toBe(0);
+  });
+
+  it("a transfer refused in SQL writes no outbox row either: the capture is gated on the update's own predicate", async () => {
+    const f = await makeFolder(ON, own.m, { name: "Gate" });
+    const gp = await person("gate-grantee");
+    await insertShareRow({
+      resourceId: f.id,
+      granteeId: gp.email,
+      role: "viewer",
+      createdBy: own.id,
+    });
+    const p = await mkPage(own.id, f.id);
+    // A gate that fails (a successor that stopped qualifying): nothing captured.
+    await env.DB.batch(
+      captureMovedPages(
+        env as unknown as Env,
+        "artifact transferred",
+        [p],
+        Date.now(),
+        {
+          sql: "id = ?4 and deleted_at is null and space_id = ?5",
+          params: [p, "not-the-space"],
+        },
+      ),
+    );
+    expect(await outbox("artifact", p)).toBe(0);
+    expect(await outbox("user", gp.id)).toBe(0);
+    // The same gate holding captures the page and the grantee.
+    await env.DB.batch(
+      captureMovedPages(
+        env as unknown as Env,
+        "artifact transferred",
+        [p],
+        Date.now(),
+        {
+          sql: "id = ?4 and deleted_at is null and space_id = ?5",
+          params: [p, own.id],
+        },
+      ),
+    );
+    expect(await outbox("artifact", p)).toBe(1);
+    expect(await outbox("user", gp.id)).toBe(1);
+  });
+
+  it("transferArtifact captures a former grantee of the old grandparent", async () => {
+    const top = await makeFolder(ON, own.m, { name: "Grand" });
+    const mid = await makeFolder(ON, own.m, {
+      name: "Parent",
+      parentId: top.id,
+    });
+    const gp = await person("grand-grantee");
+    await insertShareRow({
+      resourceId: top.id,
+      granteeId: gp.email,
+      role: "viewer",
+      createdBy: own.id,
+    });
+    const p = await mkPage(own.id, mid.id);
+    await transferArtifact(ON, own.m, p, successor.id);
+    expect(await outbox("artifact", p)).toBe(1);
+    expect(await outbox("user", gp.id)).toBe(1);
   });
 
   it("a departed member's transfer clears folder_id and deleted_via, leaves sealed pages, reaches remaining 0; the trashed page restores alone", async () => {
@@ -256,4 +339,118 @@ describe("a page that leaves a space leaves its folder", () => {
     expect(left?.n).toBe(0);
     expect(await closureProblems()).toEqual([]);
   });
+});
+
+describe("erase takes a bounded share of sealed pages per call", () => {
+  /** An env whose DB counts every query (a batch is one). */
+  function counted(base: Env) {
+    let n = 0;
+    const DB = new Proxy(base.DB, {
+      get(t, k) {
+        const v = Reflect.get(t, k) as unknown;
+        if (k === "batch")
+          return (...a: unknown[]) => {
+            n++;
+            return (v as (...x: unknown[]) => unknown).apply(t, a);
+          };
+        if (k === "prepare")
+          return (sql: string) => {
+            const st = t.prepare(sql);
+            return new Proxy(st, {
+              get(s, kk) {
+                const f = Reflect.get(s, kk) as unknown;
+                if (typeof f !== "function") return f;
+                if (kk === "bind")
+                  return (...a: unknown[]) => {
+                    const b = (f as (...x: unknown[]) => unknown).apply(s, a);
+                    return new Proxy(b as object, {
+                      get(bs, bk) {
+                        const g = Reflect.get(bs, bk) as unknown;
+                        if (typeof g !== "function") return g;
+                        return (...ga: unknown[]) => {
+                          if (
+                            ["first", "all", "run", "raw"].includes(String(bk))
+                          )
+                            n++;
+                          return (g as (...x: unknown[]) => unknown).apply(
+                            bs,
+                            ga,
+                          );
+                        };
+                      },
+                    });
+                  };
+                return f.bind(s);
+              },
+            });
+          };
+        return typeof v === "function"
+          ? (v as (...a: unknown[]) => unknown).bind(t)
+          : v;
+      },
+    });
+    return {
+      env: { ...(base as object), DB } as unknown as Env,
+      count: () => n,
+      reset: () => {
+        n = 0;
+      },
+    };
+  }
+  const FREE = {
+    ...(env as object),
+    FEATURES: "spaces",
+  } as unknown as Env;
+
+  it("on Free a person with more sealed pages than the share finishes on retries, each a retryable 409 inside the query budget, never a 500", async () => {
+    const gone = await person("erase-many");
+    const root = await createSealedFolder(FREE, gone.id, null, "Memory");
+    const n = SEALED_PURGE_MAX.free * 2 + 5;
+    for (let i = 0; i < n; i++) await mkPage(gone.id, root.id);
+    await env.DB.prepare("update users set status = 'removed' where id = ?")
+      .bind(gone.id)
+      .run();
+    const c = counted(FREE);
+    const outcomes: string[] = [];
+    for (let i = 0; i < 4 && outcomes.at(-1) !== "ok"; i++) {
+      c.reset();
+      try {
+        await eraseMember(c.env, gone.id, SYSTEM_ACTOR);
+        outcomes.push("ok");
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e;
+        outcomes.push(e.code);
+      }
+      // One call stays under the 50 queries a Free invocation has.
+      expect(c.count()).toBeLessThan(50);
+    }
+    expect(outcomes).toEqual([
+      "member_owns_artifacts",
+      "member_owns_artifacts",
+      "ok",
+    ]);
+    const left = await env.DB.prepare(
+      "select (select count(*) from artifacts where space_id = ?1) + (select count(*) from folders where space_id = ?1) as n",
+    )
+      .bind(gone.id)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  }, 60_000);
+
+  it("a person with exactly the share still gets their sealed folders removed in the same call", async () => {
+    const gone = await person("erase-exact");
+    const root = await createSealedFolder(FREE, gone.id, null, "Memory");
+    for (let i = 0; i < SEALED_PURGE_MAX.free; i++)
+      await mkPage(gone.id, root.id);
+    await env.DB.prepare("update users set status = 'removed' where id = ?")
+      .bind(gone.id)
+      .run();
+    await eraseMember(FREE, gone.id, SYSTEM_ACTOR);
+    const left = await env.DB.prepare(
+      "select count(*) n from folders where space_id = ?",
+    )
+      .bind(gone.id)
+      .first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  }, 60_000);
 });
