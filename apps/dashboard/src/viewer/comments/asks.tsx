@@ -1437,8 +1437,15 @@ export function AskBlock({
         : "You"
       : chosenBy.name
     : "";
+  const viewerDecides = !!decider?.me || ask.role === "decide";
   const chosenLine =
-    chosenBy && decider && deciderLine && !ask.closed ? chosenWho : null;
+    chosenBy &&
+    decider &&
+    !risky &&
+    !ask.closed &&
+    (deciderLine || viewerDecides)
+      ? chosenWho
+      : null;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
   const weighers = ask.to
     .filter(
@@ -1555,73 +1562,79 @@ export function AskBlock({
             <Markdown body={ask.question} />
           </div>
           {body && <AskContext c={c} body={body} />}
-          {decider && !risky && (deciderLine || weighers.length > 0) && (
-            <div
-              data-ask-decider=""
-              className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
-            >
-              {deciderLine && (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <FaceStack
-                    faces={[
-                      {
-                        key: decider.id ?? decider.name,
-                        round: decider.kind !== "agent",
-                        el: <AuthorFace a={decider} small />,
-                      },
-                    ]}
-                  />
-                  <span className="font-medium text-foreground">
-                    {deciderLine}
+          {decider &&
+            !risky &&
+            (deciderLine || chosenLine || weighers.length > 0) && (
+              <div
+                data-ask-decider=""
+                className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
+              >
+                {deciderLine && (
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <FaceStack
+                      faces={[
+                        {
+                          key: decider.id ?? decider.name,
+                          round: decider.kind !== "agent",
+                          el: <AuthorFace a={decider} small />,
+                        },
+                      ]}
+                    />
+                    <span className="font-medium text-foreground">
+                      {deciderLine}
+                    </span>
                   </span>
-                </span>
-              )}
-              {chosenLine && decider && (
-                <span
-                  data-ask-chosen=""
-                  className="flex flex-wrap items-center gap-1.5"
-                >
-                  <FaceStack
-                    faces={[
-                      {
-                        key: `chosen-${decider.id ?? decider.name}`,
-                        round: decider.kind !== "agent",
-                        el: <AuthorFace a={decider} small />,
-                      },
-                    ]}
-                  />
-                  <span>
-                    {chosenLine} asked{"\u00a0"}
-                    <b className="font-semibold text-foreground">
-                      {decider.name}
-                    </b>
-                    {"\u00a0"}to decide
+                )}
+                {chosenLine && decider && (
+                  <span
+                    data-ask-chosen=""
+                    className="flex items-center gap-1.5"
+                  >
+                    <FaceStack
+                      faces={[
+                        {
+                          key: `chosen-${decider.id ?? decider.name}`,
+                          round: decider.kind !== "agent",
+                          el: <AuthorFace a={decider} small />,
+                        },
+                      ]}
+                    />
+                    <span className="min-w-0">
+                      {chosenLine} asked{"\u00a0"}
+                      {viewerDecides ? (
+                        <b className="font-semibold text-foreground">you</b>
+                      ) : (
+                        <b className="font-semibold text-foreground">
+                          {decider.name}
+                        </b>
+                      )}
+                      {"\u00a0"}to decide
+                    </span>
                   </span>
-                </span>
-              )}
-              {weighers.length > 0 && (
-                <span
-                  data-ask-weighers=""
-                  className={`flex flex-wrap items-center gap-1.5 ${MUTED}`}
-                >
-                  <FaceStack
-                    faces={weighers.map((p, i) => ({
-                      key: `${p.id ?? p.name}-${i}`,
-                      round: true,
-                      el: <AuthorFace a={p} small />,
-                    }))}
-                  />
-                  <span>
-                    {weighersText}{" "}
-                    {names.length === 1 && !weighers[0]?.me
-                      ? "weighs"
-                      : "weigh"}{" "}
-                    in
+                )}
+                {weighers.length > 0 && (
+                  <span
+                    data-ask-weighers=""
+                    className={`flex flex-wrap items-center gap-1.5 ${MUTED}`}
+                  >
+                    <FaceStack
+                      faces={weighers.map((p, i) => ({
+                        key: `${p.id ?? p.name}-${i}`,
+                        round: true,
+                        el: <AuthorFace a={p} small />,
+                      }))}
+                    />
+                    <span>
+                      {weighersText}{" "}
+                      {names.length === 1 && !weighers[0]?.me
+                        ? "weighs"
+                        : "weigh"}{" "}
+                      in
+                    </span>
                   </span>
-                </span>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
           {bars && !risky && (
             <p data-ask-tally="" className={`${TXT} ${MUTED}`}>
               {views.length} of {people} weighed in. The tally decides nothing.
