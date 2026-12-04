@@ -22,6 +22,7 @@ import {
 } from "../../services/comments.js";
 import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
+import { listUserDecisions } from "../../services/user-words.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -252,6 +253,15 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
     return { artifact, viewer, who };
   }
 
+  server.registerTool(
+    "list_user_decisions",
+    toolConfig("list_user_decisions"),
+    (i) =>
+      guard(async () => {
+        const result = await listUserDecisions(env, caller, t.agentNow(), i);
+        return ok(`Found ${result.entries.length} entries.`, result);
+      }),
+  );
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
       const { viewer } = await open(i.id, "comments.read");

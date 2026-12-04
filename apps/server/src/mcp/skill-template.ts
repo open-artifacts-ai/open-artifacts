@@ -228,7 +228,8 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 - On a published page, set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there.
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
-- Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. \`ask.answerDelivery\` is read-only and set by the server: it appears only after your own notice of that decision was delivered to you, and is for the page, not for you to act on. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
+- Check \`list_user_decisions\` on that page first; a meaning match is never a yes.
+- Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
 - Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\`. When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).
 
@@ -264,11 +265,11 @@ ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply.
 ## More
 
 - ${T("origin")}/skill/setup.md: OAuth/PAT, curl, bus doctor.
-- ${T("origin")}/skill/tools.md: tool params and examples.
-- ${T("origin")}/skill/files.md: formats, uploads, pages, sharing.
-- ${T("origin")}/skill/live-data.md: live data, window.openArtifacts, public pages.
-- ${T("origin")}/skill/agents.md: peers, status, bus, handoffs.
-- ${T("origin")}/skill/import.md: import artifacts from past chats, wrapping React components as working pages.
+- ${T("origin")}/skill/tools.md: tool examples.
+- ${T("origin")}/skill/files.md: formats, uploads, sharing.
+- ${T("origin")}/skill/live-data.md: live data and public pages.
+- ${T("origin")}/skill/agents.md: peers and handoffs.
+- ${T("origin")}/skill/import.md: import chats and React pages.
 `;
 }
 
@@ -390,6 +391,8 @@ Check every item before telling the user a public live page is ready:
 
 - Keep chat terse. Put status, plans and decisions on a published page the human reads, and publish new versions to the same id. Keep it current: a new version whenever anything the human needs to see changes, and at least every two hours while you are active. That is a version, not a data write, so the write budget does not apply. It is the human's view of the work, not the transcript. In chat, one short line or nothing: what changed, the link, any question or blocker, and the reports "What to tell the user" in ${T("origin")}/skill.md lists; no narration of reasoning or work in progress, details go on the page, and answer fully only when the human asks or for a status update. Output that isn't a reply to the human (after a peer message, a timer or background work) stays under 140 characters.
 - For a decision, follow Asks in ${T("origin")}/skill.md#asks. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things. Check comments when notified and when you resume. Put the whole answer and any later correction in the same thread. Say nothing about it in chat.
+- A comment with \`recordedAt\` records the author's own decision. Read it as context.
+- \`ask.answerDelivery\` is read-only and set by the server: it appears only after your own notice of that decision was delivered to you, and is for the page, not for you to act on.
 - Before you ask your user to do or check something, look for an earlier answer: search your pages and their asks, and your memory if you have one.
 - Check the real state yourself first when you can do it read-only. Ask your user only when you can't tell.
 - When you hand your user a step to do outside Open Artifacts (a dashboard switch, a sign-in, a setting), end it with an ask on the page where the step is: "Done?", with options such as "Done" and "Not yet". The answered ask is the record.

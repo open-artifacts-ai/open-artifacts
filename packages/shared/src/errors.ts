@@ -105,6 +105,11 @@ export const ERROR_CODES = [
   "apply_pending",
   // GitHub integration (#2619).
   "github_unavailable",
+  // Memory tools (#1218).
+  "memory_folder",
+  "similar_exists",
+  "project_unbound",
+  "memory_full",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -268,6 +273,14 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   apply_pending: 409,
   /** GitHub shared reads or App setup unavailable (credentials unset, permissions invalid/missing, or GitHub API unreachable; #2619). */
   github_unavailable: 503,
+  /** Memory (#1218): a memory item may not be moved or shared out of its memory folder. */
+  memory_folder: 403,
+  /** Memory (#1218): a close match already exists; update it or save with a different title. */
+  similar_exists: 409,
+  /** Memory (#1218): a project item with no project given or bound for this connection. */
+  project_unbound: 400,
+  /** Memory (#1218): the scope is at its size cap; merge or forget the items named. */
+  memory_full: 409,
 };
 
 /**
