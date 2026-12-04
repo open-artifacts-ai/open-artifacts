@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.332.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.0...v0.332.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** restore the HTML selection bubble ([#3785](https://github.com/open-artifacts-ai/open-artifacts/issues/3785)) ([#3793](https://github.com/open-artifacts-ai/open-artifacts/issues/3793)) ([b2ea86d](https://github.com/open-artifacts-ai/open-artifacts/commit/b2ea86d38c2ac1d0e789233932abff779accae4b))
+
+## [0.332.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.331.0...v0.332.0) (2026-12-04)
+
+
+### Features
+
+* **search:** add multi-owner and date filters to Search ([#3790](https://github.com/open-artifacts-ai/open-artifacts/issues/3790)) ([6f4d30b](https://github.com/open-artifacts-ai/open-artifacts/commit/6f4d30b5550f8797776d7ad382955503919bb4d0))
+
 ## [0.331.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.1...v0.331.0) (2026-12-04)
 
 
