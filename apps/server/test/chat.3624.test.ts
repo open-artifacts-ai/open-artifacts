@@ -153,6 +153,22 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
     expect(c.agent).toBeNull();
   });
 
+  it("?agent=1 reads who answers without the messages (#3831)", async () => {
+    const owner = await mk("agt");
+    const id = await mkPage(owner);
+    await say(id, owner.cookie, { text: "kept out of the label read" });
+    const res = await api(app, `${R.chat(id)}?agent=1`, owner.cookie, {
+      method: "GET",
+    });
+    expect(res.status).toBe(200);
+    const c = ChatSchema.parse(await res.json());
+    expect(c.messages).toEqual([]);
+    expect(c.agent).toBeNull();
+    expect(c.answering).toBe(false);
+    const full = ChatSchema.parse(await (await chat(id, owner.cookie)).json());
+    expect(full.messages).toHaveLength(1);
+  });
+
   it("anyone who can open the page reads the whole conversation", async () => {
     const owner = await mk("own2");
     const other = await mk("oth2");

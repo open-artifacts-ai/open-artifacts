@@ -81,23 +81,56 @@ for (const scheme of ["light", "dark"] as const) {
   }
 }
 
-test("a long agent name ends in an ellipsis and keeps its full name in the title", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 844 });
-  await page.goto(PAGE);
-  await page.locator("[data-chat-bar]").click();
-  await pick(page, /^manager/);
-  const tab = page.getByRole("tab", { name: "Chat with manager" });
-  await expect(tab.locator("span").first()).toHaveAttribute(
-    "title",
-    "Chat with manager",
-  );
-  await expect(page.locator("[data-chat-bar]")).toHaveAttribute(
-    "title",
-    "Chat with manager",
-  );
-});
+for (const width of [1280, 390]) {
+  test(`a long agent name ends in an ellipsis and keeps its full name in the title at ${width}px`, async ({
+    page,
+  }) => {
+    const long = "platform-backend-release-reviewer-lead";
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(PAGE);
+    // The mock worker is ready once the bar has drawn.
+    await expect(page.locator("[data-chat-bar]")).toBeVisible();
+    // The mock bus accepts any role name; hand it to a live agent.
+    await page.evaluate(async (name) => {
+      const res = await fetch("/api/v1/bus/roles", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          namespace: "github.com/open-artifacts-ai/open-artifacts",
+          name,
+          agentId: "BaA1nPqRsTu4vWxY",
+        }),
+      });
+      if (!res.ok) throw new Error(`role put ${res.status}`);
+    }, long);
+    const bar = page.locator("[data-chat-bar]");
+    await bar.click();
+    await pick(page, new RegExp(`^${long}`));
+    const full = `Chat with ${long}`;
+    // The phone says only "Chat" (TUC); the long name is a desktop concern.
+    const wide = width === 1280;
+    if (wide) {
+      const tab = page.getByRole("tab", { name: full });
+      const tabLabel = tab.locator("span[title]").first();
+      await expect(tabLabel).toHaveAttribute("title", full);
+      await expect(bar).toHaveAttribute("title", full);
+      for (const el of [bar.locator("span.truncate"), tabLabel]) {
+        const cut = await el.evaluate((n) => ({
+          overflow: getComputedStyle(n).textOverflow,
+          wider: n.scrollWidth > n.clientWidth,
+        }));
+        expect(cut).toEqual({ overflow: "ellipsis", wider: true });
+      }
+    } else {
+      await expect(bar).toHaveText("Chat");
+    }
+    // Two buttons never push the bar past the viewport.
+    const fits = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    expect(fits).toBe(true);
+  });
+}
 
 test("the Comments button keeps its name and behavior beside the Chat button", async ({
   page,

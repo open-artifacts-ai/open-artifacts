@@ -1459,15 +1459,17 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }),
     http.get(
       `${A}/chat`,
-      withArt((a) => {
+      withArt((a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        const agentOnly =
+          new URL(ctx.request.url).searchParams.get("agent") === "1";
         const ref = chatBindings.get(a.id);
         const role = busRoles.find((r) => `role:${r.id}` === ref);
         const target = busAgents.find(
           (agent) => agent.id === (role?.agentId ?? ref),
         );
         return HttpResponse.json({
-          messages: chatMessages.get(a.id) ?? [],
+          messages: agentOnly ? [] : (chatMessages.get(a.id) ?? []),
           agent: role?.name ?? target?.name ?? null,
           answering: target?.state === "live",
         });

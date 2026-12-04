@@ -738,7 +738,8 @@ export function TitleBar({
         )}
         {comments?.chat && !comments.chatOnly && !comments.selecting && (
           <>
-            <span className="oa-chat-bar" aria-hidden="true">
+            {/* A plain muted dot: the mock's strip is one .oa-chat-bar span; here the two real buttons stand in for its text. */}
+            <span className="text-muted-foreground" aria-hidden="true">
               ·
             </span>
             <ShButton
