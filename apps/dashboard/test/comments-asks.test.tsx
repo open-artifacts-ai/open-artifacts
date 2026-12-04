@@ -513,6 +513,108 @@ describe("asks on the comments column", () => {
     });
   });
 
+  describe("sign-off card with a signer who has not answered (#3798 review)", () => {
+    const sam = { id: "sam", kind: "user", name: "Sam", me: false };
+    const maya = { id: "maya", kind: "user", name: "Maya", me: false };
+    const ada = { id: "ada", kind: "user", name: "Ada", me: true };
+    const options = [
+      { id: "ready", label: "Ready" },
+      { id: "not_yet", label: "Not yet" },
+    ];
+    const at = "2026-11-05T10:00:00Z";
+    const ready = (by: typeof maya) => ({
+      by,
+      at,
+      typed: true,
+      optionId: "ready",
+    });
+    const tags = (c: HTMLElement) =>
+      [...c.querySelectorAll("[data-signoff-row]")].map(
+        (r) => r.querySelector("[data-signoff-tag]")?.textContent,
+      );
+    const mountSignoff = async (fields: Record<string, unknown>) => {
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            shape: "signoff",
+            options,
+            recommended: undefined,
+            to: [maya, sam, ada],
+            ...fields,
+          },
+        ),
+      ]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await within(c).findByText("Which layout?");
+      return c;
+    };
+    it("names every signer still needed and keeps Waiting on the one without a pick", async () => {
+      const c = await mountSignoff({
+        canSignOff: true,
+        signoffState: "split",
+        picks: [
+          ready(maya),
+          {
+            by: ada,
+            at,
+            typed: true,
+            optionId: "not_yet",
+            reason: "Review the approval email.",
+          },
+        ],
+      });
+      expect(tags(c)).toEqual(["✓ Ready", "Waiting", "Not yet"]);
+      expect(
+        within(c).getByText(
+          "Not decided. It's decided when Ada changes to Ready and Sam signs off.",
+        ),
+      ).toBeInTheDocument();
+    });
+    it("keeps the mock's sentence when every other signer is Ready", async () => {
+      const c = await mountSignoff({
+        canSignOff: true,
+        signoffState: "split",
+        picks: [
+          ready(maya),
+          ready(sam),
+          {
+            by: ada,
+            at,
+            typed: true,
+            optionId: "not_yet",
+            reason: "Review the approval email.",
+          },
+        ],
+      });
+      expect(
+        within(c).getByText("Not decided. It's decided when Ada changes to Ready."),
+      ).toBeInTheDocument();
+    });
+    it("lets the asker close and ask one person while a signer is pending", async () => {
+      const c = await mountSignoff({
+        canSignOff: false,
+        canReask: true,
+        signoffState: "split",
+        picks: [
+          ready(maya),
+          {
+            by: ada,
+            at,
+            typed: true,
+            optionId: "not_yet",
+            reason: "Review the approval email.",
+          },
+        ],
+      });
+      expect(
+        within(c).getByRole("button", { name: "Close and ask one person" }),
+      ).toBeInTheDocument();
+      expect(tags(c)).toEqual(["✓ Ready", "Waiting", "Not yet"]);
+    });
+  });
+
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
     let answered: unknown = null;
     serveThreads(() => [

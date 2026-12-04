@@ -12,6 +12,7 @@ const nameOf = (txt: string): string => {
   const state = split ? "split" : "waiting";
   const you = txt.match(/\(you\) \| (?:"[^"]*" \| )?(✓ Ready|Not yet|Waiting)/);
   const asker = txt.startsWith("AL |");
+  const pend = split && txt.includes("Waiting") ? "-pending" : "";
   if (you) {
     const mine =
       you[1] === "✓ Ready"
@@ -21,7 +22,7 @@ const nameOf = (txt: string): string => {
           : "waiting";
     return `signer-${mine}-${state}${asker ? "-asker" : ""}`;
   }
-  return `${asker ? "asker" : "reader"}-${state}`;
+  return `${asker ? "asker" : "reader"}-${state}${pend}`;
 };
 
 test("viewer matrix shots", async ({ page }) => {

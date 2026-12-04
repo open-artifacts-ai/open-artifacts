@@ -141,6 +141,7 @@ function SignoffTag({
 }) {
   return (
     <span
+      data-signoff-tag=""
       className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] leading-normal font-medium ${
         tone === "ok"
           ? "bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]"
@@ -198,10 +199,20 @@ export function SignoffRows({
         picks.find((p) => p.by.id === person.id)?.optionId === "not_yet",
     )
     .map((person) => person.name);
+  const pending = ask.to
+    .filter((person) => !picks.some((p) => p.by.id === person.id))
+    .map((person) => person.name);
+  const list = (xs: string[]) =>
+    xs.length > 1
+      ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`
+      : (xs[0] ?? "");
+  // v13's sentence when every other signer is Ready; otherwise it also names
+  // each signer who has not answered, since the split is not decided until
+  // they sign too.
   const who =
-    names.length > 1
-      ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} change`
-      : `${names[0]} changes`;
+    pending.length === 0
+      ? `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready`
+      : `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready and ${list(pending)} ${pending.length > 1 ? "sign" : "signs"} off`;
   return (
     <div className="flex flex-col" data-signoff="">
       <div
@@ -242,10 +253,8 @@ export function SignoffRows({
               ) : pick?.optionId === "not_yet" ? (
                 <SignoffTag tone="warn">Not yet</SignoffTag>
               ) : (
-                // Only the waiting card draws "Waiting"; the mock draws no pickless person in a split.
-                ask.signoffState === "waiting" && (
-                  <SignoffTag tone="quiet">Waiting</SignoffTag>
-                )
+                // Every signer without a pick is still Waiting, split or not.
+                <SignoffTag tone="quiet">Waiting</SignoffTag>
               )}
             </li>
           );
@@ -256,7 +265,7 @@ export function SignoffRows({
           data-signoff-undecided=""
           className={`mt-[10px] flex flex-wrap items-center gap-2 ${TXT} text-[var(--oa-text-2)]`}
         >
-          <span>Not decided. It's decided when {who} to Ready.</span>
+          <span>Not decided. It's decided when {who}.</span>
           {reask}
         </div>
       )}

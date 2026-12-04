@@ -557,6 +557,14 @@ export function createCommentMock({
           to: [maya, other, priya],
           picks: [rdy(maya, 12), rdy(other, 8), no(priya, 3)],
         });
+        // The asker's own user, not asked: Not yet from one signer, one has not answered (#3798 review).
+        add(Q, mine(), {
+          ...so,
+          signoffState: "split",
+          canReask: true,
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), no(priya, 3)],
+        });
       }
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
