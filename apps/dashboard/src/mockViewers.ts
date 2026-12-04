@@ -178,7 +178,7 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       role: "decide",
       confirm: "passkey",
       options: [
-        { id: "deploy", label: "Deploy" },
+        { id: "deploy", label: "Deploy", action: "deploy" },
         { id: "hold", label: "Hold" },
       ],
       recommended: undefined,

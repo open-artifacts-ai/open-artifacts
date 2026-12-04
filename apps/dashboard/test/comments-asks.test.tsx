@@ -3904,12 +3904,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
   });
 
-  it("an ask whose option names an action still offers it", async () => {
+  it("#3796: a risky ask (an option with an action) offers no Something else, even to the decider", async () => {
     serveThreads(() => [
       askThread(
         {},
         {
           ...OWN,
+          role: "decide",
           options: [
             { id: "a", label: "Merge it", action: "merge" },
             { id: "b", label: "Wait" },
@@ -3918,7 +3919,31 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     ]);
     const c = await open();
-    expect(await something(c)).toBeInTheDocument();
+    await within(c).findByText("Merge it");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+  });
+
+  it("#3796: once an option is decided, the decider sees no Something else row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          ...OWN,
+          role: "decide",
+          answer: {
+            optionId: "a",
+            by: { kind: "user", id: "me", name: "Me", me: true },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: true,
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    await within(c).findByText("Side by side");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(c.querySelector("[data-own-words]")).toBeNull();
   });
 });
 

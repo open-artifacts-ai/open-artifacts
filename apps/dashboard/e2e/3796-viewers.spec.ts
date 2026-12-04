@@ -28,7 +28,7 @@ const rows: Row[] = [
     state: "decided",
     q: "Decider decided: which hero image?",
     query: DEC,
-    offer: true,
+    offer: false,
   },
   {
     viewer: "decider",
@@ -105,7 +105,7 @@ const rows: Row[] = [
     state: "decided",
     q: "Decider decided: which hero image?",
     query: DEC,
-    offer: true,
+    offer: false,
   },
   {
     viewer: "guest",
@@ -191,10 +191,7 @@ for (const w of [1280, 390]) {
         test
           .info()
           .annotations.push({ type: "rows", description: String(rows) });
-        if (r.viewer !== "risky")
-          expect
-            .soft(rows)
-            .toBe(r.offer || r.state.includes("ownwords") ? 1 : 0);
+        expect.soft(rows).toBe(r.offer || r.state.includes("ownwords") ? 1 : 0);
         if (OUT) {
           mkdirSync(OUT, { recursive: true });
           await card.screenshot({

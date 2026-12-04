@@ -1417,8 +1417,14 @@ export function AskBlock({
     (ask.role === undefined &&
       ask.to.some((a) => a.me) &&
       (!ask.decider || !!ask.decider.me));
+  // Never on a risky ask, and not once an option is the decision (Change
+  // reopens the options, and the row with them).
+  const offerOwn =
+    isDecider &&
+    !isRiskyAsk(ask) &&
+    (!ask.answer || isSendingAnswer(ask.answer) || changing);
   const options =
-    isDecider || textOf(ask.answer) !== undefined
+    offerOwn || textOf(ask.answer) !== undefined
       ? optionsWithOwn(ask)
       : ask.options;
   const pickedIdx = options.findIndex((o) => o.id === picked);
