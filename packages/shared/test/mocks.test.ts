@@ -1382,3 +1382,37 @@ describe("anonymous reads of non-public artifacts (as on the server)", () => {
     ).toBe(200);
   });
 });
+
+describe("publish with comments off and chat on (#3828)", () => {
+  it("a new page published comments off, chat on keeps chat on and its chat route open", async () => {
+    fresh();
+    const r = await call("POST", R.artifacts, {
+      title: "t",
+      format: "html",
+      content: "x",
+      comments: "off",
+      chat: true,
+    });
+    expect(r.status).toBe(201);
+    const { id } = PublishResultSchema.parse(await r.json());
+    const s = ArtifactSummarySchema.parse(
+      await (await call("GET", R.artifact(id))).json(),
+    );
+    expect(s).toMatchObject({ comments: false, chat: true });
+    expect((await call("GET", R.chat(id))).status).toBe(200);
+  });
+
+  it("chat off with comments on refuses the chat route with chat_off", async () => {
+    fresh();
+    const r = await call("POST", R.artifacts, {
+      title: "t",
+      format: "html",
+      content: "x",
+      chat: false,
+    });
+    const { id } = PublishResultSchema.parse(await r.json());
+    const c = await call("GET", R.chat(id));
+    expect(c.status).toBe(403);
+    expect(Err.parse(await c.json()).error.code).toBe("chat_off");
+  });
+});

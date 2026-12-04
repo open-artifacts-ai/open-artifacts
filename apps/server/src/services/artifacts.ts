@@ -132,6 +132,8 @@ import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
+/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
+const PIN_CHAT = Symbol("pin-chat");
 const CAPS = { db: false, viewer: false, storage: false };
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
@@ -299,8 +301,8 @@ export async function publish(
   let visCas = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
-  /** #3828: the existing page's comments switch while its chat follows it (null chat). */
-  let priorChat: number | undefined;
+  /** #3828: the existing page's chat follows its comments setting (null chat). */
+  let followsComments = false;
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = newId();
@@ -331,7 +333,7 @@ export async function publish(
       seen = a.currentVersion;
       // #3828: a page that follows its comments setting keeps its chat when the
       // owner turns comments off: pin the effective value in the same update.
-      if (a.chat === null) priorChat = a.comments;
+      if (a.chat === null) followsComments = true;
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
@@ -578,7 +580,9 @@ export async function publish(
             ? 1
             : 0
           : newComments.comments === false
-            ? priorChat
+            ? followsComments
+              ? PIN_CHAT
+              : undefined
             : undefined,
       ],
       // Kept in step for one release (#681): a rollback reads it.
@@ -862,6 +866,11 @@ export function allocateVersion(
   ];
   const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
   for (const [col, v] of extra) {
+    if (v === PIN_CHAT) {
+      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
+      sets.push("chat = coalesce(chat, comments)");
+      continue;
+    }
     sets.push(`${col} = ?`);
     vals.push(v);
   }
@@ -2508,7 +2517,7 @@ export async function patch(
   if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
   // #3828: turning comments off keeps a following chat (and its history) on.
   else if (cs.comments === false && a.chat === null)
-    set("chat = ?", a.comments);
+    sets.push("chat = coalesce(chat, comments)");
   if (p.chatAgent !== undefined) {
     if (!canSelectChatAgent(user, a)) throw notFound();
     set(
