@@ -19,6 +19,13 @@ const STATES = [
     chose: "Maya's Claude asked Sam Rivera to decide",
     takeBack: false,
   },
+  {
+    name: "decider-chosen",
+    q: "Monthly or yearly on the pricing table?",
+    chose: "Maya's Claude asked you to decide",
+    takeBack: false,
+    decider: true,
+  },
 ];
 
 for (const w of [1280, 390]) {
@@ -41,16 +48,31 @@ for (const w of [1280, 390]) {
           .filter({ has: page.getByText(s.q, { exact: true }) });
         await card.scrollIntoViewIfNeeded();
         // The shipped words stay; the who-chose line sits under them.
-        await expect(card.locator("[data-ask-decider]")).toContainText(
-          "Sam Rivera decides; you can weigh in",
-        );
+        if (!s.decider) {
+          await expect(card.locator("[data-ask-decider]")).toContainText(
+            "Sam Rivera decides; you can weigh in",
+          );
+        }
         await expect(
           card.locator("[data-ask-chosen] > span").last(),
         ).toHaveText(s.chose);
         // The decider's name is bold, as the mock draws it.
         await expect(card.locator("[data-ask-chosen] b")).toHaveText(
-          "Sam Rivera",
+          s.decider ? "you" : "Sam Rivera",
         );
+        // One row: the face and the text share a line.
+        const [face, text] = await Promise.all([
+          card
+            .locator("[data-ask-chosen] > :first-child")
+            .evaluate((e) => e.getBoundingClientRect().toJSON()),
+          card
+            .locator("[data-ask-chosen] > span")
+            .last()
+            .evaluate((e) => e.getBoundingClientRect().toJSON()),
+        ]);
+        expect(face.top).toBeGreaterThanOrEqual(text.top - 1);
+        expect(face.bottom).toBeLessThanOrEqual(text.bottom + 1);
+        expect(face.right).toBeLessThanOrEqual(text.left + 1);
         // Order in the box: decides, who chose, then who weighs in.
         const rows = await card
           .locator("[data-ask-decider] > span")
@@ -63,7 +85,9 @@ for (const w of [1280, 390]) {
                   : "decides",
             ),
           );
-        expect(rows.indexOf("decides")).toBeLessThan(rows.indexOf("chosen"));
+        if (!s.decider) {
+          expect(rows.indexOf("decides")).toBeLessThan(rows.indexOf("chosen"));
+        }
         // "I'll decide this" is a quiet link AFTER the options, never above.
         const link = card.getByRole("button", { name: "I'll decide this" });
         if (s.takeBack) {

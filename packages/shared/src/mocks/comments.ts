@@ -545,6 +545,16 @@ export function createCommentMock({
         role: "weigh",
         picks: [],
       });
+      // #3801: someone else's agent chose you to decide.
+      add("Monthly or yearly on the pricing table?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        chosenBy: agentOf("Maya"),
+        role: "decide",
+        picks: [],
+      });
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];
