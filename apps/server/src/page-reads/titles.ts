@@ -1,8 +1,8 @@
 import { and, eq, inArray } from "drizzle-orm";
-import type { Caller } from "../auth/authz.js";
-import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
+import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { pageDb } from "./db.js";
 import { callerShareOn, readableSql } from "./guard.js";
 
 /**
@@ -14,12 +14,13 @@ import { callerShareOn, readableSql } from "./guard.js";
  */
 export async function readableTitles(
   env: Env,
-  who: Caller,
+  who: RequestCaller,
   ids: readonly string[],
 ): Promise<Map<string, string>> {
+  requestCallerOf(who);
   const out = new Map<string, string>();
   const unique = [...new Set(ids)];
-  const db = getDb(env);
+  const db = pageDb(env);
   for (let i = 0; i < unique.length; i += 50) {
     const chunk = unique.slice(i, i + 50);
     const rows = await db

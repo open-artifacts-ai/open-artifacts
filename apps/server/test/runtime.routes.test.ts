@@ -22,7 +22,7 @@ import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { ipKey } from "../src/runtime/routes.js";
 import { getSummary, publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, errOf, login, requestCallerFor } from "./helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -357,13 +357,13 @@ describe("data write layers, one at a time", () => {
   it("MCP store: refuses without the tool policy", async () => {
     const id = await pub({ visibility: "public", dataWriters: "editors" });
     await expect(
-      store({ env, caller: asCaller(viewer) }, id, "data.write"),
+      store({ env, caller: requestCallerFor(asCaller(viewer)) }, id, "data.write"),
     ).rejects.toSatisfy(isEditorsOnly);
     await expect(
-      store({ env, caller: asCaller(viewer) }, id, "data.read"),
+      store({ env, caller: requestCallerFor(asCaller(viewer)) }, id, "data.read"),
     ).resolves.toBeDefined();
     await expect(
-      store({ env, caller: asCaller(owner) }, id, "data.write"),
+      store({ env, caller: requestCallerFor(asCaller(owner)) }, id, "data.write"),
     ).resolves.toBeDefined();
   });
 });

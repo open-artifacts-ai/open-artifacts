@@ -22,7 +22,7 @@ import {
 } from "../src/services/comments.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor } from "./helpers.js";
 
 // #2511: withdraw, replace (on this page and across pages) and edit.
 
@@ -620,7 +620,7 @@ describe("Axe's checks (#2623)", () => {
         E,
         art(b),
         bot,
-        { ...view(bot, owner), caller: capped },
+        { ...view(bot, owner), caller: requestCallerFor(capped) },
         {
           anchor: { kind: "note" },
           body: "new",
@@ -734,7 +734,7 @@ describe("Axe's checks (#2623)", () => {
         E,
         art(b),
         bot,
-        { ...view(bot, owner), caller: capped },
+        { ...view(bot, owner), caller: requestCallerFor(capped) },
         {
           anchor: { kind: "note" },
           body: "new",

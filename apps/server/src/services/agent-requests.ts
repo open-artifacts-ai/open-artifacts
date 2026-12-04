@@ -30,7 +30,7 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
-import { listensFor } from "../page-reads/index.js";
+import { listensFor, type RequestCaller } from "../page-reads/index.js";
 import type { HeldAgent } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import { sha256Hex } from "../util/crypto.js";
@@ -340,7 +340,7 @@ export async function removeListen(
  */
 export async function shortenListen(
   env: Env,
-  who: Caller,
+  who: RequestCaller,
   id: string,
   until: number,
   now = Date.now(),

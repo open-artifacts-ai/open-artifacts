@@ -32,6 +32,10 @@ import { type Cap, refundAll, sendEmail, takeAll } from "../email/send.js";
 import { directoryAlertEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
+import {
+  mintRequestCaller,
+  type RequestCaller,
+} from "../page-reads/caller.js";
 import { audit, userActor } from "../services/audit.js";
 import { getSettings } from "../services/members.js";
 import {
@@ -45,6 +49,11 @@ import { ApiError, appOrigin, toErrorResponse } from "./errors.js";
 /** Hono Variables set by `session()`; use as `Hono<{ Bindings: Env; Variables: AppVariables }>`. */
 export type AppVariables = {
   user: Member | null;
+  /**
+   * The same person as `user`, as the page-reads module's caller: minted only
+   * here, by setUser (docs/design/page-reads.md). Read it with requestCaller.
+   */
+  caller?: RequestCaller;
   /** PAT label when authenticated by Bearer token (agent attribution), else null. */
   tokenLabel: string | null;
   tokenId: string | null;
@@ -247,6 +256,18 @@ export function sessionStillValid(
  * `X-OA-Embed: 1` or `?embed=1` (isEmbedRequest) forces anonymous.
  */
 /** A guest while the guest cap is on, however they authenticated (session or PAT). */
+/** The request's user, and the page-reads caller minted for it (the only place one is minted for REST). */
+function setUser(c: Context<AppEnv>, user: Member | null): void {
+  c.set("user", user);
+  c.set("caller", mintRequestCaller(callerOf(user)));
+}
+
+const ANONYMOUS = mintRequestCaller({ kind: "anonymous" });
+
+/** This request's caller for the page-reads module; signed out before the session is read. */
+export const requestCaller = (c: Context<AppEnv>): RequestCaller =>
+  c.var.caller ?? ANONYMOUS;
+
 export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   await resolveSession(c);
   await next();
@@ -256,7 +277,7 @@ export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
 export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   if (c.get("sessionResolved")) return;
   c.set("sessionResolved", true);
-  c.set("user", null);
+  setUser(c, null);
   c.set("tokenLabel", null);
   c.set("tokenId", null);
   c.set("authMethod", null);
@@ -281,7 +302,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     // /mcp. Only restricted: a guest's PAT keeps today's capped, read-only
     // REST access (#609 is a post-M1 product call).
     if (pat && row && capOfCaller(callerOf(row.user)) !== "restricted") {
-      c.set("user", row.user);
+      setUser(c, row.user);
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
       c.set("authMethod", "pat");
@@ -312,8 +333,8 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       // A row's code session (m) passed sessionStillValid: the owner, admin
       // or member, uncapped, as a domain member's code session is.
       if (s.p === "code" && s.t === undefined && s.m !== 1)
-        c.set(
-          "user",
+        setUser(
+          c,
           withCap(
             row.user,
             capOfCaller(callerOf(row.user)) === "restricted"
@@ -321,7 +342,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
               : "guest",
           ),
         );
-      else c.set("user", row.user);
+      else setUser(c, row.user);
       c.set("authMethod", s.p);
       setCred({ kind: "session", id: sessionCredId(s) });
       c.set("sessionExp", s.exp);
@@ -489,7 +510,7 @@ async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
 }
 
 function setCookieUser(c: Context<AppEnv>, s: Session, row: UserWithEpoch) {
-  c.set("user", row.user);
+  setUser(c, row.user);
   c.set("authMethod", s.p);
   setCred({ kind: "session", id: sessionCredId(s) });
   c.set("sessionExp", s.exp);

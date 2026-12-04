@@ -3,11 +3,11 @@ import type { CapReason } from "@oa/shared";
 import { and, eq, type SQL, sql } from "drizzle-orm";
 import { type Caller, callerOf, levelSql } from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
-import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUser } from "../services/users.js";
+import { pageDb } from "./db.js";
 
 // The access predicate, private to this module. levelSql reads the
 // statement's own `artifacts`, `spaces` and `shares`; it is right only when
@@ -74,7 +74,7 @@ export async function recheck(
 ): Promise<void> {
   const who = await callerNow(env, was);
   if (!who) throw notFound();
-  const [row] = await getDb(env)
+  const [row] = await pageDb(env)
     .select({ ok: sql<number>`1`.as("page_reads_recheck") })
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))

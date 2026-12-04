@@ -48,7 +48,7 @@ import { follow } from "../src/services/follows.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectedMachine, FakeHubs } from "./comment-hub.js";
-import { login, ownerProof } from "./helpers.js";
+import { login, ownerProof, viewerProof } from "./helpers.js";
 
 // #2577: the server-data gaps: held editedAt and the allow's Undo entry id
 // (both opt-in), the asker's request facts, and an agent reply's askedBy.
@@ -509,7 +509,7 @@ describe("requestFacts", () => {
             : (t2 as never)[k],
       }),
     } as unknown as Env;
-    const out = (await listComments(down, s.id, "all", view(editor)))
+    const out = (await listComments(down, await viewerProof(down, view(editor), s.id, "comments.read"), "all", view(editor)))
       .threads[0];
     expect(out?.comments[0]?.requestFacts).toBeUndefined();
   });

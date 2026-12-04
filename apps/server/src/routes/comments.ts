@@ -41,7 +41,7 @@ import {
 import { readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, requestCaller } from "../http/middleware.js";
 import { authorizePage } from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
@@ -142,7 +142,7 @@ export async function open<A extends PolicyAction>(
   write = action === "comments.write",
 ) {
   const id = c.req.param("id") ?? "";
-  const who = caller(c);
+  const who = requestCaller(c);
   // The proof travels to the readers that release page content (page-reads).
   const proof = await authorizePage(c.env, who, id, action);
   const { level, artifact } = proof;
@@ -189,7 +189,7 @@ async function identity(
         // asks that same agent posted. Only a browser session reads as the person.
         agent: interactiveSession(c) ? undefined : agentOf(c),
         // #2511: the request's own caller, for checks on another artifact.
-        caller: callerOf(user),
+        caller: requestCaller(c),
         // #2577: request facts are for an interactive browser session only.
         interactive: interactiveSession(c),
       },
@@ -596,7 +596,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const placed = await placeAskSlot(
       c.env,
-      caller(c),
+      requestCaller(c),
       { id, key, ...raw.data },
       { userId: user.id, agent: c.var.tokenLabel ?? null },
     );

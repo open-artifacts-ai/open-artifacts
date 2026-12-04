@@ -4,6 +4,7 @@
 // test/node/page-reads-module-lint.test.ts holds them to it. Import only
 // from this file; the others are private to the module.
 
+export type { RequestCaller } from "./caller.js";
 export { listensFor } from "./listens.js";
 export {
   authorizePage,

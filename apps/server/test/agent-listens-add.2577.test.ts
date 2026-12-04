@@ -18,7 +18,7 @@ import { askHistory } from "../src/services/agent-requests.js";
 import { publish } from "../src/services/artifacts.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser, personName } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor } from "./helpers.js";
 
 // #2577 / #2868: adding a teammate to the "listens to" list directly, "Who
 // asked what", and the app's name for a person on those screens.
@@ -109,7 +109,7 @@ describe("the app's name for a person on the request screens (#2868)", () => {
 
   it("the listens list names a nameless member Someone", async () => {
     expect((await add({ ...base, memberId: mate.userId })).status).toBe(200);
-    const e = (await listensFor(E, callerOf(owner.member))).entries.find(
+    const e = (await listensFor(E, requestCallerFor(callerOf(owner.member)))).entries.find(
       (x) => x.member.id === mate.userId,
     );
     expect(e?.member.name).toBe("Someone");
@@ -357,7 +357,7 @@ describe("POST agent-listens", () => {
       new Set(["Someone"]),
     );
     // The same rows the list shows.
-    const listed = (await listensFor(E, callerOf(owner.member))).entries;
+    const listed = (await listensFor(E, requestCallerFor(callerOf(owner.member)))).entries;
     for (const e of got) expect(listed.find((x) => x.id === e.id)).toEqual(e);
     // A retry extends, never duplicates.
     await add({ ...base, memberIds: fifty.map((u) => u.userId) });

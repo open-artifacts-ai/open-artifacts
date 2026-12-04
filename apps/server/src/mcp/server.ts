@@ -8,12 +8,7 @@ import {
   QUOTA_MESSAGE,
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
-import {
-  type Caller,
-  callerOf,
-  planOfMember,
-  withAccessCache,
-} from "../auth/authz.js";
+import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
 import { enforce, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
 import {
@@ -24,6 +19,10 @@ import {
   isStorageFailure,
 } from "../http/errors.js";
 import { logError } from "../log.js";
+import {
+  mintRequestCaller,
+  type RequestCaller,
+} from "../page-reads/caller.js";
 import { toRuntimeApiError } from "../runtime/do.js";
 import {
   type AgentAttr,
@@ -69,7 +68,7 @@ export type McpContext = {
 
 /** What the tool modules get: the context plus the per-call agent ref. */
 export type ToolEnv = McpContext & {
-  caller: Caller;
+  caller: RequestCaller;
   agentNow: () => AgentAttr | null;
 };
 
@@ -188,7 +187,8 @@ export function createServer(ctx: McpContext): McpServer {
   };
   const t: ToolEnv = {
     ...ctx,
-    caller: callerOf(ctx.user),
+    // The page-reads caller for this MCP session (minted only here for MCP).
+    caller: mintRequestCaller(callerOf(ctx.user)),
     agentNow,
   };
   enforceToolPolicy(server, t);

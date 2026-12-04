@@ -1,7 +1,6 @@
 import type { ListenEntry, ListensList } from "@oa/shared";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
-import { type Caller, roleRankSql } from "../auth/authz.js";
-import { getDb } from "../db/client.js";
+import { roleRankSql } from "../auth/authz.js";
 import {
   agentListens,
   artifacts,
@@ -12,6 +11,8 @@ import {
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { personName } from "../services/users.js";
+import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { pageDb } from "./db.js";
 import { callerShareOn, readableSql } from "./guard.js";
 
 /**
@@ -25,11 +26,12 @@ import { callerShareOn, readableSql } from "./guard.js";
  */
 export async function listensFor(
   env: Env,
-  who: Caller,
+  who: RequestCaller,
   now = Date.now(),
 ): Promise<ListensList> {
+  requestCallerOf(who);
   if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
-  const db = getDb(env);
+  const db = pageDb(env);
   const rows = await db
     .select({
       id: agentListens.id,

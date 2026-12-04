@@ -60,7 +60,7 @@ import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectedMachine, FakeHubs } from "./comment-hub.js";
 import { listenEachOther } from "./held-listens.js";
-import { api as baseApi, errOf, login } from "./helpers.js";
+import { api as baseApi, errOf, login, viewerProof } from "./helpers.js";
 
 /** The app called with this file's env (its stub bus hubs). */
 const api = (
@@ -1979,11 +1979,13 @@ describe("ask_answered notice (#1535)", () => {
     );
     await answer(s.id, t.id, cid, owner, "wide");
     const yesFor = async (agent: CommentViewer["agent"]) => {
-      const l = await listComments(E, s.id, "all", {
-        userId: owner.userId,
-        short: null,
-        agent,
-      });
+      const v = { userId: owner.userId, short: null, agent };
+      const l = await listComments(
+        E,
+        await viewerProof(E, v, s.id, "comments.read"),
+        "all",
+        v,
+      );
       return l.threads
         .find((x) => x.id === t.id)
         ?.comments.find((x) => x.id === cid)?.ask?.answer?.yes;
@@ -2055,7 +2057,7 @@ describe("ask_answered notice (#1535)", () => {
     };
     const posting = reader("Claude");
     const result = async (v: CommentViewer) =>
-      (await listComments(E, s.id, "all", v)).threads.find((x) => x.id === t.id)
+      (await listComments(E, await viewerProof(E, v, s.id, "comments.read"), "all", v)).threads.find((x) => x.id === t.id)
         ?.comments[0]?.ask?.answer;
     expect((await answer(s.id, t.id, cid, viewer, "compact")).status).toBe(200);
     expect(await result(posting)).toBeUndefined();
@@ -2075,7 +2077,7 @@ describe("ask_answered notice (#1535)", () => {
     expect(answered()[0]?.notice.text).toContain("answer.workChoice");
     const choice = { optionId: "wide", workChoice: true, yes: false };
     expect(await result(posting)).toMatchObject(choice);
-    const compact = (await listComments(E, s.id, "all", posting, {
+    const compact = (await listComments(E, await viewerProof(E, posting, s.id, "comments.read"), "all", posting, {
       answeredSince: "1970-01-01T00:00:00Z",
       compact: true,
     })) as CompactCommentList;
@@ -2100,7 +2102,7 @@ describe("ask_answered notice (#1535)", () => {
     });
     expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
     const yesFor = async (v: CommentViewer) => {
-      const l = await listComments(E, s.id, "all", v);
+      const l = await listComments(E, await viewerProof(E, v, s.id, "comments.read"), "all", v);
       const c = l.threads
         .find((x) => x.id === t.id)
         ?.comments.find((x) => x.id === cid);
@@ -2592,7 +2594,7 @@ describe("everyone signs off (#2381 S6)", () => {
       decider: { id: editor.userId },
     });
     expect(next.ask?.shape).toBeUndefined();
-    const listed = await listComments(E, s.id, "all", view(owner));
+    const listed = await listComments(E, await viewerProof(E, view(owner), s.id, "comments.read"), "all", view(owner));
     expect(
       listed.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask,
     ).toMatchObject({
@@ -2914,7 +2916,7 @@ describe("own words, 'Something else' (#2895)", () => {
     expect(art?.ask?.answer?.ownWords).toEqual({
       text: "Ask Claude and Codex",
     });
-    const small = (await listComments(E, s.id, "all", view(owner), {
+    const small = (await listComments(E, await viewerProof(E, view(owner), s.id, "comments.read"), "all", view(owner), {
       answeredSince: new Date(0).toISOString(),
       compact: true,
     })) as CompactCommentList;
@@ -2942,15 +2944,17 @@ describe("own words, 'Something else' (#2895)", () => {
     const pick = (l: CommentList) =>
       l.threads.flatMap((x) => x.comments).find((c) => c.id === cid)?.ask
         ?.answer?.ownWords?.text;
-    expect(pick(await listComments(E, s.id, "all", view(owner)))).toBe(
+    expect(pick(await listComments(E, await viewerProof(E, view(owner), s.id, "comments.read"), "all", view(owner)))).toBe(
       "Ask @Claude first",
     );
+    const masked = { userId: viewer.userId, short: null, guest: true };
     const seen = pick(
-      await listComments(E, s.id, "all", {
-        userId: viewer.userId,
-        short: null,
-        guest: true,
-      }),
+      await listComments(
+        E,
+        await viewerProof(E, masked, s.id, "comments.read"),
+        "all",
+        masked,
+      ),
     );
     expect(seen).toBeDefined();
     expect(seen).not.toContain("Claude");

@@ -30,7 +30,7 @@ import {
 import { follow } from "../src/services/follows.js";
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, viewerProof } from "./helpers.js";
 
 // #1623: the asks index behind asksForYou and filter=needs_answer.
 
@@ -213,11 +213,11 @@ describe("asksForYou", () => {
       { interactive: true },
       { canDecide: true, guest: false },
     );
-    await setStatus(E, id, t.id, who(owner), view(owner), "resolved");
-    await setStatus(E, id, t2.id, who(owner), view(owner), "resolved");
+    await setStatus(E, await viewerProof(E, view(owner), id, "comments.write"), t.id, who(owner), view(owner), "resolved");
+    await setStatus(E, await viewerProof(E, view(owner), id, "comments.write"), t2.id, who(owner), view(owner), "resolved");
     expect(await countFor(reader, id)).toBeUndefined();
-    await setStatus(E, id, t.id, who(owner), view(owner), "open");
-    await setStatus(E, id, t2.id, who(owner), view(owner), "open");
+    await setStatus(E, await viewerProof(E, view(owner), id, "comments.write"), t.id, who(owner), view(owner), "open");
+    await setStatus(E, await viewerProof(E, view(owner), id, "comments.write"), t2.id, who(owner), view(owner), "open");
     // t is open and unanswered again; t2 stays answered.
     expect(await countFor(reader, id)).toBe(1);
   });
@@ -382,7 +382,7 @@ describe("a failing index write", () => {
     expect(t.comments[0]?.ask).toBeTruthy();
     expect(await rows(id)).toEqual([]);
     expect(await countFor(reader, id)).toBeUndefined();
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, await viewerProof(E, view(owner), id, "comments.read"), "all", view(owner));
     expect(await countFor(reader, id)).toBe(1);
   });
 
@@ -405,13 +405,13 @@ describe("a failing index write", () => {
     expect(c.ask?.picks?.[0]?.optionId).toBe("a");
     // Stale: still open in the index until it is repaired.
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, await viewerProof(E, view(owner), id, "comments.read"), "all", view(owner));
     expect(await countFor(reader, id)).toBeUndefined();
 
     const t2 = await ask(id, [reader]);
     const r = await setStatus(
       broken(),
-      id,
+      await viewerProof(broken(), view(owner), id, "comments.write"),
       t2.id,
       who(owner),
       view(owner),
@@ -419,7 +419,7 @@ describe("a failing index write", () => {
     );
     expect(r.status).toBe("resolved");
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, await viewerProof(E, view(owner), id, "comments.read"), "all", view(owner));
     expect(await countFor(reader, id)).toBeUndefined();
   });
 
@@ -435,7 +435,7 @@ describe("a failing index write", () => {
       true,
     );
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, await viewerProof(E, view(owner), id, "comments.read"), "all", view(owner));
     expect(await rows(id)).toEqual([]);
   });
 
@@ -520,12 +520,12 @@ describe("review fixes", () => {
     const id = await mkArtifact();
     await ask(id, [reader]);
     const c = counting();
-    await listComments(c.env, id, "all", view(owner));
+    await listComments(c.env, await viewerProof(c.env, view(owner), id, "comments.read"), "all", view(owner));
     expect(c.n.batches).toBe(0);
     await E.DB.prepare("delete from artifact_asks where artifact_id = ?")
       .bind(id)
       .run();
-    await listComments(c.env, id, "all", view(owner));
+    await listComments(c.env, await viewerProof(c.env, view(owner), id, "comments.read"), "all", view(owner));
     expect(c.n.batches).toBe(1);
   });
 

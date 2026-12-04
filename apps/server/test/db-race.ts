@@ -1,10 +1,10 @@
 import type { Env } from "../src/env.js";
 
 /**
- * `e` with a D1 binding that runs `f` once, before or after the first
- * statement whose SQL matches `match`: a fixed interleaving point for a
- * revocation or a write between two stages of one read. No sleeps and no
- * timers: the callback runs in the statement's own turn. Statements run
+ * `e` with a D1 binding that runs `f` once, before or after the `nth` (first
+ * by default) statement whose SQL matches `match`: a fixed interleaving point
+ * for a revocation or a write between two stages of one read. No sleeps and
+ * no timers: the callback runs in the statement's own turn. Statements run
  * inside DB.batch never fire it.
  */
 export function raced(
@@ -12,10 +12,12 @@ export function raced(
   match: RegExp,
   when: "before" | "after",
   f: () => Promise<void>,
+  nth = 1,
 ): Env {
+  let seen = 0;
   let fired = false;
-  const fire = async () => {
-    if (fired) return;
+  const fire = async (k: number) => {
+    if (fired || k !== nth) return;
     fired = true;
     await f();
   };
@@ -28,11 +30,13 @@ export function raced(
           match.test(sql)
         )
           return async (...a: unknown[]) => {
-            if (when === "before") await fire();
+            seen += 1;
+            const at = seen;
+            if (when === "before") await fire(at);
             const r = await (
               t[k] as (...x: unknown[]) => Promise<unknown>
             ).apply(t, a);
-            if (when === "after") await fire();
+            if (when === "after") await fire(at);
             return r;
           };
         const v = Reflect.get(t, k, t);

@@ -7,11 +7,15 @@ import {
 import { env } from "cloudflare:workers";
 import { normalizeEmail } from "@oa/auth-core";
 import { newId, type Role } from "@oa/shared";
-import { callerOf } from "../src/auth/authz.js";
+import { type Caller, callerOf } from "../src/auth/authz.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { getDb } from "../src/db/client.js";
 import { users } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
+import {
+  mintRequestCaller,
+  type RequestCaller,
+} from "../src/page-reads/caller.js";
 import { authorizePage } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { getUser } from "../src/services/users.js";
@@ -137,6 +141,13 @@ export const doAsPaid = (stub: unknown) =>
   });
 
 /**
+ * `c` as the request's auth step would mint it (the session middleware or the
+ * MCP session): tests stand in for that step (docs/design/page-reads.md).
+ */
+export const requestCallerFor = (c: Caller): RequestCaller =>
+  mintRequestCaller(c);
+
+/**
  * A comments proof minted for the page's owner, for tests whose viewer is a
  * display persona with no access of its own (a guest mask, another member's
  * faces): the viewer only shapes what is masked, the proof is who may read.
@@ -153,5 +164,25 @@ export async function ownerProof<A extends "comments.read" | "comments.write">(
     .first<{ o: string }>();
   const owner = row ? await getUser(E, row.o) : null;
   if (!owner) throw new Error(`no owner for ${id}`);
-  return authorizePage(E, callerOf(owner), id, action);
+  return authorizePage(E, mintRequestCaller(callerOf(owner)), id, action);
+}
+
+/**
+ * The comments proof a route would mint for `viewer`'s request: its own
+ * caller, else the user as loaded, else signed out. The service functions take
+ * only a proof (no page-id form), so a test that calls them directly mints it
+ * here, as the route does.
+ */
+export async function viewerProof<A extends "comments.read" | "comments.write">(
+  e: Env,
+  viewer: { userId: string | null; caller?: Caller },
+  id: string,
+  action: A,
+) {
+  const c: Caller =
+    viewer.caller ??
+    (viewer.userId === null
+      ? { kind: "anonymous" }
+      : callerOf(await getUser(e, viewer.userId)));
+  return authorizePage(e, mintRequestCaller(c), id, action);
 }

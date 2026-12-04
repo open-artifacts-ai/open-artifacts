@@ -47,9 +47,9 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
-  authorizePage,
   type PageProof,
   pageOf,
+  type RequestCaller,
   readableTitles,
   readCommentThreads,
   setThreadStatus,
@@ -264,9 +264,11 @@ export type CommentViewer = {
   agent?: AgentAttr | null;
   /**
    * #2511: the request's own caller (its cap included), for the checks that
-   * reach another artifact. Absent (a test, a job): the user's own, as loaded.
+   * reach another artifact. Absent (a test, a job): the user's own, as loaded,
+   * for those checks; a replaced card's title is then never shown (page-reads:
+   * a title needs the request's caller).
    */
-  caller?: Caller;
+  caller?: RequestCaller;
   /**
    * #2577: the request is a person's own interactive browser session
    * (routes: `interactiveSession(c)`; never a PAT, a grant or MCP, whoever
@@ -2017,7 +2019,7 @@ export async function listThread(
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
-  target: string | PageProof<"comments.read">,
+  proof: PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: {
@@ -2031,29 +2033,20 @@ export async function listComments(
 /** #2688: with `compact`, a small list of the answers and mentions since. Without it, the threads that hold one. */
 export async function listComments(
   env: Env,
-  target: string | PageProof<"comments.read">,
+  proof: PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since: CommentsSince,
 ): Promise<CommentList | CompactCommentList>;
 export async function listComments(
   env: Env,
-  target: string | PageProof<"comments.read">,
+  proof: PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
-  // A page id (tests, jobs) is authorized here for the viewer's caller; the
-  // routes and MCP pass the proof they minted.
-  const proof =
-    typeof target === "string"
-      ? await authorizePage(
-          env,
-          await viewerCaller(env, viewer),
-          target,
-          "comments.read",
-        )
-      : target;
+  // The page comes from the proof the route or the MCP tool minted for the
+  // request's caller; there is no page-id form (attack round 3, S2).
   const artifactId = pageOf(proof, "comments.read");
   const sinceIso =
     since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
@@ -4553,16 +4546,14 @@ async function fillReplacedTitles(
   const refs = comments.flatMap((c) =>
     c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn.replacedBy] : [],
   );
-  if (refs.length === 0 || viewer.userId === null) return;
-  const user = await getUser(env, viewer.userId);
-  if (!user) return;
-  // The request's own caller (its cap included), never a fresh uncapped one.
-  const caller = viewer.caller ?? callerOf(user);
+  // The request's own caller (its cap included), never a fresh uncapped one;
+  // none (a test, a job): no title.
+  if (refs.length === 0 || viewer.userId === null || !viewer.caller) return;
   // The title only where the caller may read that page now, in the statement
   // that returns it (page-reads module).
   const titles = await readableTitles(
     env,
-    caller,
+    viewer.caller,
     refs.map((r) => r.artifactId),
   );
   for (const r of refs) {
@@ -4573,26 +4564,17 @@ async function fillReplacedTitles(
 
 /**
  * Resolve or reopen. The thread it returns comes through the page-reads
- * module: released only after a recheck of the caller as they are now. A page
- * id (tests, jobs) is authorized here for the viewer's caller first.
+ * module: released only after a recheck of the caller as they are now. The
+ * page comes from the write proof; there is no page-id form.
  */
 export async function setStatus(
   env: Env,
-  target: string | PageProof<"comments.write">,
+  proof: PageProof<"comments.write">,
   threadId: string,
   who: CommentWho,
   viewer: CommentViewer,
   status: CommentStatus,
 ): Promise<Thread> {
-  const proof =
-    typeof target === "string"
-      ? await authorizePage(
-          env,
-          await viewerCaller(env, viewer),
-          target,
-          "comments.write",
-        )
-      : target;
   const artifactId = pageOf(proof, "comments.write");
   return setThreadStatus(
     env,
@@ -4606,12 +4588,6 @@ export async function setStatus(
   );
 }
 
-/** The viewer's caller: the request's own, else the user as loaded, else signed out. */
-async function viewerCaller(env: Env, viewer: CommentViewer): Promise<Caller> {
-  if (viewer.caller) return viewer.caller;
-  if (viewer.userId === null) return { kind: "anonymous" };
-  return callerOf(await getUser(env, viewer.userId));
-}
 
 /**
  * #2035: stops (or, with `removed` false, resumes) replies in a thread

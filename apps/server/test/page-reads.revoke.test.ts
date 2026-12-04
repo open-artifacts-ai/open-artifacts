@@ -10,7 +10,13 @@ import {
 } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
-import { authorizePage, listensFor } from "../src/page-reads/index.js";
+import {
+  authorizePage,
+  listensFor,
+  type RequestCaller,
+  readableTitles,
+  readCommentThreads,
+} from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   addReply,
@@ -23,7 +29,7 @@ import { deleteShare, putShare } from "../src/services/shares.js";
 import { createSpace, putSpaceMember } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import { raced } from "./db-race.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor, viewerProof } from "./helpers.js";
 
 // docs/design/page-reads.md: content fetched from a store that can change is
 // released only after a recheck of the caller as they are NOW. Each case
@@ -56,10 +62,12 @@ beforeAll(async () => {
 });
 
 const who = (u: U): CommentWho => ({ kind: "user", id: u.userId });
+/** The caller as the request's auth step mints it. */
+const rc = (m: Member) => requestCallerFor(callerOf(m));
 const view = (u: U, c: Caller = callerOf(u.member)) => ({
   userId: u.userId,
   short: null,
-  caller: c,
+  caller: requestCallerFor(c),
 });
 
 /** A private page with one thread, shared with `u` as a commenter. */
@@ -117,22 +125,22 @@ const notFound = (p: Promise<unknown>) =>
     (e) => e instanceof ApiError && e.code === "not_found",
   );
 const words = (x: unknown) => JSON.stringify(x);
-/** Fires right before the module's recheck statement. */
-const beforeRecheck = (f: () => Promise<void>) =>
-  raced(E, /page_reads_recheck/, "before", f);
+/** Fires right before the module's (`nth`) recheck statement. */
+const beforeRecheck = (f: () => Promise<void>, nth = 1) =>
+  raced(E, /page_reads_recheck/, "before", f, nth);
 
 describe("DO read: comment threads (readCommentThreads)", () => {
   it("a stale proof: revoked, then the owner writes; refused, and no words", async () => {
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.read",
     );
     await revoke(id);
     await ownerWrites(id, threadId, "SECRET-after-revoke");
-    await notFound(authorize(E, callerOf(reader.member), id, "comments.read"));
+    await notFound(authorize(E, rc(reader.member), id, "comments.read"));
     await notFound(listComments(E, proof, "all", view(reader)));
   });
 
@@ -140,7 +148,7 @@ describe("DO read: comment threads (readCommentThreads)", () => {
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.read",
     );
@@ -158,7 +166,7 @@ describe("DO read: comment threads (readCommentThreads)", () => {
     const { id } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.read",
     );
@@ -166,11 +174,33 @@ describe("DO read: comment threads (readCommentThreads)", () => {
     await notFound(listComments(r, proof, "all", view(reader)));
   });
 
+  it("a shaping callback never sees stored words before the recheck (attack round 3, S1)", async () => {
+    const { id, threadId } = await sharedPage();
+    const proof = await authorizePage(E, rc(reader.member), id, "comments.read");
+    await revoke(id);
+    await ownerWrites(id, threadId, "SECRET-kept-by-present");
+    let raw: unknown;
+    await notFound(
+      readCommentThreads(E, proof, { status: "all" }, async (r) => {
+        raw = r;
+        return null;
+      }),
+    );
+    expect(raw).toBeUndefined();
+  });
+
+  it("revoked while the response is shaped (between the two rechecks): refused", async () => {
+    const { id } = await sharedPage();
+    const proof = await authorizePage(E, rc(reader.member), id, "comments.read");
+    const r = beforeRecheck(() => revoke(id), 2);
+    await notFound(listComments(r, proof, "all", view(reader)));
+  });
+
   it("control: an edit between the fetch and the release, access kept: released", async () => {
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.read",
     );
@@ -189,7 +219,7 @@ describe("DO read: comment threads (readCommentThreads)", () => {
   it("the caller as they are now: a member demoted to guest mid-read loses a team page", async () => {
     const m = await mk("pr-demoted");
     const { id } = await teamPage();
-    const c = callerOf(m.member);
+    const c = rc(m.member);
     const proof = await authorizePage(E, c, id, "comments.read");
     const r = beforeRecheck(async () => {
       await E.DB.prepare("update users set role = 'guest' where id = ?")
@@ -199,7 +229,7 @@ describe("DO read: comment threads (readCommentThreads)", () => {
     await notFound(listComments(r, proof, "all", view(m, c)));
     // Control: a member who keeps the role reads the same page.
     const kept = await mk("pr-kept");
-    const k = callerOf(kept.member);
+    const k = rc(kept.member);
     const p2 = await authorizePage(E, k, id, "comments.read");
     const out = (await listComments(
       beforeRecheck(async () => {}),
@@ -215,7 +245,7 @@ describe("DO read: comment threads (readCommentThreads)", () => {
     const { id } = await teamPage();
     // A non-billing member under a hosted plan lock carries cap "plan", which
     // does not narrow reads: the recheck must take the row's restriction.
-    const c = callerOf(withCap({ ...m.member }, "plan"));
+    const c = rc(withCap({ ...m.member }, "plan"));
     const proof = await authorizePage(E, c, id, "comments.read");
     const r = beforeRecheck(async () => {
       await E.DB.prepare("update users set restricted_manual = 1 where id = ?")
@@ -248,7 +278,7 @@ describe("write that returns content: resolve and reopen (setThreadStatus)", () 
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.write",
     );
@@ -258,7 +288,7 @@ describe("write that returns content: resolve and reopen (setThreadStatus)", () 
       setStatus(E, proof, threadId, who(reader), view(reader), "resolved"),
     );
     // The write itself was authorized and stands: the owner sees it resolved.
-    const mine = (await listComments(E, id, "all", view(owner))) as CommentList;
+    const mine = (await listComments(E, await viewerProof(E, view(owner), id, "comments.read"), "all", view(owner))) as CommentList;
     expect(mine.threads.find((t) => t.id === threadId)?.status).toBe(
       "resolved",
     );
@@ -268,7 +298,7 @@ describe("write that returns content: resolve and reopen (setThreadStatus)", () 
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.write",
     );
@@ -289,7 +319,7 @@ describe("write that returns content: resolve and reopen (setThreadStatus)", () 
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
       E,
-      callerOf(reader.member),
+      rc(reader.member),
       id,
       "comments.write",
     );
@@ -373,7 +403,7 @@ describe("SQL list: the listens list (listensFor)", () => {
     await entry("space", null, roleSpace.id);
     await entry("space", null, noRole.id);
     const list = async () =>
-      (await listensFor(E, callerOf(listener.member))).entries;
+      (await listensFor(E, rc(listener.member))).entries;
     const before = await list();
     expect(before.find((e) => e.scope === "page")?.artifact).toEqual({
       id,
@@ -389,5 +419,30 @@ describe("SQL list: the listens list (listensFor)", () => {
     expect(after.find((e) => e.scope === "page")?.artifact).toBeNull();
     expect(after).toHaveLength(3);
     expect(words(after)).not.toContain("secret plan");
+  });
+});
+
+describe("callers come from the request (attack round 3, S2)", () => {
+  it("a Caller literal, a copy or a cast of a minted caller is refused; a minted caller cannot be raised in place", async () => {
+    const { id } = await sharedPage();
+    const forged = {
+      kind: "user",
+      user: { ...reader.member, role: "owner" },
+      cap: null,
+    } as unknown as RequestCaller;
+    await expect(readableTitles(E, forged, [id])).rejects.toThrow(
+      "caller not minted",
+    );
+    await expect(
+      authorizePage(E, forged, id, "comments.read"),
+    ).rejects.toThrow("caller not minted");
+    const minted = rc(reader.member);
+    const copy = { ...minted } as RequestCaller;
+    await expect(listensFor(E, copy)).rejects.toThrow("caller not minted");
+    expect(() => {
+      (minted as { user: { role: string } }).user.role = "admin";
+    }).toThrow(TypeError);
+    // Control: the minted caller itself reads the page it is shared on.
+    expect((await readableTitles(E, minted, [id])).get(id)).toBe("secret plan");
   });
 });
