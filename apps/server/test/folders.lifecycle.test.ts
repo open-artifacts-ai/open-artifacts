@@ -941,7 +941,11 @@ describe("purge", () => {
     expect(await folderOf(kid.id)).not.toBeNull();
     expect(await folderOf(root.id)).not.toBeNull();
     await env.DB.prepare("delete from artifacts where id = ?").bind(p).run();
-    expect(await purgeFolders(OFF, far)).toBeGreaterThanOrEqual(2);
+    // Free takes one level a call: the kid, then the root.
+    expect(await purgeFolders(OFF, far)).toBe(1);
+    expect(await folderOf(kid.id)).toBeNull();
+    expect(await folderOf(root.id)).not.toBeNull();
+    expect(await purgeFolders(OFF, far)).toBe(1);
     for (const id of [root.id, kid.id, fresh.id])
       expect(await folderOf(id)).toBeNull();
     const left = await env.DB.prepare(
@@ -1316,7 +1320,7 @@ describe("the purge stays inside its budget", () => {
         .first<{ n: number }>()
     )?.n;
 
-  it("a 12-deep trashed chain empties over several calls on Free, each within PURGE_QUERIES, and in one on paid", async () => {
+  it("a 12-deep trashed chain empties one level per call on Free, each within PURGE_QUERIES, and in one on paid", async () => {
     const old = Date.now() - 40 * DAYS;
     const chain = async () => {
       let parent: string | undefined;
@@ -1341,14 +1345,14 @@ describe("the purge stays inside its budget", () => {
     // It stopped part way: the rest waits for the next call.
     expect(purged1).toBeGreaterThan(0);
     expect(await gone(ids)).toBeGreaterThan(0);
-    while ((await gone(ids)) && calls < 6) {
+    while ((await gone(ids)) && calls < 14) {
       const c = counted(OFF);
       await purgeFolders(c.env, Date.now());
       calls++;
       expect(c.count()).toBeLessThanOrEqual(PURGE_QUERIES.free);
     }
     expect(await gone(ids)).toBe(0);
-    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(calls).toBe(12);
     await noProblems();
     // Paid: one call, a bigger budget.
     const more = await chain();
@@ -1389,7 +1393,7 @@ describe("the purge stays inside its budget", () => {
     expect(audits?.n).toBe(60);
   });
 
-  it("the purge drains once, awaited, not once per pass", async () => {
+  it("the purge starts no drain of its own: the nightly backstop and the alarm drain", async () => {
     const old = Date.now() - 40 * DAYS;
     let parent: string | undefined;
     const ids: string[] = [];
@@ -1417,8 +1421,8 @@ describe("the purge stays inside its budget", () => {
     });
     await purgeFolders(ON, Date.now());
     expect(await gone(ids)).toBe(0);
-    expect(started).toBe(1);
-    expect(finished).toBe(1);
+    expect(started).toBe(0);
+    expect(finished).toBe(0);
   });
 
   it("guests who keep another grant never hold a leaf back: one Free call purges it, whatever their number", async () => {
@@ -1459,7 +1463,7 @@ describe("the purge stays inside its budget", () => {
     expect(active?.n).toBe(30);
   });
 
-  it("the guests a purge lapses are lapsed in its batch, with their sockets and grants queued, in one Free call", async () => {
+  it("the guests a purge lapses are lapsed in its batch, with their sockets and grants queued for the drain, in one Free call", async () => {
     const f = await makeFolder(OFF, own.m, { name: `G lapse ${newId()}` });
     const emails = Array.from(
       { length: 12 },
@@ -1486,8 +1490,8 @@ describe("the purge stays inside its budget", () => {
     )
       .bind(JSON.stringify(emails))
       .first<{ n: number }>();
-    // The purge's own awaited drain settled a bounded few; the rest wait.
-    expect(queued?.n).toBe(12 - GRANT_TARGETS.free);
+    // The purge starts no drain (its slot is the nightly cron's): all wait for the alarm and the backstop.
+    expect(queued?.n).toBe(12);
   });
 });
 

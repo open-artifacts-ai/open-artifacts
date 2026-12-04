@@ -77,6 +77,8 @@ const goneOf = (reason: string): GoneReason =>
 export async function drainRevokeOutbox(
   env: Env,
   now: number = Date.now(),
+  /** Lapsed guests whose OAuth grants this run revokes (default: GRANT_TARGETS by plan). */
+  grantTargets: number = GRANT_TARGETS[planOf(env.PLAN)],
 ): Promise<DrainResult> {
   void now;
   const out: DrainResult = { closed: 0, failed: 0, remaining: false };
@@ -94,12 +96,7 @@ export async function drainRevokeOutbox(
       Math.max(0, Math.min(MAX_CLOSE, budget - uniq(users).length)),
     );
     // OAuth grants of lapsed guests: a few people per run (their own bound).
-    const lapsed = await pick(
-      env,
-      "user",
-      GRANT_TARGETS[planOf(env.PLAN)],
-      "lapse",
-    );
+    const lapsed = await pick(env, "user", grantTargets, "lapse");
     const acked: string[] = [];
     const failed: string[] = [];
     const settle = (rs: TargetResult[], entries: Entry[]) => {
@@ -318,41 +315,64 @@ export function requestDrain(env: Env, ctx: Ctx | undefined): Promise<void> {
 }
 
 /**
- * Drain runs the daily backstop makes in one invocation: a run costs about 5
- * D1 queries and the cron invocation's 50 (Workers Free) are shared by every
- * nightly task, so Free leaves the rest of a backlog to the alarm.
+ * D1 queries the backstop may start on its own, at most: a cap by plan. In the
+ * nightly cron it is also held to what is left of NIGHTLY_FOLDER_QUERIES
+ * (cron.ts) after the folder purge, which it shares that slot with.
  */
-export const BACKSTOP_RUNS = { free: 2, paid: 20 } as const;
+export const BACKSTOP_QUERIES = { free: 10, paid: 500 } as const;
+/** People whose OAuth grants one backstop run revokes: fewer than an alarm's run, to fit the slot. */
+export const BACKSTOP_GRANT_TARGETS = {
+  free: 1,
+  paid: GRANT_TARGETS.paid,
+} as const;
+/**
+ * The most D1 queries one drain run starts with `grants` lapsed guests: three
+ * picks, one ack batch (counted per statement: two), the remaining check, and a
+ * listing and a revoke per guest.
+ */
+export const drainQueries = (grants: number) => 3 + 2 + 1 + 2 * grants;
+/** Queries outside the drain runs: the empty check first, the stale and remaining count last. */
+const BACKSTOP_FIXED = 2;
 
 /**
  * The daily cron's backstop: drains until the outbox is empty or a run makes
- * no progress (at most `maxRuns` runs, BACKSTOP_RUNS by plan), then logs an
- * alert-level
- * `revoke_outbox_stale` for any entry older than STALE_AFTER_MS. Returns the
- * number of entries left.
+ * no progress, as many runs as its `queries` (at most BACKSTOP_QUERIES[plan]) pay for (a run
+ * is never started that could pass them), then logs an
+ * alert-level `revoke_outbox_stale` for any entry older than STALE_AFTER_MS.
+ * An empty outbox costs one query. The rest of a backlog waits for the alarm
+ * and the next night. Returns the number of entries left.
  */
 export async function revokeOutboxBackstop(
   env: Env,
   now: number,
-  maxRuns: number = BACKSTOP_RUNS[planOf(env.PLAN)],
+  queries: number = Number.POSITIVE_INFINITY,
 ): Promise<number> {
-  for (let i = 0; i < maxRuns; i++) {
-    const r = await drainRevokeOutbox(env, now);
+  const plan = planOf(env.PLAN);
+  const grants = BACKSTOP_GRANT_TARGETS[plan];
+  const slot = Math.min(queries, BACKSTOP_QUERIES[plan]);
+  // Not even the empty check and the closing count fit: nothing, the alarm drains.
+  if (slot < BACKSTOP_FIXED) return 0;
+  const runs = Math.floor((slot - BACKSTOP_FIXED) / drainQueries(grants));
+  // Idle night: this one query and nothing else.
+  const any = await env.DB.prepare(
+    "select 1 from revoke_outbox limit 1",
+  ).first();
+  if (!any) return 0;
+  for (let i = 0; i < runs; i++) {
+    const r = await drainRevokeOutbox(env, now, grants);
     if (!r.remaining || r.closed === 0) break;
   }
-  const stale = await env.DB.prepare(
-    "select count(*) as n, min(created_at) as oldest from revoke_outbox where created_at < ?",
+  const row = await env.DB.prepare(
+    `select count(*) as n, sum(created_at < ?1) as stale, min(case when created_at < ?1 then created_at end) as oldest
+     from revoke_outbox`,
   )
     .bind(now - STALE_AFTER_MS)
-    .first<{ n: number; oldest: number | null }>();
-  if (stale && stale.n > 0)
+    .first<{ n: number; stale: number | null; oldest: number | null }>();
+  if (row && (row.stale ?? 0) > 0)
     logAuth({
       evt: "revoke_outbox_stale",
-      count: stale.n,
-      oldestAgeMs: stale.oldest === null ? 0 : now - stale.oldest,
+      count: row.stale ?? 0,
+      oldestAgeMs: row.oldest === null ? 0 : now - row.oldest,
     });
-  const left = await env.DB.prepare(
-    "select count(*) as n from revoke_outbox",
-  ).first<{ n: number }>();
-  return left?.n ?? 0;
+  return row?.n ?? 0;
 }

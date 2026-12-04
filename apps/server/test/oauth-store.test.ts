@@ -1,7 +1,12 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scheduled } from "../src/cron.js";
+import {
+  NIGHTLY_BUDGET,
+  NIGHTLY_FOLDER_QUERIES,
+  NIGHTLY_OTHER_QUERIES,
+  scheduled,
+} from "../src/cron.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
@@ -23,6 +28,8 @@ import {
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
+import { CONFIRM_SWEEP_QUERIES } from "../src/services/confirm-effects.js";
+import { insertFolder } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 import {
   APP,
@@ -329,8 +336,13 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
  * The chat-picture sweep (#3625) adds one query for expired reservations.
+ * That is NIGHTLY_OTHER_QUERIES, 34. The folder lifecycle (#1499) adds 4 on an
+ * idle night: purgeFolders' one leaf select (1), the outbox backstop's one
+ * empty check (1), and sweepConfirmEffects' two deletes (2), making 38.
+ * Worst case on Free, with work for every one of them, is the slots of cron.ts:
+ * 34 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (14) = 50.
  */
-const NIGHTLY_QUERIES = 34;
+const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES + 4;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -824,6 +836,110 @@ describe("#769 and revocation", () => {
       .first<{ n: number }>();
     expect(left?.n).toBe(1);
     await sweepOAuthStore(env, Date.now());
+  });
+
+  /** One nightly run on Free (d1 mode, the OAuth backlog too) with its D1 counted. */
+  async function nightlyRun() {
+    const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
+    await env.DB.prepare(
+      "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
+    )
+      .bind(n, `token:nightly-${tag}:`, nowS() - 10)
+      .run();
+    const c = countingDb(env.DB);
+    const waits: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    const f = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("", { status: 429 }));
+    try {
+      await scheduled(
+        {} as ScheduledController,
+        inMode("d1", { DB: c.db }),
+        ctx,
+      );
+      const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
+      expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
+    } finally {
+      f.mockRestore();
+    }
+    await env.DB.prepare("delete from oauth_kv where key like ?")
+      .bind(`token:nightly-${tag}:%`)
+      .run();
+    return c;
+  }
+
+  const count = async (sql: string) =>
+    (await env.DB.prepare(sql).first<{ n: number }>())?.n ?? 0;
+
+  /** Work for every new nightly task, more than its slot on Free. */
+  async function seedFolderWork() {
+    const a = await connectAgent(inMode("d1"));
+    const old = Date.now() - 40 * 86_400_000;
+    // A trashed chain four levels deep: one level a night on Free.
+    let parent: string | undefined;
+    for (let i = 0; i < 4; i++)
+      parent = await insertFolder({
+        spaceId: a.member.userId,
+        createdBy: a.member.userId,
+        parentId: parent,
+        deletedAt: old,
+      });
+    // A backlog in the outbox, past what one night's slot closes.
+    await env.DB.prepare("delete from revoke_outbox").run();
+    await env.DB.prepare(
+      "insert into revoke_outbox (id, kind, target_id, reason, created_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < 200) select 'o' || x, 'artifact', 'page-' || x, 'folder_trash', ? from i",
+    )
+      .bind(Date.now())
+      .run();
+    // Expired confirm effects in both tables.
+    await env.DB.prepare(
+      "insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at) values ('t', 'anon', 'artifact', 'a', '', '', 1)",
+    ).run();
+    return a;
+  }
+
+  it("the nightly cron on Free with more work than every new slot stays within 50 queries and leaves each remainder", async () => {
+    expect(
+      NIGHTLY_OTHER_QUERIES +
+        CONFIRM_SWEEP_QUERIES +
+        NIGHTLY_FOLDER_QUERIES.free,
+    ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    await seedFolderWork();
+    const trashed = () =>
+      count("select count(*) n from folders where deleted_at is not null");
+    const before = await trashed();
+    const c = await nightlyRun();
+    expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    // The purge took one level (its slot), the rest waits for tomorrow.
+    expect(before - (await trashed())).toBe(1);
+    // The backstop had 4 left after the purge's pass: its empty check and
+    // closing count, no drain run; the backlog stays for the alarm.
+    expect(await count("select count(*) n from revoke_outbox")).toBe(200);
+    // The sweep took its rows.
+    expect(await count("select count(*) n from confirm_effects")).toBe(0);
+  });
+
+  it("a night with nothing to purge gives the backstop one drain run inside its slot, and the rest of the backlog waits", async () => {
+    await env.DB.prepare("delete from folders").run();
+    await env.DB.prepare("delete from revoke_outbox").run();
+    await env.DB.prepare(
+      "insert into revoke_outbox (id, kind, target_id, reason, created_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < 200) select 'o' || x, 'artifact', 'page-' || x, 'folder_trash', ? from i",
+    )
+      .bind(Date.now())
+      .run();
+    const c = await nightlyRun();
+    expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    // One run of DRAIN_TARGETS.free (40) closed what it could; the rest stays.
+    expect(await count("select count(*) n from revoke_outbox")).toBeGreaterThan(
+      0,
+    );
+    expect(await count("select count(*) n from revoke_outbox")).toBeLessThan(
+      200,
+    );
   });
 });
 
