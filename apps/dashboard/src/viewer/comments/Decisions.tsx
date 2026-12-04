@@ -154,6 +154,20 @@ function Row({
   all: readonly Decision[];
   onOpen: () => void;
 }) {
+  if (d.kind === "recorded")
+    return (
+      <li data-decision={d.id} className="rounded-md border p-2">
+        <button type="button" className="text-left" onClick={onOpen}>
+          <strong>{d.comment.body}</strong>
+          <span className={`flex flex-wrap items-center gap-1 ${TXT} ${MUTED}`}>
+            <AuthorFace a={d.comment.author} />
+            {d.comment.author.me ? "You" : d.comment.author.name} decided
+            <Pill>Recorded</Pill>
+            <time dateTime={d.at}>{versionDate(d.at)}</time>
+          </span>
+        </button>
+      </li>
+    );
   if (d.kind === "signoff")
     return (
       <li data-decision={d.id} className="rounded-md border p-2">

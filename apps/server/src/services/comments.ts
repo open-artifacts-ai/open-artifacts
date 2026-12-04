@@ -1610,6 +1610,7 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
+    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1688,6 +1689,7 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
+    ...(c.recordedAt ? { recordedAt: c.recordedAt } : {}),
     typed: isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
@@ -2288,8 +2290,9 @@ const emailPeople = (
       )
     : undefined;
 
-/** What a comment may carry besides its body (#1535). `ask` is for the MCP tool: no REST body takes it. */
+/** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
+  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
@@ -2618,7 +2621,7 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: undefined,
+    extras: x.recordDecision ? { recordDecision: true } : undefined,
     agents: [],
     mentions: [],
     mentionKind: "mention",
@@ -2782,7 +2785,7 @@ async function resolveExtras(
       const dk = deciderKey ?? "";
       const du = isId(dk) ? await getUser(env, dk) : null;
       const dl = du ? await accessLevel(env, callerOf(du), artifactId) : null;
-      if (!du || !dl || !meetsLevel(dl.level, "editor"))
+      if (!du || !eligibleDecider(du, dl?.level))
         throw new ApiError(
           "bad_request",
           "A decider must be a member who can edit this page",
@@ -2907,6 +2910,7 @@ async function resolveExtras(
   // mentioned agent through thread_reply participants (#1900).
   return {
     extras: {
+      ...none.extras,
       ...(ask ? { ask } : {}),
       ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
@@ -2994,7 +2998,9 @@ async function deliver(
               kind,
               agent,
               // Only a comment a person typed, to an agent of that same person.
-              isTyped(c.author) && c.author.ref === agent.userId,
+              !c.recordedAt &&
+                isTyped(c.author) &&
+                c.author.ref === agent.userId,
               c.body,
               askPictureSummary(c.ask),
             ),
@@ -3614,7 +3620,9 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                isTyped(c.author) && c.author.ref === agent.userId,
+                !c.recordedAt &&
+                  isTyped(c.author) &&
+                  c.author.ref === agent.userId,
                 c.body,
                 askPictureSummary(c.ask),
               ),
@@ -4759,6 +4767,20 @@ async function withdrawHeldFor(
   } catch (e) {
     logError("comment_withdraw_held_failed", e);
   }
+}
+
+export async function recordComment(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  userId: string,
+  viewer: CommentViewer,
+): Promise<Comment> {
+  const comment = await call(() =>
+    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
+  );
+  return commentView(env, comment, viewer);
 }
 
 /** Edits a comment's body: its author only (403 forbidden). */

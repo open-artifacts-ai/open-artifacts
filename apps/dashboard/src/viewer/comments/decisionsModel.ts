@@ -11,14 +11,16 @@ type DecisionBase = {
   at: string;
 };
 
-export type Decision = DecisionBase &
-  (
-    | {
-        kind: "decision";
-        answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
-      }
-    | { kind: "signoff" }
-  );
+export type Decision =
+  | (Omit<DecisionBase, "ask"> & { kind: "recorded" })
+  | (DecisionBase &
+      (
+        | {
+            kind: "decision";
+            answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+          }
+        | { kind: "signoff" }
+      ));
 
 /**
  * Every decided ask of the threads, newest decision first. A decision still on
@@ -31,7 +33,17 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
     for (const comment of thread.comments) {
       const ask = comment.ask;
       const answer = ask?.answer;
-      if (!ask) continue;
+      if (!ask) {
+        if (comment.recordedAt)
+          out.push({
+            kind: "recorded",
+            id: comment.id,
+            thread,
+            comment,
+            at: comment.recordedAt,
+          });
+        continue;
+      }
       if (ask.shape === "signoff") {
         if (ask.signoffState === "ready" || ask.signoffState === "split")
           out.push({

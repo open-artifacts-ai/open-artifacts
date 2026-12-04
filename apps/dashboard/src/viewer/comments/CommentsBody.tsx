@@ -34,6 +34,7 @@ import {
   useCreateThread,
   useDeleteComment,
   useEditComment,
+  useRecordComment,
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
@@ -88,6 +89,7 @@ import { MentionMirror } from "./MentionMirror";
 import { htmlPinNumbers, pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { NotifyChip, usePageAgentChip } from "./notifyChip";
+import { PersonAskForm } from "./PersonAskForm";
 import {
   isPersonKey,
   mentionsWithPeople,
@@ -526,7 +528,84 @@ function threadHasOtherPeople(t: CommentThread): boolean {
 }
 
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
-function Composer({
+function Composer(props: React.ComponentProps<typeof CommentComposer>) {
+  const api = useCommentsApi();
+  const [ask, setAsk] = useState(false);
+  const [record, setRecord] = useState(false);
+  if (
+    !props.pictures ||
+    !api.canComment ||
+    api.outsider ||
+    api.guest ||
+    api.capped
+  )
+    return <CommentComposer {...props} />;
+  return (
+    <div className="flex flex-col gap-1">
+      {api.canAsk && (
+        <fieldset aria-label="Post type" className="flex gap-1">
+          <Button
+            size="xs"
+            variant={ask ? "ghost" : "outline"}
+            aria-label="Comment mode"
+            aria-pressed={!ask}
+            onClick={() => setAsk(false)}
+          >
+            Comment
+          </Button>
+          <Button
+            size="xs"
+            variant={ask ? "outline" : "ghost"}
+            aria-pressed={ask}
+            onClick={() => setAsk(true)}
+          >
+            Ask
+          </Button>
+        </fieldset>
+      )}
+      {ask && (
+        <PersonAskForm
+          id={api.artifactId}
+          threadId={props.mentionThreadId}
+          submit={async (question, personAsk) => {
+            await props.onSubmit(question, { mentions: [], personAsk });
+            setAsk(false);
+          }}
+        />
+      )}
+      <div hidden={ask}>
+        <CommentComposer
+          {...props}
+          float={props.float && !ask}
+          instant={props.instant && !record}
+          requireText={record}
+          extra={
+            <>
+              {props.extra}
+              <label className="flex items-center gap-1 text-xs">
+                <input
+                  type="checkbox"
+                  checked={record}
+                  onChange={(e) => setRecord(e.target.checked)}
+                />
+                Record as a decision
+              </label>
+            </>
+          }
+          onSubmit={async (body, extras) => {
+            await props.onSubmit(body, {
+              ...extras,
+              ...(record ? { recordDecision: true as const } : {}),
+            });
+            setRecord(false);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function CommentComposer({
   placeholder,
   mentionPlaceholder,
   label,
@@ -556,12 +635,14 @@ function Composer({
   onLost,
   collapse = false,
   pictures = false,
+  requireText = false,
   mentionThreadId,
 }: {
   /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
   mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
+  requireText?: boolean;
   /**
    * #2486: an empty box is one line (the field alone) until it is focused,
    * and goes back to one line when focus leaves it still empty.
@@ -921,7 +1002,9 @@ function Composer({
   const needWords =
     withPictures && mentionedKeys(body, pool).length > 0 && words.trim() === "";
   const canSend = withPictures
-    ? (body !== "" || pics.refs.length > 0) && pics.ready && !needWords
+    ? (body !== "" || (!requireText && pics.refs.length > 0)) &&
+      pics.ready &&
+      !needWords
     : body !== "";
   // Words in the box, or an edit in progress: a live swap must not drop them.
   const composing = body !== "" || initial !== "";
@@ -1614,6 +1697,7 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
+  const record = useRecordComment(api.artifactId);
   const del = useDeleteComment(api.artifactId, api.guest);
   const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
@@ -1658,6 +1742,9 @@ function CommentRow({
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
+          {c.recordedAt && (
+            <span className="text-xs text-muted-foreground">Recorded</span>
+          )}
           {marks && (mentioned.length > 0 || told.length > 0) ? (
             <DeliveryFaces
               mentions={mentioned}
@@ -1698,6 +1785,35 @@ function CommentRow({
               >
                 Edit
               </Button>
+            )}
+            {c.can.edit &&
+              c.author.me &&
+              c.author.kind === "user" &&
+              c.typed &&
+              c.body &&
+              !c.ask &&
+              !c.recordedAt &&
+              !api.guest &&
+              !api.capped &&
+              !api.outsider && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={record.isPending}
+                  onClick={() =>
+                    record.mutate(
+                      { thread: thread.id, comment: c.id },
+                      { onSuccess: () => setMenu(false) },
+                    )
+                  }
+                >
+                  Record as a decision
+                </Button>
+              )}
+            {record.error && (
+              <span role="alert">
+                {commentError(record.error, api.capped, errCtx)}
+              </span>
             )}
             {c.can.delete && (
               <Button
@@ -2350,6 +2466,11 @@ function NewThread({
           // The thread shows at once, so the draft closes now. Keep the quote
           // painted until the list carries the thread (#1834), so the draft
           // highlight becomes the thread's, no gap.
+          if (x.personAsk || x.recordDecision)
+            return done.then((t) => {
+              api.cancelDraft(true);
+              return t;
+            });
           api.cancelDraft(true);
           return done;
         }}

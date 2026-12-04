@@ -61,3 +61,43 @@ for (const w of [1280]) {
     });
   }
 }
+
+test("S7 person ask, sign-off and recording controls", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/a/${ID}?mock=decisions`);
+  await page.getByRole("button", { name: /^Comments/ }).click();
+  const field = page.getByRole("textbox", {
+    name: "Comment on the whole page",
+  });
+  await field.fill("We will cap the beta waitlist at 20 a day.");
+  const record = page.getByRole("checkbox", { name: "Record as a decision" });
+  await record.check();
+  const composer = page
+    .getByRole("group", { name: "Post type" })
+    .locator("..")
+    .filter({
+      has: page.locator('textarea[aria-label="Comment on the whole page"]'),
+    });
+  await shot(composer, "s7-record");
+  await composer.getByRole("button", { name: "Ask", exact: true }).click();
+  await composer
+    .getByRole("textbox", { name: "Question", exact: true })
+    .fill("Which layout do we ship?");
+  await composer.getByRole("textbox", { name: "Option 1" }).fill("Compact");
+  await composer.getByRole("textbox", { name: "Option 2" }).fill("Wide");
+  await expect(
+    composer.getByRole("button", { name: "Post ask" }),
+  ).toBeEnabled();
+  await shot(composer, "s7-ask");
+  await composer
+    .getByRole("checkbox", { name: "Everyone must sign off" })
+    .check();
+  await expect(
+    composer.getByRole("textbox", { name: "Search Signers" }),
+  ).toBeVisible();
+  await expect(
+    composer.getByRole("textbox", { name: "Option 1" }),
+  ).toBeHidden();
+  await shot(composer, "s7-signoff");
+});
