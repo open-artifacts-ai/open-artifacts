@@ -117,44 +117,70 @@ export const ForgetMemoryInputSchema = z
 export type ForgetMemoryInput = z.infer<typeof ForgetMemoryInputSchema>;
 
 // NOTE: there is deliberately no SaveMemoryInputSchema yet. Its `alwaysOn`
-// and `projectFolder` fields are open questions; add it with them.
+// field is an open question and `projectFolder` is superseded by the layout
+// (see "Changes since 11-03" in the design doc); add it when step 4 is built.
 
-// PROVISIONAL: the output types below are not yet checked against the design
-// doc; names may change in the tool PR.
+// Output shapes follow "Tool contracts" in
+// docs/superpowers/specs/2026-11-03-shared-memory-design.md field by field.
 
-/** One remembered item as the tools show it. */
-export interface MemoryItemView {
+/** A project item as `load_memory` returns it, in full. */
+export interface ProjectMemoryItem {
   id: string;
   version: number;
   title: string;
   summary: string;
-  /** UTF-8 bytes of the stored item. */
-  bytes: number;
-  /** Null for a global item. */
-  project: ProjectKey | null;
+  body: string;
+  /** ISO time. */
+  updatedAt: string;
+  /** The agent that last wrote it. */
+  agent: string;
+}
+
+/** A global item that is not always-on, shown as an index entry. */
+export interface GlobalIndexItem {
+  id: string;
+  version: number;
+  title: string;
+  summary: string;
+  /** ISO time. */
+  updatedAt: string;
+}
+
+/** A neighbour returned by `save_memory`. */
+export interface MemoryCloseMatch {
+  id: string;
+  version: number;
+  title: string;
+  summary: string;
 }
 
 export interface LoadMemoryOutput {
-  /** The project the call resolved to, or null for global items only. */
-  project: ProjectKey | null;
-  /** Items shown in full on every connection. */
-  alwaysOn: Array<MemoryItemView & { body: string }>;
-  /** The rest, as an index: read one by id when it matters. */
-  items: MemoryItemView[];
+  /** Null when the key has no project memory yet (see `note`). */
+  project: {
+    key: ProjectKey;
+    folder: string;
+    items: ProjectMemoryItem[];
+  } | null;
+  global: {
+    /** A read view of the always-on items; their text is in the instructions. */
+    alwaysOn: Array<{ id: string; version: number; title: string }>;
+    index: GlobalIndexItem[];
+  };
+  /** ISO time of the newest memory save or forget, any scope. */
+  lastChanged: string;
+  note?: string;
 }
 
 export interface SaveMemoryOutput {
   id: string;
   version: number;
-  created: boolean;
-  item: MemoryItemView;
+  scope: "global" | ProjectKey;
+  closeMatches: MemoryCloseMatch[];
 }
 
 export interface ForgetMemoryOutput {
   id: string;
-  /** The version that was forgotten. */
-  version: number;
-  forgotten: true;
+  deleted: true;
 }
 
 // -------------------------------------------------------------- size caps
