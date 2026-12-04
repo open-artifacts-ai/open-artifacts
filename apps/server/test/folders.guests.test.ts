@@ -83,6 +83,20 @@ describe("sign-in", () => {
     expect(m).toMatchObject({ email: e, role: "guest" });
   });
 
+  it("first sign-in still counts a page share on a trashed page, as before", async () => {
+    const e = addr("trashed-page");
+    const a = await page(null);
+    await pageShare(a, e);
+    await db()
+      .update(artifacts)
+      .set({ deletedAt: Date.now() })
+      .where(eq(artifacts.id, a));
+    expect(await upsertOnLogin(env, e, null)).toMatchObject({
+      email: e,
+      role: "guest",
+    });
+  });
+
   it("a trashed folder's row grants no sign-in", async () => {
     const e = addr("trashed");
     await row(await folder(Date.now()), e);

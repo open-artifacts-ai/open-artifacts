@@ -324,9 +324,12 @@ export async function upsertOnLogin(
     return row ? toMember(row) : null;
   }
 
-  // A grant of either kind lets the address in: a page share, or an email row
-  // on a live folder (#1499).
-  const held = await stmt(env.DB, `select ${holdsLiveGrantRaw("?1")} as h`)
+  // A grant of either kind lets the address in: a page share (any page, as
+  // before #1499), or an email row on a live folder.
+  const held = await stmt(
+    env.DB,
+    `select ${holdsLiveGrantRaw("?1", { trashedPages: true })} as h`,
+  )
     .bind(e)
     .first<{ h: number }>();
   if (!held?.h || (await outsiderLoginOff(env, null, e))) return null;
