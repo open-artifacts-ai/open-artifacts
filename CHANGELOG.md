@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.336.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.0...v0.336.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** deliver unanswered owner messages when the agent is picked ([#3850](https://github.com/open-artifacts-ai/open-artifacts/issues/3850)) ([f4c589e](https://github.com/open-artifacts-ai/open-artifacts/commit/f4c589eff37a64facb0062e14c2e3dff06c7a778))
+
 ## [0.336.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.1...v0.336.0) (2026-12-04)
 
 
