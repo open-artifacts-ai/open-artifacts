@@ -135,6 +135,7 @@ export type MockOptions = {
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
   commentsRateLimit?: number;
+  commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
   optionPicture?: boolean;
@@ -926,6 +927,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
+    guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
     seedDeciders: opts.commentDeciders,

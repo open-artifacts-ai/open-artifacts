@@ -842,6 +842,12 @@ async function startMocks() {
   const hostedRaw =
     params.get("hosted") ?? copiedHostedParam(location.pathname);
   const mainHandlers = createHandlers({
+    commentGuestShare:
+      role === "guest"
+        ? params.get("share") === "viewer"
+          ? "viewer"
+          : "commenter"
+        : undefined,
     quotaExceeded,
     emailEnabled,
     plan: params.get("mock")?.startsWith("paid") ? "paid" : "free",
