@@ -552,7 +552,7 @@ describe("asks on the comments column", () => {
     expect(c.querySelectorAll("[data-option-key]")).toHaveLength(2);
   });
 
-  it("omits the letter from the decided line when it equals the label", async () => {
+  it("omits the letter from the decided card when it equals the label", async () => {
     serveThreads(() => [
       askThread(
         { status: "resolved" },
@@ -578,8 +578,10 @@ describe("asks on the comments column", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /Show resolved/ }),
     );
-    const line = await within(c).findByRole("button", { name: /Show$/ });
-    expect(line.textContent).toMatch(/^Which layout\? Yes · you, /);
+    await within(c).findByText("Which layout?");
+    expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
   });
 
   it("drops the amber once you have picked", async () => {
@@ -759,7 +761,7 @@ describe("asks on the comments column", () => {
     expect(await within(c).findByRole("alert")).toHaveTextContent(copy);
   });
 
-  it("collapses a decided, closed ask to one line that toggles, with a reply link", async () => {
+  it("a decided, closed ask stays a card: no bar, no reply link, a Decided foot (#3797)", async () => {
     serveThreads(() => [
       askThread(
         { status: "resolved" },
@@ -780,56 +782,21 @@ describe("asks on the comments column", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /Show resolved/ }),
     );
-    const line = await within(c).findByRole("button", { name: /Show$/ });
-    // The triangle is decoration: the name ends in "Show", not the glyph.
-    expect(line).toHaveTextContent(/Which layout\? B, Side by side · you, .+/);
-    // versionDate, not a 24-hour HH:MM.
-    expect(line.textContent).not.toMatch(/\d\d:\d\d/);
-    expect(line).toHaveAttribute("aria-expanded", "false");
-    expect(within(c).queryByRole("button", { name: /List only/ })).toBeNull();
-    fireEvent.click(line);
-    expect(within(c).getByRole("button", { name: /List only/ })).toBeDisabled();
-    expect(line).toHaveTextContent("Hide ▴");
-    fireEvent.click(line);
-    expect(within(c).queryByRole("button", { name: /List only/ })).toBeNull();
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Reply to ask for a change" }),
-    );
     expect(
-      await within(c).findByRole("textbox", { name: "Reply" }),
-    ).toBeInTheDocument();
-  });
-
-  it("a second Reply on the open thread moves the caret back into the box (#3042 review)", async () => {
-    // A decided ask keeps its "Reply to ask for a change" link, which opens the
-    // reply box of a thread that is already open: the caret has to come back.
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          closed: true,
-          answer: {
-            optionId: "b",
-            by: { kind: "user", id: "me", name: "Me", me: true },
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-            yes: true,
-          },
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    fireEvent.click(await within(c).findByRole("button", { name: "Reply" }));
-    const box = await within(c).findByRole("textbox", { name: "Reply" });
-    await waitFor(() => expect(document.activeElement).toBe(box));
-    // The reader clicked away and asks again.
-    box.blur();
-    expect(document.activeElement).not.toBe(box);
-    fireEvent.click(
-      within(c).getByRole("button", { name: "Reply to ask for a change" }),
+      await within(c).findByRole("button", { name: /List only/ }),
+    ).toBeDisabled();
+    expect(c.querySelector("[data-ask-decided]")).toBeNull();
+    expect(within(c).queryByRole("button", { name: /Show$/ })).toBeNull();
+    expect(within(c).queryByText(/B, B:/)).toBeNull();
+    expect(
+      within(c).queryByRole("button", { name: "Reply to ask for a change" }),
+    ).toBeNull();
+    expect(c.querySelector("[data-ask-from]")).toHaveTextContent(" asked ");
+    expect(c.querySelector("[data-ask-decided-foot]")?.textContent).toMatch(
+      /^Decided \d\d:\d\d\.$/,
     );
-    await waitFor(() => expect(document.activeElement).toBe(box));
+    // The client has no delivery fact for the notice to the asking agent.
+    expect(within(c).queryByText(/was told/)).toBeNull();
   });
 
   it("Next ask goes to the following ask in page order, wrapping around", async () => {
@@ -1731,7 +1698,7 @@ describe("#2344 the comment body on an ask", () => {
     await within(c).findByText("Which layout?");
     expect(c.querySelector("[data-ask-body]")).toBeNull();
   });
-  it("a collapsed decided ask hides the body, expanding shows it", async () => {
+  it("a decided ask keeps its body in the card (#3797)", async () => {
     serveThreads(() => [
       withBody(
         STEPS,
@@ -1753,9 +1720,7 @@ describe("#2344 the comment body on an ask", () => {
     fireEvent.click(
       await within(c).findByRole("button", { name: /Show resolved/ }),
     );
-    const line = await within(c).findByRole("button", { name: /Show$/ });
-    expect(c.querySelector("[data-ask-body]")).toBeNull();
-    fireEvent.click(line);
+    await within(c).findByRole("button", { name: /List only/ });
     expect(c.querySelector("[data-ask-body]")).not.toBeNull();
   });
 });
