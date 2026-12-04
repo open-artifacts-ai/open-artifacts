@@ -40,6 +40,7 @@ import {
   callerOf,
   capOfCaller,
   meetsLevel,
+  readableTitles,
 } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
@@ -1494,6 +1495,9 @@ const deciderFields = (
       ? {
           shape: ask.shape,
           signoffState: state,
+          ...(ask.signoffAction
+            ? { signoffAction: maskBody(ask.signoffAction, pairs) }
+            : {}),
           canReask:
             state === "split" &&
             !ask.closed &&
@@ -1606,9 +1610,11 @@ const maskHeld = (v: Comment): Comment => {
             canSignOff: undefined,
             shape: undefined,
             signoffState: undefined,
+            signoffAction: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
+            answerDelivery: undefined,
           },
         }
       : {}),
@@ -1712,6 +1718,20 @@ const commentOfRaw = (
                 }
               : {}),
             ...deciderFields(c, c.ask, viewer, users, pairs),
+            // #3797: members only; only for the current decision, and only once the hub recorded the ack.
+            ...(c.answerNotice?.state === "delivered" &&
+            c.answerNotice.at &&
+            c.ask.answer &&
+            c.answerNotice.key === `answer@${c.ask.answer.at}` &&
+            !outsider(viewer) &&
+            viewer.userId !== null
+              ? {
+                  answerDelivery: {
+                    state: "delivered" as const,
+                    at: c.answerNotice.at,
+                  },
+                }
+              : {}),
             ...(c.ask.answer
               ? {
                   answer: {
@@ -2799,6 +2819,7 @@ async function resolveExtras(
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
+      ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),
@@ -4067,6 +4088,7 @@ export async function answerAsk(
           : ask.shape === "signoff"
             ? "signed_off"
             : "answered",
+        decided ? c.ask?.answer?.at : undefined,
       ),
     );
   return commentView(env, c, viewer);
@@ -4533,30 +4555,36 @@ async function finishCrossReplace(
 }
 
 /**
- * Fills the title of the page a withdrawn card was replaced on, only where the
- * viewer can open it (never leaks a title).
+ * The ref of a withdrawn card points at a page the viewer may not be able to
+ * open: its ids and title are theirs only when they can read that page now
+ * (one statement for every ref, signed-out viewers included). Otherwise the
+ * ref is dropped and `withdrawn.at` stays (#3891).
  */
 async function fillReplacedTitles(
   env: Env,
   comments: Comment[],
   viewer: CommentViewer,
 ): Promise<void> {
-  const refs = comments.flatMap((c) =>
-    c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn.replacedBy] : [],
+  const withdrawn = comments.flatMap((c) =>
+    c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn] : [],
   );
-  if (refs.length === 0 || viewer.userId === null) return;
-  const user = await getUser(env, viewer.userId);
-  if (!user) return;
+  if (withdrawn.length === 0) return;
+  const user =
+    viewer.userId === null ? null : await getUser(env, viewer.userId);
   // The request's own caller (its cap included), never a fresh uncapped one.
-  const caller = viewer.caller ?? callerOf(user);
-  const titles = new Map<string, string | null>();
-  for (const r of refs) {
-    if (!titles.has(r.artifactId)) {
-      const a = await accessLevel(env, caller, r.artifactId);
-      titles.set(r.artifactId, a ? a.artifact.title : null);
-    }
-    const title = titles.get(r.artifactId);
-    if (title) r.title = title;
+  const caller: Caller =
+    viewer.caller ?? (user ? callerOf(user) : { kind: "anonymous" });
+  const titles = await readableTitles(
+    env,
+    caller,
+    withdrawn.flatMap((w) => (w.replacedBy ? [w.replacedBy.artifactId] : [])),
+  );
+  for (const w of withdrawn) {
+    const ref = w.replacedBy;
+    if (!ref) continue;
+    const title = titles.get(ref.artifactId);
+    if (title === undefined) delete w.replacedBy;
+    else if (title) ref.title = title;
   }
 }
 

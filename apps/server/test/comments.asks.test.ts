@@ -2647,6 +2647,122 @@ describe("everyone signs off (#2381 S6)", () => {
   });
 });
 
+describe("sign-off action line (#3798)", () => {
+  const options = [
+    { id: "ready", label: "Ready" },
+    { id: "not_yet", label: "Not yet" },
+  ];
+  const signoff = (extra: Record<string, unknown> = {}) => ({
+    shape: "signoff" as const,
+    question: "Open?",
+    to: [{ key: "me" }],
+    options,
+    ...extra,
+  });
+  const shown = async (id: string, u: U) =>
+    (await listComments(E, id, "all", view(u))).threads.flatMap(
+      (t) => t.comments,
+    );
+
+  it("takes 1 to 80 trimmed characters on one line, on a sign-off only", () => {
+    const parse = (a: Record<string, unknown>) => AskInputSchema.safeParse(a);
+    const ok = parse(signoff({ signoffAction: "  open the waitlist  " }));
+    expect(ok.success && ok.data.signoffAction).toBe("open the waitlist");
+    expect(parse(signoff()).success).toBe(true);
+    for (const bad of [
+      "",
+      "   ",
+      "a".repeat(81),
+      "two\nlines",
+      "x\ry",
+      "a\tb",
+      "a\u202Eb",
+      "a\u200Eb",
+      "a\u200Bb",
+      5,
+    ])
+      expect(parse(signoff({ signoffAction: bad })).success).toBe(false);
+    expect(parse(signoff({ signoffAction: "a".repeat(80) })).success).toBe(
+      true,
+    );
+    const regular = parse({
+      question: "q",
+      to: [{ key: "me" }],
+      options: OPTS,
+      signoffAction: "open the waitlist",
+    });
+    expect(regular.success).toBe(false);
+    expect(regular.error?.issues[0]?.path).toEqual(["signoffAction"]);
+  });
+
+  it("the asker sets it and everyone who sees the ask reads it; an old ask reads without it", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId], {
+      ...signoff({ signoffAction: "open the waitlist" }),
+      recommended: undefined,
+    });
+    const plain = await ask(s.id, [owner.userId], {
+      ...signoff(),
+      recommended: undefined,
+    });
+    const cid = (t.comments[0] as Comment).id;
+    expect((t.comments[0] as Comment).ask?.signoffAction).toBe(
+      "open the waitlist",
+    );
+    for (const u of [owner, editor, viewer]) {
+      const all = await shown(s.id, u);
+      expect(all.find((c) => c.id === cid)?.ask?.signoffAction).toBe(
+        "open the waitlist",
+      );
+      expect(
+        all.find((c) => c.id === (plain.comments[0] as Comment).id)?.ask,
+      ).not.toHaveProperty("signoffAction");
+    }
+    const over = await api(app, R.comments(s.id), viewer.cookie);
+    expect(JSON.stringify(await over.json())).toContain("open the waitlist");
+  });
+
+  it("is refused with 400 on an ask that is not a sign-off", async () => {
+    const s = await setup();
+    await expect(
+      ask(s.id, [viewer.userId], { signoffAction: "open the waitlist" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect((await shown(s.id, owner)).length).toBe(0);
+  });
+
+  it("a viewer cannot post it, and a pick cannot change it", async () => {
+    const s = await setup();
+    await expect(
+      addThread(
+        E,
+        { id: s.id, format: "html", currentVersion: 1 } as never,
+        who(viewer),
+        { userId: viewer.userId, short: null, moderator: false },
+        {
+          anchor: NOTE,
+          body: "q",
+          ask: signoff({ signoffAction: "open the waitlist" }),
+        },
+        { moderator: false },
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect((await shown(s.id, owner)).length).toBe(0);
+    const t = await ask(s.id, [owner.userId], {
+      ...signoff({ signoffAction: "open the waitlist" }),
+      recommended: undefined,
+    });
+    const cid = (t.comments[0] as Comment).id;
+    const res = await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+      method: "POST",
+      body: { optionId: "ready", signoffAction: "ship it" },
+    });
+    expect(res.status).toBe(200);
+    const after = (await shown(s.id, owner)).find((c) => c.id === cid);
+    expect(after?.ask?.signoffAction).toBe("open the waitlist");
+    expect(after?.ask?.signoffState).toBe("ready");
+  });
+});
+
 describe("own words, 'Something else' (#2895)", () => {
   const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
   const words = (
@@ -3224,5 +3340,270 @@ describe("why the decider was chosen (#3801)", () => {
     expect(p?.handoffs?.[0]?.reason).toBe("Back to you");
     expect(p?.chosenReason).toBeUndefined();
     expect(await stored(s.id, cidOf(t2))).toBe("Sam owns pricing.");
+  });
+});
+
+describe("answerDelivery: the decision notice reached the asking agent (#3797)", () => {
+  const real = E;
+  const rows: string[] = [];
+  beforeAll(async () => {
+    E = hubs.env();
+    for (const u of [owner, editor])
+      rows.push(await connectedMachine(E.DB, u.userId));
+  });
+  afterAll(async () => {
+    E = real;
+    for (const id of rows)
+      await real.DB.prepare("delete from bus_machines where id = ?")
+        .bind(id)
+        .run();
+  });
+  const sentNotices = () =>
+    bus.sent.filter((x) => x.notice.kind === "ask_answered");
+  const readAsk = async (id: string, u: U | null, cid: string) => {
+    const l = (await (
+      await api(
+        app,
+        R.comments(id),
+        u?.cookie ?? null,
+        u ? {} : { headers: { "cf-connecting-ip": "198.51.100.9" } },
+      )
+    ).json()) as CommentList;
+    return l.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask;
+  };
+  const askBy = async (s: { id: string }, asker: CommentWho) => {
+    const t = await addThread(
+      E,
+      { id: s.id, format: "html", currentVersion: 1 } as never,
+      asker,
+      view(owner),
+      {
+        anchor: NOTE,
+        body: "Which layout?",
+        ask: {
+          question: "Which layout do we ship?",
+          options: OPTS,
+          to: [{ key: viewer.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    return { t, cid: (t.comments[0] as Comment).id };
+  };
+  /** The hub's ack of a notice: what the hub does with the notice's own target. */
+  const ack = (
+    id: string,
+    cid: string,
+    target: { kind: string; key: string } | undefined,
+  ) =>
+    runtimeStub(E, id).commentsTargetSettle({
+      commentId: cid,
+      kind: target?.kind as "answer",
+      key: target?.key ?? "",
+      state: "delivered",
+    });
+
+  it("is absent while the notice is queued, then reads delivered with the ack time", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const n = sentNotices()[0]?.notice;
+    expect(n?.target?.kind).toBe("answer");
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    expect(await ack(s.id, cid, n?.target)).toBe(true);
+    const got = (await readAsk(s.id, owner, cid))?.answerDelivery;
+    expect(got?.state).toBe("delivered");
+    expect(Number.isNaN(Date.parse(got?.at ?? ""))).toBe(false);
+    // Every member sees it; the asker's own user too.
+    expect((await readAsk(s.id, viewer, cid))?.answerDelivery).toEqual(got);
+  });
+
+  it("a dropped notice is never claimed", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const n = sentNotices()[0]?.notice;
+    await runtimeStub(E, s.id).commentsTargetSettle({
+      commentId: cid,
+      kind: "answer",
+      key: n?.target?.key ?? "",
+      state: "gone",
+    });
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // A later ack never lifts it into a claim for a different decision.
+    expect(await ack(s.id, cid, { kind: "answer", key: "answer@old" })).toBe(
+      false,
+    );
+  });
+
+  it("a notice the hub could not deliver is not claimed; only a real late ack lifts it", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    bus.outcome = "dropped";
+    await answer(s.id, t.id, cid, owner, "wide");
+    const n = sentNotices()[0]?.notice;
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // The row went to gone: another decision's ack settles nothing.
+    expect(await ack(s.id, cid, { kind: "answer", key: "answer@x" })).toBe(
+      false,
+    );
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // The hub's own late ack of this very notice is a true delivery.
+    expect(await ack(s.id, cid, n?.target)).toBe(true);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
+  it("Add to your answer is a new decision: the earlier delivery is not kept", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    const written = (await (
+      await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+        method: "POST",
+        body: { ownWords: { text: "Wait" } },
+      })
+    ).json()) as Comment;
+    const first = sentNotices()[0]?.notice;
+    await ack(s.id, cid, first?.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeDefined();
+    bus.clear();
+    const r = await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+      method: "POST",
+      body: {
+        addToAnswer: written.ask?.answer?.at,
+        ownWords: { text: "One more thing" },
+      },
+    });
+    expect(r.status).toBe(200);
+    const second = sentNotices()[0]?.notice;
+    expect(second?.target?.key).not.toBe(first?.target?.key);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    expect(await ack(s.id, cid, first?.target)).toBe(false);
+    expect(await ack(s.id, cid, second?.target)).toBe(true);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
+  it("a new decision drops the earlier delivery; the old notice's late ack does not count", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const first = sentNotices()[0]?.notice;
+    await ack(s.id, cid, first?.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeDefined();
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "compact");
+    const second = sentNotices()[0]?.notice;
+    expect(second?.target?.key).not.toBe(first?.target?.key);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // The old decision's notice acked late settles nothing.
+    expect(await ack(s.id, cid, first?.target)).toBe(false);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    await ack(s.id, cid, second?.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
+  it("a late run for an older decision never wipes the newer decision's row", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const first = sentNotices()[0]?.notice;
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "compact");
+    const second = sentNotices()[0]?.notice;
+    // The older decision's recording lands after the newer one: it is ignored.
+    await runtimeStub(E, s.id).commentsAnswerNotice({
+      commentId: cid,
+      threadId: t.id,
+      key: first?.target?.key ?? "",
+    });
+    expect(await ack(s.id, cid, first?.target)).toBe(false);
+    expect(await ack(s.id, cid, second?.target)).toBe(true);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
+  it("guests and outsiders get no delivery state", async () => {
+    const s = await setup({ visibility: "public" });
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    await ack(s.id, cid, sentNotices()[0]?.notice.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeDefined();
+    const anon = await readAsk(s.id, null, cid);
+    expect(anon?.answer).toBeDefined();
+    expect(anon?.answerDelivery).toBeUndefined();
+    // A guest-role member the artifact is shared with reads no delivery either.
+    const g = await mk("a-guestm", "guest");
+    await api(app, R.shares(s.id), owner.cookie, {
+      method: "PUT",
+      body: { email: g.email, role: "viewer" },
+    });
+    const asGuest = await readAsk(s.id, g, cid);
+    expect(asGuest?.answer).toBeDefined();
+    expect(asGuest?.answerDelivery).toBeUndefined();
+  });
+
+  it("a person's own ask has no asking agent, so no delivery", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, who(owner));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    expect(sentNotices()).toHaveLength(0);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+  });
+
+  it("an ask with no decision reads without the field", async () => {
+    const s = await setup();
+    const { cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+  });
+
+  it("no input sets it: a posted answerDelivery is dropped, and a pick leaves the field to the server", async () => {
+    const s = await setup();
+    const art = { id: s.id, format: "html", currentVersion: 1 } as never;
+    const t = await addThread(
+      E,
+      art,
+      agentOf(owner, "Claude", "ns-owner"),
+      view(owner),
+      {
+        anchor: NOTE,
+        body: "Which layout?",
+        ask: {
+          question: "Which layout do we ship?",
+          options: OPTS,
+          to: [{ key: viewer.userId }],
+          answerDelivery: {
+            state: "delivered",
+            at: "2026-12-04T00:00:00.000Z",
+          },
+        } as never,
+      },
+      { moderator: true },
+    );
+    const cid = (t.comments[0] as Comment).id;
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    // The pick queued a notice; nothing the asker sent made it delivered.
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    const r = AskInputSchema.safeParse({
+      question: "Which?",
+      options: OPTS,
+      answerDelivery: { state: "delivered", at: "2026-12-04T00:00:00.000Z" },
+    });
+    if (r.success) expect("answerDelivery" in (r.data as object)).toBe(false);
   });
 });

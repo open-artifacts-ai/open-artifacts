@@ -43,7 +43,11 @@ test("the picker lists the live agent once and not the one that went down", {
 
     // The failure: the answering agent exits.
     first.goDown();
-    await expect(page.getByText("No agent is answering.")).toBeVisible();
+    // #3823: the page's agent is known, so the owner sees the mock's stopped line, with Pick.
+    const stopped = page.getByText(`${first.name} is stopped.`, {
+      exact: false,
+    });
+    await expect(stopped).toBeVisible();
     await page.getByRole("button", { name: "Pick an agent" }).click();
     const select = page.getByLabel("Who answers this page?");
     const options = select.locator("option");
@@ -63,7 +67,7 @@ test("the picker lists the live agent once and not the one that went down", {
       label: labels.find((l) => l.startsWith(`${second.name} (`)) ?? "",
     });
     await page.getByRole("button", { name: "Save agent" }).click();
-    await expect(page.getByText("No agent is answering.")).toHaveCount(0);
+    await expect(stopped).toHaveCount(0);
     await sendChat(page, "anyone there?");
     await second.answer(await second.nextChatNotice(), "Second here.");
     await expect(
