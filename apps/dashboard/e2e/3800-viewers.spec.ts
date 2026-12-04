@@ -73,7 +73,7 @@ async function expectOptionsUsable(card: Locator, usable: boolean) {
 
 for (const [viewer, fixture, extra, mayPick] of VIEWERS)
   for (const state of ["open", "decided"])
-    for (const w of [1280, 390])
+    for (const w of [1280, 720, 390])
       for (const theme of ["light", "dark"] as const)
         test(`${viewer} ${state} ${w} ${theme}`, async ({ page }) => {
           await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
