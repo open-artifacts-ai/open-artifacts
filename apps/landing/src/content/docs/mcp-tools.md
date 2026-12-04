@@ -29,6 +29,7 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 | `dataWriters` | Who can change the page's live data: `viewers` (anyone who can view it) or `editors`. Defaults to `viewers`. |
 | `allowAnonymousWrites` | Deprecated; use `dataWriters`. `true` sets `viewers`; `false` on a public artifact sets `editors`. |
 | `comments` | Optional, on by default. Owners and managers only. `false` turns the comments panel off for this artifact, so nobody can read or add comments on it. `true` turns it back on. |
+| `chat` | Optional. Owners and managers only. `true` keeps chat with the page's agent on even with comments off, so an app page can have chat without comments. `false` turns chat off. If you never set it, turning comments off leaves chat as it was. |
 
 Only the artifact's creator can change `visibility`, `capabilities`, or `dataWriters` when publishing a new version; editors can publish the rest.
 
