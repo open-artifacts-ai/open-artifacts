@@ -1524,7 +1524,9 @@ const deciderFields = (
       ? {
           shape: ask.shape,
           signoffState: state,
-          ...(ask.signoffAction ? { signoffAction: ask.signoffAction } : {}),
+          ...(ask.signoffAction
+            ? { signoffAction: maskBody(ask.signoffAction, pairs) }
+            : {}),
           canReask:
             state === "split" &&
             !ask.closed &&

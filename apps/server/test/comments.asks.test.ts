@@ -2489,7 +2489,16 @@ describe("sign-off action line (#3798)", () => {
     const ok = parse(signoff({ signoffAction: "  open the waitlist  " }));
     expect(ok.success && ok.data.signoffAction).toBe("open the waitlist");
     expect(parse(signoff()).success).toBe(true);
-    for (const bad of ["", "   ", "a".repeat(81), "two\nlines", "x\ry", 5])
+    for (const bad of [
+      "",
+      "   ",
+      "a".repeat(81),
+      "two\nlines",
+      "x\ry",
+      "a\tb",
+      "a\u202Eb",
+      5,
+    ])
       expect(parse(signoff({ signoffAction: bad })).success).toBe(false);
     expect(parse(signoff({ signoffAction: "a".repeat(80) })).success).toBe(
       true,

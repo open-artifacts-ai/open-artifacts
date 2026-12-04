@@ -559,7 +559,10 @@ export const AskInputSchema = z
       .trim()
       .min(1)
       .max(ASK_SIGNOFF_ACTION_MAX)
-      .regex(/^[^\r\n\u2028\u2029]+$/, "signoffAction must be one line")
+      .regex(
+        /^[^\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]+$/u,
+        "signoffAction must be one line of plain text",
+      )
       .optional(),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
     options: optionRules(AskInputOptionSchema)
