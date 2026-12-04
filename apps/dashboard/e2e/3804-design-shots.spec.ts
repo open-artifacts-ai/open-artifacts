@@ -96,11 +96,12 @@ for (const width of [1280, 390]) {
       await expect(done).not.toContainText("You picked");
       await shot(done, `product-answered-${width}-${theme}`);
 
-      // Show brings them back; Hide folds them again.
+      // Show brings them back.
       await done.getByRole("button", { name: "Show other options" }).click();
       await expect(done.locator("[data-option-box]")).toHaveCount(5);
-      await done.getByRole("button", { name: "Hide other options" }).click();
-      await expect(done.locator("[data-option-box]")).toHaveCount(1);
+      await done
+        .getByRole("button", { name: "Show other options" })
+        .waitFor({ state: "detached" });
 
       // Change my answer reopens the options.
       await done.getByRole("button", { name: "Change my answer" }).click();

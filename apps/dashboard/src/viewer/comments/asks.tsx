@@ -1770,14 +1770,12 @@ export function AskBlock({
                               </span>
                             )}
                             <b>{isOwn ? `${o.label}…` : o.label}</b>
-                            {optBox && isDecision && ask.answer && (
+                            {optBox && isDecision && ask.answer?.by.me && (
                               <span
                                 data-option-pick=""
                                 className="shrink-0 text-[11.5px] font-semibold text-[var(--oa-accent-fg)]"
                               >
-                                {ask.answer.by.me
-                                  ? "✓ Your pick"
-                                  : `✓ ${actor(ask.answer.by, "You")} decided`}
+                                ✓ Your pick
                               </span>
                             )}
                             {rec && (
@@ -1875,7 +1873,7 @@ export function AskBlock({
                         bars={bars}
                         decided={
                           !risky &&
-                          !(optBox && isDecision) &&
+                          !(optBox && isDecision && ask.answer?.by.me) &&
                           ask.answer &&
                           optionIdOf(ask.answer) === o.id &&
                           !isSendingAnswer(ask.answer)
@@ -1895,17 +1893,16 @@ export function AskBlock({
               className="m-0 mt-0.5 text-[12.5px] text-muted-foreground"
             >
               Not picked: {notPicked.join(" · ")}{" "}
-              <button
-                type="button"
-                aria-expanded={showUnpicked}
-                aria-label={
-                  showUnpicked ? "Hide other options" : "Show other options"
-                }
-                className="inline cursor-pointer border-0 bg-transparent p-0 text-inherit underline"
-                onClick={() => setShowUnpicked((v) => !v)}
-              >
-                {showUnpicked ? "Hide" : "Show"}
-              </button>
+              {!showUnpicked && (
+                <button
+                  type="button"
+                  aria-label="Show other options"
+                  className="inline cursor-pointer border-0 bg-transparent p-0 text-inherit underline"
+                  onClick={() => setShowUnpicked(true)}
+                >
+                  Show
+                </button>
+              )}
             </p>
           )}
           {ask.handoffs?.map((move) => (
@@ -1953,19 +1950,16 @@ export function AskBlock({
             !isSendingAnswer(ask.answer) &&
             !answer.isPending && (
               <>
-                {picturedDecision ? (
-                  canAnswer &&
-                  locked && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      data-ask-answer=""
-                      className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
-                      onClick={() => setChanging(true)}
-                    >
-                      Change my answer
-                    </Button>
-                  )
+                {picturedDecision && canAnswer && locked ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-ask-answer=""
+                    className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
+                    onClick={() => setChanging(true)}
+                  >
+                    Change my answer
+                  </Button>
                 ) : (
                   <p className={`${TXT} font-medium`} data-ask-answer="">
                     {answerWords && optionIdOf(ask.answer) === ownId
