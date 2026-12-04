@@ -113,7 +113,13 @@ function summarizeOversizedThread(thread: ToolThread) {
             question: clipJsonUtf8(c.ask.question, 200),
             closed: c.ask.closed,
             ...(c.ask.shape
-              ? { shape: c.ask.shape, signoffState: c.ask.signoffState }
+              ? {
+                  shape: c.ask.shape,
+                  signoffState: c.ask.signoffState,
+                  ...(c.ask.signoffAction
+                    ? { signoffAction: c.ask.signoffAction }
+                    : {}),
+                }
               : {}),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
             ...(c.ask.answerDelivery

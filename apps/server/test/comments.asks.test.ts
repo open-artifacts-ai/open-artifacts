@@ -2647,6 +2647,122 @@ describe("everyone signs off (#2381 S6)", () => {
   });
 });
 
+describe("sign-off action line (#3798)", () => {
+  const options = [
+    { id: "ready", label: "Ready" },
+    { id: "not_yet", label: "Not yet" },
+  ];
+  const signoff = (extra: Record<string, unknown> = {}) => ({
+    shape: "signoff" as const,
+    question: "Open?",
+    to: [{ key: "me" }],
+    options,
+    ...extra,
+  });
+  const shown = async (id: string, u: U) =>
+    (await listComments(E, id, "all", view(u))).threads.flatMap(
+      (t) => t.comments,
+    );
+
+  it("takes 1 to 80 trimmed characters on one line, on a sign-off only", () => {
+    const parse = (a: Record<string, unknown>) => AskInputSchema.safeParse(a);
+    const ok = parse(signoff({ signoffAction: "  open the waitlist  " }));
+    expect(ok.success && ok.data.signoffAction).toBe("open the waitlist");
+    expect(parse(signoff()).success).toBe(true);
+    for (const bad of [
+      "",
+      "   ",
+      "a".repeat(81),
+      "two\nlines",
+      "x\ry",
+      "a\tb",
+      "a\u202Eb",
+      "a\u200Eb",
+      "a\u200Bb",
+      5,
+    ])
+      expect(parse(signoff({ signoffAction: bad })).success).toBe(false);
+    expect(parse(signoff({ signoffAction: "a".repeat(80) })).success).toBe(
+      true,
+    );
+    const regular = parse({
+      question: "q",
+      to: [{ key: "me" }],
+      options: OPTS,
+      signoffAction: "open the waitlist",
+    });
+    expect(regular.success).toBe(false);
+    expect(regular.error?.issues[0]?.path).toEqual(["signoffAction"]);
+  });
+
+  it("the asker sets it and everyone who sees the ask reads it; an old ask reads without it", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId], {
+      ...signoff({ signoffAction: "open the waitlist" }),
+      recommended: undefined,
+    });
+    const plain = await ask(s.id, [owner.userId], {
+      ...signoff(),
+      recommended: undefined,
+    });
+    const cid = (t.comments[0] as Comment).id;
+    expect((t.comments[0] as Comment).ask?.signoffAction).toBe(
+      "open the waitlist",
+    );
+    for (const u of [owner, editor, viewer]) {
+      const all = await shown(s.id, u);
+      expect(all.find((c) => c.id === cid)?.ask?.signoffAction).toBe(
+        "open the waitlist",
+      );
+      expect(
+        all.find((c) => c.id === (plain.comments[0] as Comment).id)?.ask,
+      ).not.toHaveProperty("signoffAction");
+    }
+    const over = await api(app, R.comments(s.id), viewer.cookie);
+    expect(JSON.stringify(await over.json())).toContain("open the waitlist");
+  });
+
+  it("is refused with 400 on an ask that is not a sign-off", async () => {
+    const s = await setup();
+    await expect(
+      ask(s.id, [viewer.userId], { signoffAction: "open the waitlist" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+    expect((await shown(s.id, owner)).length).toBe(0);
+  });
+
+  it("a viewer cannot post it, and a pick cannot change it", async () => {
+    const s = await setup();
+    await expect(
+      addThread(
+        E,
+        { id: s.id, format: "html", currentVersion: 1 } as never,
+        who(viewer),
+        { userId: viewer.userId, short: null, moderator: false },
+        {
+          anchor: NOTE,
+          body: "q",
+          ask: signoff({ signoffAction: "open the waitlist" }),
+        },
+        { moderator: false },
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect((await shown(s.id, owner)).length).toBe(0);
+    const t = await ask(s.id, [owner.userId], {
+      ...signoff({ signoffAction: "open the waitlist" }),
+      recommended: undefined,
+    });
+    const cid = (t.comments[0] as Comment).id;
+    const res = await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+      method: "POST",
+      body: { optionId: "ready", signoffAction: "ship it" },
+    });
+    expect(res.status).toBe(200);
+    const after = (await shown(s.id, owner)).find((c) => c.id === cid);
+    expect(after?.ask?.signoffAction).toBe("open the waitlist");
+    expect(after?.ask?.signoffState).toBe("ready");
+  });
+});
+
 describe("own words, 'Something else' (#2895)", () => {
   const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
   const words = (
