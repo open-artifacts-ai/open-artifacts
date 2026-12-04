@@ -17,6 +17,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
+import { folderLevel } from "../auth/folders.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isCommenterRole } from "../auth/policy.js";
 import { isTeammateRow } from "../auth/teammates.js";
@@ -95,12 +96,77 @@ const ownerOnly = (
   action: "share" | "unshare" = "share",
 ) => authorize(env, callerOf(user), id, action).then((r) => r.artifact);
 
+/**
+ * The email grants a page inherits from the live folders above it in its own
+ * space (#1499): one entry per address, the highest role, read-only. The
+ * source folder is named only when the viewer can open it (rule 10); any
+ * other grant says "inherited" and nothing about where it comes from, the
+ * same whatever the hidden folder is. An address with a direct row of at
+ * least that role is already listed.
+ */
+export async function inheritedShares(
+  env: Env,
+  user: Member,
+  a: { folderId: string | null; spaceId: string | null },
+  direct: Share[],
+): Promise<Share[]> {
+  if (!a.folderId) return [];
+  const { results } = await env.DB.prepare(
+    `select sr.grantee_id as email, sr.role as role, sr.created_at as createdAt,
+        sr.resource_id as folderId, f.name as folderName
+      from folder_paths fp
+      join folders f on f.id = fp.ancestor_id and f.deleted_at is null and f.space_id = ?2
+      join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id
+        and sr.grantee_kind = 'email'
+      where fp.folder_id = ?1
+        and exists (select 1 from folders pf where pf.id = ?1
+          and pf.deleted_at is null and pf.space_id = ?2)
+      order by sr.grantee_id, case sr.role when 'editor' then 3 when 'commenter' then 2 else 1 end desc,
+        fp.distance asc
+      limit ?3`,
+  )
+    .bind(a.folderId, a.spaceId ?? "", MAX_SHARES)
+    .all<{
+      email: string;
+      role: string;
+      createdAt: number;
+      folderId: string;
+      folderName: string;
+    }>();
+  const rank = (r: string) => (r === "editor" ? 3 : r === "commenter" ? 2 : 1);
+  const directRank = new Map(
+    direct.map((s) => [s.email.toLowerCase(), rank(s.role)]),
+  );
+  const caller = callerOf(user);
+  const opens = new Map<string, boolean>();
+  const out: Share[] = [];
+  const seen = new Set<string>();
+  for (const r of results) {
+    // Ordered by role then nearest: the first row per address is the one shown.
+    if (seen.has(r.email)) continue;
+    seen.add(r.email);
+    if ((directRank.get(r.email) ?? 0) >= rank(r.role)) continue;
+    if (!opens.has(r.folderId))
+      opens.set(r.folderId, !!(await folderLevel(env, caller, r.folderId)));
+    out.push({
+      email: r.email,
+      role: r.role as ShareRole,
+      createdAt: new Date(r.createdAt).toISOString(),
+      inherited: true,
+      ...(opens.get(r.folderId)
+        ? { from: { id: r.folderId, name: r.folderName } }
+        : {}),
+    });
+  }
+  return out;
+}
+
 export async function listShares(
   env: Env,
   user: Member,
   id: string,
 ): Promise<Share[]> {
-  await ownerOnly(env, user, id);
+  const art = await ownerOnly(env, user, id);
   const rows = await getDb(env)
     .select({
       email: shares.email,
@@ -132,7 +198,7 @@ export async function listShares(
       },
       cfg,
     ) !== null;
-  return Promise.all(
+  const directShares = await Promise.all(
     rows.map(async (r) => ({
       ...toShare(r),
       ...((await isGuest(r.email, r.orgRole)) ? { guest: true } : {}),
@@ -150,6 +216,10 @@ export async function listShares(
           : null,
     })),
   );
+  return [
+    ...directShares,
+    ...(await inheritedShares(env, user, art, directShares)),
+  ];
 }
 
 /**

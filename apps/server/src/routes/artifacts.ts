@@ -262,7 +262,7 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
-    const { artifact: a } = await authorize(
+    const { artifact: a, sealed } = await authorize(
       c.env,
       caller(c),
       id,
@@ -284,6 +284,7 @@ export function mountArtifacts(app: AppType): void {
       isPubliclyServable({
         visibility: a.visibility,
         deleted: a.deletedAt != null,
+        sealed,
       })
     )
       return c.json({

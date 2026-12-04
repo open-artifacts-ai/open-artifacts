@@ -2058,8 +2058,8 @@ export async function transferArtifact(
 // artifacts_space_live_idx) and trash (on artifacts_owner_deleted_idx; a
 // personal space's artifacts are its owner's).
 // #2632: an untouched seeded Welcome is not theirs to transfer (erase takes it along).
-// #1499: a sealed folder's pages (memory) never pass to a successor or a
-// shared space: erase takes them (purgeSealedOf), so a transfer finishes.
+// #1499: a sealed folder's pages (memory) never pass to a successor or a shared
+// space, so the counts, the page and the update all leave them out.
 const DEPARTED_COUNTS = `select
     (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}) as live,
     (select count(*) from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}) as deleted`;

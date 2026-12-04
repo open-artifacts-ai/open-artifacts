@@ -658,6 +658,10 @@ export const ShareSchema = z.object({
   viewOnly: z.boolean().optional(),
   /** #2577: the user id when the address belongs to an existing team member (never an outsider or guest); null otherwise. Absent from older servers. */
   memberId: z.string().nullable().optional(),
+  /** #1499: a grant inherited from a folder above the page. Read-only: Remove acts on direct rows only. Absent on a direct share. */
+  inherited: z.boolean().optional(),
+  /** #1499: the folder an inherited grant comes from, only when the viewer can open that folder; otherwise absent and the panel says "Inherited access" with no source. */
+  from: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
 

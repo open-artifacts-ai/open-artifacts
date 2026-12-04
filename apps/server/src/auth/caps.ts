@@ -21,6 +21,7 @@ import { commenterPathSql, mergedShareRoleSql } from "./grants.js";
 import {
   type CanCtx,
   can,
+  isTeamRole,
   liftsPlanCap,
   type PolicyAction,
   planRefuses,
@@ -60,21 +61,43 @@ export const CAPS_ACTIONS = {
 } as const satisfies Record<string, PolicyAction>;
 
 /**
- * The actions with a SQL form, one per rule family of `can()`. Sharing's
- * three actions (share, unshare, visibility) are here because their level is
- * normalized per action (`sharingCaller`), the part a copy of `can()` alone
- * would miss.
+ * Every action has a SQL form (no skip list): the table is keyed by
+ * `PolicyAction`, so a new action fails typecheck here until its rule is
+ * written in `capsActionSql`, and the parity test runs each one.
  */
-export const SQL_ACTIONS = [
-  "view",
-  "comments.write",
-  "data.write",
-  "publish",
-  "share",
-  "unshare",
-  "visibility",
-] as const satisfies readonly PolicyAction[];
-export type SqlAction = (typeof SQL_ACTIONS)[number];
+const SQL_ACTION_TABLE = {
+  view: true,
+  versions: true,
+  "version.file": true,
+  "thumbnail.read": true,
+  "content.mint": true,
+  "data.read": true,
+  events: true,
+  subscribe: true,
+  "data.write": true,
+  storage: true,
+  "thumbnail.write": true,
+  "version.text": true,
+  publish: true,
+  restore: true,
+  upload: true,
+  share: true,
+  unshare: true,
+  visibility: true,
+  delete: true,
+  undelete: true,
+  "data.reset": true,
+  move: true,
+  transfer: true,
+  copy: true,
+  anonId: true,
+  "data.seed": true,
+  "comments.read": true,
+  "comments.write": true,
+  "comments.moderate": true,
+} as const satisfies Record<PolicyAction, true>;
+export const SQL_ACTIONS = Object.keys(SQL_ACTION_TABLE) as PolicyAction[];
+export type SqlAction = PolicyAction;
 
 /** Everything `can()` reads for the vector, in one value (the TS form's input). */
 export type CapsInput = {
@@ -93,6 +116,8 @@ export type CapsInput = {
   personal: boolean;
   /** The page sits in a sealed folder. */
   sealed: boolean;
+  /** A viewer's first-thumbnail right: via a grant or team access (`firstThumbnailEligible`). */
+  firstThumbnail: boolean;
   anonymous: boolean;
   cap: CapReason | null;
   plan: CanCtx["plan"];
@@ -105,8 +130,6 @@ export type CapsInput = {
  * enumerates every field listed.
  * - request: fixed before any row (`CapsStatic`).
  * - row: a SQL column per row (`CapsRowSql`).
- * - unused: no action of the SQL form reads it (the parity test varies it
- *   anyway, so a rule that starts to read it fails there).
  */
 export const CTX_FIELD_SOURCE = {
   cap: "request",
@@ -119,8 +142,8 @@ export const CTX_FIELD_SOURCE = {
   commenterPath: "row",
   inheritedCommentAccess: "row",
   sealed: "row",
-  firstThumbnail: "unused",
-} as const satisfies Record<keyof CanCtx, "request" | "row" | "unused">;
+  firstThumbnail: "row",
+} as const satisfies Record<keyof CanCtx, "request" | "row">;
 
 /**
  * The TS form for one action: what `authorize()` does after loading the row.
@@ -138,6 +161,7 @@ export function capsAllows(i: CapsInput, action: PolicyAction): boolean {
     commenterPath: i.commenterPath,
     inheritedCommentAccess: i.inheritedCommentAccess,
     sealed: i.sealed,
+    firstThumbnail: i.firstThumbnail,
     plan: i.plan,
     suspended: i.suspended,
   };
@@ -181,6 +205,8 @@ export type CapsRowSql = {
   personal: SQL;
   /** 1 when the page's folder is sealed. */
   sealed: SQL;
+  /** 1 when a viewer may set the first thumbnail (a grant, or team access on a team page). */
+  firstThumbnail: SQL;
 };
 
 /** The vector as SQL expressions (0 or 1; `level` the level word or null). */
@@ -232,25 +258,63 @@ export function capsActionSql(
     : lit(true);
   const notViewer = sql`${level} <> 'viewer'`;
   const full = capped ? lit(false) : sql`${level} in ('manager', 'owner')`;
+  const none = capped || s.anonymous;
   const rule = (): SQL => {
     switch (action) {
       case "view":
+      case "versions":
+      case "version.file":
+      case "thumbnail.read":
+      case "content.mint":
+      case "data.read":
+      case "events":
+      case "subscribe":
+      case "comments.read":
         return lit(true);
+      case "anonId":
+        return s.anonymous ? sql`${r.dataWriters} = 'viewers'` : lit(false);
       case "comments.write":
         if (capped) return guest ? sql`${r.commenterPath} = 1` : lit(false);
         return sql`(${notViewer} or coalesce(${r.shareRole}, '') <> 'viewer' or ${r.inheritedCommentAccess} = 1)`;
+      case "comments.moderate":
+        return none ? lit(false) : notViewer;
       case "data.write":
         if (capped)
           return guest && !s.anonymous
             ? sql`(${r.commenterPath} = 1 and ${r.dataWriters} = 'viewers')`
             : lit(false);
         return sql`(case when ${r.dataWriters} <> 'viewers' then ${s.anonymous ? lit(false) : notViewer} else 1 end)`;
+      case "storage":
+      case "copy":
+        return lit(!none);
+      case "thumbnail.write":
+        return none
+          ? lit(false)
+          : sql`(${notViewer} or ${r.firstThumbnail} = 1)`;
+      case "version.text":
       case "publish":
+      case "restore":
+      case "upload":
         return capped ? lit(false) : notViewer;
+      case "transfer":
+        return capped
+          ? lit(false)
+          : sql`(${full} and ${level} = 'owner' and ${r.personal} = 1)`;
+      case "data.seed":
+        return none ? lit(false) : sql`${level} = 'owner'`;
       case "share":
       case "unshare":
       case "visibility":
+      case "delete":
+      case "undelete":
+      case "data.reset":
+      case "move":
         return full;
+      default: {
+        // A new action fails typecheck here until its rule is written.
+        const never: never = action;
+        return never;
+      }
     }
   };
   return sql`(case when ${level} is not null and ${planOk()} and ${sealedOk} and ${rule()} then 1 else 0 end)`;
@@ -320,6 +384,12 @@ export function capsInputsSql(c: Caller, opts: CapsRowOpts = {}): CapsRowSql {
     dataWriters: sql`(case when ${artifacts.dataWriters} = 'viewers' and ${artifacts.allowAnonymousWrites} = 1 then 'viewers' else 'editors' end)`,
     personal: sql`(case when ${spaces.kind} = 'shared' then 0 else 1 end)`,
     sealed: sealedSql(),
+    // firstThumbnailEligible over the merged grant: a share word (the page's
+    // own row or a folder row), or team access on a team page.
+    firstThumbnail: user
+      ? sql`(case when ${mergedShareRoleSql(email)} is not null
+          or (${artifacts.visibility} = 'team' and ${isTeamRole(user.role) ? sql`1` : sql`0`} = 1) then 1 else 0 end)`
+      : sql`0`,
   };
 }
 

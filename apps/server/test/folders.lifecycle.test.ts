@@ -6,7 +6,7 @@ import { getDb } from "../src/db/client.js";
 import { artifacts, spaceMembers, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
-import { undelete } from "../src/services/artifacts.js";
+import { patch, undelete } from "../src/services/artifacts.js";
 import {
   createSealedFolder,
   createSealedPage,
@@ -18,6 +18,7 @@ import {
   trashFolder,
 } from "../src/services/folders.js";
 import { seedSearchStmt } from "../src/services/search.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import {
   closureProblems,
@@ -704,6 +705,31 @@ describe("sealed folders", () => {
       .bind(r2.id)
       .first<{ v: string }>();
     expect(v?.v).toBe("private");
+  });
+
+  it("the writers refuse a share, a role or a visibility on a sealed page, and write no row", async () => {
+    const u = await person("mem6");
+    const root = await createSealedFolder(OFF, u.id, null, "Memory");
+    const r = await createSealedPage(OFF, u.m, root.id, {
+      title: "note",
+      format: "html",
+      content: "<p>x</p>",
+    } as never);
+    expect(
+      await code(
+        putShare(OFF, u.m, r.id, { email: other.email, role: "editor" }),
+      ),
+    ).toBe("sealed_folder");
+    for (const visibility of ["team", "public"] as const)
+      expect(await code(patch(OFF, u.m, r.id, { visibility } as never))).toBe(
+        "sealed_folder",
+      );
+    const n = await env.DB.prepare(
+      "select (select count(*) from shares where artifact_id = ?1) + (select count(*) from share_rows where resource_id in (?1, ?2)) as n, (select visibility from artifacts where id = ?1) as v",
+    )
+      .bind(r.id, root.id)
+      .first<{ n: number; v: string }>();
+    expect(n).toEqual({ n: 0, v: "private" });
   });
 
   it("purgeSealedOf removes a person's sealed folders and pages, trash included", async () => {

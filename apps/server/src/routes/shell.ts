@@ -1,5 +1,5 @@
 import { isId, viewerPath } from "@oa/shared";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { getDb } from "../db/client.js";
 import { artifacts } from "../db/schema.js";
@@ -55,6 +55,8 @@ async function publicOg(
           eq(artifacts.id, id),
           eq(artifacts.visibility, "public"),
           isNull(artifacts.deletedAt),
+          // A sealed page is never public, whatever a stray row says (#1499).
+          sql`not exists (select 1 from folders sf where sf.id = ${artifacts.folderId} and sf.kind = 'sealed')`,
         ),
       )
       .limit(1)
@@ -164,7 +166,7 @@ export async function publicHome(
     try {
       ok =
         (await env.DB.prepare(
-          "select 1 from artifacts where id = ? and visibility = 'public' and deleted_at is null limit 1",
+          "select 1 from artifacts where id = ? and visibility = 'public' and deleted_at is null and not exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'sealed') limit 1",
         )
           .bind(id)
           .first()) !== null;

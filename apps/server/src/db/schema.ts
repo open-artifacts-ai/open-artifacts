@@ -443,7 +443,7 @@ export const artifacts = sqliteTable(
     ),
     // #1499: a folder's live pages, and the rows a folder trash took.
     index("artifacts_folder_live")
-      .on(t.folderId)
+      .on(t.folderId, t.spaceId)
       .where(sql`${t.folderId} is not null and ${t.deletedAt} is null`),
     index("artifacts_deleted_via")
       .on(t.deletedVia)

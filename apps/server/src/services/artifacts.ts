@@ -48,6 +48,7 @@ import {
   refuseSealedVisibility,
   roleRankQuery,
   roleRankSql,
+  sealedSql,
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
@@ -1332,6 +1333,7 @@ export async function getSummary(
       r.shareRole,
       r.spaceRank,
       r.commenterPath,
+      r.sealed,
     );
   } else {
     // One PK read for the space (lists and search read it from their join).
@@ -1348,6 +1350,7 @@ export async function getSummary(
       sp,
       r.shareRole,
       r.commenterPath,
+      r.sealed,
     );
   }
   if (decorated.can?.share) {
@@ -1449,8 +1452,9 @@ export const decorates = (env: Env, caller: Caller): boolean =>
  * Sets `out.space` (SpaceRef) and `out.can` (artifactCan of the caller's
  * level, personal or not, with their cap) from the space row already read.
  * A personal space is named for its owner as the caller may see them (the
- * summary's owner ref), never by the stored name. A missing row reads as
- * personal, as decide() does. A shared space is shown only to callers with
+ * summary's owner ref), never by the stored name, and only to its owner:
+ * anyone else (a share or folder-row reader, a team or public reader) gets no
+ * `space`. A missing row reads as personal, as decide() does. A shared space is shown only to callers with
  * a role there (space_members, Every-space, allMembersRole when uncapped:
  * checkListSpace's rule); anyone else (a share recipient, say) gets no
  * `space`, so its name and id never leak. Call only when `decorates`.
@@ -1463,9 +1467,16 @@ export function withSpace<T extends ArtifactSummary>(
   sp: SpaceCols | null | undefined,
   shareRole: ShareRole | null = null,
   commenterPath = shareRole === "commenter",
+  sealed = false,
 ): T {
   const shared = sp?.kind === "shared";
-  if (sp?.kind && (!shared || (sp.rank ?? 0) > 0))
+  // A reference goes only to someone entitled to the space: a personal space
+  // to its owner, a shared one to someone with a role there (#1499, rule 11).
+  // A folder-only or visibility-only reader gets no id, kind or name.
+  const entitled = shared
+    ? (sp?.rank ?? 0) > 0
+    : caller.kind === "user" && !!spaceId && spaceId === caller.user.id;
+  if (sp?.kind && entitled)
     out.space = {
       id: spaceId ?? "",
       kind: shared ? "shared" : "personal",
@@ -1476,6 +1487,8 @@ export function withSpace<T extends ArtifactSummary>(
     personal: !shared,
     cap: capOfCaller(caller),
     dataWriters: out.dataWriters,
+    commenterPath,
+    sealed,
   });
   out.can.comment = canComment(
     caller,
@@ -1486,7 +1499,7 @@ export function withSpace<T extends ArtifactSummary>(
     commenterPath,
   );
   if (shareRole) out.shareRole = shareRole;
-  return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0));
+  return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0, sealed));
 }
 
 /**
@@ -1501,9 +1514,12 @@ function sharingFree<T extends ArtifactSummary>(
   personal: boolean,
   /** The caller's role rank in the artifact's shared space (3 = manager). */
   spaceRank = 0,
+  /** A sealed page is never shared: the plan cap's free sharing does not reach it. */
+  sealed = false,
 ): T {
   if (
     out.can &&
+    !sealed &&
     caller.kind === "user" &&
     capOfCaller(caller) === "plan" &&
     !suspendedMember(caller.user) &&
@@ -1528,12 +1544,15 @@ export function withCan<T extends ArtifactSummary>(
   shareRole: ShareRole | null = null,
   spaceRank = 0,
   commenterPath = shareRole === "commenter",
+  sealed = false,
 ): T {
   out.can = {
     ...artifactCan(level, {
       personal: true,
       cap: capOfCaller(caller),
       dataWriters: out.dataWriters,
+      commenterPath,
+      sealed,
     }),
     move: false,
     transfer: false,
@@ -1547,7 +1566,7 @@ export function withCan<T extends ArtifactSummary>(
     ),
   };
   if (shareRole) out.shareRole = shareRole;
-  return commentsLast(sharingFree(caller, out, true));
+  return commentsLast(sharingFree(caller, out, true, 0, sealed));
 }
 
 /**
@@ -1564,6 +1583,7 @@ export function decorate<T extends ArtifactSummary>(
   shareRole: ShareRole | null = null,
   spaceRank = sp?.rank ?? 0,
   commenterPath = shareRole === "commenter",
+  sealed = false,
 ): T {
   if (caller.kind !== "user") {
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
@@ -1573,8 +1593,17 @@ export function decorate<T extends ArtifactSummary>(
     return out;
   }
   return decorates(env, caller)
-    ? withSpace(caller, out, level, spaceId, sp, shareRole, commenterPath)
-    : withCan(caller, out, level, shareRole, spaceRank, commenterPath);
+    ? withSpace(
+        caller,
+        out,
+        level,
+        spaceId,
+        sp,
+        shareRole,
+        commenterPath,
+        sealed,
+      )
+    : withCan(caller, out, level, shareRole, spaceRank, commenterPath, sealed);
 }
 
 // --------------------------------------------------------------------- list
@@ -1732,6 +1761,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       level: levelSql(caller, { allowDeleted: q.includeDeleted }),
       shareRole: mergedShareRoleSql(email),
       commenterPath: commenterPathSql(email),
+      sealed: sealedSql(),
       lastPub: lastPublisherSql,
       asksForYou: sql<number>`(select count(*) from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
       shareCount: shareCountSql,
@@ -1926,6 +1956,7 @@ export async function list(
       r.shareRole,
       r.space?.rank ?? 0,
       r.commenterPath === 1,
+      r.sealed === 1,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     copiedPairs.push({ row: r.a, out: decorated });
@@ -2774,8 +2805,7 @@ export async function undelete(
     )
       throw notFound();
     // A page in a trashed folder comes back with the folder, never alone
-    // (#1499, invariant 5). A sealed page comes back only into its live
-    // sealed folder. The update below re-checks it.
+    // (#1499, invariant 5). The update below re-checks it.
     if (await inTrashedFolder(env, id)) throw parentInTrash();
     const cutoff = Date.now() - LIMITS.softDeleteDays * DAY;
     // The search row went with the delete: the current version is unindexed

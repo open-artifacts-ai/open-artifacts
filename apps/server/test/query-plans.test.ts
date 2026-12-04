@@ -148,16 +148,18 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
     plan: s(
       "MULTI-INDEX OR",
       "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1",
-      "SEARCH artifacts USING INDEX artifacts_folder_live",
       "SEARCH sr USING (COVERING )?INDEX share_rows_grantee",
       "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+      "SEARCH pa USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
     ),
     // Folders are reached by primary key, never by walking a whole space.
     not: /SEARCH (pf|f) USING INDEX folders_(sibling_name_live|space_deleted|parent_live)/,
   },
   "list all reaches pages through folder rows": {
     q: () => list({ scope: "all" }),
-    plan: s("SEARCH artifacts USING INDEX artifacts_folder_live"),
+    plan: s(
+      "SEARCH pa USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
+    ),
   },
   "search walks up through folder rows per returned row": {
     q: () => searchQuery(env, user(), '"hello"', 0, 25).toSQL(),

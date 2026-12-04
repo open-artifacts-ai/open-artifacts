@@ -146,38 +146,11 @@ const CTX = {
   suspended: BOOLS,
 } satisfies { [K in keyof CanCtx]-?: unknown };
 
-/** Every action, and whether it has a SQL form (the table fails typecheck on a new one). */
-const ACTIONS = {
-  view: true,
-  versions: false,
-  "version.file": false,
-  "thumbnail.read": false,
-  "content.mint": false,
-  "data.read": false,
-  events: false,
-  subscribe: false,
-  "data.write": true,
-  storage: false,
-  "thumbnail.write": false,
-  "version.text": false,
-  publish: true,
-  restore: false,
-  upload: false,
-  share: true,
-  unshare: true,
-  visibility: true,
-  delete: false,
-  undelete: false,
-  "data.reset": false,
-  move: false,
-  transfer: false,
-  copy: false,
-  anonId: false,
-  "data.seed": false,
-  "comments.read": false,
-  "comments.write": true,
-  "comments.moderate": false,
-} as const satisfies Record<PolicyAction, boolean>;
+/** Every action: all have a SQL form, there is no skip list (the table fails typecheck on a new one). */
+const ACTIONS = Object.fromEntries(SQL_ACTIONS.map((a) => [a, true])) as Record<
+  PolicyAction,
+  true
+>;
 const ALL_ACTIONS = Object.keys(ACTIONS) as PolicyAction[];
 
 // --- the rows: one per distinct page-and-grant situation a caller can meet ---
@@ -301,10 +274,11 @@ type Tuple = {
   dataWriters: "viewers" | "editors";
   personal: boolean;
   sealed: boolean;
+  firstThumbnail: boolean;
 };
 
 /** The row inputs the SQL form reads, taken from the same situation. */
-function tupleOf(who: Caller, s: Situation): Tuple {
+function tupleOf(who: Caller, s: Situation, firstThumbnail = false): Tuple {
   const r = accessOf(who, [s.row] as never, { allowDeleted: s.allowDeleted });
   const l = accessOf(sharingCaller(who, "unshare"), [s.row] as never, {
     allowDeleted: s.allowDeleted,
@@ -323,6 +297,7 @@ function tupleOf(who: Caller, s: Situation): Tuple {
     dataWriters: dataWritersOf(a),
     personal: s.row.kind !== "shared",
     sealed: !!s.row.sealed,
+    firstThumbnail,
   };
 }
 
@@ -336,6 +311,7 @@ const COLS: CapsRowSql = {
   dataWriters: col("dw"),
   personal: col("personal"),
   sealed: col("sealed"),
+  firstThumbnail: col("ft"),
 };
 
 /** The SQL form over `tuples` for one request: action name to the 0/1 per tuple index. */
@@ -347,7 +323,7 @@ async function sqlAnswers(
     tuples
       .map(
         (t, i) =>
-          `(${i}, ${lit(t.level)}, ${lit(t.sharingLevel)}, ${lit(t.shareRole)}, ${num(t.commenterPath)}, ${num(t.inheritedCommentAccess)}, '${t.dataWriters}', ${num(t.personal)}, ${num(t.sealed)})`,
+          `(${i}, ${lit(t.level)}, ${lit(t.sharingLevel)}, ${lit(t.shareRole)}, ${num(t.commenterPath)}, ${num(t.inheritedCommentAccess)}, '${t.dataWriters}', ${num(t.personal)}, ${num(t.sealed)}, ${num(t.firstThumbnail)})`,
       )
       .join(", "),
   );
@@ -355,7 +331,7 @@ async function sqlAnswers(
     (a, i) => sql`${capsActionSql(a, s, COLS)} as ${sql.raw(`a${i}`)}`,
   );
   const out = await getDb(env).all<Record<string, unknown>>(
-    sql`with t(n, level, sl, share, cp, ic, dw, personal, sealed) as (values ${values})
+    sql`with t(n, level, sl, share, cp, ic, dw, personal, sealed, ft) as (values ${values})
       select t.n as n, ${sql.join(cols, sql`, `)} from t order by t.n`,
   );
   const res = {} as Record<SqlAction, number[]>;
@@ -370,9 +346,10 @@ describe("the parity tables", () => {
     expect(Object.keys(CTX).sort()).toEqual(
       Object.keys(CTX_FIELD_SOURCE).sort(),
     );
-    expect(ALL_ACTIONS.filter((a) => ACTIONS[a]).sort()).toEqual(
-      [...SQL_ACTIONS].sort(),
-    );
+    // No skip list: every PolicyAction has a SQL form.
+    expect([...SQL_ACTIONS].sort()).toEqual([...ALL_ACTIONS].sort());
+    expect(ALL_ACTIONS).toContain("thumbnail.write");
+    expect(ALL_ACTIONS).toContain("anonId");
   });
 });
 
@@ -397,47 +374,43 @@ describe("capsActionSql equals the request path (sharingCaller, accessOf, can)",
         w.caller.kind === "user" ? (w.caller.cap ?? null) : null,
       );
       expect(s.anonymous).toBe(w.caller.kind !== "user");
-      // Distinct SQL row inputs for these situations.
+      // Distinct SQL row inputs for these situations, with each first-thumbnail input.
       const tuples: Tuple[] = [];
       const index = new Map<string, number>();
-      const at = sits.map((x) => {
-        const t = tupleOf(w.caller, x);
-        const k = JSON.stringify(t);
-        let i = index.get(k);
-        if (i === undefined) {
-          i = tuples.length;
-          tuples.push(t);
-          index.set(k, i);
-        }
-        return i;
-      });
+      const at = sits.map((x) =>
+        CTX.firstThumbnail.map((ft) => {
+          const t = tupleOf(w.caller, x, ft);
+          const k = JSON.stringify(t);
+          let i = index.get(k);
+          if (i === undefined) {
+            i = tuples.length;
+            tuples.push(t);
+            index.set(k, i);
+          }
+          return i;
+        }),
+      );
       const got = await sqlAnswers(s, tuples);
       const bad: unknown[] = [];
       sits.forEach((x, n) => {
         for (const action of ALL_ACTIONS)
-          for (const ft of CTX.firstThumbnail) {
+          CTX.firstThumbnail.forEach((ft, f) => {
             const want = authorizeAnswer(w.caller, action, x, ft);
-            if (ACTIONS[action]) {
-              const g = got[action as SqlAction][at[n] as number] === 1;
-              if (g !== want.allowed && bad.length < 3)
-                bad.push({
-                  action,
-                  key: x.key,
-                  tuple: tuples[at[n] as number],
-                  want,
-                  got: g,
-                });
-            }
+            const ti = at[n]?.[f] as number;
+            const g = got[action][ti] === 1;
+            if (g !== want.allowed && bad.length < 3)
+              bad.push({
+                action,
+                key: x.key,
+                tuple: tuples[ti],
+                want,
+                got: g,
+              });
             // The TS form agrees with the request path too.
-            const t = tuples[at[n] as number] as Tuple;
-            const input: CapsInput = { ...t, ...s };
-            if (
-              ACTIONS[action] &&
-              capsAllows(input, action) !== want.allowed &&
-              bad.length < 3
-            )
+            const input: CapsInput = { ...(tuples[ti] as Tuple), ...s };
+            if (capsAllows(input, action) !== want.allowed && bad.length < 3)
               bad.push({ ts: true, action, key: x.key, want });
-          }
+          });
       });
       expect(bad).toEqual([]);
     });

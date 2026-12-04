@@ -2,6 +2,8 @@
 // infrastructure allowlist; this table is the mutable mapping of a hostname to
 // the artifact it serves and how. Every read here is a live D1 read: a site
 // removed, or an artifact made private or deleted, stops serving at once.
+import type { Member } from "@oa/shared";
+import { accessLevel, callerOf } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -60,11 +62,17 @@ export async function siteByHost(env: Env, host: string): Promise<Site | null> {
  */
 export async function upsertSite(
   env: Env,
-  userId: string,
+  actor: Member,
   host: string,
   input: { artifactId: string; mode: SiteMode; robotsIndex?: boolean },
   now: number,
 ): Promise<Site> {
+  // The actor's own read authority comes first: a page they cannot read (not
+  // theirs, or sealed Memory of another member) answers exactly as a missing
+  // id, whatever its folder, visibility or format (rule 11). Only a page they
+  // can read may name a reason.
+  const access = await accessLevel(env, callerOf(actor), input.artifactId);
+  if (!access) throw new ApiError("not_found", "No such artifact");
   // The row as it is now: a site may only serve what is public and present.
   const art = await stmt(
     env.DB,
@@ -129,7 +137,7 @@ export async function upsertSite(
       input.artifactId,
       input.mode,
       input.robotsIndex === undefined ? null : input.robotsIndex ? 1 : 0,
-      userId,
+      actor.id,
       now,
     )
     .run();

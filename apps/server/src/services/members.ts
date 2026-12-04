@@ -1001,6 +1001,10 @@ const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW})
 const ERASE_WIPES = [
   `delete from shares where email = (select email from users where id = ?1)
     and ${ERASABLE}`,
+  // #1499: and the email grants on folders, in the same batch.
+  `delete from share_rows where grantee_kind = 'email'
+    and grantee_id = (select lower(trim(email)) from users where id = ?1)
+    and ${ERASABLE}`,
   `delete from space_members where user_id = ?1 and ${ERASABLE}`,
   `delete from frozen_edits where user_id = ?1 and ${ERASABLE}`,
   `delete from directory_members where user_id = ?1 and ${ERASABLE}`,

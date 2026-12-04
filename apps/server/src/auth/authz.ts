@@ -297,7 +297,12 @@ export function accessOf(
     allMembersRole: null, // Already included in spaceRank.
     role: RANK_ROLE[row.spaceRank] ?? null,
   };
-  const level = rowLevel(c, row.a, row.shareRole, space, opts);
+  // Memory is its owner's alone. A share row, a folder row, a visibility or a
+  // role on a sealed page is inconsistent data (the writers refuse them): it
+  // fails closed, so no non-owner reaches it by any path (#1499).
+  const level = sealedForNonOwner(c, row.a, !!row.sealed, space.kind)
+    ? null
+    : rowLevel(c, row.a, row.shareRole, space, opts);
   return level
     ? {
         level,
@@ -309,6 +314,22 @@ export function accessOf(
         spaceRank: row.spaceRank,
       }
     : null;
+}
+
+/** A sealed page read by anyone but its personal owner: no access at all. */
+function sealedForNonOwner(
+  c: Caller,
+  a: ArtifactRow,
+  sealed: boolean,
+  spaceKind: string | null,
+): boolean {
+  if (!sealed) return false;
+  return !(
+    c.kind === "user" &&
+    !!c.user.id &&
+    spaceKind !== "shared" &&
+    a.spaceId === c.user.id
+  );
 }
 
 /**
@@ -461,7 +482,11 @@ export function levelSql(
       ? sql`case when ${shared} then (case when ${role} = 3 then 'manager' end)
           when ${artifacts.spaceId} = ${user.id} then 'owner' end`
       : sql`null`;
+  // A sealed page is its personal owner's alone (see accessOf): any other
+  // caller reads nothing, whatever rows, roles or visibility say.
+  const notOwner = user ? sql`${artifacts.spaceId} is not ${user.id}` : sql`1`;
   return sql<AccessLevel | null>`(case
+    when ${sealedSql()} and ${notOwner} then null
     when ${artifacts.deletedAt} is not null then ${trash}
     when ${shared} then (case ${role} when 3 then ${lv("manager")} when 2 then ${lv("editor")}
       when 1 then (case when ${share} = 2 then ${lv("editor")} else ${lv("viewer")} end)
