@@ -1,19 +1,11 @@
 import { ChatMessageSchema, R } from "@oa/shared";
-import { Button, Textarea } from "@oa/ui/shadcn";
+import { Button } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
-import {
-  AttachButton,
-  AttachedThumbs,
-  filesOf,
-  hasFiles,
-  PictureNotes,
-  UploadStatus,
-  usePictureDrawer,
-} from "./pictures/drawer";
 import "./chat/chat.css";
+import { ChatComposer } from "./chat/ChatComposer";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
@@ -76,30 +68,21 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const id = comments.artifactId;
   const chat = useChat(id, "open");
   const qc = useQueryClient();
-  const [text, setText] = useState("");
   const [picking, setPicking] = useState(false);
-  const drawer = usePictureDrawer(id, "chat");
-  const camera = useRef<HTMLInputElement>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
-    mutationFn: (words: string) =>
+    mutationFn: (input: { text: string; pictures: { pictureId: string }[] }) =>
       api.send(
         "POST",
         R.chat(id),
         {
-          text: words,
-          ...(drawer.refs.length ? { pictures: drawer.refs } : {}),
+          text: input.text,
+          ...(input.pictures.length ? { pictures: input.pictures } : {}),
         },
         ChatMessageSchema,
       ),
-    onSuccess: () => {
-      for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
-      setText("");
-      return refresh();
-    },
+    onSuccess: () => refresh(),
   });
-  const canSend =
-    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
@@ -109,7 +92,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       id="oa-panel-chat"
       role="tabpanel"
       aria-label="Chat"
-      className="oa-chat flex min-w-0 flex-col gap-4 text-sm"
+      className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4 text-sm"
     >
       {!conversation.answering && (
         <div className="flex flex-col items-start gap-2">
@@ -175,83 +158,11 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         ))}
       </div>
       {!comments.guest && !comments.outsider && !comments.capped && (
-        <form
-          className="flex flex-col items-start gap-2"
-          onPaste={(e) => {
-            if (!say.isPending && hasFiles(e.clipboardData)) {
-              e.preventDefault();
-              void drawer.add(filesOf(e.clipboardData));
-            }
-          }}
-          onDragOver={(e) => {
-            if (hasFiles(e.dataTransfer)) e.preventDefault();
-          }}
-          onDrop={(e) => {
-            if (hasFiles(e.dataTransfer)) {
-              e.preventDefault();
-              if (!say.isPending) void drawer.add(filesOf(e.dataTransfer));
-            }
-          }}
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canSend) say.mutate(text);
-          }}
-        >
-          <Textarea
-            aria-label="Message"
-            value={text}
-            placeholder={
-              conversation.answering
-                ? `Say something to ${conversation.agent}.`
-                : "Write a message…"
-            }
-            disabled={say.isPending}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <fieldset
-            disabled={say.isPending}
-            className="flex items-center gap-2"
-          >
-            <AttachButton d={drawer} />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => camera.current?.click()}
-            >
-              Take photo
-            </Button>
-            <input
-              ref={camera}
-              hidden
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                const files = Array.from(e.currentTarget.files ?? []);
-                e.currentTarget.value = "";
-                void drawer.add(files);
-              }}
-            />
-          </fieldset>
-          <AttachedThumbs d={drawer} />
-          <UploadStatus d={drawer} />
-          <PictureNotes d={drawer} needWords={false} />
-          <Button size="sm" disabled={!canSend}>
-            Send
-          </Button>
-          {say.error && <p role="alert">{say.error.message}</p>}
-        </form>
+        <ChatComposer
+          artifactId={id}
+          agent={conversation.answering ? conversation.agent : null}
+          say={say}
+        />
       )}
     </div>
   );

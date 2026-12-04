@@ -30,6 +30,30 @@ for (const width of [1280, 390]) {
     await page.getByRole("button", { name: "Save agent" }).click();
     await expect(page.getByText("No agent is answering.")).toHaveCount(0);
     const input = page.getByRole("textbox", { name: "Message" });
+    // #3832: the one-line bar, named for the agent, with its Send in view.
+    await expect(input).toHaveAttribute("placeholder", /^Message .+…$/);
+    await expect(page.getByRole("button", { name: "Take photo" })).toHaveCount(
+      0,
+    );
+    await expect(page.getByRole("button", { name: "Attach" })).toHaveCount(0);
+    const inView = async (
+      name: string | RegExp,
+      role: "button" | "textbox",
+    ) => {
+      const box = await page.getByRole(role, { name }).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box?.y).toBeGreaterThanOrEqual(0);
+      expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(844);
+    };
+    await inView("Message", "textbox");
+    await inView("Send", "button");
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+    // Shift+Enter is a newline, not a send.
+    await input.fill("first");
+    await input.press("Shift+Enter");
+    await input.pressSequentially("second");
+    await expect(input).toHaveValue("first\nsecond");
     await input.fill("Are you there?");
     await input.press("Enter");
     await expect(
@@ -60,10 +84,12 @@ for (const width of [1280, 390]) {
       width === 390
         ? camera
         : page.locator("#oa-panel-chat [data-attach-input]");
+    await inView("Send", "button");
     await picker.setInputFiles(
       fileURLToPath(new URL("./fixtures/chat-photo.heic", import.meta.url)),
     );
     expect((await upload).headers()["content-type"]).toBe("image/jpeg");
+    await inView("Send", "button");
     await page.getByRole("button", { name: "Send", exact: true }).click();
     const photo = page.getByRole("log").getByRole("img", { name: "Photo 1" });
     await expect(photo).toBeVisible();

@@ -75,3 +75,46 @@ it("leaves Chat out when the artifact has disabled it", async () => {
   expect(await screen.findByRole("tab", { name: /Decisions/ })).toBeVisible();
   expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
 });
+
+const chatFor = (agent: string | null) =>
+  server.use(
+    http.get(`*${R.artifact(artifact.id)}`, () =>
+      HttpResponse.json({
+        ...artifact,
+        comments: false,
+        chat: true,
+        access: "owner",
+      }),
+    ),
+    http.get(`*${R.chat(artifact.id)}`, () =>
+      HttpResponse.json({
+        agent,
+        answering: agent !== null,
+        messages: [],
+      }),
+    ),
+  );
+
+it("draws the composer as one bar: photo, field named for the agent, Send", async () => {
+  chatFor("Nutrition Coach");
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  const field = await screen.findByRole("textbox", { name: "Message" });
+  expect(field).toHaveAttribute("placeholder", "Message Nutrition Coach…");
+  expect(field).toHaveAttribute("rows", "1");
+  expect(screen.getByRole("button", { name: "Add a photo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Attach" })).toBeNull();
+  fireEvent.change(field, { target: { value: "hi" } });
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+});
+
+it("says 'Write a message…' when no agent is named", async () => {
+  chatFor(null);
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Message" }),
+  ).toHaveAttribute("placeholder", "Write a message…");
+});

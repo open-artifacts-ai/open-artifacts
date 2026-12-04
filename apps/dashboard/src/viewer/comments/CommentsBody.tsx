@@ -2543,7 +2543,7 @@ export function CommentsBody({
   );
   if (api.view === "chat")
     return (
-      <div className="flex min-w-0 flex-col gap-4 p-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-4 p-4">
         {tabsHeader}
         <ChatPanel key={api.artifactId} comments={api} />
       </div>
