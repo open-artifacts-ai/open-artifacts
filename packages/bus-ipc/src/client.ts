@@ -6,8 +6,8 @@ import {
   DaemonFrame,
   type Hello,
   type LaunchRegisteredReply,
-  type RestorableKind,
   type RestoreStateReply,
+  type StartableKind,
   type StatusReply,
 } from "./frames.ts";
 import { LineDecoder } from "./lines.ts";
@@ -630,7 +630,7 @@ export type RegisterLaunchResult = Pick<LaunchRegisteredReply, "ok" | "reason">;
 export function daemonRegisterLaunch(opts: {
   path: string;
   mode: "replace" | "start";
-  kind: RestorableKind;
+  kind: StartableKind;
   roleName: string;
   cwd: string;
   replacesRef?: string;
