@@ -43,8 +43,9 @@ async function openChat(page: Page, id: string) {
       timeout: 4000,
     });
   }).toPass({ timeout: 30_000 });
-  await expect(tab.or(box)).toBeVisible({ timeout: 20_000 });
+  await expect(tab.or(box).first()).toBeVisible({ timeout: 20_000 });
   if (await tab.isVisible()) await tab.click();
+  await expect(box).toBeVisible({ timeout: 20_000 });
 }
 
 test("comments off keeps Chat, its history and the agent's next reply", {

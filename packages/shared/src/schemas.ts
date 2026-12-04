@@ -213,7 +213,7 @@ const publishShape = (format: typeof FormatSchema) =>
       .boolean()
       .optional()
       .describe(
-        "Chat with the page's agent on or off, separate from comments. A page without this follows its comments setting, and turning comments off keeps chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
+        "Chat with the page's agent on or off, separate from comments. If never set, chat is on while comments are on, and turning comments off leaves chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
       ),
     /**
      * Hosted M1: the space to create the artifact in (default: the caller's
