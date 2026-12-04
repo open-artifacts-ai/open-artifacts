@@ -73,7 +73,10 @@ const VIEWERS: Viewer[] = [
 
 async function open(page: Page, url: string, w: number) {
   await page.goto(`/a/${ID}?${url}`);
-  await page.getByRole("button", { name: /^Comments/ }).click();
+  await page
+    .getByRole("button", { name: /asks? for you$|comments/i })
+    .first()
+    .click();
   void w;
 }
 

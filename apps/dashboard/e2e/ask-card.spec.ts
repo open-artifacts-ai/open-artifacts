@@ -84,7 +84,10 @@ for (const width of [1280, 800, 390]) {
       ).toHaveAccessibleDescription("Why: It reads faster on a phone.");
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await page
+        .getByRole("button", { name: /asks? for you$|comments/i })
+        .first()
+        .click();
       const verified = page
         .locator("[data-comment]")
         .filter({ hasText: "Deploy v0.171 to production?" });

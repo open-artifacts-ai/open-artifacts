@@ -23,7 +23,10 @@ for (const w of [1280, 720, 390]) {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: 1400 });
       await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await page
+        .getByRole("button", { name: /asks? for you$|comments/i })
+        .first()
+        .click();
       const card = page
         .locator("[data-comment]")
         .filter({ hasText: "Which plan card is shown first?" });

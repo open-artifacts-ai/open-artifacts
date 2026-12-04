@@ -69,7 +69,10 @@ for (const w of [1280, 390]) {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
       await page.goto(`/a/${ID}?mock=deciders&ownwords=1&asks=1`);
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await page
+        .getByRole("button", { name: /asks? for you$|comments/i })
+        .first()
+        .click();
       const card = page
         .locator("[data-comment]")
         .filter({ has: page.getByText("Ship the banner?", { exact: true }) });
