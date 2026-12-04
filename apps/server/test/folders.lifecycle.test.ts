@@ -941,7 +941,11 @@ describe("purge", () => {
     expect(await folderOf(kid.id)).not.toBeNull();
     expect(await folderOf(root.id)).not.toBeNull();
     await env.DB.prepare("delete from artifacts where id = ?").bind(p).run();
-    expect(await purgeFolders(OFF, far)).toBeGreaterThanOrEqual(2);
+    // Free takes one level a call: the kid, then the root.
+    expect(await purgeFolders(OFF, far)).toBe(1);
+    expect(await folderOf(kid.id)).toBeNull();
+    expect(await folderOf(root.id)).not.toBeNull();
+    expect(await purgeFolders(OFF, far)).toBe(1);
     for (const id of [root.id, kid.id, fresh.id])
       expect(await folderOf(id)).toBeNull();
     const left = await env.DB.prepare(
@@ -975,6 +979,31 @@ describe("a space holding a folder is not empty", () => {
 });
 
 void insertFolder;
+
+/**
+ * Seed many guests of one folder: each gets its share row, then its first
+ * login. Run in chunks of 20 so 50+ guests do not queue 100+ awaits one by
+ * one on a loaded runner. Distinct emails, so the first logins never race.
+ */
+const seedGuests = async (
+  folderId: string,
+  emails: string[],
+  before?: (email: string) => Promise<void>,
+) => {
+  for (let i = 0; i < emails.length; i += 20)
+    await Promise.all(
+      emails.slice(i, i + 20).map(async (e) => {
+        await before?.(e);
+        await insertShareRow({
+          resourceId: folderId,
+          granteeId: e,
+          role: "viewer",
+          createdBy: own.id,
+        });
+        await upsertOnLogin(env, e, null);
+      }),
+    );
+};
 
 describe("guests and the folder lifecycle", () => {
   const addr = (n: string) => `${n}-${tag}@outside.test`;
@@ -1174,15 +1203,7 @@ describe("guests and the folder lifecycle", () => {
   it("every guest lapses in the trash batch itself, however many: none is left for a later cleanup", async () => {
     const f = await makeFolder(OFF, own.m, { name: `G many ${newId()}` });
     const emails = Array.from({ length: 60 }, (_, i) => addr(`many${i}`));
-    for (const e of emails) {
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    await seedGuests(f.id, emails);
     await trashFolder(OFF, own.m, f.id);
     for (const e of emails)
       expect(await guestOf(e)).toMatchObject({ status: "removed", lapsed: 1 });
@@ -1191,15 +1212,7 @@ describe("guests and the folder lifecycle", () => {
   it("a restore before any cleanup leaves no old session or token alive, past any old cap, and the OAuth grants wait as bounded outbox work", async () => {
     const f = await makeFolder(OFF, own.m, { name: `G fresh ${newId()}` });
     const emails = Array.from({ length: 52 }, (_, i) => addr(`fresh${i}`));
-    for (const e of emails) {
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    await seedGuests(f.id, emails);
     // The last guest, beyond the old Free (4) and paid (50) caps, holds a
     // session and a token minted before the trash.
     const last = emails[51] as string;
@@ -1307,7 +1320,7 @@ describe("the purge stays inside its budget", () => {
         .first<{ n: number }>()
     )?.n;
 
-  it("a 12-deep trashed chain empties over several calls on Free, each within PURGE_QUERIES, and in one on paid", async () => {
+  it("a 12-deep trashed chain empties one level per call on Free, each within PURGE_QUERIES, and in one on paid", async () => {
     const old = Date.now() - 40 * DAYS;
     const chain = async () => {
       let parent: string | undefined;
@@ -1332,14 +1345,14 @@ describe("the purge stays inside its budget", () => {
     // It stopped part way: the rest waits for the next call.
     expect(purged1).toBeGreaterThan(0);
     expect(await gone(ids)).toBeGreaterThan(0);
-    while ((await gone(ids)) && calls < 6) {
+    while ((await gone(ids)) && calls < 14) {
       const c = counted(OFF);
       await purgeFolders(c.env, Date.now());
       calls++;
       expect(c.count()).toBeLessThanOrEqual(PURGE_QUERIES.free);
     }
     expect(await gone(ids)).toBe(0);
-    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(calls).toBe(12);
     await noProblems();
     // Paid: one call, a bigger budget.
     const more = await chain();
@@ -1380,7 +1393,7 @@ describe("the purge stays inside its budget", () => {
     expect(audits?.n).toBe(60);
   });
 
-  it("the purge drains once, awaited, not once per pass", async () => {
+  it("the purge starts no drain of its own: the nightly backstop and the alarm drain", async () => {
     const old = Date.now() - 40 * DAYS;
     let parent: string | undefined;
     const ids: string[] = [];
@@ -1408,8 +1421,8 @@ describe("the purge stays inside its budget", () => {
     });
     await purgeFolders(ON, Date.now());
     expect(await gone(ids)).toBe(0);
-    expect(started).toBe(1);
-    expect(finished).toBe(1);
+    expect(started).toBe(0);
+    expect(finished).toBe(0);
   });
 
   it("guests who keep another grant never hold a leaf back: one Free call purges it, whatever their number", async () => {
@@ -1419,7 +1432,7 @@ describe("the purge stays inside its budget", () => {
       { length: 30 },
       (_, i) => `keep${i}-${tag}@outside.test`,
     );
-    for (const e of emails) {
+    await seedGuests(f.id, emails, async (e) => {
       await db().insert(shares).values({
         artifactId: elsewhere,
         email: e,
@@ -1427,14 +1440,7 @@ describe("the purge stays inside its budget", () => {
         createdBy: own.id,
         createdAt: Date.now(),
       });
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    });
     await env.DB.prepare("update folders set deleted_at = ?1 where id = ?2")
       .bind(Date.now() - 40 * DAYS, f.id)
       .run();
@@ -1457,21 +1463,13 @@ describe("the purge stays inside its budget", () => {
     expect(active?.n).toBe(30);
   });
 
-  it("the guests a purge lapses are lapsed in its batch, with their sockets and grants queued, in one Free call", async () => {
+  it("the guests a purge lapses are lapsed in its batch, with their sockets and grants queued for the drain, in one Free call", async () => {
     const f = await makeFolder(OFF, own.m, { name: `G lapse ${newId()}` });
     const emails = Array.from(
       { length: 12 },
       (_, i) => `pl${i}-${tag}@outside.test`,
     );
-    for (const e of emails) {
-      await insertShareRow({
-        resourceId: f.id,
-        granteeId: e,
-        role: "viewer",
-        createdBy: own.id,
-      });
-      await upsertOnLogin(env, e, null);
-    }
+    await seedGuests(f.id, emails);
     // Trashed past the window with no cleanup, as an older release left it.
     await env.DB.prepare("update folders set deleted_at = ?1 where id = ?2")
       .bind(Date.now() - 40 * DAYS, f.id)
@@ -1492,8 +1490,8 @@ describe("the purge stays inside its budget", () => {
     )
       .bind(JSON.stringify(emails))
       .first<{ n: number }>();
-    // The purge's own awaited drain settled a bounded few; the rest wait.
-    expect(queued?.n).toBe(12 - GRANT_TARGETS.free);
+    // The purge starts no drain (its slot is the nightly cron's): all wait for the alarm and the backstop.
+    expect(queued?.n).toBe(12);
   });
 });
 

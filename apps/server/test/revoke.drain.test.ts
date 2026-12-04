@@ -22,9 +22,11 @@ import {
   revokeUserLiveResult,
 } from "../src/runtime/revoke.js";
 import {
-  BACKSTOP_RUNS,
+  BACKSTOP_GRANT_TARGETS,
+  BACKSTOP_QUERIES,
   DRAIN_RETRY_MS,
   DRAIN_TARGETS,
+  drainQueries,
   drainRevokeOutbox,
   PENDING_MAX_AGE_MS,
   REVOKE_DRAINER,
@@ -402,12 +404,18 @@ describe("the outbox and its drain", () => {
     expect(await outboxCount()).toBe(0);
   });
 
-  it("the daily backstop runs BACKSTOP_RUNS drains on Free and leaves the rest of a backlog to the alarm", async () => {
+  it("the daily backstop runs the drains its slot pays for on Free (one) and leaves the rest of a backlog to the alarm", async () => {
     const budget = DRAIN_TARGETS.free;
-    expect(BACKSTOP_RUNS.free).toBe(2);
+    // Free: 2 fixed + one run of drainQueries(1) = 10; a second would pass the slot.
+    expect(2 + drainQueries(BACKSTOP_GRANT_TARGETS.free)).toBe(
+      BACKSTOP_QUERIES.free,
+    );
     const pages = await mkPages(budget * 2 + 5);
     await addEntries("artifact", pages);
-    expect(await revokeOutboxBackstop(env, Date.now())).toBe(5);
+    expect(await revokeOutboxBackstop(env, Date.now())).toBe(budget + 5);
+    // A slot too small for the empty check and the closing count starts nothing.
+    expect(await revokeOutboxBackstop(env, Date.now(), 1)).toBe(0);
+    expect(await outboxCount()).toBe(budget + 5);
     // Paid has the room: the same call drains the rest.
     const paid = { ...(env as object), PLAN: "paid" } as unknown as Env;
     expect(await revokeOutboxBackstop(paid, Date.now())).toBe(0);
