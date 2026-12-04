@@ -1,0 +1,85 @@
+// #3801: the chosen-decider card against 72J9 "Try it", case "The agent asks a
+// teammate". Shots only when DESIGN_SHOTS_DIR is set.
+import { mkdirSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+
+const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
+const OUT = process.env.DESIGN_SHOTS_DIR;
+
+const STATES = [
+  {
+    name: "own-agent-chose",
+    q: "Monthly or yearly shown first?",
+    chose: "Your Claude asked Sam Rivera to decide",
+    takeBack: true,
+  },
+  {
+    name: "other-agent-chose",
+    q: "Monthly or yearly on the annual plan page?",
+    chose: "Maya's Claude asked Sam Rivera to decide",
+    takeBack: false,
+  },
+];
+
+for (const w of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`${w} ${theme}: who chose the decider`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+      await page.goto(`/a/${ID}?mock=deciders`);
+      await page.getByRole("button", { name: /^Comments/ }).click();
+      for (const s of STATES) {
+        const card = page
+          .locator("[data-comment]")
+          .filter({ has: page.getByText(s.q, { exact: true }) });
+        await card.scrollIntoViewIfNeeded();
+        // The shipped words stay; the who-chose line sits under them.
+        await expect(card.locator("[data-ask-decider]")).toContainText(
+          "Sam Rivera decides; you can weigh in",
+        );
+        await expect(card.locator("[data-ask-chosen] > span").last()).toHaveText(
+          s.chose,
+        );
+        // Order in the box: decides, who chose, then who weighs in.
+        const rows = await card
+          .locator("[data-ask-decider] > span")
+          .evaluateAll((els) =>
+            els.map((e) =>
+              e.hasAttribute("data-ask-chosen")
+                ? "chosen"
+                : e.hasAttribute("data-ask-weighers")
+                  ? "weighers"
+                  : "decides",
+            ),
+          );
+        expect(rows.indexOf("decides")).toBeLessThan(rows.indexOf("chosen"));
+        // "I'll decide this" is a quiet link AFTER the options, never above.
+        const link = card.getByRole("button", { name: "I'll decide this" });
+        if (s.takeBack) {
+          await expect(link).toBeVisible();
+          const [optBottom, linkTop] = await Promise.all([
+            card
+              .locator("[data-option]")
+              .last()
+              .evaluate((e) => e.getBoundingClientRect().bottom),
+            link.evaluate((e) => e.getBoundingClientRect().top),
+          ]);
+          expect(linkTop).toBeGreaterThan(optBottom);
+          // One click commits: no "Weigh in" button is drawn.
+          await expect(
+            card.getByRole("button", { name: /^Weigh in/ }),
+          ).toHaveCount(0);
+        } else {
+          await expect(link).toHaveCount(0);
+        }
+        if (OUT) {
+          mkdirSync(OUT, { recursive: true });
+          await card.screenshot({
+            path: `${OUT}/product-${s.name}-${w}-${theme}.png`,
+          });
+        }
+      }
+    });
+  }
+}
