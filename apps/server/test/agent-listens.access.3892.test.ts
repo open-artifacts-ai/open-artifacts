@@ -116,6 +116,43 @@ describe("listens list names follow the owner's access now", () => {
     });
   });
 
+  it("a commenter-only page: the title shows, then null after the share is revoked", async () => {
+    const pg = (
+      await publish(
+        E,
+        author.member,
+        {
+          title: "Comment-only page",
+          format: "html",
+          content: "<p>x</p>",
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    await putShare(E, author.member, pg, {
+      email: listener.email,
+      role: "commenter",
+    });
+    await putShare(E, author.member, pg, {
+      email: mate.email,
+      role: "editor",
+    });
+    expect((await add({ scope: "page", artifactId: pg })).status).toBe(200);
+    const entry = (await entries()).find((e) => e.artifact?.id === pg);
+    const find = async () => (await entries()).find((e) => e.id === entry?.id);
+    expect((await find())?.artifact).toEqual({
+      id: pg,
+      title: "Comment-only page",
+    });
+    await deleteShare(E, author.member, pg, listener.email);
+    const lost = await find();
+    expect(lost).toBeDefined();
+    expect(lost?.artifact).toBeNull();
+    expect(JSON.stringify(lost)).not.toContain("Comment-only page");
+  });
+
   it("the space name: shown, then null after leaving the space, then back", async () => {
     expect((await add({ scope: "space", spaceId })).status).toBe(200);
     const find = async () => (await entries()).find((e) => e.scope === "space");
