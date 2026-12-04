@@ -516,7 +516,11 @@ export async function serveAppHost(
         (path === `${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}`
           ? MEMORY_MCP_PATH
           : MCP_PATH);
-      res = await resourceServer(env, endpoint).fetch(req, store, ctx);
+      res = await resourceServer(env, endpoint).fetch(
+        asIssuerRequest(req, env),
+        store,
+        ctx,
+      );
       // A failure in the token check: the catch below answers it.
       const failed = validatorFailures.get(store);
       if (failed !== undefined) throw failed;

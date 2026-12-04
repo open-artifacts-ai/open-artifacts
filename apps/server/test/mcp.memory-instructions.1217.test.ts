@@ -44,6 +44,9 @@ describe("memory instructions (#1217)", () => {
   });
 
   it("a full 1,500-character block with the preamble stays within the instructions cap, even with the 194-character host", () => {
+    // Memory instructions carry no host or Full guide line yet, so the host
+    // only becomes meaningful once that line exists; the margin check below
+    // is the real guard today.
     const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
     expect(maxHost).toHaveLength(194);
     const full = lineOf(MEMORY_ALWAYS_ON_MAX_CHARS);

@@ -336,8 +336,7 @@ export async function oauthToken(
 /**
  * A grant for the memory endpoint, minted through the provider's helpers (the
  * consent screen refuses a memory request until its design exists): register,
- * complete the authorization, exchange the code. `resource` overrides what the
- * exchange names.
+ * complete the authorization, exchange the code.
  */
 export async function memoryToken(
   email: string,

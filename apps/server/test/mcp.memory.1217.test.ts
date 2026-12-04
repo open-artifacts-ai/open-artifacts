@@ -503,5 +503,24 @@ describe("dev on a non-loopback host (#1217): the issuer is https, the dev serve
       }).toString(),
     });
     expect(tok.status).toBe(200);
+    // The token is then usable over http: the resource servers get the same
+    // issuer-origin request as the authorization server.
+    const { access_token } = (await tok.json()) as { access_token: string };
+    const call = (path: string) =>
+      at(path, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${access_token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+        }),
+      });
+    expect((await call("/mcp")).status).toBe(200);
+    expect((await call("/memory/mcp")).status).toBe(401);
   });
 });
