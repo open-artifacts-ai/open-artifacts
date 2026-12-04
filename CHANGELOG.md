@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.332.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.0...v0.332.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** restore the HTML selection bubble ([#3785](https://github.com/open-artifacts-ai/open-artifacts/issues/3785)) ([#3793](https://github.com/open-artifacts-ai/open-artifacts/issues/3793)) ([b2ea86d](https://github.com/open-artifacts-ai/open-artifacts/commit/b2ea86d38c2ac1d0e789233932abff779accae4b))
+
 ## [0.332.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.331.0...v0.332.0) (2026-12-04)
 
 
