@@ -61,8 +61,7 @@ test("owner types in Chat and the linked agent answers; messages sent before a p
 
     // Picking the agent delivers one notice for both messages.
     await pickChatAgent(page, id, agent.name);
-    // The harness' nextChatNotice expects a messageId, which this notice does
-    // not carry (it names list_chat for the whole page), so read the frames.
+    // The notice lists the message ids, so read the frames directly.
     const chatFrames = () =>
       agent.frames.filter(
         (f) =>
