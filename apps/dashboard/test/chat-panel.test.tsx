@@ -77,7 +77,7 @@ it("leaves Chat out when the artifact has disabled it", async () => {
   expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
 });
 
-it("draws the viewer's messages as a right bubble labelled You, matched by user id, and everyone else as a named left bubble", async () => {
+it("draws the viewer's messages as a right bubble labelled You, matched by user id, the agent as a named left bubble, and other members and the page as before", async () => {
   const meId = fixtures.me.user.id;
   server.use(
     http.get(`*${R.artifact(artifact.id)}`, () =>
@@ -137,13 +137,20 @@ it("draws the viewer's messages as a right bubble labelled You, matched by user 
   await within(log).findByText("Mine");
   expect(bubble("Mine")).toHaveClass("b", "me");
   expect(within(bubble("Mine")).getByText("You")).toBeVisible();
-  expect(bubble("Not mine")).toHaveClass("ag");
+  // Other members and the page keep today's rendering: no bubble class.
+  expect(within(log).getByText("Not mine").closest(".b")).toBeNull();
   expect(
-    within(bubble("Not mine")).getByText(fixtures.me.user.name ?? ""),
+    within(
+      within(log).getByText("Not mine").closest("article") as HTMLElement,
+    ).getByText(fixtures.me.user.name ?? "", { selector: "strong" }),
   ).toBeVisible();
   // An agent whose id equals the viewer's is still the agent's bubble.
   expect(bubble("Hi")).toHaveClass("ag");
   expect(within(bubble("Hi")).getByText("Coach")).toBeVisible();
-  expect(bubble("Try this")).toHaveClass("ag");
-  expect(within(bubble("Try this")).getByText(/^Page, for /)).toBeVisible();
+  expect(within(log).getByText("Try this").closest(".b")).toBeNull();
+  expect(
+    within(
+      within(log).getByText("Try this").closest("article") as HTMLElement,
+    ).getByText(/^Page, for /, { selector: "strong" }),
+  ).toBeVisible();
 });

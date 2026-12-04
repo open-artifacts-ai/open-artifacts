@@ -54,11 +54,11 @@ test("the owner's message is a You bubble and the agent's reply a named bubble",
     if (!logBox || !meBox || !agBox) throw new Error("no boxes");
     expect(meBox.x).toBeGreaterThan(agBox.x);
 
-    // The second person: the owner's message is not theirs, so it is a named left bubble.
-    const theirs = chatLog(second.page).locator(".b.ag", {
+    // The second person: the owner's message is not theirs: no You bubble, and it keeps today's rendering.
+    const theirs = chatLog(second.page).locator("article", {
       hasText: "hello",
     });
-    await expect(theirs.locator("small")).toHaveText("E2E chat-owner");
+    await expect(theirs.locator("strong")).toHaveText("E2E chat-owner");
     await expect(chatLog(second.page).locator(".b.me")).toHaveCount(0);
   } finally {
     await agent.close();

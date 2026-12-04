@@ -4,9 +4,10 @@ import { useEffect, useRef } from "react";
 /**
  * The message log, ported from the design of record (Q4sDbMHTGRbFn2LC,
  * TUCoH3j1CB6Bs2pA): the viewer's own messages are right-aligned `.b.me`
- * bubbles labelled "You"; every other sender (the agent, another person, the
- * page) is a left `.b.ag` bubble labelled with its name. Own is decided by the
- * author's user id, never by name or email.
+ * bubbles labelled "You"; the chat agent's are left `.b.ag` bubbles labelled
+ * with its name. Own is decided by the author's user id, never by name or
+ * email. The mock draws no other sender: page-authored messages and other
+ * members' messages keep their earlier rendering (article, strong author).
  */
 export function ChatMessages({
   artifactId,
@@ -38,6 +39,43 @@ export function ChatMessages({
             ? `Page, for ${ownerName}`
             : m.author.name;
         const replied = m.inReplyTo ? byId.get(m.inReplyTo) : undefined;
+        if (!own && m.author.kind !== "agent")
+          return (
+            <article
+              key={m.id}
+              ref={i === count - 1 ? last : undefined}
+              className="min-w-0 [overflow-wrap:anywhere]"
+            >
+              <strong>{label}</strong>
+              {replied?.text && (
+                <blockquote className="border-l-2 pl-2 text-muted-foreground">
+                  {replied.text}
+                </blockquote>
+              )}
+              {replied?.pictures?.map((p, index) => (
+                <a
+                  className="block underline"
+                  key={p.id}
+                  href={R.chatPicture(artifactId, p.id)}
+                >
+                  View referenced photo {index + 1}
+                </a>
+              ))}
+              {m.pictures?.map((p, index) => (
+                <a key={p.id} href={R.chatPicture(artifactId, p.id)}>
+                  <img
+                    className="max-h-40 max-w-full rounded"
+                    src={R.chatPicture(artifactId, p.id)}
+                    alt={p.alt ?? `Photo ${index + 1}`}
+                  />
+                </a>
+              ))}
+              <p className="whitespace-pre-wrap">
+                {m.text || (m.done ? "Handled without a reply." : "")}
+              </p>
+              {m.suggestedByPage && <small>suggested by the page</small>}
+            </article>
+          );
         return (
           <div
             key={m.id}

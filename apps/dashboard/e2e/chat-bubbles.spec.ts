@@ -1,6 +1,6 @@
 // #3830: chat messages are the mock's bubbles. The viewer's own are right-aligned
 // ".b.me" labelled "You" (never their email); the agent's are left ".b.ag" with its
-// name. Shots go to CHAT_SHOTS_DIR only when it is set; assertions always run.
+// name; other members and the page keep their earlier rendering. Shots go to CHAT_SHOTS_DIR only when it is set; assertions always run.
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -49,16 +49,16 @@ for (const scheme of ["light", "dark"] as const)
             },
             {
               ...base,
-              id: "m-other",
-              author: { kind: "user", id: "someone-else", name: "Sam Rivera" },
-              text: "Looks good to me",
+              id: "m-page",
+              author: { kind: "page", id: null, name: "page" },
+              text: "Snap your next meal.",
               createdAt: "2026-12-03T12:00:02Z",
             },
             {
               ...base,
-              id: "m-page",
-              author: { kind: "page", id: null, name: "page" },
-              text: "Snap your next meal.",
+              id: "m-other",
+              author: { kind: "user", id: "someone-else", name: "Sam Rivera" },
+              text: "Looks good to me",
               createdAt: "2026-12-03T12:00:03Z",
             },
           );
@@ -107,15 +107,17 @@ for (const scheme of ["light", "dark"] as const)
       await expect(agent.locator("small").first()).toHaveText(
         "Nutrition Coach",
       );
-      await expect(
-        log.locator(".b.ag", { hasText: "Looks good" }).locator("small"),
-      ).toHaveText("Sam Rivera");
-      await expect(
-        log.locator(".b.ag", { hasText: "Snap your next" }).locator("small"),
-      ).toHaveText(/^Page, for /);
-      // Never the person's email, and never "strong" sender lines.
+      // The mock draws no other member or page message: they keep today's
+      // rendering (article, strong author), with no bubble class.
+      const other = log.locator("article", { hasText: "Looks good" });
+      await expect(other.locator("strong")).toHaveText("Sam Rivera");
+      await expect(other).not.toHaveClass(/\bb\b/);
+      const pageMsg = log.locator("article", { hasText: "Snap your next" });
+      await expect(pageMsg.locator("strong")).toHaveText(/^Page, for /);
+      await expect(pageMsg).not.toHaveClass(/\bb\b/);
+      await expect(log.locator(".b")).toHaveCount(2);
+      // Never the person's email.
       await expect(log).not.toContainText(me.user.email);
-      await expect(log.locator("article, strong")).toHaveCount(0);
       // Sides: own bubble ends at the right edge of the log, the agent's starts at the left.
       const logBox = await log.boundingBox();
       const meBox = await mine.boundingBox();
