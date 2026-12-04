@@ -293,6 +293,22 @@ describe("copyArtifact: a revoke in the middle copies nothing", () => {
     expect(await copies()).toBe(0);
   });
 
+  it("no comments asked: a revoke after the source is read, before the commit, is caught by the last recheck", async () => {
+    const { id, copier, copies } = await source();
+    let rechecks = 0;
+    const e2 = raced(E, RECHECK, "before", async () => {
+      rechecks++;
+      await revoke(id, copier);
+    });
+    notFound(
+      await copyArtifact(e2, copier.member, id, {} as never, null).catch(
+        (e: unknown) => e,
+      ),
+    );
+    expect(rechecks).toBe(1);
+    expect(await copies()).toBe(0);
+  });
+
   it("a revoke after the sources are read, before the commit: not found, nothing copied", async () => {
     const { id, copier, say, copies } = await source();
     // The last recheck is the statement the hook sits before.
