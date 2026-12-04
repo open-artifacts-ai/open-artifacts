@@ -38,9 +38,9 @@ for (const w of [1280, 390]) {
         await expect(card.locator("[data-ask-decider]")).toContainText(
           "Sam Rivera decides; you can weigh in",
         );
-        await expect(card.locator("[data-ask-chosen] > span").last()).toHaveText(
-          s.chose,
-        );
+        await expect(
+          card.locator("[data-ask-chosen] > span").last(),
+        ).toHaveText(s.chose);
         // Order in the box: decides, who chose, then who weighs in.
         const rows = await card
           .locator("[data-ask-decider] > span")
