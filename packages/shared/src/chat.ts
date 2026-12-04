@@ -51,7 +51,11 @@ export const ChatSchema = z.object({
    * The newest person message the agent has not read after UNREAD_AFTER_MS
    * (its session may predate page chat); null when none.
    */
-  unread: z.object({ messageId: z.string(), since: Iso }).nullable(),
+  // Optional on the wire so a dashboard newer than its server (mid-deploy) still reads the chat.
+  unread: z
+    .object({ messageId: z.string(), since: Iso })
+    .nullable()
+    .default(null),
 });
 export type Chat = z.infer<typeof ChatSchema>;
 

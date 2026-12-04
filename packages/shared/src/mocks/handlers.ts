@@ -1547,18 +1547,28 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         );
         const messages = chatMessages.get(a.id) ?? [];
         const answering = target?.state === "live";
-        // As the server does: the newest person message, still unanswered, older than UNREAD_AFTER_MS.
-        const lastUser = messages.reduce(
-          (at, m, i) => (m.author.kind === "user" ? i : at),
-          -1,
-        );
-        const last = messages[lastUser];
+        // As the server does (unreadOf): the newest owner message, older than
+        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
+        // it, or replies to nothing in particular after it; a reply to another
+        // message (a page event) or another member's message does not clear it.
+        const answered = (m: ChatMessage, i: number) =>
+          messages.some(
+            (r, j) =>
+              r.author.kind === "agent" &&
+              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
+          );
+        let last: ChatMessage | undefined;
+        messages.forEach((m, i) => {
+          if (
+            m.author.kind === "user" &&
+            m.author.id === a.owner.id &&
+            !answered(m, i)
+          )
+            last = m;
+        });
         const unread =
           answering &&
           last &&
-          !messages
-            .slice(lastUser + 1)
-            .some((m) => m.author.kind === "agent") &&
           Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
             ? { messageId: last.id, since: last.createdAt }
             : null;
