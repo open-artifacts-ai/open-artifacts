@@ -266,11 +266,12 @@ export async function deliverUnanswered(
        where artifact_id = ?1 and author_kind = 'user' and author_ref = ?2
          and seq > coalesce((select max(seq) from chat_messages
            where artifact_id = ?1 and author_kind in ('agent', 'page')), 0)
-       order by seq limit 20`,
+       order by seq desc limit 20`,
     )
       .bind(artifactId, ownerId)
       .all<{ id: string }>();
-    const newest = results.at(-1);
+    // Newest 20, so the coalesce key names the newest message; N is capped at 20.
+    const newest = results[0];
     if (!newest) return;
     await deliverNotice(env, target.owner, {
       id: newId(),

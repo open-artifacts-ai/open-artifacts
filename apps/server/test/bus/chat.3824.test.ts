@@ -168,6 +168,26 @@ describe("owner messages sent before an agent was picked (#3824)", () => {
     }
   });
 
+  it("past 20 unanswered, counts the newest 20 and keys on the newest message", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      for (let i = 0; i < 24; i++)
+        await s.seed("user", s.owner.userId, `m${i}`);
+      const newest = await e.DB.prepare(
+        "select id from chat_messages where artifact_id = ? order by seq desc limit 1",
+      )
+        .bind(s.id)
+        .first<{ id: string }>();
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.text).toContain("has 20 unanswered");
+      expect(sent[0]?.coalesceKey).toBe(`chat:pick:${s.id}:${newest?.id}`);
+    } finally {
+      await close(s.client);
+    }
+  });
+
   it("sends nothing to an agent that is not running, or when the pick clears", async () => {
     sent.length = 0;
     const s = await scene();
