@@ -82,7 +82,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const camera = useRef<HTMLInputElement>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
-    mutationFn: (words: string) =>
+    mutationFn: ({ words }: { words: string; draftId: number }) =>
       api.send(
         "POST",
         R.chat(id),
@@ -92,9 +92,10 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         },
         ChatMessageSchema,
       ),
-    onSuccess: () => {
+    onSuccess: (_message, { draftId }) => {
       for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
-      setText("");
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
       return refresh();
     },
   });
@@ -194,7 +195,8 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           }}
           onSubmit={(event) => {
             event.preventDefault();
-            if (canSend) say.mutate(text);
+            if (canSend)
+              say.mutate({ words: text, draftId: comments.chatDraftId });
           }}
         >
           <Textarea

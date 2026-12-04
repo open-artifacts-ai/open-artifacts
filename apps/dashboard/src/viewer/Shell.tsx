@@ -62,7 +62,9 @@ import {
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  emptyChatDraft,
   type Held,
+  type HeldChatDraft,
   type PanelView,
   useCommentsController,
 } from "./comments/useComments";
@@ -225,7 +227,7 @@ function Viewer({
   colState: [boolean | null, (v: boolean | null) => void];
   /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
   viewState: Held<PanelView>;
-  chatTextState: Held<string>;
+  chatTextState: HeldChatDraft;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
@@ -1281,7 +1283,7 @@ function ArtifactShell({
   // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
   // unsent words; without this a new version reopened on Comments.
   const viewState = useState<PanelView>("comments");
-  const chatTextState = useState("");
+  const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);

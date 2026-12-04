@@ -6,6 +6,8 @@ import type {
 } from "@oa/shared";
 import {
   createContext,
+  type Dispatch,
+  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -48,6 +50,11 @@ export type PinPoint = Extract<ArtifactToShell, { type: "comment.pin" }>["pin"];
 export type PanelView = "comments" | "decisions" | "chat";
 /** A piece of state the shell owns, so it outlives a version swap (#3821). */
 export type Held<T> = [T, (v: T) => void];
+/** #3821: the chat box's unsent words; each edit gets a new id, so a send clears only the draft it sent. */
+export type ChatDraft = { text: string; id: number };
+export type HeldChatDraft = [ChatDraft, Dispatch<SetStateAction<ChatDraft>>];
+let draftSeq = 0;
+export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
 
 export type Draft = { anchor: SelectionAnchor } | { pin: PinPoint } | null;
 /** Images and PDFs use coordinate pins. HTML uses element anchors. */
@@ -139,6 +146,10 @@ export type CommentsApi = {
   /** The chat box's unsent words; the shell keeps them across a version swap (#3821). */
   chatText: string;
   setChatText: (v: string) => void;
+  /** Id of the current draft; a send hands it back to clearChatDraft. */
+  chatDraftId: number;
+  /** Empty the draft only if it is still the one with this id. */
+  clearChatDraft: (id: number) => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -244,7 +255,7 @@ export function useCommentsController({
    * new version's layer (a fresh controller) does not reset them.
    */
   viewState?: Held<PanelView>;
-  chatTextState?: Held<string>;
+  chatTextState?: HeldChatDraft;
   /** #2590: the viewer is a signed-in guest (outside the team). */
   outsider?: boolean;
   /** #2019: the comment box may open beside the flag (not a phone sheet or full screen). */
@@ -307,9 +318,20 @@ export function useCommentsController({
   const [heldQuote, setHeldQuote] = useState<SelectionAnchor | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const ownView = useState<PanelView>("comments");
-  const ownChatText = useState("");
+  const ownChatText = useState(emptyChatDraft);
   const [selectedView, setView] = viewState ?? ownView;
-  const [chatText, setChatText] = chatTextState ?? ownChatText;
+  const [chatDraft, setChatDraft] = chatTextState ?? ownChatText;
+  const chatText = chatDraft.text;
+  const chatDraftId = chatDraft.id;
+  const setChatText = useCallback(
+    (text: string) => setChatDraft({ text, id: ++draftSeq }),
+    [setChatDraft],
+  );
+  const clearChatDraft = useCallback(
+    (sent: number) =>
+      setChatDraft((d) => (d.id === sent ? emptyChatDraft() : d)),
+    [setChatDraft],
+  );
   const wantsChat = !isEmbed() && artifact.chat === true;
   const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
   const chatEnabled = wantsChat && !chatIsOff(chatState.error);
@@ -722,6 +744,8 @@ export function useCommentsController({
       setView,
       chatText,
       setChatText,
+      chatDraftId,
+      clearChatDraft,
       decisions,
       openDecision,
       setOpenDecision,
@@ -795,6 +819,8 @@ export function useCommentsController({
       setView,
       chatText,
       setChatText,
+      chatDraftId,
+      clearChatDraft,
     ],
   );
 }

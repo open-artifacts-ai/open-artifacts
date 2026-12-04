@@ -103,3 +103,85 @@ for (const width of [1280, 390]) {
     });
   }
 }
+
+// A send still in flight when the version swaps must clear only the draft it
+// sent: words typed in the new version's Chat survive, even the same words.
+const swapWhileSending = async (page: Page) => {
+  await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+  await page.goto(`/a/${LANDING}?mock=bus`);
+  await page
+    .getByRole("button", { name: /^Comments/ })
+    .first()
+    .click();
+  await page.getByRole("tab", { name: "Chat", exact: true }).click();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("message already sent");
+  // Hold the send's response until the test releases it. The mock API runs
+  // inside the page, so the hold wraps the page's own fetch.
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __chatHeld?: boolean;
+      __chatRelease?: () => void;
+    };
+    const real = window.fetch.bind(window);
+    const gate = new Promise<void>((r) => {
+      w.__chatRelease = r;
+    });
+    window.fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const held = req.method === "POST" && /\/chat$/.test(req.url);
+      if (held) {
+        w.__chatHeld = true;
+        const response = await real(req);
+        await gate;
+        return response;
+      }
+      return real(req);
+    };
+  });
+  await box.press("Enter");
+  await page.waitForFunction(
+    () => (window as unknown as { __chatHeld?: boolean }).__chatHeld === true,
+  );
+  const v = await publish(page);
+  await page.clock.fastForward(DEBOUNCE_MS + 500);
+  const view = page.getByRole("button", { name: `View version ${v}` });
+  if (await view.isVisible()) await view.click();
+  await expect(page.locator("iframe.oa-vframe")).toHaveCount(1);
+  await expect(
+    page.locator(".oa-vlayer iframe.oa-vframe").first(),
+  ).toBeVisible();
+  const release = () =>
+    page.evaluate(() =>
+      (window as unknown as { __chatRelease: () => void }).__chatRelease(),
+    );
+  return { box, release };
+};
+
+const sentLog = (page: Page) =>
+  page.getByRole("log").getByText("message already sent", { exact: true });
+
+for (const draft of ["new unsent draft", "message already sent"]) {
+  test(`An earlier send keeps the new draft "${draft}" after a version swap`, async ({
+    page,
+  }) => {
+    const { box, release } = await swapWhileSending(page);
+    // The box still holds the sent words until the send lands: erase, then retype.
+    await box.fill("");
+    await box.fill(draft);
+    await release();
+    await page.clock.fastForward(5000);
+    await expect(sentLog(page)).toBeVisible();
+    await expect(box).toHaveValue(draft);
+  });
+}
+
+test("A send that finishes after a version swap still clears an untouched box", async ({
+  page,
+}) => {
+  const { box, release } = await swapWhileSending(page);
+  await release();
+  await page.clock.fastForward(5000);
+  await expect(sentLog(page)).toBeVisible();
+  await expect(box).toHaveValue("");
+});
