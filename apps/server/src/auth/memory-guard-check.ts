@@ -4,6 +4,7 @@
 // folder is sealed, a memory folder when its kind is sealed. Nothing else (tag,
 // title, column, table, KV key, reserved space) stands in for it.
 
+import { resolvedSealed } from "./authz.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryPredicate } from "../mcp/memory-guard.js";
@@ -41,14 +42,27 @@ export async function refuseMemoryWrite(
   ids: readonly string[],
 ): Promise<void> {
   if (ids.length === 0 || callerId === null) return;
+  // The policy gate already resolved the primary target for this caller and
+  // carries its `sealed`: a sealed page resolves only for its owner, so
+  // resolved and sealed means the caller's own memory item, resolved and not
+  // sealed means nothing to check. Only unresolved ids cost a query.
+  const unresolved: string[] = [];
+  for (const id of ids) {
+    const sealed = resolvedSealed(callerId, id);
+    if (sealed === undefined) unresolved.push(id);
+    else if (sealed) throw memoryRefusal();
+  }
+  if (unresolved.length === 0) return;
   const own = await env.DB.prepare(
     `select 1 from ${MEMORY_ITEM} and a.space_id = ?1 and a.id in (select value from json_each(?2)) limit 1`,
   )
-    .bind(callerId, JSON.stringify(ids))
+    .bind(callerId, JSON.stringify(unresolved))
     .first();
-  if (own !== null)
-    throw new ApiError(
-      "memory_folder",
-      "This page is a memory item. Only the memory connection's save_memory and forget_memory change it.",
-    );
+  if (own !== null) throw memoryRefusal();
 }
+
+const memoryRefusal = () =>
+  new ApiError(
+    "memory_folder",
+    "This page is a memory item. Only the memory connection's save_memory and forget_memory change it.",
+  );

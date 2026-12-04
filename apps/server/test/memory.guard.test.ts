@@ -10,6 +10,7 @@ import {
   memoryPredicate,
   refuseMemoryWrite,
 } from "../src/auth/memory-guard-check.js";
+import { authorize, callerOf, withAccessCache } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { MEMORY_GUARD_TOOLS, memoryTargets } from "../src/mcp/memory-guard.js";
@@ -144,6 +145,40 @@ describe("refuseMemoryWrite fed by memoryTargets", () => {
       }
     },
   );
+
+  it("a resolved primary target costs no extra D1 query; an unresolved id costs one", async () => {
+    let d1 = 0;
+    const countedEnv = {
+      ...E,
+      DB: new Proxy(E.DB, {
+        get(t, k) {
+          const v = Reflect.get(t, k, t);
+          if (typeof v !== "function") return v;
+          if (k === "prepare")
+            return (q: string) => {
+              d1++;
+              return v.call(t, q);
+            };
+          return v.bind(t);
+        },
+      }),
+    } as unknown as Env;
+    const who = callerOf(owner.member);
+    await withAccessCache(async () => {
+      await authorize(E, who, normal, "publish", { prefetch: true });
+      await authorize(E, who, mem, "publish", { prefetch: true });
+      d1 = 0;
+      await refuseMemoryWrite(countedEnv, owner.userId, [normal]);
+      expect(d1).toBe(0);
+      await expect(
+        refuseMemoryWrite(countedEnv, owner.userId, [mem]),
+      ).rejects.toMatchObject({ code: "memory_folder" });
+      expect(d1).toBe(0);
+      // An id the gate never resolved is asked of D1, once for all of them.
+      await refuseMemoryWrite(countedEnv, owner.userId, [normal, own2, doomed]);
+      expect(d1).toBe(1);
+    });
+  });
 
   it("a normal page and no ids pass", async () => {
     await refuseMemoryWrite(E, owner.userId, [normal]);
