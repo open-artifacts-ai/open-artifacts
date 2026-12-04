@@ -22,13 +22,14 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const id = comments.artifactId;
   const chat = useChat(id, "open");
   const qc = useQueryClient();
-  const [text, setText] = useState("");
+  const text = comments.chatText;
+  const setText = comments.setChatText;
   const [picking, setPicking] = useState(false);
   const drawer = usePictureDrawer(id, "chat");
   const camera = useRef<HTMLInputElement>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
-    mutationFn: (words: string) =>
+    mutationFn: ({ words }: { words: string; draftId: number }) =>
       api.send(
         "POST",
         R.chat(id),
@@ -38,14 +39,21 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         },
         ChatMessageSchema,
       ),
-    onSuccess: () => {
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
+    onSuccess: (_message, { draftId }) => {
       for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
-      setText("");
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
       return refresh();
     },
   });
   const canSend =
-    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
+    (text.trim() || drawer.refs.length > 0) &&
+    drawer.ready &&
+    !say.isPending &&
+    !comments.chatSending;
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
@@ -146,7 +154,8 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           }}
           onSubmit={(event) => {
             event.preventDefault();
-            if (canSend) say.mutate(text);
+            if (canSend)
+              say.mutate({ words: text, draftId: comments.chatDraftId });
           }}
         >
           <Textarea
