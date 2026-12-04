@@ -199,7 +199,7 @@ for (const w of [1280, 390]) {
         }
         if (r.state !== "open" && r.state !== "reader-open") return;
         // Interaction: click the first option the viewer can click.
-        const opt = card.getByRole("button", { name: /A: three columns/ });
+        const opt = card.getByRole("button", { name: /three columns/ });
         const clickable = r.offer ? 0 : await opt.count();
         rec("clickable", String(clickable));
         if (clickable) {
@@ -279,7 +279,7 @@ for (const w of [1280, 390]) {
           .filter({ has: page.getByText(q, { exact: true }) })
           .first();
         await card
-          .getByRole("button", { name: /A: three columns/ })
+          .getByRole("button", { name: /three columns/ })
           .first()
           .click();
         test.info().annotations.push({
@@ -292,5 +292,99 @@ for (const w of [1280, 390]) {
           });
       });
     }
+  }
+}
+
+// Real clicks, one flow per role (#3795): the weigher's pick, the line, Change, and who is offered the own-words button.
+const LINE = "Your view is in. Maya Chen decides.Change";
+for (const w of [1280, 720, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    const open = async (page: import("@playwright/test").Page, q: string) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+      await page.goto(`/a/${ID}?${DEC}`);
+      if (
+        !(await page
+          .getByRole("complementary", { name: "Comments" })
+          .isVisible())
+      )
+        await page
+          .getByRole("button", { name: /asks? for you$|comments/i })
+          .first()
+          .click();
+      return page
+        .locator("[data-comment]")
+        .filter({ has: page.getByText(q, { exact: true }) })
+        .first();
+    };
+    test(`weigher picks, reads the line, changes the pick at ${w}px in ${theme}`, async ({
+      page,
+    }) => {
+      const card = await open(
+        page,
+        "Which pricing table goes on the landing page?",
+      );
+      const own = card.getByRole("button", { name: "Decide: my own answer" });
+      const elseRow = card.getByRole("button", { name: /Something else/ });
+      await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
+      await expect(elseRow).toHaveCount(0);
+      await card.getByRole("button", { name: /two columns/ }).click();
+      const line = card.locator("[data-ask-answer]");
+      await expect(line).toHaveText(LINE);
+      await expect(line.getByRole("button", { name: "Change" })).toBeVisible();
+      await expect(own).toHaveCount(0);
+      await expect(elseRow).toHaveCount(0);
+      await expect(card.getByText("Decided")).toHaveCount(0);
+      // Change reopens the options: the line goes, the other option is clickable again, still no own-words offer.
+      await line.getByRole("button", { name: "Change" }).click();
+      await expect(
+        card
+          .locator("[data-ask-answer]")
+          .getByRole("button", { name: "Change" }),
+      ).toHaveCount(0);
+      const a = card.getByRole("button", { name: /three columns/ });
+      await expect(a).toBeEnabled();
+      await expect(own).toHaveCount(0);
+      await expect(elseRow).toHaveCount(0);
+      await a.click();
+      await expect(card.locator("[data-ask-answer]")).toHaveText(LINE);
+      await expect(
+        card.getByRole("button", { name: /three columns/ }),
+      ).toHaveAttribute("aria-pressed", "true");
+    });
+    test(`decider is offered own words, empty is refused, the words decide at ${w}px in ${theme}`, async ({
+      page,
+    }) => {
+      const card = await open(
+        page,
+        "Which hero image goes on the launch post?",
+      );
+      await card.getByRole("button", { name: /Something else/ }).click();
+      const own = card.getByRole("button", { name: "Decide: my own answer" });
+      await expect(own).toBeDisabled();
+      await card
+        .getByPlaceholder("Say what you'd like instead")
+        .fill("Two columns, Business as a line.");
+      await expect(own).toBeEnabled();
+      await own.click();
+      await expect(
+        card.getByText("Two columns, Business as a line."),
+      ).toBeVisible();
+      await expect(own).toHaveCount(0);
+      await expect(card.getByText(/Your view is in/)).toHaveCount(0);
+    });
+    test(`reader and guest keep their lines at ${w}px in ${theme}`, async ({
+      page,
+    }) => {
+      const reader = await open(page, "Reader open: which pricing table?");
+      await expect(
+        reader.getByRole("button", { name: "Decide: my own answer" }),
+      ).toHaveCount(0);
+      await expect(reader.getByText(/Your view is in/)).toHaveCount(0);
+      await expect(
+        reader.getByRole("button", { name: /Something else/ }),
+      ).toHaveCount(0);
+    });
   }
 }

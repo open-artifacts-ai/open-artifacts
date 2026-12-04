@@ -30,7 +30,7 @@ for (const w of [1280, 390]) {
       const weigh = page
         .locator("[data-comment]")
         .filter({ hasText: "Which pricing table goes on the landing page?" });
-      await weigh.getByRole("button", { name: /B: two columns/ }).click();
+      await weigh.getByRole("button", { name: /two columns/ }).click();
       const line = weigh.locator("[data-ask-answer]");
       await expect(line).toHaveText(
         "Your view is in. Maya Chen decides.Change",
