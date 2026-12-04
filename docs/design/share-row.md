@@ -30,6 +30,12 @@ the resources are exactly what the mutation rewrites, trashed ones
 included; a folder carries the grant it passes to its contents; pending
 email grantees and account effects are principals; and a coverage table
 maps every `can()` action and every written column to the effect.
+Revised a seventh time after the read of 6a26114b
+(https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7399132109):
+the effect comes from the request authorization path per action, every
+signed-in reader is a principal, agent-request delivery is compared as an
+outcome, and the mutation inventory is complete, with transfers marked out
+of it.
 Spec: the folders page (https://artifacts.leourbina.com/a/cqhtKqDRUgMrSivB, v11),
 "Ready to build" picked by Leo on 2026-12-04 01:27Z. Mockups of record:
 https://artifacts.leourbina.com/a/e9DBUcdnK6MVTVUm.
@@ -522,14 +528,18 @@ and the commit check all derive from this set, and nothing else is bound.
   moved folder or page and every descendant folder and page. A folder share
   or role change: the folder and every descendant folder and page. The
   moved folder counts even when it holds no page.
-- **Capabilities of a page** are `can(level, action, ctx)` for **every**
-  `PolicyAction`, not a chosen few. The action list is generated from the
-  `PolicyAction` type, and a test fails when an action is added without
-  entering the list. `ctx` is what a request on that page would build: the
+- **Capabilities of a page** are, for **every** `PolicyAction`, the
+  outcome a request by that person for that action on that page would get
+  from `authorize()`, the request path itself, not one read level fed to
+  each action. So each action gets its own caller normalization
+  (`sharingCaller(who, action)` before the level is resolved, which lets a
+  plan-capped Manager keep share, unshare and visibility), the plan cap,
+  suspension and its unshare exception, and the `ctx` that path builds: the
   page's effective `dataWriters`, anonymous writes, `personal`, `sealed`,
-  `firstThumbnail`, the plan and suspension, the merged share word and
-  `commenterPath`. A trashed page is evaluated as Trash sees it: the level
-  `decide()` gives with `allowDeleted`, each action from that level, and
+  `firstThumbnail`, the merged share word and `commenterPath`. The action
+  list is generated from the `PolicyAction` type, and a test fails when an
+  action is added without entering the list. A trashed page is evaluated
+  as Trash sees it: the level `decide()` gives with `allowDeleted`, each action from that level, and
   whether the page is **listed in the person's Trash** (`listTrash`: their
   own personal space, or a shared space where their full role rank is
   Manager). Restore authority is `undelete` in that vector. A trashed
@@ -553,27 +563,47 @@ and the commit check all derive from this set, and nothing else is bound.
   is a changed tuple even with no page inside.
 - **Account effects** are one more resource per person, kind `account`:
   whether the person or address may sign in through a grant (the `SHARED`
-  query, first-login guest creation) and their guest status (a lapsed guest
-  that a new row reactivates).
+  query, first-login guest creation), their status, whether a lapse was a
+  share lapse (`guest_lapsed`, which separates it from an administrative
+  removal), and whether credentials issued before the write stay fenced
+  (`status_changed_at`, read by the OAuth check). The vector holds what
+  these mean for the person, not the literal timestamp.
+- **Agent-request delivery** is one more resource per receiver, sender and
+  page, kind `delivery`: the outcome `decide()` in `agent-requests.ts`
+  gives (`deliver`, `hold` or `off`), from the receiver's switch, their
+  live listen entries, the page's space, whether the receiver published an
+  agent version of the page, the sender's access and team standing, and
+  whether the page is open. It is evaluated for every receiver whose live
+  entry names a sender and covers an affected page before or after (scope
+  `all`, the page, or a space at either end). So a receiver publishing
+  their first agent version between preview and commit, which turns a
+  move's outcome from held to delivered, makes the commit stale.
 - **People.** Every user with any path before or after: the owner of a
   personal space at either end (owner level, `transfer`, `data.seed` and
   the personal Trash come from `space_id = caller.id`, not from a row), a
   row of their own (`shares`, share rows, `space_members`) on the resource
-  or an ancestor at either end, the grantee, and every member who reaches it with no row of
-  their own (`all_members_role`, the Every-space rank). A **pending email
+  or an ancestor at either end, the grantee, every member who reaches it
+  with no row of their own (`all_members_role`, the Every-space rank), and
+  **every signed-in person who reaches it through visibility alone**: team
+  members on a team page, and every signed-in user on a public page.
+  Each person appears once, whatever their paths. A **pending email
   grantee**, a canonical address in a row with no user yet, is a principal
   keyed by that address. The anonymous public reader is one principal on
-  pages whose public link changes.
-- **The same resolver as the read path.** `effectSql` computes the set
-  from `capsSql` (the SQL form of `decide()` then `can()`) and the folder
-  level SQL that `accessQuery` and the folder routes use. The preview and
-  the commit run the same statement, so they cannot disagree on method.
-  `capsSql` is held to `can()` by a parity test (One function, two forms,
-  below).
+  pages whose public link changes. It covers people with no account. A
+  signed-in reader of a public page is a person, never the anonymous
+  principal.
+- **The same answer as the request path.** `effectSql` computes the set
+  as the SQL form of `authorize()` per action (`capsSql` with the
+  per-action caller normalization), the folder level SQL that the folder
+  routes use, and the SQL form of agent-request `decide()`. The preview and
+  the commit run the same statement, so they cannot disagree on method. A
+  parity test holds it to the request path (One authorization, with a SQL
+  form for the commit, below).
 - **Grouping is storage only.** `effectSql` groups people only by their
-  **full input tuple**: cap state, guest status, whether they own each
-  personal space involved, their full role rank in each space involved,
-  and the word of each row they hold on an affected resource or ancestor.
+  **full input tuple**: org role, cap state, guest status, outside-member
+  standing, plan cap, whether they own each personal space involved, their
+  full role rank in each space involved, and the word of each row they hold
+  on an affected resource or ancestor. Delivery rows are never grouped.
   `decide()` and `can()` read nothing else about a person, so people with
   one tuple have identical before and after authority on every affected
   resource. Each class is stored once, with its member ids in
@@ -602,7 +632,9 @@ holds the first table to the `PolicyAction` type.
 | What a folder passes to future contents | Folder vector, contents grant. |
 | Sign-in through a grant, guest status | Account resource. |
 | What a trashed resource opens on restore | Its as-if-restored vector. |
-| Agent requests held or not (`pageIsOpen`, `spaceHasGuest`) | Page vector: a page-level `open` flag (public, shared with a guest, or in a space with a guest member) and its space, both computed from inputs above. Which senders a receiver listens to is the receiver's own setting, read at delivery; the operation never writes it. |
+| `share`, `unshare`, `visibility` for a plan-capped or suspended caller | Page vector, through `sharingCaller(who, action)` per action. |
+| First-thumbnail write for a visibility-only member | Page vector of that member (people include visibility-only readers). |
+| Agent requests delivered, held or off | Delivery resource, as the outcome of `decide()` in `agent-requests.ts`. |
 
 | Column written | Write | Where it enters the effect |
 |---|---|---|
@@ -610,10 +642,20 @@ holds the first table to the `PolicyAction` type.
 | `folders.space_id`, `artifacts.space_id` (live and trashed) | cross-space move | Space, `personal`, space role rank, public links, plan and Trash listing for every resource in the subtree. |
 | `artifacts.visibility` (public to team) | cross-space move | Page vectors, including the anonymous principal. |
 | `artifacts.folder_id` | page move into or out of a folder | Same as `parent_id`, for that page. |
-| `share_rows` insert, `share_rows.role` | share, role change | Merged word and `commenterPath` of every resource in the folder's subtree, contents grant, and account (pending address, sign-in). |
-| `users.status` (`REACTIVATE_GUEST`) | share to a lapsed guest | Account resource. |
+| `share_rows` insert, `share_rows.role` | share, role change | `resource_kind` and `resource_id` select the resource, `grantee_kind` and `grantee_id` the principal. Merged word and `commenterPath` of every resource in the folder's subtree, contents grant, account (pending address, sign-in) and delivery. |
+| `users.status`, `users.guest_lapsed`, `users.status_changed_at` (`REACTIVATE_GUEST`) | share to a lapsed guest | Account resource: status, share lapse, credential fence. |
+| `artifacts.deleted_via` | page move out of a folder | Cleared with `folder_id` by invariant 6. Inert: a page move applies only to a live page, whose `deleted_via` is already null. A folder move keeps `deleted_via`, so each trashed page keeps its restore root. A test pins both. |
+| `settings` outside-sharing row and its audit row | share preflight (preview and commit) | First-read initialization: it stores the default the read already returned, so no outcome changes. It is not part of the grant. |
 | `folders.depth`, `folders.updated_at`, `artifacts.updated_at`, `share_rows.id`, `created_by`, `created_at` | all | Read by no access rule. |
-| `revoke_outbox`, audit rows, `confirm_effects` rows | all | Read by no access rule. |
+| `revoke_outbox`, audit rows | all | Read by no access rule. |
+| `confirm_effects`, `confirm_effect_members` | preview writes, commit reads and deletes | Confirmation bookkeeping: the stored effect that the commit's first statement compares. Read by no access rule. |
+
+**Out of this inventory: transfers.** `transferArtifact` and
+`transferPersonal` write `owner_id` and `space_id`, give the former owner an
+Editor share and remove the successor's redundant one, and clear
+`folder_id` and `deleted_via` (invariant 6). They are not widening writes
+here: they keep today's authorization and confirmation, and their revoke
+capture is under Revocation.
 
 1. **Preview.** A request without a token makes every check the write
    makes, in the same order: rule 11 first, then authority at both ends,
@@ -638,14 +680,17 @@ holds the first table to the `PolicyAction` type.
    actor, action, item, source, destination, **grantee kind and grantee
    id** (for a share), and role.
 
-   **One function, two forms.** The read path decides with `can()`. D1 has
-   no interactive transactions, so the effect is computed in SQL with
-   `capsSql`. `levelSql` is held to `decide()` the same way today. A parity
-   test runs both over every combination of every field of `DecisionInput`
-   and `CanCtx` (including `personal`, `suspended`, `firstThumbnail`,
-   `sealed`, plan and anonymous) and every `PolicyAction`. The fields and
-   actions are read from the types, so a new field or action without its
-   twin fails CI, as does any difference in result.
+   **One authorization, with a SQL form for the commit.** The effect means
+   what `authorize()` answers. D1 has no interactive transactions, so the
+   commit's in-batch check needs it in SQL: `effectSql`, built from
+   `capsSql` and the per-action caller normalization. A parity test runs
+   `effectSql` against `authorize()` (and against `decide()` in
+   `agent-requests.ts` for delivery) over fixtures that combine every field
+   of `DecisionInput` and `CanCtx`, every `PolicyAction`, every cap, plan
+   lock and suspension. It names `share`, `unshare` and `visibility` under a
+   plan cap and under suspension. The fields and actions are read from the
+   types, so a new field or action without its twin fails CI, as does any
+   difference in result.
 3. **Commit.** The write requires the `confirmToken`.
    - The batch's first statement recomputes the effect with `effectSql`
      **inside the D1 batch** and compares it with the stored set, both
@@ -1128,6 +1173,17 @@ shared, and no folder stops inheritance from its parent.
   - the parity test's input fields equal the keys of `DecisionInput` and
     `CanCtx`;
   - the page vector's action list equals the `PolicyAction` type;
+  - a public page with no thumbnail, moved to a space with public links
+    off, becomes team: the preview lists exactly the uncapped members with
+    no share or space role who gain the first-thumbnail write, by id;
+  - `effectSql` equals `authorize()` for `share`, `unshare` and
+    `visibility` for a plan-capped Manager and under suspension;
+  - a private page with an eligible sender and a destination-space listen
+    entry: the receiver publishes their first agent version between
+    preview and commit; the commit is `preview_stale`, and a fresh preview
+    shows the delivery changing from held to delivered;
+  - a move out of a folder keeps `deleted_via` null on the live page, and a
+    folder move keeps each trashed page's `deleted_via`;
   - two members swap Every-space rank between preview and commit (same
     counts, different people): the commit is `preview_stale`;
   - the effect is stored and compared, never trusted from the client;
