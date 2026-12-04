@@ -25,7 +25,7 @@ import {
   seatLimitRefused,
   setSeatLimit,
 } from "../src/services/seat-limit.js";
-import { googleLinkStmts } from "../src/services/users.js";
+import { identityLinkStmts } from "../src/services/users.js";
 import { direct, mailer, seedUser, trial, uniq } from "./auth-helpers.js";
 import { fetchAndWait, login } from "./helpers.js";
 
@@ -33,6 +33,7 @@ const app = createApp();
 
 const google = (email: string) => ({
   provider: "google" as const,
+  emailVerified: true,
   subject: `sub-${crypto.randomUUID()}`,
   email,
   name: "Maya Chen",
@@ -263,7 +264,8 @@ describe("the last seat, raced (#2580 review)", () => {
     await limitAt(0);
     const maya = uniq("guard");
     const out = await env.DB.batch(
-      googleLinkStmts(direct(), {
+      identityLinkStmts(direct(), {
+        provider: "google",
         email: maya,
         name: "M",
         role: "member",
