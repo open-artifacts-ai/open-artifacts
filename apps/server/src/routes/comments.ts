@@ -2,9 +2,7 @@ import type { AccessLevel } from "@oa/shared";
 import {
   ANON_ID_HEADER,
   AnswerBodySchema,
-  ASK_QUESTION_MAX,
   ASK_SLOT_HOMES_MAX,
-  type AskInput,
   type AskSlot,
   COMMENT_KEY_RE,
   type CommentThread,
@@ -13,7 +11,6 @@ import {
   NewThreadBodySchema,
   OWN_WORDS_MAX,
   PassAskBodySchema,
-  type PersonAsk,
   PlaceAskBodySchema,
   ReplyBodySchema,
   TakeBackBodySchema,
@@ -248,68 +245,15 @@ const StatusQuery = z.object({
   compact: z.enum(["true", "false"]).optional(),
 });
 const StatusPatch = z.strictObject({ status: z.enum(["open", "resolved"]) });
-function requirePerson(c: Context<AppEnv>) {
-  const user = c.var.user;
-  if (
-    !interactiveSession(c) ||
-    !user ||
-    isOutsideUser(c.env, user) ||
-    capsReads(capOfCaller(callerOf(user)))
-  )
-    throw new ApiError(
-      "forbidden",
-      "Only a team member using the web app can do that",
-    );
-}
-
-function personExtras(
-  c: Context<AppEnv>,
-  data: {
-    body: string;
-    personAsk?: PersonAsk;
-    sharePeople?: string;
-  },
-  moderator: boolean,
-): { ask?: AskInput } {
-  const ask = data.personAsk;
-  if (!ask) return {};
-  requirePerson(c);
-  if (!data.body.trim()) throw new ApiError("bad_request", "Write a question");
-  if (!moderator)
-    throw new ApiError("forbidden", "Only the owner and editors can ask");
-  if (data.body.length > ASK_QUESTION_MAX)
-    throw new ApiError(
-      "bad_request",
-      `Keep the question to ${ASK_QUESTION_MAX} characters or fewer`,
-    );
-  if (data.sharePeople)
-    throw new ApiError("bad_request", "Choose people who already have access");
-  const question = data.body;
-  if ("signers" in ask)
-    return {
-      ask: {
-        question,
-        shape: "signoff",
-        options: [
-          { id: "ready", label: "Ready" },
-          { id: "not_yet", label: "Not yet" },
-        ],
-        to: ask.signers.map((key) => ({ key })),
-      },
-    };
-  return {
-    ask: {
-      question,
-      options: ask.options.map((label, i) => ({
-        id: `option_${i + 1}`,
-        label,
-      })),
-      decider: { key: ask.decider },
-      to: [...new Set([ask.decider, ...(ask.alsoAsk ?? [])])].map((key) => ({
-        key,
-      })),
-    },
-  };
+/** #2381: asks are agent-only. A browser body that carries one is refused, never silently dropped. */
+function noPersonAsk(raw: unknown): void {
+  if (typeof raw !== "object" || raw === null) return;
+  const key = (["ask", "personAsk"] as const).find((k) => k in raw);
+  if (!key) return;
+  throw new ApiError(
+    "bad_request",
+    "Only an agent can create an ask; ask your agent to create this ask card",
+  );
 }
 const EditBody = z.strictObject({ body: z.string() });
 const ChallengeBodySchema = z.strictObject({
@@ -618,13 +562,14 @@ export function mountComments(app: AppType): void {
       level,
       proof,
     } = await open(c, "comments.write");
-    const raw = NewThreadBodySchema.safeParse(await jsonOf(c));
+    const bodyJson = await jsonOf(c);
+    noPersonAsk(bodyJson);
+    const raw = NewThreadBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
     const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
-    const fields = personExtras(c, raw.data, moderator);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
     const shared = await shareMentionedPeople(
@@ -644,7 +589,7 @@ export function mountComments(app: AppType): void {
       artifact,
       w,
       { ...viewer, owner: level === "owner" },
-      { ...raw.data, ...fields },
+      raw.data,
       {
         moderator,
         canShare,
@@ -668,13 +613,14 @@ export function mountComments(app: AppType): void {
       proof,
     } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
-    const raw = ReplyBodySchema.safeParse(await jsonOf(c));
+    const bodyJson = await jsonOf(c);
+    noPersonAsk(bodyJson);
+    const raw = ReplyBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
     const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
-    const fields = personExtras(c, raw.data, moderator);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
     const shared = await shareMentionedPeople(
@@ -701,7 +647,6 @@ export function mountComments(app: AppType): void {
         people,
         pictures: raw.data.pictures,
         requestCommentId,
-        ...fields,
       },
       {
         moderator,

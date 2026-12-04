@@ -575,7 +575,7 @@ describe("asks", () => {
     await rejects({}, []);
   });
 
-  it("an ask needs a logged-in asker; the REST bodies ignore an ask field", async () => {
+  it("an ask needs a logged-in asker; the REST bodies refuse an ask field", async () => {
     const s = await setup({ visibility: "public" });
     const guest: CommentWho = {
       kind: "guest",
@@ -596,11 +596,11 @@ describe("asks", () => {
         { moderator: true },
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
+    // A browser/cookie session cannot create an ask card: the REST body's ask is refused.
     const r = await post(s.id, owner, {
       ask: { question: "q", options: OPTS, to: [{ key: viewer.userId }] },
     });
-    expect(r.status).toBe(201);
-    expect(((await r.json()) as Thread).comments[0]?.ask).toBeUndefined();
+    expect(r.status).toBe(400);
   });
 
   it("keeps the ask on edit, and deleting the comment deletes its ask and targets", async () => {
@@ -2390,98 +2390,41 @@ describe("people ask (#2381 S7)", () => {
     expect(found).not.toHaveProperty("recordedAt");
   });
 
-  it("limits browser asks to plain options and authorized members, including sign-off replies", async () => {
+  it("refuses a browser ask on POST /comments and /commentReplies, while the agent path still creates one", async () => {
     const s = await setup();
-    const personAsk = { options: ["First", "Second"], decider: "me" };
-    const publicPage = await setup({ visibility: "public" });
-    const guest = await api(app, R.comments(publicPage.id), null, {
-      method: "POST",
-      body: { anchor: NOTE, body: "Which?", personAsk },
-    });
-    expect(guest.status).toBe(403);
-    const post = (auth: string, fields: object) =>
-      api(app, R.comments(s.id), auth, {
-        method: "POST",
-        body: { anchor: NOTE, body: "Which?", ...fields },
-      });
-    expect((await post(viewer.cookie, { personAsk })).status).toBe(403);
-    const pat = await createPat(E, owner.userId, "ask-as-person");
-    expect((await post(pat.token, { personAsk })).status).toBe(403);
-    expect(
-      (
-        await post(owner.cookie, {
-          personAsk: { ...personAsk, decider: viewer.userId },
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await post(owner.cookie, {
-          personAsk: { ...personAsk, recommended: "first" },
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await post(owner.cookie, {
-          personAsk: {
-            ...personAsk,
-            options: [{ label: "Delete", action: "delete" }, "Skip"],
-          },
-        })
-      ).status,
-    ).toBe(400);
-    const t = (await (
-      await post(owner.cookie, { personAsk })
-    ).json()) as Thread;
-    const reply = await api(app, R.commentReplies(s.id, t.id), owner.cookie, {
-      method: "POST",
-      body: {
-        body: "Ready to finish?",
-        personAsk: { shape: "signoff", signers: ["me", editor.userId] },
-      },
-    });
-    expect(reply.status).toBe(201);
-    expect(await reply.json()).toMatchObject({
-      ask: { shape: "signoff", options: [{ id: "ready" }, { id: "not_yet" }] },
-    });
-  });
-  it("posts a person's ask from their browser, naming the editor who decides", async () => {
-    const s = await setup();
-    const res = await api(app, R.comments(s.id), owner.cookie, {
-      method: "POST",
-      body: {
-        anchor: NOTE,
-        body: "Which layout?",
-        personAsk: {
-          options: ["Compact", "Wide"],
-          decider: editor.userId,
-          alsoAsk: [viewer.userId],
+    // The old browser `personAsk` shape and the raw `ask` shape are both refused, never silently dropped.
+    for (const extra of [
+      { personAsk: { options: ["First", "Second"], decider: "me" } },
+      {
+        ask: {
+          question: "Which?",
+          options: OPTS,
+          to: [{ key: viewer.userId }],
         },
       },
-    });
-    expect(res.status).toBe(201);
-    const thread = (await res.json()) as Thread;
-    const root = thread.comments[0] as Comment;
-    expect(root.ask).toMatchObject({
-      question: "Which layout?",
-      decider: { id: editor.userId },
-      options: [{ label: "Compact" }, { label: "Wide" }],
-    });
-    expect(root.typed).toBe(true);
-    expect(root.ask?.to.map((p) => p.id)).toEqual(
-      expect.arrayContaining([owner.userId, editor.userId, viewer.userId]),
+    ]) {
+      expect((await post(s.id, owner, extra)).status).toBe(400);
+    }
+    // A reply can't carry one either.
+    const plain = (await (await post(s.id, owner, {})).json()) as Thread;
+    const reply = await api(
+      app,
+      R.commentReplies(s.id, plain.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          body: "Ready to finish?",
+          personAsk: { shape: "signoff", signers: ["me", editor.userId] },
+        },
+      },
     );
-    expect(
-      (await answer(s.id, thread.id, root.id, editor, "option_1")).status,
-    ).toBe(200);
-    const pat = await createPat(E, owner.userId, "read-person-choice");
-    const result = await api(app, R.comments(s.id), pat.token);
-    const list = (await result.json()) as { threads: Thread[] };
-    const decision = list.threads.find((t) => t.id === thread.id)?.comments[0]
-      ?.ask?.answer;
-    expect(decision?.yes).toBe(false);
-    expect(decision?.workChoice).toBeUndefined();
+    expect(reply.status).toBe(400);
+    // The agent path (MCP add_comment / service addThread) still creates asks.
+    const t = await ask(s.id, [viewer.userId]);
+    expect((t.comments[0] as Comment).ask?.question).toBe(
+      "Which layout do we ship?",
+    );
   });
 });
 
