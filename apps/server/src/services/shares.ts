@@ -17,6 +17,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
+import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isCommenterRole } from "../auth/policy.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { requireTeamPlan } from "../billing/plan.js";
@@ -685,8 +686,7 @@ export async function deleteShare(
 // putShare or space grant. A guest who holds a space role (the API or
 // directory sync added them) keeps their account when their last share goes
 // (review item 18).
-const UNSHARED_GUEST =
-  "email = ?1 AND role = 'guest' AND invited_at IS NULL AND NOT EXISTS (SELECT 1 FROM shares WHERE email = ?1) AND NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm.user_id = users.id)";
+const UNSHARED_GUEST = `email = ?1 AND role = 'guest' AND invited_at IS NULL AND NOT ${holdsLiveGrantRaw("?1", { trashedPages: true })} AND NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm.user_id = users.id)`;
 const GUEST_ID = "select id from users where email = ? and role = 'guest'";
 const DEACTIVATE_GUEST = `UPDATE users SET status = 'removed', guest_lapsed = 1, status_changed_at = ?2,
    session_epoch = session_epoch + 1

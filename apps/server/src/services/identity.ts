@@ -9,6 +9,7 @@ import {
   managesAdmins,
 } from "../auth/authz.js";
 import type { AuthConfig } from "../auth/config.js";
+import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import type { VerifiedIdentity } from "../auth/providers/types.js";
 import { stmt } from "../db/stmt.js";
@@ -298,8 +299,7 @@ export async function admit(
  */
 const UNSHARED = `select 1 as x from users u where u.id = ?1 and u.role = 'guest'
   and u.invited_at is null
-  and not exists (select 1 from shares s join artifacts a on a.id = s.artifact_id
-    where s.email = u.email and a.deleted_at is null)
+  and not ${holdsLiveGrantRaw("u.email")}
   and not exists (select 1 from space_members sm where sm.user_id = u.id)`;
 const unsharedGuest = async (env: Env, row: { id: string; role: string }) =>
   isGuestRole(row.role as Role) &&
@@ -362,8 +362,8 @@ export const ELIGIBILITY = `select u.id, u.role, u.status,
     exists (select 1 from identities i where i.user_id = u.id) as linked
   from users u where u.email = ?1 limit 1`;
 // A share on a deleted page admits nothing (#2598 N3).
-const SHARED = `select 1 as x from shares s join artifacts a on a.id = s.artifact_id
-  where s.email = ?1 and a.deleted_at is null limit 1`;
+// A folder row on a live folder admits too (#1499).
+const SHARED = `select 1 as x where ${holdsLiveGrantRaw("?1")}`;
 
 /**
  * Who may get an emailed code (no writes; checked at request and at verify),

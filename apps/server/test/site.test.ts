@@ -3,8 +3,10 @@ import { type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import { publish } from "../src/services/artifacts.js";
+import { upsertSite } from "../src/services/sites.js";
 import { getUser } from "../src/services/users.js";
 import { robotsBody } from "../src/site/app.js";
+import { insertFolder } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 import { callWorker, E } from "./mcp-helpers.js";
 
@@ -230,6 +232,40 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
       (await withCookie("PUT", { artifactId: id, mode: "single" })).status,
     ).toBe(200);
     expect((await withCookie("DELETE")).status).toBe(204);
+  });
+
+  it("refuses a page in a sealed folder, before the public check (#1499)", async () => {
+    const id = await siteArtifact();
+    const folderId = await insertFolder({
+      spaceId: owner.member.id,
+      createdBy: owner.member.id,
+      kind: "sealed",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ?1 where id = ?2")
+      .bind(folderId, id)
+      .run();
+    const bind = () =>
+      upsertSite(
+        env,
+        owner.member.id,
+        HOST,
+        { artifactId: id, mode: "single" },
+        Date.now(),
+      );
+    // Public: refused for the folder, not served.
+    await expect(bind()).rejects.toMatchObject({ code: "sealed_folder" });
+    // Private: the folder is still the reason, not "must serve a public artifact".
+    await env.DB.prepare(
+      "update artifacts set visibility = 'private' where id = ?1",
+    )
+      .bind(id)
+      .run();
+    await expect(bind()).rejects.toMatchObject({ code: "sealed_folder" });
+    // Out of the folder it is the usual refusal.
+    await env.DB.prepare("update artifacts set folder_id = null where id = ?1")
+      .bind(id)
+      .run();
+    await expect(bind()).rejects.toMatchObject({ code: "bad_request" });
   });
 
   it("a PAT cannot bind or unbind a domain", async () => {

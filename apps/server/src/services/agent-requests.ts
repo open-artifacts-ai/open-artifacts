@@ -26,6 +26,7 @@ import {
   capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
+import { pageGranteesRaw } from "../auth/grants.js";
 import { isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -72,8 +73,8 @@ export async function pageIsOpen(
   if (!a || a.visibility === "public") return true;
   const g = await stmt(
     env.DB,
-    `select 1 as x from shares s join users u on lower(u.email) = lower(s.email)
-     where s.artifact_id = ?1 and u.role = 'guest' limit 1`,
+    `select 1 as x from users u where u.role = 'guest'
+       and lower(u.email) in (${pageGranteesRaw("?1")}) limit 1`,
   )
     .bind(artifactId)
     .first();
@@ -136,8 +137,8 @@ export async function spaceWithCover(
     env.DB,
     `select count(*) as n from artifacts a
       where a.space_id = ?1 and a.deleted_at is null and a.visibility != 'public'
-        and not exists (select 1 from shares s join users u on lower(u.email) = lower(s.email)
-                         where s.artifact_id = a.id and u.role = 'guest')
+        and not exists (select 1 from users u where u.role = 'guest'
+                         and lower(u.email) in (${pageGranteesRaw("a.id")}))
         and exists (select 1 from versions v where v.artifact_id = a.id and v.created_by = ?2
                     and (v.agent_name is not null or v.agent_via is not null))`,
   )
