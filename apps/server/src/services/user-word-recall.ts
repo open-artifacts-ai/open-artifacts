@@ -162,19 +162,38 @@ export function documentText(
 }
 
 /**
+ * The revision of an entry: every input of its vector that can change on its
+ * own, namely the content version (at) and both asking agents. D1 computes
+ * the same string from the live row (REVISION_SQL), so a write is applied only
+ * while the revision it embedded is still the current one. NUL-free
+ * separators: char(31) between parts, char(30) for no agent.
+ */
+export function revision(
+  at: string,
+  filterAgent: string | null,
+  guestAgent: string | null,
+): string {
+  return `${at}\u001f${filterAgent ?? "\u001e"}\u001f${guestAgent ?? "\u001e"}`;
+}
+/** revision() over the columns of a user_words row aliased `t`. */
+export const revisionSql = (t: string) =>
+  `(${t}.at||char(31)||coalesce(${t}.filter_agent,char(30))||char(31)||coalesce(${t}.guest_agent,char(30)))`;
+
+/**
  * A vector id is at most 64 bytes: "w:" plus 43 base64url characters. It
- * depends on the content version (at), so two drains of different versions
- * of one entry write different vectors and cannot overwrite each other.
+ * depends on the entry revision, so two drains of different revisions of one
+ * entry (a new text, or only a new asking agent) write different vectors and
+ * cannot overwrite each other.
  */
 export async function vectorId(
   artifactId: string,
   commentId: string,
   userId: string,
   kind: string,
-  at: string,
+  rev: string,
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
-    JSON.stringify([artifactId, commentId, userId, kind, at]),
+    JSON.stringify([artifactId, commentId, userId, kind, rev]),
   );
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   let bin = "";
@@ -189,13 +208,14 @@ type QueueRow = {
   kind: string;
   attempts: number;
   at: string | null;
+  rev: string | null;
   guest_question: string | null;
   guest_option_label: string | null;
   guest_text: string | null;
   filter_agent: string | null;
   guest_agent: string | null;
   vector_id: string | null;
-  vat: string | null;
+  vrev: string | null;
   vfa: string | null;
   vga: string | null;
 };
@@ -300,8 +320,8 @@ export async function embedUserWords(
     await flushDeletes(env, index);
     for (let n = 0; n < BATCHES_PER_TICK; n++) {
       const { results } = await env.DB.prepare(
-        `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at,
-          w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.at as vat, v.fa as vfa, v.ga as vga
+        `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at, ${revisionSql("w")} as rev,
+          w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.rev as vrev, v.fa as vfa, v.ga as vga
          from user_words_embed_queue q
          left join user_words w on ${KEY_JOIN("w")}
          left join user_word_vectors v on ${KEY_JOIN("v")}
@@ -337,7 +357,7 @@ export async function embedUserWords(
       );
       const stale = results.filter((r) => {
         const k = keys.get(r);
-        return !!k && (r.vat !== r.at || r.vfa !== k.fa || r.vga !== k.ga);
+        return !!k && (r.vrev !== r.rev || r.vfa !== k.fa || r.vga !== k.ga);
       });
       let failed: QueueRow[] = [];
       if (stale.length) {
@@ -358,7 +378,7 @@ export async function embedUserWords(
                 r.comment_id,
                 r.user_id,
                 r.kind,
-                r.at as string,
+                r.rev as string,
               ),
             ),
           );
@@ -385,31 +405,38 @@ export async function embedUserWords(
             return;
           }
           // One row per key holds the current vector id, and only a live
-          // entry at this version may take it: the row must still exist in
-          // user_words with this at. A drain of an older version never
-          // replaces a newer one. In one batch, every id that turns out to be
+          // entry at this revision may take it: the row must still exist in
+          // user_words with this at and these agents. A drain of an older
+          // revision never replaces a newer one, even at the same at. In one batch, every id that turns out to be
           // an orphan is recorded for deletion: the vector this one replaces
           // (when it wins) and this one (when it loses or the entry is gone).
           const keyOf = (r: QueueRow) =>
             [r.artifact_id, r.comment_id, r.user_id, r.kind] as const;
-          const LIVE = (at: string) =>
-            `exists (select 1 from user_words w where w.artifact_id=?2 and w.comment_id=?3 and w.user_id=?4 and w.kind=?5 and w.at=${at})`;
+          const LIVE = `exists (select 1 from user_words w where w.artifact_id=?2 and w.comment_id=?3 and w.user_id=?4 and w.kind=?5 and ${revisionSql("w")}=?10)`;
           await env.DB.batch(
             ok.flatMap((r, i) => [
               env.DB.prepare(
                 `insert or ignore into user_word_vector_deletes(vector_id)
                  select v.vector_id from user_word_vectors v
                  where v.artifact_id=?2 and v.comment_id=?3 and v.user_id=?4 and v.kind=?5
-                 and v.vector_id<>?1 and v.at<=?6 and ${LIVE("?6")}`,
-              ).bind(ids[i], ...keyOf(r), r.at),
+                 and v.vector_id<>?1 and v.at<=?6 and ${LIVE}`,
+              ).bind(ids[i], ...keyOf(r), r.at, null, null, null, r.rev),
               env.DB.prepare(
-                `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model,fa,ga)
-                 select ?1,?2,?3,?4,?5,?6,?7,?8,?9
-                 where ${LIVE("?6")}
+                `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model,fa,ga,rev)
+                 select ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10
+                 where ${LIVE}
                  on conflict(artifact_id,comment_id,user_id,kind) do update
-                 set vector_id=excluded.vector_id, at=excluded.at, model=excluded.model, fa=excluded.fa, ga=excluded.ga
+                 set vector_id=excluded.vector_id, at=excluded.at, rev=excluded.rev, model=excluded.model, fa=excluded.fa, ga=excluded.ga
                  where excluded.at >= user_word_vectors.at`,
-              ).bind(ids[i], ...keyOf(r), r.at, RECALL_MODEL, fa[i], ga[i]),
+              ).bind(
+                ids[i],
+                ...keyOf(r),
+                r.at,
+                RECALL_MODEL,
+                fa[i],
+                ga[i],
+                r.rev,
+              ),
               env.DB.prepare(
                 `insert or ignore into user_word_vector_deletes(vector_id)
                  select ?1 where not exists (select 1 from user_word_vectors where vector_id=?1)`,
@@ -429,16 +456,17 @@ export async function embedUserWords(
         });
       const retry = failed.filter((r) => !park.includes(r));
       await env.DB.batch([
-        // Leave a row queued when it changed while we worked: the current at
-        // must still be the one we handled (empty when the entry is gone).
+        // Leave a row queued when it changed while we worked: the current
+        // revision must still be the one we handled (empty when the entry is
+        // gone).
         ...results
           .filter((r) => !retry.includes(r))
           .map((r) =>
             env.DB.prepare(
               `delete from user_words_embed_queue
                where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4
-               and coalesce((select at from user_words w where w.artifact_id=?1 and w.comment_id=?2 and w.user_id=?3 and w.kind=?4),'')=?5`,
-            ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind, r.at ?? ""),
+               and coalesce((select ${revisionSql("w")} from user_words w where w.artifact_id=?1 and w.comment_id=?2 and w.user_id=?3 and w.kind=?4),'')=?5`,
+            ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind, r.rev ?? ""),
           ),
         ...retry.map((r) =>
           env.DB.prepare(

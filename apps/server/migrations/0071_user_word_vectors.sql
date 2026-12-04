@@ -4,6 +4,7 @@ CREATE TABLE user_word_vectors (
   vector_id TEXT PRIMARY KEY,
   artifact_id TEXT NOT NULL, comment_id TEXT NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL,
   at TEXT NOT NULL,
+  rev TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL,
   fa TEXT NOT NULL DEFAULT '', ga TEXT NOT NULL DEFAULT '',
   UNIQUE (artifact_id, comment_id, user_id, kind)

@@ -24,6 +24,7 @@ import {
   RECALL_MODEL,
   RECALL_PAUSE_KEY,
   recallMode,
+  revision,
   vectorId,
 } from "../src/services/user-word-recall.js";
 import { fuseRanks, listUserDecisions } from "../src/services/user-words.js";
@@ -872,13 +873,29 @@ describe("agent filter and overlapping drains", () => {
     const commentId = await say(owner, id, "saffron for the paella");
     const row = async () =>
       (await env.DB.prepare(
-        "select thread_id as t, at from user_words where artifact_id=? and comment_id=?",
+        "select thread_id as t, at, filter_agent as fa, guest_agent as ga from user_words where artifact_id=? and comment_id=?",
       )
         .bind(id, commentId)
-        .first<{ t: string; at: string }>()) as { t: string; at: string };
-    const idAt = (at: string) =>
-      vectorId(id, commentId, owner.userId, "typed_comment", at);
-    const v1 = await idAt((await row()).at);
+        .first<{
+          t: string;
+          at: string;
+          fa: string | null;
+          ga: string | null;
+        }>()) as {
+        t: string;
+        at: string;
+        fa: string | null;
+        ga: string | null;
+      };
+    const idAt = (w: { at: string; fa: string | null; ga: string | null }) =>
+      vectorId(
+        id,
+        commentId,
+        owner.userId,
+        "typed_comment",
+        revision(w.at, w.fa, w.ga),
+      );
+    const v1 = await idAt(await row());
     // The old drain embeds v1 and parks before any write.
     let entered = () => {};
     const parked = new Promise<void>((res) => {
@@ -902,7 +919,7 @@ describe("agent filter and overlapping drains", () => {
       },
     );
     expect(edit.status).toBe(200);
-    const v2 = await idAt((await row()).at);
+    const v2 = await idAt(await row());
     expect(v2).not.toBe(v1);
     await drain();
     expect(await currentVector(commentId)).toBe(v2);
@@ -1045,7 +1062,7 @@ describe("agent filter and overlapping drains", () => {
     warn.mockRestore();
   });
 
-  it("21: a changed asking agent re-embeds the entry with new metadata, on the same vector id", async () => {
+  it("21: a changed asking agent re-embeds the entry with new metadata, on a new vector id and no stale vector", async () => {
     const id = await pub();
     const c = await client(owner);
     const r = (
@@ -1075,15 +1092,17 @@ describe("agent filter and overlapping drains", () => {
       .run();
     await drain();
     expect(ai.documents().length).toBe(before + 1);
-    expect(await currentVector(entry?.c as string)).toBe(vid);
-    expect(index.store.get(vid)?.metadata).toMatchObject({
+    const vid2 = await currentVector(entry?.c as string);
+    expect(vid2).not.toBe(vid);
+    expect(index.store.has(vid)).toBe(false);
+    expect(index.store.get(vid2)?.metadata).toMatchObject({
       fa: await agentKey("renamed-agent"),
       ga: await agentKey("renamed-guest"),
     });
     const row = await env.DB.prepare(
       "select fa, ga from user_word_vectors where vector_id=?",
     )
-      .bind(vid)
+      .bind(vid2)
       .first<{ fa: string; ga: string }>();
     expect(row).toEqual({
       fa: await agentKey("renamed-agent"),
@@ -1098,6 +1117,70 @@ describe("agent filter and overlapping drains", () => {
     expect(index.queries.at(-1)?.filter?.fa).toBe(
       await agentKey("renamed-agent"),
     );
+  });
+
+  it("23: an agent change at a fixed at while the old embed is paused: the older drain finishing last leaves the entry in agent-filtered search", async () => {
+    const id = await pub();
+    const c = await client(owner);
+    const commentId = await say(owner, id, "saffron for the paella");
+    await env.DB.prepare(
+      "update user_words set filter_agent='old-agent', guest_agent='old-agent' where artifact_id=? and comment_id=?",
+    )
+      .bind(id, commentId)
+      .run();
+    const vidFor = async () => {
+      const w = (await env.DB.prepare(
+        "select at, filter_agent as fa, guest_agent as ga from user_words where artifact_id=? and comment_id=?",
+      )
+        .bind(id, commentId)
+        .first<{ at: string; fa: string | null; ga: string | null }>()) as {
+        at: string;
+        fa: string | null;
+        ga: string | null;
+      };
+      return vectorId(
+        id,
+        commentId,
+        owner.userId,
+        "typed_comment",
+        revision(w.at, w.fa, w.ga),
+      );
+    };
+    const v1 = await vidFor();
+    let entered = () => {};
+    const parked = new Promise<void>((res) => {
+      entered = res;
+    });
+    let release = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    ai.holdNext = { entered, release: gate };
+    const old = drain();
+    await parked;
+    // Same at, new agent keys; the queue row is still there from the insert.
+    await env.DB.prepare(
+      "update user_words set filter_agent='new-agent', guest_agent='new-agent' where artifact_id=? and comment_id=?",
+    )
+      .bind(id, commentId)
+      .run();
+    const v2 = await vidFor();
+    expect(v2).not.toBe(v1);
+    await drain();
+    expect(await currentVector(commentId)).toBe(v2);
+    expect(await queued()).toBe(0);
+    release();
+    await old;
+    expect(await currentVector(commentId)).toBe(v2);
+    expect(index.store.has(v2)).toBe(true);
+    expect(index.store.has(v1)).toBe(false);
+    expect(await queued()).toBe(0);
+    const hit = await find(c, {
+      artifactId: id,
+      q: "spices",
+      agent: "new-agent",
+    });
+    expect(hit.entries).toHaveLength(1);
   });
 
   it("22: a guest caller filters by the guest-visible agent (ga)", async () => {

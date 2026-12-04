@@ -20,6 +20,7 @@ import {
   RECALL_TOP_K,
   recallBound,
   recallPausedUntil,
+  revisionSql,
 } from "./user-word-recall.js";
 
 /** One bounded page batch per tick. Compare-and-swap keeps overlapping ticks from rewinding progress. */
@@ -271,7 +272,7 @@ async function meaningHits(
   const rows = await selectHits(env, scope, {
     cols: sql`, v.vector_id as vectorId`,
     join: sql`join user_word_vectors v on v.artifact_id=w.artifact_id and v.comment_id=w.comment_id and v.user_id=w.user_id and v.kind=w.kind`,
-    where: sql`v.at=w.at and v.vector_id in (select value from json_each(${JSON.stringify(ids)}))`,
+    where: sql`v.rev=${sql.raw(revisionSql("w"))} and v.vector_id in (select value from json_each(${JSON.stringify(ids)}))`,
     order: NEWEST,
     limit: RECALL_TOP_K,
   });
