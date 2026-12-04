@@ -135,6 +135,8 @@ type Deps = {
   seedDeciders?: boolean;
   /** #3798: with `seedDeciders`, also seed the "everyone signs off: waiting" card (two of three Ready), as design 72J9 draws it. Off by default so the ask counts of the other mock pages stay as they were. */
   seedSignoffWaiting?: boolean;
+  /** #3798 viewer matrix (mock only): with `seedDeciders`, also seed the sign-off card as each viewer sees it (signed, not yet, unaddressed reader, asker). */
+  seedSignoffViewers?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
   seedDecisions?: boolean;
   /** #2511: also seed asks in each withdrawn state on "Landing page" (open, withdrawn, replaced below, replaced on another page). */
@@ -179,6 +181,7 @@ export function createCommentMock({
   seedOptionPicture,
   seedDeciders,
   seedSignoffWaiting,
+  seedSignoffViewers,
   seedDecisions,
   seedWithdrawn,
   seedAgents,
@@ -479,6 +482,82 @@ export function createCommentMock({
             { by: other, optionId: "ready", at: at(8), typed: true },
           ],
         });
+      if (seedSignoffViewers) {
+        const so = {
+          shape: "signoff" as const,
+          recommended: undefined,
+          decider: undefined,
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+        };
+        const rdy = (by: CommentAuthor, m: number) => ({
+          by,
+          optionId: "ready",
+          at: at(m),
+          typed: true,
+        });
+        const no = (by: CommentAuthor, m: number) => ({
+          by,
+          optionId: "not_yet",
+          reason: "Check the approval email in Apple Mail.",
+          at: at(m),
+          typed: true,
+        });
+        const Q = "Is the waitlist ready to open?";
+        // Addressed, I signed Ready; Sam has not: waiting.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          canSignOff: true,
+          signoffState: "waiting",
+          to: [maya, other, mine()],
+          picks: [rdy(maya, 12), rdy(mine(), 3)],
+        });
+        // Addressed, Not yet from me, asked by Maya's agent: split, I am not the asker.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          canSignOff: true,
+          signoffState: "split",
+          to: [maya, other, mine()],
+          picks: [rdy(maya, 12), rdy(other, 8), no(mine(), 3)],
+        });
+        // Addressed, Ready from me, Sam says Not yet: split, I am not the asker.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          canSignOff: true,
+          signoffState: "split",
+          to: [maya, other, mine()],
+          picks: [rdy(maya, 12), rdy(mine(), 8), { ...no(other, 3) }],
+        });
+        // Unaddressed reader: waiting, then split.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          signoffState: "waiting",
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8)],
+        });
+        add(Q, agentOf("Maya"), {
+          ...so,
+          signoffState: "split",
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8), no(priya, 3)],
+        });
+        // The asker's own user, not asked: waiting, then split (can close and ask one person).
+        add(Q, mine(), {
+          ...so,
+          signoffState: "waiting",
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8)],
+        });
+        add(Q, mine(), {
+          ...so,
+          signoffState: "split",
+          canReask: true,
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8), no(priya, 3)],
+        });
+      }
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],

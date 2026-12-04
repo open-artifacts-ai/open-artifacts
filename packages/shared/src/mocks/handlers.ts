@@ -143,6 +143,7 @@ export type MockOptions = {
   commentDeciders?: boolean;
   /** #3798: with `commentDeciders`, also seed the "everyone signs off: waiting" card. */
   commentSignoffWaiting?: boolean;
+  commentSignoffViewers?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
@@ -934,6 +935,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedOptionPicture: opts.optionPicture,
     seedDeciders: opts.commentDeciders,
     seedSignoffWaiting: opts.commentSignoffWaiting,
+    seedSignoffViewers: opts.commentSignoffViewers,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
     passkeyMode: opts.commentPasskey,
