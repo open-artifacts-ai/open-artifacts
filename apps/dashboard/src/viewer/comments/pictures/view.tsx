@@ -142,7 +142,7 @@ export function OptionPicture({
         <Thumb
           src={PICTURE_ROUTES.view(artifactId, pictureId)}
           label={`Enlarge picture: ${description}`}
-          size="aspect-[4/3] w-[92px]"
+          size="z-10 aspect-[4/3] w-[92px]"
           shape="rounded-md border-[var(--oa-divider)]"
           corner={
             <span

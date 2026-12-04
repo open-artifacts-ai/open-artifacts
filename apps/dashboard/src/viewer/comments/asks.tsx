@@ -1672,7 +1672,7 @@ export function AskBlock({
                       data-option-box={optBox ? "" : undefined}
                       className={
                         optBox
-                          ? `flex items-start gap-2.5 rounded-[9px] border p-2 ${
+                          ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
                               isDecision || sel
                                 ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
                                 : "border-[var(--oa-border)]"
@@ -1696,7 +1696,7 @@ export function AskBlock({
                         size="sm"
                         className={
                           optBox
-                            ? `h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal hover:bg-transparent dark:hover:bg-transparent ${
+                            ? `static h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal before:absolute before:inset-0 before:rounded-[9px] before:content-[''] hover:bg-transparent dark:hover:bg-transparent ${
                                 isDecision || (sel && !answer.isPending)
                                   ? "disabled:opacity-100"
                                   : sel
