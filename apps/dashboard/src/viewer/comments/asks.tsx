@@ -1780,7 +1780,9 @@ export function AskBlock({
                   !isSendingAnswer(ask.answer);
                 // The pick's tag already says who decided: no "weighed in" beside it,
                 // in the faces and names (OptionWeighIns) or in OptionViews.
-                const ownDecided = (p: NonNullable<AskT["picks"]>[number]) =>
+                const isOwnDecisionPick = (
+                  p: NonNullable<AskT["picks"]>[number],
+                ) =>
                   !!(
                     optBox &&
                     isDecision &&
@@ -1936,7 +1938,9 @@ export function AskBlock({
                           {!bars && (
                             <OptionWeighIns
                               views={views.filter(
-                                (p) => optionIdOf(p) === o.id && !ownDecided(p),
+                                (p) =>
+                                  optionIdOf(p) === o.id &&
+                                  !isOwnDecisionPick(p),
                               )}
                               decided={
                                 !!ask.answer && !isSendingAnswer(ask.answer)
@@ -1999,7 +2003,8 @@ export function AskBlock({
                       optionIdOf(ask.answer) === o.id) && (
                       <OptionViews
                         views={views.filter(
-                          (p) => optionIdOf(p) === o.id && !ownDecided(p),
+                          (p) =>
+                            optionIdOf(p) === o.id && !isOwnDecisionPick(p),
                         )}
                         total={views.length}
                         bars={bars}
