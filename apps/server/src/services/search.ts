@@ -16,10 +16,10 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
-  notSealedPageSql,
   sealedSql,
 } from "../auth/authz.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
+import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";

@@ -17,9 +17,9 @@ import {
   callerOf,
   capOfCaller,
   listFilterSql,
-  notSealedPageSql,
 } from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
+import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, inboxItems } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";

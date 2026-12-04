@@ -43,7 +43,6 @@ import {
   inheritedCommentAccess,
   levelSql,
   listFilterSql,
-  notSealedPageSql,
   pageCanQuery,
   planOfMember,
   publishTarget,
@@ -68,7 +67,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
+import { notSealedPageSql, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";

@@ -3,6 +3,7 @@ import { type ListUserDecisionsInput, viewerPath } from "@oa/shared";
 import { and, type SQL, sql } from "drizzle-orm";
 import { type Caller, levelSql } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -11,7 +12,6 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { matchesAsker } from "./comment-provenance.js";
-import { notSealedSql } from "./sealed-sql.js";
 import { keywords } from "./user-word-keywords.js";
 import type { Word } from "./user-word-projection.js";
 import {
@@ -124,7 +124,7 @@ function wordScope(
     sql`${levelSql(caller)} is not null`,
   ];
   if (opts?.excludeMemory)
-    filters.push(sql`${sql.raw(notSealedSql("artifacts"))}`);
+    filters.push(sql`${sql.raw(notSealedRaw("artifacts"))}`);
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {
     const name = guest ? sql`w.guest_agent` : sql`w.filter_agent`;

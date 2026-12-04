@@ -28,9 +28,9 @@ import {
   type Caller,
   capOfCaller,
   levelSql,
-  notSealedPageSql,
   roleRankSql,
 } from "../auth/authz.js";
+import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
