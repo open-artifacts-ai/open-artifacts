@@ -208,7 +208,9 @@ for (const w of [1280, 720, 390]) {
         // A recorded own-words decision shows the typed words in the green box to every viewer,
         // and its disclosure lists only the original unpicked options.
         if (r.state.includes("ownwords")) {
-          await expect(card.locator("[data-own-words-text]")).toBeVisible();
+          await expect(
+            card.locator("[data-own-decided] [data-own-words-text]"),
+          ).toBeVisible();
           const fold = card.locator("[data-unpicked]");
           await fold.locator("summary").click();
           await expect(fold.locator("li")).toHaveCount(2);
@@ -216,6 +218,16 @@ for (const w of [1280, 720, 390]) {
           expect(labels).toContain("three columns");
           expect(labels).toContain("two columns");
           expect(labels).not.toContain("Something else");
+          // A stored written weigh-in survives the written decision: Priya's name and
+          // quote in one row beside it, outside the fold (review of b4be333bb).
+          if (/^(Reader|Decider|Weigher) decided in own words/.test(r.q)) {
+            const row = card.locator("[data-own-words-row]");
+            await expect(row).toHaveCount(1);
+            await expect(row).toBeVisible();
+            await expect(row).toContainText("Priya Nair");
+            await expect(row).toContainText("Keep the monthly price.");
+            expect(await fold.locator("[data-own-words-row]").count()).toBe(0);
+          }
         }
         if (OUT) {
           mkdirSync(OUT, { recursive: true });
