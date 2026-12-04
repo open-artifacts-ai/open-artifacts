@@ -162,6 +162,7 @@ const BUBBLE =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>';
 const BTN_GAP = 10;
 const BTN_MARGIN = 8;
+const BTN_FLIP_TOP = 96;
 /** #1732: the shell's touch bar (48px) plus a 12px gap; the selection's last line stays above it. */
 const BAR_CLEAR = 48 + 12;
 /** How long a selection must hold still before the shell hears of it. */
@@ -886,7 +887,7 @@ export function createComments(
     return selection()?.range.getBoundingClientRect();
   }
 
-  /** Center the bubble above the whole range, or below when there is no room. */
+  /** Center the bubble above the whole range, or below it in the top 96px of the viewport. */
   function place(rect: DOMRect) {
     if (!btn || !host) return;
     const vw = document.documentElement.clientWidth || innerWidth;
@@ -899,7 +900,7 @@ export function createComments(
     const gap = BTN_GAP * zoom;
     const mid = (rect.left + rect.right) / 2;
     const x = Math.max(BTN_MARGIN, Math.min(mid - w / 2, vw - w - BTN_MARGIN));
-    const above = rect.top - h - gap >= BTN_MARGIN;
+    const above = rect.top >= BTN_FLIP_TOP;
     btn.classList.toggle("below", !above);
     const y = above ? rect.top - h - gap : rect.bottom + gap;
     btn.style.left = `${(x - origin.left) / zoom}px`;

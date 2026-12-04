@@ -516,6 +516,21 @@ describe("selection button", () => {
     expect(button()?.style.left).toBe(`${vw - 100 - 8}px`);
   });
 
+  it.each([
+    { top: 95, below: true },
+    { top: 96, below: false },
+  ])(
+    "uses the prototype flip threshold at a selection top of $top px",
+    async ({ top, below }) => {
+      vi.mocked(Range.prototype.getClientRects).mockReturnValue([
+        { ...rect, top, bottom: top + 20 },
+      ] as unknown as DOMRectList);
+      await start("select");
+      select(textOf("a"), 4, textOf("a"), 9);
+      expect(button()?.classList.contains("below")).toBe(below);
+    },
+  );
+
   it("hangs under the selection when there is no room above it", async () => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
