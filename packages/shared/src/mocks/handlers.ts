@@ -178,6 +178,12 @@ export type MockOptions = {
    */
   bus?: boolean;
   awayName?: boolean;
+  /**
+   * #3829, with `bus`: every agent is linked, a live session also has its
+   * auto-name role, one session has exited (away, its auto-name role vacant),
+   * so the page chat's agent picker has gone sessions to leave out.
+   */
+  chatPicker?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -555,6 +561,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : {}),
       }))
     : [];
+  if (opts.bus && opts.chatPicker) {
+    const base = busAgents[0];
+    if (base) {
+      const session = (id: string, name: string, state: BusAgent["state"]) => ({
+        ...base,
+        id,
+        name,
+        state,
+        status: undefined,
+        statusLabel: undefined,
+        statusAt: undefined,
+      });
+      busAgents = [
+        ...busAgents,
+        session("BaP1nPqRsTu4vWxY", "M2PW Chat 3810", "live"),
+        session("BaP2nPqRsTu4vWxY", "M2PW Old 3810", "away"),
+      ].map((a) => ({ ...a, linked: true }));
+      const auto = (agent: BusAgent, gone: boolean): BusRole => ({
+        id: `Br${agent.id.slice(2)}`,
+        namespace: agent.namespace,
+        name: agent.name,
+        agentId: agent.id,
+        holderName: agent.name,
+        autoName: true,
+        vacant: gone,
+        ...(gone ? { awayHolder: true as const } : {}),
+        setAt: agent.updatedAt,
+      });
+      busRoles = [
+        ...busRoles,
+        ...busAgents
+          .filter((a) => a.id.startsWith("BaP"))
+          .map((a) => auto(a, a.state === "away")),
+      ];
+    }
+  }
   if (opts.awayName && busRoles[0]) {
     const role = busRoles[0];
     busRoles[0] = {
@@ -1545,6 +1587,26 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           inReplyTo: null,
           done: false,
           suggestedByPage: r.data.text === r.data.suggested,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
+    // Mock only (#3821): a stand-in for the page's agent calling post_chat, so
+    // a spec can have an agent reply arrive while a person has Chat open.
+    http.post(
+      `${A}/chat/__mock-agent`,
+      withArt(async (a, ctx) => {
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const message: ChatMessage = {
+          id: newId(),
+          text: r.data.text,
+          author: { kind: "agent", id: "mock-agent", name: "manager" },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: true,
+          suggestedByPage: false,
         };
         chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
         return HttpResponse.json(message, { status: 201 });

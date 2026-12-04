@@ -575,7 +575,9 @@ export const R = {
    * admin target needs the owner (403 owner_only). 404 unknown; 409
    * member_active (not removed, the owner, or the owner's address); 409
    * member_owns_artifacts (details MemberOwnsArtifactsDetails: transfer
-   * them first). Idempotent: an erased row is 204 again, audited once
+   * them first); 409 erase_in_progress (a bounded batch of their Memory was
+   * purged and more is left: call again until 204; restore is refused
+   * meanwhile). Idempotent: an erased row is 204 again, audited once
    * (user.erased). Erased rows leave GET R.members?status=removed.
    */
   memberErase: (id: string) => `/api/v1/members/${seg(id)}/erase`,

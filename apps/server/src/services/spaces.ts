@@ -2229,10 +2229,30 @@ export async function transferPersonal(
   // write.
   // #1499: who and what to close, captured before pages leave their folders
   // (the batch runs these first).
+  // Gated per page on the update's own WHERE, so a source restored or a
+  // target changed since the read captures, and so closes, nobody.
   const capture = captureMovedPages(
     env,
     "artifacts transferred",
     results.map((r) => r.id),
+    Date.now(),
+    {
+      sql: `space_id = ?4 and owner_id = ?4 and ${notSealedSql("artifacts")}
+        and exists (select 1 from spaces where id = ?5 and deleted_at is null
+          and (kind = 'personal' or public_links = ?6))
+        and (?7 = 0 or ${SUCCESSOR(8)})
+        and exists (select 1 from users where id = ?4
+          and (status <> 'active' or role = 'guest')
+          and (?9 = 1 or role not in ('owner', 'admin')))`,
+      params: [
+        fromUserId,
+        spaceId,
+        publicLinks ? 1 : 0,
+        input.to.kind === "user" ? 1 : 0,
+        ownerId,
+        admins ? 1 : 0,
+      ],
+    },
   );
   const move = stmt(
     env.DB,

@@ -16,20 +16,24 @@ import {
   roleRankQuery,
   suspendedMember,
 } from "../auth/authz.js";
+import { authConfig } from "../auth/config.js";
 import { type FolderAccess, folderLevel } from "../auth/folders.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
 import { planError } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logWarn } from "../log.js";
-import { requestDrain, withRevokeDrain } from "../runtime/revoke-outbox.js";
+import { logError } from "../log.js";
+import {
+  GRANT_TARGETS,
+  requestDrain,
+  withRevokeDrain,
+} from "../runtime/revoke-outbox.js";
 import { enqueueIndex, publish, purgeNow } from "./artifacts.js";
 import { invalidateAskSlotsCacheAll } from "./ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "./audit.js";
 import { checkFolderSpace } from "./folder-access.js";
 import { seedSearchWhereSql } from "./search.js";
-import { removeGuestIfUnshared } from "./shares.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, stage C: the folder lifecycle on the server, over the access
@@ -54,29 +58,22 @@ export const RESTORE_ENQUEUE_MAX = 200;
 /** Trashed folders one purge pass removes. */
 export const PURGE_FOLDER_BATCH = 100;
 /**
- * D1 queries one purgeFolders call starts, leaf selects, guest cleanups,
- * batches and its one drain included. A batch counts as one query; the
+ * D1 queries one purgeFolders call starts, leaf selects, batches and its
+ * one drain included. A batch counts as one query; the
  * nightly cron shares 50 per invocation on Workers Free with every other
  * task (see OAUTH_SWEEP_QUERIES), so Free takes a small slice and a deep
  * tree empties over several nights. Paid has 1000.
  */
 export const PURGE_QUERIES = { free: 20, paid: 200 } as const;
-/** The awaited drain at the end of a purge: its picks, ack and hasEntries. */
-const PURGE_DRAIN_QUERIES = 5;
 /**
- * D1 queries one guest lapse costs (removeGuestIfUnshared: the guest lookup,
- * its batch, and the OAuth grant revocation), counted high on purpose.
+ * The awaited drain at the end of a purge: its picks, ack and hasEntries,
+ * and for each lapsed guest it takes (GRANT_TARGETS a run) the listing and
+ * revoke of their OAuth grants, counted as two.
  */
-export const GUEST_LAPSE_QUERIES = 4;
-/**
- * Guest addresses one folder trash lapses in its request. Past it the rest
- * lapse when the folder is purged (or on their next share change); the cost
- * of a request is bounded, the removal of access itself never is.
- */
-export const TRASH_GUEST_LAPSE_MAX = { free: 4, paid: 50 } as const;
-/** Guest addresses one purge pass reads at a time. */
-const PURGE_GUEST_PAGE = 5;
-
+const PURGE_DRAIN_QUERIES = {
+  free: 6 + 2 * GRANT_TARGETS.free,
+  paid: 6 + 2 * GRANT_TARGETS.paid,
+} as const;
 const DAY = 86_400_000;
 
 export type FolderRow = {
@@ -172,6 +169,8 @@ function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
   });
   return { sql, params };
 }
+/** SQL text with no parameters. */
+const rawFrag = (sql: string): Frag => ({ sql, params: [] });
 const prep = (env: Env, f: Frag): D1PreparedStatement =>
   env.DB.prepare(f.sql).bind(...f.params);
 
@@ -179,6 +178,13 @@ const prep = (env: Env, f: Frag): D1PreparedStatement =>
  * The caller's right in `spaceId`, as SQL: the owner of that personal space,
  * or a shared space role of at least `need` (2 editor, 3 manager), from the
  * same rank the page writes use (`roleRankQuery`, so `allMembersRole` counts).
+ *
+ * The actor is read live too, in the same statement: still active, in no
+ * manual or group restriction, and not a capped guest. The request's cap was
+ * read before the batch and a restriction leaves the space role row intact,
+ * so without this a Manager restricted a moment ago could still commit. The
+ * billing plan lock is no column of the actor and never narrows the owner of
+ * My Artifacts (requireRight), so it stays out of it.
  */
 function rightFrag(
   env: Env,
@@ -189,8 +195,13 @@ function rightFrag(
 ): Frag {
   const r = roleRankQuery(env, who, spaceId);
   const rank: Frag = { sql: r.sql, params: r.params };
-  return q`((exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'personal' and sp.deleted_at is null) and ${spaceId} = ${userId})
-    or (exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null) and ${rank} >= ${need}))`;
+  const guestOk = authConfig(env).guestsReadOnly
+    ? "and au.role <> 'guest'"
+    : "";
+  const actor = q`exists (select 1 from users au where au.id = ${userId} and au.status = 'active'
+    and au.restricted_manual = 0 and au.restricted_sync = 0 ${rawFrag(guestOk)})`;
+  return q`(${actor} and ((exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'personal' and sp.deleted_at is null) and ${spaceId} = ${userId})
+    or (exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null) and ${rank} >= ${need})))`;
 }
 
 /**
@@ -375,10 +386,17 @@ export async function makeFolder(
   if (input.parentId) {
     const access = await accessFor(env, who, user, input.parentId);
     parent = access.folder as FolderRow;
-    await checkFolderSpace(env, who, access, input.spaceId);
     spaceId = parent.spaceId;
   }
   await requireRight(env, who, user, spaceId, 2, parent !== null);
+  // After the authority check, never before: a caller with no right in the
+  // folder's space gets the same refusal whatever space they name, so a
+  // mismatch never confirms which space holds the folder (rule 11).
+  if (parent && input.spaceId !== undefined && input.spaceId !== parent.spaceId)
+    throw new ApiError("bad_request", "That folder is in another space", {
+      path: "spaceId",
+      reason: "folder_space_mismatch",
+    });
   if (parent) {
     if (parent.kind === "sealed") throw sealedRefusal("takes nothing in");
     if (parent.deletedAt !== null) throw parentInTrash();
@@ -561,10 +579,6 @@ export async function trashFolder(
   const live = q`exists (select 1 from folders g where g.id = ${id} and g.space_id = ${S}
     and g.deleted_at is null and g.kind = 'normal' and ${right})`;
   const pages = subtreePages(id, S);
-  // The guests whose rows go with this trash, read before it (a trashed
-  // folder's rows stop counting, so the lapse after the commit sees them gone).
-  const cap = TRASH_GUEST_LAPSE_MAX[planOf(env.PLAN)];
-  const guests = await guestsOnTree(env, id, S, cap + 1);
   const stmts = [
     // Capture first: every live page below, as artifact entries.
     prep(
@@ -602,6 +616,12 @@ export async function trashFolder(
       },
       when: { sql: "changes() > 0", args: [] },
     }),
+    // The guests whose last grant went with the folders just trashed: lapsed
+    // here, in the batch, for every address at once (set-based, no cap), so a
+    // restore before any cleanup cannot find an old session or token alive.
+    ...[LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
+      env.DB.prepare(sql).bind(id, T, T, user.id, 0),
+    ),
   ];
   const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
   if (!out[4]?.meta.changes) {
@@ -610,59 +630,54 @@ export async function trashFolder(
     throw conflict();
   }
   invalidateAskSlotsCacheAll();
-  if (guests.length > cap)
-    logWarn("folder_guest_lapse_deferred", undefined, {
-      folderId: id,
-      deferred: guests.length - cap,
-    });
-  await lapseGuests(env, guests.slice(0, cap), id, user.id, ctx);
   return { pages: out[3]?.meta.changes ?? 0 };
 }
 
-/**
- * The active guests holding an email row on a live folder of `folderId`'s
- * subtree: who may lose their last grant when it goes (trash).
- */
-async function guestsOnTree(
-  env: Env,
-  folderId: string,
-  spaceId: string,
-  limit: number,
-): Promise<string[]> {
-  const { results } = await env.DB.prepare(
-    `select distinct sr.grantee_id as email from folder_paths fp
-       join folders f on f.id = fp.folder_id and f.deleted_at is null and f.space_id = ?2
-       join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.folder_id
-         and sr.grantee_kind = 'email'
-       join users u on u.email = sr.grantee_id and u.role = 'guest' and u.status = 'active'
-      where fp.ancestor_id = ?1 limit ?3`,
-  )
-    .bind(folderId, spaceId, limit)
-    .all<{ email: string }>();
-  return results.map((r) => r.email);
-}
+/** The rows of the named folders that still qualify (a leaf, trashed past `cutoff`). */
+const LEAF = `id in (select value from json_each(?1)) and deleted_at is not null and deleted_at < ?2
+  and not exists (select 1 from artifacts a where a.folder_id = folders.id and a.deleted_at is not null)
+  and not exists (select 1 from artifacts a where a.folder_id = folders.id and a.deleted_at is null)
+  and not exists (select 1 from folders c where c.parent_id = folders.id)`;
 
 /**
- * Lapses each address whose last grant went with a folder (the page unshare's
- * cleanup, `removeGuestIfUnshared`): best effort and logged, the removal that
- * asked for it already stands.
+ * The guests whose last grant goes with the folders in scope, as the WHERE of
+ * the lapse statements: an active guest (no invitation, no space role) with
+ * an `email` row on one of those folders and, now that those folders grant
+ * nothing, no live grant left (`removeGuestIfUnshared`'s rule, a share on a
+ * trashed page still counts). Mode ?5 = 0: the folders trashed at `?2` below
+ * root `?1` (trash, read after its folder update). Mode 1: the purge leaves
+ * `?1` (JSON ids) trashed before `?2` (read before the delete; a trashed
+ * folder grants nothing, so it reads what it will read after).
+ * ?3 is the time, ?4 the acting user (null: the system).
  */
-async function lapseGuests(
-  env: Env,
-  emails: readonly string[],
-  folderId: string | undefined,
-  actorId: string | null,
-  ctx?: Ctx,
-): Promise<void> {
-  for (const email of emails)
-    await removeGuestIfUnshared(env, email, { folderId, actorId }, ctx).catch(
-      (err) =>
-        logWarn("guest_cleanup_failed", err, {
-          folderId,
-          reason: err instanceof ApiError ? err.code : "error",
-        }),
-    );
-}
+const LAPSING = `users.role = 'guest' and users.status = 'active' and users.invited_at is null
+  and users.email in (select sr.grantee_id from share_rows sr
+    where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
+      and ((?5 = 0 and sr.resource_id in (select fp.folder_id from folder_paths fp
+          join folders tf on tf.id = fp.folder_id and tf.deleted_at = ?2 where fp.ancestor_id = ?1))
+        or (?5 = 1 and sr.resource_id in (select id from folders where ${LEAF}))))
+  and not ${holdsLiveGrantRaw("users.email", { trashedPages: true })}
+  and not exists (select 1 from space_members sm where sm.user_id = users.id)`;
+
+/**
+ * Their sockets and their OAuth grants (KV, outside D1) as outbox work: one
+ * `user` entry per guest with the `guest_lapse` reason, which the drain
+ * settles only once both are done, a few people per run.
+ */
+const LAPSE_CAPTURE = `insert into revoke_outbox (id, kind, target_id, reason, created_at)
+  select lower(hex(randomblob(16))), 'user', g.id, 'guest_lapse', ?3
+  from (select users.id as id from users where ${LAPSING}) g`;
+const LAPSE_AUDIT = `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
+  select lower(hex(randomblob(16))), ?3, case when ?4 is null then 'system' else 'user' end, ?4,
+    'user.status', 'user', users.id, null, '{"status":"removed","cause":"last_share"}'
+  from users where ${LAPSING}`;
+const LAPSE_TOKENS = `delete from tokens where user_id in (select users.id from users where ${LAPSING})`;
+// The four lapse statements run in this order in one batch (trash and purge):
+// the outbox capture first, the audit rows and the PAT delete next, the
+// deactivation last, each reading the same LAPSING set. Bind ?1 to ?5.
+/** As DEACTIVATE_GUEST: removed, lapsed, and the session epoch bumped so every cookie dies. */
+const LAPSE_USERS = `update users set status = 'removed', guest_lapsed = 1, status_changed_at = ?3,
+  session_epoch = session_epoch + 1 where ${LAPSING}`;
 
 // ---------------------------------------------------------------- restore
 
@@ -670,10 +685,11 @@ async function lapseGuests(
  * The guests restoring folder `?1` (restored at `?2`) brings back: lapsed by
  * the share cleanup (`guest_lapsed = 1`, which an admin or directory removal
  * clears and a suspension never sets), with an `email` row on the restored
- * tree and a live grant now. As REACTIVATE_GUEST: the same row, the same
+ * tree and a live grant now, and no erase claimed (`erase_claimed_at`, as
+ * RESTORE_TARGET). As REACTIVATE_GUEST: the same row, the same
  * history; the lapse bumped their session epoch, so they sign in again.
  */
-const LAPSED_GUESTS = `role = 'guest' and status = 'removed' and guest_lapsed = 1
+const LAPSED_GUESTS = `role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null
   and exists (select 1 from folders rf where rf.id = ?1 and rf.deleted_at is null and rf.updated_at = ?2)
   and email in (select sr.grantee_id from share_rows sr
     where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
@@ -717,6 +733,11 @@ export async function restoreFolder(
   if (taken) throw nameTaken();
   const now = Date.now();
   const right = rightFrag(env, who, user.id, S, 3);
+  // ONE decision on the root, read by every statement of the batch: it is
+  // still trashed by this very trash, inside the window, its parent is live
+  // (or it is at the top) and the actor still has the right. A parent trashed
+  // after the precheck makes it false for all of them, so nothing below the
+  // root, no page, search row, grant or audit event, comes back without it.
   const eligible = q`exists (select 1 from folders g where g.id = ${id} and g.space_id = ${S}
     and g.deleted_at = ${T} and g.deleted_via = ${id} and ${T} >= ${cutoff}
     and (g.parent_id is null or exists (select 1 from folders p where p.id = g.parent_id and p.deleted_at is null))
@@ -737,13 +758,13 @@ export async function restoreFolder(
           where (artifact_id, version) in (select a.id, a.current_version from artifacts a where ${mine})`,
       ),
       env.DB.prepare(seedSearchWhereSql(mine.sql)).bind(...mine.params),
+      // The folders: the same decision, so a descendant never outlives a
+      // refused root. Evaluated once, before this statement changes a row.
       prep(
         env,
         q`update folders set deleted_at = null, deleted_via = null, updated_at = ${now}
-          where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S}
-            and (id <> ${id} or parent_id is null
-              or exists (select 1 from folders p where p.id = folders.parent_id and p.deleted_at is null))
-            and ${right}`,
+          where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}
+          returning id`,
       ),
       audit(env, "folder.restore", { type: "folder", id }, userActor(user.id), {
         spaceId: S,
@@ -770,9 +791,17 @@ export async function restoreFolder(
     if (isUnique(e)) throw nameTaken();
     throw e;
   }
-  if (!out[3]?.meta.changes) {
+  // Success is the root's own change, never any folder's.
+  const rootBack = (out[3]?.results as { id: string }[] | undefined)?.some(
+    (r) => r.id === id,
+  );
+  if (!rootBack) {
     const now2 = await readFolder(env, id);
     if (now2 && now2.deletedAt === null) return now2;
+    if (now2?.parentId) {
+      const p = await readFolder(env, now2.parentId);
+      if (!p || p.deletedAt !== null) throw parentInTrash();
+    }
     throw conflict();
   }
   await restoreIndex(env, id, now, ctx);
@@ -806,9 +835,11 @@ async function restoreIndex(
  * The daily purge of trashed folders, after their pages: a trashed folder
  * past the trash window with no page and no child folder left goes, with its
  * `folder` share rows and its folder_paths rows, one batch per page of
- * PURGE_FOLDER_BATCH, after the guests who lose their last row to it are
- * lapsed (removeGuestIfUnshared, best effort). Leaves first, so a tree
- * empties from the bottom, one level per pass.
+ * PURGE_FOLDER_BATCH. The guests who lose their last row to it are lapsed in
+ * the same batch, set-based, so no address is inspected one by one, no
+ * continuation is needed and a failed cleanup cannot outlive its rows (the
+ * sockets and OAuth grants it leaves are outbox work). Leaves first, so a
+ * tree empties from the bottom, one level per pass.
  *
  * Bounded by PURGE_QUERIES D1 queries per call, counted as it goes: a pass
  * that cannot finish inside what is left stops BEFORE it deletes anything, and
@@ -817,7 +848,8 @@ async function restoreIndex(
  */
 export async function purgeFolders(env: Env, now: number): Promise<number> {
   const cutoff = now - LIMITS.softDeleteDays * DAY;
-  let left = PURGE_QUERIES[planOf(env.PLAN)] - PURGE_DRAIN_QUERIES;
+  let left =
+    PURGE_QUERIES[planOf(env.PLAN)] - PURGE_DRAIN_QUERIES[planOf(env.PLAN)];
   let purged = 0;
   for (let pass = 0; pass < MAX_FOLDER_DEPTH; pass++) {
     if (left < 2) break; // the leaf select and the batch
@@ -834,9 +866,6 @@ export async function purgeFolders(env: Env, now: number): Promise<number> {
       .all<{ id: string; spaceId: string }>();
     if (!results.length) break;
     const ids = JSON.stringify(results.map((r) => r.id));
-    const guests = await lapseLeafGuests(env, ids, cutoff, left);
-    left -= guests.spent;
-    if (!guests.done) break; // out of budget: nothing deleted, resumes next call
     left -= 1;
     const out = await purgeFolderIds(env, ids, cutoff);
     purged += out;
@@ -844,52 +873,6 @@ export async function purgeFolders(env: Env, now: number): Promise<number> {
   }
   if (purged > 0) await requestDrain(env, undefined);
   return purged;
-}
-
-/** The rows of the named folders that still qualify (a leaf, trashed past `cutoff`). */
-const LEAF = `id in (select value from json_each(?1)) and deleted_at is not null and deleted_at < ?2
-  and not exists (select 1 from artifacts a where a.folder_id = folders.id and a.deleted_at is not null)
-  and not exists (select 1 from artifacts a where a.folder_id = folders.id and a.deleted_at is null)
-  and not exists (select 1 from folders c where c.parent_id = folders.id)`;
-
-/**
- * Lapses the guests holding an `email` row on one of these leaves, a few
- * addresses at a time, while `budget` D1 queries last (one is kept for the
- * batch). The rows still exist, on trashed folders, which grant nothing, so
- * the lapse reads what it will read after the delete. `done` is false when
- * the budget ran out before every address was seen.
- */
-async function lapseLeafGuests(
-  env: Env,
-  ids: string,
-  cutoff: number,
-  budget: number,
-): Promise<{ spent: number; done: boolean }> {
-  const seen = new Set<string>();
-  let spent = 0;
-  for (;;) {
-    if (budget - spent < 2) return { spent, done: false };
-    spent += 1;
-    const { results } = await env.DB.prepare(
-      `select distinct sr.grantee_id as email from share_rows sr
-         join users u on u.email = sr.grantee_id and u.role = 'guest' and u.status = 'active'
-        where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
-          and sr.resource_id in (select id from folders where ${LEAF})
-          and sr.grantee_id not in (select value from json_each(?3))
-        limit ?4`,
-    )
-      .bind(ids, cutoff, JSON.stringify([...seen]), PURGE_GUEST_PAGE)
-      .all<{ email: string }>();
-    if (!results.length) return { spent, done: true };
-    for (const { email } of results) {
-      // Seen either way: a guest who keeps another grant stays active.
-      seen.add(email);
-      if (budget - spent < 1 + GUEST_LAPSE_QUERIES)
-        return { spent, done: false };
-      spent += GUEST_LAPSE_QUERIES;
-      await lapseGuests(env, [email], undefined, null);
-    }
-  }
 }
 
 async function purgeFolderIds(
@@ -907,6 +890,11 @@ async function purgeFolderIds(
          where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
            and sr.resource_id in (select id from folders where ${LEAF})) g`,
     ).bind(ids, cutoff, Date.now()),
+    // The guests who lose their last grant to these leaves, lapsed in the
+    // same batch as their rows (never apart from it, never best effort).
+    ...[LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
+      env.DB.prepare(sql).bind(ids, cutoff, Date.now(), null, 1),
+    ),
     // Audit next, while the rows exist: one set-based statement, a row per
     // folder that still qualifies (system actor, as audit() writes it).
     env.DB.prepare(
