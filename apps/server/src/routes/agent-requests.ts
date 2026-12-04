@@ -123,7 +123,9 @@ export function mountAgentRequests(app: AppType): void {
   app.patch(`${R.agentListens}/:id`, async (c) => {
     member(c);
     const body = await jsonBody(c, ListenShortenBodySchema);
-    return c.json(await shortenListen(c.env, requestCaller(c), idOf(c), body.until));
+    return c.json(
+      await shortenListen(c.env, requestCaller(c), idOf(c), body.until),
+    );
   });
   app.delete(`${R.agentListens}/:id`, async (c) => {
     const user = member(c);

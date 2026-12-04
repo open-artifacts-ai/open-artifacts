@@ -185,7 +185,14 @@ describe("GET R.meInbox: Needs you", () => {
 
     const resolved = await mkArtifact();
     const r = await ask(resolved, [me]);
-    await setStatus(E, await viewerProof(E, view(owner), resolved, "comments.write"), r.id, who(owner), view(owner), "resolved");
+    await setStatus(
+      E,
+      await viewerProof(E, view(owner), resolved, "comments.write"),
+      r.id,
+      who(owner),
+      view(owner),
+      "resolved",
+    );
     expect(await mine(me, resolved)).toEqual([]);
 
     const deleted = await mkArtifact();

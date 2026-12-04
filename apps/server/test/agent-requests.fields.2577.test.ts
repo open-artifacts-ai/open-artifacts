@@ -509,8 +509,14 @@ describe("requestFacts", () => {
             : (t2 as never)[k],
       }),
     } as unknown as Env;
-    const out = (await listComments(down, await viewerProof(down, view(editor), s.id, "comments.read"), "all", view(editor)))
-      .threads[0];
+    const out = (
+      await listComments(
+        down,
+        await viewerProof(down, view(editor), s.id, "comments.read"),
+        "all",
+        view(editor),
+      )
+    ).threads[0];
     expect(out?.comments[0]?.requestFacts).toBeUndefined();
   });
 

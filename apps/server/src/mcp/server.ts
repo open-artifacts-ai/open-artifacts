@@ -19,10 +19,7 @@ import {
   isStorageFailure,
 } from "../http/errors.js";
 import { logError } from "../log.js";
-import {
-  mintRequestCaller,
-  type RequestCaller,
-} from "../page-reads/caller.js";
+import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { toRuntimeApiError } from "../runtime/do.js";
 import {
   type AgentAttr,

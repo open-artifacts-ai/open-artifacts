@@ -147,12 +147,18 @@ describe("MCP data store: can(level, data.*) and the db capability", () => {
       ...(owner.caller as Caller & { kind: "user" }),
       cap: "restricted" as const,
     };
-    await notFound(store({ env, caller: requestCallerFor(capped) }, dbId, "data.write"));
+    await notFound(
+      store({ env, caller: requestCallerFor(capped) }, dbId, "data.write"),
+    );
     await expect(
       store({ env, caller: requestCallerFor(capped) }, dbId, "data.read"),
     ).resolves.toBeDefined();
     await expect(
-      store({ env, caller: requestCallerFor(owner.caller) }, dbId, "data.write"),
+      store(
+        { env, caller: requestCallerFor(owner.caller) },
+        dbId,
+        "data.write",
+      ),
     ).resolves.toBeDefined();
   });
   it("B14 narrowed: only the uncapped owner may seed a non-db artifact", async () => {
@@ -163,15 +169,33 @@ describe("MCP data store: can(level, data.*) and the db capability", () => {
         (e) => e instanceof ApiError && e.code === "capability_denied",
       );
     await expect(
-      store({ env, caller: requestCallerFor(owner.caller) }, nodb, "data.write"),
+      store(
+        { env, caller: requestCallerFor(owner.caller) },
+        nodb,
+        "data.write",
+      ),
     ).resolves.toBeDefined();
-    await denied(store({ env, caller: requestCallerFor(editor.caller) }, nodb, "data.write"));
-    await denied(store({ env, caller: requestCallerFor(editor.caller) }, nodb, "data.read"));
+    await denied(
+      store(
+        { env, caller: requestCallerFor(editor.caller) },
+        nodb,
+        "data.write",
+      ),
+    );
+    await denied(
+      store(
+        { env, caller: requestCallerFor(editor.caller) },
+        nodb,
+        "data.read",
+      ),
+    );
     const cappedOwner = {
       ...(owner.caller as Caller & { kind: "user" }),
       cap: "restricted" as const,
     };
-    await denied(store({ env, caller: requestCallerFor(cappedOwner) }, nodb, "data.read"));
+    await denied(
+      store({ env, caller: requestCallerFor(cappedOwner) }, nodb, "data.read"),
+    );
   });
 });
 

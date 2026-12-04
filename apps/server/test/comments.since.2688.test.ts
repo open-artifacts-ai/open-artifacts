@@ -299,9 +299,15 @@ describe("answeredSince (#2688)", () => {
     const a = await askBy(id, asAgent(owner, mine), viewerOf(owner), "Mine?");
     await askBy(id, asAgent(owner, mine), viewerOf(owner), "Open?");
     await answerIt(id, a);
-    const out = (await listComments(E, await viewerProof(E, viewerOf(owner, mine), id, "comments.read"), "all", viewerOf(owner, mine), {
-      answeredSince: iso(0),
-    })) as CommentList;
+    const out = (await listComments(
+      E,
+      await viewerProof(E, viewerOf(owner, mine), id, "comments.read"),
+      "all",
+      viewerOf(owner, mine),
+      {
+        answeredSince: iso(0),
+      },
+    )) as CommentList;
     expect(out.threads.map((t) => t.id)).toEqual([a.threadId]);
     expect(out.threads[0]?.comments[0]?.ask?.answer?.optionId).toBe("wide");
   });

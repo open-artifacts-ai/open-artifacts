@@ -32,10 +32,7 @@ import { type Cap, refundAll, sendEmail, takeAll } from "../email/send.js";
 import { directoryAlertEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
-import {
-  mintRequestCaller,
-  type RequestCaller,
-} from "../page-reads/caller.js";
+import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { audit, userActor } from "../services/audit.js";
 import { getSettings } from "../services/members.js";
 import {

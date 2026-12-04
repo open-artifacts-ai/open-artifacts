@@ -189,7 +189,14 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, await viewerProof(E, v, id, "comments.read"), "all", v)).threads;
+  (
+    await listComments(
+      E,
+      await viewerProof(E, v, id, "comments.read"),
+      "all",
+      v,
+    )
+  ).threads;
 
 describe("holding", () => {
   it("a mention of someone else's agent posts, sends nothing, and reads waiting to the asker", async () => {
@@ -1932,13 +1939,25 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     const s = await setup();
     await post(s.id, typed(editor), editor, "secret words", mention(s.claude));
     expect((await held(s.id))[0]?.items).toHaveLength(1);
-    const small = await listComments(E, await viewerProof(E, asAgent(owner), s.id, "comments.read"), "all", asAgent(owner), {
-      ...since,
-      compact: true,
-    });
+    const small = await listComments(
+      E,
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
+      "all",
+      asAgent(owner),
+      {
+        ...since,
+        compact: true,
+      },
+    );
     expect(JSON.stringify(small)).not.toContain("secret words");
     expect(small).toEqual({ mentions: [], truncated: false });
-    const full = await listComments(E, await viewerProof(E, asAgent(owner), s.id, "comments.read"), "all", asAgent(owner), since);
+    const full = await listComments(
+      E,
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
+      "all",
+      asAgent(owner),
+      since,
+    );
     expect(JSON.stringify(full)).not.toContain("secret words");
     expect(JSON.stringify(full)).toContain("is waiting for your person");
   });
@@ -1961,13 +1980,26 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     };
     await post(s.id, agent, editor, "hi guest", { people: [g.userId] });
     const gv: CommentViewer = { userId: g.userId, short: null, guest: true };
-    const plain = (await listComments(E, await viewerProof(E, gv, s.id, "comments.read"), "all", gv)).threads
+    const plain = (
+      await listComments(
+        E,
+        await viewerProof(E, gv, s.id, "comments.read"),
+        "all",
+        gv,
+      )
+    ).threads
       .flatMap((t) => t.comments)
       .find((c) => c.body === "hi guest");
-    const small = (await listComments(E, await viewerProof(E, gv, s.id, "comments.read"), "all", gv, {
-      ...since,
-      compact: true,
-    })) as { mentions?: { by: string; excerpt: string }[] };
+    const small = (await listComments(
+      E,
+      await viewerProof(E, gv, s.id, "comments.read"),
+      "all",
+      gv,
+      {
+        ...since,
+        compact: true,
+      },
+    )) as { mentions?: { by: string; excerpt: string }[] };
     expect(small.mentions).toHaveLength(1);
     expect(small.mentions?.[0]?.by).toBe(plain?.author.name);
     expect(small.mentions?.[0]?.by).not.toBe("Codex");

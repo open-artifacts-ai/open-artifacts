@@ -36,7 +36,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       loadAccess: 1,
       publishTarget: 9,
       rankSql: 1,
-      readableTitles: 13,
       readsSharesSql: 2,
       requireAccess: 2,
       roleRankQuery: 8,

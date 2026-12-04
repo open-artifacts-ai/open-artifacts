@@ -357,13 +357,25 @@ describe("data write layers, one at a time", () => {
   it("MCP store: refuses without the tool policy", async () => {
     const id = await pub({ visibility: "public", dataWriters: "editors" });
     await expect(
-      store({ env, caller: requestCallerFor(asCaller(viewer)) }, id, "data.write"),
+      store(
+        { env, caller: requestCallerFor(asCaller(viewer)) },
+        id,
+        "data.write",
+      ),
     ).rejects.toSatisfy(isEditorsOnly);
     await expect(
-      store({ env, caller: requestCallerFor(asCaller(viewer)) }, id, "data.read"),
+      store(
+        { env, caller: requestCallerFor(asCaller(viewer)) },
+        id,
+        "data.read",
+      ),
     ).resolves.toBeDefined();
     await expect(
-      store({ env, caller: requestCallerFor(asCaller(owner)) }, id, "data.write"),
+      store(
+        { env, caller: requestCallerFor(asCaller(owner)) },
+        id,
+        "data.write",
+      ),
     ).resolves.toBeDefined();
   });
 });
