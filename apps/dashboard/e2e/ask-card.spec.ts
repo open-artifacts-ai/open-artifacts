@@ -47,12 +47,14 @@ for (const width of [1280, 800, 390]) {
             el.scrollHeight <= el.clientHeight,
         ),
       ).toBe(true);
-      await expect(comment.locator("[data-option]").last()).toHaveText(
-        "Something else…",
-      );
+      // #3796: only the decider gets "Something else…"; weighing in does not.
+      await expect(comment.locator("[data-own-words]")).toHaveCount(0);
       const mine = page
         .locator("[data-comment]")
         .filter({ hasText: "Which hero image goes on the launch post?" });
+      await expect(mine.locator("[data-option]").last()).toHaveText(
+        "Something else…",
+      );
       await expect(mine.locator("[data-ask-from]")).toContainText("asks you");
       await expect(mine.getByText("You decide")).toHaveCount(0);
       expect(

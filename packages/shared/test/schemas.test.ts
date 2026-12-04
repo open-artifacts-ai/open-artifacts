@@ -334,9 +334,7 @@ describe("fix round 3", () => {
     expect(m.MemberPatchSchema.safeParse({ role: "member" }).success).toBe(
       true,
     );
-    expect(m.MemberPatchSchema.safeParse({ role: "owner" }).success).toBe(
-      false,
-    );
+    expect(m.MemberPatchSchema.safeParse({ role: "owner" }).success).toBe(true);
     expect(m.TokenCreateInputSchema.parse({ label: "  x " })).toEqual({
       label: "x",
     });

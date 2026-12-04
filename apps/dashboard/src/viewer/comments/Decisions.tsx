@@ -1,17 +1,17 @@
 import { askPictureSummary, type CommentThread } from "@oa/shared";
-import { ArrowLeft, Check, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ShieldCheck } from "lucide-react";
 import {
-  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
 import { AuthorFace } from "./AuthorFace";
-import { SignoffSummary } from "./asks";
+import { needsMe } from "./askState";
 import { type Decision, weighIns } from "./decisionsModel";
 import { FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
@@ -154,17 +154,82 @@ function Row({
   all: readonly Decision[];
   onOpen: () => void;
 }) {
+  if (d.kind === "waiting") {
+    const handoff = d.ask.handoffs?.at(-1);
+    return (
+      <li data-decision={d.id} className="decision-row">
+        <button type="button" className="w-full text-left" onClick={onOpen}>
+          <span className="block text-[13px] text-muted-foreground">
+            {d.ask.question}
+          </span>
+          <strong>Waiting on you</strong>
+          {d.ask.role === "decide" && (
+            <span className="decision-tag deciding">You decide</span>
+          )}
+          <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
+            {handoff?.to.me && !handoff.takeBack && (
+              <>
+                <AuthorFace a={handoff.from} small />
+                Passed to you by {handoff.from.name}
+              </>
+            )}
+            <time dateTime={d.at}>{versionDate(d.at)}</time>
+          </span>
+        </button>
+      </li>
+    );
+  }
+  if (d.kind === "recorded")
+    return (
+      <li data-decision={d.id} className="decision-row">
+        <button type="button" className="w-full text-left" onClick={onOpen}>
+          <span className="block text-[13px] text-muted-foreground">
+            Recorded, no question asked
+          </span>
+          <strong>{d.comment.body}</strong>
+          <span className={`flex flex-wrap items-center gap-1 ${TXT} ${MUTED}`}>
+            <AuthorFace a={d.comment.author} small />
+            {d.comment.author.me ? "You" : d.comment.author.name} decided
+            <Pill>Recorded</Pill>
+            <time dateTime={d.at}>{versionDate(d.at)}</time>
+          </span>
+        </button>
+      </li>
+    );
   if (d.kind === "signoff")
     return (
-      <li data-decision={d.id} className="rounded-md border p-2">
-        <button type="button" onClick={onOpen} className="text-left">
-          <strong>{d.ask.question}</strong>
-          <SignoffSummary ask={d.ask} />
+      <li data-decision={d.id} className="decision-row">
+        <button type="button" onClick={onOpen} className="w-full text-left">
+          <span className="block text-[13px] text-muted-foreground">
+            {d.ask.question}
+          </span>
+          <strong>
+            {d.ask.signoffState === "split"
+              ? "Not decided"
+              : "Everyone is Ready"}
+          </strong>
+          {d.ask.signoffState === "split" && (
+            <span className="decision-tag split">Split</span>
+          )}
+          <span className="flex flex-wrap gap-2 text-[12.5px] text-muted-foreground">
+            {(["ready", "not_yet"] as const).map((choice) => {
+              const picks = d.ask.picks?.filter((p) => p.optionId === choice);
+              return picks?.length ? (
+                <span className="inline-flex items-center gap-1" key={choice}>
+                  {picks.map((p) => (
+                    <AuthorFace key={p.by.id ?? p.by.name} a={p.by} small />
+                  ))}
+                  {choice === "ready" ? "Ready" : "Not yet"}
+                </span>
+              ) : null;
+            })}
+            <time dateTime={d.at}>{versionDate(d.at)}</time>
+          </span>
           {d.ask.replacedBy && <span>Closed and re-asked</span>}
         </button>
       </li>
     );
-  const { ask, answer, comment, thread } = d;
+  const { ask, answer, thread } = d;
   const opt = ask.options.find((o) => o.id === optionIdOf(answer));
   const startingOption = ask.options.find(
     (o) => o.id === answer.startedFromOptionId,
@@ -201,7 +266,6 @@ function Row({
       </Pill>,
     );
   const by = answer.by;
-  // One " · " between every part of the meta line.
   const parts: { key: string; el: ReactNode }[] = [
     {
       key: "by",
@@ -254,16 +318,25 @@ function Row({
       ? [
           {
             key: "n",
-            el: <span data-weighed="">{w.n} weighed in</span>,
+            el: (
+              <span data-weighed="" className="inline-flex items-center gap-1">
+                {w.n <= 2 &&
+                  ask.picks
+                    ?.filter((p) => p.by.id !== by.id)
+                    .map((p) => (
+                      <AuthorFace key={p.by.id ?? p.by.name} a={p.by} small />
+                    ))}
+                <span>
+                  {w.n} weighed in
+                  {w.differed > 0 ? `, ${w.differed} differed` : ""}
+                </span>
+              </span>
+            ),
           },
         ]
       : []),
-    ...(w.differed > 0
-      ? [{ key: "d", el: <span>{w.differed} differed</span> }]
-      : []),
     ...(pictures ? [{ key: "pictures", el: <span>{pictures}</span> }] : []),
     { key: "at", el: <span>{versionDate(answer.at)}</span> },
-    { key: "asker", el: <span>Asked by {comment.author.name}</span> },
     ...(answer.was
       ? [
           {
@@ -281,7 +354,7 @@ function Row({
   return (
     <li
       data-decision={d.id}
-      className="relative flex flex-col gap-1 rounded-md border border-border p-3 hover:bg-muted/40"
+      className="decision-row flex flex-col hover:bg-muted/40"
     >
       {replaced && (
         // Its own link, above the row's stretched button: no link inside a button.
@@ -309,13 +382,12 @@ function Row({
           )}
         </span>
       )}
-      <p className={`m-0 ${TXT} ${MUTED} break-words`}>{ask.question}</p>
+      <p className={`m-0 text-[13px] ${MUTED} break-words`}>{ask.question}</p>
       <button
         type="button"
         onClick={onOpen}
         className={`flex cursor-pointer items-start gap-1.5 border-0 bg-transparent p-0 text-left font-semibold text-foreground after:absolute after:inset-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] ${CTXT}`}
       >
-        <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <span
           className={`min-w-0 whitespace-pre-wrap break-words ${replaced ? "line-through" : ""}`}
         >
@@ -326,11 +398,8 @@ function Row({
         data-decision-meta=""
         className={`m-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 ${TXT} ${MUTED}`}
       >
-        {parts.map((part, i) => (
-          <Fragment key={part.key}>
-            {i > 0 && <span aria-hidden="true">{" · "}</span>}
-            {part.el}
-          </Fragment>
+        {parts.map((part) => (
+          <span key={part.key}>{part.el} </span>
         ))}
       </p>
       {chips.length > 0 && (
@@ -382,6 +451,26 @@ export function DecisionsView({
       ?.focus({ preventScroll: true });
   }, [open]);
   const all = api.decisions;
+  const [filter, setFilter] = useState<"All" | "Waiting on me" | "Split">(
+    "All",
+  );
+  const openRow = (id: string, thread: CommentThread) => {
+    const s = scroller(root.current);
+    saved.current = s ? s.scrollTop : null;
+    lastRow.current = id;
+    api.setOpenDecision(thread.id);
+  };
+  const groups = {
+    All: all,
+    "Waiting on me": all.filter(
+      (d) =>
+        d.kind === "waiting" ||
+        (d.kind === "signoff" && !d.ask.closed && needsMe(d.ask)),
+    ),
+    Split: all.filter(
+      (d) => d.kind === "signoff" && d.ask.signoffState === "split",
+    ),
+  };
   const gone = api.openDecision !== null && !open;
   // The thread is gone (deleted elsewhere): back to the list.
   useEffect(() => {
@@ -414,22 +503,27 @@ export function DecisionsView({
       </div>
     );
   return (
-    <div ref={root}>
-      <ul
-        aria-label="Decisions"
-        className="m-0 flex list-none flex-col gap-3 p-0"
-      >
-        {all.map((d) => (
+    <div ref={root} className="rounded-xl border bg-card">
+      <div className="decision-filters">
+        {(["All", "Waiting on me", "Split"] as const).map((label) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={filter === label}
+            onClick={() => setFilter(label)}
+          >
+            {label}
+            {label !== "All" && ` ${groups[label].length}`}
+          </button>
+        ))}
+      </div>
+      <ul aria-label="Decisions" className="m-0 flex list-none flex-col p-0">
+        {groups[filter].map((d) => (
           <Row
             key={d.id}
             d={d}
             all={all}
-            onOpen={() => {
-              const s = scroller(root.current);
-              saved.current = s ? s.scrollTop : null;
-              lastRow.current = d.id;
-              api.setOpenDecision(d.thread.id);
-            }}
+            onOpen={() => openRow(d.id, d.thread)}
           />
         ))}
       </ul>

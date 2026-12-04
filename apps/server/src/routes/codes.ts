@@ -28,6 +28,12 @@ import {
 } from "../auth/codes.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
 import { safeNext } from "../auth/oidc.js";
+import {
+  isLinkOnlyProvider,
+  providerGeneration,
+  providerGenerationKey,
+} from "../auth/provider-sessions.js";
+import type { VerifiedIdentity } from "../auth/providers/types.js";
 import { sessionCookie, signSession } from "../auth/session.js";
 import { requireTurnstile } from "../auth/turnstile.js";
 import { stmt } from "../db/stmt.js";
@@ -35,6 +41,7 @@ import { ApiError, appOrigin, errorJson } from "../http/errors.js";
 import { type AppEnv, CSRF_HEADER, execCtx } from "../http/middleware.js";
 import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { inviteAcceptAudit, signInAudit } from "../services/audit.js";
+import { directoryAllowsLinkedSignIn } from "../services/directory.js";
 import { codeEligibility, linkEligibility } from "../services/identity.js";
 import { HOSTED_FIELDS, hostedFields } from "../services/members.js";
 import {
@@ -109,6 +116,7 @@ const linkBinding = async (c: Context<AppEnv>, l: { p: string; s: string }) =>
  */
 type Link = { ek: string; ee: string; exp: number; k: "gl" };
 type LinkValue = {
+  generation?: string;
   s: string;
   e: string;
   h: string | null;
@@ -229,26 +237,27 @@ async function readPending(c: Context<AppEnv>): Promise<Pending | null> {
  */
 export async function linkSetCookie(
   c: Context<AppEnv>,
-  v: {
-    sub: string;
-    email: string;
-    hd: string | null;
-    name: string | null;
-    provider?: LinkProvider;
-  },
+  v: VerifiedIdentity,
 ): Promise<string | null> {
   const cfg = authConfig(c.env);
-  if (!cfg.emailCodes) return null;
+  if (!cfg.emailCodes || v.provider === "access" || v.emailVerified !== true)
+    return null;
   const email = normalizeEmail(v.email);
   if (!email) return null;
   try {
+    const generation =
+      v.provider === "google"
+        ? null
+        : await providerGeneration(c.env, v.provider);
+    if (v.provider !== "google" && !generation) return null;
     const ek = await emailKey(c.env, email);
     const body: LinkValue = {
-      s: v.sub,
+      s: v.subject,
+      ...(generation ? { generation } : {}),
       e: email,
-      h: v.hd,
+      h: v.provider === "google" ? (v.hd ?? v.tenant) : null,
       n: v.name,
-      p: v.provider ?? "google",
+      p: v.provider,
     };
     const p: Link = {
       ek,
@@ -302,10 +311,17 @@ async function readLink(c: Context<AppEnv>): Promise<LinkValue | null> {
       !LINK_PROVIDERS.includes(provider as LinkProvider)
     )
       return null;
+    if (
+      isLinkOnlyProvider(provider) &&
+      (typeof out.generation !== "string" ||
+        out.generation !== (await providerGeneration(c.env, provider)))
+    )
+      return null;
     // The sealed address must be the one this key was made for.
     if (p.ek !== (await emailKey(c.env, out.e))) return null;
     return {
       s: out.s,
+      generation: out.generation,
       e: out.e,
       h: typeof out.h === "string" ? out.h : null,
       n: typeof out.n === "string" ? out.n : null,
@@ -437,37 +453,75 @@ async function verifyLink(
     if (elig.kind === "none" || elig.userId === null) return null;
   }
   const now = Date.now();
-  // invite.accept goes first: it reads last_seen_at while still null, and the
-  // link statements set it (as admit does).
-  const results = await c.env.DB.batch<{
-    id: string;
-    status: string;
-    subject: string | null;
-  }>([
-    inviteAcceptAudit(c.env, elig.userId),
-    ...identityLinkStmts(c.env, {
-      provider: link.p,
-      email,
-      name: link.n,
-      role: elig.kind === "guest" ? "guest" : "member",
-      subject: link.s,
-      tenant: "",
-      now,
-    }),
-  ]);
-  const linked = results[3]?.results[0];
-  if (linked?.status !== "active" || linked.subject !== link.s) return null;
-  const row = await getUserWithEpoch(c.env, linked.id);
+  if (link.p === "google") {
+    const results = await c.env.DB.batch<{
+      id: string;
+      status: string;
+      subject: string | null;
+    }>([
+      inviteAcceptAudit(c.env, elig.userId),
+      ...identityLinkStmts(c.env, {
+        provider: link.p,
+        email,
+        name: link.n,
+        role: elig.kind === "guest" ? "guest" : "member",
+        subject: link.s,
+        tenant: "",
+        now,
+      }),
+    ]);
+    const linked = results[3]?.results[0];
+    if (
+      linked?.status !== "active" ||
+      linked.id !== elig.userId ||
+      linked.subject !== link.s
+    )
+      return null;
+  } else {
+    const generation = link.generation;
+    const candidate = await getUserWithEpoch(c.env, elig.userId);
+    if (
+      !generation ||
+      !candidate ||
+      !(await directoryAllowsLinkedSignIn(c.env, candidate.user))
+    )
+      return null;
+    // Bind to the checked row and generation in the write itself. A conflict
+    // returns no row and writes no invitation or sign-in side effects.
+    const added = await stmt(
+      c.env.DB,
+      `insert into identities(provider, subject, tenant, user_id, created_at)
+      select ?1, ?2, '', id, ?3 from users where id=?4 and email=?5 and status='active'
+      and session_epoch=?6 and exists(select 1 from settings where key=?7 and value=?8)
+      on conflict do nothing returning user_id`,
+    )
+      .bind(
+        link.p,
+        link.s,
+        now,
+        elig.userId,
+        email,
+        candidate.sessionEpoch,
+        providerGenerationKey(link.p),
+        generation,
+      )
+      .first();
+    if (!added) return null;
+  }
+  const row = await getUserWithEpoch(c.env, elig.userId);
   if (!row || row.user.email.toLowerCase() !== email) return null;
   const user: Member = row.user;
   const sess = await signSession(c.env, user.id, now, {
     provider: link.p,
+    linkGeneration: link.generation,
+    maxAgeS: elig.kind === "guest" ? GUEST_MAX_AGE_S : undefined,
     epoch: row.sessionEpoch,
-    ...(link.h ? { hd: link.h } : {}),
+    ...(link.p === "google" && link.h ? { hd: link.h } : {}),
     // A code was just typed: a forced re-authentication, as a code login is.
     authAt: now,
   });
   const out = await c.env.DB.batch([
+    ...(link.p === "google" ? [] : [inviteAcceptAudit(c.env, user.id)]),
     stmt(c.env.DB, "update users set last_seen_at = ?1 where id = ?2").bind(
       now,
       user.id,
@@ -483,14 +537,21 @@ async function verifyLink(
     next: p.next,
     user: hostedFields(
       user,
-      out[2]?.results[0] as Parameters<typeof hostedFields>[1],
+      out.at(-1)?.results[0] as Parameters<typeof hostedFields>[1],
     ),
     readOnly: cap !== null,
   });
   res.headers.append("set-cookie", clearPending(c));
   res.headers.append("set-cookie", clearLink(c));
   if (forgetOtp) await forgetOtp(c.env, email, p.ek);
-  res.headers.append("set-cookie", sessionCookie(sess, c.env));
+  res.headers.append(
+    "set-cookie",
+    sessionCookie(
+      sess,
+      c.env,
+      elig.kind === "guest" ? GUEST_MAX_AGE_S : undefined,
+    ),
+  );
   res.headers.set("cache-control", "no-store");
   return res;
 }

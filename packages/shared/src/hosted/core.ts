@@ -29,8 +29,13 @@ export type MySpace = z.infer<typeof MySpaceSchema>;
 export const MemberStatusSchema = z.enum(["active", "suspended", "removed"]);
 export type MemberStatus = z.infer<typeof MemberStatusSchema>;
 
-/** Linked sign-in identities (Member.identities); admins may reset "google". */
-export const IdentityProviderSchema = z.enum(["google"]);
+/** Linked sign-in identities (Member.identities); admins may reset a specific provider. */
+export const IdentityProviderSchema = z.enum([
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+]);
 export type IdentityProvider = z.infer<typeof IdentityProviderSchema>;
 
 /** A directory group, keyed by Google's stable group id (never the email). */
@@ -369,6 +374,8 @@ export const ArtifactCanSchema = z.object({
   dataWrite: z.boolean(),
   /** #682: may comment (absent: the shell derives it from who is viewing). */
   comment: z.boolean().optional(),
+  /** #3825: may write in the page's chat (same access check as comment, but not its comments switch; false for guests). Absent on older servers. */
+  chat: z.boolean().optional(),
 });
 export type ArtifactCan = z.infer<typeof ArtifactCanSchema>;
 
