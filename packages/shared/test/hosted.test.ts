@@ -772,6 +772,13 @@ describe("hosted contract schemas", () => {
     expect(
       HealthzSchema.parse({ ok: true, plan: "free", version: "1" }),
     ).toBeTruthy();
+    const healthz = { ok: true, plan: "free", version: "1" } as const;
+    expect(HealthzSchema.parse({ ...healthz, recall: "hybrid" }).recall).toBe(
+      "hybrid",
+    );
+    expect(() =>
+      HealthzSchema.parse({ ...healthz, recall: "bogus" }),
+    ).toThrow();
   });
 
   it("round-trips the hosted shapes", () => {

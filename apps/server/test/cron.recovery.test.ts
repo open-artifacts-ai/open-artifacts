@@ -50,8 +50,8 @@ const fire = async (cron: string, t: number, e: Env = env as Env) => {
   await c.drain();
   return c.pending.length;
 };
-// Sweep and run-version fan-out each register one task.
-const tickTasks = 2;
+// Sweep, word embedding and run-version fan-out each register one task.
+const tickTasks = 3;
 const tick = (t: number) => fire(RECOVERY_CRON, t);
 const daily = (t: number, e?: Env) => fire(DAILY_CRON, t, e);
 

@@ -310,8 +310,8 @@ describe("sweepLostIndexJobs", () => {
         c.ctx as unknown as ExecutionContext,
       ),
     ).resolves.toBeUndefined();
-    // The sweep and run-version fan-out each register one task.
-    expect(c.pending).toHaveLength(2);
+    // The sweep, word embedding and run-version fan-out each register one task.
+    expect(c.pending).toHaveLength(3);
     await c.drain();
     expect(sweepLog(spy)).toMatchObject([{ mode: "tick" }]);
     expect(await pending(id)).toMatchObject({ version: 1 });
