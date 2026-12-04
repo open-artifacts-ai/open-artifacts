@@ -49,6 +49,11 @@ export function setCachedAskSlots(
 }
 
 /** Drops cached slot responses for `artifactId` (either as showing page or as a home page). */
+/** Drops every cached list (a folder trash touches many pages; the cache lives 5 seconds). */
+export function invalidateAskSlotsCacheAll(): void {
+  slotCache.clear();
+}
+
 export function invalidateAskSlotsCache(artifactId: string): void {
   for (const [k, entry] of slotCache) {
     if (

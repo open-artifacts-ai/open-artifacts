@@ -1,0 +1,358 @@
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { type Member, newId } from "@oa/shared";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { getDb } from "../src/db/client.js";
+import { artifacts } from "../src/db/schema.js";
+import type { Env } from "../src/env.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import type { UserPresence } from "../src/runtime/presence.js";
+import {
+  closeRuntimeSockets,
+  closeRuntimeTargets,
+  MAX_CLOSE,
+  revokeUserLiveResult,
+} from "../src/runtime/revoke.js";
+import {
+  DRAIN_RETRY_MS,
+  DRAIN_TARGETS,
+  drainRevokeOutbox,
+  PENDING_MAX_AGE_MS,
+  REVOKE_DRAINER,
+  requestDrainer,
+  revokeOutboxBackstop,
+} from "../src/runtime/revoke-outbox.js";
+import { makeFolder, trashFolder } from "../src/services/folders.js";
+import { getUser } from "../src/services/users.js";
+import { login } from "./helpers.js";
+
+// #1499 slice 1, stage C: "Revocation" of the share-row contract. A write that
+// shrinks access leaves who and what to close in revoke_outbox, in its own
+// batch before it mutates; the request drains after the commit; the drainer
+// DO's alarm (set before the batch, guarded by a pending marker) drains one
+// budget per run; only acknowledged entries are deleted; the daily cron is the
+// backstop.
+
+const tag = newId().slice(0, 6).toLowerCase();
+const db = () => getDb(env);
+
+let own: Member;
+const drainerStub = () => {
+  const ns = env.USER_PRESENCE;
+  if (!ns) throw new Error("USER_PRESENCE unbound");
+  return ns.get(
+    ns.idFromName(REVOKE_DRAINER),
+  ) as unknown as DurableObjectStub<UserPresence>;
+};
+const inDrainer = <T>(cb: (p: UserPresence) => T | Promise<T>) =>
+  runInDurableObject(drainerStub(), cb);
+/** The runtime must not fire an alarm on its own mid-test. */
+const FAR = () => Date.now() + 3_600_000;
+
+const outboxCount = async () =>
+  (
+    await env.DB.prepare("select count(*) n from revoke_outbox").first<{
+      n: number;
+    }>()
+  )?.n ?? 0;
+
+async function mkPages(
+  n: number,
+  folderId: string | null = null,
+): Promise<string[]> {
+  const ids = Array.from({ length: n }, () => newId());
+  const now = Date.now();
+  for (const id of ids)
+    await db().insert(artifacts).values({
+      id,
+      ownerId: own.id,
+      spaceId: own.id,
+      folderId,
+      title: id,
+      format: "html",
+      visibility: "private",
+      createdAt: now,
+      updatedAt: now,
+    });
+  return ids;
+}
+async function addEntries(
+  kind: "user" | "artifact",
+  targets: string[],
+  reason = "folder_trash",
+  createdAt = Date.now(),
+) {
+  for (const t of targets)
+    await env.DB.prepare(
+      "insert into revoke_outbox (id, kind, target_id, reason, created_at) values (?, ?, ?, ?, ?)",
+    )
+      .bind(newId(), kind, t, reason, createdAt)
+      .run();
+}
+const clearOutbox = () => env.DB.prepare("delete from revoke_outbox").run();
+const closedAt = (id: string) =>
+  runInDurableObject(
+    runtimeStub(env, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+    (o) => o.accessChangedAt(),
+  );
+const held = () => {
+  const jobs: Promise<unknown>[] = [];
+  return {
+    ctx: { waitUntil: (p: Promise<unknown>) => void jobs.push(p) },
+    run: () => Promise.all(jobs),
+  };
+};
+
+beforeAll(async () => {
+  const { userId } = await login(`own-${tag}@x.com`);
+  own = (await getUser(env, userId)) as Member;
+});
+afterEach(async () => {
+  await clearOutbox();
+  vi.restoreAllMocks();
+});
+
+describe("close helpers return a result per target", () => {
+  it("closeRuntimeTargets lists each target; closeRuntimeSockets logs a truncation past MAX_CLOSE", async () => {
+    const ids = [newId(), newId()];
+    const rs = await closeRuntimeTargets(env, ids, "x");
+    expect(rs).toEqual(ids.map((id) => ({ id, ok: true })));
+    expect(await closedAt(ids[0] as string)).not.toBeNull();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const many = Array.from({ length: MAX_CLOSE + 3 }, () => newId());
+    expect(await closeRuntimeTargets(env, many, "x")).toHaveLength(MAX_CLOSE);
+    await closeRuntimeSockets(env, many, "x");
+    const alerts = warn.mock.calls.filter((c) =>
+      String(c[0]).includes("close_sockets_truncated"),
+    );
+    expect(alerts.length).toBe(2);
+    expect(JSON.parse(String(alerts[0]?.[0]))).toMatchObject({
+      evt: "close_sockets_truncated",
+      total: MAX_CLOSE + 3,
+      cap: MAX_CLOSE,
+    });
+  });
+
+  it("revokeUserLiveResult is ok when the presence DO acknowledged, not ok without the binding", async () => {
+    expect(await revokeUserLiveResult(env, own.id, "x")).toEqual({
+      id: own.id,
+      ok: true,
+    });
+    const noPresence = {
+      ...(env as object),
+      USER_PRESENCE: undefined,
+    } as unknown as Env;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await revokeUserLiveResult(noPresence, own.id, "x")).toEqual({
+      id: own.id,
+      ok: false,
+    });
+  });
+});
+
+describe("the outbox and its drain", () => {
+  it("a folder trash leaves the pages in the outbox in its own batch; the request's drain closes them and deletes them", async () => {
+    const f = await makeFolder(env, own, { name: `Drain ${newId()}` });
+    const ids = await mkPages(3, f.id);
+    const real = requestDrainer.run;
+    let go: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      go = r;
+    });
+    // The request's drain is held back, to see what the batch itself wrote.
+    requestDrainer.run = async (e) => {
+      await gate;
+      return real(e);
+    };
+    onTestFinished(() => {
+      requestDrainer.run = real;
+    });
+    const h = held();
+    await trashFolder(env, own, f.id, h.ctx);
+    // Captured by the batch; the drain waits in waitUntil.
+    const rows = await env.DB.prepare(
+      "select kind, reason from revoke_outbox where target_id in (select value from json_each(?))",
+    )
+      .bind(JSON.stringify(ids))
+      .all<{ kind: string; reason: string }>();
+    expect(rows.results).toHaveLength(3);
+    expect(new Set(rows.results.map((r) => `${r.kind}:${r.reason}`))).toEqual(
+      new Set(["artifact:folder_trash"]),
+    );
+    for (const id of ids) expect(await closedAt(id)).toBeNull();
+    go();
+    await h.run();
+    for (const id of ids) expect(await closedAt(id)).not.toBeNull();
+    expect(
+      await env.DB.prepare(
+        "select count(*) n from revoke_outbox where target_id in (select value from json_each(?))",
+      )
+        .bind(JSON.stringify(ids))
+        .first<{ n: number }>(),
+    ).toEqual({ n: 0 });
+  });
+
+  it("with the request's drain dead, the alarm set before the batch closes the sockets", async () => {
+    const f = await makeFolder(env, own, { name: `Alarm ${newId()}` });
+    const ids = await mkPages(2, f.id);
+    await inDrainer(async (p) => {
+      p.now = FAR;
+    });
+    // The request dies after the commit: its drain never runs.
+    const real = requestDrainer.run;
+    requestDrainer.run = async () => ({
+      closed: 0,
+      failed: 0,
+      remaining: true,
+    });
+    onTestFinished(() => {
+      requestDrainer.run = real;
+    });
+    await trashFolder(env, own, f.id, { waitUntil: () => {} });
+    // The marker is gone (the batch finished) and an alarm is waiting.
+    expect(await inDrainer((p) => p.pendingWrites())).toEqual([]);
+    expect(
+      await runInDurableObject(drainerStub(), (_p, state) =>
+        state.storage.getAlarm(),
+      ),
+    ).not.toBeNull();
+    for (const id of ids) expect(await closedAt(id)).toBeNull();
+    expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+    for (const id of ids) expect(await closedAt(id)).not.toBeNull();
+    expect(await outboxCount()).toBe(0);
+  });
+
+  it("an alarm that fires before the batch commits keeps the marker and drains after the request dies (early alarm, lost request)", async () => {
+    const t0 = Date.now();
+    await inDrainer(async (p) => {
+      p.now = () => t0;
+      await p.markPending("w-early");
+    });
+    // The alarm fires with an empty outbox and a fresh marker: it re-arms.
+    expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+    const next = await runInDurableObject(drainerStub(), (_p, s) =>
+      s.storage.getAlarm(),
+    );
+    expect(next).not.toBeNull();
+    expect(await inDrainer((p) => p.pendingWrites())).toHaveLength(1);
+    // The batch commits, the request dies before it clears or drains.
+    const [page] = await mkPages(1);
+    await addEntries("artifact", [page as string]);
+    expect(await closedAt(page as string)).toBeNull();
+    expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+    expect(await closedAt(page as string)).not.toBeNull();
+    expect(await outboxCount()).toBe(0);
+    // The marker stays while it is young, so the drainer keeps watching ...
+    expect(
+      await runInDurableObject(drainerStub(), (_p, s) => s.storage.getAlarm()),
+    ).not.toBeNull();
+    // ... and a marker past its 10 minutes is cleared after one last drain.
+    await inDrainer(async (p) => {
+      p.now = () => t0 + PENDING_MAX_AGE_MS + 1;
+    });
+    expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+    expect(await inDrainer((p) => p.pendingWrites())).toEqual([]);
+    expect(
+      await runInDurableObject(drainerStub(), (_p, s) => s.storage.getAlarm()),
+    ).toBeNull();
+  });
+
+  it("a backlog of three budgets drains in three alarm runs", async () => {
+    const budget = DRAIN_TARGETS.free; // the test env is not on a paid plan
+    const pages = await mkPages(budget * 2 + 5);
+    await addEntries("artifact", pages);
+    await inDrainer(async (p) => {
+      p.now = FAR;
+      await p.markPending("w-backlog");
+      await p.clearPending("w-backlog");
+    });
+    const left: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      expect(await runDurableObjectAlarm(drainerStub())).toBe(true);
+      left.push(await outboxCount());
+    }
+    expect(left).toEqual([budget + 5, 5, 0]);
+    // Empty and no marker: nothing re-armed it.
+    expect(
+      await runInDurableObject(drainerStub(), (_p, s) => s.storage.getAlarm()),
+    ).toBeNull();
+    for (const id of pages) expect(await closedAt(id)).not.toBeNull();
+  });
+
+  it("only acknowledged entries are deleted; a failed close stays with attempts + 1", async () => {
+    const [page] = await mkPages(1);
+    await addEntries("artifact", [page as string]);
+    await addEntries("user", [own.id]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // Without the presence binding the user's close cannot be acknowledged.
+    const noPresence = {
+      ...(env as object),
+      USER_PRESENCE: undefined,
+    } as unknown as Env;
+    const r = await drainRevokeOutbox(noPresence);
+    expect(r).toMatchObject({ closed: 1, failed: 1, remaining: true });
+    const rows = await env.DB.prepare(
+      "select kind, target_id as t, attempts from revoke_outbox",
+    ).all<{ kind: string; t: string; attempts: number }>();
+    expect(rows.results).toEqual([{ kind: "user", t: own.id, attempts: 1 }]);
+    // With the binding the retry is acknowledged and the entry goes.
+    expect(await drainRevokeOutbox(env)).toMatchObject({
+      closed: 1,
+      failed: 0,
+      remaining: false,
+    });
+    expect(await outboxCount()).toBe(0);
+  });
+
+  it("the daily backstop drains and alerts on an entry older than 10 minutes that survives", async () => {
+    const [page] = await mkPages(1);
+    const old = Date.now() - 11 * 60_000;
+    await addEntries("artifact", [page as string], "folder_trash", old);
+    await addEntries("user", [own.id], "folder_unshare", old);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const noPresence = {
+      ...(env as object),
+      USER_PRESENCE: undefined,
+    } as unknown as Env;
+    // The user entry cannot be closed: the page one drains, the user one is stale.
+    expect(await revokeOutboxBackstop(noPresence, Date.now())).toBe(1);
+    const alert = warn.mock.calls
+      .map((c) => String(c[0]))
+      .find((c) => c.includes("revoke_outbox_stale"));
+    expect(JSON.parse(alert ?? "{}")).toMatchObject({
+      evt: "revoke_outbox_stale",
+      count: 1,
+    });
+    // A healthy drainer empties it, with no alert.
+    warn.mockClear();
+    expect(await revokeOutboxBackstop(env, Date.now())).toBe(0);
+    expect(
+      warn.mock.calls.some((c) => String(c[0]).includes("revoke_outbox_stale")),
+    ).toBe(false);
+  });
+
+  it("the drainer name is no user's: it refuses a user's calls", async () => {
+    await expect(inDrainer((p) => p.touch("a", Date.now()))).rejects.toThrow();
+    await expect(inDrainer((p) => p.closeAll("x"))).rejects.toThrow();
+    const ns = env.USER_PRESENCE;
+    const other = ns?.get(
+      ns.idFromName(`u-${newId()}`),
+    ) as unknown as DurableObjectStub<UserPresence>;
+    await expect(
+      runInDurableObject(other, (p) => p.markPending("w")),
+    ).rejects.toThrow();
+  });
+
+  it("the retry delay is 30 seconds", () => {
+    expect(DRAIN_RETRY_MS).toBe(30_000);
+  });
+});
