@@ -146,3 +146,26 @@ test("the Comments button keeps its name and behavior beside the Chat button", a
   await comments.click();
   await expect(comments).toHaveAttribute("aria-expanded", "false");
 });
+
+for (const width of [1280, 390]) {
+  test(`the Chat label sits in the title bar without the mock strip's divider or extra height at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(PAGE);
+    const strip = page.locator("[data-chat-strip]");
+    await expect(strip).toBeVisible();
+    const border = await strip.evaluate(
+      (n) => getComputedStyle(n).borderBottomWidth,
+    );
+    expect(border).toBe("0px");
+    const comments = page.getByRole("button", { name: /^Comments/ }).first();
+    const [s, c] = await Promise.all([
+      strip.boundingBox(),
+      comments.boundingBox(),
+    ]);
+    expect(s).not.toBeNull();
+    expect(c).not.toBeNull();
+    expect(s?.height ?? 99).toBeLessThanOrEqual(c?.height ?? 0);
+  });
+}

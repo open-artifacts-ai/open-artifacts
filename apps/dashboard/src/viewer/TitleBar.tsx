@@ -737,11 +737,8 @@ export function TitleBar({
           </ShButton>
         )}
         {comments?.chat && !comments.chatOnly && !comments.selecting && (
-          <span
-            className="oa-chat-bar"
-            style={{ justifyContent: "flex-start", gap: 6 }}
-          >
-            {/* The mock's right part, "Comments · <b>Chat with X</b>": the Comments button stands for the first word; the dot is plain text. */}
+          <span className="inline-flex items-center gap-1.5" data-chat-strip="">
+            {/* The mock's right part, "Comments · <b>Chat with X</b>": the Comments button stands for the first word; the dot is plain text. The mock's .top is the whole header strip, so the product's own bar keeps its spacing and this span adds none. */}
             <span aria-hidden="true"> · </span>
             <ShButton
               variant="outline"
