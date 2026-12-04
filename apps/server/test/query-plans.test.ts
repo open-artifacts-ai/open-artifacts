@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { type ListQuery, type Member, newId } from "@oa/shared";
 import { sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
+import { accessQuery } from "../src/auth/authz.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts } from "../src/db/schema.js";
 import { encodeCursor, listQuery } from "../src/services/artifacts.js";
@@ -43,6 +44,9 @@ const OWNER = "artifacts_owner_updated_live_idx";
 const SPACE = "artifacts_space_live_idx";
 const VIS = "artifacts_visibility_updated_live_idx";
 const TRASH = "artifacts_owner_deleted_idx";
+/** A share_rows row by its whole unique key (kind, id, grantee kind, grantee). */
+const SR_BY_KEY =
+  "SEARCH sr USING INDEX share_rows_key \\(resource_kind=\\? AND resource_id=\\? AND grantee_kind=\\? AND grantee_id=\\?\\)";
 const s = (...parts: string[]) => new RegExp(parts.join("[\\s\\S]*"));
 /** The spaces branches: role rows, then allMembersRole and Every-space spaces. */
 const SPACES = [
@@ -131,6 +135,41 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
     q: () => searchQuery(env, user(), '"hello"', 0, 25).toSQL(),
     plan: s("SEARCH artifacts USING INTEGER PRIMARY KEY"),
   },
+  // #1499: the folder branch is uncorrelated and walks the closure by its
+  // ancestor index: the grantee index for the caller's rows, the folder_live
+  // partial index for the pages (the scan checks below fail on a table scan).
+  "list shared reaches pages through folder rows": {
+    q: () => list({ scope: "shared" }),
+    plan: s(
+      "MULTI-INDEX OR",
+      "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1",
+      "SEARCH artifacts USING INDEX artifacts_folder_live",
+      "SEARCH sr USING (COVERING )?INDEX share_rows_grantee",
+      "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+    ),
+    // Folders are reached by primary key, never by walking a whole space.
+    not: /SEARCH (pf|f) USING INDEX folders_(sibling_name_live|space_deleted|parent_live)/,
+  },
+  "list all reaches pages through folder rows": {
+    q: () => list({ scope: "all" }),
+    plan: s("SEARCH artifacts USING INDEX artifacts_folder_live"),
+  },
+  "search walks up through folder rows per returned row": {
+    q: () => searchQuery(env, user(), '"hello"', 0, 25).toSQL(),
+    plan: s(
+      "SEARCH artifacts USING INTEGER PRIMARY KEY",
+      "SEARCH fp USING PRIMARY KEY \\(folder_id=\\?",
+      SR_BY_KEY,
+    ),
+  },
+  "accessQuery walks up from the page's folder": {
+    q: () => accessQuery(env, user(), newId()).toSQL(),
+    plan: s(
+      "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1",
+      "SEARCH fp USING PRIMARY KEY \\(folder_id=\\?",
+      SR_BY_KEY,
+    ),
+  },
   "purge cron": {
     q: () => ({
       sql: `select id, rowid as rid, purge_attempts as attempts from artifacts
@@ -176,6 +215,10 @@ describe("artifacts query plans (#248)", () => {
       const p = await plan(q());
       // A bare "SCAN artifacts" (or its alias a) reads the whole table.
       expect(p).not.toMatch(/^SCAN (artifacts|a)$/m);
+      // #1499: the share rows and the closure are only ever searched by key:
+      // never scanned, and never a share_rows search keyed on resource_kind alone.
+      expect(p).not.toMatch(/SCAN (share_rows|folder_paths|sr|fp)\b/);
+      expect(p).not.toMatch(/share_rows[^\n]*\(resource_kind=\?\)\s*$/m);
       expect(p).toMatch(want);
       if (not) expect(p).not.toMatch(not);
     });

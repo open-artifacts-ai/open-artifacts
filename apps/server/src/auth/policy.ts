@@ -154,10 +154,26 @@ export type CanCtx = {
    * to editor level and up (fail closed).
    */
   dataWriters?: DataWriters;
-  /** Direct page grant, independent of any space role. */
+  /**
+   * The merged page grant, independent of any space role: the highest word
+   * over the page's own share and the rows on the folders above it
+   * (grants.ts). Absent = not read: comments.write then fails closed.
+   */
   shareRole?: DecisionInput["shareRole"];
+  /**
+   * True when any grant path's word is `commenter` (the page's own row or a
+   * folder row). A capped guest comments and writes live data through it. When
+   * absent it reads as `shareRole === "commenter"`.
+   */
+  commenterPath?: boolean;
   /** A space, team or public grant independently lets this caller comment. */
   inheritedCommentAccess?: boolean;
+  /**
+   * The page sits in a sealed folder (memory, #1218): it is never shared,
+   * made team or public, moved out, copied out or transferred. Absent reads
+   * as not sealed: every builder that has an Access sets it (accessCtx).
+   */
+  sealed?: boolean;
   /** Viewer-only first thumbnail: via a share or team access, and none stored yet. */
   firstThumbnail?: boolean;
   /**
@@ -238,6 +254,36 @@ const VIEW_ONLY_REFUSED: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "data.seed",
 ]);
 
+/**
+ * What a sealed folder's pages refuse for everyone, owner included: sharing
+ * (share, unshare), visibility, and every way out (move, copy, transfer).
+ * Reading, editing, new versions, restoring a version, trashing the single
+ * page and undeleting it stay with the owner.
+ */
+export const SEALED_REFUSED: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
+  "share",
+  "unshare",
+  "visibility",
+  "move",
+  "transfer",
+  "copy",
+]);
+
+/**
+ * Whether only the sealed folder stops `action` (the caller could take it on
+ * a page outside one): the handler answers 403 sealed_folder, never a 404,
+ * because the caller is already shown to hold access.
+ */
+export const sealedRefuses = (
+  level: AccessLevel | null,
+  action: PolicyAction,
+  ctx: CanCtx,
+): boolean =>
+  ctx.sealed === true &&
+  SEALED_REFUSED.has(action) &&
+  !can(level, action, ctx) &&
+  can(level, action, { ...ctx, sealed: false });
+
 /** Whether the instance's plan lock refuses `action` (reads never). */
 export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
   if (!ctx.plan || READ.has(action)) return false;
@@ -268,6 +314,11 @@ export const isTeamRole = (role: Role): boolean => TEAM_ROLES.includes(role);
  */
 export const promotedRole = (role: Role): Role =>
   role === "guest" ? "member" : role;
+
+/** Whether a capped guest holds a Commenter grant on some path (any path, not the highest word). */
+export const commenterPathOf = (
+  ctx: Pick<CanCtx, "shareRole" | "commenterPath">,
+): boolean => ctx.commenterPath ?? ctx.shareRole === "commenter";
 
 /** A share role that adds comments for a guest (a "commenter" share). */
 export const isCommenterRole = (role: string): boolean => role === "commenter";
@@ -416,6 +467,7 @@ export function can(
 ): boolean {
   if (!level) return false;
   if (planRefuses(action, ctx)) return false;
+  if (ctx.sealed === true && SEALED_REFUSED.has(action)) return false;
   const capped = ctx.cap != null;
   const full = !capped && (level === "manager" || level === "owner");
   if (READ.has(action)) return true;
@@ -423,12 +475,12 @@ export function can(
     case "anonId":
       return ctx.anonymous === true && ctx.dataWriters === "viewers";
     case "data.write":
-      // A guest cap writes only with a commenter share, and only where the
-      // page lets viewers write.
+      // A guest cap writes only with a commenter grant on some path, and
+      // only where the page lets viewers write.
       if (capped)
         return (
           ctx.cap === "guest" &&
-          ctx.shareRole === "commenter" &&
+          commenterPathOf(ctx) &&
           ctx.dataWriters === "viewers" &&
           !ctx.anonymous
         );
@@ -437,12 +489,17 @@ export function can(
       // Anonymous callers only reach a level on a public artifact.
       return true;
     case "comments.write":
-      // A Viewer grant limits members to reading unless they also have higher access.
-      return capped
-        ? ctx.cap === "guest" && ctx.shareRole === "commenter"
-        : level !== "viewer" ||
-            ctx.shareRole !== "viewer" ||
-            ctx.inheritedCommentAccess === true;
+      // A Viewer grant limits members to reading unless they also have higher
+      // access. Uncapped viewers must say what they hold: an input that was
+      // never read (undefined) fails closed, it never reads as "no Viewer grant".
+      if (capped) return ctx.cap === "guest" && commenterPathOf(ctx);
+      if (level !== "viewer") return true;
+      if (
+        ctx.shareRole === undefined ||
+        ctx.inheritedCommentAccess === undefined
+      )
+        return false;
+      return ctx.shareRole !== "viewer" || ctx.inheritedCommentAccess === true;
     case "comments.moderate":
       return !capped && !ctx.anonymous && level !== "viewer";
     case "storage":

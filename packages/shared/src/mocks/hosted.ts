@@ -208,6 +208,13 @@ export type HostedMockOptions = {
   noSharedSpaces?: boolean;
   /** The caller is also an editor in Clients, so Engineering's artifact can move there (#1190). */
   moveTarget?: boolean;
+  /**
+   * #1499: grants that reach an artifact through a folder above it (the
+   * share rows on live folders), by artifact id. The mock has no folder tree:
+   * a caller reads them with the artifact's own shares, merged as the server
+   * does (the highest word wins; a commenter reads as a viewer for the level).
+   */
+  folderShares?: Record<string, Share[]>;
   /** Extra FEATURES flags beyond the defaults (spaces, content_revocation, usage_off, plus the sync flag). guests_read_only is ignored: it is reported from the sign-in config (on for every install). */
   features?: FeatureFlag[];
 };
@@ -919,10 +926,15 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     const capped = cap() !== null;
     const member = me.user.role !== "guest";
     const role = roleIn(s);
+    // The page's own row and the rows on folders above it: the highest word.
+    const mine = (x: { email: string }) =>
+      x.email.toLowerCase() === me.user.email.toLowerCase();
+    const rank: Record<string, number> = { editor: 3, commenter: 2, viewer: 1 };
     const share =
-      c.shares[a.id]?.find(
-        (x) => x.email.toLowerCase() === me.user.email.toLowerCase(),
-      )?.role ?? null;
+      [...(c.shares[a.id] ?? []), ...(o.folderShares?.[a.id] ?? [])]
+        .filter(mine)
+        .map((x) => x.role)
+        .sort((x, y) => (rank[y] ?? 0) - (rank[x] ?? 0))[0] ?? null;
     let l: AccessLevel | null;
     if (role === "manager") l = "manager";
     else {
@@ -1083,7 +1095,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     artifacts
       .filter((a) => a.deletedAt === null)
       .flatMap((a) =>
-        (shares[a.id] ?? [])
+        [...(shares[a.id] ?? []), ...(o.folderShares?.[a.id] ?? [])]
           .filter((s) => {
             if (s.role !== "editor") return false;
             const m = members.find((x) => x.email === s.email);

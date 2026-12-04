@@ -1,0 +1,153 @@
+import type { AccessLevel, SpaceRole } from "@oa/shared";
+import { eq, sql } from "drizzle-orm";
+import { getDb } from "../db/client.js";
+import { folders, spaces } from "../db/schema.js";
+import type { Env } from "../env.js";
+import {
+  type Caller,
+  callerEmail,
+  capOfCaller,
+  RANK_ROLE,
+  roleRankSql,
+} from "./authz.js";
+import { folderRankSql, shareWordOf } from "./grants.js";
+import { decide } from "./policy.js";
+
+/**
+ * Folder level, rule 9 of the share-row contract: the explicit maximum of
+ * owning My Artifacts (owner), the caller's role in a shared space, and the
+ * highest row on the folder or any live folder above it in the same space,
+ * under the same caps as a page. It is `decide()` on a private page that
+ * stands where the folder stands, so the answer is the same on a folder and on
+ * every page inside it (a space Viewer with a folder Editor row is an Editor
+ * on both).
+ *
+ * Anonymous callers and embeds get null: no rows, no space role. A trashed
+ * folder grants nothing to anything; `allowDeleted` reads it for the owner of
+ * a personal space or a shared space's Manager, as for a trashed page.
+ */
+export type FolderRow = typeof folders.$inferSelect;
+export type FolderAccess = {
+  level: AccessLevel;
+  folder: FolderRow;
+  personal: boolean;
+  /** The caller reaches the folder through its space (owner, or a role), not only through a row. */
+  viaSpace: boolean;
+};
+
+export async function folderLevel(
+  env: Env,
+  c: Caller,
+  folderId: string,
+  opts: { allowDeleted?: boolean } = {},
+): Promise<FolderAccess | null> {
+  const user = c.kind === "user" && c.user.id ? c.user : null;
+  if (!user) return null;
+  const email = callerEmail(user) || null;
+  const [row] = await getDb(env)
+    .select({
+      f: folders,
+      kind: spaces.kind,
+      publicLinks: spaces.publicLinks,
+      spaceRank: sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c, sql`${folders.spaceId}`)} else 0 end`,
+      rowRank: folderRankSql(email, {
+        space: sql`${folders.spaceId}`,
+        folder: sql`${folders.id}`,
+      }),
+    })
+    .from(folders)
+    .leftJoin(spaces, eq(spaces.id, folders.spaceId))
+    .where(eq(folders.id, folderId))
+    .limit(1);
+  if (!row) return null;
+  const shared = row.kind === "shared";
+  const spaceRole: SpaceRole | null = RANK_ROLE[row.spaceRank] ?? null;
+  const level = decide({
+    caller: { id: user.id, orgRole: user.role },
+    cap: capOfCaller(c),
+    // A folder is private: nothing but the owner, a role or a row opens it.
+    artifact: {
+      spaceId: row.f.spaceId,
+      spaceKind: shared ? "shared" : "personal",
+      visibility: "private",
+      deleted: row.f.deletedAt != null,
+    },
+    space: { publicLinks: row.publicLinks === 1, allMembersRole: null },
+    spaceRole,
+    shareRole: shareWordOf(row.rowRank),
+    allowDeleted: opts.allowDeleted === true,
+  });
+  if (!level) return null;
+  return {
+    level,
+    folder: row.f,
+    personal: !shared,
+    viaSpace: (!shared && row.f.spaceId === user.id) || spaceRole !== null,
+  };
+}
+
+/** A folder as a response may carry it: its id, name and parent. */
+export type FolderRef = { id: string; name: string; parentId: string | null };
+
+/** A folder reference and its breadcrumb, from the highest folder the caller can open. */
+export type FolderRefs = { ref: FolderRef; trail: FolderRef[] };
+
+/**
+ * Rule 10, "References follow folder level": the folder's id, name and parent,
+ * and its breadcrumb, only when the caller has a level on that folder (null
+ * otherwise, so the answer is the same as for a missing folder). Someone who
+ * reaches the folder only through a row sees a breadcrumb that starts at the
+ * highest folder they can open: they never get an unreadable parent's id or
+ * name (the first entry's `parentId` is null), nor the space's. A caller who
+ * reaches the folder through its space sees the whole trail down from the top
+ * of the space.
+ */
+export async function folderRefs(
+  env: Env,
+  c: Caller,
+  folderId: string,
+  /** A page's space: a folder in another space (a stale folder_id) shows nothing. */
+  inSpace?: string | null,
+): Promise<FolderRefs | null> {
+  const access = await folderLevel(env, c, folderId);
+  if (!access || c.kind !== "user") return null;
+  if (inSpace !== undefined && access.folder.spaceId !== inSpace) return null;
+  const email = callerEmail(c.user) || null;
+  const { results } = await env.DB.prepare(
+    `select fp.ancestor_id as id, f.name as name, f.parent_id as parentId,
+        exists (select 1 from share_rows sr where sr.resource_kind = 'folder'
+          and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
+          and sr.grantee_id = ?3) as held
+      from folder_paths fp
+      join folders f on f.id = fp.ancestor_id and f.deleted_at is null and f.space_id = ?2
+      where fp.folder_id = ?1
+      order by fp.distance desc`,
+  )
+    .bind(folderId, access.folder.spaceId, email ?? "")
+    .all<FolderRef & { held: number }>();
+  const first = access.viaSpace ? 0 : results.findIndex((r) => r.held === 1);
+  const from = first < 0 ? 0 : first;
+  const trail = results.slice(from).map((r, i) => ({
+    id: r.id,
+    name: r.name,
+    // The first entry's parent is hidden unless the caller opens it (the space reaches all).
+    parentId: i === 0 && !access.viaSpace ? null : r.parentId,
+  }));
+  const ref = trail[trail.length - 1];
+  return ref ? { ref, trail } : null;
+}
+
+/**
+ * The folder reference of a page, by the same rule: only when the page's folder
+ * is live, in the page's own space (a stale `folder_id` shows nothing) and the
+ * caller has a level on it. A page the caller reaches by a direct share, a
+ * team or public link, or through another folder gets null.
+ */
+export async function pageFolderRefs(
+  env: Env,
+  c: Caller,
+  page: { folderId: string | null; spaceId: string | null },
+): Promise<FolderRefs | null> {
+  if (!page.folderId) return null;
+  return folderRefs(env, c, page.folderId, page.spaceId);
+}

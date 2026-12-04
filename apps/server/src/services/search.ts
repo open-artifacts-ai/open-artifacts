@@ -17,9 +17,9 @@ import {
   levelSql,
   listFilterSql,
 } from "../auth/authz.js";
+import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
@@ -548,7 +548,8 @@ export function searchQuery(
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
-      shareRole: shareRoleSql(),
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
@@ -679,6 +680,8 @@ export async function search(
       r.a.spaceId,
       r.space,
       r.shareRole,
+      r.space?.rank ?? 0,
+      r.commenterPath === 1,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {

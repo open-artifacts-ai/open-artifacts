@@ -12,10 +12,9 @@ import {
 } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import {
+  accessCtx,
   accessLevel,
   callerOf,
-  canCtx,
-  inheritedCommentAccess,
   planOfMember,
   planRefusal,
   publishTarget,
@@ -117,16 +116,7 @@ export async function copyArtifact(
   const access = await accessLevel(env, who, id);
   if (!access) throw notFound();
   const orig = access.artifact;
-  const origCtx = {
-    ...canCtx(who, orig),
-    personal: access.personal,
-    shareRole: access.shareRole,
-    inheritedCommentAccess: inheritedCommentAccess(
-      who,
-      orig.visibility,
-      access.spaceRank,
-    ),
-  };
+  const origCtx = accessCtx(who, access);
   if (!can(access.level, "copy", origCtx)) {
     throw planRefusal(who, access.level, "copy", origCtx) ?? notFound();
   }

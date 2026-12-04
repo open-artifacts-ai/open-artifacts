@@ -18,8 +18,9 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { z } from "zod";
-import type { ArtifactRow } from "../auth/authz.js";
+import type { Access, ArtifactRow } from "../auth/authz.js";
 import {
+  accessCtx,
   accessLevel,
   authorize,
   caller,
@@ -138,7 +139,8 @@ export async function open(
 ) {
   const id = c.req.param("id") ?? "";
   const who = caller(c);
-  const { level, artifact } = await authorize(c.env, who, id, action);
+  const access = await authorize(c.env, who, id, action);
+  const { level, artifact } = access;
   if (isEmbedRequest(c.req.raw) || c.req.header("x-oa-embed") === "1")
     throw new ApiError("forbidden", "Comments are not available in an embed");
   if (artifact.comments !== 1)
@@ -147,7 +149,7 @@ export async function open(
   // (anonymous id header included) may read but never write.
   if (write && artifact.commentAccess === "signed-in" && !c.var.user)
     throw new ApiError("comments_signed_in_only", "Log in to comment.");
-  return { id, who, level, artifact };
+  return { id, who, level, artifact, access };
 }
 
 /** The signed-in person, or a signed-out visitor's anonymous identity (minted when `mint`). */
@@ -530,11 +532,17 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(COMMENTS, async (c) => {
-    const { id, artifact, who: cw, level } = await open(c, "comments.write");
+    const {
+      id,
+      artifact,
+      who: cw,
+      level,
+      access,
+    } = await open(c, "comments.write");
     const raw = NewThreadBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    const canShare = shareOf(cw, level, artifact);
+    const canShare = shareOf(cw, access);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
@@ -572,12 +580,18 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(REPLIES, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      access,
+    } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const raw = ReplyBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    const canShare = shareOf(cw, level, artifact);
+    const canShare = shareOf(cw, access);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
@@ -828,7 +842,13 @@ export function mountComments(app: AppType): void {
   // comment sees only their own agents; guests, outside members and read-only
   // viewers see none.
   app.get(AGENTS, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.read");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      access,
+    } = await open(c, "comments.read");
     if (modOf(cw, level, artifact)) {
       return c.json(
         await artifactAgents(
@@ -843,7 +863,9 @@ export function mountComments(app: AppType): void {
     if (
       !user ||
       isGuestRole(user.role) ||
-      !can(level, "comments.write", canCtx(cw, artifact))
+      // The full ctx: the merged grant and inherited comment access, never
+      // the bare canCtx (which reads as "no Viewer grant" and fails open).
+      !can(level, "comments.write", accessCtx(cw, access))
     )
       return c.json([]);
     return c.json(
@@ -1031,11 +1053,8 @@ const modOf = (
 ): boolean => can(level, "comments.moderate", canCtx(who, artifact));
 
 /** Whether the caller's level may share the artifact. */
-const shareOf = (
-  who: ReturnType<typeof caller>,
-  level: AccessLevel,
-  artifact: ArtifactRow,
-): boolean => can(level, "share", canCtx(who, artifact));
+const shareOf = (who: ReturnType<typeof caller>, access: Access): boolean =>
+  can(access.level, "share", accessCtx(who, access));
 
 /** The per-IP rate key of a signed-out write; the same refusal as identity() without one. */
 function guestRate(c: Context<AppEnv>): string {

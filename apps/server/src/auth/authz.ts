@@ -33,10 +33,15 @@ import {
   spaceMembers,
   spaces,
 } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
+import {
+  commenterPathSql,
+  folderSharedIdsSql,
+  mergedLevelRankSql,
+  mergedShareRoleSql,
+} from "./grants.js";
 import {
   type CanCtx,
   can,
@@ -50,6 +55,7 @@ import {
   type PolicyAction,
   planRefuses,
   SHARING_ACTIONS,
+  sealedRefuses,
   TEAM_ROLES,
 } from "./policy.js";
 
@@ -162,7 +168,7 @@ export function interactiveSession(c: Context<AppEnv>): boolean {
   );
 }
 
-const callerEmail = (u: Member) => normalizeEmail(u.email);
+export const callerEmail = (u: Member) => normalizeEmail(u.email);
 
 /**
  * Spec §6.5 rev 2 as P3's decision table (policy.ts `decide`), fed by one
@@ -190,11 +196,16 @@ export async function accessLevel(
   return loadAccess(env, c, artifactId, opts);
 }
 
-type Access = {
+export type Access = {
   level: AccessLevel;
   artifact: ArtifactRow;
   personal: boolean;
+  /** The merged grant word (page row and folder rows, highest by rank). */
   shareRole: ShareRole | null;
+  /** Any grant path's word is `commenter` (what a capped guest comments through). */
+  commenterPath: boolean;
+  /** The page's folder is sealed (memory): see CanCtx.sealed. */
+  sealed: boolean;
   spaceRank: number;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
@@ -221,14 +232,20 @@ async function loadAccess(
 }
 
 /** The one statement that reads an artifact, its space, the caller's share and space rank. */
-function accessQuery(env: Env, c: Caller, artifactId: string) {
+export function accessQuery(env: Env, c: Caller, artifactId: string) {
   const db = getDb(env);
   const user = c.kind === "user" ? c.user : null;
   const email = user ? callerEmail(user) : null;
   return db
     .select({
       a: artifacts,
-      shareRole: shareRoleSql(),
+      // The merged grant: the page's share row and the caller's rows on the
+      // live folders above it (auth/grants.ts).
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
+      // One column read: "P is sealed" is "P's folder has kind = 'sealed'".
+      // Not tied to the folder being live: a sealed page stays sealed.
+      sealed: sql<number>`exists (select 1 from folders sf where sf.id = ${artifacts.folderId} and sf.kind = 'sealed')`,
       kind: spaces.kind,
       publicLinks: spaces.publicLinks,
       // Effective rank includes the space's all-members grant when eligible.
@@ -272,6 +289,8 @@ function accessOf(
         artifact: row.a,
         personal: space.kind !== "shared",
         shareRole: row.shareRole,
+        commenterPath: row.commenterPath === 1,
+        sealed: !!row.sealed,
         spaceRank: row.spaceRank,
       }
     : null;
@@ -312,7 +331,7 @@ export type SpaceInput = {
   role: SpaceRole | null;
 };
 
-const RANK_ROLE: Record<number, SpaceRole> = {
+export const RANK_ROLE: Record<number, SpaceRole> = {
   1: "viewer",
   2: "editor",
   3: "manager",
@@ -413,7 +432,9 @@ export function levelSql(
   const lv = (l: AccessLevel) => sql.raw(`'${capped ? "viewer" : l}'`);
   const shared = sql`${spaces.kind} = 'shared'`;
   const role = roleRankSql(c);
-  const share = sql`(case ${shares.role} when 'editor' then 2 when 'viewer' then 1 else 0 end)`;
+  // The merged grant (page row and folder rows), never the two-value CASE on
+  // `shares.role` alone: a folder row's `commenter` would rank 0 under it.
+  const share = mergedLevelRankSql(user ? callerEmail(user) || null : null);
   // No space role: a share, then team (uncapped members), then a public link.
   const rest = sql`case ${share} when 2 then ${lv("editor")} when 1 then ${lv("viewer")} else case
     ${member && !capsReads(capOfCaller(c)) ? sql`when ${artifacts.visibility} = 'team' then 'viewer'` : sql``}
@@ -445,6 +466,37 @@ export function inheritedCommentAccess(
     visibility === "public" ||
     (visibility === "team" && c.kind === "user" && isTeamRole(c.user.role))
   );
+}
+
+/**
+ * A sealed folder's page is never team or public (memory, #1218): 403
+ * sealed_folder for any visibility but private, for a publish that carries
+ * visibility and for the settings PATCH. The caller already holds access (the
+ * `authorize` that produced `r` passed), so the refusal names its reason.
+ */
+export function refuseSealedVisibility(
+  r: Pick<Access, "sealed">,
+  visibility: string | undefined,
+): void {
+  if (r.sealed && visibility !== undefined && visibility !== "private")
+    throw new ApiError(
+      "sealed_folder",
+      "This page is in a sealed folder and stays private",
+    );
+}
+
+/**
+ * `inheritedCommentAccess` per row, over `artifacts` and `spaces` (joined): the
+ * SQL form of the function above (1 or 0). Held to it by the caps parity test.
+ */
+export function inheritedCommentAccessSql(c: Caller): SQL<number> {
+  const member = c.kind === "user" && isTeamRole(c.user.role);
+  const rank =
+    c.kind === "user" && c.user.id
+      ? sql`(case when ${spaces.kind} = 'shared' then ${roleRankSql(c)} else 0 end)`
+      : sql`0`;
+  return sql<number>`(case when ${rank} > 0 or ${artifacts.visibility} = 'public'
+    ${member ? sql`or ${artifacts.visibility} = 'team'` : sql``} then 1 else 0 end)`;
 }
 
 /** The levels that may read an artifact's share list (GET R.shares). */
@@ -509,6 +561,32 @@ export function canCtx(
     dataWriters: dataWritersOf(a),
     plan: p?.lock?.mode ?? null,
     suspended: isSuspended(p),
+  };
+}
+
+/**
+ * The CanCtx for a caller and the Access that `authorize()` or `accessLevel()`
+ * returned: the merged grant (`shareRole`, `commenterPath`) and
+ * `inheritedCommentAccess` from the row, so every `comments.write` check reads
+ * the same inputs (How access resolves, rule 6). Every ad-hoc ctx builder
+ * calls this instead of spreading fields by hand.
+ */
+export function accessCtx(
+  c: Caller,
+  r: Access,
+  plan?: EffectivePlan | null,
+): CanCtx {
+  return {
+    ...canCtx(c, r.artifact, plan),
+    personal: r.personal,
+    shareRole: r.shareRole,
+    commenterPath: r.commenterPath,
+    sealed: r.sealed,
+    inheritedCommentAccess: inheritedCommentAccess(
+      c,
+      r.artifact.visibility,
+      r.spaceRank,
+    ),
   };
 }
 
@@ -578,7 +656,7 @@ export async function authorize(
     /** The policy gate's floor for viewer thumbnails (never widens anything else). */
     ctx?: { firstThumbnail?: boolean };
   } = {},
-): Promise<{ level: AccessLevel; artifact: ArtifactRow }> {
+): Promise<Access> {
   // Sharing is free on every plan: the billing plan cap never lowers the
   // level for it (guest and restricted caps still do).
   const c = sharingCaller(who, action);
@@ -592,19 +670,19 @@ export async function authorize(
   // opts.ctx only adds the thumbnail floor: who the caller is and who may
   // write data always come from the row.
   const ctx: CanCtx = {
-    ...base,
-    personal: r.personal,
-    shareRole: r.shareRole,
-    inheritedCommentAccess: inheritedCommentAccess(
-      c,
-      r.artifact.visibility,
-      r.spaceRank,
-    ),
+    ...accessCtx(c, r),
     ...opts.ctx,
     anonymous: base.anonymous,
     dataWriters: base.dataWriters,
   };
   if (!can(r.level, action, ctx)) {
+    // A sealed folder's refusal names its reason: the caller already holds
+    // access to the page (rule 11).
+    if (sealedRefuses(r.level, action, ctx))
+      throw new ApiError(
+        "sealed_folder",
+        "This page is in a sealed folder and cannot be shared, moved or copied out",
+      );
     const e =
       planRefusal(c, r.level, action, ctx) ??
       (action === "data.write"
@@ -672,8 +750,13 @@ export function listFilterSql(
     eq(artifacts.ownerId, user.id),
     sql`+${artifacts.spaceId} = ${user.id}`,
   ) as SQL;
+  // Pages shared with a row of their own, or reached through a row on a live
+  // folder above them: two uncorrelated branches, so each plans on its index.
   const sharedWithMe = email
     ? and(ne(artifacts.spaceId, user.id), sharedIds(email))
+    : undefined;
+  const folderShared = email
+    ? and(ne(artifacts.spaceId, user.id), folderSharedIdsSql(email))
     : undefined;
   // Capped callers see team artifacts only through a share or a space role
   // (decide()).
@@ -695,12 +778,12 @@ export function listFilterSql(
     scope === "mine"
       ? [mine]
       : scope === "shared"
-        ? [sharedWithMe]
+        ? [sharedWithMe, folderShared]
         : scope === "team"
           ? [team]
           : scope === "spaces"
             ? inSpaces
-            : [mine, sharedWithMe, team, ...inSpaces];
+            : [mine, sharedWithMe, folderShared, team, ...inSpaces];
   const present = parts.filter((p): p is SQL => p !== undefined);
   if (!present.length) return sql`0`;
   // `deleted_at is null` inside every branch: only then does SQLite plan each

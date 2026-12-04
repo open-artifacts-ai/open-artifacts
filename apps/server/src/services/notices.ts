@@ -18,10 +18,10 @@ import {
   type MeNotices,
   type NoticeId,
 } from "@oa/shared";
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/sqlite-core";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { readsSharesSql } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
+import { ABOVE_VIEWER_GRANTS } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
 import { signInMode } from "../auth/sign-in.js";
 import { getDb } from "../db/client.js";
@@ -63,10 +63,10 @@ export async function dismissNotice(
  * at its first Access sign-in, upsertOnLogin). myGuestShares repeats these
  * conditions as a drizzle query: change both.
  */
-const GUEST_SHARE = `from shares s
+const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
   join artifacts a on a.id = s.artifact_id
   left join users u on u.email = s.email
-  where s.role <> 'viewer' and a.deleted_at is null
+  where a.deleted_at is null
     and (u.id is null or (u.role = 'guest' and u.status = 'active'))`;
 
 /**
@@ -78,16 +78,20 @@ const GUEST_SHARE = `from shares s
  */
 // The conditions must stay GUEST_SHARE's, or the summary and this list differ.
 function myGuestShares(env: Env, user: Member, limit: number) {
-  const guest = alias(shares, "guest_share");
+  const guest = {
+    artifactId: sql`guest_share.artifact_id`,
+    email: sql`guest_share.email`,
+    createdAt: sql`guest_share.created_at`,
+  };
   const email = normalizeEmail(user.email);
   return getDb(env)
     .select({
-      artifactId: guest.artifactId,
+      artifactId: sql<string>`${guest.artifactId}`,
       title: artifacts.title,
-      guestEmail: guest.email,
+      guestEmail: sql<string>`${guest.email}`,
     })
-    .from(guest)
-    .innerJoin(artifacts, eq(artifacts.id, guest.artifactId))
+    .from(sql`${sql.raw(ABOVE_VIEWER_GRANTS)} as guest_share`)
+    .innerJoin(artifacts, sql`${artifacts.id} = ${guest.artifactId}`)
     .innerJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(
       shares,
@@ -96,12 +100,11 @@ function myGuestShares(env: Env, user: Member, limit: number) {
         email ? eq(shares.email, email) : sql`0`,
       ),
     )
-    .leftJoin(users, eq(users.email, guest.email))
+    .leftJoin(users, sql`${users.email} = ${guest.email}`)
     .where(
       and(
         eq(artifacts.ownerId, user.id),
         isNull(artifacts.deletedAt),
-        ne(guest.role, "viewer"),
         or(
           isNull(users.id),
           and(eq(users.role, "guest"), eq(users.status, "active")),
@@ -109,7 +112,7 @@ function myGuestShares(env: Env, user: Member, limit: number) {
         readsSharesSql(user),
       ),
     )
-    .orderBy(desc(guest.createdAt), guest.artifactId, guest.email)
+    .orderBy(sql`${guest.createdAt} desc`, guest.artifactId, guest.email)
     .limit(limit);
 }
 

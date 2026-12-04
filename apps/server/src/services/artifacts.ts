@@ -31,6 +31,7 @@ import {
 import { and, desc, eq, gte, type SQL, sql } from "drizzle-orm";
 import {
   type ArtifactRow,
+  accessCtx,
   accessLevel,
   authorize,
   type Caller,
@@ -44,11 +45,19 @@ import {
   listFilterSql,
   planOfMember,
   publishTarget,
+  refuseSealedVisibility,
   roleRankQuery,
   roleRankSql,
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
+import {
+  commenterPathSql,
+  distinctGranteeCountSql,
+  folderSharerSql,
+  inheritedGrantExistsSql,
+  mergedShareRoleSql,
+} from "../auth/grants.js";
 import {
   can,
   canSelectChatAgent,
@@ -67,7 +76,6 @@ import {
 } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
@@ -314,7 +322,10 @@ export async function publish(
             .first();
     if (exists) {
       const who = callerOf(user);
-      const { level, artifact: a } = await authorize(env, who, id, "publish");
+      const access = await authorize(env, who, id, "publish");
+      const { level, artifact: a } = access;
+      // A sealed folder's page stays private (memory, #1218).
+      refuseSealedVisibility(access, input.visibility);
       if (input.spaceId !== undefined)
         throw new ApiError(
           "use_move",
@@ -1232,8 +1243,11 @@ export async function resolveCopiedDescriptions(
   }
 }
 
-/** #3292 S4: direct share count via covering PK lookup on shares(artifact_id, email). */
-export const shareCountSql = sql<number>`(select count(*) from shares sc where sc.artifact_id = "artifacts"."id")`;
+/**
+ * #3292 S4: the distinct grantees of the page's share rows and of every live
+ * folder above it (auth/grants.ts): covering PK lookups, no scan.
+ */
+export const shareCountSql = distinctGranteeCountSql();
 
 /**
  * #3619: who shared this page with the caller, for a guest viewer only: the
@@ -1252,15 +1266,18 @@ async function sharedByName(
     return null;
   const email = normalizeEmail(c.user.email);
   if (!email) return null;
+  // The page's own share row names its sharer; a guest let in by a row on a
+  // folder above it names that row's creator (the nearest folder).
   const [row] = await getDb(env)
     .select({
       email: users.email,
       name: users.name,
       displayName: users.displayName,
     })
-    .from(shares)
-    .innerJoin(users, eq(users.id, shares.createdBy))
-    .where(and(eq(shares.artifactId, id), eq(shares.email, email)))
+    .from(users)
+    .where(
+      sql`${users.id} = coalesce((select s.created_by from shares s where s.artifact_id = ${id} and s.email = ${email}), ${folderSharerSql(email, id)})`,
+    )
     .limit(1);
   if (!row) return null;
   return { name: shownEffectiveName(row) };
@@ -1300,6 +1317,7 @@ export async function getSummary(
       null,
       r.shareRole,
       r.spaceRank,
+      r.commenterPath,
     );
   } else {
     // One PK read for the space (lists and search read it from their join).
@@ -1315,14 +1333,15 @@ export async function getSummary(
       r.artifact.spaceId,
       sp,
       r.shareRole,
+      r.commenterPath,
     );
   }
   if (decorated.can?.share) {
-    const row = await env.DB.prepare(
-      "select count(*) as n from shares where artifact_id = ?",
-    )
-      .bind(id)
-      .first<{ n: number }>();
+    const [row] = await getDb(env)
+      .select({ n: shareCountSql })
+      .from(artifacts)
+      .where(eq(artifacts.id, id))
+      .limit(1);
     decorated.shareCount = row?.n ?? 0;
   }
   const by = await sharedByName(env, caller, id, r.shareRole);
@@ -1364,6 +1383,7 @@ function canComment(
   out: Pick<ArtifactSummary, "visibility" | "comments" | "commenters">,
   shareRole: ShareRole | null,
   spaceRank: number,
+  commenterPath = shareRole === "commenter",
 ): boolean {
   const cap = capOfCaller(caller);
   if (
@@ -1371,6 +1391,7 @@ function canComment(
       personal: false,
       cap,
       shareRole,
+      commenterPath,
       inheritedCommentAccess: inheritedCommentAccess(
         caller,
         out.visibility,
@@ -1427,6 +1448,7 @@ export function withSpace<T extends ArtifactSummary>(
   spaceId: string | null,
   sp: SpaceCols | null | undefined,
   shareRole: ShareRole | null = null,
+  commenterPath = shareRole === "commenter",
 ): T {
   const shared = sp?.kind === "shared";
   if (sp?.kind && (!shared || (sp.rank ?? 0) > 0))
@@ -1441,7 +1463,14 @@ export function withSpace<T extends ArtifactSummary>(
     cap: capOfCaller(caller),
     dataWriters: out.dataWriters,
   });
-  out.can.comment = canComment(caller, level, out, shareRole, sp?.rank ?? 0);
+  out.can.comment = canComment(
+    caller,
+    level,
+    out,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0));
 }
@@ -1484,6 +1513,7 @@ export function withCan<T extends ArtifactSummary>(
   level: AccessLevel,
   shareRole: ShareRole | null = null,
   spaceRank = 0,
+  commenterPath = shareRole === "commenter",
 ): T {
   out.can = {
     ...artifactCan(level, {
@@ -1493,7 +1523,14 @@ export function withCan<T extends ArtifactSummary>(
     }),
     move: false,
     transfer: false,
-    comment: canComment(caller, level, out, shareRole, spaceRank),
+    comment: canComment(
+      caller,
+      level,
+      out,
+      shareRole,
+      spaceRank,
+      commenterPath,
+    ),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true));
@@ -1512,6 +1549,7 @@ export function decorate<T extends ArtifactSummary>(
   sp: SpaceCols | null | undefined,
   shareRole: ShareRole | null = null,
   spaceRank = sp?.rank ?? 0,
+  commenterPath = shareRole === "commenter",
 ): T {
   if (caller.kind !== "user") {
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
@@ -1521,8 +1559,8 @@ export function decorate<T extends ArtifactSummary>(
     return out;
   }
   return decorates(env, caller)
-    ? withSpace(caller, out, level, spaceId, sp, shareRole)
-    : withCan(caller, out, level, shareRole, spaceRank);
+    ? withSpace(caller, out, level, spaceId, sp, shareRole, commenterPath)
+    : withCan(caller, out, level, shareRole, spaceRank, commenterPath);
 }
 
 // --------------------------------------------------------------------- list
@@ -1645,11 +1683,12 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       eq(artifacts.ownerId, me),
       sql`coalesce(${spaces.kind}, 'personal') != 'shared'`,
       sql`not exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id})`,
+      sql`not ${inheritedGrantExistsSql()}`,
     );
   else if (q.audience === "shared")
     conds.push(
       eq(artifacts.visibility, "private"),
-      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}))`,
+      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}) or ${inheritedGrantExistsSql()})`,
     );
   // #1623: open asks addressed to the caller, from the asks index. The row's
   // artifact is already in the access filter above, so an ask on one the
@@ -1672,7 +1711,8 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller, { allowDeleted: q.includeDeleted }),
-      shareRole: shareRoleSql(),
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
       lastPub: lastPublisherSql,
       asksForYou: sql<number>`(select count(*) from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
       shareCount: shareCountSql,
@@ -1865,6 +1905,8 @@ export async function list(
       r.a.spaceId,
       r.space,
       r.shareRole,
+      r.space?.rank ?? 0,
+      r.commenterPath === 1,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     copiedPairs.push({ row: r.a, out: decorated });
@@ -2226,20 +2268,18 @@ export async function putThumbnail(
   if (!r) throw notFound();
   // The artifact's real space (canCtx alone says personal): a shared-space
   // artifact under a plan lock is read-only, its thumbnail included.
-  const ctx = { ...canCtx(who, r.artifact), personal: r.personal };
+  const ctx = accessCtx(who, r);
   const editor = can(r.level, "publish", ctx);
   let firstThumbnail = editor;
-  if (!editor) {
-    const email = normalizeEmail(user.email);
-    const shared = email
-      ? await env.DB.prepare(
-          "select 1 x from shares where artifact_id = ? and email = ?",
-        )
-          .bind(id, email)
-          .first()
-      : null;
-    firstThumbnail = firstThumbnailEligible(who, r.artifact, !!shared);
-  }
+  // A viewer's first thumbnail needs a grant: the merged word is non-null
+  // when the page's own share row or a row on a live folder above it names
+  // them (auth/grants.ts), so no second read of `shares` here.
+  if (!editor)
+    firstThumbnail = firstThumbnailEligible(
+      who,
+      r.artifact,
+      r.shareRole !== null,
+    );
   if (
     !can(r.level, "thumbnail.write", {
       ...ctx,
@@ -2440,12 +2480,15 @@ export async function patch(
     await authorize(env, who, id, "view");
     throw planError(lock);
   }
-  const { level, artifact: a } = await authorize(
+  const access = await authorize(
     env,
     who,
     id,
     lock ? "visibility" : p.archived !== undefined ? "delete" : "publish",
   );
+  const { level, artifact: a } = access;
+  // A sealed folder's page stays private (memory, #1218).
+  refuseSealedVisibility(access, p.visibility);
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
   refuseSuspendedPublic(user, p.visibility);

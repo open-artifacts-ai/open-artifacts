@@ -9,6 +9,7 @@ import {
   type MentionCandidates,
 } from "@oa/shared";
 import { accessLevels, callerOf } from "../auth/authz.js";
+import { pageGranteesRaw } from "../auth/grants.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
@@ -63,9 +64,10 @@ async function defaultCandidateOrder(
       .first<{ owner_id: string }>(),
     stmt(
       env.DB,
-      `select u.id from shares s
-         join users u on lower(u.email) = lower(s.email)
-        where s.artifact_id = ?1 and u.status = 'active' and u.id <> ?2
+      // The page's own share rows and the rows on its live folders above it.
+      `select u.id from (${pageGranteesRaw("?1")}) s
+         join users u on lower(u.email) = s.email
+        where u.status = 'active' and u.id <> ?2
         order by u.name, u.id`,
     )
       .bind(artifactId, me.id)

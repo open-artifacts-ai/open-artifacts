@@ -4,11 +4,10 @@
 // callers run it in the background and a failure only logs.
 import { askPictureSummary, viewerPath } from "@oa/shared";
 import {
+  accessCtx,
   accessLevel,
   callerOf,
-  canCtx,
   capOfCaller,
-  inheritedCommentAccess,
 } from "../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
@@ -188,16 +187,11 @@ export async function emailCommentRecipients(
       if (!access?.artifact) continue;
       const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
       const sharedRole = j.shared?.get(id);
-      const canReply = can(access.level, "comments.write", {
-        ...canCtx(caller, access.artifact),
-        personal: access.personal,
-        shareRole: access.shareRole,
-        inheritedCommentAccess: inheritedCommentAccess(
-          caller,
-          access.artifact.visibility,
-          access.spaceRank,
-        ),
-      });
+      const canReply = can(
+        access.level,
+        "comments.write",
+        accessCtx(caller, access),
+      );
       eligible.push({
         id,
         email: user.email,

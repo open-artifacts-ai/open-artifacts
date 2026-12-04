@@ -17,6 +17,7 @@ export const ERROR_CODES = [
   "space_forbidden",
   "space_personal",
   "space_not_empty",
+  "sealed_folder",
   "public_links_off",
   "use_move",
   "invalid_successor",
@@ -139,6 +140,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   space_personal: 400,
   /** DELETE a space that still holds artifacts (trash included). */
   space_not_empty: 409,
+  /** #1499: a share, visibility change, move out, copy out or transfer of a sealed folder's page (memory, #1218). Sent only after the caller is shown to hold access. */
+  sealed_folder: 403,
   /** Make an artifact public (publish or PATCH visibility) in a space whose publicLinks is off. */
   public_links_off: 403,
   /** PublishInput.spaceId given with the id of an existing artifact: use R.moveArtifact. */
