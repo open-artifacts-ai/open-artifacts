@@ -1172,7 +1172,6 @@ export function AskBlock({
   thread,
   c,
   next,
-  reply,
   guest = false,
   body,
   from = true,
@@ -1497,23 +1496,8 @@ export function AskBlock({
     !isSendingAnswer(ask.answer) &&
     !answer.isPending &&
     !changing;
-  const line = decided && (
-    <>
-      {reply && (
-        <Button
-          size="xs"
-          variant="link"
-          className="h-auto self-start p-0"
-          onClick={reply}
-        >
-          Reply to ask for a change
-        </Button>
-      )}
-    </>
-  );
   return (
     <div className="flex flex-col gap-1">
-      {line}
       <div
         // Amber only while it needs this reader: an ask for you with no pick yet.
         className={`flex flex-col gap-2 rounded-md ${
