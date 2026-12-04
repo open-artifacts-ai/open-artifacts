@@ -8,6 +8,7 @@ import {
   daemonRegisterLaunch,
   daemonRestoreState,
   type SavedSessionInfo,
+  type StartableKind,
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
@@ -33,7 +34,7 @@ export async function registerLocalLaunch(
   ctx: Ctx,
   opts: {
     mode: "replace" | "start";
-    kind: SavedSessionInfo["kind"];
+    kind: StartableKind;
     roleName: string;
     cwd: string;
     replacesRef?: string;
