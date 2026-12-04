@@ -64,6 +64,18 @@ const ALLOWED: readonly Site[] = [
       "the list row's own page share for the caller; folder rows come through the merged level SQL",
   },
   {
+    file: "auth/authz.ts",
+    contains: "left join ${shares}",
+    reason:
+      "pageCanSql feeds levelSql the way accessQuery does: the caller's own page row; folder rows come through the merged level SQL (mergedLevelRankSql)",
+  },
+  {
+    file: "services/trash.ts",
+    contains: ".leftJoin(",
+    reason:
+      "listTrash feeds levelSql the caller's own page row (unused by decide()'s trash branch); folder rows come through the merged level SQL",
+  },
+  {
     file: "services/notices.ts",
     contains: ".leftJoin(",
     reason:

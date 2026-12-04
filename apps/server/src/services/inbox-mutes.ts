@@ -12,7 +12,13 @@ import type {
   Member,
 } from "@oa/shared";
 import { and, inArray, isNull } from "drizzle-orm";
-import { accessLevel, callerOf, listFilterSql } from "../auth/authz.js";
+import {
+  accessLevel,
+  type Caller,
+  callerOf,
+  listFilterSql,
+  pageCanQuery,
+} from "../auth/authz.js";
 import { getDb } from "../db/client.js";
 import { artifacts } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -66,24 +72,35 @@ export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
   };
 }
 
-/** The agent's name from an item the member has had, or null when none names it. */
+/** The agent's name from an item the member has had on a page they can read now, or null when none names it. */
 async function agentNameOn(
   env: Env,
-  userId: string,
+  who: Caller,
   identityId: string,
 ): Promise<string | null> {
+  if (who.kind !== "user") return null;
   const path = "$.agent.identity.identityId";
+  // One guard over the union, in the statement that reads the name.
+  const guard = pageCanQuery(env, who, "x.artifact_id", "view");
   const row = await stmt(
     env.DB,
-    `select name from (
-       select json_extract(asker, '$.agent.name') as name from artifact_asks
-        where addressee = ?1 and json_extract(asker, ?3) = ?2
+    `select x.name from (
+       select json_extract(asker, '$.agent.name') as name, artifact_id from artifact_asks
+        where addressee = ? and json_extract(asker, ?) = ?
        union all
-       select json_extract(actor, '$.agent.name') as name from inbox_items
-        where user_id = ?1 and json_extract(actor, ?3) = ?2
-     ) limit 1`,
+       select json_extract(actor, '$.agent.name') as name, artifact_id from inbox_items
+        where user_id = ? and json_extract(actor, ?) = ?
+     ) x where ${guard.sql} limit 1`,
   )
-    .bind(userId, identityId, path)
+    .bind(
+      who.user.id,
+      path,
+      identityId,
+      who.user.id,
+      path,
+      identityId,
+      ...guard.params,
+    )
     .first<{ name: string | null }>();
   return row ? (row.name ?? "") : null;
 }
@@ -125,7 +142,7 @@ async function muteTarget(
       throw new ApiError("not_found", "Not found");
     return { kind: "page", id: body.id, name: null };
   }
-  const name = await agentNameOn(env, user.id, body.id);
+  const name = await agentNameOn(env, callerOf(user), body.id);
   if (name === null) throw new ApiError("not_found", "Not found");
   return { kind: "agent", id: body.id, name };
 }

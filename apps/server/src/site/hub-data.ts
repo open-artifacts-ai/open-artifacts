@@ -2,6 +2,7 @@
 // site ("config"/"site") and its pages ("pages"/<slug>); D1 says, on every
 // request, which of those artifacts are public and present right now.
 import { DOC_ENTRY, type Format, isId } from "@oa/shared";
+import { publicServableRaw } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
@@ -197,8 +198,7 @@ export async function liveArtifacts(
     `select a.id, a.format, a.current_version, a.updated_at, a.data_writers, a.capabilities
        from artifacts a
       where a.id in (select value from json_each(?1))
-        and a.visibility = 'public' and a.deleted_at is null
-        and not exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')`,
+        and ${publicServableRaw("a")}`,
   )
     .bind(JSON.stringify(ids))
     .all<LiveRow>();
@@ -343,7 +343,8 @@ export async function versionFiles(
     return hit;
   }
   const row = await env.DB.prepare(
-    "select entry, manifest from versions where artifact_id = ?1 and version = ?2",
+    `select v.entry, v.manifest from versions v join artifacts a on a.id = v.artifact_id
+      where v.artifact_id = ?1 and v.version = ?2 and ${publicServableRaw("a")}`,
   )
     .bind(artifactId, version)
     .first<{ entry: string | null; manifest: string | null }>();

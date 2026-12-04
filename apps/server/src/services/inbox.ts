@@ -2,7 +2,12 @@ import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
 import { roleCardText, viewerPath } from "@oa/shared";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
-import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
+import {
+  type Caller,
+  capOfCaller,
+  listFilterSql,
+  pageCanQuery,
+} from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
 import { machineUpdateNotices, readUpdateState } from "../bus/updates.js";
 import { getDb } from "../db/client.js";
@@ -12,7 +17,6 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
-import { receiverCanOpen } from "./agent-requests.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
 import { listBusMachines, pendingRoleCards } from "./bus.js";
 import { notifyAskLater } from "./comment-agents.js";
@@ -35,7 +39,6 @@ import {
   laterWhen,
   recordLater,
 } from "./inbox-later.js";
-import { sealedOkSql } from "./sealed-sql.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -365,16 +368,19 @@ async function itemsOf(
 
 /** Requests to the caller's agents that wait for them, not quieted by "Not now": one row each. */
 const heldRequestRows = async (env: Env, caller: Me, now = Date.now()) => {
-  const rows = (
+  // A page the caller can no longer open is not theirs to answer: the guard
+  // rides in the statement that reads the title (all `?`s are positional).
+  const guard = pageCanQuery(env, caller, "a.id", "view");
+  return (
     await env.DB.prepare(
       `select r.id, r.sender_id, r.artifact_id, r.created_at, a.title as title
          from held_requests r join artifacts a on a.id = r.artifact_id and a.deleted_at is null
-            and ${sealedOkSql("a", "r.receiver_id")}
-        where r.receiver_id = ?1 and (r.quiet_until is null or r.quiet_until <= ?2)
-          and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
-        order by r.last_at limit ?3`,
+        where r.receiver_id = ? and (r.quiet_until is null or r.quiet_until <= ?)
+          and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?)
+          and ${guard.sql}
+        order by r.last_at limit ?`,
     )
-      .bind(caller.user.id, now, NEEDS_YOU_MAX)
+      .bind(caller.user.id, now, now, ...guard.params, NEEDS_YOU_MAX)
       .all<{
         id: string;
         sender_id: string;
@@ -383,11 +389,6 @@ const heldRequestRows = async (env: Env, caller: Me, now = Date.now()) => {
         title: string;
       }>()
   ).results;
-  // A page the caller can no longer open is not theirs to answer.
-  const open: typeof rows = [];
-  for (const r of rows)
-    if (await receiverCanOpen(env, caller, r.artifact_id)) open.push(r);
-  return open;
 };
 
 /**
@@ -616,12 +617,14 @@ async function tellAsker(
 ): Promise<void> {
   try {
     const commentId = itemId.slice("ask:".length);
+    // The ids go to the asker's agent only while the caller can still read the page.
+    const guard = pageCanQuery(env, caller, "a.artifact_id", "view");
     const row = await env.DB.prepare(
       `select a.artifact_id, a.thread_id, x.current_version as version
          from artifact_asks a join artifacts x on x.id = a.artifact_id
-        where a.comment_id = ? and a.addressee = ? limit 1`,
+        where a.comment_id = ? and a.addressee = ? and ${guard.sql} limit 1`,
     )
-      .bind(commentId, caller.user.id)
+      .bind(commentId, caller.user.id, ...guard.params)
       .first<{ artifact_id: string; thread_id: string; version: number }>();
     if (!row) return;
     const t = await runtimeStub(env, row.artifact_id).commentsGet(

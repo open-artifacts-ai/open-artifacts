@@ -35,6 +35,7 @@ import {
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
+  type Authorized,
   accessLevel,
   type Caller,
   callerOf,
@@ -199,6 +200,12 @@ import {
   noteMentionReplied,
   pendingFirst,
 } from "./onboarding-firsts.js";
+import {
+  readableTitles,
+  threadFor,
+  threadsFor,
+  threadWithLatestFor,
+} from "./page-reads.js";
 import { getUser, shownEffectiveName } from "./users.js";
 
 // Comments on any artifact (#682): the service the REST routes call, and the
@@ -1968,12 +1975,13 @@ const mentionHit = (
  */
 export async function listThread(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   viewer: CommentViewer,
   threadId: string,
   commentId?: string,
   opts?: { withCursor?: boolean },
 ): Promise<CommentList> {
+  const artifactId = access.artifact.id;
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
   // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
@@ -1983,13 +1991,11 @@ export async function listThread(
   let latest: LatestActivity = { at: null, n: 0 };
   try {
     if (opts?.withCursor) {
-      const got = await call(() =>
-        stub(env, artifactId).commentsGetWithLatest(threadId),
-      );
+      const got = await threadWithLatestFor(env, access, threadId);
       full = got.thread;
       latest = got.latest;
     } else {
-      full = await call(() => stub(env, artifactId).commentsGet(threadId));
+      full = await threadFor(env, access, threadId);
     }
   } catch (e) {
     if (e instanceof ApiError && e.code === "not_found")
@@ -2024,7 +2030,7 @@ export async function listThread(
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: {
@@ -2038,18 +2044,19 @@ export async function listComments(
 /** #2688: with `compact`, a small list of the answers and mentions since. Without it, the threads that hold one. */
 export async function listComments(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since: CommentsSince,
 ): Promise<CommentList | CompactCommentList>;
 export async function listComments(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
+  const artifactId = access.artifact.id;
   const sinceIso =
     since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
   const withCursor = since?.withCursor === true || sinceIso !== undefined;
@@ -2058,9 +2065,7 @@ export async function listComments(
   // compared with. Skip on a `since` delta read: partial threads are not the full set.
   const fullRead = status === "all" && sinceIso === undefined;
   const rows = fullRead ? await askRows(env, artifactId) : null;
-  const r = await call(() =>
-    stub(env, artifactId).commentsList(status, sinceIso),
-  );
+  const r = await threadsFor(env, access, status, sinceIso);
   if (rows) await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
   const cursor = withCursor ? { cursor: encodeCommentCursor(r.latest) } : {};
   const a = since?.answeredSince;
@@ -4512,30 +4517,38 @@ async function finishCrossReplace(
 }
 
 /**
- * Fills the title of the page a withdrawn card was replaced on, only where the
- * viewer can open it (never leaks a title).
+ * The cross-page refs of a withdrawn card point at a page the viewer may not be
+ * able to open: its ids and its title are theirs to see only when the viewer
+ * can read that page now (the shared guard, one statement for every ref), for
+ * every viewer, signed out included. Otherwise the ref is dropped and
+ * `withdrawn.at` stays. (`ask.replaces` and `ask.replacedBy` are comment keys
+ * on this same page; there is no other page's id in them.)
  */
 async function fillReplacedTitles(
   env: Env,
   comments: Comment[],
   viewer: CommentViewer,
 ): Promise<void> {
-  const refs = comments.flatMap((c) =>
-    c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn.replacedBy] : [],
+  const withdrawn = comments.flatMap((c) =>
+    c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn] : [],
   );
-  if (refs.length === 0 || viewer.userId === null) return;
-  const user = await getUser(env, viewer.userId);
-  if (!user) return;
+  if (withdrawn.length === 0) return;
   // The request's own caller (its cap included), never a fresh uncapped one.
-  const caller = viewer.caller ?? callerOf(user);
-  const titles = new Map<string, string | null>();
-  for (const r of refs) {
-    if (!titles.has(r.artifactId)) {
-      const a = await accessLevel(env, caller, r.artifactId);
-      titles.set(r.artifactId, a ? a.artifact.title : null);
-    }
-    const title = titles.get(r.artifactId);
-    if (title) r.title = title;
+  const user =
+    viewer.userId === null ? null : await getUser(env, viewer.userId);
+  const caller: Caller =
+    viewer.caller ?? (user ? callerOf(user) : { kind: "anonymous" });
+  const titles = await readableTitles(
+    env,
+    caller,
+    withdrawn.flatMap((w) => (w.replacedBy ? [w.replacedBy.artifactId] : [])),
+  );
+  for (const w of withdrawn) {
+    const ref = w.replacedBy;
+    if (!ref) continue;
+    const title = titles.get(ref.artifactId);
+    if (title === undefined) delete w.replacedBy;
+    else if (title) ref.title = title;
   }
 }
 

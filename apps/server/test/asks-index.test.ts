@@ -31,6 +31,7 @@ import { follow } from "../src/services/follows.js";
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
+import { readerOf } from "./page-access.js";
 
 // #1623: the asks index behind asksForYou and filter=needs_answer.
 
@@ -382,7 +383,7 @@ describe("a failing index write", () => {
     expect(t.comments[0]?.ask).toBeTruthy();
     expect(await rows(id)).toEqual([]);
     expect(await countFor(reader, id)).toBeUndefined();
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, readerOf(id), "all", view(owner));
     expect(await countFor(reader, id)).toBe(1);
   });
 
@@ -405,7 +406,7 @@ describe("a failing index write", () => {
     expect(c.ask?.picks?.[0]?.optionId).toBe("a");
     // Stale: still open in the index until it is repaired.
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, readerOf(id), "all", view(owner));
     expect(await countFor(reader, id)).toBeUndefined();
 
     const t2 = await ask(id, [reader]);
@@ -419,7 +420,7 @@ describe("a failing index write", () => {
     );
     expect(r.status).toBe("resolved");
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, readerOf(id), "all", view(owner));
     expect(await countFor(reader, id)).toBeUndefined();
   });
 
@@ -435,7 +436,7 @@ describe("a failing index write", () => {
       true,
     );
     expect(await countFor(reader, id)).toBe(1);
-    await listComments(E, id, "all", view(owner));
+    await listComments(E, readerOf(id), "all", view(owner));
     expect(await rows(id)).toEqual([]);
   });
 
@@ -520,12 +521,12 @@ describe("review fixes", () => {
     const id = await mkArtifact();
     await ask(id, [reader]);
     const c = counting();
-    await listComments(c.env, id, "all", view(owner));
+    await listComments(c.env, readerOf(id), "all", view(owner));
     expect(c.n.batches).toBe(0);
     await E.DB.prepare("delete from artifact_asks where artifact_id = ?")
       .bind(id)
       .run();
-    await listComments(c.env, id, "all", view(owner));
+    await listComments(c.env, readerOf(id), "all", view(owner));
     expect(c.n.batches).toBe(1);
   });
 

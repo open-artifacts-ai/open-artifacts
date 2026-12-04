@@ -22,6 +22,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { SQLiteAsyncDialect } from "drizzle-orm/sqlite-core";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -58,6 +59,18 @@ import {
   sealedRefuses,
   TEAM_ROLES,
 } from "./policy.js";
+import { notSealedPageSql, notSealedRaw, sealedSql } from "./sealed.js";
+
+/** The sealed rule's SQL lives in sealed.ts; re-exported for the importers of authz. */
+export {
+  notSealedPageSql,
+  notSealedRaw,
+  notSealedSql,
+  sealedOkRaw,
+  sealedOkSql,
+  sealedRaw,
+  sealedSql,
+} from "./sealed.js";
 
 /** Roles that see `team` artifacts (defined in policy.ts). */
 export { TEAM_ROLES };
@@ -238,13 +251,6 @@ async function loadAccess(
 ): Promise<Access | null> {
   return accessOf(c, await accessQuery(env, c, artifactId), opts);
 }
-
-/**
- * "P is sealed" is "P's folder has kind = 'sealed'", one column read. Not tied
- * to the folder being live: a sealed page stays sealed.
- */
-export const sealedSql = (): SQL<number> =>
-  sql<number>`exists (select 1 from folders sf where sf.id = ${artifacts.folderId} and sf.kind = 'sealed')`;
 
 /** The one statement that reads an artifact, its space, the caller's share and space rank. */
 export function accessQuery(env: Env, c: Caller, artifactId: string) {
@@ -495,6 +501,94 @@ export function levelSql(
     else ${rest} end)`;
 }
 
+/**
+ * What a signed-out visitor may be served (rule 12: public surfaces read
+ * visibility directly, and this is how): public, live and not sealed (a
+ * sealed page is never public, whatever a stray row says). It is exactly
+ * `levelSql({ kind: "anonymous" }) is not null` and policy's
+ * isPubliclyServable (page-can.parity.test.ts holds the three together).
+ * `alias` is the table's alias in the statement.
+ */
+export const publicServableRaw = (alias = "artifacts"): string =>
+  `${alias}.visibility = 'public' and ${alias}.deleted_at is null and ${notSealedRaw(alias)}`;
+/** publicServableRaw for a drizzle statement over `artifacts`. */
+export const publicServableSql = (): SQL =>
+  sql`${artifacts.visibility} = 'public' and ${artifacts.deletedAt} is null and not ${sealedSql()}`;
+
+/**
+ * The actions pageCanSql can decide: the read-type ones. can() allows every
+ * one of them whenever the caller has any level (a plan lock and a cap never
+ * refuse a read), so each is "levelSql is not null". Write actions are
+ * deliberately not here: they do not compile.
+ */
+const READ_ACTIONS = [
+  "view",
+  "versions",
+  "version.file",
+  "thumbnail.read",
+  "content.mint",
+  "data.read",
+  "events",
+  "subscribe",
+  "comments.read",
+] as const satisfies readonly PolicyAction[];
+export type PageReadAction = (typeof READ_ACTIONS)[number];
+
+/**
+ * 1 when caller `c` may take read-type `action` on the page whose id is the
+ * SQL expression `pageId`, exactly as authorize() decides (levelSql is
+ * decide() in SQL; can() allows every read at any level). A correlated
+ * predicate for statements keyed by another table (asks, inbox, follows,
+ * listens, versions): the guard and the words it releases then come from one
+ * statement. `pageId` must be a column of the OUTER statement under an alias
+ * (`a.id`, `k.artifact_id`): the inner unaliased `artifacts` shadows the
+ * outer one, so `artifacts.id` would compare the page with itself and
+ * always pass. Lists over `artifacts` itself use listFilterSql + levelSql.
+ */
+export function pageCanSql(
+  c: Caller,
+  pageId: SQL,
+  action: PageReadAction,
+): SQL<number> {
+  if (!READ_ACTIONS.includes(action))
+    throw new Error(`pageCanSql does not decide "${action}"`);
+  if (pageId.queryChunks.includes(artifacts.id))
+    throw new Error("pageCanSql: pageId must be an aliased outer column");
+  const user = c.kind === "user" && c.user.id ? c.user : null;
+  const email = user ? callerEmail(user) : null;
+  // Wrapped once more: drizzle un-qualifies the columns it finds at the top
+  // level of a single-table select field, and these must stay qualified.
+  const exists = sql`exists (select 1 from ${artifacts}
+    left join ${spaces} on ${spaces.id} = ${artifacts.spaceId}
+    left join ${shares} on ${shares.artifactId} = ${artifacts.id}
+      and ${email ? sql`${shares.email} = ${email}` : sql`0`}
+    where ${artifacts.id} = ${pageId} and ${levelSql(c)} is not null)`;
+  return sql<number>`${exists}`;
+}
+
+/**
+ * pageCanSql for env.DB.prepare statements: the predicate and its positional
+ * (`?`) parameters. `pageIdSql` is trusted SQL text for an aliased outer
+ * column (`k.artifact_id`), never user input. Statements that number their
+ * own parameters (`?1`) must switch to positional ones: SQLite numbers a bare
+ * `?` after the highest `?N` it has seen.
+ */
+export function pageCanQuery(
+  _env: Env,
+  c: Caller,
+  pageIdSql: string,
+  action: PageReadAction,
+): { sql: string; params: unknown[] } {
+  if (!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i.test(pageIdSql))
+    throw new Error("pageCanQuery: pageIdSql must be alias.column");
+  if (/^artifacts\./i.test(pageIdSql))
+    throw new Error("pageCanQuery: pageIdSql must be an aliased outer column");
+  const q = new SQLiteAsyncDialect().sqlToQuery(
+    pageCanSql(c, sql.raw(pageIdSql), action),
+  );
+  return { sql: q.sql, params: q.params };
+}
+
 /** Comment access independent of a direct share. The policy applies caller caps separately. */
 export function inheritedCommentAccess(
   c: Caller,
@@ -701,18 +795,18 @@ export function actionCtx(
  * 404 (never 403). The one check for owner-or-manager actions: never compare
  * levels for those, ask `can` (a manager fails requireAccess("owner")).
  */
-export async function authorize(
+export async function authorize<A extends PolicyAction>(
   env: Env,
   who: Caller,
   artifactId: string,
-  action: PolicyAction,
+  action: A,
   opts: {
     allowDeleted?: boolean;
     prefetch?: boolean;
     /** The policy gate's floor for viewer thumbnails (never widens anything else). */
     ctx?: { firstThumbnail?: boolean };
   } = {},
-): Promise<Access> {
+): Promise<Authorized<A>> {
   // Sharing is free on every plan: the billing plan cap never lowers the
   // level for it (guest and restricted caps still do).
   const c = sharingCaller(who, action);
@@ -723,7 +817,7 @@ export async function authorize(
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
   assertAction(c, r, action, opts.ctx);
-  return r;
+  return r as Authorized<A>;
 }
 
 /**
@@ -755,6 +849,17 @@ export function assertAction(
   }
 }
 
+declare const authorizedFor: unique symbol;
+/**
+ * An Access that authorize() returned for `A` (a type-level brand, no runtime
+ * field). Readers of data outside D1 (comment threads, doc text, version
+ * files, pictures) take this, so the read cannot be written before the check:
+ * a bare artifact id does not compile.
+ */
+export type Authorized<A extends PolicyAction = PolicyAction> = Access & {
+  readonly [authorizedFor]?: A;
+};
+
 /**
  * Does `level` satisfy `min`? "owner" is exact: a space "manager" (hosted M1,
  * same rank) never passes an owner check, so single transfer and anything
@@ -776,15 +881,6 @@ export async function requireAccess(
     throw new ApiError("not_found", "Not found");
   return r.artifact;
 }
-
-/**
- * A page that is not in a sealed folder (memory, #1218): the predicate every
- * list that is not the owner's own personal space carries. UNCORRELATED (one
- * pass over folders_sealed, an ephemeral set), so it plans without a
- * correlated subquery per row; coalesce keeps a null folder_id in.
- */
-export const notSealedPageSql = (): SQL =>
-  sql`coalesce(${artifacts.folderId}, '') not in (select sf.id from folders sf where sf.kind = 'sealed')`;
 
 /**
  * WHERE fragment over `artifacts` for list/search, consistent with authorize

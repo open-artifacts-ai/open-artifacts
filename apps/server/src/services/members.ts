@@ -31,6 +31,7 @@ import {
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isOrgAdmin } from "../auth/policy.js";
+import { notSealedSql } from "../auth/sealed.js";
 import {
   type EffectivePlan,
   effectivePlan,
@@ -77,7 +78,6 @@ import {
   RESTRICTED_SYNC_FOR_USER,
   restrictionOf,
 } from "./restriction.js";
-import { notSealedSql } from "./sealed-sql.js";
 import { directoryMode } from "./spaces.js";
 import { insertUser, toMember } from "./users.js";
 

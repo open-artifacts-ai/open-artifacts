@@ -28,6 +28,7 @@ import {
 import { sql } from "drizzle-orm";
 import { type Cred, currentCred } from "../auth/cred.js";
 import { deriveKey } from "../auth/keys.js";
+import { notSealedSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { auditEvents } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -38,7 +39,6 @@ import { oauthEnv } from "../mcp/oauth-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
 import { memberTag, publicName } from "./agent-display.js";
-import { notSealedSql } from "./sealed-sql.js";
 
 // The audit log (P3 T8). audit() is a statement, never a write: callers put it
 // in the same D1 batch as the change it records, so both commit or neither

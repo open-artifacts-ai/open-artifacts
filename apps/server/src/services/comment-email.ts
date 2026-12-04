@@ -145,15 +145,17 @@ export async function emailCommentRecipients(
     const now = j.now ?? Date.now();
     const art = await stmt(
       env.DB,
-      "select title, comments from artifacts where id = ? and deleted_at is null",
+      "select comments from artifacts where id = ? and deleted_at is null",
     )
       .bind(j.artifactId)
-      .first<{ title: string; comments: number }>();
+      .first<{ comments: number }>();
     // Comments turned off on the page: nothing is sent.
     if (!art || art.comments === 0) return 0;
     const eligible: {
       id: string;
       email: string;
+      /** The page's title as this person's own access read it just now. */
+      title: string;
       reason: CommentEmailReason;
       invited: boolean;
       canReply: boolean;
@@ -184,7 +186,7 @@ export async function emailCommentRecipients(
       // Access now, not when the comment was posted.
       const caller = callerOf(user);
       const access = await accessLevel(env, caller, j.artifactId);
-      if (!access?.artifact) continue;
+      if (!access?.artifact || access.artifact.comments === 0) continue;
       const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
       const sharedRole = j.shared?.get(id);
       const canReply = can(
@@ -195,6 +197,7 @@ export async function emailCommentRecipients(
       eligible.push({
         id,
         email: user.email,
+        title: access.artifact.title,
         reason,
         invited,
         canReply,
@@ -243,7 +246,7 @@ export async function emailCommentRecipients(
           () =>
             commentEmail({
               author,
-              title: art.title,
+              title: e.title,
               reason: e.reason,
               excerpt,
               url,

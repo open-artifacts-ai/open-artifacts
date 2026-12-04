@@ -128,8 +128,17 @@ describe("public serving excludes a sealed page", () => {
   for (const rel of SERVING)
     it(`${rel} checks the page's folder is not sealed`, () => {
       const t = code(files.find((f) => f.rel === rel)?.text ?? "");
-      expect(t).toMatch(/kind\s*=\s*'sealed'|row\.sealed|\.sealed/);
+      // Through publicServableRaw/Sql (auth/authz.ts), which carry the sealed
+      // rule, or its own sealed check (content/app.ts).
+      expect(t).toMatch(
+        /publicServable(?:Raw|Sql)\(|kind\s*=\s*'sealed'|row\.sealed|\.sealed/,
+      );
     });
+  it("publicServableRaw and publicServableSql carry the sealed rule", () => {
+    const t = code(files.find((f) => f.rel === "auth/authz.ts")?.text ?? "");
+    expect(t).toMatch(/publicServableRaw[\s\S]{0,200}notSealedRaw\(alias\)/);
+    expect(t).toMatch(/publicServableSql[\s\S]{0,200}not \$\{sealedSql\(\)\}/);
+  });
   it("isPubliclyServable takes the sealed flag", () => {
     const t = code(files.find((f) => f.rel === "auth/policy.ts")?.text ?? "");
     expect(t).toMatch(/!a\.sealed/);

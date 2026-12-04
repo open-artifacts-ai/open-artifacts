@@ -43,6 +43,7 @@ import {
   inheritedCommentAccess,
   levelSql,
   listFilterSql,
+  pageCanQuery,
   planOfMember,
   publishTarget,
   refuseSealedVisibility,
@@ -113,7 +114,7 @@ import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
-import { resolveChatBinding } from "./chat.js";
+import { deliverUnanswered, resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -135,6 +136,7 @@ import {
   planFiles,
 } from "./manifest.js";
 import { getSettings } from "./members.js";
+import { thumbnailFor, versionFileFor } from "./page-reads.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
@@ -1388,23 +1390,66 @@ function canComment(
   spaceRank: number,
   commenterPath = shareRole === "commenter",
 ): boolean {
-  const cap = capOfCaller(caller);
   if (
-    !can(level, "comments.write", {
-      personal: false,
-      cap,
+    !mayWriteComments(
+      caller,
+      level,
+      out.visibility,
       shareRole,
+      spaceRank,
       commenterPath,
-      inheritedCommentAccess: inheritedCommentAccess(
-        caller,
-        out.visibility,
-        spaceRank,
-      ),
-    }) ||
+    ) ||
     out.comments === false
   )
     return false;
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
+}
+
+/** The route policy's own check for comments.write (chat and comments share it). */
+function mayWriteComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  return can(level, "comments.write", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    commenterPath,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
+/**
+ * #3825: whether the caller may write in the page's chat. The same
+ * comments.write check the chat route enforces (a 404 otherwise), without the
+ * page's comments switch (chat has its own, #3828), and never for a signed-out
+ * visitor or a guest: guests read the chat but never write in it.
+ */
+function canChat(
+  caller: Caller,
+  level: AccessLevel,
+  out: Pick<ArtifactSummary, "visibility">,
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
+  return mayWriteComments(
+    caller,
+    level,
+    out.visibility,
+    shareRole,
+    spaceRank,
+    commenterPath,
+  );
 }
 
 /**
@@ -1484,6 +1529,14 @@ export function withSpace<T extends ArtifactSummary>(
     sp?.rank ?? 0,
     commenterPath,
   );
+  out.can.chat = canChat(
+    caller,
+    level,
+    out,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0, sealed));
 }
@@ -1550,6 +1603,7 @@ export function withCan<T extends ArtifactSummary>(
       spaceRank,
       commenterPath,
     ),
+    chat: canChat(caller, level, out, shareRole, spaceRank, commenterPath),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
@@ -1955,7 +2009,7 @@ export async function list(
   if (withAsks.length > 0) {
     const w = await libraryWaiting(
       env,
-      caller.user.id,
+      caller,
       withAsks.map((i) => i.id),
     );
     for (const i of withAsks) {
@@ -2146,6 +2200,9 @@ export async function listVersions(
   before?: number,
 ): Promise<VersionInfo[]> {
   await authorize(env, caller, id, "versions");
+  // The access is checked again in the statement that reads the rows, so the
+  // two cannot disagree (positional `?`s follow the numbered ones).
+  const guard = pageCanQuery(env, caller, "a.id", "versions");
   const { results } = await env.DB.prepare(
     `with page as (
        select version, length(manifest) as len from versions
@@ -2163,7 +2220,7 @@ export async function listVersions(
      join versions v on v.artifact_id = ?1 and v.version = cut.version
      join artifacts a on a.id = v.artifact_id
      join users u on u.id = v.created_by
-     where cut.rn = 1 or cut.total <= ?4
+     where (cut.rn = 1 or cut.total <= ?4) and ${guard.sql}
      order by v.version desc`,
   )
     .bind(
@@ -2171,6 +2228,7 @@ export async function listVersions(
       before ?? Number.MAX_SAFE_INTEGER,
       VERSIONS_PAGE_SIZE,
       VERSIONS_PAGE_BYTES,
+      ...guard.params,
     )
     .all<VersionRow>();
   const viewerId = caller.kind === "user" ? caller.user.id : null;
@@ -2252,20 +2310,8 @@ export async function readVersionFile(
   v: number,
   path: string,
 ): Promise<{ body: R2ObjectBody; contentType: string }> {
-  await authorize(env, caller, id, "version.file");
-  const row = await env.DB.prepare(
-    "select manifest from versions where artifact_id = ? and version = ?",
-  )
-    .bind(id, v)
-    .first<{ manifest: string }>();
-  if (!row) throw notFound();
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === path,
-  );
-  if (!entry) throw notFound();
-  const body = await env.FILES.get(entry.key);
-  if (!body) throw notFound();
-  return { body, contentType: entry.contentType };
+  const access = await authorize(env, caller, id, "version.file");
+  return await versionFileFor(env, access, v, path);
 }
 
 /** Viewer+. The thumbnail object, or 404. */
@@ -2274,10 +2320,8 @@ export async function readThumbnail(
   caller: Caller,
   id: string,
 ): Promise<R2ObjectBody> {
-  const { artifact: a } = await authorize(env, caller, id, "thumbnail.read");
-  const body = a.hasThumbnail ? await env.FILES.get(`thumbs/${id}.webp`) : null;
-  if (!body) throw notFound();
-  return body;
+  const access = await authorize(env, caller, id, "thumbnail.read");
+  return await thumbnailFor(env, access);
 }
 
 const isWebp = (b: Uint8Array) =>
@@ -2614,6 +2658,9 @@ export async function patch(
     }
     invalidateAskSlotsCache(id);
   }
+  // #3824: messages sent while no agent was picked go to the agent just picked.
+  if (typeof p.chatAgent === "string")
+    await later(ctx, deliverUnanswered(env, id, user.id));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||

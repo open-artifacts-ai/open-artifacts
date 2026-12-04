@@ -51,6 +51,7 @@ import {
   isOrgAdmin,
   orgCan,
 } from "../auth/policy.js";
+import { notSealedSql } from "../auth/sealed.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
 import { billingActive, directoryPlanError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -88,7 +89,6 @@ import {
   restrictedGroupsSql,
   restrictionOf,
 } from "./restriction.js";
-import { notSealedSql } from "./sealed-sql.js";
 import { toMember } from "./users.js";
 
 // The spaces API (P3 T9): shared spaces, their members and group mappings,

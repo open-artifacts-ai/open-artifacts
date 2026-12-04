@@ -23,13 +23,13 @@ import { readsSharesSql } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { ABOVE_VIEWER_GRANTS } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
+import { notSealedSql } from "../auth/sealed.js";
 import { signInMode } from "../auth/sign-in.js";
 import { getDb } from "../db/client.js";
 import { artifacts, settings, shares, spaces, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { statusOf } from "./members.js";
-import { notSealedSql } from "./sealed-sql.js";
 
 /** The settings row that marks guest_summary dismissed for this install. */
 export const summaryKey = "notice_dismissed:guest_summary";

@@ -45,7 +45,6 @@ import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getCachedAskSlots,
-  pageTitles,
   placeAskSlot,
   removeAskSlot,
   setCachedAskSlots,
@@ -131,9 +130,9 @@ const agentOf = (c: Context<AppEnv>): AgentAttr | null =>
  * Authorization shared by every comment route: access for `action` (404
  * otherwise), then no embeds (403), then comments on (403 comments_off).
  */
-export async function open(
+export async function open<A extends PolicyAction>(
   c: Context<AppEnv>,
-  action: PolicyAction,
+  action: A,
   /** A write even though the policy floor is read access (delete). */
   write = action === "comments.write",
 ) {
@@ -328,9 +327,9 @@ export function mountComments(app: AppType): void {
       viewer.readOnly = !access.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
-      return c.json(await listComments(c.env, id, q.data.status, v));
+      return c.json(await listComments(c.env, access, q.data.status, v));
     return c.json(
-      await listComments(c.env, id, q.data.status, v, {
+      await listComments(c.env, access, q.data.status, v, {
         ...(answeredSince !== undefined ? { answeredSince } : {}),
         ...(mentionedSince !== undefined ? { mentionedSince } : {}),
         ...(compact ? { compact } : {}),
@@ -394,15 +393,12 @@ export function mountComments(app: AppType): void {
         homes.set(homeId, null);
         return null;
       }
-      const title = (await pageTitles(c.env, [homeId])).get(homeId);
-      if (title === undefined) {
-        homes.set(homeId, null);
-        return null;
-      }
+      // The title comes with the access check, never a second read.
+      const title = home.artifact.title;
       read += 1;
       const moderator = modOf(who, home.level, home.artifact);
       const { viewer } = await identity(c, homeId, false, moderator);
-      const list = await listComments(c.env, homeId, "all", {
+      const list = await listComments(c.env, home, "all", {
         ...viewer,
         owner: meetsLevel(home.level, "owner"),
       });
@@ -897,7 +893,8 @@ export function mountComments(app: AppType): void {
         return c.json({ items: [] });
       const result = await listThread(
         c.env,
-        id,
+        // The thread read needs the read check; `comments.write` implies it.
+        await authorize(c.env, cw, id, "comments.read"),
         viewer,
         pass.threadId,
         pass.commentId,
