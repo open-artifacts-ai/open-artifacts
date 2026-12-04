@@ -1,3 +1,7 @@
+import { isSendingAnswer, myPickOf, needsMe } from "./askState";
+
+export { isSendingAnswer, needsMe } from "./askState";
+
 import type {
   ArtifactAgent,
   CommentAuthor,
@@ -60,6 +64,8 @@ const MUTED = "text-muted-foreground";
 
 /** What the composer sends beyond the text. */
 export type Extras = {
+  personAsk?: import("@oa/shared").PersonAsk;
+  recordDecision?: true;
   mentions: KeyRef[];
   /** The people @mentioned, by user id. */
   people?: string[];
@@ -70,20 +76,15 @@ export type Extras = {
 };
 
 export const extrasBody = (x: Extras) => ({
+  ...(x.personAsk ? { personAsk: x.personAsk } : {}),
+  ...(x.recordDecision ? { recordDecision: true as const } : {}),
   ...(x.mentions.length ? { mentions: x.mentions } : {}),
   ...(x.people?.length ? { people: x.people } : {}),
   ...(x.sharePeople ? { sharePeople: x.sharePeople } : {}),
   ...(x.pictures?.length ? { pictures: x.pictures } : {}),
 });
 
-/** An answer that is only the pick on its way (the optimistic one), not yet the server's record. */
-export const isSendingAnswer = (a: object | undefined) =>
-  !!a && (a as { sending?: boolean }).sending === true;
-
 type AskT = NonNullable<CommentT["ask"]>;
-
-/** #2381: the viewer's own current pick on an ask, if they have weighed in. */
-const myPickOf = (ask: AskT) => ask.picks?.find((p) => p.by.me);
 
 export function SignoffSummary({ ask }: { ask: AskT }) {
   const picks = ask.picks ?? [];
@@ -116,18 +117,6 @@ export function SignoffSummary({ ask }: { ask: AskT }) {
     </div>
   );
 }
-
-/** An ask that still waits for the viewer: their decision, or (weighing in) their view. */
-export const needsMe = (ask: AskT): boolean => {
-  // A withdrawn or replaced card waits for no one (#2511).
-  if (ask.withdrawn || ask.replacedBy) return false;
-  if (ask.shape) return !!ask.canSignOff && !myPickOf(ask);
-  if (ask.role === "decide") return !ask.answer || isSendingAnswer(ask.answer);
-  if (ask.role === "weigh") return !myPickOf(ask) && !ask.answer;
-  return (
-    (!ask.answer || isSendingAnswer(ask.answer)) && ask.to.some((a) => a.me)
-  );
-};
 
 /** A risky ask: any option with an `action`. It is only answered in the pane. A passkey is never asked for (#2864). */
 export const isRiskyAsk = (ask: AskT): boolean =>
