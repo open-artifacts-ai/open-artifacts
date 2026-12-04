@@ -1,6 +1,7 @@
 // "◷ waiting" (#2512, #2761): an open ask is waiting on its person when the
 // asking agent is the person's own and is blocked on the bus right now. One
 // rule for the inbox, the page's ask card and the Library card.
+import { type Caller, pageCanQuery } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { agentsWaitingOn } from "./bus.js";
@@ -57,18 +58,21 @@ export async function waitingAgents(
  */
 export async function libraryWaiting(
   env: Env,
-  userId: string,
+  who: Caller,
   artifactIds: string[],
 ): Promise<Map<string, { count: number; oldestSince: number }>> {
   const out = new Map<string, { count: number; oldestSince: number }>();
-  if (artifactIds.length === 0) return out;
+  if (artifactIds.length === 0 || who.kind !== "user") return out;
+  const userId = who.user.id;
   try {
+    // The page-read guard rides in the same statement as the asks it counts.
+    const guard = pageCanQuery(env, who, "k.artifact_id", "view");
     const { results } = await env.DB.prepare(
-      `select artifact_id, asker, asked_at from artifact_asks
-        where addressee = ?1 and open = 1 and question is not null and asker is not null
-          and artifact_id in (select value from json_each(?2))`,
+      `select k.artifact_id, k.asker, k.asked_at from artifact_asks k
+        where k.addressee = ? and k.open = 1 and k.question is not null and k.asker is not null
+          and k.artifact_id in (select value from json_each(?)) and ${guard.sql}`,
     )
-      .bind(userId, JSON.stringify(artifactIds))
+      .bind(userId, JSON.stringify(artifactIds), ...guard.params)
       .all<{ artifact_id: string; asker: string; asked_at: string | null }>();
     const rows = results
       .map((r) => ({

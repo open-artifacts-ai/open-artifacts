@@ -113,6 +113,7 @@ const ROW_RANK = `case sr.role when 'editor' then 3 when 'commenter' then 2 when
  * in the page's space too. No recursion, no scan: CROSS JOIN fixes the order
  * (closure, folder, row) so the planner never starts from the rows.
  */
+// page-read-ok: fragment the closure walk every merged-grant fragment composes; no words
 const WALK = `from folder_paths fp
   cross join folders f on f.id = fp.ancestor_id and f.deleted_at is null and f.space_id = {space}
   cross join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id
@@ -190,9 +191,10 @@ export function commenterPathSql(
 export function mergedLevelRankSql(
   email: string | null,
   page: PageRef = ARTIFACT,
+  pageShareRole: SQL = sql`${shares.role}`,
 ): SQL<number> {
   return sql<number>`max(
-    (case ${shares.role} when 'editor' then 2 when 'viewer' then 1 else 0 end),
+    (case ${pageShareRole} when 'editor' then 2 when 'viewer' then 1 else 0 end),
     (case coalesce(${folderRankSql(email, page)}, 0) when 3 then 2 when 0 then 0 else 1 end))`;
 }
 
@@ -212,6 +214,7 @@ export function mergedLevelRankSql(
  * the grantee index and the closure's ancestor index.
  */
 export function folderSharedIdsSql(email: string): SQL {
+  // page-read-ok: fragment the folder half of listFilterSql: yields page ids inside the guarded list statement
   return sql`${ART_ID} in (select pa.id
       from share_rows sr
       cross join folders f on f.id = sr.resource_id and f.deleted_at is null
@@ -232,18 +235,22 @@ export function folderSharedIdsSql(email: string): SQL {
  * table still serves the lookup.
  */
 /** An `email` share row on a live folder: the folder half of every guest rule. */
+// page-read-ok: fragment existence only (does an address hold a live folder row); no words
 const FOLDER_ROW_HELD = `exists (select 1 from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null and hf.kind <> 'sealed'
       where hr.resource_kind = 'folder' and hr.grantee_kind = 'email' and hr.grantee_id = lower(trim({email})))`;
 
 /** A page in a sealed folder (memory): a grant on it counts for nothing (#1499). */
+// page-read-ok: fragment the sealed rule for the grant fragments; existence only
 const NOT_SEALED_PAGE = (id: string) =>
   `not exists (select 1 from artifacts sa join folders sf on sf.id = sa.folder_id and sf.kind = 'sealed' where sa.id = ${id})`;
 
+// page-read-ok: fragment existence only: the guest rules' held-grant test; no words
 const HOLDS_LIVE_GRANT = `(exists (select 1 from shares hs join artifacts ha on ha.id = hs.artifact_id
       where hs.email = {email} and ha.deleted_at is null and ${NOT_SEALED_PAGE("ha.id")})
     or ${FOLDER_ROW_HELD})`;
 
 /** As above, but a `shares` row on a trashed page still counts (the lapse rule, which never read the page). */
+// page-read-ok: fragment existence only: the guest lapse rule's held-grant test; no words
 const HOLDS_GRANT_ANY_PAGE = `(exists (select 1 from shares hs where hs.email = {email} and ${NOT_SEALED_PAGE("hs.artifact_id")})
     or ${FOLDER_ROW_HELD})`;
 
@@ -270,6 +277,7 @@ export const holdsLiveGrantRaw = (
  * the first-read outside-sharing default's probe. Not a per-address check, so
  * it reads the tables itself, here, beside the fragment it mirrors.
  */
+// page-read-ok: fragment existence only: an outside grant for the default-role rule; no words
 export const anyOutsideGrantRaw = (domainsParam: string): string =>
   `select 1 as x from shares
       where lower(substr(email, instr(email, '@') + 1)) not in (select value from json_each(${domainsParam}))
@@ -297,6 +305,7 @@ export function inheritedGrantExistsSql(page: PageRef = ARTIFACT): SQL {
  * row only (`shares.email` is NOCASE, so the comparison ignores case).
  */
 export function distinctGranteeCountSql(page: PageRef = ARTIFACT): SQL<number> {
+  // page-read-ok: fragment a count of distinct grantees (no addresses): a number inside a guarded statement
   return sql<number>`((select count(*) from shares sc where sc.artifact_id = ${ART_ID})
     + (select count(distinct sr.grantee_id) ${fill(WALK, page)}
         and not exists (select 1 from shares s2 where s2.artifact_id = ${ART_ID} and s2.email = sr.grantee_id)))`;
@@ -314,6 +323,7 @@ export function distinctGranteeCountSql(page: PageRef = ARTIFACT): SQL<number> {
  * myGuestShares) read it, so a guest let in through a folder is named on every
  * page they now read as a viewer.
  */
+// page-read-ok: fragment the guest-share notice's grant list; embedded in notices statements that carry readsSharesSql and the sealed rule
 export const ABOVE_VIEWER_GRANTS = `(select artifact_id, email, max(created_at) as created_at from (
     select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
       from shares s where s.role <> 'viewer' and ${NOT_SEALED_PAGE("s.artifact_id")}
@@ -335,6 +345,7 @@ export const ABOVE_VIEWER_GRANTS = `(select artifact_id, email, max(created_at) 
  * is a SQL expression for the page's id (`?1`). Ordering hints for the mention
  * list read it: access itself still goes through `accessLevels`.
  */
+// page-read-ok: fragment the page's grantees as a subquery of a guest check (existence); embedded, no words
 export const pageGranteesRaw = (artifactId: string): string =>
   `select lower(ps.email) as email from shares ps where ps.artifact_id = ${artifactId}
    union

@@ -4,6 +4,7 @@
 // request here re-reads D1 for the Hub and each page, so making any of them
 // private or deleting it takes the page down at once.
 import { normalizePath } from "@oa/shared";
+import { publicServableRaw } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
@@ -123,6 +124,7 @@ async function themeText(c: Ctx, name: string): Promise<string | null> {
   const v = await versionFiles(c.env, a.id, a.currentVersion);
   const e = v?.files.get(`theme/${name}`);
   if (!e) return null;
+  // page-read-ok: public bytes of a hub file after the live check in this request
   const o = await c.env.FILES.get(e.key);
   return o ? o.text() : null;
 }
@@ -255,6 +257,7 @@ async function serveEntry(
   e: ManifestEntry,
   unlisted: boolean,
 ): Promise<Response> {
+  // page-read-ok: public bytes of a hub file after the live check in this request
   const o = await c.env.FILES.get(e.key);
   if (!o) return notFound();
   return new Response(o.body, { headers: fileHeaders(c, e, unlisted) });
@@ -368,8 +371,7 @@ export async function ftsHits(
       elig as (
         select a.rowid as rid, a.id as id, e.s as slug, min(e.o) as o
           from e join artifacts a on a.id = e.id
-         where a.visibility = 'public' and a.deleted_at is null
-           and not exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')
+         where ${publicServableRaw("a")}
            and (e.pin is null or e.pin = a.current_version)
          group by a.id)
      select elig.id, elig.slug,

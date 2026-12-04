@@ -645,8 +645,9 @@ describe("Axe's checks (#2623)", () => {
     const th = ((await list.json()) as { threads: Thread[] }).threads.find(
       (x) => x.id === old.t.id,
     );
-    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy?.title).toBeUndefined();
-    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy?.artifactId).toBe(b);
+    // ...and none of the new page's ids either (#3891): only that it was withdrawn.
+    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy).toBeUndefined();
+    expect(th?.comments[0]?.ask?.withdrawn?.at).toBeTruthy();
   });
 
   it("a token with no agent identity falls back to the DO's author rule for edit_comment", async () => {

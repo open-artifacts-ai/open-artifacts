@@ -5,7 +5,8 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { withCap, withPlan } from "../auth/authz.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
-import { capOf, isGuestRole, planCapsRole } from "../auth/policy.js";
+import { capOf, isGuestRole } from "../auth/policy.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
 import {
   billingActive,
@@ -289,8 +290,32 @@ export async function upsertOnLogin(
   // Only the admitting writes below carry it: a refusal writes nothing.
   const auditQ = signIn ? signInAuditByEmail(env, e, signIn.provider) : null;
   const owner = normalizeEmail(env.OWNER_EMAIL ?? "");
-  if (owner && e === owner)
-    return toMember(await upsert(env, e, name, "owner", true, auditQ));
+  if (owner && e === owner) {
+    // Bootstrap once. A departed or demoted founder signs in under the same
+    // rules as any other existing member while another owner is active.
+    const now = Date.now();
+    const bootstrap = stmt(
+      env.DB,
+      `insert into users
+      (id, email, name, role, created_at, last_seen_at)
+      select ?1, ?2, ?3, 'owner', ?4, ?4
+      where not exists (select 1 from users where role = 'owner' and status = 'active')
+      on conflict(email) do update set role = 'owner', last_seen_at = excluded.last_seen_at,
+        name = coalesce(?5, users.name) where users.status = 'active'
+      returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`,
+    ).bind(newId(), e, name ?? defaultName(e), now, name);
+    const statements = [bootstrap];
+    if (auditQ) {
+      const audit = auditQ.toSQL();
+      statements.push(
+        stmt(env.DB, `${audit.sql} and changes() > 0`).bind(...audit.params),
+      );
+    }
+    const [result] =
+      await env.DB.batch<Parameters<typeof toMember>[0]>(statements);
+    const boot = result?.results[0];
+    if (boot) return toMember(boot);
+  }
 
   const db = getDb(env);
   const existing = (
@@ -390,7 +415,9 @@ const CAP_SINCE = `case when ?2 = 1 and d.st not in ('', 'ok') and ${SYNCED}
  * statements are main's): the cached plan and its read attempts, two settings PK probes in the same
  * statement. withEpoch derives the plan cap from them (billing/plan.ts).
  */
-const PLAN_COLS = `, (select value from settings where key = '${PLAN_KEY}') as billingPlan,
+const planCols = (
+  emailParam: string,
+) => `, case when users.role = 'owner' then users.id is ${contactIdSql(emailParam)} else 0 end as billingContact, (select value from settings where key = '${PLAN_KEY}') as billingPlan,
   (select value from settings where key = '${CHECK_KEY}') as billingCheck`;
 
 const userById = (
@@ -398,14 +425,14 @@ const userById = (
 ) => `select ${USER_COLS}, ${CAP_SINCE}${plan} from ${STATE}, users
   where id = ?1 and status = 'active' and not ${MISMATCH} limit 1`;
 const USER_BY_ID = userById("");
-const USER_BY_ID_HOSTED = userById(PLAN_COLS);
+const USER_BY_ID_HOSTED = userById(planCols("?3"));
 /** The org owner denied by customer_mismatch, for break-glass only (T18). */
 const mismatchOwner = (
   plan: string,
 ) => `select ${USER_COLS}, null as capSince${plan} from ${STATE}, users
   where id = ?1 and status = 'active' and role = 'owner' and ${MISMATCH} limit 1`;
 const MISMATCH_OWNER = mismatchOwner("");
-const MISMATCH_OWNER_HOSTED = mismatchOwner(PLAN_COLS);
+const MISMATCH_OWNER_HOSTED = mismatchOwner(planCols("?2"));
 
 type UserByIdRow = Pick<
   UserRow,
@@ -422,6 +449,7 @@ type UserByIdRow = Pick<
 > & {
   capSince: number | null;
   /** Hosted statements only: the settings rows (billing/plan.ts). */
+  billingContact?: number;
   billingPlan?: string | null;
   billingCheck?: string | null;
 };
@@ -447,11 +475,8 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
   // The same statement read the plan: this invocation keeps it (no second
   // read for its features checks).
   seedPlan(plan);
-  // P2/P3's cap first; then, hosted, the plan cap: a solo or read-only
-  // instance is read-only for everyone but the org owner (writes only). The
-  // unpaid-Solo view-only lock caps non-owners the same way; it also binds
-  // the owner (no cap) for publishing and live-data writes (policy
-  // planRefuses, services/artifacts.ts refuseViewOnly).
+  // Restrictions apply first. A hosted lock also caps co-owners unless
+  // they hold billing; the separate view-only publishing rule still applies.
   const cap =
     capOf(
       {
@@ -461,7 +486,7 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
         restrictedSync: row.restrictedSync !== 0,
       },
       authConfig(env),
-    ) ?? (plan?.lock && planCapsRole(row.role as Role) ? "plan" : null);
+    ) ?? (plan?.lock && !row.billingContact ? "plan" : null);
   return {
     user: withPlan(withCap(toMember(row), cap), plan),
     sessionEpoch: row.sessionEpoch,
@@ -482,10 +507,15 @@ export async function getUserWithEpoch(
   id: string,
   o: { cookie?: boolean } = {},
 ): Promise<UserWithEpoch | null> {
+  const hosted = billingActive(env);
   return withEpoch(
     env,
-    await stmt(env.DB, billingActive(env) ? USER_BY_ID_HOSTED : USER_BY_ID)
-      .bind(id, o.cookie ? 1 : 0)
+    await stmt(env.DB, hosted ? USER_BY_ID_HOSTED : USER_BY_ID)
+      .bind(
+        id,
+        o.cookie ? 1 : 0,
+        ...(hosted ? [configuredOwnerEmail(env)] : []),
+      )
       .first<UserByIdRow>(),
   );
 }
@@ -498,13 +528,11 @@ export async function getMismatchOwner(
   env: Env,
   id: string,
 ): Promise<UserWithEpoch | null> {
+  const hosted = billingActive(env);
   return withEpoch(
     env,
-    await stmt(
-      env.DB,
-      billingActive(env) ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER,
-    )
-      .bind(id)
+    await stmt(env.DB, hosted ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER)
+      .bind(id, ...(hosted ? [configuredOwnerEmail(env)] : []))
       .first<UserByIdRow>(),
   );
 }
@@ -518,11 +546,13 @@ export async function getUsers(
   ids: string[],
 ): Promise<Map<string, Member>> {
   const out = new Map<string, Member>();
-  const sql = billingActive(env) ? USER_BY_ID_HOSTED : USER_BY_ID;
+  const hosted = billingActive(env);
+  const sql = hosted ? USER_BY_ID_HOSTED : USER_BY_ID;
+  const contactArgs = hosted ? [configuredOwnerEmail(env)] : [];
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50);
     const res = await env.DB.batch(
-      chunk.map((id) => stmt(env.DB, sql).bind(id, 0)),
+      chunk.map((id) => stmt(env.DB, sql).bind(id, 0, ...contactArgs)),
     );
     chunk.forEach((id, j) => {
       const row = (res[j]?.results as UserByIdRow[] | undefined)?.[0] ?? null;

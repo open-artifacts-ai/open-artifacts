@@ -110,6 +110,7 @@ export async function resolveElement(
   version: number,
   query: Query,
 ): Promise<ElementAnchor> {
+  // page-read-ok: writer inside an authorized comment write
   const row = await env.DB.prepare(
     "select manifest, entry from versions where artifact_id = ? and version = ?",
   )
@@ -125,6 +126,7 @@ export async function resolveElement(
       "HTML exceeds the 256 KiB element lookup limit",
     );
   if (entry && (entry.size ?? 0) > MAX_ELEMENT_HTML_BYTES) throw tooLarge();
+  // page-read-ok: writer inside an authorized comment write
   const obj = entry && (await env.FILES.get(entry.key));
   if (obj && obj.size > MAX_ELEMENT_HTML_BYTES) throw tooLarge();
   const match = obj && findElement(await obj.text(), query, version);

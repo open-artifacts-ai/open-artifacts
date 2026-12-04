@@ -23,13 +23,13 @@ import { readsSharesSql } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { ABOVE_VIEWER_GRANTS } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
+import { notSealedSql } from "../auth/sealed.js";
 import { signInMode } from "../auth/sign-in.js";
 import { getDb } from "../db/client.js";
 import { artifacts, settings, shares, spaces, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { statusOf } from "./members.js";
-import { notSealedSql } from "./sealed-sql.js";
 
 /** The settings row that marks guest_summary dismissed for this install. */
 export const summaryKey = "notice_dismissed:guest_summary";
@@ -79,6 +79,7 @@ const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
  * key). It never reads another owner's pages. A pair can come twice (page and
  * folder, or two folders): the caller groups it.
  */
+// page-read-ok: fragment the owner's guest-share list, embedded in myGuestShares and GUEST_SHARE statements that carry readsSharesSql; sealed pages excluded
 const ownerGrants = (ownerId: string) => sql`(
   select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
     from artifacts a
@@ -155,7 +156,7 @@ const SUMMARY_COUNTS = `select count(*) as shares, count(distinct a.owner_id) as
 /** Guests (any status) with live artifacts in their personal space. */
 const GUEST_OWNERS = `select u.id as userId, u.email as email, u.status as status, count(*) as artifacts
   from users u join artifacts a on a.space_id = u.id and a.owner_id = u.id
-  where u.role = 'guest' and a.deleted_at is null
+  where u.role = 'guest' and a.deleted_at is null and ${notSealedSql("a")}
   group by u.id
   order by artifacts desc, u.email
   limit ?1`;

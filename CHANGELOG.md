@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.337.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.2...v0.337.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** let people ask and record their own decisions ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3784](https://github.com/open-artifacts-ai/open-artifacts/issues/3784)) ([2033dd7](https://github.com/open-artifacts-ai/open-artifacts/commit/2033dd7494d1438e1b62d457e13a230d26423c4b))
+
+## [0.336.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.1...v0.336.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** a member who cannot write is not offered the message box ([#3825](https://github.com/open-artifacts-ai/open-artifacts/issues/3825)) ([#3860](https://github.com/open-artifacts-ai/open-artifacts/issues/3860)) ([20623e5](https://github.com/open-artifacts-ai/open-artifacts/commit/20623e54e6321556305edfd88ffc0451ddad9bc1))
+
+## [0.336.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.0...v0.336.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** deliver unanswered owner messages when the agent is picked ([#3850](https://github.com/open-artifacts-ai/open-artifacts/issues/3850)) ([f4c589e](https://github.com/open-artifacts-ai/open-artifacts/commit/f4c589eff37a64facb0062e14c2e3dff06c7a778))
+
 ## [0.336.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.1...v0.336.0) (2026-12-04)
 
 

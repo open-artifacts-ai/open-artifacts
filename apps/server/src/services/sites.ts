@@ -4,6 +4,7 @@
 // removed, or an artifact made private or deleted, stops serving at once.
 import type { Member } from "@oa/shared";
 import { accessLevel, callerOf } from "../auth/authz.js";
+import { sealedRaw } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -78,7 +79,7 @@ export async function upsertSite(
     env.DB,
     `select visibility, format, deleted_at as deletedAt, capabilities,
        data_writers as dataWriters,
-       exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'sealed') as sealed
+       ${sealedRaw("artifacts")} as sealed
        from artifacts where id = ?1`,
   )
     .bind(input.artifactId)

@@ -17,7 +17,13 @@ import {
 import { authConfig } from "../auth/config.js";
 import { type FolderAccess, folderLevel } from "../auth/folders.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
-import { orgCan } from "../auth/policy.js";
+import { isGuestRole, orgCan } from "../auth/policy.js";
+import {
+  type FolderKind,
+  isSealedKind,
+  SEALED_KIND,
+  sealedKindRaw,
+} from "../auth/sealed.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
@@ -69,7 +75,7 @@ export type FolderRow = {
   spaceId: string;
   parentId: string | null;
   name: string;
-  kind: "normal" | "sealed";
+  kind: FolderKind;
   depth: number;
   createdBy: string;
   createdAt: number;
@@ -83,6 +89,7 @@ const COLS = `id, space_id as spaceId, parent_id as parentId, name, kind, depth,
   deleted_at as deletedAt, deleted_via as deletedVia`;
 
 async function readFolder(env: Env, id: string): Promise<FolderRow | null> {
+  // page-read-ok: not-page-data one folder row by id (name, kind, depth), read by the folder writers and the sealed makers beside their own right check; names nothing of a page
   return await env.DB.prepare(`select ${COLS} from folders where id = ?`)
     .bind(id)
     .first<FolderRow>();
@@ -200,6 +207,7 @@ function rightFrag(
  * for each, so a small trash would read the whole space (pinned in
  * query-plans.test.ts).
  */
+// page-read-ok: fragment the pages under one folder, embedded only in trash and restore statements that carry the actor's right in the same batch; yields ids, no words
 export const subtreePages = (f: string, space: string): Frag =>
   q`from folder_paths fp cross join artifacts a on a.folder_id = fp.folder_id and a.deleted_at is null
     where fp.ancestor_id = ${f} and a.space_id = ${space}`;
@@ -254,7 +262,7 @@ async function authorizeFolder(
   if (access.folder.deletedAt !== null && action !== "restore")
     throw notFound();
   await requireRight(env, who, user, access.folder.spaceId, NEED[action], true);
-  if (access.folder.kind === "sealed")
+  if (isSealedKind(access.folder.kind))
     throw sealedRefusal("cannot be renamed, moved or trashed");
   return { who, access, folder: access.folder as FolderRow };
 }
@@ -344,7 +352,7 @@ export async function makeFolder(
       reason: "folder_space_mismatch",
     });
   if (parent) {
-    if (parent.kind === "sealed") throw sealedRefusal("takes nothing in");
+    if (isSealedKind(parent.kind)) throw sealedRefusal("takes nothing in");
     if (parent.deletedAt !== null) throw parentInTrash();
     if (parent.depth >= MAX_FOLDER_DEPTH) throw tooDeep();
   }
@@ -367,7 +375,7 @@ type Insert = {
   spaceId: string;
   parent: FolderRow | null;
   name: string;
-  kind: "normal" | "sealed";
+  kind: FolderKind;
   createdBy: string;
   actor: AuditActor;
   /** The write's own right, re-checked in the insert. */
@@ -382,9 +390,11 @@ type Insert = {
 async function insertFolder(env: Env, m: Insert): Promise<void> {
   const now = Date.now();
   const p = m.parent?.id ?? null;
+  // page-read-ok: writer the parent test of a folder insert: one existence check on the parent folder row, inside the same statement as the insert
   const parentOk = q`(${p} is null or exists (select 1 from folders pf where pf.id = ${p}
       and pf.space_id = ${m.spaceId} and pf.deleted_at is null and pf.kind = ${m.kind}
       and pf.depth < ${MAX_FOLDER_DEPTH}))`;
+  // page-read-ok: writer the folder insert and its path rows, written after the caller's right check; reads the new folder row only to copy paths
   const stmts = [
     prep(
       env,
@@ -400,6 +410,7 @@ async function insertFolder(env: Env, m: Insert): Promise<void> {
         select ${m.id}, ${m.id}, 0 where exists (select 1 from folders where id = ${m.id})`,
     ),
   ];
+  // page-read-ok: writer the ancestor path rows of the new folder, copied from the parent in the insert batch
   if (p)
     stmts.push(
       prep(
@@ -409,6 +420,7 @@ async function insertFolder(env: Env, m: Insert): Promise<void> {
           where folder_id = ${p} and exists (select 1 from folders where id = ${m.id})`,
       ),
     );
+  // page-read-ok: writer the folder.make audit row, guarded by the folder row it just wrote
   stmts.push(
     audit(env, "folder.make", { type: "folder", id: m.id }, m.actor, {
       spaceId: m.spaceId,
@@ -446,9 +458,10 @@ async function insertFolder(env: Env, m: Insert): Promise<void> {
  * under the same name, or none, it is the name.
  */
 async function uniqueRefusal(env: Env, m: Insert, _e: unknown): Promise<Error> {
-  if (m.kind === "sealed" && m.parent === null) {
+  if (isSealedKind(m.kind) && m.parent === null) {
+    // page-read-ok: writer after a refused sealed insert: names the existing top-level Memory folder to pick the refusal; reads no page
     const root = await env.DB.prepare(
-      `select name from folders where space_id = ? and kind = 'sealed'
+      `select name from folders where space_id = ? and ${sealedKindRaw("folders")}
          and parent_id is null and deleted_at is null`,
     )
       .bind(m.spaceId)
@@ -522,9 +535,11 @@ export async function trashFolder(
   const S = folder.spaceId;
   const T = Date.now();
   const right = rightFrag(env, who, user.id, S, 3);
+  // page-read-ok: writer the trash's one decision on the folder, read by every statement of the batch; the actor's right is inside it
   const live = q`exists (select 1 from folders g where g.id = ${id} and g.space_id = ${S}
     and g.deleted_at is null and g.kind = 'normal' and ${right})`;
   const pages = subtreePages(id, S);
+  // page-read-ok: writer the folder trash batch: marks the folder tree trashed after the right check inside the batch; no words are read
   const stmts = [
     // Capture first: every live page below, as artifact entries.
     prep(
@@ -580,6 +595,7 @@ export async function trashFolder(
 }
 
 /** The rows of the named folders that still qualify (a leaf, trashed past `cutoff`). */
+// page-read-ok: system the purge's leaf test: folders trashed past the window that hold no page and no child; ids only
 const LEAF = `id in (select value from json_each(?1)) and deleted_at is not null and deleted_at < ?2
   and not exists (select 1 from artifacts a where a.folder_id = folders.id and a.deleted_at is not null)
   and not exists (select 1 from artifacts a where a.folder_id = folders.id and a.deleted_at is null)
@@ -596,6 +612,7 @@ const LEAF = `id in (select value from json_each(?1)) and deleted_at is not null
  * folder grants nothing, so it reads what it will read after).
  * ?3 is the time, ?4 the acting user (null: the system).
  */
+// page-read-ok: system the guests whose last grant goes with the purged or trashed folders; read by the lapse statements, names no page
 const LAPSING = `users.role = 'guest' and users.status = 'active' and users.invited_at is null
   and users.email in (select sr.grantee_id from share_rows sr
     where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
@@ -635,6 +652,7 @@ const LAPSE_USERS = `update users set status = 'removed', guest_lapsed = 1, stat
  * RESTORE_TARGET). As REACTIVATE_GUEST: the same row, the same
  * history; the lapse bumped their session epoch, so they sign in again.
  */
+// page-read-ok: writer the guests a restore reactivates: matched by address and live grant inside the restore batch; names no page
 const LAPSED_GUESTS = `role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null
   and exists (select 1 from folders rf where rf.id = ?1 and rf.deleted_at is null and rf.updated_at = ?2)
   and email in (select sr.grantee_id from share_rows sr
@@ -670,6 +688,7 @@ export async function restoreFolder(
     const p = await readFolder(env, folder.parentId);
     if (!p || p.deletedAt !== null) throw parentInTrash();
   }
+  // page-read-ok: writer restore's name check: a boolean on a live sibling folder, before the restore batch
   const taken = await env.DB.prepare(
     `select 1 from folders where space_id = ? and coalesce(parent_id, '') = ?
        and name = ? collate nocase and deleted_at is null`,
@@ -684,14 +703,17 @@ export async function restoreFolder(
   // (or it is at the top) and the actor still has the right. A parent trashed
   // after the precheck makes it false for all of them, so nothing below the
   // root, no page, search row, grant or audit event, comes back without it.
+  // page-read-ok: writer the restore's one decision on the root, read by every statement of the batch; the actor's right is inside it
   const eligible = q`exists (select 1 from folders g where g.id = ${id} and g.space_id = ${S}
     and g.deleted_at = ${T} and g.deleted_via = ${id} and ${T} >= ${cutoff}
     and (g.parent_id is null or exists (select 1 from folders p where p.id = g.parent_id and p.deleted_at is null))
     and ${right})`;
+  // page-read-ok: fragment the folders under the restored root, embedded in the restore batch which holds the eligibility decision
   const tree = q`select folder_id from folder_paths where ancestor_id = ${id}`;
   const mine = q`a.folder_id in (${tree}) and a.space_id = ${S} and a.deleted_at is null and a.updated_at = ${now}`;
   let out: D1Result[];
   try {
+    // page-read-ok: writer the folder restore batch: brings back the rows trashed with this folder after the right check inside the batch
     out = await env.DB.batch([
       prep(
         env,
@@ -762,6 +784,7 @@ async function restoreIndex(
   ctx: Ctx,
 ): Promise<void> {
   const run = (async () => {
+    // page-read-ok: system re-queues search indexing for the pages a restore brought back (ids and versions only); the restore already passed its right check
     const { results } = await env.DB.prepare(
       `select a.id, a.current_version as v from artifacts a
         where a.folder_id in (select folder_id from folder_paths where ancestor_id = ?1)
@@ -807,6 +830,7 @@ export async function purgeFolders(
     if (left < PURGE_PASS_QUERIES) break;
     left -= 1;
     spent.n += 1;
+    // page-read-ok: system the purge job finds leaf folders past the window (ids and spaces only); runs from cron with no caller
     const { results } = await env.DB.prepare(
       `select f.id as id, f.space_id as spaceId from folders f
         where f.deleted_at is not null and f.deleted_at < ?1
@@ -833,6 +857,7 @@ async function purgeFolderIds(
   ids: string,
   cutoff: number,
 ): Promise<number> {
+  // page-read-ok: system the purge batch for leaf folders: outbox capture, guest lapse, audit and deletes in one batch; reads no words
   const stmts: D1PreparedStatement[] = [
     // Capture first: the people whose rows go (a trashed folder grants
     // nothing, so this is a superset kept for the lint's sake and for safety).
@@ -890,7 +915,8 @@ export async function createSealedFolder(
 ): Promise<FolderRow> {
   const name = folderName(rawName);
   const space = await env.DB.prepare(
-    "select 1 from spaces where id = ? and kind = 'personal' and deleted_at is null",
+    `select 1 from spaces where id = ? and kind = 'personal' and deleted_at is null
+       and not exists (select 1 from users u where u.id = spaces.id and u.role = 'guest')`,
   )
     .bind(ownerId)
     .first();
@@ -899,19 +925,20 @@ export async function createSealedFolder(
   if (parentId !== null) {
     parent = await readFolder(env, parentId);
     if (!parent) throw notFound();
-    if (parent.spaceId !== ownerId || parent.kind !== "sealed")
+    if (parent.spaceId !== ownerId || !isSealedKind(parent.kind))
       throw sealedRefusal("goes at the top or inside another sealed folder");
     if (parent.deletedAt !== null) throw parentInTrash();
     if (parent.depth >= MAX_FOLDER_DEPTH) throw tooDeep();
   }
   const sibling = await findSibling(env, ownerId, parentId, name);
   if (sibling) {
-    if (sibling.kind === "sealed") return sibling;
+    if (isSealedKind(sibling.kind)) return sibling;
     throw nameTaken();
   }
   if (parentId === null) {
+    // page-read-ok: writer createSealedFolder's one-Memory-folder test (a boolean) before the insert; names no page
     const root = await env.DB.prepare(
-      `select 1 from folders where space_id = ? and kind = 'sealed'
+      `select 1 from folders where space_id = ? and ${sealedKindRaw("folders")}
          and parent_id is null and deleted_at is null`,
     )
       .bind(ownerId)
@@ -925,7 +952,7 @@ export async function createSealedFolder(
       spaceId: ownerId,
       parent,
       name,
-      kind: "sealed",
+      kind: SEALED_KIND,
       createdBy: ownerId,
       actor: userActor(ownerId),
       guard: q`exists (select 1 from spaces sp where sp.id = ${ownerId} and sp.kind = 'personal' and sp.deleted_at is null)`,
@@ -934,7 +961,7 @@ export async function createSealedFolder(
     // A racing create of the same sealed folder returns it.
     if (e instanceof ApiError && e.code === "folder_name_taken") {
       const again = await findSibling(env, ownerId, parentId, name);
-      if (again?.kind === "sealed") return again;
+      if (again && isSealedKind(again.kind)) return again;
     }
     throw e;
   }
@@ -947,6 +974,7 @@ function findSibling(
   parentId: string | null,
   name: string,
 ): Promise<FolderRow | null> {
+  // page-read-ok: writer finds a live sibling folder by name for a make or a sealed make; names no page
   return env.DB.prepare(
     `select ${COLS} from folders where space_id = ? and coalesce(parent_id, '') = ?
        and name = ? collate nocase and deleted_at is null`,
@@ -967,9 +995,12 @@ export async function createSealedPage(
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
 ): Promise<PublishResult> {
+  // A guest has no Memory: the same 404 any non-member gets.
+  if (isGuestRole(owner.role)) throw notFound();
   const f = await readFolder(env, folderId);
   if (!f || f.spaceId !== owner.id) throw notFound();
-  if (f.kind !== "sealed") throw sealedRefusal("page goes in a sealed folder");
+  if (!isSealedKind(f.kind))
+    throw sealedRefusal("page goes in a sealed folder");
   if (f.deletedAt !== null) throw parentInTrash();
   return publish(
     env,

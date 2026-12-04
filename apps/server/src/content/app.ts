@@ -11,6 +11,7 @@ import { type Context, Hono } from "hono";
 import { methodNotAllowed, ROBOTS } from "../app.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { enforceContentPolicy, mw } from "../auth/route-policy.js";
+import { sealedRaw } from "../auth/sealed.js";
 import type { Env } from "../env.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
@@ -198,7 +199,7 @@ type Row = {
 // public links). A synced viewer matches nothing while the directory is in
 // customer_mismatch (P3 T18, as getUser): one directory_state PK probe.
 // Staleness is not checked.
-const SEALED_COL = `exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed') as sealed`;
+const SEALED_COL = `${sealedRaw("a")} as sealed`;
 const VIEWER_COLS =
   "u.status as viewer_status, u.session_epoch as viewer_epoch";
 const VIEWER_JOIN = `left join users u on u.id = ?2 and not (
@@ -227,6 +228,7 @@ async function load(
       .first<Row>();
     return row ? { row, data: cached } : null;
   }
+  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818); public files use isPubliclyServable
   const row = await env.DB.prepare(
     `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
        v.format as vformat, ${VIEWER_COLS}
@@ -374,6 +376,7 @@ async function serveFile(
   else if (image) headers.set("Content-Disposition", "inline");
   if (image) headers.set("Content-Security-Policy", IMAGE_CSP);
   if (html) {
+    // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
     const { runtimeTag } = await loadOa(c.env);
@@ -386,6 +389,7 @@ async function serveFile(
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 416, headers });
   }
+  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
   const obj = await c.env.FILES.get(e.key, range ? { range } : undefined);
   if (!obj) throw notFound();
   if (range) {

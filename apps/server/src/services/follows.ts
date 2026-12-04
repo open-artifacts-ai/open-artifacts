@@ -24,7 +24,12 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
-import { accessLevel, callerOf, capOfCaller } from "../auth/authz.js";
+import {
+  accessLevel,
+  callerOf,
+  capOfCaller,
+  pageCanQuery,
+} from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -176,6 +181,7 @@ export type FollowEntry = {
   followedAt: string;
 };
 
+// page-read-ok: writer follow writer, after accessLevel
 const FOLLOW = `insert into follows (user_id, artifact_id, namespace, agent_name, created_at)
   select ?1, ?2, ?3, ?4, ?5
   where (
@@ -184,6 +190,7 @@ const FOLLOW = `insert into follows (user_id, artifact_id, namespace, agent_name
   ) < ?6
   on conflict do nothing
   returning created_at as createdAt`;
+// page-read-ok: own-rows the agent's own follow row
 const FOLLOW_ROW = `select created_at as createdAt from follows
   where user_id = ?1 and artifact_id = ?2 and namespace = ?3 and agent_name = ?4`;
 
@@ -251,8 +258,9 @@ export async function unfollow(
 
 /**
  * following(): this address's follows (artifacts + GitHub PRs/repos), newest first.
- * Ids and links only. A follow whose access lapsed stays listed until the next
- * notice check or access revocation deletes it.
+ * Ids and links only, and only of pages the member can read now (the guard is
+ * in the statement). A follow whose access lapsed is left out here, and goes
+ * at the next notice check or access revocation.
  */
 export async function following(
   env: Env,
@@ -260,15 +268,21 @@ export async function following(
   to: BusAddress,
 ): Promise<FollowEntry[]> {
   const a = address(to);
+  const me = await getUser(env, userId);
   const [{ results }, ghFollows] = await Promise.all([
-    stmt(
-      env.DB,
-      `select artifact_id as artifactId, created_at as createdAt from follows
-       where user_id = ?1 and namespace = ?2 and agent_name = ?3
-       order by created_at desc, artifact_id limit ?4`,
-    )
-      .bind(userId, a.namespace, a.name, FOLLOW_LIMIT)
-      .all<{ artifactId: string; createdAt: number }>(),
+    (async () => {
+      if (!me)
+        return { results: [] as { artifactId: string; createdAt: number }[] };
+      const g = pageCanQuery(env, callerOf(me), "f.artifact_id", "view");
+      return stmt(
+        env.DB,
+        `select f.artifact_id as artifactId, f.created_at as createdAt from follows f
+         where f.user_id = ? and f.namespace = ? and f.agent_name = ? and ${g.sql}
+         order by f.created_at desc, f.artifact_id limit ?`,
+      )
+        .bind(userId, a.namespace, a.name, ...g.params, FOLLOW_LIMIT)
+        .all<{ artifactId: string; createdAt: number }>();
+    })(),
     listGithubFollows(env, userId, a),
   ]);
   const combined = [
@@ -328,6 +342,7 @@ export async function moveFollows(
     return { overlaps: [] };
   // #3132: the pages `to` already follows for itself that this move also
   // gives it: one row serves both, so the caller keeps the role's part.
+  // page-read-ok: own-rows copies the member's own follow rows between their own addresses; carried pages pass pageCanQuery
   const overlaps =
     startAt === undefined
       ? []
@@ -351,14 +366,21 @@ export async function moveFollows(
             )
             .all<{ id: string }>()
         ).results.map((r) => r.id);
+  // The pages a role carries are followed only where the member can read them now.
+  const me =
+    carried.length > 0 && startAt !== undefined
+      ? await getUser(env, userId)
+      : null;
+  const carry = me ? pageCanQuery(env, callerOf(me), "j.value", "view") : null;
+  // page-read-ok: own-rows copies the member's own follow rows between their own addresses; carried pages pass pageCanQuery
   await env.DB.batch([
-    ...(carried.length > 0 && startAt !== undefined
+    ...(carry && startAt !== undefined
       ? [
           stmt(
             env.DB,
             `insert into follows (user_id, artifact_id, namespace, agent_name, created_at)
-             select ?1, value, ?2, ?3, ?4 from json_each(?5)
-             where exists (select 1 from artifacts a where a.id = value)
+             select ?1, j.value, ?2, ?3, ?4 from json_each(?5) j
+             where ${carry.sql}
              on conflict do nothing`,
           ).bind(
             userId,
@@ -366,6 +388,7 @@ export async function moveFollows(
             to.name,
             startAt,
             JSON.stringify(carried),
+            ...carry.params,
           ),
         ]
       : []),
@@ -404,6 +427,7 @@ export async function pruneDeadFollows(
   userId: string,
   known: ReadonlySet<string>,
 ): Promise<number> {
+  // page-read-ok: writer deletes the member's own follows
   const { results } = await stmt(
     env.DB,
     "select distinct namespace, agent_name as name from follows where user_id = ?",
@@ -533,6 +557,7 @@ async function publisherAgentOf(
   version: number,
   publisherId: string,
 ): Promise<{ userId: string; address: BusAddress } | null> {
+  // page-read-ok: per-recipient fan-out: checked with accessLevel per follower at send
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId from versions where artifact_id = ? and version = ?",
@@ -603,6 +628,7 @@ async function fanOut(
   self: { userId: string; address: BusAddress } | null = null,
   allow?: (receiverId: string) => Promise<boolean>,
 ): Promise<void> {
+  // page-read-ok: per-recipient fan-out: accessLevel per follower at send
   const { results } = await stmt(
     env.DB,
     // Least recently notified first, so past FANOUT_MAX the rows left out
