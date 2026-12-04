@@ -70,6 +70,14 @@
   color: var(--oa-chat-fg);
 }
 
+/* TUC `.chat{font-size:13.5px}` holds the bar, and TUC's body gives it
+   `line-height:1.55` (body{font:16px/1.55 system-ui}), so the field computes
+   13.5px / 20.925px. The panel root is the column that holds the bar here. */
+.oa-chat {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
 /* Mock .chat: the scrolling column. */
 .oa-chat .chat-log {
   display: flex;

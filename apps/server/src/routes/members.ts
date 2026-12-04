@@ -112,13 +112,26 @@ export function mountMembers(app: AppType): void {
     const actor = requireManager(c);
     const patch = await jsonBody(c, MemberPatchSchema);
     return c.json(
-      await patchMember(c.env, c.req.param("id"), patch, actor, execCtx(c)),
+      await patchMember(
+        c.env,
+        c.req.param("id"),
+        patch,
+        actor,
+        execCtx(c),
+        interactiveSession(c),
+      ),
     );
   });
 
   app.delete(MEMBER, async (c) => {
     const actor = requireManager(c);
-    await removeMember(c.env, c.req.param("id"), actor, execCtx(c));
+    await removeMember(
+      c.env,
+      c.req.param("id"),
+      actor,
+      execCtx(c),
+      interactiveSession(c),
+    );
     return c.body(null, 204);
   });
 

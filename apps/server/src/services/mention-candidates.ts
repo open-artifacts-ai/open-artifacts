@@ -114,6 +114,7 @@ export async function mentionCandidates(
   now = Date.now(),
   threadId?: string,
   pass?: { within?: string[] },
+  decidersOnly = false,
 ): Promise<MentionCandidates> {
   if (pass ? isGuestUser(me) : isOutsideUser(env, me)) return { items: [] };
   const q = rawQ.trim().toLowerCase();
@@ -159,7 +160,7 @@ export async function mentionCandidates(
     for (let i = 0; i < people.length; i++) {
       const u = people[i] as Member;
       const level = levels[i]?.level;
-      if (pass && !eligibleDecider(u, level)) continue;
+      if ((pass || decidersOnly) && !eligibleDecider(u, level)) continue;
       const canRead = Boolean(levels[i]?.artifact);
       if (canRead) readableIds.add(u.id);
       if (threadIds.has(u.id)) tierThread.push(u);
@@ -228,7 +229,7 @@ export async function mentionCandidates(
   for (let i = 0; i < people.length; i++) {
     const u = people[i] as Member;
     const level = levels[i]?.level;
-    if (pass && !eligibleDecider(u, level)) continue;
+    if ((pass || decidersOnly) && !eligibleDecider(u, level)) continue;
     if (levels[i]?.artifact) readers.push(u);
     else nonReaders.push(u);
   }

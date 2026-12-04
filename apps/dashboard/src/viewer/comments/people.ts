@@ -75,6 +75,7 @@ export function useMentionCandidates(
   enabled: boolean,
   threadId?: string,
   passCommentId?: string,
+  decidersOnly = false,
 ): { items: MentionCandidate[]; settled: boolean } {
   const open = enabled && q !== null;
   const typed = q?.trim() ?? "";
@@ -96,6 +97,7 @@ export function useMentionCandidates(
       id,
       settled,
       scope,
+      ...(decidersOnly ? ["deciders"] : []),
       ...(passCommentId ? [threadId, passCommentId] : []),
     ],
     retry: false,
@@ -106,6 +108,7 @@ export function useMentionCandidates(
         R.artifactMentionCandidates(id),
         {
           q: settled,
+          ...(decidersOnly ? { decidersOnly: true } : {}),
           ...(scope ? { threadId: scope } : {}),
           ...(passCommentId && threadId
             ? { passFor: { threadId, commentId: passCommentId } }

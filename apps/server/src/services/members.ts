@@ -30,9 +30,16 @@ import {
 } from "drizzle-orm";
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
-import { isGuestRole, isOrgAdmin } from "../auth/policy.js";
+import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
 import {
-  type EffectivePlan,
+  billingContactId,
+  canOffboardOwnerSql,
+  configuredOwnerEmail,
+  contactIdSql,
+  pinBillingContact,
+} from "../billing/contact.js";
+import {
+  billingOn,
   effectivePlan,
   planError,
   requireTeamPlan,
@@ -41,6 +48,7 @@ import { startTrialAnswer } from "../billing/store.js";
 import { getDb } from "../db/client.js";
 import { shares, tokens, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
+import { alertOwners } from "../directory/alert.js";
 import { readBinding } from "../directory/store.js";
 import { emailEnabled, sendEmail } from "../email/send.js";
 import { inviteEmail, senderName } from "../email/templates.js";
@@ -123,6 +131,7 @@ export async function listMembers(
     ...(r.transferable ? { transferable: true } : {}),
   });
   const managed = await directoryManagedOf(env);
+  const contact = billingOn(env) ? await billingContactId(env) : null;
   const rows = await getDb(env)
     .select({
       id: users.id,
@@ -151,6 +160,7 @@ export async function listMembers(
     identities: identitiesOf(r),
     restriction: restrictionOf(r),
     ...flag(r),
+    ...(r.isOwner && contact === r.id ? { billingContact: true } : {}),
     ...(managed(r) ? { directoryManaged: true } : {}),
   }));
 }
@@ -577,7 +587,7 @@ function actorFor(why: AuditReason): AuditActor {
 }
 
 // One statement per status change. A removed row stays removed, and the
-// instance owner is never deactivated. Any change ends every session
+// last active owner and hosted billing contact stay active. Any change ends every session
 // (session_epoch), so a cookie minted before a suspension never comes back.
 // A lapsed guest (removed because their last share went, guest_lapsed = 1)
 // can still be removed for good: that clears guest_lapsed, so a later share
@@ -585,9 +595,30 @@ function actorFor(why: AuditReason): AuditActor {
 // An admin row only when ?4 = 1 (the actor may act on admins, #475).
 // removed_by_sync (?5) is 1 only for a directory_* removal; every other
 // change clears it, so an admin removal stays restorable.
-const SET_STATUS = `update users set status = ?2, guest_lapsed = 0, status_changed_at = ?3,
+// Evaluated by the same write that changes the target's role or status.
+const OTHER_ACTIVE_OWNER = `exists (select 1 from users other
+  where other.id <> ?1 and other.role = 'owner' and other.status = 'active')`;
+/** In the same batch immediately before directory suspension or removal. */
+export function auditDirectoryOwnerDemotion(
+  env: Env,
+  id: string,
+  why: AuditReason,
+) {
+  return audit(env, "user.role", { type: "user", id }, actorFor(why), {
+    reason: why,
+    detail: { from: "owner", to: "member" },
+    when: {
+      sql: `exists (select 1 from users, (select ? as target, ? as hosted, ? as ownerEmail) input
+        where users.id = input.target and role = 'owner' and status = 'active'
+        and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")})`,
+      args: [id, billingOn(env) ? 1 : 0, configuredOwnerEmail(env)],
+    },
+  });
+}
+
+const SET_STATUS = `update users set status = ?2, role = case when role = 'owner' then 'member' else role end, guest_lapsed = 0, status_changed_at = ?3,
   session_epoch = session_epoch + 1, removed_by_sync = ?5
-  where id = ?1 and role <> 'owner' and (role <> 'admin' or ?4 = 1)
+  where id = ?1 and (role <> 'owner' or (?6 = 1 and status = 'active' and ?2 in ('removed','suspended') and ${canOffboardOwnerSql("?1", "?7", "?8")})) and (role <> 'admin' or ?4 = 1)
   and ((status <> ?2 and status <> 'removed')
     or (?2 = 'removed' and status = 'removed' and guest_lapsed = 1))`;
 // Only for a deactivation, and only while the row now has that status (never
@@ -630,17 +661,38 @@ export async function setUserStatus(
   why: AuditReason,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-  extra?: { groupId?: string },
+  extra?: { groupId?: string; interactive?: boolean },
 ): Promise<void> {
+  const self = actor !== SYSTEM_ACTOR && actor.id === userId;
+  if (self && status === "removed" && !extra?.interactive)
+    throw new ApiError("not_found", "Not found");
   const admins = adminsOk(actor);
   const by = auditActor(actor, why);
-  const out = await env.DB.batch([
+  const offboarding =
+    actor === SYSTEM_ACTOR &&
+    ((why === "directory_suspend" && status === "suspended") ||
+      (why === "directory_delete" && status === "removed"));
+  const roleAudit = offboarding
+    ? [auditDirectoryOwnerDemotion(env, userId, why)]
+    : [];
+  const batch = await env.DB.batch([
+    ...roleAudit,
     stmt(env.DB, SET_STATUS).bind(
       userId,
       status,
       Date.now(),
       admins,
       status === "removed" && why.startsWith("directory_") ? 1 : 0,
+      offboarding ||
+        (self &&
+          admins &&
+          extra?.interactive &&
+          why === "owner_leave" &&
+          status === "removed")
+        ? 1
+        : 0,
+      billingOn(env) ? 1 : 0,
+      configuredOwnerEmail(env),
     ),
     // Directly after the update: audited only when it changed the row.
     audit(env, "user.status", { type: "user", id: userId }, by, {
@@ -656,7 +708,28 @@ export async function setUserStatus(
     // Last: out[3] above stays the status read.
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
   ]);
-  if (!out[0]?.meta.changes) await raceCheck(env, userId, admins);
+  const out = batch.slice(roleAudit.length);
+  if (offboarding && out[0]?.meta.changes && batch[0]?.meta.changes) {
+    await alertOwners(env, "owner_offboarded").catch((err) =>
+      logWarn("directory_owner_alert", err),
+    );
+  }
+  if (!out[0]?.meta.changes) {
+    await raceCheck(env, userId, admins);
+    if (
+      actor !== SYSTEM_ACTOR &&
+      actor.id === userId &&
+      why === "owner_leave" &&
+      isInstanceOwner(await getRow(env, userId))
+    ) {
+      if (billingOn(env) && (await billingContactId(env)) === userId)
+        throw new ApiError(
+          "conflict",
+          "You hold billing, so you can't leave yet.",
+        );
+      throw new ApiError("bad_request", "Another active owner must remain");
+    }
+  }
   const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
   if (status === "active" || now !== status) return;
   if (now === "removed") await revokeUserGithubFollows(env, userId);
@@ -671,8 +744,6 @@ export async function setUserStatus(
   }
 }
 
-// The target predicate both role statements share: never the owner, an admin
-// only when ?3 = 1 (the actor may act on admins, #475).
 /** Org roles by rank, for the solo lock (patchMember): a higher rank is a promotion. */
 const PROMOTE_RANK: Readonly<Record<string, number>> = {
   guest: 0,
@@ -681,7 +752,11 @@ const PROMOTE_RANK: Readonly<Record<string, number>> = {
   owner: 3,
 };
 
-const ROLE_TARGET = "role <> 'owner' and (role <> 'admin' or ?3 = 1)";
+const OWNER_ACTOR = `?7 = 1 and ?3 = 1 and exists (select 1 from users actor
+  where actor.id = ?4 and actor.role = 'owner' and actor.status = 'active')`;
+const ROLE_TARGET = `(role <> 'owner' or ((?5 = 0 or id <> ${contactIdSql("?6")}) and id <> ?4 and ${OWNER_ACTOR}
+  and ${OTHER_ACTIVE_OWNER})) and (role <> 'admin' or ?3 = 1)
+  and (?2 <> 'owner' or (role <> 'guest' and status = 'active' and ${OWNER_ACTOR}))`;
 
 // A role change ends the member's sessions (they re-sign-in with the new role).
 const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + 1
@@ -690,7 +765,7 @@ const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + 1
 
 // Runs before SET_ROLE, on its new role (?2), so both share one target check.
 const CLEAR_MANUAL_RESTRICTION = `update users set restricted_manual = 0
-  where id = ?1 and ?2 = 'admin' and restricted_manual <> 0 and ${ROLE_TARGET}`;
+  where id = ?1 and ?2 in ('admin','owner') and restricted_manual <> 0 and ${ROLE_TARGET}`;
 
 /**
  * Changes a member's role. `actor` is the member acting (routes; audited as
@@ -704,13 +779,29 @@ export async function patchMember(
   patch: MemberPatch,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  interactive = false,
 ): Promise<Member> {
   const row = await getRow(env, id);
   const admins = adminsOk(actor);
   const by = auditActor(actor);
+  const actorId = actor === SYSTEM_ACTOR ? null : actor.id;
+  if (
+    !interactive &&
+    (isInstanceOwner(patch) || isInstanceOwner(row)) &&
+    admins
+  )
+    throw new ApiError("not_found", "Not found");
+  if (isInstanceOwner(patch)) {
+    if (!admins || !actorId) throw ownerOnly();
+    if (row.status !== "active" || isGuestRole(row.role as Role))
+      throw new ApiError(
+        "conflict",
+        "Only an active member can become an owner",
+      );
+  }
   checkTarget(row.role, admins);
-  if (row.role === "owner")
-    throw new ApiError("bad_request", "The owner cannot be demoted");
+  if (row.role === "owner" && (actorId === null || actorId === id))
+    throw new ApiError("bad_request", "This owner cannot be demoted");
   // Hosted billing, under any plan lock (free or read-only): no promotion
   // and no reactivation (a role change for someone not active). A demotion
   // or a same-role write passes: dropping people is how a team gets back to
@@ -723,15 +814,27 @@ export async function patchMember(
   )
     throw planError(lock);
   const db = getDb(env);
+  const roleArgs = [
+    id,
+    patch.role,
+    admins,
+    actorId,
+    billingOn(env) ? 1 : 0,
+    configuredOwnerEmail(env),
+    interactive ? 1 : 0,
+  ] as const;
+  const pin =
+    billingOn(env) && isInstanceOwner(patch) ? [pinBillingContact(env)] : [];
   const results = await env.DB.batch([
+    ...pin,
     // Owners and admins can't be restricted (ruling c): a promotion to admin
     // clears the manual flag too, audited restricted.remove when it was set.
-    stmt(env.DB, CLEAR_MANUAL_RESTRICTION).bind(id, patch.role, admins),
+    stmt(env.DB, CLEAR_MANUAL_RESTRICTION).bind(...roleArgs),
     audit(env, "restricted.remove", { type: "user", id }, by, {
       when: { sql: "changes() > 0", args: [] },
     }),
     // Audited as user.role in the same batch, only when the role changes.
-    stmt(env.DB, SET_ROLE).bind(id, patch.role, admins),
+    stmt(env.DB, SET_ROLE).bind(...roleArgs),
     audit(env, "user.role", { type: "user", id }, by, {
       detail: { from: row.role, to: patch.role },
       when: { sql: "changes() > 0 and ? <> ?", args: [row.role, patch.role] },
@@ -741,18 +844,25 @@ export async function patchMember(
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
   ]);
-  const out = results[2]?.results[0] as
+  const out = results[pin.length + 2]?.results[0] as
     | Parameters<typeof toMember>[0]
     | undefined;
   if (!out) {
     await raceCheck(env, id, admins);
+    if (isInstanceOwner(row))
+      throw new ApiError(
+        "conflict",
+        billingOn(env) && (await billingContactId(env)) === id
+          ? "The billing contact must remain an owner."
+          : "Ownership changed. Refresh the members list and try again.",
+      );
     throw new ApiError("not_found", "Not found");
   }
   // Sessions ended above; live sockets were authorized under the old role
   // (and a raised restriction cap): close them too (P3 T7).
   await revokeUserLive(env, id, "role changed", ctx);
   // Guests can't connect agents: a demotion revokes their PATs and OAuth grants.
-  // (MemberPatch allows only admin|member today; this guards a wider contract.)
+  // (The public role-change API excludes guests.)
   const role: string = patch.role;
   if (role === "guest") {
     await db
@@ -792,11 +902,17 @@ export async function removeMember(
   id: string,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  interactive = false,
 ): Promise<void> {
+  const self = actor !== SYSTEM_ACTOR && actor.id === id;
+  if (self && !interactive) throw new ApiError("not_found", "Not found");
   const row = await getRow(env, id);
   checkTarget(row.role, adminsOk(actor));
-  if (row.role === "owner")
-    throw new ApiError("bad_request", "The owner cannot be removed");
+  if (row.role === "owner" && (actor === SYSTEM_ACTOR || actor.id !== id))
+    throw new ApiError(
+      "bad_request",
+      "Only an owner can leave their own account",
+    );
   // Belt and braces for the artifacts shared with them (best effort, capped).
   const shared = await getDb(env)
     .select({ id: shares.artifactId })
@@ -819,7 +935,15 @@ export async function removeMember(
         },
       ).run();
   }
-  await setUserStatus(env, id, "removed", "admin_remove", actor, ctx);
+  await setUserStatus(
+    env,
+    id,
+    "removed",
+    self && row.role === "owner" ? "owner_leave" : "admin_remove",
+    actor,
+    ctx,
+    { interactive },
+  );
   await closeRuntimeSockets(
     env,
     shared.map((r) => r.id),
@@ -1096,7 +1220,7 @@ export async function eraseMember(
   const row = await getRow(env, id);
   const admins = adminsOk(actor);
   checkTarget(row.role, admins);
-  const ownerEmail = normalizeEmail(env.OWNER_EMAIL ?? "") ?? "";
+  const ownerEmail = configuredOwnerEmail(env);
   const active = () =>
     new ApiError("member_active", "This member isn't removed");
   if (

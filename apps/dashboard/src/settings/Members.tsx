@@ -78,7 +78,7 @@ import { TransferDialog } from "./Transfer";
 import { errorText, muted, ReadOnlyNote, SettingsCard, STACK } from "./ui";
 
 type Assignable = "admin" | "member";
-/** Owner is never offered, to anyone. */
+/** Roles available for an invite or ordinary role change. */
 const ROLES: { value: Assignable; label: string }[] = [
   { value: "admin", label: "Admin" },
   { value: "member", label: "Member" },
@@ -104,20 +104,25 @@ function RoleSelect({
   label,
   value,
   placeholder,
+  onMakeOwner,
   onChange,
   disabled,
 }: {
   disabled?: boolean;
   label: string;
-  value: Assignable | undefined;
+  value: Assignable | "owner" | undefined;
   placeholder?: string;
+  onMakeOwner?: () => void;
   onChange: (role: Assignable) => void;
 }) {
   return (
     <Select
       value={value ?? ""}
       disabled={disabled}
-      onValueChange={(v) => onChange(v as Assignable)}
+      onValueChange={(v) => {
+        if (v === "owner") onMakeOwner?.();
+        else if (v === "member" || v === "admin") onChange(v);
+      }}
     >
       <SelectTrigger
         aria-label={label}
@@ -136,6 +141,11 @@ function RoleSelect({
             {r.label}
           </SelectItem>
         ))}
+        {(value === "owner" || onMakeOwner) && (
+          <SelectItem value="owner">
+            {value === "owner" ? "Owner" : "Make owner"}
+          </SelectItem>
+        )}
       </SelectContent>
     </Select>
   );
@@ -350,12 +360,12 @@ const lastSeen = (iso: string | null) => {
   return when ? `Active ${when}` : "Last active unknown";
 };
 
-/** Who, role, last seen, action; at <= 600px, who and role, then the rest. */
+/** The design's 28px action column stays beside Role on a phone. */
 const ROW =
-  "grid min-h-[52px] grid-cols-[minmax(0,1fr)_112px_136px_72px] items-center gap-[10px] border-0 border-t border-border py-[var(--oa-space-2)] max-[600px]:grid-cols-[minmax(0,1fr)_112px]";
-/** #2632: owners and admins see a Setup column after the role. */
+  "grid min-h-[52px] items-center gap-[10px] border-0 border-t border-border py-[var(--oa-space-2)] max-[720px]:grid-cols-[minmax(0,1fr)_112px_28px] max-[720px]:gap-y-[6px] max-[720px]:[&>:first-child]:col-span-full max-[720px]:[&>:nth-child(2)]:col-start-2 max-[720px]:[&>:nth-child(2)]:row-start-2";
+const ROW_BASIC = "min-[721px]:grid-cols-[minmax(0,1fr)_112px_136px_28px]";
 const ROW_SETUP =
-  "grid min-h-[52px] grid-cols-[minmax(0,1fr)_112px_156px_136px_72px] items-center gap-[10px] border-0 border-t border-border py-[var(--oa-space-2)] max-[600px]:grid-cols-[minmax(0,1fr)_112px] max-[600px]:gap-y-[2px]";
+  "min-[721px]:grid-cols-[minmax(0,1fr)_112px_156px_136px_28px]";
 
 /**
  * #2632: one person's setup (MemberSchema `setup`). Green "Set up"
@@ -380,7 +390,7 @@ function SetupCell({ m }: { m: Member }) {
   return (
     <span
       data-setup={s.state}
-      className="flex min-w-0 flex-col text-[length:var(--oa-text-sm)] max-[600px]:col-span-2 max-[600px]:mt-[6px]"
+      className="flex min-w-0 flex-col text-[length:var(--oa-text-sm)] max-[720px]:col-span-full max-[720px]:row-start-3"
     >
       {label}
       {s.state === "set" ? (
@@ -439,23 +449,27 @@ function Row({
   you,
   spaces,
   owner,
+  otherOwners,
   frozen,
   staff = false,
 }: {
   /** #2632: the viewer is an owner or admin: the Setup column shows. */
   staff?: boolean;
+  otherOwners: Member[];
   /** The plan locked the instance (cap "plan"): reads stay, every write control is off. */
   frozen: boolean;
   m: Member;
   you: boolean;
   /** The spaces feature: only the copy names spaces (parity 1 ungates the rest). */
   spaces: boolean;
-  /** The viewer is the owner, uncapped: only they act on owner and admin rows. */
+  /** Show owner controls. A frozen row disables its write controls. */
   owner: boolean;
 }) {
   const denyAdmin = (id: string) => denyMember(id, ADMIN_ONLY);
   const patch = usePatchMember(denyAdmin, denyMember);
   const [confirm, setConfirm] = useState(false);
+  const [promoting, setPromoting] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [moving, setMoving] = useState(false);
   const [restricting, setRestricting] = useState(false);
   const [lifting, setLifting] = useState(false);
@@ -468,6 +482,13 @@ function Row({
   const label = personName(m);
   // Another admin's (or the owner's) row, seen by anyone but the owner: read-only.
   const readOnly = !owner && (m.role === "admin" || m.role === "owner");
+  const canLeave = owner && you && (m.billingContact || otherOwners.length > 0);
+  const canDemote =
+    owner &&
+    !you &&
+    m.role === "owner" &&
+    !m.billingContact &&
+    otherOwners.length > 0;
   const locked = m.role === "owner" || you || readOnly;
   const why = restrictionReason(m.restriction);
   const manual = m.restriction?.manual === true;
@@ -493,7 +514,7 @@ function Row({
       .then(() => toast({ title: SETUP.copied(first) }), failed);
   };
   return (
-    <li className={staff ? ROW_SETUP : ROW}>
+    <li className={`${ROW} ${staff ? ROW_SETUP : ROW_BASIC}`}>
       <div className="flex min-w-0 items-center gap-[10px]">
         <UserAvatar name={m.name} email={m.email} />
         <div className="min-w-0">
@@ -506,6 +527,7 @@ function Row({
                 @{m.handle}
               </span>
             )}
+            {m.billingContact && <span className={muted}>Billing contact</span>}
             {you && <span className="text-muted-foreground"> (you)</span>}
             {why && (
               <Badge
@@ -529,16 +551,23 @@ function Row({
           )}
         </div>
       </div>
-      {locked ? (
+      {locked && m.role !== "owner" ? (
         <Badge variant="outline" className="justify-self-start">
           {ROLE_LABEL[m.role]}
         </Badge>
       ) : (
         <RoleSelect
           label={`Role for ${label}`}
-          value={m.role === "admin" || m.role === "member" ? m.role : undefined}
-          placeholder="Guest"
-          disabled={frozen}
+          value={m.role === "guest" ? undefined : m.role}
+          placeholder={ROLE_LABEL[m.role]}
+          onMakeOwner={
+            owner &&
+            (m.role === "member" || m.role === "admin") &&
+            (m.status ?? "active") === "active"
+              ? () => setPromoting(true)
+              : undefined
+          }
+          disabled={frozen || m.role === "owner"}
           onChange={(role) => {
             clearDenied(m.id);
             patch.mutate({ id: m.id, role });
@@ -547,9 +576,11 @@ function Row({
       )}
       {staff && <SetupCell m={m} />}
       {/* Labelled inline: there is no column header at any width. */}
-      <span className={muted}>
+      <span
+        className={`${muted} max-[720px]:col-start-1 max-[720px]:row-start-2 max-[720px]:pl-[38px]`}
+      >
         {why && (
-          <span className="mb-[4px] hidden items-center gap-[6px] max-[600px]:flex">
+          <span className="mb-[4px] hidden flex-wrap items-center gap-x-[6px] max-[600px]:flex">
             <Badge
               variant="outline"
               data-tone="warning"
@@ -562,17 +593,15 @@ function Row({
         )}
         {lastSeen(m.lastSeenAt)}
       </span>
-      {locked ? (
-        <span />
+      {locked && !canLeave && !canDemote ? (
+        <span className="max-[720px]:col-start-3 max-[720px]:row-start-2" />
       ) : (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
               size="sm"
-              className={
-                staff ? "justify-self-end max-[600px]:h-6" : "justify-self-end"
-              }
+              className="size-7 justify-self-end p-0 text-muted-foreground max-[720px]:col-start-3 max-[720px]:row-start-2"
               disabled={frozen}
               aria-label={`More for ${label}`}
             >
@@ -593,45 +622,70 @@ function Row({
             align="end"
             className="text-[length:var(--oa-text-sm)]"
           >
-            {copyLine && (
-              <DropdownMenuItem onSelect={copySetup}>
-                {SETUP.copyLine}
+            {canLeave ? (
+              <DropdownMenuItem onSelect={() => setLeaving(true)}>
+                Leave instance
               </DropdownMenuItem>
+            ) : canDemote ? (
+              ROLES.map(({ value, label }) => (
+                <DropdownMenuItem
+                  key={value}
+                  onSelect={() => {
+                    clearDenied(m.id);
+                    patch.mutate({ id: m.id, role: value });
+                  }}
+                >
+                  Make {label.toLowerCase()}
+                </DropdownMenuItem>
+              ))
+            ) : (
+              <>
+                {copyLine && (
+                  <DropdownMenuItem onSelect={copySetup}>
+                    {SETUP.copyLine}
+                  </DropdownMenuItem>
+                )}
+                {m.personalArtifacts && (
+                  <DropdownMenuItem onSelect={() => setMoving(true)}>
+                    Transfer their artifacts
+                  </DropdownMenuItem>
+                )}
+                {canRestrict && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      manual ? setLifting(true) : setRestricting(true)
+                    }
+                  >
+                    {manual ? "Lift manual restriction…" : "Restrict manually…"}
+                  </DropdownMenuItem>
+                )}
+                {groups.length > 0 && (
+                  // The group cause is cleared on Directory, never here.
+                  <DropdownMenuItem
+                    disabled
+                    className="flex-col items-start gap-0"
+                  >
+                    <span>
+                      Restricted {restrictionReason({ manual: false, groups })}
+                    </span>
+                    <small className={muted}>
+                      Lift it in Directory, Restricted groups
+                    </small>
+                  </DropdownMenuItem>
+                )}
+                {(canRestrict || groups.length > 0) && (
+                  <DropdownMenuSeparator />
+                )}
+                {canResetGoogle && (
+                  <DropdownMenuItem onSelect={() => setResetting(true)}>
+                    Reset Google link…
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onSelect={() => setConfirm(true)}>
+                  Remove…
+                </DropdownMenuItem>
+              </>
             )}
-            {m.personalArtifacts && (
-              <DropdownMenuItem onSelect={() => setMoving(true)}>
-                Transfer their artifacts
-              </DropdownMenuItem>
-            )}
-            {canRestrict && (
-              <DropdownMenuItem
-                onSelect={() =>
-                  manual ? setLifting(true) : setRestricting(true)
-                }
-              >
-                {manual ? "Lift manual restriction…" : "Restrict manually…"}
-              </DropdownMenuItem>
-            )}
-            {groups.length > 0 && (
-              // The group cause is cleared on Directory, never here.
-              <DropdownMenuItem disabled className="flex-col items-start gap-0">
-                <span>
-                  Restricted {restrictionReason({ manual: false, groups })}
-                </span>
-                <small className={muted}>
-                  Lift it in Directory, Restricted groups
-                </small>
-              </DropdownMenuItem>
-            )}
-            {(canRestrict || groups.length > 0) && <DropdownMenuSeparator />}
-            {canResetGoogle && (
-              <DropdownMenuItem onSelect={() => setResetting(true)}>
-                Reset Google link…
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onSelect={() => setConfirm(true)}>
-              Remove…
-            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -643,6 +697,45 @@ function Row({
           {denied}
         </p>
       )}
+      <ConfirmDialog
+        open={leaving}
+        onClose={() => setLeaving(false)}
+        title="Leave this instance?"
+        body={
+          <p>
+            {m.billingContact
+              ? "You hold billing, so you can't leave yet."
+              : "You will lose access. The other owners will keep managing the instance."}
+          </p>
+        }
+        confirm="Leave instance"
+        disabled={m.billingContact}
+        pending="Leaving…"
+        busy={remove.isPending}
+        onConfirm={() => {
+          if (m.billingContact) return;
+          void remove.mutateAsync(m.id).then(
+            () => window.location.assign("/"),
+            () => {},
+          );
+        }}
+      />
+      <ConfirmDialog
+        open={promoting}
+        onClose={() => setPromoting(false)}
+        title={`Make ${label} an owner?`}
+        body={
+          <p>
+            Owners can give others ownership, change admins’ roles, and manage
+            sign-in settings.
+          </p>
+        }
+        confirm="Make owner"
+        onConfirm={() => {
+          clearDenied(m.id);
+          patch.mutate({ id: m.id, role: "owner" });
+        }}
+      />
       {moving && <TransferDialog member={m} onClose={() => setMoving(false)} />}
       <ConfirmDialog
         open={resetting}
@@ -776,6 +869,10 @@ export function Members() {
   const departed = useDeparted(state.status === "authed" ? state.me : null);
   // Every removed person, artifacts or not, each with Restore (parity 1).
   const admin = seesDeparted(state.status === "authed" ? state.me : null);
+  const activeOwners = (q.data ?? []).filter(
+    (person) =>
+      person.role === "owner" && (person.status ?? "active") === "active",
+  );
   const removedQ = useMembers("removed", admin);
   const removed = (removedQ.data ?? []).filter((m) => m.status === "removed");
   const [showRemoved, setShowRemoved] = useState(false);
@@ -879,7 +976,10 @@ export function Members() {
                     m={m}
                     you={m.id === me?.id}
                     spaces={spaces}
-                    owner={owner}
+                    owner={owner || (frozen && me?.role === "owner")}
+                    otherOwners={activeOwners.filter(
+                      (other) => other.id !== m.id,
+                    )}
                     frozen={frozen}
                     staff={admin}
                   />
