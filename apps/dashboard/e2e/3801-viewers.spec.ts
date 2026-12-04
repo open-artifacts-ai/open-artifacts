@@ -119,3 +119,58 @@ for (const w of [1280, 390]) {
     });
   }
 }
+
+// Interactions per viewer, and a named non-Claude agent. Facts only when DESIGN_SHOTS_DIR is set.
+test("viewer interactions and a Codex asker", async ({ page }) => {
+  test.setTimeout(120000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/a/${ID}?${D}`);
+  for (let i = 0; i < 30; i++) {
+    try {
+      await page
+        .getByRole("button", { name: /^Comments|asks? for you/ })
+        .first()
+        .click({ timeout: 3000 });
+      await page.locator("[data-comment]").first().waitFor({ timeout: 3000 });
+      break;
+    } catch {}
+  }
+  const rec: Record<string, unknown> = {};
+  const card = (q: string) =>
+    page.locator("[data-comment]").filter({ hasText: q }).first();
+  const codex = card("Monthly or yearly on the team page?");
+  await codex.waitFor({ timeout: 20000 });
+  rec.codexAsker = await codex
+    .locator("[data-ask-chosen]")
+    .innerText()
+    .catch(() => null);
+  // Weigher: click an option, then look for a take-back.
+  const weigher = card("Monthly or yearly on the annual plan page?");
+  await weigher.getByText("Yearly first").first().click();
+  rec.weigherAfterClick = await weigher.evaluate((el) =>
+    [...el.querySelectorAll("button")].map((b) => b.innerText.trim()),
+  );
+  // Decider: open Something else, type.
+  const dec = card("Monthly or yearly on the pricing table?");
+  await dec.getByRole("button", { name: /Something else/ }).click();
+  rec.deciderOther = await dec.evaluate((el) => ({
+    fields: el.querySelectorAll("textarea,input").length,
+    buttons: [...el.querySelectorAll("button")].map((b) => b.innerText.trim()),
+  }));
+  // Asker: take it back.
+  const asker = card("Monthly or yearly shown first?");
+  await asker.getByRole("button", { name: "I'll decide this" }).click();
+  await page.waitForLoadState("networkidle");
+  rec.askerAfterTakeBack = await asker.evaluate((el) => ({
+    who: (el.querySelector("[data-ask-decider]") as HTMLElement | null)
+      ?.innerText,
+    chosen: (el.querySelector("[data-ask-chosen]") as HTMLElement | null)
+      ?.innerText,
+    buttons: [...el.querySelectorAll("button")].map((b) => b.innerText.trim()),
+  }));
+  if (OUT) {
+    mkdirSync(OUT, { recursive: true });
+    appendFileSync(`${OUT}/interactions.json`, `${JSON.stringify(rec, null, 1)}\n`);
+  }
+  expect(rec.codexAsker).toBeTruthy();
+});

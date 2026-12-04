@@ -539,6 +539,23 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [],
       });
+      // #3801: your own Codex agent (not Claude) chose Sam.
+      const myCodex: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Atlas",
+        product: "Codex",
+        me: true,
+      };
+      add("Monthly or yearly on the team page?", myCodex, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myCodex,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
       // #3801: someone else's agent chose Sam, and you weigh in.
       add("Monthly or yearly on the annual plan page?", agentOf("Maya"), {
         options: yearlyOpts,
