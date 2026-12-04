@@ -19,18 +19,26 @@ for (const width of [1280, 390]) {
     );
     await dialog.getByRole("button", { name: "Make owner" }).click();
     expect((await response).status()).toBe(200);
-    await expect(
-      page
-        .getByRole("listitem")
-        .filter({ hasText: name })
-        .getByText("Owner", { exact: true }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "Leave instance" }).click();
+    for (const owner of ["Ada Lovelace", name]) {
+      await expect(
+        page.getByRole("combobox", { name: `Role for ${owner}` }),
+      ).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: `More for ${owner}` }),
+      ).toBeVisible();
+    }
+    await page.getByRole("button", { name: "More for Ada Lovelace" }).click();
+    await page.getByRole("menuitem", { name: "Leave instance" }).click();
     await expect(dialog).toContainText(
       "You hold billing, so you can't leave yet.",
     );
     await expect(
       dialog.getByRole("button", { name: "Leave instance" }),
     ).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "More for Bob Builder" }).click();
+    await page.getByRole("menuitem", { name: "Make member" }).click();
+    await expect(role).toBeEnabled();
+    await expect(role).toHaveText("Member");
   });
 }

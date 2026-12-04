@@ -330,7 +330,7 @@ it.each(["admin", "owner"] as const)(
     expect(names()).toEqual(uncapped);
     if (role === "owner") {
       expect(
-        screen.getByRole("button", { name: "Leave instance" }),
+        screen.getByRole("button", { name: "More for Ada Lovelace" }),
       ).toBeDisabled();
       expect(
         screen.getByRole("combobox", { name: "Role for Erin Admin" }),
