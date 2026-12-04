@@ -965,6 +965,52 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-own-words]")).toBeNull();
   });
 
+  it("#3796: an unaddressed reader (role absent) gets no Something else row", async () => {
+    serveThreads(() => [
+      askThread({}, { to: [maya, priya], decider: maya, picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(c.querySelector("[data-own-words]")).toBeNull();
+  });
+
+  it("#3796: the asker's user who is not the decider gets no Something else row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        { to: [maya], decider: maya, chosenBy: me, role: undefined, picks: [] },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+  });
+
+  it("#3796: the decider, and a personal ask you decide, get the row", async () => {
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    expect(
+      await within(await col()).findByRole("button", {
+        name: /Something else/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("#3796: a personal ask with no decider named gets the row", async () => {
+    serveThreads(() => [askThread({}, { to: [me], picks: [] })]);
+    mount(viewerPath(OWNED));
+    expect(
+      await within(await col()).findByRole("button", {
+        name: /Something else/,
+      }),
+    ).toBeTruthy();
+  });
+
   it("names the other decider and keeps the weighers on your own ask", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),

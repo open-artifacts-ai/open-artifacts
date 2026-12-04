@@ -57,3 +57,29 @@ for (const w of [1280, 390]) {
     });
   }
 }
+
+// An unaddressed reader (role absent): Ada can read the page, Sam is the one asked.
+// Mock 72J9 "Try it": only the decider gets the row; a reader gets none, not even disabled.
+for (const w of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`an unaddressed reader gets no Something else row at ${w}px in ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+      await page.goto(`/a/${ID}?mock=deciders&ownwords=1&asks=1`);
+      await page.getByRole("button", { name: /^Comments/ }).click();
+      const card = page
+        .locator("[data-comment]")
+        .filter({ has: page.getByText("Ship the banner?", { exact: true }) });
+      await expect(
+        card.getByText("Only the people asked can answer."),
+      ).toBeVisible();
+      await expect(card.locator("[data-own-words]")).toHaveCount(0);
+      await expect(card.getByText("Something else")).toHaveCount(0);
+      await expect(card.locator("[data-option]")).toHaveCount(2);
+      await shot(card, `product-reader-${w}-${theme}`);
+    });
+  }
+}
