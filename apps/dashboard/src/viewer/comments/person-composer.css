@@ -29,6 +29,8 @@
   box-shadow: 0 0 0 1px var(--oa-border);
 }
 .composer-label {
+  color: var(--oa-text-2);
+  line-height: 22.5px;
   display: block;
   font-size: 12.5px;
   font-weight: 600;
@@ -48,8 +50,8 @@
   min-height: 34px;
 }
 .person-form textarea.composer-field {
-  height: 36px;
-  resize: vertical;
+  height: 37px;
+  resize: none;
 }
 .person-form .option-field {
   margin-bottom: 6px;
@@ -80,7 +82,7 @@
   flex-wrap: wrap;
 }
 .composer-foot {
-  margin-top: 10px;
+  margin-top: 0;
   font-size: 13px;
 }
 .signoff-link {
@@ -88,6 +90,7 @@
   text-decoration: underline;
   cursor: pointer;
 }
+.personal-actions button:last-child,
 .post-ask {
   font-size: 13.5px;
   font-weight: 600;
@@ -102,9 +105,13 @@
 }
 .personal-actions {
   width: 100%;
+  flex-wrap: nowrap;
+  gap: 5px;
 }
 .personal-actions .record-control {
   margin-right: auto;
+  gap: 7px;
+  white-space: nowrap;
   font-size: 13px;
 }
 .recorded-body {
@@ -114,8 +121,10 @@
 }
 .recorded-by {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   align-items: center;
-  gap: 5px;
+  margin: 0 0 10px;
   font-size: 13px;
   padding: 7px 9px;
   background: var(--oa-chrome);
@@ -174,4 +183,61 @@
 .decision-row button > span.flex {
   margin-top: 5px;
   font-size: 12.5px;
+}
+
+.person-composer,
+[data-recorded],
+.decision-row,
+.decision-filters {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+.person-form .people-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.person-form .person-chip {
+  line-height: 19.5px;
+  margin: 4px 0 6px;
+  background: var(--oa-surface);
+  font-weight: 400;
+  height: auto;
+}
+.people-search {
+  flex: 1 1 4ch;
+  min-width: 4ch;
+  background: transparent;
+}
+.person-composer [data-oa-field] {
+  border-radius: 8px;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 14px;
+}
+.person-composer [data-oa-composing] [data-oa-field] {
+  min-height: 58px;
+}
+[data-recorded] {
+  border: 1px solid var(--oa-border);
+  border-radius: 12px;
+  background: var(--oa-surface);
+  padding: 14px;
+  gap: 8px;
+}
+.recorded-by > span:first-child,
+.decision-row [data-decision-meta] > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.decision-row [data-decision-meta] {
+  gap: 4px 8px;
+}
+.record-control input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--oa-accent);
 }

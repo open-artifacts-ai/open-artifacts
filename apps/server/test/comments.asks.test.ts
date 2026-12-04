@@ -2384,6 +2384,20 @@ describe("people ask and record (#2381 S7)", () => {
     expect(edited.status).toBe(200);
     expect(await edited.json()).not.toHaveProperty("recordedAt");
     expect((await mark(editor.cookie)).status).toBe(403);
+    // A formerly eligible member can later delete their root via a guest share.
+    // Its replies survive, but the placeholder cannot remain or become a decision.
+    await runtimeStub(E, s.id).commentsDelete({
+      threadId: t.id,
+      commentId: c.id,
+      by: { kind: "user", ref: viewer.userId },
+      moderator: false,
+      guestShare: true,
+    });
+    const removed = await api(app, R.comment(s.id, t.id, c.id), viewer.cookie, {
+      method: "PATCH",
+      body: { recordDecision: true },
+    });
+    expect(removed.status).toBe(403);
   });
 
   it("limits browser asks to plain options and authorized members, including sign-off replies", async () => {

@@ -13,7 +13,6 @@ import { useMentionCandidates } from "./people";
 type Person = { id: string; name: string };
 const self: Person = { id: "me", name: "Me" };
 const optionLabels = ["Option 1", "Option 2", "Option 3", "Option 4"] as const;
-const field = "rounded-md border bg-background px-2 py-1 text-sm";
 
 function People({
   id,
@@ -56,11 +55,13 @@ function People({
     (p) => !exclude.includes(p.id) && !selected.some((s) => s.id === p.id),
   );
   return (
-    <fieldset className="flex flex-col gap-1">
+    <fieldset
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setQuery(null);
+      }}
+    >
       <legend className="composer-label">{label}</legend>
-      <div
-        className={selected.length ? "composer-field people-chips" : undefined}
-      >
+      <div className="composer-field people-chips">
         {selected.map((p) => (
           <Button
             type="button"
@@ -78,18 +79,20 @@ function People({
             {p.name}
           </Button>
         ))}
+        {(decider || selected.length < limit) && (
+          <input
+            className="people-search"
+            aria-label={`Search ${label}`}
+            placeholder={
+              selected.length && query === null ? "" : "Find a person"
+            }
+            value={query ?? ""}
+            maxLength={40}
+            onFocus={() => setQuery(query ?? "")}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
       </div>
-      {(decider || selected.length < limit) && (
-        <input
-          className={field}
-          aria-label={`Search ${label}`}
-          placeholder="Find a person"
-          value={query ?? ""}
-          maxLength={40}
-          onFocus={() => setQuery(query ?? "")}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      )}
       {query !== null && (
         <div className="flex flex-wrap gap-1">
           {options.map((p) => (

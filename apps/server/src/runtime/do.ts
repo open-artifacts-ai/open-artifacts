@@ -3395,6 +3395,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const c = getComment(this.sql, a.threadId, a.commentId);
       if (!c) fail("not_found", "Comment not found");
       if (
+        c.deleted ||
         c.author.kind !== "user" ||
         c.author.ref !== a.userId ||
         !c.author.typed ||
@@ -3544,7 +3545,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (a.guestShare && root && replyCount(this.sql, a.threadId) > 0) {
         const now = this.iso();
         this.sql.exec(
-          "update comments set body = 'Comment deleted', edited_at = null, deleted_at = ? where id = ?",
+          "update comments set body = 'Comment deleted', edited_at = null, recorded_at = null, deleted_at = ? where id = ?",
           now,
           a.commentId,
         );

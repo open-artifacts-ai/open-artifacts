@@ -1494,7 +1494,7 @@ describe("#2381 S2 the Decisions tab", () => {
       c.querySelector(`[data-decision="c-${k}"] [data-decision-meta]`)
         ?.textContent ?? "";
     expect(meta("a")).toContain("Maya decided");
-    expect(meta("a")).toContain("2 weighed in · 1 differed");
+    expect(meta("a")).toContain("2 weighed in, 1 differed");
     expect(meta("a")).not.toContain("Asked by Leo");
     expect(meta("a")).not.toMatch(/Sam|Priya/);
     expect(meta("b")).toContain("1 weighed in");
@@ -1604,7 +1604,7 @@ describe("#2381 S2 the Decisions tab", () => {
     );
   });
 
-  it("puts ' · ' between every part of the meta line", async () => {
+  it("groups the weigh-in faces and count between the decider and time", async () => {
     serveThreads(() => [
       decided(
         "a",
@@ -1623,7 +1623,8 @@ describe("#2381 S2 the Decisions tab", () => {
     const meta =
       c.querySelector('[data-decision="c-a"] [data-decision-meta]')
         ?.textContent ?? "";
-    expect(meta).toMatch(/Maya decided · 2 weighed in · 1 differed · .+$/);
+    expect(meta).toMatch(/Maya decided.*2 weighed in, 1 differed.+$/);
+    expect(c.querySelectorAll("[data-weighed] [data-avatar]")).toHaveLength(2);
   });
 
   it("copes with replaces/replacedBy ids that point at nothing (the other ask was deleted)", async () => {
@@ -3932,7 +3933,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
         /\s+/g,
         " ",
       ),
-    ).toMatch(/You decided · Own words · /);
+    ).toMatch(/You decided Own words Started from: /);
     expect(row.querySelector('[data-chip="own-words"]')).toHaveTextContent(
       "Own words",
     );

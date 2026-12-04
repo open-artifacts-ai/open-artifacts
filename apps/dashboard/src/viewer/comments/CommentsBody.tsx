@@ -1730,6 +1730,7 @@ function CommentRow({
   return (
     <li
       className={`flex flex-col gap-1 transition-opacity${isSending(c.id) ? " opacity-60" : ""}`}
+      data-recorded={c.recordedAt ? "" : undefined}
       data-comment={c.id}
       data-sending={isSending(c.id) ? "" : undefined}
       aria-busy={isSending(c.id) || undefined}
@@ -1949,8 +1950,10 @@ function CommentRow({
             )}
             {c.recordedAt && (
               <div className="recorded-by">
-                <AuthorFace a={c.author} small />
-                <b>{c.author.me ? "You" : c.author.name}</b> decided{" "}
+                <span>
+                  <AuthorFace a={c.author} small />
+                  <b>{c.author.me ? "You" : c.author.name}</b> decided
+                </span>
                 <span>Recorded</span>
               </div>
             )}

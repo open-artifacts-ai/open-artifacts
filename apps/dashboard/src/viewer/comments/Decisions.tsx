@@ -1,7 +1,6 @@
 import { askPictureSummary, type CommentThread } from "@oa/shared";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import {
-  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useEffect,
@@ -267,7 +266,6 @@ function Row({
       </Pill>,
     );
   const by = answer.by;
-  // One " · " between every part of the meta line.
   const parts: { key: string; el: ReactNode }[] = [
     {
       key: "by",
@@ -320,12 +318,22 @@ function Row({
       ? [
           {
             key: "n",
-            el: <span data-weighed="">{w.n} weighed in</span>,
+            el: (
+              <span data-weighed="" className="inline-flex items-center gap-1">
+                {w.n <= 2 &&
+                  ask.picks
+                    ?.filter((p) => p.by.id !== by.id)
+                    .map((p) => (
+                      <AuthorFace key={p.by.id ?? p.by.name} a={p.by} small />
+                    ))}
+                <span>
+                  {w.n} weighed in
+                  {w.differed > 0 ? `, ${w.differed} differed` : ""}
+                </span>
+              </span>
+            ),
           },
         ]
-      : []),
-    ...(w.differed > 0
-      ? [{ key: "d", el: <span>{w.differed} differed</span> }]
       : []),
     ...(pictures ? [{ key: "pictures", el: <span>{pictures}</span> }] : []),
     { key: "at", el: <span>{versionDate(answer.at)}</span> },
@@ -390,11 +398,8 @@ function Row({
         data-decision-meta=""
         className={`m-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 ${TXT} ${MUTED}`}
       >
-        {parts.map((part, i) => (
-          <Fragment key={part.key}>
-            {i > 0 && <span aria-hidden="true">{" · "}</span>}
-            {part.el}
-          </Fragment>
+        {parts.map((part) => (
+          <span key={part.key}>{part.el} </span>
         ))}
       </p>
       {chips.length > 0 && (
