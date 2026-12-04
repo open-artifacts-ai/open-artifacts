@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.331.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.1...v0.331.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** convert HEIC attachments to JPEG (Part of [#2510](https://github.com/open-artifacts-ai/open-artifacts/issues/2510)) ([#3781](https://github.com/open-artifacts-ai/open-artifacts/issues/3781)) ([d026232](https://github.com/open-artifacts-ai/open-artifacts/commit/d026232b6cc1ce24ab04689d470980bc1b42e29f))
+
 ## [0.330.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.0...v0.330.1) (2026-12-04)
 
 

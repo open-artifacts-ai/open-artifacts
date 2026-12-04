@@ -459,7 +459,7 @@ describe("notice tier", () => {
     expect(n).toHaveLength(1);
     expect(n[0]?.text).toBe(
       [
-        "Open Artifacts: a question you asked on an artifact has an answer (version 1).",
+        "Open Artifacts: someone weighed in on your question. The ask still needs a decision (version 1).",
         url(s.id),
         ...idLines(t, s.id),
         OTHERS,
