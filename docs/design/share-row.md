@@ -476,7 +476,9 @@ shared, and no folder stops inheritance from its parent.
   sealed folder of the same owner; anything else is refused. Every folder
   inside a sealed folder is sealed, so "page P is sealed" is "P's folder has
   `kind = 'sealed'`", one column read in the write's statement. If a sealed
-  folder of that name already exists there, it returns that folder.
+  folder of that name already exists there, it returns that folder. If a
+  normal folder holds the name, it refuses with `folder_name_taken` and
+  never adopts or converts that folder.
 - New pages enter only through `createSealedPage(folderId, ...)`, which makes
   a new private page with no share rows. It never adopts an existing page.
 - A sealed folder and every page in it:
@@ -490,6 +492,10 @@ shared, and no folder stops inheritance from its parent.
     with a sealed `folderId`, moving a page or folder into it, making a folder
     in it, and restoring something from elsewhere into it are refused;
   - cannot be renamed, moved or trashed through the folder API.
+- **What the owner keeps**: reading, editing and publishing new versions of a
+  sealed page, restoring an older version, trashing a single sealed page, and
+  undeleting it back into its sealed folder (only while that folder is live).
+  None of these moves anything out or grants anyone access.
 - Refusal code `sealed_folder`. Memory maps it to its own wording.
 - **Enforced in two places.** (a) In `auth/` (access resolution and `can()`)
   for every per-page action: REST, MCP, the share panel, copy, single-page
