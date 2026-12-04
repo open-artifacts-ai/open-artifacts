@@ -107,6 +107,7 @@ async function readFolder(
   const user = c.kind === "user" && c.user.id ? c.user : null;
   if (!user) return null;
   const email = callerEmail(user) || null;
+  // page-read-ok: system reads one folder's row for its level (rule 10) and names nothing of a page; a sealed folder answers no one but its owner
   const [row] = await getDb(env)
     .select({
       f: folders,
@@ -215,6 +216,7 @@ export async function pageFolderRefs(
 export function ancestorLevelsQuery(env: Env, c: Caller, artifactId: string) {
   const user = c.kind === "user" && c.user.id ? c.user : null;
   const email = user ? callerEmail(user) || null : null;
+  // page-read-ok: system the ancestors' levels for the visible trail (rule 10); built beside accessQuery and run in the same D1 batch (inheritedShares)
   return getDb(env)
     .select({
       f: folders,

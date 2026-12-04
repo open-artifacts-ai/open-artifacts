@@ -61,6 +61,7 @@ import { getUser } from "../src/services/users.js";
 import { connectedMachine, FakeHubs } from "./comment-hub.js";
 import { listenEachOther } from "./held-listens.js";
 import { api as baseApi, errOf, login } from "./helpers.js";
+import { readerOf } from "./page-access.js";
 
 /** The app called with this file's env (its stub bus hubs). */
 const api = (
@@ -1979,7 +1980,7 @@ describe("ask_answered notice (#1535)", () => {
     );
     await answer(s.id, t.id, cid, owner, "wide");
     const yesFor = async (agent: CommentViewer["agent"]) => {
-      const l = await listComments(E, s.id, "all", {
+      const l = await listComments(E, await readerOf(s.id), "all", {
         userId: owner.userId,
         short: null,
         agent,
@@ -2055,8 +2056,9 @@ describe("ask_answered notice (#1535)", () => {
     };
     const posting = reader("Claude");
     const result = async (v: CommentViewer) =>
-      (await listComments(E, s.id, "all", v)).threads.find((x) => x.id === t.id)
-        ?.comments[0]?.ask?.answer;
+      (await listComments(E, await readerOf(s.id), "all", v)).threads.find(
+        (x) => x.id === t.id,
+      )?.comments[0]?.ask?.answer;
     expect((await answer(s.id, t.id, cid, viewer, "compact")).status).toBe(200);
     expect(await result(posting)).toBeUndefined();
     expect(bus.sent.at(-1)?.notice.text).toMatch(
@@ -2075,10 +2077,16 @@ describe("ask_answered notice (#1535)", () => {
     expect(answered()[0]?.notice.text).toContain("answer.workChoice");
     const choice = { optionId: "wide", workChoice: true, yes: false };
     expect(await result(posting)).toMatchObject(choice);
-    const compact = (await listComments(E, s.id, "all", posting, {
-      answeredSince: "1970-01-01T00:00:00Z",
-      compact: true,
-    })) as CompactCommentList;
+    const compact = (await listComments(
+      E,
+      await readerOf(s.id),
+      "all",
+      posting,
+      {
+        answeredSince: "1970-01-01T00:00:00Z",
+        compact: true,
+      },
+    )) as CompactCommentList;
     expect(compact.answers).toMatchObject([choice]);
     for (const v of [
       reader("Other"),
@@ -2100,7 +2108,7 @@ describe("ask_answered notice (#1535)", () => {
     });
     expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
     const yesFor = async (v: CommentViewer) => {
-      const l = await listComments(E, s.id, "all", v);
+      const l = await listComments(E, await readerOf(s.id), "all", v);
       const c = l.threads
         .find((x) => x.id === t.id)
         ?.comments.find((x) => x.id === cid);
@@ -2328,6 +2336,186 @@ describe("ask_answered notice (#1535)", () => {
   });
 });
 
+describe("people ask and record (#2381 S7)", () => {
+  it("records the author’s comment or reply immediately and preserves the timestamp on retry", async () => {
+    const s = await setup();
+    const clock = (at: string) =>
+      runInDurableObject(
+        runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (runtime) => {
+          runtime.now = () => Date.parse(at);
+        },
+      );
+    await clock("2026-12-03T10:00:00Z");
+    const res = await api(app, R.comments(s.id), viewer.cookie, {
+      method: "POST",
+      body: { anchor: NOTE, body: "We chose compact.", recordDecision: true },
+    });
+    expect(res.status).toBe(201);
+    const t = (await res.json()) as Thread;
+    const c = t.comments[0] as Comment;
+    expect(c.recordedAt).toBe(c.createdAt);
+    expect(c.ask).toBeUndefined();
+    const reply = await api(app, R.commentReplies(s.id, t.id), editor.cookie, {
+      method: "POST",
+      body: { body: "Use the blue heading." },
+    });
+    const r = (await reply.json()) as Comment;
+    const mark = (auth: string) =>
+      api(app, R.comment(s.id, t.id, r.id), auth, {
+        method: "PATCH",
+        body: { recordDecision: true },
+      });
+    const pat = await createPat(E, editor.userId, "record-decision");
+    expect((await mark(owner.cookie)).status).toBe(403);
+    expect((await mark(pat.token)).status).toBe(403);
+    await clock("2026-12-03T11:00:00Z");
+    const marked = await mark(editor.cookie);
+    expect(marked.status).toBe(200);
+    const { recordedAt } = (await marked.json()) as Comment;
+    expect(recordedAt).toBe("2026-12-03T11:00:00.000Z");
+    await clock("2026-12-03T12:00:00Z");
+    expect(await (await mark(editor.cookie)).json()).toMatchObject({
+      recordedAt,
+    });
+    const list = await api(app, R.comments(s.id), pat.token);
+    const read = (await list.json()) as { threads: Thread[] };
+    const recorded = read.threads
+      .flatMap((t) => t.comments)
+      .find((c) => c.id === r.id);
+    expect(recorded?.recordedAt).toBe(recordedAt);
+    expect(recorded?.ask).toBeUndefined();
+    const edited = await api(app, R.comment(s.id, t.id, r.id), pat.token, {
+      method: "PATCH",
+      body: { body: "Changed with a token." },
+    });
+    expect(edited.status).toBe(200);
+    expect(await edited.json()).not.toHaveProperty("recordedAt");
+    expect((await mark(editor.cookie)).status).toBe(403);
+    // A formerly eligible member can later delete their root via a guest share.
+    // Its replies survive, but the placeholder cannot remain or become a decision.
+    await runtimeStub(E, s.id).commentsDelete({
+      threadId: t.id,
+      commentId: c.id,
+      by: { kind: "user", ref: viewer.userId },
+      moderator: false,
+      guestShare: true,
+    });
+    const removed = await api(app, R.comment(s.id, t.id, c.id), viewer.cookie, {
+      method: "PATCH",
+      body: { recordDecision: true },
+    });
+    expect(removed.status).toBe(403);
+  });
+
+  it("limits browser asks to plain options and authorized members, including sign-off replies", async () => {
+    const s = await setup();
+    const personAsk = { options: ["First", "Second"], decider: "me" };
+    const publicPage = await setup({ visibility: "public" });
+    for (const fields of [{ personAsk }, { recordDecision: true }]) {
+      const guest = await api(app, R.comments(publicPage.id), null, {
+        method: "POST",
+        body: { anchor: NOTE, body: "Which?", ...fields },
+      });
+      expect(guest.status).toBe(403);
+    }
+    const post = (auth: string, fields: object) =>
+      api(app, R.comments(s.id), auth, {
+        method: "POST",
+        body: { anchor: NOTE, body: "Which?", ...fields },
+      });
+    expect((await post(viewer.cookie, { personAsk })).status).toBe(403);
+    const pat = await createPat(E, owner.userId, "ask-as-person");
+    expect((await post(pat.token, { personAsk })).status).toBe(403);
+    expect((await post(pat.token, { recordDecision: true })).status).toBe(403);
+    expect(
+      (
+        await post(owner.cookie, {
+          personAsk: { ...personAsk, decider: viewer.userId },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(owner.cookie, {
+          personAsk: { ...personAsk, recommended: "first" },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(owner.cookie, {
+          personAsk: {
+            ...personAsk,
+            options: [{ label: "Delete", action: "delete" }, "Skip"],
+          },
+        })
+      ).status,
+    ).toBe(400);
+    const t = (await (
+      await post(owner.cookie, { personAsk })
+    ).json()) as Thread;
+    expect(
+      (
+        await api(
+          app,
+          R.comment(s.id, t.id, (t.comments[0] as Comment).id),
+          owner.cookie,
+          { method: "PATCH", body: { recordDecision: true } },
+        )
+      ).status,
+    ).toBe(400);
+    const reply = await api(app, R.commentReplies(s.id, t.id), owner.cookie, {
+      method: "POST",
+      body: {
+        body: "Ready to finish?",
+        personAsk: { shape: "signoff", signers: ["me", editor.userId] },
+      },
+    });
+    expect(reply.status).toBe(201);
+    expect(await reply.json()).toMatchObject({
+      ask: { shape: "signoff", options: [{ id: "ready" }, { id: "not_yet" }] },
+    });
+  });
+  it("posts a person's ask from their browser, naming the editor who decides", async () => {
+    const s = await setup();
+    const res = await api(app, R.comments(s.id), owner.cookie, {
+      method: "POST",
+      body: {
+        anchor: NOTE,
+        body: "Which layout?",
+        personAsk: {
+          options: ["Compact", "Wide"],
+          decider: editor.userId,
+          alsoAsk: [viewer.userId],
+        },
+      },
+    });
+    expect(res.status).toBe(201);
+    const thread = (await res.json()) as Thread;
+    const root = thread.comments[0] as Comment;
+    expect(root.ask).toMatchObject({
+      question: "Which layout?",
+      decider: { id: editor.userId },
+      options: [{ label: "Compact" }, { label: "Wide" }],
+    });
+    expect(root.typed).toBe(true);
+    expect(root.ask?.to.map((p) => p.id)).toEqual(
+      expect.arrayContaining([owner.userId, editor.userId, viewer.userId]),
+    );
+    expect(
+      (await answer(s.id, thread.id, root.id, editor, "option_1")).status,
+    ).toBe(200);
+    const pat = await createPat(E, owner.userId, "read-person-choice");
+    const result = await api(app, R.comments(s.id), pat.token);
+    const list = (await result.json()) as { threads: Thread[] };
+    const decision = list.threads.find((t) => t.id === thread.id)?.comments[0]
+      ?.ask?.answer;
+    expect(decision?.yes).toBe(false);
+    expect(decision?.workChoice).toBeUndefined();
+  });
+});
+
 describe("everyone signs off (#2381 S6)", () => {
   const options = [
     { id: "ready", label: "Ready" },
@@ -2412,7 +2600,12 @@ describe("everyone signs off (#2381 S6)", () => {
       decider: { id: editor.userId },
     });
     expect(next.ask?.shape).toBeUndefined();
-    const listed = await listComments(E, s.id, "all", view(owner));
+    const listed = await listComments(
+      E,
+      await readerOf(s.id),
+      "all",
+      view(owner),
+    );
     expect(
       listed.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask,
     ).toMatchObject({
@@ -2734,10 +2927,16 @@ describe("own words, 'Something else' (#2895)", () => {
     expect(art?.ask?.answer?.ownWords).toEqual({
       text: "Ask Claude and Codex",
     });
-    const small = (await listComments(E, s.id, "all", view(owner), {
-      answeredSince: new Date(0).toISOString(),
-      compact: true,
-    })) as CompactCommentList;
+    const small = (await listComments(
+      E,
+      await readerOf(s.id),
+      "all",
+      view(owner),
+      {
+        answeredSince: new Date(0).toISOString(),
+        compact: true,
+      },
+    )) as CompactCommentList;
     expect(small.answers).toHaveLength(1);
     expect(small.answers?.[0]).toMatchObject({
       commentId: cid,
@@ -2762,11 +2961,11 @@ describe("own words, 'Something else' (#2895)", () => {
     const pick = (l: CommentList) =>
       l.threads.flatMap((x) => x.comments).find((c) => c.id === cid)?.ask
         ?.answer?.ownWords?.text;
-    expect(pick(await listComments(E, s.id, "all", view(owner)))).toBe(
-      "Ask @Claude first",
-    );
+    expect(
+      pick(await listComments(E, await readerOf(s.id), "all", view(owner))),
+    ).toBe("Ask @Claude first");
     const seen = pick(
-      await listComments(E, s.id, "all", {
+      await listComments(E, await readerOf(s.id), "all", {
         userId: viewer.userId,
         short: null,
         guest: true,

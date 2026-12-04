@@ -37,6 +37,7 @@ import {
 } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
+import { readerOf } from "./page-access.js";
 
 // #1822: one face per linked agent, what a guest sees, and no agent reading as
 // another person's.
@@ -123,7 +124,7 @@ const post = (id: string, u: U, w: CommentWho, extra: object = {}) =>
     { moderator: true },
   ) as Promise<Thread>;
 const first = async (id: string, v: CommentViewer) =>
-  (await listComments(E, id, "all", v)).threads[0]?.comments[0];
+  (await listComments(E, await readerOf(id), "all", v)).threads[0]?.comments[0];
 const inDo = <T>(id: string, cb: (i: ArtifactRuntime) => T | Promise<T>) =>
   runInDurableObject(
     runtimeStub(env, id) as unknown as DurableObjectStub<ArtifactRuntime>,
@@ -364,7 +365,9 @@ describe("agent faces (#1822)", () => {
       { moderator: true },
     );
     const seen = async (v: CommentViewer) =>
-      JSON.stringify((await listComments(e2, id, "all", v)).threads);
+      JSON.stringify(
+        (await listComments(e2, await readerOf(id), "all", v)).threads,
+      );
     const guest = await seen(GUEST);
     expect(guest.toLowerCase()).not.toContain("runner");
     expect(guest).toContain(`@${nm}'s agent`);
@@ -514,7 +517,12 @@ describe("member names that read as an agent (#1822)", () => {
     const id = await pub(odd);
     await post(id, odd, { kind: "user", id: odd.userId });
     await post(id, odd, agentWho(odd, IDENT));
-    const list = await listComments(E, id, "all", signedIn(other));
+    const list = await listComments(
+      E,
+      await readerOf(id),
+      "all",
+      signedIn(other),
+    );
     const authors = list.threads.map((t) => t.comments[0]?.author);
     const person = authors.find((a) => a?.kind !== "agent");
     const agent = authors.find((a) => a?.kind === "agent");

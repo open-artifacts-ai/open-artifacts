@@ -204,6 +204,7 @@ export function countVersionStmt(
   artifactId: string,
   now: number,
 ): D1PreparedStatement {
+  // page-read-ok: not-page-data agent usage counters
   const wrote = `exists (select 1 from versions v join artifacts a
       on v.artifact_id = a.id and v.version = a.current_version
     where a.id = ? and v.agent_via = ? and v.created_at = ?)`;

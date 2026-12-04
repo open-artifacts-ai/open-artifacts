@@ -129,7 +129,7 @@ export const ownAccessLabel = (
 
 /**
  * The plan locked the instance for this caller (cap "plan", readOnly): every
- * write control is off, reads stay. The org owner is never frozen.
+ * write control is off, reads stay. The hosted billing contact is exempt from this cap.
  */
 export function useFrozen(): boolean {
   const { cap, readOnly } = useHosted();

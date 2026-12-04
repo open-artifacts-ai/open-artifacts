@@ -221,6 +221,7 @@ export function captureMovedPages(
     ? ` and exists (select 1 from artifacts where artifacts.id = a.id and (${gate.sql}))`
     : "";
   const extra = gate?.params ?? [];
+  // page-read-ok: system outbox capture for moved pages: reads the folder rows above each moved page to name the people whose sockets close; ids only, runs in the move's own batch
   return [
     env.DB.prepare(
       `insert into revoke_outbox (id, kind, target_id, reason, created_at)

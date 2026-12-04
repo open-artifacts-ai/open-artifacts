@@ -249,7 +249,7 @@ async function applyChunk(
  * a pure invite (active, never signed in, no identity of any provider).
  */
 const ROWS = `select json_extract(j.value, '$.id') as sub,
-    u.id as uid, u.email, u.status, u.role = 'owner' as owner,
+    u.id as uid, u.email, u.status,
     h.id as hid, h.role = 'owner' as howner, h.status as hstatus,
     (select hi.subject from identities hi where hi.provider = 'google' and hi.user_id = h.id) as hsub,
     h.google_relink as hrelink,
@@ -316,7 +316,6 @@ type Row = {
   uid: string | null;
   email: string | null;
   status: string | null;
-  owner: number | null;
   hid: string | null;
   howner: number | null;
   hsub: string | null;
@@ -438,7 +437,6 @@ async function applyLinked(
   o: ApplyUsersOpts,
 ) {
   if (u.deleted) {
-    if (r.owner) return;
     if (r.status !== "removed" || r.email !== placeholder(r.uid))
       await deleteUser(env, r.uid, "directory_delete", guard, o.ctx);
     return;
@@ -505,8 +503,7 @@ async function applyLinked(
  * The deletion treatment: removed (setUserStatus), then in one batch the
  * shares the user holds (their current address's), every space membership
  * (sync and manual) and the address itself (a placeholder), then the
- * sockets close. Never the owner (setUserStatus and every statement exclude
- * that row).
+ * sockets close. The guarded write preserves exempt owners, and cleanup skips them.
  */
 export async function deleteUser(
   env: Env,
@@ -518,13 +515,15 @@ export async function deleteUser(
   guard();
   await setUserStatus(env, uid, "removed", why, SYSTEM_ACTOR, ctx);
   // Not re-guarded: the removal committed, and deletions are never held.
-  await env.DB.batch([
+  const [, , , removed] = await env.DB.batch([
     stmt(env.DB, DROP_SHARES).bind(uid),
     stmt(env.DB, DROP_ROWS).bind(uid),
     stmt(env.DB, DROP_MEMBERSHIPS).bind(uid),
     stmt(env.DB, PLACEHOLDER).bind(uid, placeholder(uid)),
+    stmt(env.DB, `select 1 where ${GONE}`).bind(uid),
   ]);
-  await revokeUserLive(env, uid, "directory delete", ctx);
+  if (removed?.results.length)
+    await revokeUserLive(env, uid, "directory delete", ctx);
 }
 
 /** A new primary address: the shared move (shares follow the person). */

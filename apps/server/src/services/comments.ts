@@ -35,7 +35,9 @@ import {
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
+  type Authorized,
   accessLevel,
+  authorizedPage,
   type Caller,
   callerOf,
   capOfCaller,
@@ -199,6 +201,12 @@ import {
   noteMentionReplied,
   pendingFirst,
 } from "./onboarding-firsts.js";
+import {
+  readableTitles,
+  threadFor,
+  threadsFor,
+  threadWithLatestFor,
+} from "./page-reads.js";
 import { getUser, shownEffectiveName } from "./users.js";
 
 // Comments on any artifact (#682): the service the REST routes call, and the
@@ -926,6 +934,7 @@ async function threadViews(
   // #2035: members see the agents replies reach; guests, anonymous and
   // restricted members see none, as they are never told.
   const members = !outsider(viewer) && viewer.userId !== null;
+  // page-read-ok: after-authorize called by listComments/listThread/addThread after authorize; reads thread participants for masking
   const roster = members
     ? new Map(
         await call(() =>
@@ -1212,6 +1221,7 @@ async function withRequestFacts(
     new Map();
   if (heldIds.length > 0) {
     try {
+      // page-read-ok: after-authorize held-request facts for a thread the viewer was authorized on
       const { results } = await stmt(
         env.DB,
         `select i.comment_id, i.agent_key, i.state, i.expires_at
@@ -1583,6 +1593,7 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
+    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1661,6 +1672,7 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
+    ...(!c.deleted && c.recordedAt ? { recordedAt: c.recordedAt } : {}),
     typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
@@ -1968,12 +1980,13 @@ const mentionHit = (
  */
 export async function listThread(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   viewer: CommentViewer,
   threadId: string,
   commentId?: string,
   opts?: { withCursor?: boolean },
 ): Promise<CommentList> {
+  const artifactId = authorizedPage(access, "comments.read");
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
   // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
@@ -1983,13 +1996,11 @@ export async function listThread(
   let latest: LatestActivity = { at: null, n: 0 };
   try {
     if (opts?.withCursor) {
-      const got = await call(() =>
-        stub(env, artifactId).commentsGetWithLatest(threadId),
-      );
+      const got = await threadWithLatestFor(env, access, threadId);
       full = got.thread;
       latest = got.latest;
     } else {
-      full = await call(() => stub(env, artifactId).commentsGet(threadId));
+      full = await threadFor(env, access, threadId);
     }
   } catch (e) {
     if (e instanceof ApiError && e.code === "not_found")
@@ -2024,7 +2035,7 @@ export async function listThread(
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: {
@@ -2038,18 +2049,19 @@ export async function listComments(
 /** #2688: with `compact`, a small list of the answers and mentions since. Without it, the threads that hold one. */
 export async function listComments(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since: CommentsSince,
 ): Promise<CommentList | CompactCommentList>;
 export async function listComments(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
+  const artifactId = authorizedPage(access, "comments.read");
   const sinceIso =
     since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
   const withCursor = since?.withCursor === true || sinceIso !== undefined;
@@ -2058,9 +2070,7 @@ export async function listComments(
   // compared with. Skip on a `since` delta read: partial threads are not the full set.
   const fullRead = status === "all" && sinceIso === undefined;
   const rows = fullRead ? await askRows(env, artifactId) : null;
-  const r = await call(() =>
-    stub(env, artifactId).commentsList(status, sinceIso),
-  );
+  const r = await threadsFor(env, access, status, sinceIso);
   if (rows) await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
   const cursor = withCursor ? { cursor: encodeCommentCursor(r.latest) } : {};
   const a = since?.answeredSince;
@@ -2160,6 +2170,7 @@ export async function repairAsks(
   if (!rows) return false;
   let r: Awaited<ReturnType<ReturnType<typeof stub>["commentsList"]>>;
   try {
+    // page-read-ok: writer asks index repair
     r = await call(() => stub(env, artifactId).commentsList("all"));
   } catch (e) {
     logWarn("asks_repair_read_failed", e, { artifactId });
@@ -2264,8 +2275,9 @@ const emailPeople = (
       )
     : undefined;
 
-/** What a comment may carry besides its body (#1535). `ask` is for the MCP tool: no REST body takes it. */
+/** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
+  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
@@ -2405,6 +2417,7 @@ async function pagePublisher(
   a: Pick<ArtifactRow, "id" | "currentVersion">,
   who: CommentWho,
 ): Promise<RosterAgent | null> {
+  // page-read-ok: after-authorize the publisher's roster entry, shown only after accessLevel of the publisher
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
@@ -2594,7 +2607,7 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: undefined,
+    extras: x.recordDecision ? { recordDecision: true } : undefined,
     agents: [],
     mentions: [],
     mentionKind: "mention",
@@ -2758,7 +2771,7 @@ async function resolveExtras(
       const dk = deciderKey ?? "";
       const du = isId(dk) ? await getUser(env, dk) : null;
       const dl = du ? await accessLevel(env, callerOf(du), artifactId) : null;
-      if (!du || !dl || !meetsLevel(dl.level, "editor"))
+      if (!du || !eligibleDecider(du, dl?.level))
         throw new ApiError(
           "bad_request",
           "A decider must be a member who can edit this page",
@@ -2883,6 +2896,7 @@ async function resolveExtras(
   // mentioned agent through thread_reply participants (#1900).
   return {
     extras: {
+      ...none.extras,
       ...(ask ? { ask } : {}),
       ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
@@ -2970,7 +2984,9 @@ async function deliver(
               kind,
               agent,
               // Only a comment a person typed, to an agent of that same person.
-              isTyped(c.author) && c.author.ref === agent.userId,
+              !c.recordedAt &&
+                isTyped(c.author) &&
+                c.author.ref === agent.userId,
               c.body,
               askPictureSummary(c.ask),
             ),
@@ -3023,6 +3039,7 @@ async function deliver(
     }));
   if (states.length === 0) return c;
   try {
+    // page-read-ok: writer comment delivery to agents (per-recipient accessLevel)
     return await call(() =>
       stub(env, a.id).commentsTargetStates({
         threadId,
@@ -3343,6 +3360,7 @@ export async function askingAddress(
 ): Promise<AskerAddress | null> {
   const id = author.kind === "user" ? author.agent?.identity : undefined;
   if (author.kind !== "user" || !id) return null;
+  // page-read-ok: writer who asked, for delivery
   const rows = await call(() =>
     stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
   );
@@ -3561,6 +3579,7 @@ async function threadReply(
       await recordHolds(env, c.author.ref, a.id, threadId, c.id, heldNow);
     // The rows exist (queued) before any notice goes out, as a mention's do, so
     // a daemon's ack that beats the write below still finds its row to settle.
+    // page-read-ok: writer reply delivery after authorize(comments.write)
     await call(() =>
       stub(env, a.id).commentsReplyTargets({
         threadId,
@@ -3590,7 +3609,9 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                isTyped(c.author) && c.author.ref === agent.userId,
+                !c.recordedAt &&
+                  isTyped(c.author) &&
+                  c.author.ref === agent.userId,
                 c.body,
                 askPictureSummary(c.ask),
               ),
@@ -3604,6 +3625,7 @@ async function threadReply(
     } finally {
       clearTimeout(timer);
     }
+    // page-read-ok: writer reply delivery after authorize(comments.write)
     out = await call(() =>
       stub(env, a.id).commentsTargetStates({
         threadId,
@@ -3825,6 +3847,7 @@ async function storedAsk(
   threadId: string,
   commentId: string,
 ) {
+  // page-read-ok: writer an ask write path after authorize
   const t = await call(() => stub(env, artifactId).commentsGet(threadId));
   const c = t.comments.find((x) => x.id === commentId);
   const ask = c?.ask;
@@ -4278,6 +4301,7 @@ export async function ownThreadAgentIdentity(
   userId: string,
 ): Promise<{ identityId: string; name: string } | null> {
   if (roleIdFromKey(key)) return null;
+  // page-read-ok: after-authorize the member's own agent in a thread they can read (accessLevel just before)
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
@@ -4370,6 +4394,7 @@ async function askComment(
   threadId: string,
   commentId: string,
 ): Promise<StoredComment> {
+  // page-read-ok: writer an ask write path after authorize
   const t = await call(() => stub(env, artifactId).commentsGet(threadId));
   const c = t.comments.find((x) => x.id === commentId);
   if (!c?.ask) throw new ApiError("not_found", "Not found");
@@ -4512,30 +4537,38 @@ async function finishCrossReplace(
 }
 
 /**
- * Fills the title of the page a withdrawn card was replaced on, only where the
- * viewer can open it (never leaks a title).
+ * The cross-page refs of a withdrawn card point at a page the viewer may not be
+ * able to open: its ids and its title are theirs to see only when the viewer
+ * can read that page now (the shared guard, one statement for every ref), for
+ * every viewer, signed out included. Otherwise the ref is dropped and
+ * `withdrawn.at` stays. (`ask.replaces` and `ask.replacedBy` are comment keys
+ * on this same page; there is no other page's id in them.)
  */
 async function fillReplacedTitles(
   env: Env,
   comments: Comment[],
   viewer: CommentViewer,
 ): Promise<void> {
-  const refs = comments.flatMap((c) =>
-    c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn.replacedBy] : [],
+  const withdrawn = comments.flatMap((c) =>
+    c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn] : [],
   );
-  if (refs.length === 0 || viewer.userId === null) return;
-  const user = await getUser(env, viewer.userId);
-  if (!user) return;
+  if (withdrawn.length === 0) return;
   // The request's own caller (its cap included), never a fresh uncapped one.
-  const caller = viewer.caller ?? callerOf(user);
-  const titles = new Map<string, string | null>();
-  for (const r of refs) {
-    if (!titles.has(r.artifactId)) {
-      const a = await accessLevel(env, caller, r.artifactId);
-      titles.set(r.artifactId, a ? a.artifact.title : null);
-    }
-    const title = titles.get(r.artifactId);
-    if (title) r.title = title;
+  const user =
+    viewer.userId === null ? null : await getUser(env, viewer.userId);
+  const caller: Caller =
+    viewer.caller ?? (user ? callerOf(user) : { kind: "anonymous" });
+  const titles = await readableTitles(
+    env,
+    caller,
+    withdrawn.flatMap((w) => (w.replacedBy ? [w.replacedBy.artifactId] : [])),
+  );
+  for (const w of withdrawn) {
+    const ref = w.replacedBy;
+    if (!ref) continue;
+    const title = titles.get(ref.artifactId);
+    if (title === undefined) delete w.replacedBy;
+    else if (title) ref.title = title;
   }
 }
 
@@ -4548,6 +4581,7 @@ export async function setStatus(
   viewer: CommentViewer,
   status: CommentStatus,
 ): Promise<Thread> {
+  // page-read-ok: writer resolve and reopen, after authorize(comments.write)
   const t = await call(() =>
     stub(env, artifactId).commentsStatus({
       threadId,
@@ -4579,6 +4613,7 @@ export async function setThreadAgent(
 ): Promise<void> {
   if (outsider(viewer) || viewer.userId === null)
     throw new ApiError("forbidden", "Only members can change who is notified");
+  // page-read-ok: writer agent removal, after the owner check
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
@@ -4655,12 +4690,14 @@ async function withdrawHeldFor(
   try {
     const hub = busHub(env, p.owner);
     if (!hub) return;
+    // page-read-ok: writer withdraws held notices
     const held = await call(() =>
       stub(env, artifactId).commentsHeldTargets({ threadId, key: p.key }),
     );
     // #2240: asks the removed agent authored, so the hub also drops their held ask_answered notices.
     // A failed read costs only the ask ids: the held targets still go.
     const roleId = roleIdFromKey(p.key);
+    // page-read-ok: writer withdraws held notices
     const own = await call(() =>
       stub(env, artifactId).commentsAskAuthors({ threadId }),
     )
@@ -4740,6 +4777,20 @@ async function withdrawHeldFor(
   }
 }
 
+export async function recordComment(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  userId: string,
+  viewer: CommentViewer,
+): Promise<Comment> {
+  const comment = await call(() =>
+    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
+  );
+  return commentView(env, comment, viewer);
+}
+
 /** Edits a comment's body: its author only (403 forbidden). */
 export async function editComment(
   env: Env,
@@ -4758,6 +4809,7 @@ export async function editComment(
   // and falls back to the DO's own rule: only the comment's author (the same
   // person) edits it.
   if (ownOnly && viewer.agent) {
+    // page-read-ok: writer edit, after authorize(comments.write)
     const t = await call(() => stub(env, artifactId).commentsGet(threadId));
     const own = t.comments.find((x) => x.id === commentId);
     if (
@@ -4960,10 +5012,12 @@ async function noteMentionActivity(
   }
   const me = who.agent.identity?.identityId;
   if (!reply || !me) return;
+  // page-read-ok: writer mention bookkeeping after a write
   await inBackground(
     after?.ctx,
     (async () => {
       if (!(await pendingFirst(env, who.id, mentionRepliedKey(who.id)))) return;
+      // page-read-ok: writer mention bookkeeping after a write
       const { comments } = await call(() =>
         stub(env, artifactId).commentsGet(threadId),
       );

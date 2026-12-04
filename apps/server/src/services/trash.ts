@@ -4,6 +4,8 @@
 // manager (uncapped; decide()'s trash rule). Org admins have no implicit
 // access: one who self-added as manager counts through that role. Newest
 // deletedAt first.
+
+import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
   LIMITS,
@@ -25,11 +27,12 @@ import {
 import {
   type Caller,
   capOfCaller,
+  levelSql,
   notSealedPageSql,
   roleRankSql,
 } from "../auth/authz.js";
 import { getDb } from "../db/client.js";
-import { artifacts, spaces, users } from "../db/schema.js";
+import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
@@ -73,6 +76,7 @@ export async function listTrash(
   const capped = capOfCaller(c) != null;
   const on = spacesOn(env);
   const db = getDb(env);
+  const email = normalizeEmail(user.email);
 
   // Which trash: personal (the caller's own space id), one shared space, or
   // everything they may restore.
@@ -117,6 +121,10 @@ export async function listTrash(
       and(sql`${artifacts.spaceId} in ${shared}`, notSealedPageSql()) as SQL,
     );
   const conds: (SQL | undefined)[] = [
+    // The shared level rule in the same statement (the trash branch of
+    // decide(): the personal owner, or a shared space's manager); the
+    // narrowing below only picks which trash is listed.
+    sql`${levelSql(c, { allowDeleted: true })} is not null`,
     isNotNull(artifacts.deletedAt),
     // Past the window it can't be restored; the purge cron removes it.
     gte(artifacts.deletedAt, Date.now() - TRASH_MS),
@@ -141,6 +149,13 @@ export async function listTrash(
     .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(
+      shares,
+      and(
+        eq(shares.artifactId, artifacts.id),
+        email ? eq(shares.email, email) : sql`0`,
+      ),
+    )
     .where(and(...conds))
     .orderBy(desc(artifacts.deletedAt), desc(artifacts.id))
     .limit(q.limit + 1);

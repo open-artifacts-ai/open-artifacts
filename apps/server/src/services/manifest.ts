@@ -441,6 +441,7 @@ export async function planEdits(
       "too_large",
       `The entry file is over ${EDIT_MAX_BYTES} bytes, too large for edits. Publish the whole file instead.`,
     );
+  // page-read-ok: writer publish with edits, after authorize(publish)
   const obj = await env.FILES.get(entryFile.key);
   if (!obj)
     throw new ApiError(
@@ -521,6 +522,7 @@ async function checkUploadedEntry(
   const f = plan.files.find((x) => x.path === plan.entry);
   if (!f || !("uploadId" in f.source)) return;
   const row = rows.get(f.source.uploadId) as UploadRow;
+  // page-read-ok: writer publish, after authorize(publish)
   const obj = await env.FILES.get(row.r2_key, {
     range: { offset: 0, length: SNIFF_BYTES },
   });

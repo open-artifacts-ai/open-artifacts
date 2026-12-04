@@ -186,6 +186,7 @@ export async function inheritedShares(
   const after = cursor === undefined ? null : decodeInhCursor(cursor);
   const caller = sharingCaller(callerOf(user), "share");
   const db = getDb(env);
+  // page-read-ok: after-authorize one D1 batch: accessQuery (the sharing caller's Access, 404 unless the owner or manager can share), then the ancestors' grants and levels, all single-snapshot; the source folder is named only when the viewer can open it
   const [access, grants, ancestors] = await db.batch([
     accessQuery(env, caller, artifactId),
     db
@@ -268,6 +269,7 @@ export async function listShares(
   id: string,
 ): Promise<Share[]> {
   await ownerOnly(env, user, id);
+  // page-read-ok: after-authorize after ownerOnly (authorize share); lists the page's own rows
   const rows = await getDb(env)
     .select({
       email: shares.email,
@@ -347,6 +349,7 @@ const shareAudit = (
     },
   );
 
+// page-read-ok: writer putShare's no-change test on the page's own row, after authorize(share)
 const SAME_SHARE = `SELECT email, ${SHARE_ROLE_CASE} AS role, created_at AS createdAt FROM shares WHERE artifact_id = ? AND email = ? AND role = ? AND can_comment = ?`;
 const OPTED_OUT =
   "select 1 as x from email_optouts where address_hash in (?1, ?2)";
@@ -423,6 +426,7 @@ export async function putShare(
   // The audit row rides in the same batch, written only when the upsert
   // changed a row (a share refused at the cap, or a re-share at the same
   // role, writes none).
+  // page-read-ok: writer writes the page's own share row after authorize(share)
   const [, res] = await env.DB.batch<{
     email: string;
     role: string;

@@ -24,6 +24,7 @@ import {
 } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
+import { readerOf } from "./page-access.js";
 
 // #1890: a mentioned or asked agent shows its own face, from the
 // identity the server resolved at write time on the OWNER's hub.
@@ -138,7 +139,7 @@ async function scene(ident: Ident, n = 1) {
       { moderator: true },
     ) as Promise<Thread>;
   const list = async (v: CommentViewer) =>
-    (await listComments(e2, id, "all", v)) as CommentList;
+    (await listComments(e2, await readerOf(id), "all", v)) as CommentList;
   return { owner, other, id, key, keys, asked, post, list };
 }
 

@@ -111,20 +111,23 @@ export async function createUpload(
         .bind(artifactId, user.id, now),
     );
   } else {
-    const exists = await db
-      .prepare("select 1 from artifacts where id = ?")
-      .bind(artifactId)
+    // A missing id and an unreadable page answer alike (rule 11), whoever
+    // asks: only this user's own reservation, which they already know,
+    // takes the create branch. Everything else is authorize()'s 404.
+    const reserved = await db
+      .prepare("select 1 from reserved_artifacts where id = ? and user_id = ?")
+      .bind(artifactId, user.id)
       .first();
-    if (exists) await authorize(env, who, artifactId, "upload");
+    if (!reserved) await authorize(env, who, artifactId, "upload");
     else {
-      mayCreate();
-      const r = await db
-        .prepare(
-          "select 1 from reserved_artifacts where id = ? and user_id = ?",
-        )
-        .bind(artifactId, user.id)
+      // Reserved: a page the user went on to publish is checked like any
+      // page; one not yet published is a create.
+      const exists = await db
+        .prepare("select 1 from artifacts where id = ?")
+        .bind(artifactId)
         .first();
-      if (!r) throw notFound();
+      if (exists) await authorize(env, who, artifactId, "upload");
+      else mayCreate();
     }
   }
   // Hosted billing: a free instance's storage cap (off until set).
@@ -292,6 +295,7 @@ export async function putUpload(
   let digest: string | null = row.expected_sha256;
   if (!digest && planOf(env.PLAN) === "paid") {
     try {
+      // page-read-ok: writer signed PUT of an upload this user reserved (signature, not a page grant)
       const stored = await env.FILES.get(row.r2_key);
       if (!stored) throw new Error("upload not readable after put");
       const sink = sha256Sink();

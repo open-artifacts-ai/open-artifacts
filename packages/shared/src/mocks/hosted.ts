@@ -3082,6 +3082,11 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     trashScope,
     /** No level for the signed-in caller: 404 and unlisted (sharedLevel). */
     hidden: (id: string) => hidden.has(id),
+    /** The caller's role in the artifact's shared space, or null (the server's spaceRank > 0). */
+    callerSpaceRole: (a: ArtifactSummary): SpaceRole | null => {
+      const s = findSpace(a.space?.id);
+      return s?.kind === "shared" ? roleIn(s) : null;
+    },
     shareRecipient,
     shareGuest,
     shareViewOnly,

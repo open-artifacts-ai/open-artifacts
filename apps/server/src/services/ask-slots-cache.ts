@@ -76,6 +76,7 @@ export async function assertSlotAvailable(
 ): Promise<void> {
   if (!ASK_SLOT_KEY.test(key))
     throw new ApiError("bad_request", "Slot key must match [a-z0-9-]{1,64}.");
+  // page-read-ok: writer slot write check
   const { results } = await stmt(
     env.DB,
     "select slot_key from artifact_ask_slots where artifact_id = ?",

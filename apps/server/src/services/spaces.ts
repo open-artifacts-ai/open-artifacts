@@ -51,6 +51,7 @@ import {
   isOrgAdmin,
   orgCan,
 } from "../auth/policy.js";
+import { notSealedSql } from "../auth/sealed.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
 import { billingActive, directoryPlanError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -92,7 +93,6 @@ import {
   restrictedGroupsSql,
   restrictionOf,
 } from "./restriction.js";
-import { notSealedSql } from "./sealed-sql.js";
 import { toMember } from "./users.js";
 
 // The spaces API (P3 T9): shared spaces, their members and group mappings,
@@ -607,6 +607,7 @@ export async function deleteSpace(
   // Live rows on artifacts_space_live_idx, trash on artifacts_deleted_idx.
   // A folder, live or trashed, also makes the space non-empty (#1499, invariant 7).
   // Plain `?` throughout: audit() appends these args to its own.
+  // page-read-ok: writer deleteSpace's emptiness test after the space.delete right check: counts folder rows, a boolean; no words
   const empty = `not exists (select 1 from artifacts where space_id = ? and deleted_at is null)
     and not exists (select 1 from artifacts where deleted_at is not null and space_id = ?)
     and not exists (select 1 from folders where space_id = ? and deleted_at is null)
