@@ -689,6 +689,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "decider")
       )
         sql.exec("alter table comment_asks add column decider text");
+      // #3801: comment_asks.chosen_reason (additive), for DOs created before it.
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_asks')",
+          )
+          .toArray()
+          .some((c) => c.name === "chosen_reason")
+      )
+        sql.exec("alter table comment_asks add column chosen_reason text");
       // #2381 S2: comment_ask_picks.decision (made as the decider), for DOs created before it.
       // Backfill: a pick by the person who decides (the named decider, else the asker) was a decision.
       if (

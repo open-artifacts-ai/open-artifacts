@@ -82,6 +82,8 @@ export const OWN_WORDS_MAX = 1000;
 export const ASK_TO_MAX = 10;
 export const ASK_PASSES_MAX = 3;
 export const ASK_PASS_REASON_MAX = 280;
+/** #3801: why the asker named a decider other than its own user: 1 to 280 characters, one line. */
+export const ASK_CHOSEN_REASON_MAX = 280;
 export const MENTIONS_MAX = 10;
 
 const key = z.string().regex(COMMENT_KEY_RE);
@@ -192,6 +194,8 @@ export const CommentAskSchema = z
     decider: CommentAuthorSchema.optional(),
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
     chosenBy: CommentAuthorSchema.optional(),
+    /** #3801: why the asker named this decider (plain text, one line). Present only with `chosenBy`, never after a handoff; absent on asks from before it. */
+    chosenReason: z.string().optional(),
     /** #2381: the viewer's part: they decide, weigh in, or neither (absent). */
     role: z.enum(["decide", "weigh"]).optional(),
     /** #2512: when the viewer's own agent began waiting on this open ask (ISO). Only on an open ask the viewer's own agent posted, while it is blocked; absent for everyone else. */
@@ -571,7 +575,16 @@ export const AskInputSchema = z
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
-    decider: KeyRefSchema.optional(),
+    decider: KeyRefSchema.extend({
+      /** #3801: why this person decides. Only with a decider other than the asker's own user (400 otherwise); trimmed, 1 to 280 characters, one line. */
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(ASK_CHOSEN_REASON_MAX)
+        .regex(/^[^\r\n]*$/, "A reason is one line")
+        .optional(),
+    }).optional(),
     /**
      * #2323: the id of an earlier ask by the same asker that this one replaces
      * (on this artifact). #2511: or `{ artifactId, threadId, commentId }` for
