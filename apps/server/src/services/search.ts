@@ -8,7 +8,7 @@ import {
   type SearchQuery,
   SNIPPET_MARK,
 } from "@oa/shared";
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
@@ -93,6 +93,33 @@ export function sanitizeQuery(q: string): string | null {
   if (!toks.length) return null;
   toks[toks.length - 1] += "*";
   return toks.join(" AND ");
+}
+
+/** Common English words that would match almost every item. */
+const STOP_WORDS = new Set(
+  "a an and are as at be but by for from has have i if in into is it its of on or that the their then there these they this to was we were will with you your".split(
+    " ",
+  ),
+);
+
+/**
+ * Title + summary → FTS5 MATCH expression that finds close matches: the
+ * distinct lower-cased words of both, each a quoted phrase, ORed, at most
+ * MAX_TOKENS, no prefix star. Stop words and unsearchable words are dropped.
+ * Null if nothing is left.
+ */
+export function closeMatchQuery(title: string, summary: string): string | null {
+  const seen = new Set<string>();
+  for (const raw of `${title} ${summary}`.split(/\s+/)) {
+    const t = raw.replace(CONTROLS, "").toLowerCase();
+    if (!t || !WORDY.test(t)) continue;
+    if (STOP_WORDS.has(t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")))
+      continue;
+    seen.add(t);
+    if (seen.size === MAX_TOKENS) break;
+  }
+  if (!seen.size) return null;
+  return [...seen].map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
 }
 
 /** The list `q` filter: artifacts whose FTS row matches. 400 if empty/too long. */
@@ -470,6 +497,33 @@ export async function putExtractedText(
 }
 
 // ------------------------------------------------------------------- search
+
+/** Owner suggestions only exist while at least one live artifact is list-visible. */
+export async function searchOwners(
+  env: Env,
+  who: Caller & { kind: "user" },
+  query = "",
+  selected?: string,
+) {
+  const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
+  const needle = query.replace(/^@/, "").toLowerCase();
+  return getDb(env)
+    .selectDistinct({ id: users.id, name, handle: users.handle })
+    .from(artifacts)
+    .innerJoin(users, eq(users.id, artifacts.ownerId))
+    .where(
+      and(
+        listFilterSql(who, "all"),
+        eq(artifacts.archived, 0),
+        selected ? inArray(users.id, selected.split(",")) : undefined,
+        needle
+          ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(eq(users.id, who.user.id)), sql`lower(${name})`, users.id)
+    .limit(16);
+}
 
 /** Deepest offset a search cursor may reach (bm25 order isn't keyset-stable). */
 export const MAX_OFFSET = 1000;

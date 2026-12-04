@@ -7,11 +7,19 @@ const eq = (a: string[], b: string[]) =>
 
 /**
  * The wrangler argv shapes --check may run, matched exactly: whoami, auth
- * token, secret list, and a single remote `d1 execute --command SELECT`.
+ * token, secret list, the vectorize reads, and a single remote `d1 execute --command SELECT`.
  */
 export function wranglerReadOnly(a: string[]): boolean {
   if (eq(a, ["whoami", "--json"]) || eq(a, ["auth", "token", "--json"]))
     return true;
+  // Recall by meaning: the index list and its metadata indexes.
+  if (eq(a, ["vectorize", "list", "--json"])) return true;
+  if (
+    (a.length === 3 || (a.length === 4 && a[3] === "--json")) &&
+    a[0] === "vectorize" &&
+    (a[1] === "list-metadata-index" || a[1] === "get")
+  )
+    return !a[2].startsWith("-");
   if (a.length === 6 && a[0] === "secret" && a[1] === "list")
     return eq(a, ["secret", "list", "--name", a[3], "--format", "json"]);
   if (a.length === 7 && a[0] === "d1" && a[1] === "execute")
