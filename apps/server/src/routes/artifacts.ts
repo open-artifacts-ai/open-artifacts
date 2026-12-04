@@ -15,7 +15,13 @@ import {
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller, callerOf, requireUser } from "../auth/authz.js";
+import {
+  authorize,
+  caller,
+  callerOf,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import {
   contentViewer,
@@ -163,7 +169,11 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await list(c.env, callerOf(user), q.data));
+    return c.json(
+      await list(c.env, callerOf(user), q.data, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   // P4 item 9: what the caller may restore (services/trash.ts).
@@ -172,7 +182,11 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data));
+    return c.json(
+      await listTrash(c.env, callerOf(user), q.data, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.get(ARTIFACT, async (c) => {

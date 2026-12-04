@@ -19,6 +19,7 @@ import {
   sealedSql,
 } from "../auth/authz.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
+import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -524,6 +525,7 @@ export async function searchOwners(
   who: Caller & { kind: "user" },
   query = "",
   selected?: string,
+  opts?: { excludeMemory?: boolean },
 ) {
   const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
   const needle = query.replace(/^@/, "").toLowerCase();
@@ -535,6 +537,7 @@ export async function searchOwners(
       and(
         listFilterSql(who, "all"),
         eq(artifacts.archived, 0),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
         selected ? inArray(users.id, selected.split(",")) : undefined,
         needle
           ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
@@ -608,7 +611,7 @@ export function searchQuery(
   limit: number,
   spaceId?: string,
   agentVia?: string,
-  filters: Partial<SearchQuery> = {},
+  filters: Partial<SearchQuery> & { excludeMemory?: boolean } = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -657,6 +660,7 @@ export function searchQuery(
         eq(artifacts.archived, 0),
         listFilterSql(caller, filters.scope ?? "all", false, spaceId),
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
+        filters.excludeMemory ? notSealedPageSql() : undefined,
       ),
     )
     .orderBy(
@@ -685,7 +689,10 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: Partial<SearchQuery> & { maxBytes?: number },
+  opts?: Partial<SearchQuery> & {
+    maxBytes?: number;
+    excludeMemory?: boolean;
+  },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
