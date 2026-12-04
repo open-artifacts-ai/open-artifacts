@@ -448,6 +448,9 @@ export const artifacts = sqliteTable(
     index("artifacts_deleted_via")
       .on(t.deletedVia)
       .where(sql`${t.deletedVia} is not null`),
+    index("artifacts_folder_trashed")
+      .on(t.folderId)
+      .where(sql`${t.folderId} is not null and ${t.deletedAt} is not null`),
     check("artifacts_thumbnail_check", sql`${t.hasThumbnail} in (0, 1)`),
     check(
       "artifacts_capabilities_json_check",
@@ -1471,6 +1474,12 @@ export const folders = sqliteTable(
     index("folders_deleted_via")
       .on(t.deletedVia)
       .where(sql`${t.deletedVia} is not null`),
+    index("folders_trashed_at")
+      .on(t.deletedAt)
+      .where(sql`${t.deletedAt} is not null`),
+    index("folders_parent_trashed")
+      .on(t.parentId)
+      .where(sql`${t.parentId} is not null and ${t.deletedAt} is not null`),
     check("folders_kind_check", inList("kind", ["normal", "sealed"])),
     check("folders_depth_check", sql`${t.depth} between 1 and 20`),
   ],
@@ -1781,14 +1790,39 @@ export const revokeOutbox = sqliteTable(
 );
 
 /**
- * #1499: one row (id 1), bumped by every write that decides who reaches pages
- * without a row of their own; a widening write's confirm token binds it.
+ * #1499: the effect a widening write's preview computed, stored under its token
+ * id until commit or expiry. One row per (class of people, resource); the
+ * members of each class are in `confirmEffectMembers`.
  */
-export const accessRevision = sqliteTable(
-  "access_revision",
+export const confirmEffects = sqliteTable(
+  "confirm_effects",
   {
-    id: integer("id").primaryKey(),
-    rev: integer("rev").notNull().default(0),
+    tokenId: text("token_id").notNull(),
+    principalKey: text("principal_key").notNull(),
+    resourceKind: text("resource_kind").notNull(),
+    resourceId: text("resource_id").notNull(),
+    capsBefore: text("caps_before").notNull(),
+    capsAfter: text("caps_after").notNull(),
+    createdAt: integer("created_at").notNull(),
   },
-  (t) => [check("access_revision_one_row", sql`${t.id} = 1`)],
+  (t) => [
+    primaryKey({
+      columns: [t.tokenId, t.principalKey, t.resourceKind, t.resourceId],
+    }),
+    index("confirm_effects_created").on(t.createdAt),
+  ],
+);
+
+export const confirmEffectMembers = sqliteTable(
+  "confirm_effect_members",
+  {
+    tokenId: text("token_id").notNull(),
+    classKey: text("class_key").notNull(),
+    userId: text("user_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tokenId, t.classKey, t.userId] }),
+    index("confirm_effect_members_created").on(t.createdAt),
+  ],
 );

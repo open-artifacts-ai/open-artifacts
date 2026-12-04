@@ -347,6 +347,7 @@ const ACTIONS: ReadonlySet<string> = new Set(AuditActionSchema.options);
 const TARGETS = new Set([
   "space",
   "artifact",
+  "folder",
   "user",
   "mapping",
   "group",

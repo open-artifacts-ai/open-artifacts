@@ -36,6 +36,11 @@ CREATE INDEX folders_space_deleted ON folders (space_id, deleted_at) WHERE delet
 --> statement-breakpoint
 CREATE INDEX folders_deleted_via ON folders (deleted_via) WHERE deleted_via IS NOT NULL;
 --> statement-breakpoint
+-- The purge reads trashed folders by age, and a trashed folder's trashed children.
+CREATE INDEX folders_trashed_at ON folders (deleted_at) WHERE deleted_at IS NOT NULL;
+--> statement-breakpoint
+CREATE INDEX folders_parent_trashed ON folders (parent_id) WHERE parent_id IS NOT NULL AND deleted_at IS NOT NULL;
+--> statement-breakpoint
 -- Closure table: one row per folder and each ancestor or itself (distance 0).
 CREATE TABLE folder_paths (
   folder_id TEXT NOT NULL,
@@ -70,6 +75,9 @@ ALTER TABLE artifacts ADD deleted_via TEXT;
 CREATE INDEX artifacts_folder_live ON artifacts (folder_id) WHERE folder_id IS NOT NULL AND deleted_at IS NULL;
 --> statement-breakpoint
 CREATE INDEX artifacts_deleted_via ON artifacts (deleted_via) WHERE deleted_via IS NOT NULL;
+--> statement-breakpoint
+-- A folder's trashed pages: the purge and the space-empty check ask "any page left in this folder".
+CREATE INDEX artifacts_folder_trashed ON artifacts (folder_id) WHERE folder_id IS NOT NULL AND deleted_at IS NOT NULL;
 
 --> statement-breakpoint
 -- Who and what to close after a write that shrinks access, written in that
@@ -85,11 +93,29 @@ CREATE TABLE revoke_outbox (
 --> statement-breakpoint
 CREATE INDEX revoke_outbox_created ON revoke_outbox (created_at);
 --> statement-breakpoint
--- One row (id 1), bumped in the same batch by every write that decides who
--- reaches pages without a row of their own (all_members_role, Every-space
--- groups, caps). A widening write's confirm token binds it. No row is
--- inserted here: writers upsert it, and a missing row reads as 0.
-CREATE TABLE access_revision (
-  id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
-  rev INTEGER NOT NULL DEFAULT 0
-);
+-- The effect a widening write's preview computed, stored under its token id
+-- until commit or expiry (10 minutes), swept by later previews and the daily
+-- cron. principal_key is a class of people with one input tuple (or one pending
+-- address, or the anonymous reader); confirm_effect_members lists its users.
+CREATE TABLE confirm_effects (
+  token_id TEXT NOT NULL,
+  principal_key TEXT NOT NULL,
+  resource_kind TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  caps_before TEXT NOT NULL,
+  caps_after TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (token_id, principal_key, resource_kind, resource_id)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE INDEX confirm_effects_created ON confirm_effects (created_at);
+--> statement-breakpoint
+CREATE TABLE confirm_effect_members (
+  token_id TEXT NOT NULL,
+  class_key TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (token_id, class_key, user_id)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE INDEX confirm_effect_members_created ON confirm_effect_members (created_at);

@@ -18,6 +18,10 @@ export const ERROR_CODES = [
   "space_personal",
   "space_not_empty",
   "sealed_folder",
+  "folder_name_taken",
+  "folder_add_owner_only",
+  "folder_too_deep",
+  "parent_in_trash",
   "public_links_off",
   "use_move",
   "invalid_successor",
@@ -142,6 +146,14 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   space_not_empty: 409,
   /** #1499: a share, visibility change, move out, copy out or transfer of a sealed folder's page (memory, #1218). Sent only after the caller is shown to hold access. */
   sealed_folder: 403,
+  /** #1499: a make, rename or restore of a folder whose name a live sibling already holds. */
+  folder_name_taken: 409,
+  /** #1499: a row-only caller who can open a My Artifacts folder may not change or add to it. */
+  folder_add_owner_only: 403,
+  /** #1499: a make that would put a folder more than 20 levels deep. */
+  folder_too_deep: 400,
+  /** #1499: a restore or an undelete into a folder that is in the trash. */
+  parent_in_trash: 409,
   /** Make an artifact public (publish or PATCH visibility) in a space whose publicLinks is off. */
   public_links_off: 403,
   /** PublishInput.spaceId given with the id of an existing artifact: use R.moveArtifact. */

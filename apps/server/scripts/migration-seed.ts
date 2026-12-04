@@ -57,7 +57,8 @@ export const SHAPE = {
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
-  access_revision: 1, // one row
+  confirm_effects: 20, // short-lived: swept after 10 minutes
+  confirm_effect_members: 20,
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -156,6 +157,8 @@ const AUDIT_ACTIONS = {
   "artifact.delete": 3,
   "artifact.undelete": 1,
   "artifact.purge": 2,
+  "folder.make": 1,
+  "folder.trash": 1,
   "artifact.move": 1,
   "artifact.transfer": 1,
   "auth.signin": 6,
@@ -171,6 +174,7 @@ const TARGET: Record<string, string> = {
   auth: "user",
   user: "user",
   space: "space",
+  folder: "folder",
   directory: "directory",
 };
 
@@ -841,9 +845,33 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
-  access_revision: {
-    rows: (c) => c.count("access_revision"),
-    row: (i) => (i === 0 ? { id: 1, rev: 42 } : null),
+  // Previews are short-lived: a few left unswept, as after an abandoned preview.
+  confirm_effects: {
+    rows: (c) => c.count("confirm_effects"),
+    row(i, c) {
+      return {
+        token_id: `cfx-${Math.floor(i / 2)}`,
+        principal_key: `class-${i % 2}`,
+        resource_kind: "folder",
+        resource_id: `fld-${i}`,
+        caps_before: "none",
+        caps_after: "read",
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effect_members: {
+    rows: (c) => c.count("confirm_effect_members"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `cfx-${Math.floor(i / 2)}`,
+        class_key: `class-${i % 2}`,
+        user_id: u.id,
+        created_at: c.time(),
+      };
+    },
   },
   // #1499: a few undrained entries, as after a lost drain.
   revoke_outbox: {
