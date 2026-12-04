@@ -56,6 +56,7 @@ import {
   revokeUserLive,
   revokeUsersLive,
 } from "../runtime/revoke.js";
+import { purgeNow } from "./artifacts.js";
 import {
   type AuditActor,
   audit,
@@ -1061,10 +1062,26 @@ const ERASE_USER = `update users set email = ?4, name = '', display_name = null,
 const ERASE_COUNTS = `select
     (select count(*) from artifacts where space_id = ?1 and deleted_at is null) as live,
     (select count(*) from artifacts where space_id = ?1 and deleted_at is not null) as deleted`;
+// The same counts without the sealed folder's pages (memory, #1218): the ones
+// a transfer can move. Erase refuses on these before it purges anything.
+const ERASE_COUNTS_TRANSFERABLE = `select
+    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and ${notSealedSql("a")}) as live,
+    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is not null and ${notSealedSql("a")}) as deleted`;
 
-/** 409 member_owns_artifacts while their personal space holds anything. */
-async function checkNothingLeft(env: Env, id: string): Promise<void> {
-  const c = await stmt(env.DB, ERASE_COUNTS)
+/**
+ * 409 member_owns_artifacts while their personal space holds anything
+ * (`transferableOnly`: anything a transfer could move, the sealed folder's
+ * pages left out).
+ */
+async function checkNothingLeft(
+  env: Env,
+  id: string,
+  transferableOnly = false,
+): Promise<void> {
+  const c = await stmt(
+    env.DB,
+    transferableOnly ? ERASE_COUNTS_TRANSFERABLE : ERASE_COUNTS,
+  )
     .bind(id)
     .first<MemberOwnsArtifactsDetails>();
   const details: MemberOwnsArtifactsDetails = {
@@ -1079,9 +1096,63 @@ async function checkNothingLeft(env: Env, id: string): Promise<void> {
     );
 }
 
+/** Pages purged per erase call; a person with more finishes on the retry. */
+const SEALED_PURGE_MAX = 200;
+
 /**
- * POST R.memberErase(id) (#1204): erases a removed person with nothing left
- * in their personal space, in one guarded D1 batch (ERASE_WIPES, then
+ * Erasing a removed person takes their sealed folders with them (memory,
+ * #1218): no transfer ever moves those pages (transferPersonal skips them), so
+ * without this a person holding only Memory could never be erased. Their
+ * sealed pages, live or trashed, are purged as the seeded Welcome is (files,
+ * runtime, search row), then the sealed folders and their rows. Call it only
+ * after checkNothingLeft(transferableOnly): nothing here is recoverable.
+ * Whatever is left over (a page past the bound, the R2 budget) makes the
+ * final checkNothingLeft refuse, and the retry continues.
+ */
+async function purgeSealed(env: Env, userId: string): Promise<void> {
+  const { results } = await stmt(
+    env.DB,
+    `select a.id from artifacts a where a.space_id = ?1
+      and exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')
+      limit ?2`,
+  )
+    .bind(userId, SEALED_PURGE_MAX)
+    .all<{ id: string }>();
+  for (const r of results) if (!(await purgeNow(env, r.id))) return;
+  const { results: fs } = await stmt(
+    env.DB,
+    "select id from folders where space_id = ?1 and kind = 'sealed' order by depth desc",
+  )
+    .bind(userId)
+    .all<{ id: string }>();
+  if (!fs.length) return;
+  await env.DB.batch(
+    fs.flatMap(({ id }) => [
+      stmt(
+        env.DB,
+        `delete from share_rows where resource_kind = 'folder' and resource_id = ?1
+          and not exists (select 1 from artifacts where folder_id = ?1)`,
+      ).bind(id),
+      stmt(
+        env.DB,
+        `delete from folder_paths where folder_id = ?1
+          and not exists (select 1 from artifacts where folder_id = ?1)
+          and not exists (select 1 from folders where parent_id = ?1)`,
+      ).bind(id),
+      stmt(
+        env.DB,
+        `delete from folders where id = ?1
+          and not exists (select 1 from artifacts where folder_id = ?1)
+          and not exists (select 1 from folders where parent_id = ?1)`,
+      ).bind(id),
+    ]),
+  );
+}
+
+/**
+ * POST R.memberErase(id) (#1204): erases a removed person with nothing a
+ * transfer could move left in their personal space (their sealed folders are
+ * purged first, #1499), in one guarded D1 batch (ERASE_WIPES, then
  * ERASE_USER, then the user.erased audit row only when the row changed).
  * The row id stays (authorship), with its Google identity. 404 unknown; 403
  * owner_only for an admin target unless the actor is the owner; 409
@@ -1112,6 +1183,8 @@ export async function eraseMember(
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
   if (row.erasedAt !== null) return wipeUserBus(env, id);
   await purgeSeededWelcome(env, id);
+  await checkNothingLeft(env, id, true);
+  await purgeSealed(env, id);
   await checkNothingLeft(env, id);
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([

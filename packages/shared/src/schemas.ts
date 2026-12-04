@@ -658,12 +658,32 @@ export const ShareSchema = z.object({
   viewOnly: z.boolean().optional(),
   /** #2577: the user id when the address belongs to an existing team member (never an outsider or guest); null otherwise. Absent from older servers. */
   memberId: z.string().nullable().optional(),
-  /** #1499: a grant inherited from a folder above the page. Read-only: Remove acts on direct rows only. Absent on a direct share. */
-  inherited: z.boolean().optional(),
-  /** #1499: the folder an inherited grant comes from, only when the viewer can open that folder; otherwise absent and the panel says "Inherited access" with no source. */
-  from: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
+
+/**
+ * #1499: one grant a page inherits from a live folder above it: one entry per
+ * (address, source folder) row, never merged with a direct share or another
+ * folder's row. Read-only: the share panel's role selector and Remove act on
+ * direct rows (GET R.shares) only. `from` names the source folder only when
+ * the viewer can open that folder (rule 10); otherwise it is absent and the
+ * panel says "Inherited access" and nothing about where it comes from.
+ */
+export const InheritedShareSchema = z.object({
+  email: z.string().email(),
+  role: ShareRoleSchema,
+  createdAt: z.string(),
+  from: z.object({ id: z.string(), name: z.string() }).optional(),
+});
+export type InheritedShare = z.infer<typeof InheritedShareSchema>;
+
+/** GET R.shares?inherited=1: every inherited path, a page of them at a time. */
+export const InheritedSharesSchema = z.object({
+  inherited: z.array(InheritedShareSchema),
+  /** Pass as ?cursor= for the next page; null on the last. */
+  nextCursor: z.string().nullable(),
+});
+export type InheritedShares = z.infer<typeof InheritedSharesSchema>;
 
 /**
  * One way an address can log in here (#2520).

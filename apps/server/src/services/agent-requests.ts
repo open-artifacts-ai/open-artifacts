@@ -49,6 +49,7 @@ import {
 import { getPrefs } from "./notification-prefs.js";
 import { listenChallenge } from "./passkeys.js";
 import { deliverPushEvent, HELD_PUSH_PREFIX } from "./push.js";
+import { notSealedSql, sealedOkSql } from "./sealed-sql.js";
 import { getUser, personName } from "./users.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the
@@ -78,7 +79,8 @@ export const SPACE_COVER_COUNT_SQL = `select count(*) as n from artifacts a
       where a.space_id = ?1 and a.deleted_at is null and a.visibility != 'public'
         and exists (select 1 from versions v where v.artifact_id = a.id and v.created_by = ?2
                     and (v.agent_name is not null or v.agent_via is not null))
-        and not ${pageGranteeIsGuestRaw("a.id")}`;
+        and not ${pageGranteeIsGuestRaw("a.id")}
+        and ${notSealedSql("a")}`;
 
 /** The page is open to guests or to anyone with the link: a "listens to" entry never applies there. */
 export async function pageIsOpen(
@@ -902,6 +904,7 @@ export async function listHeld(
             a.title as title, u.name as sender_name, u.display_name as sender_display, u.email as sender_email
        from held_requests r
        join artifacts a on a.id = r.artifact_id and a.deleted_at is null
+           and ${sealedOkSql("a", "r.receiver_id")}
        join users u on u.id = r.sender_id
       where r.receiver_id = ?1
         and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
@@ -1587,7 +1590,7 @@ export async function askHistory(
        from held_request_items i
        join held_requests r on r.id = i.request_id
        join users u on u.id = r.sender_id
-       left join artifacts a on a.id = r.artifact_id
+       left join artifacts a on a.id = r.artifact_id and ${sealedOkSql("a", "r.receiver_id")}
       where r.receiver_id = ?1 and i.created_at >= ?2 and i.state != 'withdrawn'
       order by i.created_at desc, i.id limit 500`,
   )
@@ -1615,7 +1618,7 @@ export async function askHistory(
             a.title as title, a.deleted_at as deleted_at
        from listed_deliveries d
        join users u on u.id = d.sender_id
-       left join artifacts a on a.id = d.artifact_id
+       left join artifacts a on a.id = d.artifact_id and ${sealedOkSql("a", "d.receiver_id")}
       where d.receiver_id = ?1 and d.created_at >= ?2
       order by d.created_at desc, d.id limit 500`,
   )

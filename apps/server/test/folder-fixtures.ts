@@ -2,7 +2,13 @@ import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import { getDb } from "../src/db/client.js";
-import { folderPaths, folders, shareRows } from "../src/db/schema.js";
+import {
+  artifacts,
+  folderPaths,
+  folders,
+  shareRows,
+  shares,
+} from "../src/db/schema.js";
 
 // #1499 slice 1, stage B: no folder service exists yet, so the access tests
 // write folders and share rows directly. insertFolder keeps folder_paths
@@ -112,4 +118,44 @@ export async function closureProblems(): Promise<string[]> {
   for (const w of want) if (!have.has(w)) problems.push(`missing ${w}`);
   for (const h of have) if (!want.has(h)) problems.push(`extra ${h}`);
   return problems;
+}
+
+/**
+ * The inconsistent Memory data every sealed-reader test uses (#1499): no
+ * writer makes these states (a sealed folder takes no row, a sealed page no
+ * share or visibility), so a stray one must open Memory to nobody but the
+ * owner. One fixture for the point read, the inbox, the library, search and
+ * the guest rules.
+ */
+export async function strayOnSealed(s: {
+  sealedId: string;
+  pageId: string;
+  ownerId: string;
+  folderEditor: string;
+  folderViewer: string;
+  pageEditor: string;
+}): Promise<void> {
+  const db = getDb(env);
+  for (const [granteeId, role] of [
+    [s.folderEditor, "editor"],
+    [s.folderViewer, "viewer"],
+  ] as const)
+    await insertShareRow({
+      resourceId: s.sealedId,
+      granteeId,
+      role,
+      createdBy: s.ownerId,
+    });
+  await db.insert(shares).values({
+    artifactId: s.pageId,
+    email: s.pageEditor,
+    role: "editor",
+    canComment: 0,
+    createdBy: s.ownerId,
+    createdAt: Date.now(),
+  });
+  await db
+    .update(artifacts)
+    .set({ visibility: "public" })
+    .where(eq(artifacts.id, s.pageId));
 }

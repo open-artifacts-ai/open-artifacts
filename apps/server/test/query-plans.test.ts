@@ -5,7 +5,7 @@ import { env } from "cloudflare:workers";
 import { type ListQuery, type Member, newId } from "@oa/shared";
 import { sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
-import { accessQuery } from "../src/auth/authz.js";
+import { accessQuery, listFilterSql } from "../src/auth/authz.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts } from "../src/db/schema.js";
 import {
@@ -35,6 +35,13 @@ const list = (q: Partial<ListQuery>) =>
     includeDeleted: false,
     ...q,
   }).toSQL();
+// The list filter alone (no projection): no correlated subquery per row.
+const filterOnly = (scope: ListQuery["scope"]) =>
+  getDb(env)
+    .select({ id: artifacts.id })
+    .from(artifacts)
+    .where(listFilterSql(user(), scope))
+    .toSQL();
 // The member-removal transfer (services/members.ts), live and deleted halves.
 const transfer = (deleted: boolean) =>
   getDb(env)
@@ -160,6 +167,21 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
     plan: s(
       "SEARCH pa USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
     ),
+  },
+  // #1499: the sealed predicate (a sealed folder's pages list only for their
+  // owner) is one uncorrelated pass over the partial index of sealed folders.
+  "list all excludes sealed pages by an uncorrelated set": {
+    q: () => filterOnly("all"),
+    plan: s("MULTI-INDEX OR", "SCAN sf USING COVERING INDEX folders_sealed"),
+    not: /CORRELATED/,
+  },
+  "list team excludes sealed pages by an uncorrelated set": {
+    q: () => filterOnly("team"),
+    plan: s(
+      `SEARCH artifacts USING INDEX ${VIS}`,
+      "SCAN sf USING COVERING INDEX folders_sealed",
+    ),
+    not: /CORRELATED/,
   },
   "search walks up through folder rows per returned row": {
     q: () => searchQuery(env, user(), '"hello"', 0, 25).toSQL(),

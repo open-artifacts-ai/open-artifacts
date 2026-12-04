@@ -1474,6 +1474,8 @@ export const folders = sqliteTable(
     index("folders_deleted_via")
       .on(t.deletedVia)
       .where(sql`${t.deletedVia} is not null`),
+    // Every sealed folder's id, for the list filter's "not in (sealed folders)".
+    index("folders_sealed").on(t.id).where(sql`${t.kind} = 'sealed'`),
     index("folders_trashed_at")
       .on(t.deletedAt)
       .where(sql`${t.deletedAt} is not null`),

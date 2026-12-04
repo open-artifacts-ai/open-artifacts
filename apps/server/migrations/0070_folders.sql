@@ -30,6 +30,9 @@ CREATE UNIQUE INDEX folders_sibling_name_live ON folders (space_id, coalesce(par
 -- One top-level sealed folder (the Memory root, #1218) per owner's space.
 CREATE UNIQUE INDEX folders_sealed_root ON folders (space_id) WHERE kind = 'sealed' AND parent_id IS NULL AND deleted_at IS NULL;
 --> statement-breakpoint
+-- Every sealed folder's id, for the list filter's "not in (sealed folders)".
+CREATE INDEX folders_sealed ON folders (id) WHERE kind = 'sealed';
+--> statement-breakpoint
 CREATE INDEX folders_parent_live ON folders (parent_id) WHERE parent_id IS NOT NULL AND deleted_at IS NULL;
 --> statement-breakpoint
 CREATE INDEX folders_space_deleted ON folders (space_id, deleted_at) WHERE deleted_at IS NOT NULL;

@@ -232,15 +232,19 @@ export function folderSharedIdsSql(email: string): SQL {
  * table still serves the lookup.
  */
 /** An `email` share row on a live folder: the folder half of every guest rule. */
-const FOLDER_ROW_HELD = `exists (select 1 from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null
+const FOLDER_ROW_HELD = `exists (select 1 from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null and hf.kind <> 'sealed'
       where hr.resource_kind = 'folder' and hr.grantee_kind = 'email' and hr.grantee_id = lower(trim({email})))`;
 
+/** A page in a sealed folder (memory): a grant on it counts for nothing (#1499). */
+const NOT_SEALED_PAGE = (id: string) =>
+  `not exists (select 1 from artifacts sa join folders sf on sf.id = sa.folder_id and sf.kind = 'sealed' where sa.id = ${id})`;
+
 const HOLDS_LIVE_GRANT = `(exists (select 1 from shares hs join artifacts ha on ha.id = hs.artifact_id
-      where hs.email = {email} and ha.deleted_at is null)
+      where hs.email = {email} and ha.deleted_at is null and ${NOT_SEALED_PAGE("ha.id")})
     or ${FOLDER_ROW_HELD})`;
 
 /** As above, but a `shares` row on a trashed page still counts (the lapse rule, which never read the page). */
-const HOLDS_GRANT_ANY_PAGE = `(exists (select 1 from shares hs where hs.email = {email})
+const HOLDS_GRANT_ANY_PAGE = `(exists (select 1 from shares hs where hs.email = {email} and ${NOT_SEALED_PAGE("hs.artifact_id")})
     or ${FOLDER_ROW_HELD})`;
 
 /** The fragment for a drizzle query; `email` is a bound value or a column. */
@@ -269,8 +273,9 @@ export const holdsLiveGrantRaw = (
 export const anyOutsideGrantRaw = (domainsParam: string): string =>
   `select 1 as x from shares
       where lower(substr(email, instr(email, '@') + 1)) not in (select value from json_each(${domainsParam}))
+        and ${NOT_SEALED_PAGE("shares.artifact_id")}
     union all
-    select 1 as x from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null
+    select 1 as x from share_rows hr join folders hf on hf.id = hr.resource_id and hf.deleted_at is null and hf.kind <> 'sealed'
       where hr.resource_kind = 'folder' and hr.grantee_kind = 'email'
         and lower(substr(hr.grantee_id, instr(hr.grantee_id, '@') + 1)) not in (select value from json_each(${domainsParam}))
     limit 1`;
@@ -311,11 +316,11 @@ export function distinctGranteeCountSql(page: PageRef = ARTIFACT): SQL<number> {
  */
 export const ABOVE_VIEWER_GRANTS = `(select artifact_id, email, max(created_at) as created_at from (
     select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
-      from shares s where s.role <> 'viewer'
+      from shares s where s.role <> 'viewer' and ${NOT_SEALED_PAGE("s.artifact_id")}
     union all
     select a.id, sr.grantee_id, sr.created_at
       from share_rows sr
-      join folders f on f.id = sr.resource_id and f.deleted_at is null
+      join folders f on f.id = sr.resource_id and f.deleted_at is null and f.kind <> 'sealed'
       join folder_paths fp on fp.ancestor_id = sr.resource_id
       join folders pf on pf.id = fp.folder_id and pf.deleted_at is null and pf.space_id = f.space_id
       join artifacts a on a.folder_id = fp.folder_id and a.space_id = f.space_id and a.deleted_at is null

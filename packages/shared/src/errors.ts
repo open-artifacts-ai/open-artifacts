@@ -19,6 +19,7 @@ export const ERROR_CODES = [
   "space_not_empty",
   "sealed_folder",
   "parent_in_trash",
+  "in_folder",
   "public_links_off",
   "use_move",
   "invalid_successor",
@@ -145,6 +146,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   sealed_folder: 403,
   /** #1499: restoring a page whose folder is in the trash. The folder comes back first. */
   parent_in_trash: 409,
+  /** #1499: the legacy page move (POST R.moveArtifact) of a page that sits in a folder. Moving out of a folder needs the folder move's destination authority and confirmation; until that move exists the page stays where it is. */
+  in_folder: 409,
   /** Make an artifact public (publish or PATCH visibility) in a space whose publicLinks is off. */
   public_links_off: 403,
   /** PublishInput.spaceId given with the id of an existing artifact: use R.moveArtifact. */

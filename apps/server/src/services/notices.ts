@@ -29,6 +29,7 @@ import { artifacts, settings, shares, spaces, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { statusOf } from "./members.js";
+import { notSealedSql } from "./sealed-sql.js";
 
 /** The settings row that marks guest_summary dismissed for this install. */
 export const summaryKey = "notice_dismissed:guest_summary";
@@ -82,7 +83,7 @@ const ownerGrants = (ownerId: string) => sql`(
   select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
     from artifacts a
     join shares s on s.artifact_id = a.id and s.role <> 'viewer'
-    where a.owner_id = ${ownerId} and a.deleted_at is null
+    where a.owner_id = ${ownerId} and a.deleted_at is null and ${sql.raw(notSealedSql("a"))}
   union all
   select a.id, sr.grantee_id, sr.created_at
     from artifacts a
@@ -92,6 +93,7 @@ const ownerGrants = (ownerId: string) => sql`(
     cross join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = f.id
       and sr.grantee_kind = 'email' and sr.role = 'editor'
     where a.owner_id = ${ownerId} and a.deleted_at is null and a.folder_id is not null
+      and ${sql.raw(notSealedSql("a"))}
   ) as guest_share`;
 
 /**
