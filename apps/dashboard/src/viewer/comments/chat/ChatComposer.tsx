@@ -4,7 +4,6 @@
 // the chat column. Paste and drop still attach photos.
 import type { ChatMessage } from "@oa/shared";
 import type { UseMutationResult } from "@tanstack/react-query";
-import { Camera, SendHorizontal } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   AttachedThumbs,
@@ -115,7 +114,7 @@ export function ChatComposer({
             (touch ? camera : picker).current?.click();
           }}
         >
-          <Camera size={14} aria-hidden="true" />
+          📷
         </button>
         <textarea
           ref={field}
@@ -143,7 +142,7 @@ export function ChatComposer({
           aria-label="Send"
           disabled={!canSend}
         >
-          <SendHorizontal size={14} aria-hidden="true" />
+          ➤
         </button>
         <input
           ref={picker}
