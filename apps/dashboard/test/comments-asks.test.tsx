@@ -1103,6 +1103,95 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).getByText(/Maya decided/)).toBeInTheDocument();
   });
 
+  // #3794: the decision tick sits inside the chosen option beside its title, with
+  // that option's weigh-ins in the same box, whoever is looking (mock 72J9 "decided").
+  describe("the decision tick is inside the chosen option, for every viewer", () => {
+    const answer = (by: ReturnType<typeof person>) => ({
+      optionId: "b",
+      by,
+      at: "2026-11-05T11:00:00Z",
+      typed: true,
+      yes: false,
+    });
+    const viewers: {
+      name: string;
+      ask: object;
+      tick: string;
+    }[] = [
+      {
+        name: "an invited weigher",
+        ask: {
+          to: [maya, sam, me],
+          decider: maya,
+          role: "weigh",
+          answer: answer(maya),
+          picks: [pick(sam, "b"), pick(maya, "b")],
+        },
+        tick: "✓ Maya decided",
+      },
+      {
+        name: "an unaddressed reader (no role)",
+        ask: {
+          to: [maya, sam],
+          decider: maya,
+          answer: answer(maya),
+          picks: [pick(sam, "b"), pick(maya, "b")],
+        },
+        tick: "✓ Maya decided",
+      },
+      {
+        name: "the decider",
+        ask: {
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          answer: answer(me),
+          picks: [pick(sam, "b"), pick(me, "b")],
+        },
+        tick: "✓ You decided",
+      },
+      {
+        name: "the asker's own user, who is not the decider",
+        ask: {
+          to: [sam, me],
+          decider: sam,
+          answer: answer(sam),
+          picks: [pick(maya, "b"), pick(sam, "b")],
+        },
+        tick: "✓ Sam decided",
+      },
+    ];
+    for (const v of viewers) {
+      it(`${v.name} sees the tick and the weigh-in in the same box`, async () => {
+        serveThreads(() => [
+          askThread({}, { closed: true, recommended: undefined, ...v.ask }),
+        ]);
+        mount(viewerPath(OWNED));
+        const c = await col();
+        // A decided card folds to its decision line; open it.
+        await waitFor(() =>
+          expect(c.querySelector("[data-ask-decided]")).not.toBeNull(),
+        );
+        fireEvent.click(c.querySelector("[data-ask-decided]") as Element);
+        const tags = c.querySelectorAll("[data-decided-tag]");
+        expect(tags).toHaveLength(1);
+        expect(tags[0]).toHaveTextContent(v.tick);
+        const box = tags[0]?.closest("[data-option]");
+        expect(box).toHaveAttribute("data-option", "b");
+        // The weigh-in under it is in the same box, and the tick is not outside it.
+        expect(box?.querySelector("[data-view-by]")).not.toBeNull();
+        expect(box?.querySelector("[data-view-by]")).toHaveTextContent(
+          /weighed in/,
+        );
+        // Nothing else draws the decision, and the unpicked option has no tick.
+        expect(c.querySelector("[data-option-views]")).toBeNull();
+        expect(
+          c.querySelector('[data-option="a"] [data-decided-tag]'),
+        ).toBeNull();
+      });
+    }
+  });
+
   it("explains not_decider in plain words", async () => {
     serveThreads(() => [
       askThread({}, { to: [me], decider: me, role: "decide", picks: [] }),

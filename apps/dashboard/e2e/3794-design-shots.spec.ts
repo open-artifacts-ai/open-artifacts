@@ -93,10 +93,51 @@ for (const width of [1280, 390]) {
       await expect(box(done, "b").locator("[data-view-by=dana]")).toHaveText(
         /^DDana Ortiz \(guest\) weighed in$/,
       );
-      await expect(
-        done.locator("[data-option-views] [data-view-by]"),
-      ).toHaveCount(0);
+      await expect(done.locator("[data-option-views]")).toHaveCount(0);
+      // Mock "Everyone sees: decided": the tick is inside B beside its title,
+      // in the same box as B's weigh-in, and A has none.
+      await expect(done.locator("[data-decided-tag]")).toHaveCount(1);
+      await expect(box(done, "b").locator("[data-decided-tag]")).toHaveText(
+        "✓ Maya Chen decided",
+      );
+      await expect(box(done, "b").locator("[data-view-by=dana]")).toHaveCount(
+        1,
+      );
+      await expect(box(done, "a").locator("[data-decided-tag]")).toHaveCount(0);
+      // The collapsed label has no doubled letter: the badge says B, the label does not.
+      await expect(box(done, "b")).toHaveText(/^Btwo columns/);
       await shot(done, `product-decided-${width}-${theme}`);
+
+      // Viewer matrix: a reader with no role, the decider, the asker's own user.
+      for (const [q, who] of [
+        ["Which sidebar goes on the docs?", "✓ Maya Chen decided"],
+        ["Which empty state do we draw?", "✓ You decided"],
+        ["Which badge colour do we ship?", "✓ Sam Rivera decided"],
+      ] as const) {
+        await open(page, width, theme);
+        await page
+          .getByRole("tab", { name: /Decisions/ })
+          .first()
+          .click();
+        await page
+          .locator("[data-decision]")
+          .filter({ hasText: q })
+          .getByRole("button")
+          .click();
+        const t = page.locator("[data-decision-thread]");
+        await t.locator("[data-ask-decided]").click();
+        await expect(t.locator("[data-decided-tag]")).toHaveText(who);
+        await expect(t.locator("[data-option] [data-decided-tag]")).toHaveCount(
+          1,
+        );
+        await expect(
+          t
+            .locator("[data-option]")
+            .filter({ has: page.locator("[data-decided-tag]") })
+            .locator("[data-view-by]"),
+        ).toHaveCount(1);
+        await shot(t, `viewer-${q.split(" ")[1]}-${width}-${theme}`);
+      }
     });
   }
 }

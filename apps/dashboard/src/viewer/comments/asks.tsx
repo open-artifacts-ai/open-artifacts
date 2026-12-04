@@ -860,32 +860,24 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
 }
 
 /**
- * #2381: the bar and count under an option (4 people or more) and the
- * decider's tick on the chosen one. No vote total. Up to 3 weigh-ins are named
+ * #2381: the bar and count under an option (4 people or more). No vote total. Up to 3 weigh-ins are named
  * inside the option's own box (OptionWeighIns), not here.
  */
 function OptionViews({
   views,
   total,
   bars,
-  decided,
 }: {
   views: NonNullable<AskT["picks"]>;
   total: number;
   bars: boolean;
-  decided: string | null;
 }) {
-  if (!decided && !bars) return null;
+  if (!bars) return null;
   return (
     <div
       data-option-views=""
       className={`flex flex-col gap-0.5 px-2 pt-0.5 ${TXT} ${MUTED}`}
     >
-      {decided && (
-        <span className="font-medium text-[var(--oa-success-fg)]">
-          ✓ {decided} decided
-        </span>
-      )}
       {bars ? (
         <span className="flex items-center gap-2" data-option-bar="">
           <span
@@ -994,6 +986,18 @@ function Fold({
       </summary>
       <div className="mt-1">{children}</div>
     </details>
+  );
+}
+
+/** #3794, mock 72J9 ".tag.ok": the "✓ Maya decided" tag beside the chosen option's title. Same markup as #3797. */
+function DecidedTag({ by }: { by: string }) {
+  return (
+    <span
+      data-decided-tag=""
+      className="shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] leading-snug font-medium text-[var(--oa-success-fg)]"
+    >
+      ✓ {by} decided
+    </span>
   );
 }
 
@@ -1789,6 +1793,12 @@ export function AskBlock({
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <b>{isOwn ? `${o.label}…` : o.label}</b>
+                            {!risky &&
+                              ask.answer &&
+                              optionIdOf(ask.answer) === o.id &&
+                              !isSendingAnswer(ask.answer) && (
+                                <DecidedTag by={actor(ask.answer.by, "You")} />
+                              )}
                             {rec && (
                               <span
                                 className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
@@ -1879,14 +1889,6 @@ export function AskBlock({
                         views={views.filter((p) => optionIdOf(p) === o.id)}
                         total={views.length}
                         bars={bars}
-                        decided={
-                          !risky &&
-                          ask.answer &&
-                          optionIdOf(ask.answer) === o.id &&
-                          !isSendingAnswer(ask.answer)
-                            ? actor(ask.answer.by, "You")
-                            : null
-                        }
                       />
                     )}
                   </li>

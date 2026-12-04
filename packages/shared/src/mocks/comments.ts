@@ -398,12 +398,12 @@ export function createCommentMock({
       const OPTS2 = [
         {
           id: "a",
-          label: "A: three columns",
+          label: "three columns",
           detail: "Solo, Team and Business side by side.",
         },
         {
           id: "b",
-          label: "B: two columns",
+          label: "two columns",
           detail: "Solo and Team; Business as a line under them.",
         },
       ];
@@ -520,6 +520,62 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [],
       });
+      // #3794 viewer matrix. A reader: can read the page, was not asked, no role.
+      const sam = other;
+      add("Which footer goes on the docs?", agentOf("Maya"), {
+        to: [maya, priya],
+        picks: [{ by: priya, optionId: "a", at: at(20), typed: true }],
+      });
+      add("Which sidebar goes on the docs?", agentOf("Maya"), {
+        to: [maya, priya, sam],
+        closed: true,
+        answer: {
+          optionId: "b",
+          by: maya,
+          at: at(60),
+          typed: true,
+          yes: false,
+        },
+        picks: [
+          { by: sam, optionId: "b", at: at(90), typed: true },
+          { by: maya, optionId: "b", at: at(60), typed: true },
+        ],
+      });
+      // You decided: the tick reads "You decided" inside the chosen option.
+      add("Which empty state do we draw?", agentOf("Leo"), {
+        to: [mine(), priya],
+        decider: mine(),
+        role: "decide",
+        closed: true,
+        answer: {
+          optionId: "a",
+          by: mine(),
+          at: at(15),
+          typed: true,
+          yes: true,
+        },
+        picks: [
+          { by: priya, optionId: "a", at: at(40), typed: true },
+          { by: mine(), optionId: "a", at: at(15), typed: true },
+        ],
+      });
+      // Your own agent asked, Sam decided: you are the asker, not the decider.
+      add("Which badge colour do we ship?", mine(), {
+        to: [sam, priya, mine()],
+        decider: sam,
+        closed: true,
+        answer: {
+          optionId: "b",
+          by: sam,
+          at: at(10),
+          typed: true,
+          yes: false,
+        },
+        picks: [
+          { by: priya, optionId: "b", at: at(30), typed: true },
+          { by: sam, optionId: "b", at: at(10), typed: true },
+        ],
+      });
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];
@@ -536,8 +592,8 @@ export function createCommentMock({
       const ago = (m: number) =>
         new Date(Date.now() - m * 60_000).toISOString();
       const OPTS3 = [
-        { id: "a", label: "A: three columns" },
-        { id: "b", label: "B: two columns" },
+        { id: "a", label: "three columns" },
+        { id: "b", label: "two columns" },
       ];
       const add = (
         q: string,
@@ -671,8 +727,8 @@ export function createCommentMock({
         return c;
       };
       const PRICE = [
-        { id: "a", label: "A: three columns" },
-        { id: "b", label: "B: two columns" },
+        { id: "a", label: "three columns" },
+        { id: "b", label: "two columns" },
       ];
       const price = decide(
         "Which pricing table goes on the landing page?",
