@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { ApiClientError, api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
+import { ChatReadOnly } from "./chat/ChatReadOnly";
 import {
   AttachButton,
   AttachedThumbs,
@@ -13,8 +14,6 @@ import {
   UploadStatus,
   usePictureDrawer,
 } from "./pictures/drawer";
-import "./chat/chat.css";
-import { ChatReadOnly } from "./chat/ChatReadOnly";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
