@@ -110,7 +110,7 @@ function RoleSelect({
 }: {
   disabled?: boolean;
   label: string;
-  value: Assignable | undefined;
+  value: Assignable | "owner" | undefined;
   placeholder?: string;
   onMakeOwner?: () => void;
   onChange: (role: Assignable) => void;
@@ -141,7 +141,11 @@ function RoleSelect({
             {r.label}
           </SelectItem>
         ))}
-        {onMakeOwner && <SelectItem value="owner">Make owner</SelectItem>}
+        {(value === "owner" || onMakeOwner) && (
+          <SelectItem value="owner">
+            {value === "owner" ? "Owner" : "Make owner"}
+          </SelectItem>
+        )}
       </SelectContent>
     </Select>
   );
@@ -547,34 +551,14 @@ function Row({
           )}
         </div>
       </div>
-      {m.role === "owner" ? (
-        <span className="relative inline-flex w-full items-center">
-          <select
-            disabled
-            aria-label={`Role for ${label}`}
-            className="h-6 w-full appearance-none rounded-[var(--oa-radius-sm)] border border-border bg-[var(--oa-surface)] pl-[6px] pr-[22px] text-[length:var(--oa-text-xs)] opacity-55"
-          >
-            <option>Owner</option>
-          </select>
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            className="pointer-events-none absolute right-[6px] size-3 fill-none stroke-muted-foreground"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
-          </svg>
-        </span>
-      ) : locked ? (
+      {locked && m.role !== "owner" ? (
         <Badge variant="outline" className="justify-self-start">
           {ROLE_LABEL[m.role]}
         </Badge>
       ) : (
         <RoleSelect
           label={`Role for ${label}`}
-          value={m.role === "admin" || m.role === "member" ? m.role : undefined}
+          value={m.role === "guest" ? undefined : m.role}
           placeholder={ROLE_LABEL[m.role]}
           onMakeOwner={
             owner &&
@@ -583,7 +567,7 @@ function Row({
               ? () => setPromoting(true)
               : undefined
           }
-          disabled={frozen}
+          disabled={frozen || m.role === "owner"}
           onChange={(role) => {
             clearDenied(m.id);
             patch.mutate({ id: m.id, role });
