@@ -228,3 +228,114 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+describe("softDelete checks the caller's current delete role in SQL (#1218)", () => {
+  // A shared space where the owner is a manager, holding an artifact (made by
+  // the API, so it has its search row) and a follow.
+  const setup = async () => {
+    const id = await make();
+    const sid = newId();
+    const run = (q: string, ...a: unknown[]) =>
+      env.DB.prepare(q)
+        .bind(...a)
+        .run();
+    await run(
+      "insert into spaces (id, kind, name, created_at) values (?, 'shared', 'S', ?)",
+      sid,
+      Date.now(),
+    );
+    await run(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', 1)",
+      sid,
+      owner.userId,
+    );
+    await run("update artifacts set space_id = ? where id = ?", sid, id);
+    await run(
+      "insert into follows (user_id, artifact_id, namespace, agent_name, created_at) values (?, ?, 'ns-x', 'a', ?)",
+      owner.userId,
+      id,
+      Date.now(),
+    );
+    return { id, sid };
+  };
+  // softDelete whose batch waits for `between` (run after the authorization).
+  const racing = async (
+    id: string,
+    between: () => Promise<unknown>,
+    opts: { expectedVersion?: number },
+  ) => {
+    const arrived = deferred<void>();
+    const release = deferred<void>();
+    const db = new Proxy(env.DB, {
+      get(t, k) {
+        if (k === "batch")
+          return async (stmts: D1PreparedStatement[]) => {
+            arrived.resolve();
+            await release.promise;
+            return t.batch(stmts);
+          };
+        const v = Reflect.get(t, k);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const p = softDelete(
+      { ...env, DB: db } as typeof env,
+      await user(),
+      id,
+      undefined,
+      opts,
+    ).then(
+      () => null,
+      (e: unknown) => e as ApiError,
+    );
+    await arrived.promise;
+    await between();
+    release.resolve();
+    return p;
+  };
+  const demote = (sid: string) => () =>
+    env.DB.prepare(
+      "update space_members set role = 'viewer' where space_id = ? and user_id = ?",
+    )
+      .bind(sid, owner.userId)
+      .run();
+  const followCount = async (id: string) =>
+    (
+      await env.DB.prepare(
+        "select count(*) n from follows where artifact_id = ?",
+      )
+        .bind(id)
+        .first<{ n: number }>()
+    )?.n;
+
+  for (const stale of [false, true]) {
+    it(`a demotion between the check and the batch (${stale ? "stale" : "matching"} version): not_found, no details, nothing changed`, async () => {
+      const { id, sid } = await setup();
+      if (stale)
+        await post(R.versions(id), { format: "html", content: "<p>b</p>" });
+      const e = await racing(id, demote(sid), {
+        expectedVersion: 1,
+      });
+      expect(e?.code).toBe("not_found");
+      expect(e?.details).toBeUndefined();
+      expect(await deletedAt(id)).toBeNull();
+      expect(await searchRows(id)).toBe(1);
+      expect(await followCount(id)).toBe(1);
+      expect(await auditRows(id)).toEqual([]);
+    });
+  }
+
+  it("an unchanged manager deletes, with and without expectedVersion", async () => {
+    const a = await setup();
+    expect(
+      await racing(a.id, async () => {}, { expectedVersion: 1 }),
+    ).toBeNull();
+    expect(await deletedAt(a.id)).not.toBeNull();
+    expect(await searchRows(a.id)).toBe(0);
+    expect(await followCount(a.id)).toBe(0);
+    expect(await auditRows(a.id)).toHaveLength(1);
+    const b = await setup();
+    expect(await racing(b.id, async () => {}, {})).toBeNull();
+    expect(await deletedAt(b.id)).not.toBeNull();
+  });
+});

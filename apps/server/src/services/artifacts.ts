@@ -2671,16 +2671,26 @@ export async function softDelete(
   // so every write below pins them (a lost race is a no-op, then not_found).
   const held = "owner_id is ? and space_id is ?";
   const heldArgs = [a.ownerId, a.spaceId];
+  // The delete right itself, re-read in SQL (the check above is a snapshot):
+  // the personal owner holds it by space_id (pinned above); in a shared space
+  // it is the manager role (rank 3, authz levelSql's "manager"), so a role
+  // demoted mid-request writes nothing. Same helper as publish's create path.
+  const role =
+    a.spaceId && a.spaceId !== user.id
+      ? roleRankQuery(env, callerOf(user), a.spaceId)
+      : null;
+  const can = role ? ` and ${role.sql} >= 3` : "";
+  const canArgs = role ? role.params : [];
   // After the UPDATE, only for the row this call just trashed: deleted_at is
   // this call's stamp and the authority still matches.
   const mine = `id = ? and deleted_at = ? and ${held}`;
   const mineArgs = [id, now, ...heldArgs];
   const res = await env.DB.batch([
     env.DB.prepare(
-      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${
+      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
       }`,
-    ).bind(now, id, ...heldArgs, ...(cas ? [ev] : [])),
+    ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
     // Only when this call moved it to the trash (#824). Right after the
     // UPDATE: it reads changes().
     audit(
@@ -2707,9 +2717,9 @@ export async function softDelete(
     // Nothing changed. Read it back with the same authority pin so a caller
     // who lost authority learns nothing (no currentVersion).
     const row = await env.DB.prepare(
-      `select current_version as v from artifacts where id = ? and deleted_at is null and ${held}`,
+      `select current_version as v from artifacts where id = ? and deleted_at is null and ${held}${can}`,
     )
-      .bind(id, ...heldArgs)
+      .bind(id, ...heldArgs, ...canArgs)
       .first<{ v: number }>();
     if (cas) throw row ? versionConflict(row.v) : notFound();
     // Plain delete: already trashed is a quiet no-op as before; a live row
