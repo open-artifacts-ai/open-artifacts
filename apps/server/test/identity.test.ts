@@ -1,10 +1,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { CapReason, Member } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { withCap } from "../src/auth/authz.js";
 import { authConfig } from "../src/auth/config.js";
 import { createPat } from "../src/auth/pat.js";
+import { setProviderEnabled } from "../src/auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../src/auth/providers/types.js";
 import type { Env } from "../src/env.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
@@ -327,6 +328,9 @@ describe("admit (Google)", () => {
 // #3087 slice 1: a provider other than Google or Access is link-only. "github"
 // stands in for any of them.
 describe("admit (link-only provider)", () => {
+  beforeEach(() =>
+    setProviderEnabled(env, "github", true, { kind: "system", id: null }),
+  );
   const gh = (o: Partial<VerifiedIdentity> = {}): VerifiedIdentity => ({
     provider: "github",
     emailVerified: true,
@@ -344,6 +348,15 @@ describe("admit (link-only provider)", () => {
       .run();
   const linksOf = (userId: string) =>
     count("identities where user_id = ?", userId);
+
+  it("an unverified address gets the same public response", async () => {
+    const id = gh({ emailVerified: false });
+    await seedUser(id.email, "member");
+    expect(await admit(env, cfg(), id)).toEqual({
+      ok: false,
+      reason: "needs_code",
+    });
+  });
 
   it("a linked subject signs in as that user, keeping its role", async () => {
     const id = gh();
@@ -377,12 +390,12 @@ describe("admit (link-only provider)", () => {
     });
   });
 
-  it("an unlinked identity with no email: no_access", async () => {
+  it("an unlinked identity with no email: needs_code", async () => {
     const id = gh();
     await seedUser(id.email, "member");
     expect(await admit(env, cfg(), { ...id, email: "" })).toEqual({
       ok: false,
-      reason: "no_access",
+      reason: "needs_code",
     });
   });
 
@@ -396,16 +409,16 @@ describe("admit (link-only provider)", () => {
     });
   });
 
-  it("unlinked, no row: no_access, even where Google would join a member", async () => {
+  it("unlinked, no row: needs_code, even where Google would join a member", async () => {
     const id = gh({ tenant: "a.com" });
     expect(await admit(env, cfg(), id)).toEqual({
       ok: false,
-      reason: "no_access",
+      reason: "needs_code",
     });
     expect(await count("users where email = ?", id.email)).toBe(0);
   });
 
-  it("unlinked, an active row: needs_code, whatever the provider vouches for; nothing linked", async () => {
+  it("unlinked, an active row: needs_code, verified email; nothing linked", async () => {
     const id = gh();
     const uid = await seedUser(id.email, "member");
     expect(await admit(env, cfg(), id)).toEqual({
@@ -424,18 +437,18 @@ describe("admit (link-only provider)", () => {
     });
   });
 
-  it("unlinked, a suspended or removed row: no_access", async () => {
+  it("unlinked, a suspended or removed row: needs_code", async () => {
     for (const status of ["suspended", "removed"]) {
       const id = gh();
       await seedUser(id.email, "member", { status });
       expect(await admit(env, cfg(), id)).toEqual({
         ok: false,
-        reason: "no_access",
+        reason: "needs_code",
       });
     }
   });
 
-  it("unlinked, a lapsed invite: invite_expired", async () => {
+  it("unlinked, a lapsed invite: needs_code", async () => {
     const id = gh({ tenant: "a.com" });
     const uid = await seedUser(id.email, "member");
     await env.DB.prepare(
@@ -445,17 +458,17 @@ describe("admit (link-only provider)", () => {
       .run();
     expect(await admit(env, cfg(), id)).toEqual({
       ok: false,
-      reason: "invite_expired",
+      reason: "needs_code",
     });
   });
 
-  it("the row has another subject for this provider: identity_conflict", async () => {
+  it("the row has another subject for this provider: needs_code", async () => {
     const id = gh();
     const uid = await seedUser(id.email, "member");
     await linkTo(uid, "github", `other-${id.subject}`);
     expect(await admit(env, cfg(), id)).toEqual({
       ok: false,
-      reason: "identity_conflict",
+      reason: "needs_code",
     });
   });
 
