@@ -44,10 +44,15 @@ export type LinkedToken = Token & { url: string; zoneScope?: ZoneScope };
 export const ZONE_KEYS = new Set(["zone", "dns", "workers_routes"]);
 
 /**
- * The dashboard permission group key for "Vectorize: Edit". UNVERIFIED: the
- * Cloudflare docs search (2026-12-04) did not return the permissionGroupKeys
- * table, so "vectorize" is the expected key by the pattern of the others
- * (d1, workers_r2). Confirm against a real token-create link before release.
+ * The dashboard permission group key for "Vectorize: Edit". UNVERIFIED.
+ * Verified so far: the key format is the permissionGroupKeys JSON array of
+ * { key, type } (developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/),
+ * and existing keys match its examples (workers_scripts, workers_kv_storage,
+ * dns, access, access_acct, account_analytics). The docs search (2026-12-04,
+ * several queries) never returned the table row for Vectorize, so "vectorize"
+ * is a guess by the pattern of d1 and workers_r2. Confirm against a real
+ * token-create link or GET /user/tokens/permission_groups before release
+ * (https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
  * Workers AI needs no token permission: the Worker calls it through its AI
  * binding, and deploying a binding needs only Workers Scripts: Edit
  * (developers.cloudflare.com/workers/authorization/workers/).

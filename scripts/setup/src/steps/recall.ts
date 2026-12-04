@@ -20,25 +20,27 @@ const wanted = (state: State, ctx: Ctx) =>
 /** The index and which of its metadata indexes exist; undefined index means it does not exist. */
 async function look(ctx: Ctx) {
   const name = names(ctx.opts.name).recall;
+  // Real wrangler 4.151.1, node_modules/.pnpm/wrangler@4.151.1_*/node_modules/wrangler/wrangler-dist/cli.js:
+  // `vectorize list` (src/vectorize/list.ts, ~line 969-1030): printBanner is
+  // off with --json and the handler logs JSON.stringify(indexes, null, 2), a
+  // bare array of index objects ({ name, config, description, ... }), no banner.
   const list = JSON.parse(
-    (await ctx.wrangler(["vectorize", "list", "--json"])).replace(
-      /^[^[{]*(?=[[{])/,
-      "",
-    ),
+    await ctx.wrangler(["vectorize", "list", "--json"]),
   ) as { name: string }[];
   if (!list.some((i) => i.name === name))
     return { name, exists: false, have: new Set<string>() };
-  // Real wrangler (checked in its source): --json prints a bare array of
-  // { propertyName, indexType } with no banner.
+  // `vectorize list-metadata-index <name> --json` (src/vectorize/listMetadataIndex.ts,
+  // ~line 1032-1085, same cli.js): printBanner off with --json, logs
+  // JSON.stringify(res.metadataIndexes, null, 2): a bare array of
+  // { propertyName, indexType }. Without --json it prints a logger.table
+  // (propertyName, type), which this step never parses.
   const out = await ctx.wrangler([
     "vectorize",
     "list-metadata-index",
     name,
     "--json",
   ]);
-  const rows = JSON.parse(out.replace(/^[^[{]*(?=[[{])/, "")) as {
-    propertyName: string;
-  }[];
+  const rows = JSON.parse(out) as { propertyName: string }[];
   const have = new Set(rows.map((r) => r.propertyName));
   return { name, exists: true, have };
 }

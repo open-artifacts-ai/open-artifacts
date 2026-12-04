@@ -546,7 +546,12 @@ export function world(w: World = {}) {
         );
         const vl = a.match(/^vectorize list-metadata-index ([\w-]+) --json$/);
         if (a === "vectorize list --json")
-          stdout = ` ⛅️ wrangler 4.151.1\n${JSON.stringify(vec.map((v) => ({ name: v.name })))}`;
+          // Real wrangler 4.151.1 (cli.js src/vectorize/list.ts): --json has no banner and prints a bare array.
+          stdout = JSON.stringify(
+            vec.map((v) => ({ name: v.name })),
+            null,
+            2,
+          );
         else if (vc) {
           vectorizeOps.push(a);
           vec.push({ name: vc[1] as string, meta: {} });

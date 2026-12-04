@@ -67,6 +67,9 @@ export const PROBES: Record<string, (i: ProbeIds) => string[]> = {
   "workers_r2:edit": ({ a }) => [`/accounts/${a}/r2/buckets?per_page=1`],
   "d1:edit": ({ a }) => [`/accounts/${a}/d1/database?per_page=1`],
   "billing:read": ({ a }) => [`/accounts/${a}/subscriptions`],
+  // Path verified: wrangler 4.151.1 cli.js bundles cloudflare@5.2.0, whose
+  // indexes.mjs lists `/accounts/${account_id}/vectorize/v2/indexes` (GET).
+  // The permission key behind "vectorize:edit" is UNVERIFIED (see tokens.ts).
   "vectorize:edit": ({ a }) => [`/accounts/${a}/vectorize/v2/indexes`],
   "zone:read": ({ a }) => [`/zones?account.id=${a}&per_page=1`],
   "workers_routes:edit": ({ zones }) =>
