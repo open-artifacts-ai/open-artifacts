@@ -169,3 +169,88 @@ for (const width of [1280, 390]) {
     expect(s?.height ?? 99).toBeLessThanOrEqual(c?.height ?? 0);
   });
 }
+
+const trackChatGets = (page: Page) => {
+  const gets: string[] = [];
+  page.on("request", (req) => {
+    if (
+      req.method() === "GET" &&
+      /\/artifacts\/[^/]+\/chat(\?|$)/.test(req.url())
+    )
+      gets.push(req.url());
+  });
+  return gets;
+};
+
+test("chat turned off and back on returns the tab and the title bar entry without a reload or focus event", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+  const gets = trackChatGets(page);
+  // The mock worker answers before page.route can, so the page's own fetch is
+  // wrapped: while __chatOff is set, the chat GET gets the normal 403 chat_off.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __chatOff?: boolean };
+    const real = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (
+        init?.method ?? (input instanceof Request ? input.method : "GET")
+      ).toUpperCase();
+      if (
+        w.__chatOff &&
+        method === "GET" &&
+        /\/artifacts\/[^/]+\/chat(\?|$)/.test(url)
+      )
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: { code: "chat_off", message: "Chat is off for this page" },
+            }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          ),
+        );
+      return real(input, init);
+    };
+  });
+  await page.goto(PAGE);
+  const strip = page.locator("[data-chat-bar]");
+  await strip.click();
+  const tab = page.getByRole("tab", { name: /^Chat/ });
+  await expect(tab).toBeVisible();
+
+  // Chat is turned off: the open panel's next poll gets the normal 403.
+  await page.evaluate(() => {
+    (window as unknown as { __chatOff: boolean }).__chatOff = true;
+  });
+  await page.clock.runFor(5000);
+  await expect(tab).toHaveCount(0);
+  await expect(strip).toHaveCount(0);
+
+  // Chat is turned back on. Time passes; nothing reloads and nothing is focused.
+  await page.evaluate(() => {
+    (window as unknown as { __chatOff: boolean }).__chatOff = false;
+  });
+  const before = gets.length;
+  await page.clock.runFor(5000);
+  await page.clock.runFor(5000);
+  await page.clock.runFor(5000);
+  await expect(strip).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^Chat/ })).toBeVisible();
+  expect(gets.length).toBeGreaterThan(before);
+});
+
+test("a healthy closed panel makes no interval chat reads", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+  const gets = trackChatGets(page);
+  await page.goto(PAGE);
+  await expect(page.locator("[data-chat-bar]")).toBeVisible();
+  await expect.poll(() => gets.length).toBeGreaterThan(0);
+  const before = gets.length;
+  for (let i = 0; i < 4; i++) await page.clock.runFor(5000);
+  expect(gets.length).toBe(before);
+});
