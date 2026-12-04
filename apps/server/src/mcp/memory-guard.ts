@@ -1,0 +1,183 @@
+// #1218: the memory guard's classification, and only that. Every MCP write
+// tool and every REST write route that can touch an artifact is classified as
+// either "targets": the fields that name an artifact id, or "exempt": a
+// reason no memory item can be written through it. memoryTargets() turns a
+// call into the artifact ids it names. No imports (like write-tools.ts), so
+// Node can load it.
+//
+// Not wired. The runtime check (a refusal in enforceToolPolicy and
+// enforcePolicy) comes with folders slice 1 (sealed folders), because memory
+// lives only in a sealed folder. Until then there is no memory marker of any
+// kind: no tag, column, table, title prefix, KV key or reserved space.
+//
+// Read tools are classified once, by READ_TOOLS in write-tools.ts, and GET
+// and HEAD routes by their method; neither appears here.
+//
+// Share, visibility and move entries: folders slice 1's sealed-folder rule
+// also refuses them for every caller (a sealed folder and everything in it is
+// never shared, never public or team, never moved out). This table is the
+// memory-specific layer on top: it names every write, whoever the caller is.
+// A person in the dashboard may still view, delete, restore a version of and
+// undelete a memory item; the runtime check, not this table, carries that
+// carve-out.
+
+/** A call names these artifact ids, or can never write a memory item. */
+export type MemoryGuardEntry =
+  | { readonly targets: readonly string[] }
+  | { readonly exempt: string };
+
+/**
+ * The implementation comes with folders slice 1 (sealed folders) and must not
+ * exist before: it may not read a tag, column, title prefix, KV key or
+ * reserved space as a stand-in for the folder.
+ */
+export type MemoryPredicate = {
+  isMemoryArtifact(env: unknown, id: string): Promise<boolean>;
+  isMemoryFolder(env: unknown, id: string): Promise<boolean>;
+};
+
+/** MCP write tools. `targets` are input field names holding an artifact id. */
+export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
+  // A new artifact when `id` is absent; an update (or settings change) when given.
+  publish_artifact: { targets: ["id"] },
+  create_upload: { targets: ["artifactId"] },
+  restore_version: { targets: ["id"] },
+  edit_doc: { targets: ["id"] },
+  // Also refused by the sealed-folder rule for every caller.
+  share_artifact: { targets: ["id"] },
+  unshare_artifact: { targets: ["id"] },
+  set_visibility: { targets: ["id"] },
+  delete_artifact: { targets: ["id"] },
+  undelete_artifact: { targets: ["id"] },
+  artifact_data_set: { targets: ["id"] },
+  artifact_data_update: { targets: ["id"] },
+  artifact_data_delete: { targets: ["id"] },
+  post_chat: { targets: ["id"] },
+  add_comment: { targets: ["id"] },
+  resolve_comment: { targets: ["id"] },
+  withdraw_ask: { targets: ["id"] },
+  edit_comment: { targets: ["id"] },
+  // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
+  place_ask: { targets: ["id", "homeArtifactId"] },
+  remove_ask_slot: { targets: ["id"] },
+  bus_role_propose: {
+    exempt: "proposes a bus role for the caller's own hub; names no artifact",
+  },
+};
+
+const ID = ["param.id"] as const;
+const SIGNED_PUT =
+  "signed reservation PUT; the POST that reserves it is guarded";
+const READ_SHAPED = "read-shaped POST; writes nothing";
+
+/**
+ * REST write routes (not GET or HEAD) that can touch an artifact. Targets read
+ * `param.<name>` from the route path and `body.<field>` from the JSON body.
+ */
+export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
+  // Create mode only: an existing id is refused as not_reserved, so today it
+  // cannot name a memory item. Revisit when it takes a folder target.
+  "POST /api/v1/artifacts": {
+    exempt: "create mode; an existing id is refused (not_reserved)",
+  },
+  "PATCH /api/v1/artifacts/:id": { targets: ID },
+  "DELETE /api/v1/artifacts/:id": { targets: ID },
+  "POST /api/v1/artifacts/:id/undelete": { targets: ID },
+  // Move: also refused by the sealed-folder rule for every caller.
+  "POST /api/v1/artifacts/:id/move": { targets: ID },
+  "POST /api/v1/artifacts/:id/transfer": { targets: ID },
+  // The source is the named artifact; a copy out of memory is a write of it.
+  "POST /api/v1/artifacts/:id/copy": { targets: ID },
+  "POST /api/v1/artifacts/:id/versions": { targets: ID },
+  "POST /api/v1/artifacts/:id/versions/:v/restore": { targets: ID },
+  "PUT /api/v1/artifacts/:id/versions/:v/text": { targets: ID },
+  "PUT /api/v1/artifacts/:id/thumbnail": { targets: ID },
+  // Share: also refused by the sealed-folder rule for every caller.
+  "PUT /api/v1/artifacts/:id/shares": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/shares/:email": { targets: ID },
+  "POST /api/v1/artifacts/:id/pictures": { targets: ID },
+  "PUT /api/v1/artifacts/:id/pictures/:pictureId": { exempt: SIGNED_PUT },
+  // Body-targeted: `artifactId` is the artifact the upload is for.
+  "POST /api/v1/uploads": { targets: ["body.artifactId"] },
+  "PUT /api/v1/uploads/:uploadId": { exempt: SIGNED_PUT },
+  "POST /api/v1/artifacts/:id/data/:col/query": { exempt: READ_SHAPED },
+  "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
+  "PUT /api/v1/artifacts/:id/data": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/ops": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/versions": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/versions/:v/restore": { targets: ID },
+  "PUT /api/v1/artifacts/:id/storage/:key": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/storage/:key": { targets: ID },
+  "PUT /api/v1/artifacts/:id/ask-slots/:key": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/ask-slots/:key": { targets: ID },
+  "POST /api/v1/artifacts/:id/comments": { targets: ID },
+  "POST /api/v1/artifacts/:id/chat/pictures": { targets: ID },
+  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId": {
+    exempt: SIGNED_PUT,
+  },
+  "POST /api/v1/artifacts/:id/chat": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/comments/:threadId": { targets: ID },
+  "POST /api/v1/artifacts/:id/comments/:threadId/replies": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
+    targets: ID,
+  },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer": {
+    targets: ID,
+  },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer/challenge":
+    {
+      exempt:
+        "passkey challenge for a pick; stores nothing on the artifact, the answer POST is guarded",
+    },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/ask/decider":
+    { targets: ID },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
+    { targets: ID },
+  "POST /api/v1/artifacts/:id/mention-candidates": { exempt: READ_SHAPED },
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
+    targets: ID,
+  },
+  "PUT /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
+    targets: ID,
+  },
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
+    targets: ID,
+  },
+};
+
+export type MemoryCallArgs = {
+  /** Route path params (kind "route"). */
+  params?: Readonly<Record<string, unknown>>;
+  /** Parsed JSON body (kind "route"). */
+  body?: Readonly<Record<string, unknown>> | null;
+  /** Tool input (kind "tool"). */
+  input?: Readonly<Record<string, unknown>> | null;
+};
+
+/**
+ * The artifact ids a call names, in target order, without duplicates.
+ * Absent or non-string fields are skipped (an optional `id` names nothing when
+ * it is missing). An exempt entry names none. An unclassified name throws, so
+ * a caller cannot treat a new tool or route as harmless.
+ */
+export function memoryTargets(
+  kind: "tool" | "route",
+  name: string,
+  args: MemoryCallArgs,
+): string[] {
+  const table = kind === "tool" ? MEMORY_GUARD_TOOLS : MEMORY_GUARD_ROUTES;
+  const entry = Object.hasOwn(table, name) ? table[name] : undefined;
+  if (!entry) throw new Error(`memory guard: unclassified ${kind} ${name}`);
+  if ("exempt" in entry) return [];
+  const ids: string[] = [];
+  for (const t of entry.targets) {
+    let v: unknown;
+    if (kind === "tool") v = args.input?.[t];
+    else if (t.startsWith("param.")) v = args.params?.[t.slice(6)];
+    else if (t.startsWith("body.")) v = args.body?.[t.slice(5)];
+    if (typeof v === "string" && v !== "" && !ids.includes(v)) ids.push(v);
+  }
+  return ids;
+}
