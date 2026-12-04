@@ -3775,9 +3775,10 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
     const c = await open();
     await within(c).findByText(/You answered in your own words/);
+    // The words are the green box; the fold lists only the original options.
     expect(
-      within(c).getByRole("button", { name: /Something else/ }),
-    ).toBeDisabled();
+      within(c).queryByRole("button", { name: /Something else/ }),
+    ).toBeNull();
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     fireEvent.click(within(c).getByRole("button", { name: /Something else/ }));
     const box = await within(c).findByPlaceholderText(
@@ -3850,6 +3851,10 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(card).toHaveTextContent("Ideas 1 + 3 + 5");
     expect(card).toHaveTextContent("✓ Maya decided");
     expect(card).toHaveTextContent("Maya's own words, not one of the options.");
+    // The fold lists only the original options: no Something else row.
+    const fold = c.querySelector("[data-unpicked]") as HTMLElement;
+    expect(fold.querySelectorAll("li")).toHaveLength(2);
+    expect(within(fold).queryByText(/Something else/)).toBeNull();
   });
 
   it("others see it with the person's name", async () => {

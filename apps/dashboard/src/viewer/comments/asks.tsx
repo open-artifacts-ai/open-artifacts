@@ -1668,6 +1668,8 @@ export function AskBlock({
                 )
                   return null;
                 const isOwn = o.id === ownId;
+                // The green box above is the written decision; the fold lists only the original options.
+                if (isOwn && ownDecided) return null;
                 const rec = ask.recommended?.optionId === o.id;
                 const why = rec ? ask.recommended?.why : undefined;
                 const whyId = why ? `${qid}-why` : undefined;

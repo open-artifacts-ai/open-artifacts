@@ -59,6 +59,20 @@ const rows: Row[] = [
     offer: false,
   },
   {
+    viewer: "asker",
+    state: "decided-ownwords",
+    q: "Asker decided in own words: monthly or yearly first?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "guest",
+    state: "decided-ownwords",
+    q: "Weigher decided in own words: which pricing table?",
+    query: `${DEC}&role=guest`,
+    offer: false,
+  },
+  {
     viewer: "reader",
     state: "open",
     q: "Reader open: which pricing table?",
@@ -186,15 +200,24 @@ for (const w of [1280, 390]) {
           .filter({ has: page.getByText(r.q, { exact: true }) })
           .first();
         await expect(card).toBeVisible();
-        // The row is offered only to the decider; a recorded own-words decision draws it as the answer.
+        // The row is offered only to the decider; a recorded own-words decision never lists it.
         const rows = await card.getByText("Something else").count();
         test
           .info()
           .annotations.push({ type: "rows", description: String(rows) });
-        expect.soft(rows).toBe(r.offer || r.state.includes("ownwords") ? 1 : 0);
-        // A recorded own-words decision shows the typed words in the green box to every viewer.
-        if (r.state.includes("ownwords"))
+        expect.soft(rows).toBe(r.offer ? 1 : 0);
+        // A recorded own-words decision shows the typed words in the green box to every viewer,
+        // and its disclosure lists only the original unpicked options.
+        if (r.state.includes("ownwords")) {
           await expect(card.locator("[data-own-words-text]")).toBeVisible();
+          const fold = card.locator("[data-unpicked]");
+          await fold.locator("summary").click();
+          await expect(fold.locator("li")).toHaveCount(2);
+          const labels = (await fold.locator("li").allInnerTexts()).join("|");
+          expect(labels).toContain("three columns");
+          expect(labels).toContain("two columns");
+          expect(labels).not.toContain("Something else");
+        }
         if (OUT) {
           mkdirSync(OUT, { recursive: true });
           await card.screenshot({

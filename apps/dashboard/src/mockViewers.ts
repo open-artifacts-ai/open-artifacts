@@ -126,6 +126,19 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       answer: optionAnswer(sam),
       picks: [],
     }),
+    build(
+      11,
+      "Asker decided in own words: monthly or yearly first?",
+      agent("Ada"),
+      {
+        to: [sam, me],
+        decider: sam,
+        role: "weigh",
+        closed: true,
+        answer: wordsAnswer(sam),
+        picks: [],
+      },
+    ),
     // Decider decided.
     build(5, "Decider decided: which hero image?", agent("Ada"), {
       to: [me, sam, priya],
