@@ -70,6 +70,8 @@ export type CommentsApi = {
   chatOwnerId?: string;
   /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
   viewerId?: string | null;
+  /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
+  chatCanWrite?: boolean;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -691,6 +693,7 @@ export function useCommentsController({
       enabled,
       chatEnabled,
       chatOwner: authed && !outsider && artifact.access === "owner",
+      chatCanWrite: authed && !outsider && (artifact.can?.chat ?? false),
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
       chatOwnerId: artifact.owner.id,
       viewerId,
@@ -797,6 +800,7 @@ export function useCommentsController({
       authed,
       outsider,
       artifact.can?.share,
+      artifact.can?.chat,
       artifact.access,
       id,
       version,
