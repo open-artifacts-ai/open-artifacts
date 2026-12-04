@@ -8,7 +8,7 @@ import {
   type SearchQuery,
   SNIPPET_MARK,
 } from "@oa/shared";
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
@@ -470,6 +470,33 @@ export async function putExtractedText(
 }
 
 // ------------------------------------------------------------------- search
+
+/** Owner suggestions only exist while at least one live artifact is list-visible. */
+export async function searchOwners(
+  env: Env,
+  who: Caller & { kind: "user" },
+  query = "",
+  selected?: string,
+) {
+  const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
+  const needle = query.replace(/^@/, "").toLowerCase();
+  return getDb(env)
+    .selectDistinct({ id: users.id, name, handle: users.handle })
+    .from(artifacts)
+    .innerJoin(users, eq(users.id, artifacts.ownerId))
+    .where(
+      and(
+        listFilterSql(who, "all"),
+        eq(artifacts.archived, 0),
+        selected ? inArray(users.id, selected.split(",")) : undefined,
+        needle
+          ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(eq(users.id, who.user.id)), sql`lower(${name})`, users.id)
+    .limit(16);
+}
 
 /** Deepest offset a search cursor may reach (bm25 order isn't keyset-stable). */
 export const MAX_OFFSET = 1000;

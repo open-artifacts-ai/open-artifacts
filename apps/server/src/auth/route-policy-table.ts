@@ -24,6 +24,8 @@ type EnvFlag = (typeof ENV_FEATURE_FLAGS)[number];
 export type Policy =
   | {
       artifact: PolicyAction;
+      /** Alternate floor for guest-capped callers. */
+      guestArtifact?: PolicyAction;
       signedIn?: true;
       allowDeleted?: true;
       /** Anonymous callers who can view get this 401 instead of 404 (the handler's order). */
@@ -40,14 +42,7 @@ export type Policy =
 
 const art = (
   action: PolicyAction,
-  extra: {
-    signedIn?: true;
-    allowDeleted?: true;
-    anon401?: string;
-    ctx?: { firstThumbnail?: boolean };
-    /** Sharing is free: the billing plan cap doesn't stop this route at the gate (the handler decides). */
-    planSharing?: true;
-  } = {},
+  extra: Omit<Extract<Policy, { artifact: PolicyAction }>, "artifact"> = {},
 ): Policy => ({ artifact: action, ...extra });
 const SAVE = "Log in to save changes";
 const COMMENT = "Log in to comment";
@@ -152,7 +147,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/members/:id/transfer": { org: "transfer.departed" },
   "POST /api/v1/members/:id/transfer": { org: "transfer.departed" },
   // The handler requires a manager and 404s for the owner's own link.
-  "DELETE /api/v1/members/:id/identities/google": { org: "members.manage" },
+  "DELETE /api/v1/members/:id/identities/:provider": { org: "members.manage" },
   "GET /api/v1/settings": { org: "settings.read" },
   // #2520: login for invited people. Reach and login settings: owner or admin;
   // changing them: the owner, and the handler needs a fresh login.
@@ -331,6 +326,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/pictures/:pictureId`]: art("comments.read"),
   "POST /api/v1/uploads": { user: "authorizes the target artifact itself" },
   "PUT /api/v1/uploads/:uploadId": { signed: "upload URL signature" },
+  "GET /api/v1/search/owners": {
+    user: "owners of artifacts visible through listFilterSql",
+  },
   "GET /api/v1/search": { user: "search, filtered by listFilterSql" },
   // Runtime: the floor is read access; gate() applies the write, storage and
   // anonymous rules (401s and capability_denied) on top.
@@ -420,8 +418,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/comments/:threadId/agents/:key`]: art("comments.write", {
     anon401: COMMENT,
   }),
-  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId`]:
-    art("comments.read"),
+  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId`]: art(
+    "comments.read",
+    { guestArtifact: "comments.write" },
+  ),
   // #2263: passkeys; the handlers refuse anything but a browser session.
   "GET /api/v1/passkeys": { user: "the caller's passkeys" },
   "POST /api/v1/passkeys/register/begin": { user: "the caller's passkeys" },

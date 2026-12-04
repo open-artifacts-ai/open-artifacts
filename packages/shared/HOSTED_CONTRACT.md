@@ -75,7 +75,7 @@ Directory): sign-in and user-status checks keep running, nothing syncs. Hosted a
 | `SpaceRefSchema` | `{ id, kind, name, publicLinks }` on summaries |
 | `MySpaceSchema` | `SpaceRef + myRole` (Me.spaces) |
 | `MemberStatusSchema` | `active \| suspended \| removed` |
-| `IdentityProviderSchema` | `google` (Member.identities) |
+| `IdentityProviderSchema` | `google`, `github`, `microsoft`, `apple` (Member.identities) |
 | `CapReasonSchema` | `guest \| restricted`: why access is capped at viewer |
 | `GroupRefSchema` | `{ groupId, email, name }`: a directory group, keyed by Google's group id |
 | `RestrictionSchema` | `{ manual, groups: GroupRef[] }` (Member.restriction): restricted if either applies; frozen group restrictions stay in force |
@@ -84,7 +84,7 @@ Directory): sign-in and user-status checks keep running, nothing syncs. Hosted a
 | `InstanceDirectorySchema` | `{ mode, healthy, unhealthySince, banner, tokensUnverified, state, staleAt, heldSweeps }`. `banner`: unhealthy ≥ 1 h (owner/admin only). `tokensUnverified`: true while unhealthy, since PATs and MCP grants aren't capped at 24 h. `state` (`SyncState`) and `staleAt` (lastSuccessAt + 7 d, informational only - no access effect): owner/admin only, null for others; `heldSweeps`: held sweeps waiting, not counting snoozed ones (#412), 0 for non-admins. Owner/admin only, optional (#2150): `pendingReverts` (frozen mode: changed roles on synced people the thaw will put back; removals, manual adds and removed users not counted) and `lastThaw` `{ id, reverted, names, at }` (google mode: the last thaw within 3 days, from its audit rows; `reverted` counts distinct people, `names` the first 2 display names; `id` is the thaw's own start marker, one per thaw). `pendingReverts` counts distinct people the thaw would actually revert (a role changed back counts nobody) |
 | `SyncStateSchema` | `ok \| backoff \| auth_failed \| customer_mismatch \| scope_missing \| never`. `scope_missing`: a granted scope was revoked (Admin SDK 403 insufficientPermissions); fix copy "reconnect and grant all scopes" |
 | `InstanceSignInSchema` | `{ mode: access \| direct, providers: (access \| google \| email)[] }` |
-| `AuthMethodSchema` | `access \| google \| code \| pat \| oauth \| dev \| test` |
+| `AuthMethodSchema` | `access \| google \| microsoft \| github \| apple \| code \| pat \| oauth \| dev \| test` |
 | `MeAuthSchema` | `{ method, readOnly, cap, expiresAt }` |
 | `ArtifactCanSchema`, `ARTIFACT_ACTIONS`, `ArtifactAction` | `{ edit, share, setVisibility, delete, transfer, move, dataWrite, comment? }`. P3's internal superset is `PolicyAction`, so the names don't clash |
 | `artifactCan(level, { personal, cap })` | The P3 action table as one function (server and mocks). `dataWrite` is false for guests and restricted members; ordinary viewers keep it (the artifact still needs the `db`/`storage` capability) |
@@ -106,7 +106,7 @@ Who else has an artifact open, as faces. Module: `viewer-presence.ts`.
 |---|---|
 | `Format` | `"html" \| "markdown" \| "code" \| "pdf" \| "image"` (migration 0017 widens the D1 CHECKs). An `image` artifact is one PNG, JPEG, GIF, WebP or SVG file, its entry; search indexes its title and description only (`textIndexed` true, empty body); `GET R.thumbnail(id)` may answer `image/png`, `image/jpeg` or `image/gif` (the image itself, at most `LIMITS.thumbnailBytes` and 4096 px a side) besides `image/webp`, never SVG. Content host: the entry is served with its real type, `nosniff`, `Content-Disposition: inline` and CSP `default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox` (plus `frame-ancestors`); `__view` is the renderer page with `oa-format` `image`, `oa-entry` and `oa-content-type` metas |
 | `ArtifactSummary` (so `SearchHit`) | `space?: SpaceRef`, `can?: ArtifactCan`. `can`: every signed-in caller on every install (parity 1); without spaces every artifact is personal and `can.move` and `can.transfer` are false (those routes 404 there). `space`: signed-in callers with spaces on; absent for a shared space where the caller has no role (a share or link alone), so its id and name never leak. Anonymous callers get neither |
-| `Member` | `status?: MemberStatus` (absent = active), `identities?: ("google")[]`, `restriction?: Restriction \| null`. Every install, in every sign-in mode (Access-only included, parity 1), sends all three on every `R.members` row (`restriction` null when unrestricted) |
+| `Member` | `status?: MemberStatus` (absent = active), `identities?: IdentityProvider[]`, `restriction?: Restriction \| null`. Every install, in every sign-in mode (Access-only included, parity 1), sends all three on every `R.members` row (`restriction` null when unrestricted) |
 | `Me.instance` | `hosted?`, `tier?`, `signIn?`, `features?: FeatureFlag[]`, `directory?: InstanceDirectory`. `hosted`, `tier`, `signIn` and `features` are sent in every sign-in mode, Access-only included (parity 1); `directory` while a directory mode is on |
 | `Me` | `auth?: MeAuth` (every sign-in mode, parity 1), `personalSpaceId?` (= user.id), `spaces?: MySpace[]` (shared, by name, ≤ 200; both with spaces on), `notices?: MeNotices` (Access-only installs only; see Guest share notices) |
 | `Settings` (so `SettingsPatch`) | `spaceManagerMappings?: boolean` (hosted; default true, absent self-hosted). PATCH needs `settings.manage` (org owner, admin); audited `settings.space_manager_mappings` |
@@ -164,7 +164,7 @@ Installs in one environment share a single Google client through the auth broker
 | `GET AUTH.callbackGoogle` `/auth/callback/google` | 302 `next`; any refusal (incl. `no_access`) 302 `SIGN_IN_PAGE?error=SignInError&next` only; `no_access` adds `&via=google` |
 | `POST AUTH.codeRequest` `/auth/code/request` | `CodeRequest` → 202 `CodeRequested` |
 | `POST AUTH.codeVerify` `/auth/code/verify` | `CodeVerify` → 200 `CodeVerified` |
-| `DELETE R.memberIdentity(id, "google")` | 204; owner/admin reset a member's Google link (never the owner's: the owner on themselves is 404). An admin or owner target needs the uncapped OWNER: an admin acting on an admin or the owner gets 403 `owner_only` whether or not they are linked (checked by role before the link, so it reveals no link), also when the target is promoted to admin mid-request (enforced in the write; nothing changes). For any other target, no link is 404. A capped admin gets 404, as on every members route. |
+| `DELETE R.memberIdentity(id, provider)` | 204; owner/admin reset a member's specified Google, Microsoft, GitHub or Apple link (never the owner's: the owner on themselves is 404). An admin or owner target needs the uncapped OWNER: an admin acting on an admin or the owner gets 403 `owner_only` whether or not they are linked (checked by role before the link, so it reveals no link), also when the target is promoted to admin mid-request (enforced in the write; nothing changes). For any other target, no link is 404. A capped admin gets 404, as on every members route. |
 
 | Schema | Meaning |
 |---|---|
@@ -180,7 +180,7 @@ Installs in one environment share a single Google client through the auth broker
 | `CodeVerifySchema`, `normalizeCode` | `{ code }`; whitespace and hyphens stripped, then 8 digits |
 | `CodeVerifiedSchema` | `{ next, user: Member, readOnly }` |
 | `CodeVerifyFailureDetailsSchema` | 401 details: `invalid_code{attemptsLeft} \| expired \| no_pending`; locked: 429 `{ retryAfter, scope: "ip" }` (a per-address lock would enable victim lockout) |
-| `SessionPayload` (type, reference) | `{ uid, exp, iat, p: access \| google \| code \| dev \| test, t?: tenant (verified Google hd, or the email domain of a domain-code session), e: session epoch, a?: Google auth_time (ms) of a forced re-authentication within 10 min (break-glass) }` |
+| `SessionPayload` (type, reference) | `{ uid, exp, iat, p: access \| google \| microsoft \| github \| apple \| code \| dev \| test, t?: tenant (verified Google hd, or the email domain of a domain-code session), e: session epoch, g?: enabled provider generation (required for Microsoft, GitHub and Apple), a?: Google auth_time (ms) of a forced re-authentication within 10 min (break-glass) }` |
 
 ## Spaces (`hosted/spaces.ts`, P3)
 

@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.332.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.1...v0.332.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **auth:** enforce provider link and session safeguards ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#3774](https://github.com/open-artifacts-ai/open-artifacts/issues/3774)) ([264d8fe](https://github.com/open-artifacts-ai/open-artifacts/commit/264d8fe40bec14cd81f109d914d637cd43957abf))
+
+## [0.332.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.0...v0.332.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** restore the HTML selection bubble ([#3785](https://github.com/open-artifacts-ai/open-artifacts/issues/3785)) ([#3793](https://github.com/open-artifacts-ai/open-artifacts/issues/3793)) ([b2ea86d](https://github.com/open-artifacts-ai/open-artifacts/commit/b2ea86d38c2ac1d0e789233932abff779accae4b))
+
+## [0.332.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.331.0...v0.332.0) (2026-12-04)
+
+
+### Features
+
+* **search:** add multi-owner and date filters to Search ([#3790](https://github.com/open-artifacts-ai/open-artifacts/issues/3790)) ([6f4d30b](https://github.com/open-artifacts-ai/open-artifacts/commit/6f4d30b5550f8797776d7ad382955503919bb4d0))
+
+## [0.331.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.1...v0.331.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** convert HEIC attachments to JPEG (Part of [#2510](https://github.com/open-artifacts-ai/open-artifacts/issues/2510)) ([#3781](https://github.com/open-artifacts-ai/open-artifacts/issues/3781)) ([d026232](https://github.com/open-artifacts-ai/open-artifacts/commit/d026232b6cc1ce24ab04689d470980bc1b42e29f))
+
 ## [0.330.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.0...v0.330.1) (2026-12-04)
 
 

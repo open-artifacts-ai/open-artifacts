@@ -507,6 +507,7 @@ async function copyComments(
         id: newCommentId,
         body: c.body || c.ask?.question || "",
         author: c.author,
+        deleted: c.deleted,
         createdAt: nextIso(),
       };
     });

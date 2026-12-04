@@ -29,8 +29,13 @@ export type MySpace = z.infer<typeof MySpaceSchema>;
 export const MemberStatusSchema = z.enum(["active", "suspended", "removed"]);
 export type MemberStatus = z.infer<typeof MemberStatusSchema>;
 
-/** Linked sign-in identities (Member.identities); admins may reset "google". */
-export const IdentityProviderSchema = z.enum(["google"]);
+/** Linked sign-in identities (Member.identities); admins may reset a specific provider. */
+export const IdentityProviderSchema = z.enum([
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+]);
 export type IdentityProvider = z.infer<typeof IdentityProviderSchema>;
 
 /** A directory group, keyed by Google's stable group id (never the email). */
@@ -241,6 +246,9 @@ export type InstanceSignIn = z.infer<typeof InstanceSignInSchema>;
 export const AuthMethodSchema = z.enum([
   "access",
   "google",
+  "microsoft",
+  "github",
+  "apple",
   "code",
   "pat",
   "oauth",

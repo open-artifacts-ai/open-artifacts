@@ -86,6 +86,7 @@ import {
   OAuthClientPatchSchema,
   type Onboarding,
   OnboardingPatchSchema,
+  OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
   SearchQuerySchema,
@@ -135,6 +136,7 @@ export type MockOptions = {
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
   commentsRateLimit?: number;
+  commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
   optionPicture?: boolean;
@@ -815,6 +817,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
           : a.owner.id === owner || a.owner.email === owner)) &&
+      (!q.get("owners") || q.get("owners")?.split(",").includes(a.owner.id)) &&
+      (!q.get("updatedSince") ||
+        Date.parse(a.updatedAt) >= Date.parse(q.get("updatedSince") ?? "")) &&
+      (!q.get("updatedBefore") ||
+        Date.parse(a.updatedAt) < Date.parse(q.get("updatedBefore") ?? "")) &&
+      (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
       (!needle ||
@@ -926,6 +934,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
+    guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
     seedDeciders: opts.commentDeciders,
@@ -1920,6 +1929,40 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     }),
     http.put("*/api/v1/uploads/:uploadId", () => noContent()),
+    http.get(`*${R.searchOwners}`, ({ request }) => {
+      if (isAnon(request))
+        return err("unauthorized", "Authentication required");
+      const parsed = OwnerCandidateQuerySchema.safeParse(
+        params(new URL(request.url).searchParams),
+      );
+      if (!parsed.success) return badRequest("Invalid owner query");
+      const needle = (parsed.data.q ?? "").replace(/^@/, "").toLowerCase();
+      const selected = parsed.data.owners?.split(",");
+      const visible = new Map(
+        artifacts
+          .filter((a) => !h?.hidden(a.id) && !a.deletedAt && !a.archived)
+          .map((a) => [a.owner.id, a.owner]),
+      );
+      const items = [...visible.values()]
+        .map((o) => ({
+          id: o.id,
+          name: o.name ?? "Member",
+          handle: members.find((m) => m.id === o.id)?.handle ?? null,
+        }))
+        .filter(
+          (o) =>
+            (!selected || selected.includes(o.id)) &&
+            (o.name.toLowerCase().includes(needle) ||
+              o.handle?.startsWith(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.id === me.user.id) - Number(a.id === me.user.id) ||
+            a.name.localeCompare(b.name),
+        )
+        .slice(0, 16);
+      return HttpResponse.json({ items });
+    }),
     http.get("*/api/v1/search", ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
@@ -1943,12 +1986,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             !h?.hidden(a.id) &&
             (!inSpace || inSpace(a.space)) &&
             (!inScope || inScope(a.space)) &&
-            matches(a, criteria) &&
-            (!filters.madeByAgent || !!a.lastAgent) &&
-            (!filters.updatedSince ||
-              Date.parse(a.updatedAt) >= Date.parse(filters.updatedSince)) &&
-            (!filters.updatedBefore ||
-              Date.parse(a.updatedAt) < Date.parse(filters.updatedBefore)),
+            matches(a, criteria),
         )
         .map((a) => ({
           ...withShareCount(a, request),
