@@ -175,7 +175,7 @@ for (const w of [1280, 720, 390]) {
       const t2 = page.locator("[data-thread]").filter({ has: c2 }).first();
       await c2.getByRole("button", { name: "Something else…" }).click();
       await c2.getByPlaceholder(/./).fill("Weekly Wrap");
-      await c2.getByRole("button", { name: "Send", exact: true }).click();
+      await c2.getByRole("button", { name: "Decide: my own answer" }).click();
       await expect(c2.locator("[data-own-decided]")).toBeVisible();
       await expect(
         c2.getByRole("button", { name: "Change", exact: true }),

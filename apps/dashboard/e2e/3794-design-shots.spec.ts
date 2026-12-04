@@ -54,10 +54,12 @@ for (const width of [1280, 390]) {
       await expect(face).toHaveText("P");
 
       // After picking B: your view sits in B, A keeps full contrast, and the
-      // footer reads "Your view is in. Change".
+      // footer reads "Your view is in. Maya Chen decides. Change".
       await box(weigh, "b").click();
       const foot = weigh.locator("[data-ask-answer]");
-      await expect(foot).toHaveText(/^Your view is in\. · Change$/);
+      await expect(foot).toHaveText(
+        /^Your view is in\. Maya Chen decides\.Change$/,
+      );
       await expect(box(weigh, "b").locator("[data-weigh-ins]")).toContainText(
         "You",
       );

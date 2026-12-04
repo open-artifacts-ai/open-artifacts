@@ -68,7 +68,7 @@ for (const w of [1280, 720, 390]) {
         .fill(
           "Ideas 1 + 3 + 5: decider, pass it on, and Decisions showing who decided",
         );
-      await mine.getByRole("button", { name: "Send", exact: true }).click();
+      await mine.getByRole("button", { name: "Decide: my own answer" }).click();
       await expect(mine.locator("[data-own-decided]")).toBeVisible();
       await expect(
         mine.locator("[data-own-decided] [data-decided-tag]"),

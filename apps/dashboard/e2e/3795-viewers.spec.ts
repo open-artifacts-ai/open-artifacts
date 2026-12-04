@@ -166,7 +166,9 @@ for (const w of [1280, 390]) {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?${r.query}`);
-        const toggle = page.getByRole("button", { name: /^Comments/ });
+        const toggle = page
+          .getByRole("button", { name: /asks? for you$|comments/i })
+          .first();
         if (
           !(await page
             .getByRole("complementary", { name: "Comments" })
@@ -267,7 +269,9 @@ for (const w of [1280, 390]) {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?${DEC}`);
-        const toggle = page.getByRole("button", { name: /^Comments/ });
+        const toggle = page
+          .getByRole("button", { name: /asks? for you$|comments/i })
+          .first();
         if (
           !(await page
             .getByRole("complementary", { name: "Comments" })
