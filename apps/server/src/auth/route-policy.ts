@@ -128,13 +128,17 @@ export async function enforce(
       // The unpaid-Solo view-only lock refuses "publish" for everyone, so on a
       // route that carries sharing the floor is the sharing level (the
       // handler, patch, refuses everything but visibility).
+      const floor =
+        capOfCaller(gate) === "guest"
+          ? (p.guestArtifact ?? p.artifact)
+          : p.artifact;
       const action =
         p.planSharing &&
-        p.artifact === "publish" &&
+        floor === "publish" &&
         planOfMember(who.kind === "user" ? who.user : null)?.lock?.mode ===
           "viewOnly"
           ? "visibility"
-          : p.artifact;
+          : floor;
       await authorize(env, gate, id, action, {
         allowDeleted: p.allowDeleted,
         prefetch: true,

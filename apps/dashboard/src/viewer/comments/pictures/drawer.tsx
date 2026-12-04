@@ -12,7 +12,7 @@ import {
   putBytes,
   requestUpload,
 } from "../../../api/commentPictures";
-import { decodeChatHeic } from "../../../upload/heic";
+import { decodePictureHeic } from "../../../upload/heic";
 import { TXT } from "../../ui";
 import { isHeic, isPictureType, sha256, shrink } from "./shrink";
 
@@ -30,11 +30,12 @@ export const PICTURE_WORDS = {
           ", or remove them to send.",
         ] as const),
   tryAgain: "Try again",
-  notPicture: "Only pictures can go in a comment: PNG, JPEG, GIF or WebP.",
+  notPicture:
+    "Only pictures can go in a comment: PNG, JPEG, GIF, WebP or HEIC.",
   tooBig: (name: string, mb: number) =>
     `"${name}" is ${mb} MB. The limit is 10 MB a picture.`,
   tooMany: "4 pictures is the most one comment holds. The fifth wasn't added.",
-  heic: "iPhone photos saved as HEIC can't be attached yet. Send a screenshot, or save it as JPEG.",
+  heic: "This HEIC photo could not be decoded.",
   needWords: "Say what you want done; the picture alone isn't a request",
   gone: "This picture is no longer available.",
   openOriginal: "Open original",
@@ -156,10 +157,6 @@ export function usePictureDrawer(
           : PICTURE_WORDS.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
-        if (kind !== "chat" && isHeic(f)) {
-          if (!next.includes(PICTURE_WORDS.heic)) next.push(PICTURE_WORDS.heic);
-          continue;
-        }
         // OA Product: never ignored silently.
         if (!isPictureType(f.type) && !isHeic(f)) {
           if (!next.includes(unsupported)) next.push(unsupported);
@@ -183,10 +180,10 @@ export function usePictureDrawer(
           let s: Awaited<ReturnType<typeof shrink>>;
           try {
             let file = f;
-            if (kind === "chat" && isHeic(f)) {
-              const jpeg = await decodeChatHeic(f);
+            if (isHeic(f)) {
+              const jpeg = await decodePictureHeic(f);
               if (!jpeg) {
-                refuse(key, "This HEIC photo could not be decoded.");
+                refuse(key, PICTURE_WORDS.heic);
                 return;
               }
               file = jpeg;
@@ -399,7 +396,7 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
       <input
         ref={input}
         type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,.heic,.heif"
         multiple
         hidden
         data-attach-input=""

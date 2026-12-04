@@ -118,11 +118,14 @@ const THREAD_AGENTS: ThreadAgent[] = [
 
 type Deps = {
   artifacts: ArtifactSummary[];
-  me: { user: { id: string; name: string | null; email: string } };
+  me: {
+    user: { id: string; name: string | null; email: string };
+  };
   err: (code: ErrorCode, message: string) => Response;
   emit: (id: string, open: number) => void;
   /** Every write answers 429 with this Retry-After (seconds). */
   rateLimit?: number;
+  guestShare?: "viewer" | "commenter";
   /** The hash of a version's content, which the server stamps on a pin (#1490). */
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
@@ -170,6 +173,7 @@ export function createCommentMock({
   err,
   emit,
   rateLimit,
+  guestShare,
   contentHash,
   seedAsk,
   seedOptionPicture,
@@ -223,7 +227,7 @@ export function createCommentMock({
   });
   const moderates = (id: string) => {
     const a = artifacts.find((x) => x.id === id);
-    return a?.owner.id === me.user.id || a?.can?.edit === true;
+    return !guestShare && (a?.owner.id === me.user.id || a?.can?.edit === true);
   };
   const seed = (id: string): CommentThread[] => {
     const m = moderates(id);
@@ -1209,6 +1213,7 @@ export function createCommentMock({
     const a = art(id);
     if (!a) return err("not_found", "Not found");
     if (a.comments === false) return err("comments_off", "Comments are off");
+    if (write && guestShare === "viewer") return err("not_found", "Not found");
     if (write && rateLimit !== undefined)
       return HttpResponse.json(
         { error: { code: "rate_limited", message: "Too many comments" } },
@@ -1665,7 +1670,16 @@ export function createCommentMock({
       const c = t?.comments.find((x) => x.id === params.cid);
       if (!t || !c) return err("not_found", "Not found");
       if (!c.can.delete) return err("forbidden", "Not yours to delete");
-      if (t.comments[0] === c) l.splice(l.indexOf(t), 1);
+      if (
+        guestShare === "commenter" &&
+        t.comments[0] === c &&
+        t.comments.length > 1
+      ) {
+        c.body = "Comment deleted";
+        c.can = { edit: false, delete: false };
+        c.editedAt = null;
+        delete c.pictures;
+      } else if (t.comments[0] === c) l.splice(l.indexOf(t), 1);
       else t.comments.splice(t.comments.indexOf(c), 1);
       emit(String(params.id), open(String(params.id)));
       return new HttpResponse(null, { status: 204 });
