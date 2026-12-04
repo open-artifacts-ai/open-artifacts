@@ -13,6 +13,7 @@ import {
   UploadStatus,
   usePictureDrawer,
 } from "./pictures/drawer";
+import "./chat/chat.css";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
@@ -108,7 +109,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       id="oa-panel-chat"
       role="tabpanel"
       aria-label="Chat"
-      className="flex min-w-0 flex-col gap-4 text-sm"
+      className="oa-chat flex min-w-0 flex-col gap-4 text-sm"
     >
       {!conversation.answering && (
         <div className="flex flex-col items-start gap-2">
