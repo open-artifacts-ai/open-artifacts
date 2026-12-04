@@ -1490,4 +1490,28 @@ describe("publish with comments off and chat on (#3828)", () => {
       }
     }
   });
+
+  it("pageChat: false keeps chat gated off even when a page has chat: true", async () => {
+    fresh({ pageChat: false });
+    const r = await call("POST", R.artifacts, {
+      title: "t",
+      format: "html",
+      content: "x",
+      comments: "off",
+      chat: true,
+    });
+    expect(r.status).toBe(201);
+    const { id } = PublishResultSchema.parse(await r.json());
+    const got = ArtifactSummarySchema.parse(
+      await (await call("GET", R.artifact(id))).json(),
+    );
+    expect(got).toMatchObject({ chat: false, can: { chat: false } });
+    const patched = ArtifactSummarySchema.parse(
+      await (await call("PATCH", R.artifact(id), { chat: true })).json(),
+    );
+    expect(patched.chat).toBe(false);
+    const c = await call("POST", R.chat(id), { text: "hi" });
+    expect(c.status).toBe(403);
+    expect(Err.parse(await c.json()).error.code).toBe("chat_off");
+  });
 });

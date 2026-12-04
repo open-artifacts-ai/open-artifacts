@@ -11,7 +11,10 @@ import {
 } from "@oa/shared";
 import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
+import { mintRequestCaller } from "../../src/page-reads/caller.js";
+import { authorizePage } from "../../src/page-reads/index.js";
 import { listBusAgents } from "../../src/services/bus.js";
 import {
   installDelivery,
@@ -23,6 +26,7 @@ import {
   NO_LIST_CHAT_FALLBACK,
   postChat,
 } from "../../src/services/chat.js";
+import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
 import { close, connect, textOf, tool } from "../mcp-helpers.js";
@@ -36,6 +40,17 @@ import {
   up,
   waitFor,
 } from "./helpers.js";
+
+async function chatProof(userId: string, id: string) {
+  const user = await getUser(e, userId);
+  assert.isNotNull(user);
+  return authorizePage(
+    e,
+    mintRequestCaller(callerOf(user)),
+    id,
+    "comments.read",
+  );
+}
 
 describe("#3822: a chat message the agent never reads", () => {
   it("words the notice for a session with no list_chat tool, without user text", () => {
@@ -80,18 +95,15 @@ describe("#3822: a chat message the agent never reads", () => {
         content: "# Plan",
       });
       const id = String(pub.structuredContent?.id);
-      const page = async () => {
-        const row = await e.DB.prepare(
-          "select id, chat, comments from artifacts where id = ?",
-        )
-          .bind(id)
-          .first<{ id: string; chat: number | null; comments: number }>();
-        assert.isNotNull(row);
-        return row;
-      };
       const unreadAt = async (afterMs: number) =>
-        (await listChat(e, await page(), undefined, Date.now() + afterMs))
-          .unread;
+        (
+          await listChat(
+            e,
+            await chatProof(owner.userId, id),
+            undefined,
+            Date.now() + afterMs,
+          )
+        ).unread;
       const post = async (text: string) => {
         const res = await api(createApp(), R.chat(id), owner.cookie, {
           method: "POST",
@@ -111,6 +123,15 @@ describe("#3822: a chat message the agent never reads", () => {
       expect(await unreadAt(UNREAD_AFTER_MS + 1000)).toMatchObject({
         messageId: first.id,
       });
+      // #3913: when page_chat is off, unread stays gated off too.
+      expect(
+        await listChat(
+          { ...e, FEATURES: undefined },
+          await chatProof(owner.userId, id),
+          undefined,
+          Date.now() + UNREAD_AFTER_MS + 1000,
+        ),
+      ).toEqual({ messages: [], agent: null, answering: false, unread: null });
       // Another identity's list_chat changes nothing.
       expect((await tool(other, "list_chat", { id })).isError).toBeFalsy();
       expect(await unreadAt(UNREAD_AFTER_MS + 1000)).toMatchObject({
@@ -188,7 +209,6 @@ describe("#3822: a chat message the agent never reads", () => {
         content: "# Pinned",
       });
       const id = String(pub.structuredContent?.id);
-      const page = { id, chat: 1, comments: 1 };
       const T0 = 1_800_000_000_000;
       const late = T0 + UNREAD_AFTER_MS + 1000;
       let seq = 0;
@@ -217,7 +237,8 @@ describe("#3822: a chat message the agent never reads", () => {
           .run();
       };
       const unread = async () =>
-        (await listChat(e, page, undefined, late)).unread;
+        (await listChat(e, await chatProof(owner.userId, id), undefined, late))
+          .unread;
 
       // (a) A member's message after the overdue owner message changes nothing.
       await add("owner1", "user", owner.userId, { notice: "delivered" });
@@ -341,7 +362,8 @@ describe("#3822: a message sent before the agent was picked", () => {
     assert.isNotNull(row);
     const deliveredAt = Number(row.delivered_at);
     const unreadAt = async (t: number) =>
-      (await listChat(e, page, undefined, t)).unread;
+      (await listChat(e, await chatProof(owner.userId, id), undefined, t))
+        .unread;
     return { id, messageId, agent, plain, row, sentAt, deliveredAt, unreadAt };
   }
 

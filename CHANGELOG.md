@@ -1,5 +1,86 @@
 # Changelog
 
+## [0.341.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.1...v0.341.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** remove Record as a decision and HTML pin comments ([#3931](https://github.com/open-artifacts-ai/open-artifacts/issues/3931)) ([bf292b2](https://github.com/open-artifacts-ai/open-artifacts/commit/bf292b2f021235514f53228648caafee7afdba10))
+
+## [0.341.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.0...v0.341.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** chat has its own setting; comments off keeps chat and its history ([#3828](https://github.com/open-artifacts-ai/open-artifacts/issues/3828)) ([#3872](https://github.com/open-artifacts-ai/open-artifacts/issues/3872)) ([55b1178](https://github.com/open-artifacts-ai/open-artifacts/commit/55b117816467032a4c6f9626244f60fe7f567ceb))
+
+## [0.341.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.340.0...v0.341.0) (2026-12-04)
+
+
+### Features
+
+* **chat:** gate page chat behind FEATURES=page_chat ([#3910](https://github.com/open-artifacts-ai/open-artifacts/issues/3910)) ([#3913](https://github.com/open-artifacts-ai/open-artifacts/issues/3913)) ([5626dc2](https://github.com/open-artifacts-ai/open-artifacts/commit/5626dc2ad13c797a999ce327cf100f5c24b0610d))
+* **comments:** say why the asker named a decider ([#3801](https://github.com/open-artifacts-ai/open-artifacts/issues/3801)) ([#3869](https://github.com/open-artifacts-ai/open-artifacts/issues/3869)) ([6b8f7f3](https://github.com/open-artifacts-ai/open-artifacts/commit/6b8f7f3592531fde6e0b06f3b4e3bc2f9106ff29))
+
+
+### Bug Fixes
+
+* **e2e:** fix 3796-* phone sheet selectors and chat-stopped layout race ([#3916](https://github.com/open-artifacts-ai/open-artifacts/issues/3916), [#3922](https://github.com/open-artifacts-ai/open-artifacts/issues/3922)) ([#3923](https://github.com/open-artifacts-ai/open-artifacts/issues/3923)) ([1a799bd](https://github.com/open-artifacts-ai/open-artifacts/commit/1a799bd046b4def936756b287916045733c500f3))
+
+## [0.340.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.1...v0.340.0) (2026-12-04)
+
+
+### Features
+
+* **auth:** Me sign-in methods API, list and remove ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087) slice 7) ([#3156](https://github.com/open-artifacts-ai/open-artifacts/issues/3156)) ([daacae1](https://github.com/open-artifacts-ai/open-artifacts/commit/daacae1f3d0fe79bfc1ae1910c9336a56ef4d87e))
+
+## [0.339.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.0...v0.339.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **access:** close three page-access leaks (uploads, replaced asks, listens) ([#3907](https://github.com/open-artifacts-ai/open-artifacts/issues/3907)) ([02e6bb7](https://github.com/open-artifacts-ai/open-artifacts/commit/02e6bb75eaf05dded25f716f101d8585be5477a5))
+
+## [0.339.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.4...v0.339.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** signoffAction field on sign-off asks ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3873](https://github.com/open-artifacts-ai/open-artifacts/issues/3873)) ([0025ff6](https://github.com/open-artifacts-ai/open-artifacts/commit/0025ff60375778a442a3e5824fabc003f56ebc22))
+
+
+### Bug Fixes
+
+* **comments:** record when the asking agent was told of a decision ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3870](https://github.com/open-artifacts-ai/open-artifacts/issues/3870)) ([0649a10](https://github.com/open-artifacts-ai/open-artifacts/commit/0649a100794e61d4ab42d71715ca363c0a673386))
+
+## [0.338.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.3...v0.338.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** no Something else row for people weighing in ([#3836](https://github.com/open-artifacts-ai/open-artifacts/issues/3836)) ([1ac4159](https://github.com/open-artifacts-ai/open-artifacts/commit/1ac415985bb12bbfd20155cb824e5ad0fafd089b))
+
+## [0.338.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.2...v0.338.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** say the agent is stopped, with its name, when it is known but not running ([#3823](https://github.com/open-artifacts-ai/open-artifacts/issues/3823)) ([#3852](https://github.com/open-artifacts-ai/open-artifacts/issues/3852)) ([aba1111](https://github.com/open-artifacts-ai/open-artifacts/commit/aba11114b3ebc85387f0c564e4471a0fe7566885))
+
+## [0.338.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.1...v0.338.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** weigh-ins sit inside their option box, no dimming ([#3794](https://github.com/open-artifacts-ai/open-artifacts/issues/3794)) ([#3837](https://github.com/open-artifacts-ai/open-artifacts/issues/3837)) ([d19a6cd](https://github.com/open-artifacts-ai/open-artifacts/commit/d19a6cd810f85ed146b1466448d7ec7baf2bfb1f))
+
+## [0.338.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.0...v0.338.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** messages are the mock's bubbles, own ones labelled You ([#3830](https://github.com/open-artifacts-ai/open-artifacts/issues/3830)) ([#3865](https://github.com/open-artifacts-ai/open-artifacts/issues/3865)) ([e34f397](https://github.com/open-artifacts-ai/open-artifacts/commit/e34f397706cdd0edf8e9ac9ecaa639836a996f78))
+
 ## [0.338.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.337.0...v0.338.0) (2026-12-04)
 
 

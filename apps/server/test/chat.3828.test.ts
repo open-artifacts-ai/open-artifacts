@@ -164,4 +164,35 @@ describe("chat's own setting (#3828)", () => {
       }
     });
   }
+
+  it("stays gated off when FEATURES omits page_chat, even with chat: true (#3913)", async () => {
+    const owner = await mk("gated");
+    const { id } = await pub(owner, { comments: false, chat: true });
+    const off: Env = { ...E, FEATURES: undefined };
+    const got = (await (
+      await api(app, R.artifact(id), owner.cookie, {}, off)
+    ).json()) as { chat?: boolean; can?: { chat?: boolean } };
+    expect(got).toMatchObject({ chat: false, can: { chat: false } });
+    const patched = (await (
+      await api(
+        app,
+        R.artifact(id),
+        owner.cookie,
+        { method: "PATCH", body: { chat: true } },
+        off,
+      )
+    ).json()) as { chat?: boolean };
+    expect(patched.chat).toBe(false);
+    const res = await api(
+      app,
+      R.chat(id),
+      owner.cookie,
+      { method: "POST", body: { text: "hi" } },
+      off,
+    );
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+      "chat_off",
+    );
+  });
 });

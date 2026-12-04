@@ -189,6 +189,12 @@ export type MockOptions = {
    * so the page chat's agent picker has gone sessions to leave out.
    */
   chatPicker?: boolean;
+  /**
+   * #3910: false answers like a server whose install has page chat off (the
+   * default is on): every artifact reports chat false and can.chat false, and
+   * the chat routes refuse as chat_off.
+   */
+  pageChat?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -457,6 +463,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
    * page for a team member (guests are refused above).
    */
   const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (opts.pageChat === false) return false;
     if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
       return false;
     if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
@@ -467,7 +474,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     );
   };
 
-  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
+  const chatOn = (a: ArtifactSummary) =>
+    opts.pageChat !== false && (a.chat ?? a.comments === true);
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -1740,7 +1748,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (dataWriters) a.dataWriters = dataWriters;
         if (capabilities) Object.assign(a.capabilities, capabilities);
         if (gone) opts.events?.emitGone(a.id, "changed");
-        return HttpResponse.json(a);
+        return HttpResponse.json({ ...a, chat: chatOn(a) });
       }, "write")(ctx);
     }),
     http.delete(

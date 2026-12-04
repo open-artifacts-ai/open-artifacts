@@ -97,8 +97,9 @@ for (const width of [1280, 720, 390]) {
       await shot(done, `product-answered-${width}-${theme}`);
 
       // Show brings them back.
+      // #3796: once decided there is no Something else row, so four boxes.
       await done.getByRole("button", { name: "Show other options" }).click();
-      await expect(done.locator("[data-option-box]")).toHaveCount(5);
+      await expect(done.locator("[data-option-box]")).toHaveCount(4);
       await done
         .getByRole("button", { name: "Show other options" })
         .waitFor({ state: "detached" });
