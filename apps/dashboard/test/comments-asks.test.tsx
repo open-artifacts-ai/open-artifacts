@@ -4241,6 +4241,50 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     });
   }
 
+  it("wraps a long unbroken written weigh-in inside its row", async () => {
+    const meA = { kind: "user", id: "me", name: "Me", me: true };
+    const long = `https://example.org/${"a".repeat(250)}`;
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          role: "weigh",
+          decider: maya,
+          to: [maya, priya, meA],
+          picks: [
+            {
+              by: priya,
+              at: "2026-11-05T10:00:00Z",
+              typed: true,
+              ownWords: { text: long },
+            },
+          ],
+          answer: {
+            by: maya,
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: long },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    const quote = await waitFor(() => {
+      const el = c.querySelector("[data-own-words-row] [data-own-words-text]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(quote.textContent).toBe(long);
+    expect(quote.className).toContain("[overflow-wrap:anywhere]");
+    expect(quote.className).toContain("min-w-0");
+    expect(
+      c.querySelector("[data-own-decided] [data-own-words-text]")?.className,
+    ).toContain("[overflow-wrap:anywhere]");
+    const fold = c.querySelector("[data-unpicked]") as HTMLElement;
+    expect(fold.querySelectorAll("li")).toHaveLength(2);
+  });
+
   it("others see it with the person's name", async () => {
     serveThreads(() => [
       askThread(

@@ -972,14 +972,17 @@ function OptionWeighIns({
           data-own-words-row=""
           data-faces={1}
           data-view-by={p.by.id ?? p.by.name}
-          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+          className={`mt-1.5 flex min-w-0 items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
         >
           <WeighFace a={p.by} />
-          <span data-weigh-names="">
+          <span data-weigh-names="" className="shrink-0">
             {name(p)}
             {decided ? " weighed in" : ""}
           </span>
-          <q data-own-words-text="" className="whitespace-pre-wrap">
+          <q
+            data-own-words-text=""
+            className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"
+          >
             {textOf(p)}
           </q>
         </span>
@@ -1722,7 +1725,7 @@ export function AskBlock({
             >
               <span
                 data-own-words-text=""
-                className="font-semibold break-words whitespace-pre-wrap"
+                className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]"
               >
                 {answerWords}
               </span>

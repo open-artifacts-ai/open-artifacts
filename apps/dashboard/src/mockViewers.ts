@@ -219,6 +219,39 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       recommended: undefined,
     }),
   ];
+  // ?longquote=1 (#3796): two more asks whose written weigh-in is one unbroken
+  // 250-character link, to prove the quote wraps inside the card.
+  const LONG = `https://example.org/${"a".repeat(250)}`;
+  const longThreads = (): CommentThread[] => [
+    build(
+      11,
+      "Long link, weigher decided in own words: which pricing table?",
+      agent("Maya"),
+      {
+        to: [maya, priya, me],
+        decider: maya,
+        role: "weigh",
+        closed: true,
+        answer: wordsAnswer(maya),
+        picks: [
+          { by: priya, at: at(30), typed: true, ownWords: { text: LONG } },
+        ],
+      },
+    ),
+    build(
+      12,
+      "Long link, open: which pricing table?",
+      agent("Maya"),
+      {
+        to: [maya, priya, me],
+        decider: maya,
+        role: "weigh",
+        picks: [
+          { by: priya, at: at(30), typed: true, ownWords: { text: LONG } },
+        ],
+      },
+    ),
+  ];
   return [
     http.get(A, async ({ request }) => {
       const res = await getResponse(next, request);
@@ -228,7 +261,13 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
         !new URL(request.url).pathname.includes("/artifacts/Cd5fGhJkLm6nPqRs/")
       )
         return HttpResponse.json(list);
-      list.threads = [...list.threads, ...threads()];
+      list.threads = [
+        ...list.threads,
+        ...threads(),
+        ...(globalThis.location?.search.includes("longquote=1")
+          ? longThreads()
+          : []),
+      ];
       return HttpResponse.json(list);
     }),
   ];
