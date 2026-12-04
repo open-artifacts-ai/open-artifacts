@@ -1191,8 +1191,6 @@ export function AskBlock({
   c: CommentT;
   /** Jump to the next unanswered ask, when there is one. */
   next?: () => void;
-  /** Open this thread's reply composer, when the viewer may comment. */
-  reply?: () => void;
   /** #2511: jump to and open the thread of the card that replaced this one (a withdrawn card's link). */
   openCard?: (commentId: string) => void;
 }) {

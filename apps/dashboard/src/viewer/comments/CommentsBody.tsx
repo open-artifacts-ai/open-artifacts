@@ -1782,7 +1782,6 @@ function CommentRow({
             thread={thread}
             c={c}
             next={nextAsk ? () => api.reveal(nextAsk) : undefined}
-            reply={api.canComment ? replyHere : undefined}
             openCard={(id) => {
               const to = api.threads.find((x) =>
                 x.comments.some((k) => k.id === id),
