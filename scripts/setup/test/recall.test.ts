@@ -233,7 +233,11 @@ describe("recall step", () => {
 describe("deploy guard for the recall bindings", () => {
   const live = [
     { type: "ai", name: "AI" },
-    { type: "vectorize", name: "RECALL_INDEX" },
+    { type: "vectorize", name: "RECALL_INDEX", index_name: INDEX },
+  ];
+  const liveOther = [
+    { type: "ai", name: "AI" },
+    { type: "vectorize", name: "RECALL_INDEX", index_name: "my-own-index" },
   ];
   const CI = [...BASE.filter((a) => a !== "--yes"), "--ci", "--solo"];
 
@@ -265,6 +269,59 @@ describe("deploy guard for the recall bindings", () => {
     expect(all).not.toContain("deploy token needs Vectorize Write to read");
     expect(all).not.toMatch(/[–—]/);
     expect(w.vectorizeOps).toEqual([]);
+  });
+
+  it("live bindings on a different compatible index, derived index incompatible: refused, bindings kept", async () => {
+    const w = world({
+      vectorize: [
+        { name: INDEX, meta: ALL_META, dimensions: 768 },
+        { name: "my-own-index", meta: ALL_META },
+      ],
+      workerBindings: liveOther,
+    });
+    expect(await run(CI, w.deps, ROOT)).toBe(1);
+    const l = parse(w).find((j) => j.status === "error");
+    expect(l.step).toBe("deploy");
+    expect(l.message).toContain("my-own-index");
+    expect(l.message).toContain("--no-recall");
+    expect(l.message).not.toMatch(/[–—]/);
+    expect(w.ops).not.toContain("deploy");
+  });
+
+  it("live bindings with no readable index name: refused", async () => {
+    const w = world({
+      vectorize: [{ name: INDEX, meta: ALL_META, dimensions: 768 }],
+      workerBindings: [
+        { type: "ai", name: "AI" },
+        { type: "vectorize", name: "RECALL_INDEX" },
+      ],
+    });
+    expect(await run(CI, w.deps, ROOT)).toBe(1);
+    expect(w.ops).not.toContain("deploy");
+  });
+
+  it("an incomplete index read is unconfirmed: live bindings are kept, never called incompatible", async () => {
+    const w = world({
+      vectorize: [{ name: INDEX, meta: ALL_META, noConfig: true }],
+      workerBindings: live,
+    });
+    expect(await run(CI, w.deps, ROOT)).toBe(1);
+    const l = parse(w).find((j) => j.status === "error");
+    expect(l.step).toBe("deploy");
+    expect(l.message).toContain("could not confirm");
+    expect(l.message).not.toContain("does not fit");
+    expect(l.message).not.toContain("unknown");
+    expect(w.ops).not.toContain("deploy");
+  });
+
+  it("--no-recall removes live bindings that point at a different index, by explicit choice", async () => {
+    const w = world({
+      vectorize: [{ name: "my-own-index", meta: ALL_META }],
+      workerBindings: liveOther,
+    });
+    expect(await run([...CI, "--no-recall"], w.deps, ROOT)).toBe(0);
+    expect(w.ops).toContain("deploy");
+    expect(cfg(w)).not.toHaveProperty("ai");
   });
 
   it("live bindings and a compatible index: they are kept", async () => {

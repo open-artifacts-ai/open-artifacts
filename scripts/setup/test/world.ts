@@ -60,6 +60,8 @@ type World = {
     /** The index config; default 256 dimensions, cosine. */
     dimensions?: number;
     metric?: string;
+    /** The get answer carries no config object. */
+    noConfig?: boolean;
   }[];
   /** Every `wrangler vectorize` call fails with this stderr (a token without Vectorize permission). */
   vectorizeFails?: string;
@@ -181,7 +183,12 @@ type World = {
   /** The live deployment splits traffic 50/50 across two versions. */
   splitDeployment?: boolean;
   /** Extra bindings on the live Worker's settings (send_email, browser, secret_text with a text canary). */
-  workerBindings?: { type: string; name: string; text?: string }[];
+  workerBindings?: {
+    type: string;
+    name: string;
+    text?: string;
+    index_name?: string;
+  }[];
   /** GET deployments answers 403 (a token without Workers Scripts Read). */
   deploymentsForbidden?: boolean;
   /** GET deployments answers 500. */
@@ -265,6 +272,7 @@ export function world(w: World = {}) {
     meta: { ...v.meta },
     dimensions: v.dimensions ?? 256,
     metric: v.metric ?? "cosine",
+    noConfig: v.noConfig ?? false,
   }));
   /** Every vectorize create, in order (not in `creates`, which counts the required resources). */
   const vectorizeOps: string[] = [];
@@ -561,7 +569,11 @@ export function world(w: World = {}) {
           stdout = JSON.stringify(
             {
               name: idx.name,
-              config: { dimensions: idx.dimensions, metric: idx.metric },
+              ...(idx.noConfig
+                ? {}
+                : {
+                    config: { dimensions: idx.dimensions, metric: idx.metric },
+                  }),
             },
             null,
             2,
@@ -578,6 +590,7 @@ export function world(w: World = {}) {
           vec.push({
             name: vc[1] as string,
             meta: {},
+            noConfig: false,
             dimensions: Number(vc[2]),
             metric: vc[3] as string,
           });

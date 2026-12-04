@@ -33,6 +33,9 @@ type Look = {
   problems: string[];
 };
 
+/** The index read came back incomplete: unconfirmed, handled like a failed read. */
+class IncompleteRead extends Error {}
+
 /** The index, its config, and its metadata indexes; exists false when there is none. */
 async function look(ctx: Ctx): Promise<Look> {
   const name = names(ctx.opts.name).recall;
@@ -64,12 +67,14 @@ async function look(ctx: Ctx): Promise<Look> {
   for (const r of rows) have.set(r.propertyName, r.indexType);
   const problems: string[] = [];
   const c = index.config;
-  if (c?.dimensions !== DIMENSIONS)
-    problems.push(
-      `${c?.dimensions ?? "unknown"} dimensions, needs ${DIMENSIONS}`,
+  // An incomplete read is unconfirmed, never incompatible: nothing is known to differ.
+  if (typeof c?.dimensions !== "number" || typeof c?.metric !== "string")
+    throw new IncompleteRead(
+      `the index ${name} came back without its dimensions or metric`,
     );
-  if (c?.metric !== METRIC)
-    problems.push(`${c?.metric ?? "unknown"} metric, needs ${METRIC}`);
+  if (c.dimensions !== DIMENSIONS)
+    problems.push(`${c.dimensions} dimensions, needs ${DIMENSIONS}`);
+  if (c.metric !== METRIC) problems.push(`${c.metric} metric, needs ${METRIC}`);
   for (const [p, type] of RECALL_META) {
     const got = have.get(p);
     if (got !== undefined && got !== type)
@@ -94,6 +99,7 @@ export const recall: Step = {
   async check(state, ctx) {
     ctx.opts.recall = false;
     ctx.opts.recallIncompatible = undefined;
+    ctx.opts.recallIncompatibleIndex = undefined;
     if (!wanted(state, ctx)) {
       ctx.notes.push("recall off (--no-recall)");
       // Saved so a later --upgrade keeps the opt-out.
@@ -104,6 +110,7 @@ export const recall: Step = {
       const r = await look(ctx);
       if (r.problems.length) {
         ctx.opts.recallIncompatible = r.problems.join("; ");
+        ctx.opts.recallIncompatibleIndex = r.name;
         ctx.notes.push(incompatible(r));
         return "done";
       }
@@ -127,6 +134,7 @@ export const recall: Step = {
   async apply(state, ctx) {
     ctx.opts.recall = false;
     ctx.opts.recallIncompatible = undefined;
+    ctx.opts.recallIncompatibleIndex = undefined;
     if (!wanted(state, ctx)) {
       state.recall = false;
       ctx.skipped = true;
@@ -140,6 +148,7 @@ export const recall: Step = {
       if (r.problems.length) {
         // Never touch an index that cannot hold the embeddings; recall stays off.
         ctx.opts.recallIncompatible = r.problems.join("; ");
+        ctx.opts.recallIncompatibleIndex = r.name;
         ctx.notes.push(incompatible(r));
         ctx.skipped = true;
         writeConfig(state, ctx);
@@ -175,7 +184,7 @@ export const recall: Step = {
       // Optional: never action_required. Saved state is left alone so the next run retries.
       ctx.opts.recall = false;
       ctx.notes.push(
-        `recall by meaning is off, search stays keyword-only: ${oneLine(e)} (the deploy token needs the Vectorize Write permission, added by hand in the dashboard; rerun setup to retry)`,
+        `recall by meaning is off, search stays keyword-only: ${oneLine(e)} ${e instanceof IncompleteRead ? "(rerun setup to retry)" : "(the deploy token needs the Vectorize Write permission, added by hand in the dashboard; rerun setup to retry)"}`,
       );
       ctx.skipped = true;
     }

@@ -99,14 +99,24 @@ function drops(ctx: Ctx, live: Live, cfg: Rendered) {
       !cfg.vectorize?.some((b) => b.binding === "RECALL_INDEX") &&
       "RECALL_INDEX",
   ].filter(Boolean);
-  if (recallLost.length && ctx.opts.recallIncompatible)
+  // The live binding's own index, read from the live settings; undefined when unreadable.
+  const liveIndex = (live ?? []).find(
+    (b) => b.type === "vectorize" && b.name === "RECALL_INDEX",
+  )?.index_name;
+  const confirmed =
+    !!ctx.opts.recallIncompatible &&
+    liveIndex !== undefined &&
+    liveIndex === ctx.opts.recallIncompatibleIndex;
+  if (recallLost.length && confirmed && ctx.opts.recallFlag !== false)
     // The index is the cause, not the token: recall goes keyword-only and the deploy goes on.
     ctx.notes.push(
       `recall by meaning is turned off: the recall index does not fit (${ctx.opts.recallIncompatible}); the deploy removes ${recallLost.join(" and ")}, and search stays keyword-only`,
     );
   else if (recallLost.length && ctx.opts.recallFlag !== false)
     out.push(
-      `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize Write to read it); fix that and rerun, or pass --no-recall to remove it`,
+      ctx.opts.recallIncompatible && liveIndex !== undefined
+        ? `${recallLost.join(" and ")} (recall by meaning): the live Worker uses the recall index ${liveIndex}, but setup checked ${ctx.opts.recallIncompatibleIndex} and could not confirm ${liveIndex}; pass --no-recall to remove the bindings, or rerun with a token that can read ${liveIndex}`
+        : `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize Write to read it, or the index read was incomplete); fix that and rerun, or pass --no-recall to remove it`,
     );
   return out;
 }
