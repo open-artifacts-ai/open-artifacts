@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.340.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.1...v0.340.0) (2026-12-04)
+
+
+### Features
+
+* **auth:** Me sign-in methods API, list and remove ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087) slice 7) ([#3156](https://github.com/open-artifacts-ai/open-artifacts/issues/3156)) ([daacae1](https://github.com/open-artifacts-ai/open-artifacts/commit/daacae1f3d0fe79bfc1ae1910c9336a56ef4d87e))
+
 ## [0.339.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.0...v0.339.1) (2026-12-04)
 
 
