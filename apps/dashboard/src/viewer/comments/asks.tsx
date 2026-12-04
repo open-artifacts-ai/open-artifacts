@@ -1864,7 +1864,7 @@ export function AskBlock({
                             !(
                               optBox &&
                               isDecision &&
-                              ask.answer &&
+                              ask.answer?.by.me &&
                               (p.by.id ?? p.by.name) ===
                                 (ask.answer.by.id ?? ask.answer.by.name)
                             ),
