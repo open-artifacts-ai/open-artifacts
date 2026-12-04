@@ -15,7 +15,7 @@ async function openChat(page: Page, id: string, query = "") {
     .getByRole("button", { name: /^Comments/ })
     .first()
     .click();
-  await page.getByRole("tab", { name: "Chat", exact: true }).click();
+  await page.getByRole("tab", { name: /^Chat/ }).click();
 }
 
 for (const theme of ["light", "dark"] as const) {
