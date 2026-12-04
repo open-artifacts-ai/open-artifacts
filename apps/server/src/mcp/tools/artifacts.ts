@@ -275,7 +275,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           env,
           caller,
           { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
-          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
+          {
+            ...(explicit ? {} : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }),
+            excludeMemory: true,
+          },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
@@ -315,7 +318,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          { ...input, maxBytes: explicit ? undefined : searchBudget },
+          {
+            ...input,
+            maxBytes: explicit ? undefined : searchBudget,
+            excludeMemory: true,
+          },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,

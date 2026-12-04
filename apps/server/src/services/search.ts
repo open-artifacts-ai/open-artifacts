@@ -16,6 +16,7 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
+  notSealedPageSql,
   sealedSql,
 } from "../auth/authz.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
@@ -599,7 +600,7 @@ export function searchQuery(
   limit: number,
   spaceId?: string,
   agentVia?: string,
-  filters: Partial<SearchQuery> = {},
+  filters: Partial<SearchQuery> & { excludeMemory?: boolean } = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -647,6 +648,7 @@ export function searchQuery(
         eq(artifacts.archived, 0),
         listFilterSql(caller, filters.scope ?? "all", false, spaceId),
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
+        filters.excludeMemory ? notSealedPageSql() : undefined,
       ),
     )
     .orderBy(
@@ -675,7 +677,10 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: Partial<SearchQuery> & { maxBytes?: number },
+  opts?: Partial<SearchQuery> & {
+    maxBytes?: number;
+    excludeMemory?: boolean;
+  },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");

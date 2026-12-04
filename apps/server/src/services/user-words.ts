@@ -10,6 +10,7 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { matchesAsker } from "./comment-provenance.js";
+import { notSealedSql } from "./sealed-sql.js";
 import { keywords } from "./user-word-keywords.js";
 import type { Word } from "./user-word-projection.js";
 
@@ -97,6 +98,7 @@ async function recentKeywordHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsInput,
+  opts?: { excludeMemory?: boolean },
 ) {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Sign in first.");
@@ -107,6 +109,8 @@ async function recentKeywordHits(
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
   ];
+  if (opts?.excludeMemory)
+    filters.push(sql`${sql.raw(notSealedSql("artifacts"))}`);
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {
     const name = guest ? sql`w.guest_agent` : sql`w.filter_agent`;
@@ -150,7 +154,13 @@ export async function listUserDecisions(
   caller: Caller,
   agent: AgentAttr | null,
   input: ListUserDecisionsInput,
+  opts?: { excludeMemory?: boolean },
 ) {
-  const { hits, nextCursor } = await recentKeywordHits(env, caller, input);
+  const { hits, nextCursor } = await recentKeywordHits(
+    env,
+    caller,
+    input,
+    opts,
+  );
   return { entries: hits.map((hit) => entry(env, hit, agent)), nextCursor };
 }
