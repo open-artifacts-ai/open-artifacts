@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.339.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.4...v0.339.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** signoffAction field on sign-off asks ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3873](https://github.com/open-artifacts-ai/open-artifacts/issues/3873)) ([0025ff6](https://github.com/open-artifacts-ai/open-artifacts/commit/0025ff60375778a442a3e5824fabc003f56ebc22))
+
+
+### Bug Fixes
+
+* **comments:** record when the asking agent was told of a decision ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3870](https://github.com/open-artifacts-ai/open-artifacts/issues/3870)) ([0649a10](https://github.com/open-artifacts-ai/open-artifacts/commit/0649a100794e61d4ab42d71715ca363c0a673386))
+
 ## [0.338.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.3...v0.338.4) (2026-12-04)
 
 
