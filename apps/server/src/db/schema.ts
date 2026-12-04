@@ -10,6 +10,7 @@ import {
 } from "@oa/shared";
 import { sql } from "drizzle-orm";
 import {
+  type AnySQLiteColumn,
   check,
   foreignKey,
   index,
@@ -407,6 +408,10 @@ export const artifacts = sqliteTable(
     /** Not retried by the purge cron before this time (ms); null = due. */
     archived: integer("archived").notNull().default(0),
     purgeAfter: integer("purge_after"),
+    /** #1499: the folder this page sits in; null is the top of its space. */
+    folderId: text("folder_id").references((): AnySQLiteColumn => folders.id),
+    /** #1499: the folder whose trashing took this page; null otherwise. */
+    deletedVia: text("deleted_via"),
   },
   (t) => [
     // Partial indexes only (#248): every index entry is a billed D1 row write,
@@ -436,6 +441,13 @@ export const artifacts = sqliteTable(
       "artifacts_allow_anon_check",
       sql`${t.allowAnonymousWrites} in (0, 1)`,
     ),
+    // #1499: a folder's live pages, and the rows a folder trash took.
+    index("artifacts_folder_live")
+      .on(t.folderId)
+      .where(sql`${t.folderId} is not null and ${t.deletedAt} is null`),
+    index("artifacts_deleted_via")
+      .on(t.deletedVia)
+      .where(sql`${t.deletedVia} is not null`),
     check("artifacts_thumbnail_check", sql`${t.hasThumbnail} in (0, 1)`),
     check(
       "artifacts_capabilities_json_check",
@@ -1408,6 +1420,118 @@ export const chatPictures = sqliteTable(
   (t) => [
     index("chat_pictures_artifact_idx").on(t.artifactId, t.messageId),
     index("chat_pictures_user_idx").on(t.userId, t.createdAt),
+  ],
+);
+
+/** #1499: a folder inside one space. See migration 0070 and the share-row contract. */
+export const folders = sqliteTable(
+  "folders",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id),
+    parentId: text("parent_id").references((): AnySQLiteColumn => folders.id),
+    name: text("name").notNull(),
+    /** 'sealed' is set only by server code (memory, #1218). */
+    kind: text("kind").notNull().default("normal"),
+    /** 1 for a top folder, at most 20. */
+    depth: integer("depth").notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    deletedAt: integer("deleted_at"),
+    /** The folder whose trashing took this one. */
+    deletedVia: text("deleted_via"),
+  },
+  (t) => [
+    // Live sibling names, ASCII case-insensitive; coalesce because NULLs are
+    // distinct in a unique index.
+    uniqueIndex("folders_sibling_name_live")
+      .on(
+        t.spaceId,
+        sql`coalesce(${t.parentId}, '')`,
+        sql`${t.name} collate nocase`,
+      )
+      .where(sql`${t.deletedAt} is null`),
+    index("folders_parent_live")
+      .on(t.parentId)
+      .where(sql`${t.parentId} is not null and ${t.deletedAt} is null`),
+    index("folders_space_deleted")
+      .on(t.spaceId, t.deletedAt)
+      .where(sql`${t.deletedAt} is not null`),
+    index("folders_deleted_via")
+      .on(t.deletedVia)
+      .where(sql`${t.deletedVia} is not null`),
+    check("folders_kind_check", inList("kind", ["normal", "sealed"])),
+    check("folders_depth_check", sql`${t.depth} between 1 and 20`),
+  ],
+);
+
+/** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
+export const folderPaths = sqliteTable(
+  "folder_paths",
+  {
+    folderId: text("folder_id").notNull(),
+    ancestorId: text("ancestor_id").notNull(),
+    distance: integer("distance").notNull(),
+  },
+  (t) => [
+    // The migration declares this table WITHOUT ROWID, which Drizzle cannot express.
+    primaryKey({ columns: [t.folderId, t.ancestorId] }),
+    index("folder_paths_ancestor").on(t.ancestorId, t.folderId),
+  ],
+);
+
+/**
+ * #1499: one grant of one role on one resource to one grantee (the share-row
+ * contract). grantee_id is BINARY in the migration (the default collation, so
+ * Drizzle needs no annotation): writers bind the canonical value.
+ */
+export const shareRows = sqliteTable(
+  "share_rows",
+  {
+    id: text("id").primaryKey(),
+    resourceKind: text("resource_kind").notNull(),
+    /** No FK: purge deletes rows in code. */
+    resourceId: text("resource_id").notNull(),
+    granteeKind: text("grantee_kind").notNull(),
+    granteeId: text("grantee_id").notNull(),
+    role: text("role").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("share_rows_key").on(
+      t.resourceKind,
+      t.resourceId,
+      t.granteeKind,
+      t.granteeId,
+    ),
+    index("share_rows_grantee").on(
+      t.granteeKind,
+      t.granteeId,
+      t.resourceKind,
+      t.resourceId,
+    ),
+    check(
+      "share_rows_resource_kind_check",
+      inList("resource_kind", ["artifact", "folder"]),
+    ),
+    check(
+      "share_rows_grantee_kind_check",
+      inList("grantee_kind", ["email", "group", "remote"]),
+    ),
+    check(
+      "share_rows_role_check",
+      inList("role", ["viewer", "commenter", "editor"]),
+    ),
+    check(
+      "share_rows_email_canonical_check",
+      sql`${t.granteeKind} <> 'email' or ${t.granteeId} = lower(trim(${t.granteeId}))`,
+    ),
   ],
 );
 
