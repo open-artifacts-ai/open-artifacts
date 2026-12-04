@@ -674,3 +674,42 @@ for (const size of [
     }
   });
 }
+
+test("a visible bubble moves with the selection before the next paint at 150% zoom", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
+  const frame = await open(
+    page,
+    "html",
+    1280,
+    "dark",
+    () =>
+      "<style>html{font:16px/1.6 system-ui;color-scheme:dark}article{padding:24px;max-width:38em}</style><article><h1>Review notes</h1><p>Your agents put their work in an artifact. Your team reads it, comments and decides, right where the work is. Works with Claude, Codex, Gemini and any agent that can publish a page.</p></article>",
+  );
+  await expect(
+    page.getByRole("button", { name: "Comment on an element" }),
+  ).toBeVisible();
+  await frame
+    .locator("h1")
+    .evaluate((el) => getSelection()?.selectAllChildren(el));
+  const bubble = frame.getByRole("button", { name: "Comment", exact: true });
+  await expect(bubble).toHaveClass(/below/);
+  const gap = await bubble.evaluate((el) => {
+    document.documentElement.style.zoom = "1.5";
+    const text = document.querySelector("p")?.firstChild;
+    const selection = getSelection();
+    if (!text || !selection) throw new Error("Missing selectable paragraph");
+    const range = document.createRange();
+    range.setStart(text, 5);
+    range.setEnd(text, 150);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    // Read in the same event turn: polling would miss the stale heading position.
+    return (
+      range.getBoundingClientRect().top - el.getBoundingClientRect().bottom
+    );
+  });
+  expect(gap).toBeCloseTo(15, 0);
+});

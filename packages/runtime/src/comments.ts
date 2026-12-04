@@ -808,7 +808,10 @@ export function createComments(
   };
   const onSelectionChange = () => {
     adoptSheet();
-    schedule(false, true);
+    // A visible button belongs to the old range until it is placed again.
+    // Move it now so a zoom or selection change cannot paint that stale box.
+    if (btn?.isConnected) showButton();
+    else schedule(false, true);
     if (mode !== "select") return;
     clearTimeout(selTimer);
     selTimer = setTimeout(reportSelection, SELECTION_MS);
