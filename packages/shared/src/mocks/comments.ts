@@ -584,6 +584,27 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [{ by: priya, optionId: "a", at: at(30), typed: true }],
       });
+      // #3794: two different people weigh in with their own words on "Something
+      // else". The mock draws no such row; each keeps their name with their words.
+      add("Which billing note goes on the pricing page?", agentOf("Maya"), {
+        to: [maya, priya, sam, mine()],
+        decider: maya,
+        role: "weigh",
+        picks: [
+          {
+            by: priya,
+            at: at(30),
+            typed: true,
+            ownWords: { text: "Keep the monthly price." },
+          },
+          {
+            by: sam,
+            at: at(20),
+            typed: true,
+            ownWords: { text: "Show the annual discount." },
+          },
+        ],
+      });
       // #3794: two people weigh in on the same option, open and decided, for each
       // kind of viewer. The mock draws both faces on one line, then "Priya Nair,
       // Sam Rivera" (or "You" for the viewer).

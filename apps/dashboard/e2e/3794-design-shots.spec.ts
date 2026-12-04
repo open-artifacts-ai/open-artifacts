@@ -20,7 +20,10 @@ const open = async (page: Page, width: number, theme: "light" | "dark") => {
   await page.setViewportSize({ width, height: 1400 });
   await page.emulateMedia({ colorScheme: theme });
   await page.goto(`/a/${ID}?mock=deciders`);
-  await page.getByRole("button", { name: /^Comments/ }).click();
+  // On a phone the visible control is "N asks for you" (there is no Comments button).
+  await page
+    .getByRole("button", { name: width < 600 ? /asks? for you$/ : /^Comments/ })
+    .click();
 };
 const card = (page: Page, question: string) =>
   page.locator("[data-comment]").filter({
@@ -234,4 +237,31 @@ for (const width of [1280, 720, 390]) {
       await shot(c, `product-sam-two-${width}-${theme}`);
     });
   }
+}
+
+// Own-words weigh-ins are not in the mock: each keeps its author in the same
+// row as its own typed words, never one shared name list.
+for (const width of [1280, 390]) {
+  test(`two own-words weigh-ins each keep their author at ${width}px`, async ({
+    page,
+  }) => {
+    await open(page, width, "light");
+    const c = card(page, "Which billing note goes on the pricing page?");
+    await expect(c.first()).toBeVisible();
+    const rowOf = (text: string) =>
+      c
+        .locator("[data-weigh-ins]")
+        .filter({ has: page.getByText(text, { exact: true }) });
+    const priya = rowOf("Keep the monthly price.");
+    const sam = rowOf("Show the annual discount.");
+    await expect(priya).toHaveCount(1);
+    await expect(sam).toHaveCount(1);
+    await expect(priya).toContainText("Priya");
+    await expect(priya).not.toContainText("Sam");
+    await expect(priya).not.toContainText("annual");
+    await expect(sam).toContainText("Sam");
+    await expect(sam).not.toContainText("Priya");
+    await expect(sam).not.toContainText("monthly");
+    await shot(c.first(), `own-words-${width}`);
+  });
 }

@@ -947,41 +947,56 @@ function OptionWeighIns({
   if (views.length === 0) return null;
   const name = (p: (typeof views)[number]) =>
     `${p.by.me ? "You" : p.by.name}${p.guest ? " (guest)" : ""}`;
+  // The mock draws only ordinary picks. A weigh-in in own words keeps its
+  // author with the typed response, one row each, as it shipped before.
+  const plain = views.filter((p) => !textOf(p));
+  const typed = views.filter((p) => textOf(p));
   return (
-    <span
-      data-weigh-ins=""
-      data-faces={views.length}
-      className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
-    >
-      {views.map((p, i) => (
+    <>
+      {plain.length > 0 && (
+        <span
+          data-weigh-ins=""
+          data-faces={plain.length}
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+        >
+          {plain.map((p, i) => (
+            <span
+              // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+              key={`${p.by.id ?? p.by.name}-${i}`}
+              data-view-by={p.by.id ?? p.by.name}
+              className="flex"
+            >
+              <WeighFace a={p.by} />
+            </span>
+          ))}
+          <span data-weigh-names="">
+            {plain.map(name).join(", ")}
+            {decided ? " weighed in" : ""}
+          </span>
+        </span>
+      )}
+      {typed.map((p, i) => (
         <span
           // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
           key={`${p.by.id ?? p.by.name}-${i}`}
+          data-weigh-ins=""
+          data-own-words-row=""
+          data-faces={1}
           data-view-by={p.by.id ?? p.by.name}
-          className="flex"
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
         >
           <WeighFace a={p.by} />
-        </span>
-      ))}
-      <span data-weigh-names="">
-        {views.map(name).join(", ")}
-        {decided ? " weighed in" : ""}
-      </span>
-      {views.map((p, i) =>
-        textOf(p) ? (
-          <q
-            // biome-ignore lint/suspicious/noArrayIndexKey: stable order within one option
-            key={i}
-            data-own-words-text=""
-            className="whitespace-pre-wrap"
-          >
+          <span data-weigh-names="">
+            {name(p)}
+            {decided ? " weighed in" : ""}
+          </span>
+          <q data-own-words-text="" className="whitespace-pre-wrap">
             {textOf(p)}
           </q>
-        ) : null,
-      )}
-    </span>
-  );
-}
+        </span>
+      ))}
+    </>
+  );}
 
 /** The options of a decided own-words card, folded behind "N options not picked". */
 function Fold({

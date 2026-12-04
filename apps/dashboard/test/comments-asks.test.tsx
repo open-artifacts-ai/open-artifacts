@@ -1124,6 +1124,45 @@ describe("#2381 deciders on the card", () => {
       expect(c.querySelectorAll("[data-weigh-ins]")).toHaveLength(2);
     });
   }
+  it("two own-words weigh-ins keep each author in the same row as their own words", async () => {
+    const sam = person("sam", "Sam Rivera");
+    const words = (by: ReturnType<typeof person>, text: string) => ({
+      by,
+      at: "2026-11-05T10:00:00Z",
+      typed: true,
+      ownWords: { text },
+    });
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, priya, sam, me],
+          decider: maya,
+          role: "weigh",
+          picks: [
+            words(priya, "Keep the monthly price."),
+            words(sam, "Show the annual discount."),
+          ],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelectorAll("[data-own-words-text]")).toHaveLength(2),
+    );
+    const rowOf = (text: string) =>
+      within(c).getByText(text).closest("[data-weigh-ins]") as HTMLElement;
+    const p = rowOf("Keep the monthly price.");
+    const s = rowOf("Show the annual discount.");
+    expect(p).not.toBe(s);
+    expect(p).toHaveTextContent(/Priya/);
+    expect(p).not.toHaveTextContent(/Sam/);
+    expect(p).not.toHaveTextContent(/annual/);
+    expect(s).toHaveTextContent(/Sam Rivera/);
+    expect(s).not.toHaveTextContent(/Priya/);
+    expect(s).not.toHaveTextContent(/monthly/);
+  });
   it("a guest's weigh-in is marked, and the decision shows a tick by the decider", async () => {
     serveThreads(() => [
       askThread(

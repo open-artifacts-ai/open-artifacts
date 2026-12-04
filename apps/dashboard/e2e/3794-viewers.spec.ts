@@ -58,7 +58,10 @@ const goto = async (page: Page, w: number, theme: string, role?: string) => {
   await page.setViewportSize({ width: w, height: 1400 });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.goto(`/a/${ID}?mock=deciders${role ? `&role=${role}` : ""}`);
-  await page.getByRole("button", { name: /^Comments/ }).click();
+  // On a phone the visible control is "N asks for you" (there is no Comments button).
+  await page
+    .getByRole("button", { name: w < 600 ? /asks? for you$/ : /^Comments/ })
+    .click();
 };
 const shot = async (loc: ReturnType<Page["locator"]>, name: string) => {
   if (!OUT) return;
