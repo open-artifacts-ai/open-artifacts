@@ -855,19 +855,36 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
   );
 }
 
-/** The mock's face under a bar (72J9 .av.sm): a solid colored circle, one white initial. Agents keep their tile. */
+/**
+ * The mock's face under a bar (72J9 .av.sm): a solid colored circle, one white initial. Agents keep their tile.
+ * The mock fixes a colour per person (Maya purple, Sam teal, Priya orange, Lee green) and draws a guest grey.
+ */
 const OPTION_FACE_COLORS = ["#7a4bd1", "#0f7c86", "#c2512e", "#4a6a1f"];
-function OptionFace({ a }: { a: CommentAuthor }) {
-  if (a.kind === "agent") return <AuthorFace a={a} small />;
+const OPTION_FACE_GUEST = "#6b7280";
+const OPTION_FACE_BY_NAME: Record<string, string> = {
+  maya: OPTION_FACE_COLORS[0],
+  sam: OPTION_FACE_COLORS[1],
+  priya: OPTION_FACE_COLORS[2],
+  lee: OPTION_FACE_COLORS[3],
+};
+function optionFaceColor(a: CommentAuthor, guest: boolean): string {
+  if (guest) return OPTION_FACE_GUEST;
+  const named =
+    OPTION_FACE_BY_NAME[(a.name.trim().split(/\s+/)[0] ?? "").toLowerCase()];
+  if (named) return named;
   const key = a.id ?? a.name;
   let h = 0;
   for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return OPTION_FACE_COLORS[h % 4] as string;
+}
+function OptionFace({ a, guest }: { a: CommentAuthor; guest: boolean }) {
+  if (a.kind === "agent") return <AuthorFace a={a} small />;
   return (
     <span
       aria-hidden="true"
       data-avatar=""
       title={a.handle ? `${a.name} @${a.handle}` : undefined}
-      style={{ backgroundColor: OPTION_FACE_COLORS[h % 4] }}
+      style={{ backgroundColor: optionFaceColor(a, guest) }}
       className="grid size-[18px] shrink-0 place-items-center rounded-full text-[9px] font-semibold leading-none text-white"
     >
       {Array.from(initials(a.name))[0]}
@@ -906,6 +923,7 @@ function OptionViews({
           <span className="flex items-center gap-2" data-option-bar="">
             <span
               aria-hidden="true"
+              data-option-meter=""
               className="h-1.5 rounded bg-[var(--oa-accent)]"
               style={{
                 width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
@@ -915,16 +933,24 @@ function OptionViews({
             <span className="font-medium text-foreground">{views.length}</span>
           </span>
           {views.length > 0 && (
-            // 3800: the mock's faces row under the bar: 18px faces, 4px apart, 6px below (2px of it the column gap).
+            // 3800: the mock's faces row: 18px faces, 4px apart, 6px below the PAINTED bar. The bar is
+            // centred in a row as tall as one line (1lh), and the column gap is 2px, so pull the row up by the rest.
             <span
               data-option-faces=""
-              className="mt-1 flex flex-wrap items-center gap-1 [&>*]:size-[18px] [&>*]:text-[9px]"
+              className="mt-[calc(6px-(1lh-6px)/2-2px)] flex flex-wrap items-center gap-1 [&>*]:size-[18px] [&>*]:text-[9px]"
             >
+              <span className="sr-only">
+                Picked by{" "}
+                {views
+                  .map((p) => `${p.by.name}${p.guest ? " (guest)" : ""}`)
+                  .join(", ")}
+              </span>
               {views.map((p, i) => (
                 <OptionFace
                   // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
                   key={`${p.by.id ?? p.by.name}-${i}`}
                   a={p.by}
+                  guest={!!p.guest}
                 />
               ))}
             </span>

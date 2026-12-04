@@ -40,9 +40,23 @@ for (const w of [1280, 390]) {
       expect(Math.round(b0.width)).toBe(18);
       expect(Math.round(b0.height)).toBe(18);
       expect(Math.round(b1.x - (b0.x + b0.width))).toBe(4);
-      const bar = card.locator("[data-option-bar]").first();
+      // The painted bar (not the bar-plus-count box): the reviewer measured 12.42 here before.
+      const bar = card.locator("[data-option-meter]").first();
       const barBox = (await bar.boundingBox())!;
       expect(Math.round(b0.y - (barBox.y + barBox.height))).toBe(6);
+      // Screen readers hear who picked each option (Codex's second finding on 2fcfe5c).
+      await expect(
+        card
+          .locator("li")
+          .filter({ has: page.locator('[data-option="b"]') })
+          .locator("[data-option-faces] .sr-only"),
+      ).toHaveText(/^Picked by \S+/);
+      expect(
+        (await card
+          .locator("[data-option-faces] .sr-only")
+          .first()
+          .textContent()) ?? "",
+      ).toMatch(/^Picked by .+, .+, .+$/);
       // The tally line and counts are unchanged.
       await expect(card.locator("[data-ask-tally]")).toHaveText(
         "4 of 5 weighed in. The tally decides nothing.",
