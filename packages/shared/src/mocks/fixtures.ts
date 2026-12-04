@@ -225,6 +225,7 @@ export const fixtures: {
     art(ID.guide, "Onboarding guide", "markdown", {
       owner: bob,
       access: "viewer",
+      shareRole: "viewer",
       visibility: "team",
     }),
   ],
