@@ -341,6 +341,7 @@ These are the names P2 and P3 use; the contract wins. There is no
 | `guest_lapsed` | 409 | `POST R.memberRestore(id)` on a lapsed guest, or `POST R.members` for a lapsed guest's address (removed when their last share went): a new share brings them back instead |
 | `member_owns_artifacts` | 409 | `POST R.memberErase(id)` while anything is left in their personal space, trash included; details `MemberOwnsArtifactsDetails { live, deleted }`: transfer first |
 | `member_erased` | 409 | `POST R.memberRestore(id)` on an erased person: invite them instead |
+| `erase_in_progress` | 409 | `POST R.memberErase(id)` purged one bounded batch of a removed person's Memory and more is left: call it again until 204. Also `POST R.memberRestore(id)` once their erase has begun |
 | `owner_only` | 403 | an admin (or a capped owner) acting on an org owner or admin: `PATCH`/`DELETE R.member(id)`, `DELETE R.memberIdentity(id, "google")` (#475). Admins keep managing members and guests |
 | `directory_mapping_off` | 403 | a space manager (not an org admin) adds or changes a space mapping (PUT) while `Settings.spaceManagerMappings` is off; list and DELETE stay allowed |
 | `managed_by_org_mapping` | 409 | `DELETE R.spaceMember` on a member whose only role here is an Every space group's, or a `PUT R.spaceMember` below that role (sync live or frozen). Details `ManagedByOrgMappingDetails { userId, everyRole }`. Message: "This role comes from an Every space group. Change it in Settings › Spaces › Every space." |
