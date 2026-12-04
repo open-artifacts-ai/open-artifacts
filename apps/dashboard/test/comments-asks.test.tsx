@@ -912,7 +912,7 @@ describe("#2381 deciders on the card", () => {
     typed: true,
   });
 
-  it("someone weighing in sees 'who decides', names under options, and posts a weigh-in", async () => {
+  it("someone weighing in sees 'who decides', names inside options, and posts a weigh-in", async () => {
     let answered: unknown = null;
     serveThreads(() => [
       askThread(
@@ -939,7 +939,10 @@ describe("#2381 deciders on the card", () => {
     expect(
       await within(c).findByText("Maya decides; you can weigh in"),
     ).toBeInTheDocument();
-    expect(within(c).getByText(/Priya weighed in/)).toBeInTheDocument();
+    // #3794: Priya's view sits inside option B's own box, as a name.
+    const viewB = c.querySelector('[data-option="b"] [data-view-by="priya"]');
+    expect(viewB).toHaveTextContent(/Priya$/);
+    expect(within(c).queryByText(/Priya weighed in/)).toBeNull();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
     // A weigh-in is not shown as the decision before the server says so.

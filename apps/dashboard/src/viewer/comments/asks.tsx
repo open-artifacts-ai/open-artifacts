@@ -856,8 +856,9 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
 }
 
 /**
- * #2381: who weighed in on an option, as names (3 people or fewer) or a bar and
- * a count (4 or more), and the decider's tick on the chosen one. No vote total.
+ * #2381: the bar and count under an option (4 people or more) and the
+ * decider's tick on the chosen one. No vote total. Up to 3 weigh-ins are named
+ * inside the option's own box (OptionWeighIns), not here.
  */
 function OptionViews({
   views,
@@ -870,7 +871,7 @@ function OptionViews({
   bars: boolean;
   decided: string | null;
 }) {
-  if (views.length === 0 && !decided && !bars) return null;
+  if (!decided && !bars) return null;
   return (
     <div
       data-option-views=""
@@ -893,34 +894,53 @@ function OptionViews({
           />
           <span className="font-medium text-foreground">{views.length}</span>
         </span>
-      ) : (
-        views.map((p, i) => (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
-            key={`${p.by.id ?? p.by.name}-${i}`}
-            data-view-by={p.by.id ?? p.by.name}
-            className="inline-flex items-center gap-1"
-          >
-            <FaceStack
-              faces={[
-                {
-                  key: String(p.by.id ?? p.by.name),
-                  round: p.by.kind !== "agent",
-                  el: <AuthorFace a={p.by} small />,
-                },
-              ]}
-            />
-            {p.by.me ? "You" : p.by.name}
-            {p.guest ? " (guest)" : ""} weighed in
-            {textOf(p) && (
-              <q data-own-words-text="" className="whitespace-pre-wrap">
-                {textOf(p)}
-              </q>
-            )}
-          </span>
-        ))
-      )}
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * #3794, mock 72J9 "1 Decider": who weighed in on an option, as a face and a
+ * name inside that option's box. Once it is decided the line reads "Priya
+ * weighed in"; before, just "Priya". Four or more people draw bars instead.
+ */
+function OptionWeighIns({
+  views,
+  decided,
+}: {
+  views: NonNullable<AskT["picks"]>;
+  decided: boolean;
+}) {
+  if (views.length === 0) return null;
+  return (
+    <>
+      {views.map((p, i) => (
+        <span
+          // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+          key={`${p.by.id ?? p.by.name}-${i}`}
+          data-view-by={p.by.id ?? p.by.name}
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+        >
+          <FaceStack
+            faces={[
+              {
+                key: String(p.by.id ?? p.by.name),
+                round: p.by.kind !== "agent",
+                el: <AuthorFace a={p.by} small />,
+              },
+            ]}
+          />
+          {p.by.me ? "You" : p.by.name}
+          {p.guest ? " (guest)" : ""}
+          {decided ? " weighed in" : ""}
+          {textOf(p) && (
+            <q data-own-words-text="" className="whitespace-pre-wrap">
+              {textOf(p)}
+            </q>
+          )}
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -1756,6 +1776,16 @@ export function AskBlock({
                             >
                               Why: {why}
                             </span>
+                          )}
+                          {!bars && (
+                            <OptionWeighIns
+                              views={views.filter(
+                                (p) => optionIdOf(p) === o.id,
+                              )}
+                              decided={
+                                !!ask.answer && !isSendingAnswer(ask.answer)
+                              }
+                            />
                           )}
                         </span>
                       </Button>
