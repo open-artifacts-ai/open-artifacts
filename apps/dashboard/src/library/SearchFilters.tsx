@@ -12,9 +12,10 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@oa/ui/shadcn";
-import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useHosted } from "../auth/permissions";
+import { useMe } from "../auth/useMe";
+import { OwnerPicker, useOwnerCandidates } from "./OwnerPicker";
 import type { SearchAddress } from "./useSearchQuery";
 
 const chip =
@@ -66,27 +67,38 @@ export function SearchFilters({
   guest,
   count,
   more,
+  change,
+  clear,
+  extraFilters = false,
 }: {
   value: SearchAddress;
   guest: boolean;
   count: number;
   more: boolean;
+  change: (patch: SearchAddress) => void;
+  clear: () => void;
+  extraFilters?: boolean;
 }) {
-  const navigate = useNavigate();
   const { spaces, personalSpaceId, features, cap } = useHosted();
-  const change = (patch: SearchAddress) =>
-    void navigate({ to: "/search", search: { ...value, ...patch } } as never);
-  const clear = () =>
-    void navigate({
-      to: "/search",
-      search: { q: value.q, sort: value.sort },
-    } as never);
+  const me = useMe();
+  const selectedOwners = useOwnerCandidates("", value.owners, !!value.owners);
+  const ownerLabel = value.owners
+    ? selectedOwners.data?.items
+        .map((p) =>
+          p.id === (me.status === "authed" ? me.me.user.id : undefined)
+            ? "Me"
+            : p.name,
+        )
+        .join(", ") || "Selected owners"
+    : value.owner === "me"
+      ? "Me"
+      : value.owner;
   const selectedFolder =
     value.space === personalSpaceId
       ? "Personal"
       : spaces.find((s) => s.id === value.space)?.name;
   const selected = [
-    value.owner,
+    value.owner || value.owners,
     value.format,
     value.space,
     value.scope,
@@ -112,39 +124,8 @@ export function SearchFilters({
   );
   const controls = (mobile: boolean) => (
     <>
-      <Group
-        title="Owner"
-        selected={value.owner === "me" ? "Me" : value.owner}
-        mobile={mobile}
-      >
-        {option("Me", value.owner === "me", () =>
-          change({ owner: value.owner === "me" ? undefined : "me" }),
-        )}
-        <form
-          className="flex gap-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const email = new FormData(e.currentTarget).get("email");
-            change({
-              owner:
-                typeof email === "string"
-                  ? email.trim() || undefined
-                  : undefined,
-            });
-          }}
-        >
-          <Input
-            type="email"
-            placeholder="Owner email"
-            aria-label="Owner email"
-            key={value.owner}
-            name="email"
-            defaultValue={value.owner === "me" ? "" : value.owner}
-          />
-          <Button size="sm" type="submit">
-            Apply
-          </Button>
-        </form>
+      <Group title="Owner" selected={ownerLabel} mobile={mobile}>
+        <OwnerPicker value={value} change={change} />
       </Group>
       <Group
         title="Type"
@@ -238,7 +219,7 @@ export function SearchFilters({
               agentVia: undefined,
             }),
         )}
-      {!!selected && (
+      {(!!selected || extraFilters) && (
         <Button variant="ghost" size="sm" onClick={clear}>
           Clear filters
         </Button>

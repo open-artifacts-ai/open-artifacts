@@ -1,6 +1,9 @@
 import { hasSearchCriteria } from "@oa/shared";
 import { Skeleton } from "@oa/ui/shadcn";
-import { useSearch as useRouteSearch } from "@tanstack/react-router";
+import {
+  useNavigate,
+  useSearch as useRouteSearch,
+} from "@tanstack/react-router";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ArtifactRow } from "./ArtifactRow";
@@ -15,6 +18,9 @@ export function SearchPage() {
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
   const raw = useRouteSearch({ strict: false }) as SearchAddress;
+  const navigate = useNavigate();
+  const set = (search: SearchAddress) =>
+    void navigate({ to: "/search", search } as never);
   const q = (raw.q ?? "").trim();
   const active = hasSearchCriteria({ ...raw, q, spaceId: raw.space });
   const r = useSearchQuery(raw);
@@ -25,6 +31,8 @@ export function SearchPage() {
       <h1 className={H1}>Search</h1>
       <SearchFilters
         value={raw}
+        change={(patch) => set({ ...raw, ...patch })}
+        clear={() => set({ q: raw.q, sort: raw.sort })}
         guest={me.status === "authed" && me.me.user.role === "guest"}
         count={items.length}
         more={r.hasNextPage}

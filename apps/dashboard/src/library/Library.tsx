@@ -46,9 +46,11 @@ import {
   useCanCreate,
   useGate,
 } from "./NewDoc";
+import { SearchFilters } from "./SearchFilters";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
+import type { SearchAddress } from "./useSearchQuery";
 import { useWelcomeRedirect } from "./useWelcomeRedirect";
 import { WhoCanSeeChips } from "./whoCanSee";
 
@@ -165,7 +167,7 @@ export function Library({ scope }: { scope: Scope }) {
   );
   const navigate = useNavigate();
   useWelcomeRedirect(scope === "all");
-  const s = useSearch({ strict: false }) as {
+  const s = useSearch({ strict: false }) as SearchAddress & {
     format?: Format;
     agent?: string;
     agentVia?: string;
@@ -193,6 +195,11 @@ export function Library({ scope }: { scope: Scope }) {
 
   const q = useLibraryQuery({
     scope,
+    owner: s.owner,
+    owners: s.owners,
+    updatedSince: s.updatedSince,
+    updatedBefore: s.updatedBefore,
+    madeByAgent: s.madeByAgent,
     format: s.format,
     agent,
     agentVia,
@@ -253,7 +260,18 @@ export function Library({ scope }: { scope: Scope }) {
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
 
-  const filtered = Boolean(s.format || agent || agentVia || filter || audience);
+  const filtered = Boolean(
+    s.owner ||
+      s.owners ||
+      s.updatedSince ||
+      s.updatedBefore ||
+      s.madeByAgent ||
+      s.format ||
+      agent ||
+      agentVia ||
+      filter ||
+      audience,
+  );
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   const uploadSpace = useUploadSpace(space?.id);
@@ -338,26 +356,39 @@ export function Library({ scope }: { scope: Scope }) {
           onChange={(next) => set({ audience: next })}
         />
       )}
+      <SearchFilters
+        value={{
+          ...s,
+          scope: scope === "shared" ? scope : undefined,
+          space: space?.id,
+        }}
+        guest={guest}
+        count={items.length}
+        more={q.hasNextPage}
+        extraFilters={!!(audience || filter)}
+        change={(patch) => {
+          const next =
+            "scope" in patch
+              ? patch.scope === "shared"
+                ? "shared"
+                : "all"
+              : scope;
+          go(PATH[next], { ...s, ...patch, scope: undefined });
+        }}
+        clear={() =>
+          go(PATH[scope === "shared" ? "all" : scope], { view: s.view })
+        }
+      />
       <Filters
         outsider={guest}
-        format={s.format}
         agent={agent}
         agents={agents}
         waiting={filter}
-        hasAudience={Boolean(audience)}
         onWaiting={(filter) => set({ filter })}
         via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
         view={view}
-        onFormat={(format) => set({ format })}
-        onAgent={(agent) => set({ agent, agentVia: undefined })}
-        onClear={() =>
-          set({
-            format: undefined,
-            agent: undefined,
-            agentVia: undefined,
-            audience: undefined,
-            filter: undefined,
-          })
+        onAgent={(agent) =>
+          set({ agent, agentVia: undefined, madeByAgent: undefined })
         }
         onView={(v) => {
           storeView(v);

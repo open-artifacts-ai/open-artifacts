@@ -180,7 +180,8 @@ describe("Library", () => {
   it("format filter updates the URL and the request", async () => {
     const router = mount("/");
     await link("Landing page");
-    fireEvent.click(await screen.findByRole("radio", { name: "Markdown" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Type ▾" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Markdown" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
         format: "markdown",

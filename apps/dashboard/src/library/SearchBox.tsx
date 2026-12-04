@@ -3,6 +3,7 @@ import { Input } from "@oa/ui/shadcn";
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
+import type { SearchAddress } from "./useSearchQuery";
 
 export const SEARCH_DEBOUNCE_MS = 250;
 const PHONE = "(max-width: 639px)";
@@ -63,11 +64,26 @@ export function SearchBox() {
   // A pending search must not hijack a later navigation.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs on route change only
   useEffect(() => () => clearTimeout(timer.current), [pathname]);
+  const library = ["/", "/mine", "/shared", "/team"].includes(pathname);
   const go = (search: object) =>
     void navigate({
       to: "/search",
-      search: (previous: object) => ({
-        ...(onSearch ? previous : {}),
+      search: (previous: SearchAddress) => ({
+        ...(onSearch
+          ? previous
+          : library
+            ? {
+                owner: previous.owner,
+                owners: previous.owners,
+                format: previous.format,
+                updatedSince: previous.updatedSince,
+                updatedBefore: previous.updatedBefore,
+                agent: previous.agent,
+                agentVia: previous.agentVia,
+                madeByAgent: previous.madeByAgent,
+                scope: pathname === "/shared" ? "shared" : undefined,
+              }
+            : {}),
         ...search,
       }),
       replace: onSearch,

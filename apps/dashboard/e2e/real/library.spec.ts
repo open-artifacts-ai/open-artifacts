@@ -28,10 +28,9 @@ test("published artifacts appear; format filter and search narrow them", {
   await page.goto("/");
   for (const t of [notes, script, site]) await expect(link(t)).toBeVisible();
 
-  await page
-    .getByRole("radiogroup", { name: "Format" })
-    .getByRole("radio", { name: "Markdown" })
-    .click();
+  await page.getByRole("button", { name: "Type ▾" }).click();
+  await page.getByRole("button", { name: "Markdown", exact: true }).click();
+  await page.keyboard.press("Escape");
   await expect(page).toHaveURL(/format=markdown/);
   await expect(link(notes)).toBeVisible();
   await expect(link(script)).toHaveCount(0);

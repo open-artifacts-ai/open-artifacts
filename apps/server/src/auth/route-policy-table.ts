@@ -331,6 +331,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/pictures/:pictureId`]: art("comments.read"),
   "POST /api/v1/uploads": { user: "authorizes the target artifact itself" },
   "PUT /api/v1/uploads/:uploadId": { signed: "upload URL signature" },
+  "GET /api/v1/search/owners": {
+    user: "owners of artifacts visible through listFilterSql",
+  },
   "GET /api/v1/search": { user: "search, filtered by listFilterSql" },
   // Runtime: the floor is read access; gate() applies the write, storage and
   // anonymous rules (401s and capability_denied) on top.

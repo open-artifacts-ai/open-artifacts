@@ -14,6 +14,11 @@ export type Scope = "all" | "mine" | "shared" | "team";
 export type LibraryFilters = {
   scope: Scope;
   archived?: boolean;
+  owner?: string;
+  owners?: string;
+  updatedSince?: string;
+  updatedBefore?: string;
+  madeByAgent?: boolean;
   format?: Format;
   agent?: string;
   /** One connection (`g:<grantId>` or `t:<tokenId>`, #589); the caller's own only. */
@@ -50,7 +55,11 @@ export const useLibraryQuery = (f: LibraryFilters) => {
             : f.scope;
       const p = new URLSearchParams({ scope });
       if (f.space && !(mine && scope === "mine")) p.set("spaceId", f.space);
-      if (ownMine) p.set("owner", "me");
+      if (ownMine || f.owner) p.set("owner", ownMine ? "me" : (f.owner ?? ""));
+      if (f.owners) p.set("owners", f.owners);
+      if (f.updatedSince) p.set("updatedSince", f.updatedSince);
+      if (f.updatedBefore) p.set("updatedBefore", f.updatedBefore);
+      if (f.madeByAgent) p.set("madeByAgent", "true");
       if (f.format) p.set("format", f.format);
       if (f.agent) p.set("agent", f.agent);
       if (f.agentVia) p.set("agentVia", f.agentVia);

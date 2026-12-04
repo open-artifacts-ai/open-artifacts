@@ -2,6 +2,7 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
 } from "@oa/shared";
@@ -87,6 +88,13 @@ const library = (path: string, scope: Scope) =>
       const via = AgentViaSchema.safeParse(s.agentVia);
       const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
+        ...(str(s.owner) && { owner: str(s.owner) }),
+        ...(OwnerIdsSchema.safeParse(s.owners).success && {
+          owners: str(s.owners),
+        }),
+        ...(str(s.updatedSince) && { updatedSince: str(s.updatedSince) }),
+        ...(str(s.updatedBefore) && { updatedBefore: str(s.updatedBefore) }),
+        ...(String(s.madeByAgent) === "true" && { madeByAgent: true }),
         ...(format.success && { format: format.data }),
         ...(str(s.agent) && { agent: str(s.agent) }),
         ...(via.success && { agentVia: via.data }),
@@ -169,6 +177,7 @@ const search = createRoute({
   validateSearch: (s: Record<string, unknown>) => ({
     q: s.q == null ? "" : String(s.q),
     owner: str(s.owner),
+    owners: OwnerIdsSchema.safeParse(s.owners).data,
     format: FormatSchema.safeParse(s.format).data,
     scope: SearchQuerySchema.shape.scope.safeParse(s.scope).data,
     agent: str(s.agent),
