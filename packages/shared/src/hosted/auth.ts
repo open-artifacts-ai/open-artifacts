@@ -216,6 +216,8 @@ export type SessionPayload = {
    * AUTH_DOMAINS.
    */
   h?: string;
+  /** Generation of an enabled Microsoft, GitHub or Apple method, checked on every read. */
+  g?: string;
   e: number;
   /**
    * When a forced re-authentication (?reauth=1) completed (ms), set at that

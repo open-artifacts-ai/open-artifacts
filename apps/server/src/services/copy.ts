@@ -590,5 +590,11 @@ async function copyComments(
   }
 
   await runtimeStub(env, toId).commentsImport(toImport);
-  if (picStmts.length > 0) await env.DB.batch(picStmts);
+  picStmts.push(
+    stmt(
+      env.DB,
+      "insert into user_words_copy_origins(artifact_id, imported_through) values (?, ?)",
+    ).bind(toId, tick - 1),
+  );
+  await env.DB.batch(picStmts);
 }
