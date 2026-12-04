@@ -1,15 +1,15 @@
 import {
   type GrantSummary,
-  getOAuthApi,
+  OAuthAuthorizationServer,
+  type OAuthAuthorizationServerOptions,
   OAuthError,
   type OAuthHelpers,
-  type OAuthProviderOptions,
 } from "@cloudflare/workers-oauth-provider";
-import { MCP_PATH } from "@oa/shared";
+import { MCP_PATH, MEMORY_MCP_PATH } from "@oa/shared";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
 import { oauthEnv } from "./oauth-store.js";
-import { mcpResource } from "./server.js";
+import { issuerOrigin, mcpResource } from "./server.js";
 
 // The provider's configuration and its helpers, without the MCP handler, so
 // services (member changes) can revoke grants without importing the server.
@@ -26,22 +26,24 @@ const TOKEN_KEY = "tok:";
 /** OAuth access-token lifetime (24 h; the provider default is 1 h). */
 export const ACCESS_TOKEN_TTL_S = 86_400;
 
-export type ProviderOptions = OAuthProviderOptions<Env>;
-type Handler = ProviderOptions["defaultHandler"];
+type AuthServerOptions = OAuthAuthorizationServerOptions<Env>;
 
-export function providerOptions(
-  env: Env,
-  apiHandler: NonNullable<ProviderOptions["apiHandler"]>,
-  defaultHandler: Handler,
-): ProviderOptions {
-  const resource = mcpResource(env);
+/**
+ * The one authorization server for both MCP endpoints (#1217): each endpoint is
+ * its own resource, so a token minted for one is refused at the other. A
+ * request with no `resource` (and any grant or token record from before
+ * resources) belongs to /mcp.
+ */
+export function authServerOptions(env: Env): AuthServerOptions {
+  const main = mcpResource(env, MCP_PATH);
   return {
-    apiRoute: MCP_PATH,
-    apiHandler,
-    defaultHandler,
+    issuer: issuerOrigin(env),
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
     clientRegistrationEndpoint: OAUTH.register,
+    resources: [main, mcpResource(env, MEMORY_MCP_PATH)],
+    defaultResource: main,
+    legacyGrantResource: main,
     // #3473 (P5): enable OAuth Client ID Metadata Documents (CIMD). Requires
     // the global_fetch_strictly_public compatibility flag for SSRF-safe fetches.
     clientIdMetadataDocumentEnabled: true,
@@ -69,16 +71,40 @@ export function providerOptions(
       if (internal?.reason === "refresh_token_mismatch")
         logWarn("oauth_refresh_mismatch");
     },
-    resourceMetadata: {
-      resource,
-      authorization_servers: [new URL(resource).origin],
-      bearer_methods_supported: ["header"],
-      resource_name: "Open Artifacts",
-    },
   };
 }
 
-const NO_HANDLER = { fetch: () => new Response(null, { status: 404 }) };
+const authServers = new Map<string, OAuthAuthorizationServer<Env>>();
+
+/** This install's authorization server, built once per isolate and (APP_HOST, ENVIRONMENT). */
+export function authServer(env: Env): OAuthAuthorizationServer<Env> {
+  const key = `${env.APP_HOST}|${env.ENVIRONMENT}`;
+  let s = authServers.get(key);
+  if (!s) {
+    s = new OAuthAuthorizationServer<Env>(authServerOptions(env));
+    authServers.set(key, s);
+  }
+  return s;
+}
+
+/**
+ * The request as the authorization server expects it: on the issuer's origin.
+ * In dev on a non-loopback APP_HOST the issuer is https (OAuth allows http
+ * only on loopback) while the dev server is reached over http; the request is
+ * rebuilt on the issuer origin. A no-op everywhere else.
+ */
+export function asIssuerRequest(req: Request, env: Env): Request {
+  if (env.ENVIRONMENT !== "dev") return req;
+  const url = new URL(req.url);
+  const issuer = new URL(issuerOrigin(env));
+  if (url.protocol === issuer.protocol || url.host !== issuer.host) return req;
+  url.protocol = issuer.protocol;
+  // A body already read (the consent form) is not carried over: the helpers
+  // that take this request read only its URL, method and headers.
+  return req.bodyUsed
+    ? new Request(url, { method: req.method, headers: req.headers })
+    : new Request(url, req);
+}
 
 /**
  * OAuth helpers (parse/consent/complete, grants) outside the provider's
@@ -86,7 +112,7 @@ const NO_HANDLER = { fetch: () => new Response(null, { status: 404 }) };
  * share the store's per-request cache.
  */
 export const oauthApi = (env: Env): OAuthHelpers =>
-  getOAuthApi(providerOptions(env, NO_HANDLER, NO_HANDLER), oauthEnv(env));
+  authServer(env).getOAuthApi(oauthEnv(env));
 
 /** Upper bound on grant pages walked per revocation (100 grants per page). */
 const MAX_GRANT_PAGES = 10;

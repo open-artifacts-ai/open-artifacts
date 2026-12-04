@@ -3,6 +3,7 @@
 // 32+ char TEST_HOOK_KEY (runtime). Everything else, a wrong key included, is
 // the standard 404. Hosted prod builds must leave TEST_HOOKS_ALLOWED false.
 import { z } from "zod";
+import { MCP_PATH, MEMORY_MCP_PATH } from "../routes.js";
 import { RoleSchema } from "../schemas.js";
 
 declare const __OA_TEST_HOOKS_ALLOWED__: boolean | undefined;
@@ -130,7 +131,17 @@ export type TestCommentEmailLatestResult = z.infer<
   typeof TestCommentEmailLatestResultSchema
 >;
 
-/** POST TEST_HOOKS.oauthClient (no body) -> a real MCP OAuth grant for a member. */
+/**
+ * POST TEST_HOOKS.oauthClient with no body, `{}` or `{ resource }` -> a real
+ * MCP OAuth grant for a member. `resource` names the endpoint the token is
+ * for: "/mcp" (the default) or "/memory/mcp". Any other key or value is
+ * refused as bad_input.
+ */
+export const OAuthClientHookInputSchema = z.strictObject({
+  resource: z.enum([MCP_PATH, MEMORY_MCP_PATH]).optional(),
+});
+export type OAuthClientHookInput = z.infer<typeof OAuthClientHookInputSchema>;
+
 export const OAuthClientHookResultSchema = z.object({
   clientId: z.string(),
   accessToken: z.string(),

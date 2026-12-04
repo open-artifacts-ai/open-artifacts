@@ -677,7 +677,9 @@ export const OAUTH_PROVIDER_ROUTES: readonly string[] = [
   "POST /oauth/register",
   "GET /.well-known/oauth-authorization-server",
   "GET /.well-known/oauth-protected-resource",
+  "GET /.well-known/oauth-protected-resource/memory/mcp",
   "POST /mcp",
+  "POST /memory/mcp",
 ];
 
 /** MCP tools: `artifact` policies check the tool's `id` input first. */

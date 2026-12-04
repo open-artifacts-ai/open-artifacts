@@ -64,7 +64,7 @@ export const methodNotAllowed = () =>
 // reserved for platform internals: a JSON 404, never the SPA, except POST
 // /__oa/oauth-store/copy where it is on (mcp/oauth-copy.ts).
 const WORKER_PREFIX =
-  /^\/(api|auth|oauth|\.well-known|mcp|_oa|__oa|__test|bus|webhooks)(\/|$)/;
+  /^\/(api|auth|oauth|\.well-known|mcp|_oa|__oa|__test|bus|webhooks)(\/|$)|^\/memory\/mcp(\/|$)/;
 
 // Text and Markdown files the Worker doesn't serve (/robots.txt, /skill.md,
 // /upgrade.md and /llms.txt are routes, matched before the fallback): a plain
@@ -101,6 +101,9 @@ const SESSION_PATHS = [
   "/oauth/*",
   "/mcp",
   "/mcp/*",
+  // #1217 the memory connection: same session and OAuth rules as /mcp.
+  "/memory/mcp",
+  "/memory/mcp/*",
   // #1291 the bus approval page and the member's /bus page (#1300) read the
   // cookie session. Not /bus/* as a whole: /bus/device and /bus/connect
   // carry no session (connect's Bearer is a machine token, not a PAT).

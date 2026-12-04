@@ -1,5 +1,12 @@
 import { env } from "cloudflare:workers";
-import { newId, type OAuthClient, OAuthClientSchema, R } from "@oa/shared";
+import {
+  MCP_PATH,
+  MEMORY_MCP_PATH,
+  newId,
+  type OAuthClient,
+  OAuthClientSchema,
+  R,
+} from "@oa/shared";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import designConsent from "../../../design/screens/oauth-consent.html?raw";
 import { createApp } from "../src/app.js";
@@ -7,9 +14,9 @@ import { createPat, verifyPat } from "../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { FAVICON_TAGS } from "../src/http/head.js";
 import { CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
-import { clientNameOf, oauthApi, oauthProvider } from "../src/mcp/oauth.js";
+import { clientNameOf, oauthApi, resourceServer } from "../src/mcp/oauth.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
-import { oauthApi as helpers } from "../src/mcp/oauth-api.js";
+import { authServer, oauthApi as helpers } from "../src/mcp/oauth-api.js";
 import {
   MAX_REGISTRATIONS_PER_DAY,
   sweepUngrantedClients,
@@ -987,13 +994,14 @@ describe("MCP auth: fix round 1", () => {
     expect(clientNameOf("​‏", "fallback-id")).toBe("fallback-id");
   });
 
-  it("the provider is cached per app instance and resource", () => {
-    const a = { fetch: () => new Response("a") };
-    const b = { fetch: () => new Response("b") };
-    expect(oauthProvider(env, a)).toBe(oauthProvider(env, a));
-    expect(oauthProvider(env, a)).not.toBe(oauthProvider(env, b));
-    expect(oauthProvider(env, a)).not.toBe(
-      oauthProvider(E({ APP_HOST: "other.localhost" }) as typeof env, a),
+  it("the authorization server is cached per install and each endpoint has its own resource server", () => {
+    expect(authServer(env)).toBe(authServer(env));
+    expect(authServer(env)).not.toBe(
+      authServer(E({ APP_HOST: "other.localhost" }) as typeof env),
+    );
+    expect(resourceServer(env, MCP_PATH)).toBe(resourceServer(env, MCP_PATH));
+    expect(resourceServer(env, MCP_PATH)).not.toBe(
+      resourceServer(env, MEMORY_MCP_PATH),
     );
   });
 });
