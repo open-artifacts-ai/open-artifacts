@@ -17,6 +17,7 @@ import { publish } from "../src/services/artifacts.js";
 import {
   createSealedFolder,
   createSealedPage,
+  makeFolder,
 } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
@@ -70,6 +71,10 @@ beforeAll(async () => {
     } as never)
   ).id;
   normal = await page(owner, "memory");
+  const plain = await makeFolder(E, owner.member, { name: "plain pages" });
+  await E.DB.prepare("update artifacts set folder_id = ? where id = ?")
+    .bind(plain.id, normal)
+    .run();
   own2 = await page(owner, "ordinary");
   doomed = await page(owner, "doomed");
   client = await connect(ownerPat);
@@ -94,15 +99,10 @@ describe("the predicate", () => {
       .id;
     expect(await memoryPredicate.isMemoryFolder(E, root)).toBe(true);
     expect(await memoryPredicate.isMemoryFolder(E, project)).toBe(true);
-    const normalFolder = await E.DB.prepare(
-      "select id from folders where space_id = ? and kind = 'normal' limit 1",
-    )
-      .bind(owner.userId)
-      .first<{ id: string }>();
-    if (normalFolder)
-      expect(await memoryPredicate.isMemoryFolder(E, normalFolder.id)).toBe(
-        false,
-      );
+    const normalFolder = await makeFolder(E, owner.member, { name: "plain" });
+    expect(await memoryPredicate.isMemoryFolder(E, normalFolder.id)).toBe(
+      false,
+    );
   });
 });
 
@@ -132,9 +132,10 @@ describe("refuseMemoryWrite fed by memoryTargets", () => {
         await expect(
           refuseMemoryWrite(E, owner.userId, ids),
         ).rejects.toMatchObject({ code: "memory_folder" });
+        // A stranger is left to the route or tool's own authorization.
         await expect(
           refuseMemoryWrite(E, stranger.userId, ids),
-        ).rejects.toMatchObject({ code: "not_found" });
+        ).resolves.toBeUndefined();
       }
     },
   );
@@ -208,7 +209,7 @@ describe("MCP over a PAT", () => {
       ],
     ] as [string, Record<string, unknown>][]) {
       const r = await tool(client, name, args);
-      expect(textOf(r), name).not.toContain("memory_folder");
+      expect(r.isError ?? false, `${name}: ${textOf(r)}`).toBe(false);
     }
     const del = await tool(client, "delete_artifact", { id: doomed });
     expect(del.isError ?? false).toBe(false);
@@ -225,21 +226,58 @@ describe("MCP over a PAT", () => {
     }
   });
 
-  it("a stranger gets not_found on a memory id, primary or secondary", async () => {
+  it("a stranger gets not_found on a primary target", async () => {
     const c = await connect(strangerPat);
     try {
       const prim = await tool(c, "delete_artifact", { id: mem });
-      expect(prim.isError).toBe(true);
+      isErr(prim, "not_found", textOf(prim));
       expect(textOf(prim)).not.toContain("memory_folder");
+    } finally {
+      await close(c);
+    }
+  });
+
+  it("a secondary target gives a stranger the same answer for a memory id and a fresh id", async () => {
+    const c = await connect(strangerPat);
+    try {
       const mine = await page(stranger, "theirs");
-      const sec = await tool(c, "place_ask", {
+      const ask = (id: string) => ({
         id: mine,
-        key: "k",
-        homeArtifactId: mem,
-        threadId: THREAD,
-        commentId: "c",
+        ask: {
+          key: "k",
+          replaces: { artifactId: id, threadId: THREAD, commentId: "c" },
+        },
+        text: "t",
       });
-      expect(textOf(sec)).not.toContain("memory_folder");
+      const calls: [string, (id: string) => Record<string, unknown>][] = [
+        ["add_comment", ask],
+        [
+          "withdraw_ask",
+          (id) => ({
+            id: mine,
+            threadId: THREAD,
+            commentId: "c",
+            replacedBy: { artifactId: id, threadId: THREAD, commentId: "c" },
+          }),
+        ],
+        [
+          "place_ask",
+          (id) => ({
+            id: mine,
+            key: "k",
+            homeArtifactId: id,
+            threadId: THREAD,
+            commentId: "c",
+          }),
+        ],
+      ];
+      for (const [name, args] of calls) {
+        const a = await tool(c, name, args(mem));
+        const b = await tool(c, name, args(newId()));
+        expect(textOf(a), name).not.toContain("memory_folder");
+        expect(textOf(a), name).toBe(textOf(b));
+        expect(a.isError, name).toBe(b.isError);
+      }
     } finally {
       await close(c);
     }
@@ -313,6 +351,30 @@ describe("REST", () => {
     });
     expect(vis.status).toBe(403);
     expect((await errOf(vis)).code).toBe("sealed_folder");
+  });
+
+  it("a stranger's REST secondary targets answer the same for a memory id and a fresh id", async () => {
+    const mine = await page(stranger, "theirs rest");
+    const reqs: [string, string, (id: string) => unknown][] = [
+      ["POST", R.uploads, (id) => ({ artifactId: id, path: "a.txt", size: 1 })],
+      [
+        "PUT",
+        R.askSlot(mine, "k"),
+        (id) => ({ homeArtifactId: id, threadId: THREAD, commentId: "c" }),
+      ],
+    ];
+    for (const [method, path, mkBody] of reqs) {
+      const a = await api(app, path, strangerPat, {
+        method,
+        body: mkBody(mem),
+      });
+      const b = await api(app, path, strangerPat, {
+        method,
+        body: mkBody(newId()),
+      });
+      expect(a.status, path).toBe(b.status);
+      expect(await a.text(), path).toBe(await b.text());
+    }
   });
 
   it("a GET with a PAT on a memory id is allowed", async () => {

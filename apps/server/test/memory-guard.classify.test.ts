@@ -1,5 +1,5 @@
-// #1218: the memory guard's classification (not wired; the runtime check comes
-// with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
+// #1218: the memory guard's classification (wired in memory-guard-check.ts and
+// tested in memory.guard.test.ts). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
 import {
   PlaceAskBodySchema,

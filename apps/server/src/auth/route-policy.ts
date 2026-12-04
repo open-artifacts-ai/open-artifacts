@@ -253,7 +253,9 @@ export const enforcePolicy = (
         t.method !== "GET" && t.method !== "HEAD",
       );
       // #1218: no token route writes a memory item. A person in the dashboard
-      // (interactive session) keeps delete, undelete and restore version.
+      // (interactive session) keeps every session write: new versions,
+      // comments, data, storage, ask-slots, doc ops, thumbnails, delete,
+      // undelete and restore version (open question 5).
       const key = `${t.method} ${t.path}`;
       const entry = Object.hasOwn(MEMORY_GUARD_ROUTES, key)
         ? MEMORY_GUARD_ROUTES[key]
@@ -271,7 +273,9 @@ export const enforcePolicy = (
             .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
         );
         const body = entry.targets.some((x) => x.startsWith("body."))
-          ? ((await c.req.raw
+          ? // A clone: the handlers read the raw body stream themselves
+            // (readCapped), so c.req.json() here would lock it.
+            ((await c.req.raw
               .clone()
               .json()
               .catch(() => null)) as Record<string, unknown> | null)

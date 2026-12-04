@@ -8,6 +8,11 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryPredicate } from "../mcp/memory-guard.js";
 
+// One definition of "memory item": a page whose folder is sealed. Both the
+// predicate and the runtime refusal build on it, so they cannot drift.
+const MEMORY_ITEM =
+  "artifacts a join folders f on f.id = a.folder_id where f.kind = 'sealed'";
+
 const exists = async (
   env: unknown,
   sql: string,
@@ -18,37 +23,32 @@ const exists = async (
 export const memoryPredicate: MemoryPredicate = {
   // Trashed rows count: a sealed page stays sealed, so undelete is guarded too.
   isMemoryArtifact: (env, id) =>
-    exists(
-      env,
-      "select 1 from artifacts a join folders f on f.id = a.folder_id where a.id = ?1 and f.kind = 'sealed'",
-      id,
-    ),
+    exists(env, `select 1 from ${MEMORY_ITEM} and a.id = ?1`, id),
   isMemoryFolder: (env, id) =>
     exists(env, "select 1 from folders where id = ?1 and kind = 'sealed'", id),
 };
 
 /**
- * Throws when any id is a memory item: memory_folder (403) to its owner,
- * not_found to anyone else (no existence oracle through a secondary target).
+ * Throws memory_folder (403) when any id is the caller's own memory item.
+ * Any other id returns: a stranger's call goes on to the route or tool's own
+ * authorization, which refuses it exactly as it refuses any id the caller
+ * cannot use, so the guard adds no existence oracle through a secondary
+ * target. Primary targets are already 404'd by enforce before this runs.
  */
 export async function refuseMemoryWrite(
   env: Env,
   callerId: string | null,
   ids: readonly string[],
 ): Promise<void> {
-  if (ids.length === 0) return;
-  const { results } = await env.DB.prepare(
-    `select a.space_id = ?1 as own from artifacts a
-       join folders f on f.id = a.folder_id
-      where f.kind = 'sealed' and a.id in (select value from json_each(?2))`,
+  if (ids.length === 0 || callerId === null) return;
+  const own = await env.DB.prepare(
+    `select 1 from ${MEMORY_ITEM} and a.space_id = ?1 and a.id in (select value from json_each(?2)) limit 1`,
   )
     .bind(callerId, JSON.stringify(ids))
-    .all<{ own: number }>();
-  if (results.length === 0) return;
-  if (results.some((r) => r.own === 1))
+    .first();
+  if (own !== null)
     throw new ApiError(
       "memory_folder",
       "This page is a memory item. Only the memory connection's save_memory and forget_memory change it.",
     );
-  throw new ApiError("not_found", "Not found");
 }

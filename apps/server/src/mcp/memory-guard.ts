@@ -18,9 +18,10 @@
 // also refuses them for every caller (a sealed folder and everything in it is
 // never shared, never public or team, never moved out). This table is the
 // memory-specific layer on top: it names every write, whoever the caller is.
-// A person in the dashboard may still view, delete, restore a version of and
-// undelete a memory item; the runtime check, not this table, carries that
-// carve-out.
+// A person in the dashboard (interactive session) may make every session
+// write to a memory item: new versions, comments, data, storage, ask-slots,
+// doc ops, thumbnails, delete, undelete and restore version (open question
+// 5). The runtime check, not this table, carries that carve-out.
 
 /** A call names these artifact ids, or can never write a memory item. */
 export type MemoryGuardEntry =
