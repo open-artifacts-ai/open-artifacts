@@ -72,7 +72,7 @@ ALTER TABLE artifacts ADD folder_id TEXT REFERENCES folders(id);
 --> statement-breakpoint
 ALTER TABLE artifacts ADD deleted_via TEXT;
 --> statement-breakpoint
-CREATE INDEX artifacts_folder_live ON artifacts (folder_id) WHERE folder_id IS NOT NULL AND deleted_at IS NULL;
+CREATE INDEX artifacts_folder_live ON artifacts (folder_id, space_id) WHERE folder_id IS NOT NULL AND deleted_at IS NULL;
 --> statement-breakpoint
 CREATE INDEX artifacts_deleted_via ON artifacts (deleted_via) WHERE deleted_via IS NOT NULL;
 --> statement-breakpoint

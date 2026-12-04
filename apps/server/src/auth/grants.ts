@@ -204,18 +204,21 @@ export function mergedLevelRankSql(
  * is reached through the closure from a folder holding one of the caller's
  * rows; the folder must be live, and so must the page's own folder, in the
  * same space as the row's folder. The page's space equals its folder's space
- * (a stale `folder_id` grants nothing): one primary-key probe on the rows
- * that pass. No `SCAN share_rows` or `SCAN folder_paths`: the rows come from
+ * (a stale `folder_id` grants nothing). The subquery yields live page ids,
+ * found on artifacts_folder_live (folder_id, space_id), so the same-space check
+ * stays inside the one uncorrelated evaluation and the outer row is a
+ * primary-key probe, like `sharedIds`. Trashed pages never list through this
+ * branch: the list's trash branch is the caller's own personal space only. No `SCAN share_rows` or `SCAN folder_paths`: the rows come from
  * the grantee index and the closure's ancestor index.
  */
 export function folderSharedIdsSql(email: string): SQL {
-  return sql`${ART_FOLDER} in (select fp.folder_id
+  return sql`${ART_ID} in (select pa.id
       from share_rows sr
       cross join folders f on f.id = sr.resource_id and f.deleted_at is null
       cross join folder_paths fp on fp.ancestor_id = sr.resource_id
       cross join folders pf on pf.id = fp.folder_id and pf.deleted_at is null and pf.space_id = f.space_id
-      where sr.grantee_kind = 'email' and sr.grantee_id = ${email} and sr.resource_kind = 'folder')
-    and ${ART_SPACE} = (select pf2.space_id from folders pf2 where pf2.id = ${ART_FOLDER})`;
+      cross join artifacts pa on pa.folder_id = fp.folder_id and pa.space_id = pf.space_id and pa.deleted_at is null
+      where sr.grantee_kind = 'email' and sr.grantee_id = ${email} and sr.resource_kind = 'folder')`;
 }
 
 // -------------------------------------------------------- holds a live grant
