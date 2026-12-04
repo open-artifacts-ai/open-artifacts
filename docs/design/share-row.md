@@ -5,6 +5,11 @@ and 0f3f496e5. Revised after the security read of 9295d99d
 (https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7398399365):
 moves need the destination's sharing authority and a bound confirmation,
 revocation is captured in the write, and grants combine per capability.
+Revised again after the re-read of 3ef7aa4c
+(https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7398545200):
+the confirm token binds the grantee and the affected pages, the old audience
+is captured before any mutation, the drain cannot lose its wake-up, and
+removing access never waits on a size bound.
 Spec: the folders page (https://artifacts.leourbina.com/a/cqhtKqDRUgMrSivB, v11),
 "Ready to build" picked by Leo on 2026-12-04 01:27Z. Mockups of record:
 https://artifacts.leourbina.com/a/e9DBUcdnK6MVTVUm.
@@ -308,7 +313,8 @@ to the set of grant paths that reach the page, combined per capability.
       start at the highest folder they can open, under "Shared with me".
       They never see an unreadable parent's id or name, nor the space's.
     - Where an inherited grant comes from a folder the viewer cannot open,
-      the panel says "From a folder you can't open".
+      the panel labels it "Inherited access" with no source, the same label
+      whatever the hidden folder is, so it confirms nothing about it.
     - `withSpace` also emits personal-space metadata when it is supplied,
       so the row-only case is tested in both a personal and a shared space.
 11. **Errors never leak.** A refusal that names a reason (mismatch, sealed,
@@ -362,7 +368,8 @@ by a folder row it names that row's `created_by`).
 | Make a folder, rename | owner | Editor or Manager space role |
 | Add a page (publish, copy into) | owner | Editor or Manager space role |
 | Move a page or folder within the space | owner | Manager |
-| Move a page or folder to another space | share authority at the source and at the destination | same |
+| Move a folder, or a page into or out of a folder, to another space | share authority at the source and at the destination; the destination is a shared space | same |
+| Move a page from the top of one space to the top of a shared space | as today (Manager of the source, publish right at the destination) | same |
 | Trash, restore | owner | Manager |
 | Share, unshare a folder | owner | Manager |
 
@@ -380,8 +387,14 @@ by a folder row it names that row's `created_by`).
   page moved from the top of one space to the top of another keeps today's
   rule (Manager of the source, publish right at the destination): it
   carries no folder rows and joins no folder's audience.
-- **Every move and every folder share or unshare is confirmed**, by people
-  and agents alike (Previews and confirmation, below).
+- **Moves into a personal space stay refused**, as on main
+  (`authz.ts:814-820`: a move's destination must be a shared space). That
+  holds for folders too, including into the mover's own My Artifacts, so a
+  subtree holding other people's pages can never land in someone's personal
+  space and break invariant 2. A test moves a mixed-owner subtree.
+- **Every move and every folder share or role raise is confirmed**
+  (Previews and confirmation, below). Removing or lowering a share never
+  waits on a preview or a size bound.
 - **A row on a folder** grants what the same row on each page would: Viewer
   reads, Commenter comments, Editor edits pages. In slice 1 it never grants
   make, add, move, trash or share, in either kind of space. A row-only
@@ -434,13 +447,13 @@ by a folder row it names that row's `created_by`).
 
 ### Previews and confirmation
 
-Every move, and every folder share, role change and unshare, takes two
-steps. Agents take the same steps (the spec says an agent "asks before
-sharing a folder").
+Every move, and every folder share or role raise, takes two steps: a preview
+and a commit. Removing a share or lowering its role is a narrowing write:
+its preview is optional, and it never needs a token (below).
 
-1. **Preview.** A request without a token makes every check the write makes,
-   in the same order: rule 11 first, then authority at both ends, same
-   space, live, `sealed_folder`, depth, cycle, name, size bounds and the
+1. **Preview.** A request without a token makes every check the write
+   makes, in the same order: rule 11 first, then authority at both ends,
+   same space, live, `sealed_folder`, depth, cycle, name, size bounds and the
    200 cap. It returns the same error the write would. Only when every check
    passes does it answer, with counts and never names or addresses:
    - people who gain access, and to how many pages, by role;
@@ -450,60 +463,110 @@ sharing a folder").
      public links off becomes team), as a flag and a page count, because
      anonymous readers cannot be counted;
    - a `confirmToken`.
-2. **Commit.** The write requires the `confirmToken`.
-   - The server signs the token. It binds the actor, the action, the
-     source, the destination, the role (for a share), and a fingerprint of
-     the access state the preview read: every share row and page share on
-     the items and on the ancestors of both ends; for a cross-space move,
-     also both spaces' member rows, `all_members_role` and public-links
-     setting, and the moved pages' visibility.
-   - The commit recomputes that fingerprint **inside its D1 batch**. The
-     batch's first statement recomputes it in SQL and fails when it
-     differs from the previewed value, which rolls back the whole batch.
-     Every write statement follows in the same transaction, with today's
-     compare-and-set rechecks of authority at both ends (as `moveArtifact`
-     and `roleRankQuery` do).
+2. **What the token binds.** The server signs the token. It binds:
+   - the canonical operation: actor, action, item, source, destination,
+     **grantee kind and grantee id** (for a share), and role;
+   - a fingerprint of every input `decide()` reads for any affected
+     (person, page) pair, produced by the same SQL helper that computes the
+     preview's counts:
+     - the affected pages, by id, with their `visibility` and `deleted_at`
+       (for a folder share, every live page in the subtree; for a move, the
+       moved pages);
+     - every `shares` row on the affected pages, and every share row on the
+       affected folders and on the ancestors of both ends;
+     - for the grantee of a share, and for every person in those rows: their
+       `users` row's role, status and restriction columns (the caps);
+     - for every space involved: its `space_members` rows,
+       `all_members_role`, public-links setting, and the `org_group_mappings`
+       with their `directory_members` rows that feed the Every-space rank;
+     - from slice 3, the live membership of every group with a row there.
+
+   So a different recipient, a newly filed page, a member added, a cap
+   changed or a role changed is a different fingerprint.
+3. **Commit.** The write requires the `confirmToken`.
+   - The commit recomputes the fingerprint **inside its D1 batch**. The
+     batch's first statement recomputes it in SQL and fails when it differs
+     from the previewed value, which rolls back the whole batch.
+   - The capture of the old audience (Revocation) follows, then every write
+     statement, in the same transaction, with today's compare-and-set
+     rechecks of authority at both ends (as `moveArtifact` and
+     `roleRankQuery` do).
    - A changed state answers 409 `preview_stale`, and the client previews
      again.
-   - A token for one actor, item or destination is refused for any other.
-     Tokens expire after 10 minutes.
-3. A caller who may not act gets the same 404 at both steps.
+   - A token is refused for any other operation tuple. Tokens expire after
+     10 minutes.
+4. **The member confirms, not their agent.** A token only proves that
+   someone fetched the preview. A folder share, role raise or move that an
+   agent starts takes effect only after the member confirms it themselves,
+   outside the agent's credentials. How the member confirms is a product
+   question still with the Manager (Calls made, below). Until it is
+   answered, slice 1 ships no MCP tool that shares a folder, raises a
+   folder share or moves a page or folder between folders. Agents file new
+   pages with `publish_artifact` and read with `list_artifacts` and
+   `search_artifacts`, which is the agent surface slice 1 lists.
+5. A caller who may not act gets the same 404 at both steps.
+6. **Narrowing writes.** Unshare and role lowering need the same authority
+   as sharing (owner or Manager) and never a token or a size check. The row
+   is removed or lowered in one batch that first writes the grantee to the
+   revoke outbox (Revocation). An optional preview reports exact counts up
+   to the size bound and "more than 2,000 pages" past it.
 
 The Move dialog that shows these numbers is not drawn yet (#3806). The API
 answer is defined here.
 
-### Moving a folder to another space
+### The order of a move batch
 
-The move is one D1 batch of set-based statements over the subtree read from
-`folder_paths`, never one statement per page, behind the confirm token. The
-batch:
+Every move is one D1 batch of set-based statements over the subtree read from
+`folder_paths`, never one statement per page. Its statements run in this
+order, and any failure rolls back all of them:
 
-- updates every folder's `space_id`; the moved folder's `parent_id` becomes
-  the target folder or null;
-- updates every page's `space_id`, live and trashed, compare-and-set on the
-  source space. A page's `visibility` changes from public to team when the
-  target has public links off, as `moveArtifact` does (`spaces.ts:1924`);
-- rewrites the subtree's `folder_paths`;
-- captures the old audience (Revocation);
-- writes one audit row.
+1. **Verify.** Recompute the fingerprint and compare it with the token. Then
+   recheck authority at both ends, compare-and-set style.
+2. **Capture.** Write the revoke outbox from the state **before** any
+   mutation:
+   - the user grantees of every row on **every** folder above the moved
+     item: parent, grandparent and up, not only the old parent;
+   - for a cross-space move or a transfer, every moved page as an `artifact`
+     entry. Main's per-page closure for cross-space moves is kept, because
+     the source audience includes people who read through
+     `all_members_role` or the Every-space rank and hold no row of their
+     own.
+3. **Mutate.**
+   - Update `parent_id`.
+   - For a cross-space move, update every folder's and page's `space_id`,
+     live and trashed, compare-and-set on the source space. A page's
+     `visibility` changes from public to team when the target has public
+     links off, as `moveArtifact` does (`spaces.ts:1924`).
+   - Rewrite the subtree's `folder_paths`.
+   - Write one audit row.
 
-The folder's own rows travel with it, which is why the mover needs share
-authority at the destination. The move is refused for a sealed folder
-(`sealed_folder`) and into another person's My Artifacts.
+A folder's own rows travel with it, which is why the mover needs share
+authority at the destination. A folder move across spaces is refused for a
+sealed folder (`sealed_folder`) and into any personal space (Who can do
+what).
 
 ### Size bounds
 
-The closure bounds ancestors (20 per folder), not descendants. Slice 1
-bounds the work one request may do: a move, trash, restore, share preview
-or fingerprint covers at most 2,000 pages and 500 folders.
+The closure bounds ancestors (20 per folder), not descendants. A folder can
+grow past any bound through ordinary filing, so a bound may never stop
+someone removing access.
 
-- A larger subtree is refused with `folder_too_large` (after rule 11), which
-  says to move or trash a smaller part first.
-- Each bounded operation is one D1 batch, so it fails whole or not at all.
+- **Widening operations are bounded.** A folder share, role raise or move
+  needs exact counts and a fingerprint, so in slice 1 each covers at most
+  2,000 pages and 500 folders. Past that it is refused with
+  `folder_too_large` (after rule 11), which says to share or move a smaller
+  folder. Whether a folder that grew past the bound may still be shared
+  with someone new is a product question with the Manager (Calls made).
+- **Narrowing operations have no bound.** Unshare, role lowering, trash and
+  restore are single batches of a fixed number of set-based statements, so
+  their cost grows with rows written, not with statements. They never
+  depend on exact counts. Their outbox entry is the grantee (unshare,
+  lower) or the pages (trash), so it is bounded by the rows they touch.
+- Each operation is one D1 batch, so it fails whole or not at all.
 - Tests pin rows read, rows written and statement counts for a wide
-  (500 folders) and 20-deep fixture at the bound, and the refusal one past
-  it.
-- Raising the bound later needs only a new constant and new pins.
+  (500 folders) and 20-deep fixture at the bound, and for trash, restore
+  and unshare at 20,000 pages.
+- Raising the widening bound later needs only a new constant and new pins.
 
 ## Trash and restore
 
@@ -515,9 +578,10 @@ or fingerprint covers at most 2,000 pages and 500 folders.
   search rows and follows; one `folder.trash` audit row gated on `changes()`,
   with the page count. No statement takes a list of ids, and nothing loops
   per page, so the tree changes all at once or not at all and invariant 5
-  holds at every commit. A test pins the statement count: the same for 1 page
-  and for 5,000, and under the Workers Free budget of 50 queries per
-  invocation.
+  holds at every commit. Trash and restore have no size bound (Size
+  bounds): a test pins the statement count, the same for 1 page, for 2,000
+  and for 20,000, under the Workers Free budget of 50 queries per
+  invocation, and pins the rows written at 20,000.
 - Anything already in the trash, page or folder, keeps its own `deleted_at`
   and `deleted_via` and is not brought back with F. One convention: a folder
   trashed directly has `deleted_via` = its own id; a page trashed directly
@@ -549,34 +613,42 @@ or fingerprint covers at most 2,000 pages and 500 folders.
 ## Revocation
 
 Every change that can shrink access closes live sessions. The list of whom
-to close is captured **inside the write's own batch**, so it cannot be lost
-when the closure table is rewritten.
+to close is captured **inside the write's own batch, before it mutates
+anything** (move order above), so it cannot be lost when the closure table
+is rewritten.
 
 - **Revoke outbox.** A new table, `revoke_outbox`, with columns id, kind
-  (`user` or `artifact`), target id, reason and created_at. Each shrinking
-  write inserts the people and pages to close, in its own batch and before
-  it rewrites anything, read from the old state by `INSERT ... SELECT`:
+  (`user` or `artifact`), target id, reason, created_at and attempts. Each
+  shrinking write inserts the people and pages to close by `INSERT ...
+  SELECT` from the old state:
   - unshare or lower a folder row: the row's grantee;
-  - move a page or folder (any move, including into a folder): the user
-    grantees of every row on every folder above the moved item before the
-    move. For a cross-space move, also the source space's members. When
-    public links turn off, also the moved pages, as `artifact` entries;
-  - trash a folder: every page in the subtree, as `artifact` entries;
-  - transfers (invariant 6): the user grantees of the old folder's rows.
+  - move a page or folder within a space: the user grantees of every row on
+    every folder above the moved item before the move;
+  - move across spaces, or transfer (invariant 6): every moved page as an
+    `artifact` entry, plus the user grantees of every row above it before
+    the move;
+  - trash a folder: every page in the subtree, as `artifact` entries.
 
   The set is a superset. Revoking too many is safe, because a reconnect
   checks access again. Reparenting never counts as widening.
-- **Drain.** After the commit, the same request drains the outbox in
-  `waitUntil`, within today's budgets (`REVOKE_FANOUT_CAP`, `MAX_CLOSE`):
-  - `revokeUsersLive` for `user` entries;
-  - `closeRuntimeSockets` for `artifact` entries;
-  - deleting what it closed.
-
-  The same request sets a Durable Object alarm that drains whatever is
-  left. It fires within 30 seconds and repeats until the outbox is empty,
-  so nothing waits for the daily cron. `closeRuntimeSockets` gains the
-  truncation log `revokeUsersLive` already has; today it stops silently at
-  50 (`runtime/revoke.ts:11,27`).
+- **Wake-up before commit.** Before it sends the batch, the request sets a
+  Durable Object alarm for the drainer, 30 seconds out. If the request dies
+  after D1 commits, the alarm still fires. If the batch fails, the alarm
+  finds an empty outbox and does nothing.
+- **Drain.** The request drains right after the commit in `waitUntil`, and
+  each alarm run drains one budget (`REVOKE_FANOUT_CAP` users,
+  `MAX_CLOSE` pages per call, up to the subrequest budget). It then sets the
+  next alarm 30 seconds out while entries remain.
+  - **Only acknowledged entries are deleted.** The close helpers change to
+    return a result per target (`runtime/revoke.ts:20` returns nothing per
+    target today, and logs failures while resolving). An entry whose close
+    failed stays, and its `attempts` goes up.
+  - `closeRuntimeSockets` gains the truncation log that `revokeUsersLive`
+    already has; today it stops silently at 50 (`runtime/revoke.ts:11,27`).
+  - **Backstop.** The daily cron drains anything left and logs an
+    alert-level `revoke_outbox_stale` for any entry older than 10 minutes.
+    That entry's sockets have already reached the end of their lifetime, so
+    the alert means a broken drainer, not an open session.
 - **Lint.** Slice 1 adds SHRINK markers to
   `apps/server/test/node/revocation-lint.test.ts`, in SQL and drizzle form,
   for each new way to shrink access:
@@ -585,11 +657,11 @@ when the closure table is rewritten.
   - any write of `folders.parent_id` or `folders.deleted_at`;
   - `delete from folder_paths`.
 
-  Each matching function must write `revoke_outbox` in the same batch.
-  Lowering a row's role is caught by the existing role marker. Only a
-  restore and a publish of a new page may be listed in WIDENS. A self-test
-  shows that a bare `delete from share_rows` and a bare `update artifacts
-  set folder_id = ?` are reported.
+  Each matching function must write `revoke_outbox` in the same batch,
+  before its mutating statements. Lowering a row's role is caught by the
+  existing role marker. Only a restore and a publish of a new page may be
+  listed in WIDENS. A self-test shows that a bare `delete from share_rows`
+  and a bare `update artifacts set folder_id = ?` are reported.
 - **Groups (slice 3).** A change to a group's members, or to a group's row,
   writes the affected former members to the outbox in the same batch. For a
   synced group, "live" means the committed directory update, and the sync's
@@ -597,17 +669,26 @@ when the closure table is rewritten.
 
 ### How long a removed person can keep each surface
 
+Let B be the number of drain budgets the outbox holds when the write commits.
+B is 1 for almost every write: one unshare, or a move under a folder with up
+to 450 grantees on a paid plan.
+
 | Surface | Bound after the shrinking write commits |
 |---|---|
 | A new request, page load, API or MCP call, reconnect | None: every check reads committed rows. |
-| Open runtime or doc socket | Closed by the drain, normally within seconds. Past the request's budget, within 30 seconds plus one drain run. If every drain fails, the socket's remaining 10-minute lifetime. |
+| Open runtime or doc socket, normal case | Closed by the request's own drain, within seconds. |
+| Open runtime or doc socket, first retry | If the request's drain did not finish (budget, failure, or the request died), the first alarm run: within 30 seconds. |
+| Open runtime or doc socket, last entry of a backlog | Within B × 30 seconds, while that is under 10 minutes. |
+| Open runtime or doc socket, worst case | The socket's remaining lifetime: at most 10 minutes from when it was opened or last renewed. This covers every drain failing and a backlog larger than 20 budgets. The cron backstop alerts after that. |
 | A signed content URL already issued (frame, download) | Until it expires: at most 600 seconds (`LIMITS.signedUrlTtlSec`). Content serving checks deletion and the viewer's session epoch, not current share membership (`content/app.ts:457-475`). Tracked in #3818; folders do not shorten it. |
 | Ask-slot responses cached on another isolate | At most 5 seconds (`ASK_SLOTS_CACHE_TTL_MS`). |
 
 Trashing the page itself fences content fetches at once, as today. Tests
 cover each row:
 - a fresh request is refused at once;
-- a socket is closed by the drain, and by the alarm past the budget;
+- a socket is closed by the request's drain;
+- with the request's drain disabled, a socket is closed by the first alarm;
+- a backlog of three budgets drains in three alarm runs;
 - a signed URL works until its expiry and not after.
 
 ## The sealed folder (for memory, #1218)
@@ -693,12 +774,29 @@ shared, and no folder stops inheritance from its parent.
   mockup's libMember lines that name the space ("In Organizers · ...", "The
   rest of Organizers stays with its members") are not ported. That screen
   belongs to slice 3, and its copy goes back to Design before then.
-- **Move authority and confirmation** follow the security read: a move
-  needs share authority at both ends, and every move and folder share is
-  confirmed with a token bound to the previewed access state.
-- **Size bound**: 2,000 pages and 500 folders per operation in slice 1 (see
-  Size bounds). This is a safety bound, not a product limit Leo set. It can
-  rise with new pins.
+- **Move authority and confirmation** follow the security reads: a move
+  needs share authority at both ends, never lands in a personal space, and
+  every move and folder share is confirmed with a token bound to the
+  operation, the grantee and the affected pages and audience.
+- **Size bound**: in slice 1, widening operations cover 2,000 pages and 500
+  folders. Narrowing operations have no bound. This is a safety bound, not
+  a product limit Leo set. It can rise with new pins.
+- **Open, with the Manager (product): how does a member confirm a share or
+  move their agent started?** Options:
+  - no agent tool for it in slice 1; the member shares and moves in the app
+    (recommended: nothing undrawn is needed, and slice 1's agent surface is
+    publish and list);
+  - the agent's request becomes an ask the member answers on Open
+    Artifacts, then the server commits it;
+  - a confirm screen in the app, which needs a design first.
+- **Open, with the Manager (product): may a folder that grew past 2,000
+  pages be shared with someone new?** Options:
+  - not in slice 1 (`folder_too_large`); share a subfolder instead
+    (recommended: it keeps exact previews, and the bound can rise later);
+  - allow it with a summarized preview ("more than 2,000 pages"), binding
+    revision counters instead of the full page list. That needs another
+    security read.
+
 
 ## What later slices add (reserved here, not built in slice 1)
 
@@ -789,9 +887,13 @@ shared, and no folder stops inheritance from its parent.
     the write, for every role in the table;
   - a preview into a folder the caller cannot open is a 404 with no counts;
   - a commit with nothing written is refused in each of these cases: no
-    token, another actor's token, another destination's token, or any
-    change to the fingerprinted state (a row added, a member added, a role
-    changed, a visibility changed);
+    token, another actor's token, another destination's token, another
+    grantee's token (two new recipients with the same prior rows), another
+    role's token, or any change to the fingerprinted state (a row added, a
+    member added, a role changed, a cap changed, a visibility changed, a new
+    private page filed into the shared folder after the preview);
+  - an agent's folder share or move waits for the member's own
+    confirmation and is not done by the agent's token alone;
   - the fingerprint check runs inside the batch, so a change injected
     between the check and the write still rolls back;
   - an Editor of the destination who is not its Manager cannot move a
@@ -801,7 +903,15 @@ shared, and no folder stops inheritance from its parent.
   - each shrinking write leaves the right outbox entries in its own batch;
   - the drain closes them;
   - the alarm closes entries over the budget;
-  - after a move, a former grantee of the old parent loses their socket.
+  - after a move, a former grantee of the old parent and one of the old
+    grandparent only lose their sockets;
+  - after a cross-space move, a source reader admitted only through
+    `all_members_role` loses their socket (per-page close);
+  - a backlog of more than two drain budgets drains fully, and only
+    acknowledged entries are deleted;
+  - a request that dies after commit still gets drained (the alarm was set
+    before the batch), and the daily backstop drains and alerts on an entry
+    older than 10 minutes.
 - Restore:
   - the root comes back;
   - a descendant trashed earlier stays in the trash;
@@ -809,8 +919,10 @@ shared, and no folder stops inheritance from its parent.
   - a guest lapsed by the trash is reactivated and must sign in again;
   - a suspended guest stays suspended.
 - Size: rows read, rows written and statement counts pinned at the bound
-  for a wide and a 20-deep fixture; one past the bound is
-  `folder_too_large`.
+  for a wide and a 20-deep fixture; a share to a new person or a move one
+  past the bound is `folder_too_large`; unshare, role lowering, trash and
+  restore one past the bound (and at 20,000 pages) succeed, capture the
+  grantee and close their sockets.
 - References and errors:
   - in a personal and in a shared space, the row-only grantee sees no
     parent id, parent name or space name in get, list, search, notices,
