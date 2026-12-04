@@ -443,14 +443,19 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
    * #3825: the caller may write in the page's chat. Mirrors the server's
    * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
    * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
-   * "viewer" share is refused unless the page also gives them inherited access,
-   * which a team member gets on a team or public page.
+   * "viewer" share is refused unless the page also gives them inherited access:
+   * a role in the page's shared space (spaceRank > 0), a public page, or a team
+   * page for a team member (guests are refused above).
    */
   const mayChat = (a: ArtifactSummary, req: Request) => {
     if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
       return false;
     if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
-    return a.visibility === "team" || a.visibility === "public";
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      a.visibility === "team"
+    );
   };
 
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;

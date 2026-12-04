@@ -143,3 +143,26 @@ test("a commenter-share member (same access level as a viewer share) gets the bo
   }, GUIDE);
   expect(status).toBe(201);
 });
+
+test("a private page with an explicit viewer share in a space where the caller has a role keeps the box (inherited space access)", async ({
+  page,
+}) => {
+  await openChat(page, GUIDE, "?hosted=1&mock=chat-space-viewer");
+  await expect(page.getByText(LINE, { exact: true })).toHaveCount(0);
+  const box = page.getByRole("textbox", { name: "Message" });
+  await expect(box).toBeVisible();
+  await box.fill("hello from a space member");
+  await box.press("Enter");
+  await expect(
+    page.getByRole("log").getByText("hello from a space member").first(),
+  ).toBeVisible();
+  const status = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "again" }),
+    });
+    return res.status;
+  }, GUIDE);
+  expect(status).toBe(201);
+});

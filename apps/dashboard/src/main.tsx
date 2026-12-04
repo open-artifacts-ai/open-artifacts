@@ -37,6 +37,16 @@ async function startMocks() {
     guide.visibility = "private";
   if (guide && guideMock === "chat-commenter-share")
     guide.shareRole = "commenter";
+  // ?mock=chat-space-viewer (with ?hosted=1): private, in the Exec space where the caller has a role, with the explicit viewer share: inherited space access (spaceRank > 0), so the box shows.
+  if (guide && guideMock === "chat-space-viewer") {
+    guide.visibility = "private";
+    guide.space = {
+      id: "SpExcNpQrSt3uVwX",
+      kind: "shared",
+      name: "Exec",
+      publicLinks: false,
+    };
+  }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
   // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
   const docMock = params.get("mock");
