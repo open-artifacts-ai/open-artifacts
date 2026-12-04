@@ -38,7 +38,7 @@ for (const width of [1280, 390]) {
 
       // Sam sees: weighing in. Priya's view is in A, as a face and a name.
       const weigh = card(page, "Which pricing table goes on the landing page?");
-      await expect(box(weigh, "a").locator("[data-view-by=priya]")).toHaveText(
+      await expect(box(weigh, "a").locator("[data-weigh-ins]")).toHaveText(
         /^PPriya Nair$/,
       );
       await expect(box(weigh, "a")).not.toContainText("weighed in");
@@ -46,9 +46,7 @@ for (const width of [1280, 390]) {
       await expect(weigh).not.toContainText("weighed in");
       await shot(weigh, `product-weighing-${width}-${theme}`);
       // The face is the mock's .av.sm: 18px, filled, one letter.
-      const face = box(weigh, "a").locator(
-        "[data-view-by=priya] [data-avatar]",
-      );
+      const face = box(weigh, "a").locator("[data-weigh-ins] [data-avatar]");
       await expect(face).toHaveCSS("width", "18px");
       await expect(face).toHaveText("P");
 
@@ -57,7 +55,7 @@ for (const width of [1280, 390]) {
       await box(weigh, "b").click();
       const foot = weigh.locator("[data-ask-answer]");
       await expect(foot).toHaveText(/^Your view is in\. · Change$/);
-      await expect(box(weigh, "b").locator("[data-view-by]")).toContainText(
+      await expect(box(weigh, "b").locator("[data-weigh-ins]")).toContainText(
         "You",
       );
       await expect(box(weigh, "a")).toHaveCSS("opacity", "1");
@@ -65,8 +63,8 @@ for (const width of [1280, 390]) {
 
       // Maya sees: deciding. Both views sit in the options they were made for.
       const decide = card(page, "Which hero image goes on the launch post?");
-      await expect(box(decide, "a").locator("[data-view-by]")).toHaveCount(1);
-      await expect(box(decide, "b").locator("[data-view-by=priya]")).toHaveText(
+      await expect(box(decide, "a").locator("[data-weigh-ins]")).toHaveCount(1);
+      await expect(box(decide, "b").locator("[data-weigh-ins]")).toHaveText(
         /^PPriya Nair$/,
       );
       await expect(decide.locator("[data-option-views]")).toHaveCount(0);
@@ -87,10 +85,10 @@ for (const width of [1280, 390]) {
         .click();
       const done = page.locator("[data-decision-thread]");
       await done.locator("[data-ask-decided]").click();
-      await expect(box(done, "a").locator("[data-view-by=priya]")).toHaveText(
+      await expect(box(done, "a").locator("[data-weigh-ins]")).toHaveText(
         /^PPriya Nair weighed in$/,
       );
-      await expect(box(done, "b").locator("[data-view-by=dana]")).toHaveText(
+      await expect(box(done, "b").locator("[data-weigh-ins]")).toHaveText(
         /^DDana Ortiz \(guest\) weighed in$/,
       );
       await expect(done.locator("[data-option-views]")).toHaveCount(0);
@@ -100,9 +98,7 @@ for (const width of [1280, 390]) {
       await expect(box(done, "b").locator("[data-decided-tag]")).toHaveText(
         "✓ Maya Chen decided",
       );
-      await expect(box(done, "b").locator("[data-view-by=dana]")).toHaveCount(
-        1,
-      );
+      await expect(box(done, "b").locator("[data-weigh-ins]")).toHaveCount(1);
       await expect(box(done, "a").locator("[data-decided-tag]")).toHaveCount(0);
       // The collapsed label has no doubled letter: the badge says B, the label does not.
       await expect(box(done, "b")).toHaveText(/^Btwo columns/);
@@ -134,10 +130,91 @@ for (const width of [1280, 390]) {
           t
             .locator("[data-option]")
             .filter({ has: page.locator("[data-decided-tag]") })
-            .locator("[data-view-by]"),
+            .locator("[data-weigh-ins]"),
         ).toHaveCount(1);
         await shot(t, `viewer-${q.split(" ")[1]}-${width}-${theme}`);
       }
+    });
+  }
+}
+
+// #3794 reviewer: two people on the same option share one faces row, as the
+// mock's Try it draws it (".faces": faces first, then "Priya Nair, Sam Rivera").
+for (const width of [1280, 720, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`two weigh-ins on one option are one faces row at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await open(page, width, theme);
+      const c = card(page, "Which nav layout goes on the dashboard?");
+      const a = box(c, "a");
+      await expect(a.locator("[data-weigh-ins]")).toHaveCount(1);
+      const row = a.locator("[data-weigh-ins]");
+      await expect(row.locator("[data-avatar]")).toHaveCount(2);
+      await expect(row).toHaveText(/^PSPriya Nair, Sam Rivera$/);
+      await expect(row).toHaveCSS("display", "flex");
+      // Both faces sit on one line: same top, not 24px apart.
+      const [f1, f2] = await row
+        .locator("[data-avatar]")
+        .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+      expect(f1).toBe(f2);
+      await shot(c, `product-two-open-${width}-${theme}`);
+      await page
+        .getByRole("tab", { name: /Decisions/ })
+        .first()
+        .click();
+      await page
+        .locator("[data-decision]")
+        .filter({ hasText: "Which nav layout shipped on the dashboard?" })
+        .getByRole("button")
+        .click();
+      const done = page.locator("[data-decision-thread]");
+      await done.locator("[data-ask-decided]").click();
+      const drow = box(done, "a").locator("[data-weigh-ins]");
+      await expect(drow).toHaveCount(1);
+      await expect(drow.locator("[data-avatar]")).toHaveCount(2);
+      await expect(drow).toHaveText(/^PSPriya Nair, Sam Rivera weighed in$/);
+      await shot(done, `product-two-decided-${width}-${theme}`);
+    });
+  }
+}
+
+// #3794 reviewer: a real click as Sam. Priya is on A; Sam chooses B, then A,
+// and A's row must show both faces on one line followed by "Priya Nair, You".
+for (const width of [1280, 720, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`Sam changing B to A joins Priya's row at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await open(page, width, theme);
+      const c = card(page, "Which pricing table goes on the landing page?");
+      const faces = box(c, "a").locator("[data-avatar]");
+      // Zero on B, one on A to start.
+      await expect(faces).toHaveCount(1);
+      await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(0);
+      await box(c, "b").click();
+      await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(1);
+      await expect(faces).toHaveCount(1);
+      await c
+        .locator("[data-ask-answer]")
+        .getByRole("button", { name: "Change" })
+        .click();
+      await box(c, "a").click();
+      // A now has two faces; B is back to zero.
+      await expect(faces).toHaveCount(2);
+      await expect(box(c, "b").locator("[data-avatar]")).toHaveCount(0);
+      await c.scrollIntoViewIfNeeded();
+      await box(c, "a").scrollIntoViewIfNeeded();
+      const [f1, f2] = await faces.evaluateAll((els) =>
+        els.map((e) => e.getBoundingClientRect().top),
+      );
+      expect(f1).toBe(f2);
+      await expect(faces.first()).toBeVisible();
+      await expect(faces.last()).toBeVisible();
+      const row = box(c, "a").locator("[data-weigh-ins]");
+      await expect(row).toHaveCount(1);
+      await expect(row).toHaveText(/^PAPriya Nair, You$/);
+      await shot(c, `product-sam-two-${width}-${theme}`);
     });
   }
 }

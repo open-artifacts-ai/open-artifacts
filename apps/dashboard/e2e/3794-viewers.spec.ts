@@ -101,7 +101,7 @@ for (const w of [1280, 390]) {
         // Every weigh-in is drawn inside the option it was made for, and no
         // decision tick shows on an open card.
         await expect(
-          open.first().locator("[data-option] [data-view-by]").first(),
+          open.first().locator("[data-option] [data-weigh-ins]").first(),
         ).toBeVisible();
         await expect(open.first().locator("[data-decided-tag]")).toHaveCount(0);
         await expect(open.first().locator("[data-option-views]")).toHaveCount(
@@ -130,7 +130,22 @@ for (const w of [1280, 390]) {
           .locator("[data-option]")
           .filter({ has: page.locator("[data-decided-tag]") });
         await expect(box).toHaveCount(1);
-        await expect(box.locator("[data-view-by]")).toHaveCount(1);
+        await expect(box.locator("[data-weigh-ins]")).toHaveCount(1);
+        // The decider's own pick is the tick: no face or name for them in the box.
+        await expect(box.locator("[data-weigh-ins]")).not.toContainText(
+          /Maya|You weighed/,
+        );
+        // Unchosen boxes carry no tick, and every face in a box sits on one row.
+        const other = t
+          .locator("[data-option]")
+          .filter({ hasNot: page.locator("[data-decided-tag]") });
+        await expect(other.first()).toBeVisible();
+        await expect(other.locator("[data-decided-tag]")).toHaveCount(0);
+        for (const o of await t.locator("[data-option]").all()) {
+          expect(
+            await o.locator("[data-weigh-ins]").count(),
+          ).toBeLessThanOrEqual(1);
+        }
         await expect(t.locator("[data-option-views]")).toHaveCount(0);
         await shot(t, `product-${v.viewer}-decided-${w}-${theme}`);
       });

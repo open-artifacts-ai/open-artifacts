@@ -932,9 +932,10 @@ function WeighFace({ a }: { a: CommentAuthor }) {
 }
 
 /**
- * #3794, mock 72J9 "1 Decider": who weighed in on an option, as a face and a
- * name inside that option's box. Once it is decided the line reads "Priya
- * weighed in"; before, just "Priya". Four or more people draw bars instead.
+ * #3794, mock 72J9 "1 Decider" (".faces"): who weighed in on an option, as one
+ * flex row inside that option's box: every face first, then the names joined
+ * by ", ". Once it is decided the text ends " weighed in". Four or more people
+ * draw bars instead.
  */
 function OptionWeighIns({
   views,
@@ -944,27 +945,41 @@ function OptionWeighIns({
   decided: boolean;
 }) {
   if (views.length === 0) return null;
+  const name = (p: (typeof views)[number]) =>
+    `${p.by.me ? "You" : p.by.name}${p.guest ? " (guest)" : ""}`;
   return (
-    <>
+    <span
+      data-weigh-ins=""
+      data-faces={views.length}
+      className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+    >
       {views.map((p, i) => (
         <span
           // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
           key={`${p.by.id ?? p.by.name}-${i}`}
           data-view-by={p.by.id ?? p.by.name}
-          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+          className="flex"
         >
           <WeighFace a={p.by} />
-          {p.by.me ? "You" : p.by.name}
-          {p.guest ? " (guest)" : ""}
-          {decided ? " weighed in" : ""}
-          {textOf(p) && (
-            <q data-own-words-text="" className="whitespace-pre-wrap">
-              {textOf(p)}
-            </q>
-          )}
         </span>
       ))}
-    </>
+      <span data-weigh-names="">
+        {views.map(name).join(", ")}
+        {decided ? " weighed in" : ""}
+      </span>
+      {views.map((p, i) =>
+        textOf(p) ? (
+          <q
+            // biome-ignore lint/suspicious/noArrayIndexKey: stable order within one option
+            key={i}
+            data-own-words-text=""
+            className="whitespace-pre-wrap"
+          >
+            {textOf(p)}
+          </q>
+        ) : null,
+      )}
+    </span>
   );
 }
 

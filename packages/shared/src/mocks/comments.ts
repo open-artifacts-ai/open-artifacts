@@ -584,6 +584,33 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [{ by: priya, optionId: "a", at: at(30), typed: true }],
       });
+      // #3794: two people weigh in on the same option, open and decided. The mock
+      // draws both faces on one line, then "Priya Nair, Sam Rivera".
+      add("Which nav layout goes on the dashboard?", agentOf("Maya"), {
+        to: [maya, priya, sam, mine()],
+        role: "weigh",
+        picks: [
+          { by: priya, optionId: "a", at: at(30), typed: true },
+          { by: sam, optionId: "a", at: at(20), typed: true },
+        ],
+      });
+      add("Which nav layout shipped on the dashboard?", agentOf("Maya"), {
+        to: [maya, priya, sam, mine()],
+        role: "weigh",
+        closed: true,
+        answer: {
+          optionId: "b",
+          by: maya,
+          at: at(10),
+          typed: true,
+          yes: false,
+        },
+        picks: [
+          { by: priya, optionId: "a", at: at(30), typed: true },
+          { by: sam, optionId: "a", at: at(20), typed: true },
+          { by: maya, optionId: "b", at: at(10), typed: true },
+        ],
+      });
       // Your own agent asked you to decide (asker and decider are one person), open.
       add("Which toast position do we ship?", mine(), {
         to: [mine(), priya, sam],
