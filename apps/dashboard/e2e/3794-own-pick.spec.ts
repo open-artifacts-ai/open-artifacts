@@ -12,11 +12,8 @@ async function open(page: Page, w: number, q: string) {
   await page.setViewportSize({ width: w, height: 1000 });
   await page.goto(`/a/${ID}?mock=asks&${q}`);
   await openAsks(page);
-  const card = page
-    .locator("[data-comment]")
-    .filter({ hasText: HERO })
-    .filter({ hasNot: page.locator("[data-ask-not-picked]") })
-    .first();
+  // The first card is the open one; it stays first after the pick settles.
+  const card = page.locator("[data-comment]").filter({ hasText: HERO }).first();
   await expect(card).toBeVisible();
   await card.scrollIntoViewIfNeeded();
   return card;
