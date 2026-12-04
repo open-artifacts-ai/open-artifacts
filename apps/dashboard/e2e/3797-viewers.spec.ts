@@ -106,7 +106,7 @@ for (const w of [1280, 390]) {
             await expect(
               card.getByText("Reply to ask for a change"),
             ).toHaveCount(0);
-            await expect(card.getByText(/weigh in$/)).toHaveCount(0);
+            await expect(card.getByText(/you can weigh in/)).toHaveCount(0);
             await expect(card.getByText(/Something else/)).toHaveCount(0);
           }
           const buttons = await card
@@ -190,3 +190,117 @@ for (const w of [1280, 390]) {
     });
   }
 }
+
+// Each viewer of a decided card: one footer, the decision where the mock draws it, the who-decides line kept.
+test.describe("decided card per viewer", () => {
+  test.use({ viewport: { width: 1280, height: 1800 } });
+  const card = async (page: Page, url: string, q: string) => {
+    await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+    await open(page, url, 1280);
+    const c = page.locator("[data-comment]").filter({ hasText: q }).first();
+    await c.waitFor();
+    return c;
+  };
+  const U = "mock=deciders&matrix=1&ownwords=1";
+
+  test("a weigher sees the decider's own words in the green box", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which tagline goes on the page?");
+    const box = c.locator("[data-own-decided]");
+    await expect(box).toContainText(
+      "Ship it in two columns, with Business as a line.",
+    );
+    await expect(box.locator("[data-decided-tag]")).toContainText("decided");
+    await expect(box).toContainText("own words, not one of the options");
+    await expect(c.locator("[data-ask-decided-foot]")).toHaveText(
+      /^Decided \d\d:\d\d\.$/,
+    );
+    await expect(c.getByRole("button", { name: /Something else/ })).toHaveCount(
+      0,
+    );
+    await expect(c.getByRole("button", { name: /Decide/ })).toHaveCount(0);
+  });
+
+  test("a weigher keeps the who-decides line on a decided card", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which plan card is shown first?");
+    await expect(c.locator("[data-ask-decider]")).toContainText("decides");
+    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+  });
+
+  test("the decider's closed card has one footer and no duplicate line", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which footer goes on the docs?");
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.getByText(/ decided B/)).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided-foot]")).toHaveText(
+      /^Decided \d\d:\d\d\.$/,
+    );
+  });
+
+  test("the decider's live pick puts Change in the footer row", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which hero image goes on the launch post?");
+    await c.locator("[data-option]").first().click();
+    const foot = c.locator("[data-ask-decided-foot]");
+    await expect(foot).toBeVisible();
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    const row = foot.locator("xpath=..");
+    await expect(row.getByRole("button", { name: "Change" })).toHaveCount(1);
+  });
+
+  test("the asker who is the decider sees no duplicate line", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which sidebar icon set?");
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+  });
+
+  test("the asker who is not the decider sees the decider line and no Change", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Monthly or yearly on the invoice?");
+    await expect(c.locator("[data-ask-decider]")).toContainText("decides");
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
+  });
+
+  test("an unaddressed reader sees one footer, no Something else, no Change", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which badge goes on the docs?");
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.getByText(/Something else/)).toHaveCount(0);
+    await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+  });
+
+  test("a signed-out visitor sees one footer and no Change", async ({
+    page,
+  }) => {
+    const c = await card(
+      page,
+      "mock=signed-out&matrix=1&ownwords=1",
+      "Which badge goes on the docs?",
+    );
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+  });
+
+  test("a guest sees one footer and no Change", async ({ page }) => {
+    const c = await card(
+      page,
+      `${U}&role=guest`,
+      "Which badge goes on the docs?",
+    );
+    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
+  });
+});

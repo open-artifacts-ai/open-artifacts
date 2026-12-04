@@ -1455,7 +1455,6 @@ export function AskBlock({
   const letters = showLetters(ask.options);
   // the decider's own words are the decision: one green card, the options folded.
   const ownDecided =
-    !weighing &&
     !!ask.answer &&
     optionIdOf(ask.answer) === ownId &&
     !!answerWords &&
@@ -1494,6 +1493,77 @@ export function AskBlock({
     !isSendingAnswer(ask.answer) &&
     !answer.isPending &&
     !changing;
+  // The decided footer carries Change and Add to your answer inline for the decider (#3797).
+  const inFoot = decided && !!ask.decider && !risky;
+  const addBlock = (
+    <>
+      {ask.canAddToAnswer &&
+        ask.answer &&
+        locked &&
+        remaining > 0 &&
+        (addendum && addendum.at === ask.answer.at ? (
+          <form
+            className="flex flex-col gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!addendum.text.trim() || answer.isPending) return;
+              setErr(null);
+              answer.mutate(
+                {
+                  thread: thread.id,
+                  comment: c.id,
+                  addToAnswer: addendum.at,
+                  ownWords: { text: addendum.text.trim() },
+                },
+                { onError: setErr, onSuccess: () => setAddendum(null) },
+              );
+            }}
+          >
+            <textarea
+              // biome-ignore lint/a11y/noAutofocus: the decider opened the field
+              autoFocus
+              aria-label="Add to your answer"
+              rows={3}
+              className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+              maxLength={remaining}
+              value={addendum.text}
+              disabled={answer.isPending}
+              onChange={(e) =>
+                setAddendum({ ...addendum, text: e.target.value })
+              }
+            />
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                type="submit"
+                disabled={!addendum.text.trim() || answer.isPending}
+              >
+                Add to my answer
+              </Button>
+              <Button
+                size="xs"
+                variant="link"
+                type="button"
+                disabled={answer.isPending}
+                onClick={() => setAddendum(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button
+            size="xs"
+            variant="link"
+            className="h-auto w-fit p-0"
+            disabled={sendingPick}
+            onClick={() => setAddendum({ at: ask.answer?.at ?? "", text: "" })}
+          >
+            Add to your answer
+          </Button>
+        ))}
+    </>
+  );
   return (
     <div className="flex flex-col gap-1">
       <div
@@ -1513,53 +1583,48 @@ export function AskBlock({
           <Markdown body={ask.question} />
         </div>
         {body && <AskContext c={c} body={body} />}
-        {decider &&
-          !risky &&
-          !decided &&
-          (deciderLine || weighers.length > 0) && (
-            <div
-              data-ask-decider=""
-              className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
-            >
-              {deciderLine && (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <FaceStack
-                    faces={[
-                      {
-                        key: decider.id ?? decider.name,
-                        round: decider.kind !== "agent",
-                        el: <AuthorFace a={decider} small />,
-                      },
-                    ]}
-                  />
-                  <span className="font-medium text-foreground">
-                    {deciderLine}
-                  </span>
+        {decider && !risky && (deciderLine || weighers.length > 0) && (
+          <div
+            data-ask-decider=""
+            className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
+          >
+            {deciderLine && (
+              <span className="flex flex-wrap items-center gap-1.5">
+                <FaceStack
+                  faces={[
+                    {
+                      key: decider.id ?? decider.name,
+                      round: decider.kind !== "agent",
+                      el: <AuthorFace a={decider} small />,
+                    },
+                  ]}
+                />
+                <span className="font-medium text-foreground">
+                  {deciderLine}
                 </span>
-              )}
-              {weighers.length > 0 && (
-                <span
-                  data-ask-weighers=""
-                  className={`flex flex-wrap items-center gap-1.5 ${MUTED}`}
-                >
-                  <FaceStack
-                    faces={weighers.map((p, i) => ({
-                      key: `${p.id ?? p.name}-${i}`,
-                      round: true,
-                      el: <AuthorFace a={p} small />,
-                    }))}
-                  />
-                  <span>
-                    {weighersText}{" "}
-                    {names.length === 1 && !weighers[0]?.me
-                      ? "weighs"
-                      : "weigh"}{" "}
-                    in
-                  </span>
+              </span>
+            )}
+            {weighers.length > 0 && (
+              <span
+                data-ask-weighers=""
+                className={`flex flex-wrap items-center gap-1.5 ${MUTED}`}
+              >
+                <FaceStack
+                  faces={weighers.map((p, i) => ({
+                    key: `${p.id ?? p.name}-${i}`,
+                    round: true,
+                    el: <AuthorFace a={p} small />,
+                  }))}
+                />
+                <span>
+                  {weighersText}{" "}
+                  {names.length === 1 && !weighers[0]?.me ? "weighs" : "weigh"}{" "}
+                  in
                 </span>
-              )}
-            </div>
-          )}
+              </span>
+            )}
+          </div>
+        )}
         {ask.canTakeBack && !risky && (
           <p className={TXT}>
             <Button
@@ -1619,8 +1684,8 @@ export function AskBlock({
               if (picturedDecision && !showUnpicked && o.id !== decisionOpt.id)
                 return null;
               const isOwn = o.id === ownId;
-              // A decided card draws no "Something else" row; an own-words decision folds its options.
-              if (isOwn && decided && !ownDecided) return null;
+              // A decided card draws no "Something else" row; an own-words decision folds its options and the box above holds the words.
+              if (isOwn && decided) return null;
               const rec = ask.recommended?.optionId === o.id;
               const why = rec ? ask.recommended?.why : undefined;
               const whyId = why ? `${qid}-why` : undefined;
@@ -1803,9 +1868,22 @@ export function AskBlock({
         )}
         {decided && ask.answer && !risky && (
           // The client has no delivery fact for the decision notice to the asking agent, so no "was told" (#3797).
-          <p data-ask-decided-foot="" className={`m-0 ${TXT} ${MUTED}`}>
-            Decided {clockTime(ask.answer.at)}.
-          </p>
+          <div className="flex flex-wrap items-center gap-x-1">
+            <p data-ask-decided-foot="" className={`m-0 ${TXT} ${MUTED}`}>
+              Decided {clockTime(ask.answer.at)}.
+            </p>
+            {inFoot && !ownDecided && canAnswer && locked && !weighing && (
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto p-0"
+                onClick={() => setChanging(true)}
+              >
+                Change
+              </Button>
+            )}
+            {inFoot && addBlock}
+          </div>
         )}
         {ask.handoffs?.map((move) => (
           <div
@@ -1819,7 +1897,7 @@ export function AskBlock({
             {move.reason && <p>{move.reason}</p>}
           </div>
         ))}
-        {ask.canPass && !risky && (
+        {ask.canPass && !risky && !ownDecided && (
           <PassAsk
             key={ask.handoffs?.length ?? 0}
             artifactId={artifactId}
@@ -1852,28 +1930,31 @@ export function AskBlock({
           !isSendingAnswer(ask.answer) &&
           !answer.isPending && (
             <>
-              <p className={`${TXT} font-medium`} data-ask-answer="">
-                {answerWords && optionIdOf(ask.answer) === ownId
-                  ? ask.answer.by.me
-                    ? "You answered in your own words"
-                    : `${actor(ask.answer.by, "You")} answered in their own words`
-                  : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
-                · {versionDate(ask.answer.at)}
-                {ask.closed ? " · closed" : ""}
-                {canAnswer && locked && (
-                  <>
-                    {" · "}
-                    <Button
-                      size="xs"
-                      variant="link"
-                      className="h-auto p-0"
-                      onClick={() => setChanging(true)}
-                    >
-                      Change
-                    </Button>
-                  </>
+              {!(inFoot && !ownDecided) &&
+                !(ownDecided && !ask.answer.by.me) && (
+                  <p className={`${TXT} font-medium`} data-ask-answer="">
+                    {answerWords && optionIdOf(ask.answer) === ownId
+                      ? ask.answer.by.me
+                        ? "You answered in your own words"
+                        : `${actor(ask.answer.by, "You")} answered in their own words`
+                      : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
+                    · {versionDate(ask.answer.at)}
+                    {ask.closed ? " · closed" : ""}
+                    {canAnswer && locked && (
+                      <>
+                        {" · "}
+                        <Button
+                          size="xs"
+                          variant="link"
+                          className="h-auto p-0"
+                          onClick={() => setChanging(true)}
+                        >
+                          Change
+                        </Button>
+                      </>
+                    )}
+                  </p>
                 )}
-              </p>
               {ask.answer.verified === "passkey" && (
                 <span
                   data-ask-verified=""
@@ -1885,73 +1966,7 @@ export function AskBlock({
               )}
             </>
           )}
-        {ask.canAddToAnswer &&
-          ask.answer &&
-          locked &&
-          remaining > 0 &&
-          (addendum && addendum.at === ask.answer.at ? (
-            <form
-              className="flex flex-col gap-1"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!addendum.text.trim() || answer.isPending) return;
-                setErr(null);
-                answer.mutate(
-                  {
-                    thread: thread.id,
-                    comment: c.id,
-                    addToAnswer: addendum.at,
-                    ownWords: { text: addendum.text.trim() },
-                  },
-                  { onError: setErr, onSuccess: () => setAddendum(null) },
-                );
-              }}
-            >
-              <textarea
-                // biome-ignore lint/a11y/noAutofocus: the decider opened the field
-                autoFocus
-                aria-label="Add to your answer"
-                rows={3}
-                className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
-                maxLength={remaining}
-                value={addendum.text}
-                disabled={answer.isPending}
-                onChange={(e) =>
-                  setAddendum({ ...addendum, text: e.target.value })
-                }
-              />
-              <div className="flex gap-2">
-                <Button
-                  size="xs"
-                  type="submit"
-                  disabled={!addendum.text.trim() || answer.isPending}
-                >
-                  Add to my answer
-                </Button>
-                <Button
-                  size="xs"
-                  variant="link"
-                  type="button"
-                  disabled={answer.isPending}
-                  onClick={() => setAddendum(null)}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <Button
-              size="xs"
-              variant="link"
-              className="h-auto w-fit p-0"
-              disabled={sendingPick}
-              onClick={() =>
-                setAddendum({ at: ask.answer?.at ?? "", text: "" })
-              }
-            >
-              Add to your answer
-            </Button>
-          ))}
+        {!inFoot && addBlock}
         {asked.length > 0 && (
           <p
             data-ask-to=""

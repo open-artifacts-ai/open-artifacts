@@ -3676,8 +3676,8 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     const c = await open();
     await within(c).findByText(/You answered in your own words/);
     expect(
-      within(c).getByRole("button", { name: /Something else/ }),
-    ).toBeDisabled();
+      within(c).queryByRole("button", { name: /Something else/ }),
+    ).toBeNull();
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     fireEvent.click(within(c).getByRole("button", { name: /Something else/ }));
     const box = await within(c).findByPlaceholderText(
@@ -3725,7 +3725,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
   });
 
-  it("others see it with the person's name", async () => {
+  it("others see it with the person's name, in the green box", async () => {
     serveThreads(() => [
       askThread(
         {},
@@ -3742,10 +3742,107 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     ]);
     const c = await open();
+    await waitFor(() =>
+      expect(c.querySelector("[data-own-decided]")).toHaveTextContent(
+        "Something custom",
+      ),
+    );
+    expect(c.querySelector("[data-own-decided]")).toHaveTextContent(
+      "✓ Sam decided",
+    );
+    // The box says it; no second line.
+    expect(c.querySelector("[data-ask-answer]")).toBeNull();
+  });
+
+  it("a weigher sees the decider's own words in the box, with no Something else or Decide (#3797)", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          role: "weigh",
+          closed: true,
+          decider: { kind: "user", id: "sam", name: "Sam", me: false },
+          answer: {
+            by: { kind: "user", id: "sam", name: "Sam", me: false },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Ideas 1 + 3 + 5" },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    await waitFor(() =>
+      expect(c.querySelector("[data-own-decided]")).toHaveTextContent(
+        "Ideas 1 + 3 + 5",
+      ),
+    );
+    expect(c.querySelector("[data-own-decided]")).toHaveTextContent(
+      "Sam's own words, not one of the options.",
+    );
+    expect(c.querySelector("[data-ask-decider]")).toHaveTextContent(
+      "Sam decides",
+    );
     expect(
-      await within(c).findByText(/Sam answered in their own words/),
-    ).toBeInTheDocument();
-    expect(within(c).getByText("Something custom")).toBeInTheDocument();
+      within(c).queryByRole("button", { name: /Something else/ }),
+    ).toBeNull();
+    expect(within(c).queryByRole("button", { name: /Decide/ })).toBeNull();
+    expect(c.querySelector("[data-ask-decided-foot]")).not.toBeNull();
+  });
+
+  it("the decider who answered in their own words gets no Not mine to decide (#3797)", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          canPass: true,
+          canAddToAnswer: true,
+          answer: {
+            by: { kind: "user", id: "me", name: "Me", me: true },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "first words" },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    await within(c).findByText(/You answered in your own words/);
+    expect(
+      within(c).queryByRole("button", { name: "Not mine to decide" }),
+    ).toBeNull();
+  });
+
+  it("a team decision has one footer, not a second 'decided B' line, for every viewer (#3797)", async () => {
+    const decider = { kind: "user", id: "sam", name: "Sam", me: false };
+    for (const role of ["weigh", undefined, "decide"]) {
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            role,
+            closed: true,
+            decider,
+            answer: {
+              optionId: "b",
+              by: decider,
+              at: "2026-11-05T10:05:00Z",
+              typed: true,
+              yes: false,
+            },
+          },
+        ),
+      ]);
+      const c = await open();
+      await waitFor(() =>
+        expect(c.querySelector("[data-ask-decided-foot]")).not.toBeNull(),
+      );
+      expect(c.querySelector("[data-ask-answer]")).toBeNull();
+      expect(within(c).queryByText(/decided B/)).toBeNull();
+      cleanup();
+    }
   });
 
   it("the Decisions row leads with the words and says Own words", async () => {

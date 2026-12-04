@@ -34,7 +34,7 @@ for (const w of [1280, 390]) {
       await expect(card.locator("[data-ask-decided]")).toHaveCount(0);
       await expect(card.getByText("Reply to ask for a change")).toHaveCount(0);
       await expect(card.getByText(/B, B:/)).toHaveCount(0);
-      await expect(card.getByText(/weigh in$/)).toHaveCount(0);
+      await expect(card.getByText(/you can weigh in/)).toHaveCount(0);
       await expect(card.getByText(/Something else/)).toHaveCount(0);
       await expect(card.locator("[data-option]")).toHaveCount(2);
       // "✓ Maya Chen decided" sits on the chosen option, in its label row.
