@@ -258,7 +258,15 @@ export async function publish(
   ctx?: Ctx,
   mode: PublishMode = "any",
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
-  opts: { noCreator?: boolean } = {},
+  opts: {
+    noCreator?: boolean;
+    /**
+     * #1499: a create into this sealed folder (createSealedPage only; no API
+     * input reaches it). The insert re-checks that the folder is live, sealed
+     * and in the page's space.
+     */
+    sealedFolderId?: string;
+  } = {},
 ): Promise<PublishResult> {
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
@@ -517,9 +525,13 @@ export async function publish(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at, folder_id)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
+           }${
+             opts.sealedFolderId
+               ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'sealed')"
+               : ""
            }${guard}`,
         )
         .bind(
@@ -542,8 +554,10 @@ export async function publish(
           asDoc ? 1 : 0,
           now,
           now,
+          opts.sealedFolderId ?? null,
           ...(links ? [spaceId] : []),
           ...role.params,
+          ...(opts.sealedFolderId ? [opts.sealedFolderId, spaceId] : []),
           ...guardArgs,
         ),
     );
@@ -2694,7 +2708,7 @@ export async function softDelete(
       "delete from artifact_search where rowid = (select rowid from artifacts where id = ?)",
     ).bind(id),
     env.DB.prepare(
-      "update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null",
+      "update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null",
     ).bind(Date.now(), id),
     // Only when this call moved it to the trash (#824).
     audit(
@@ -2713,6 +2727,22 @@ export async function softDelete(
   ]);
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id);
+}
+
+const parentInTrash = () =>
+  new ApiError(
+    "parent_in_trash",
+    "Its folder is in the trash. Restore the folder first.",
+  );
+
+/** The artifact sits in a folder that is in the trash (#1499). */
+async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
+  return !!(await env.DB.prepare(
+    `select 1 from artifacts a join folders f on f.id = a.folder_id
+      where a.id = ? and f.deleted_at is not null`,
+  )
+    .bind(id)
+    .first());
 }
 
 /** Owner only, within LIMITS.softDeleteDays; re-indexes the current version. */
@@ -2738,13 +2768,20 @@ export async function undelete(
       (sp.deleted_at !== null || !featuresOf(env).includes("spaces"))
     )
       throw notFound();
+    // A page in a trashed folder comes back with the folder, never alone
+    // (#1499, invariant 5). A sealed page comes back only into its live
+    // sealed folder. The update below re-checks it.
+    if (await inTrashedFolder(env, id)) throw parentInTrash();
     const cutoff = Date.now() - LIMITS.softDeleteDays * DAY;
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
     const [r] = await env.DB.batch([
       env.DB.prepare(
-        "update artifacts set deleted_at = null, updated_at = ? where id = ? and deleted_at >= ?",
+        `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
+          where id = ? and deleted_at >= ?
+            and (folder_id is null or exists (select 1 from folders f
+              where f.id = artifacts.folder_id and f.deleted_at is null))`,
       ).bind(Date.now(), id, cutoff),
       // Only when this call restored it (#824).
       audit(
@@ -2760,7 +2797,10 @@ export async function undelete(
       ).bind(id),
       seedSearchStmt(env.DB, id),
     ]);
-    if (!r?.meta.changes) throw notFound();
+    if (!r?.meta.changes) {
+      if (await inTrashedFolder(env, id)) throw parentInTrash();
+      throw notFound();
+    }
     // thumb: every enqueue carries the thumbnail job, so text_indexed = 1
     // proves a non-pdf version's thumbnail job landed (sweepLostIndexJobs).
     await later(ctx, enqueueIndex(env, id, a.currentVersion, true));

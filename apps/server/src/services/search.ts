@@ -423,6 +423,16 @@ export const seedSearchStmt = (db: D1Database, id: string) =>
     )
     .bind(id);
 
+/**
+ * seedSearchStmt for every live artifact `a` matching `where` (SQL over the
+ * alias `a`): one statement, whatever the count (a folder restore, #1499).
+ */
+export const seedSearchWhereSql = (where: string): string =>
+  `insert into artifact_search (rowid, artifact_id, title, description, body)
+   select a.rowid, a.id, ${UNMARKED}, '' from artifacts a
+   where (${where}) and a.deleted_at is null
+     and not exists (select 1 from artifact_search s where s.rowid = a.rowid)`;
+
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
 export const syncTitleStmt = (env: Env, id: string) =>
   env.DB.prepare(
