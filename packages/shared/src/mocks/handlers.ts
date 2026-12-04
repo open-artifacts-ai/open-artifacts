@@ -576,6 +576,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             }
           : a,
       );
+    // #3823: a page shared with the signed-in person is already bound to the
+    // away role, so a member's Chat shows the stopped line (only the owner can
+    // bind a page, so a member cannot reach this state by clicking).
+    const shared = artifacts.find((x) => x.access !== "owner");
+    if (shared) chatBindings.set(shared.id, `role:${role.id}`);
   }
 
   if (opts.handoverAfter && busRoleProposals[0]) {
