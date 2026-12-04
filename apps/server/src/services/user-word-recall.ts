@@ -38,9 +38,11 @@ export const RECALL_PAUSE_KEY = "user_words_embed_paused_until";
 /** The meaning list gets about this long before the keyword list stands alone. */
 export const RECALL_BUDGET_MS = 1500;
 export const RECALL_TOP_K = 100;
-const BATCH = 32;
-const BATCHES_PER_TICK = 3;
-const MAX_CHARS = 2000;
+// The model's 8,192-token window may be shared by a whole batch, so keep each
+// batch well under it (16 x 1,600 chars is about 6,400 tokens).
+const BATCH = 16;
+const BATCHES_PER_TICK = 4;
+const MAX_CHARS = 1600;
 
 type Embedder = {
   run(
@@ -124,9 +126,12 @@ async function embed(env: Env, texts: string[]): Promise<number[][]> {
 
 export function documentText(
   guestQuestion: string | null,
-  guestText: string,
+  optionLabel: string | null,
+  guestText: string | null,
 ): string {
-  const body = guestQuestion ? `${guestQuestion}\n${guestText}` : guestText;
+  const body = [guestQuestion, optionLabel, guestText]
+    .filter((part): part is string => !!part)
+    .join("\n");
   return RECALL_DOCUMENT_PREFIX + body.slice(0, MAX_CHARS);
 }
 
@@ -151,8 +156,10 @@ type QueueRow = {
   comment_id: string;
   user_id: string;
   kind: string;
+  attempts: number;
   at: string | null;
   guest_question: string | null;
+  guest_option_label: string | null;
   guest_text: string | null;
   vector_id: string | null;
   vat: string | null;
@@ -161,13 +168,55 @@ type QueueRow = {
 const KEY_JOIN = (t: string) =>
   `${t}.artifact_id=q.artifact_id and ${t}.comment_id=q.comment_id and ${t}.user_id=q.user_id and ${t}.kind=q.kind`;
 
+/** A queue row that fails this many ticks in a row is dropped with a warning. */
+const MAX_ATTEMPTS = 3;
+
+class Paused extends Error {}
+
+/**
+ * Embed rows in one request. When a batch fails for a reason other than the
+ * daily allowance, retry one row at a time so a single bad text cannot block
+ * the rest. Rows that fail alone come back in `failed`.
+ */
+async function embedRows(
+  env: Env,
+  rows: QueueRow[],
+  now: number,
+): Promise<{ vectors: Map<QueueRow, number[]>; failed: QueueRow[] }> {
+  const text = (r: QueueRow) =>
+    documentText(r.guest_question, r.guest_option_label, r.guest_text);
+  const vectors = new Map<QueueRow, number[]>();
+  const failed: QueueRow[] = [];
+  const attempt = async (group: QueueRow[]) => {
+    try {
+      const out = await embed(env, group.map(text));
+      for (const [i, r] of group.entries()) vectors.set(r, out[i] as number[]);
+      return true;
+    } catch (e) {
+      if (isAllowanceError(e)) {
+        await pauseRecall(env, now);
+        logWarn("user_words_embed_paused", e, { why: "allowance" });
+        throw new Paused();
+      }
+      logWarn("user_words_embed_failed", e, { rows: group.length });
+      return false;
+    }
+  };
+  if (await attempt(rows)) return { vectors, failed };
+  if (rows.length === 1) return { vectors, failed: [...rows] };
+  for (const r of rows) if (!(await attempt([r]))) failed.push(r);
+  return { vectors, failed };
+}
+
 /**
  * The queue is filled by triggers on user_words (insert and delete, so a
  * rewrite, an edit, a deletion and an FK cascade all land here). Each tick
- * embeds the guest-masked text of changed rows, deletes the vectors of gone
- * ones, and skips rows whose stored vector is for the current user_words.at.
- * A quota or index write error pauses until the next 00:00 UTC; any other
- * error leaves the rows for the next tick. Never throws.
+ * deletes the vectors of gone rows first, then embeds the guest-masked text
+ * (question, option label, reason or own words) of changed rows, and skips
+ * rows whose stored vector is for the current user_words.at. A quota or
+ * index write error pauses until the next 00:00 UTC. A row whose text fails
+ * on its own is retried on later ticks and dropped after MAX_ATTEMPTS, so
+ * one bad row cannot block the queue. Never throws.
  */
 export async function embedUserWords(
   env: Env,
@@ -180,75 +229,16 @@ export async function embedUserWords(
     if ((await recallPausedUntil(env, now)) !== null) return;
     for (let n = 0; n < BATCHES_PER_TICK; n++) {
       const { results } = await env.DB.prepare(
-        `select q.artifact_id, q.comment_id, q.user_id, q.kind, w.at,
-          w.guest_question, w.guest_text, v.vector_id, v.at as vat
+        `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at,
+          w.guest_question, w.guest_option_label, w.guest_text, v.vector_id, v.at as vat
          from user_words_embed_queue q
          left join user_words w on ${KEY_JOIN("w")}
          left join user_word_vectors v on ${KEY_JOIN("v")}
+         order by q.attempts, q.artifact_id, q.comment_id, q.user_id, q.kind
          limit ${BATCH}`,
       ).all<QueueRow>();
       if (!results.length) return;
-      const stale = results.filter(
-        (r) => r.at !== null && r.guest_text !== null && r.vat !== r.at,
-      );
       const gone = results.filter((r) => r.at === null && r.vector_id);
-      if (stale.length) {
-        let vectors: number[][];
-        try {
-          vectors = await embed(
-            env,
-            stale.map((r) =>
-              documentText(r.guest_question, r.guest_text ?? ""),
-            ),
-          );
-        } catch (e) {
-          if (isAllowanceError(e)) {
-            await pauseRecall(env, now);
-            logWarn("user_words_embed_paused", e, { why: "allowance" });
-          } else logWarn("user_words_embed_failed", e);
-          return;
-        }
-        const ids = await Promise.all(
-          stale.map((r) =>
-            vectorId(r.artifact_id, r.comment_id, r.user_id, r.kind),
-          ),
-        );
-        try {
-          await index.upsert(
-            stale.map((r, i) => ({
-              id: ids[i] as string,
-              values: vectors[i] as number[],
-              metadata: {
-                u: r.user_id,
-                a: r.artifact_id,
-                t: Date.parse(r.at as string),
-                s: "word",
-              },
-            })),
-          );
-        } catch (e) {
-          await pauseRecall(env, now);
-          logWarn("user_words_embed_paused", e, { why: "index_write" });
-          return;
-        }
-        await env.DB.batch(
-          stale.map((r, i) =>
-            env.DB.prepare(
-              `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model)
-               values(?1,?2,?3,?4,?5,?6,?7)
-               on conflict(vector_id) do update set at=excluded.at, model=excluded.model`,
-            ).bind(
-              ids[i],
-              r.artifact_id,
-              r.comment_id,
-              r.user_id,
-              r.kind,
-              r.at,
-              RECALL_MODEL,
-            ),
-          ),
-        );
-      }
       if (gone.length) {
         try {
           await index.deleteByIds(gone.map((r) => r.vector_id as string));
@@ -265,17 +255,90 @@ export async function embedUserWords(
           ),
         );
       }
-      // Leave a row queued when it changed while we worked: the current at must
-      // still be the one we handled (empty when the entry is gone).
-      await env.DB.batch(
-        results.map((r) =>
-          env.DB.prepare(
-            `delete from user_words_embed_queue
-             where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4
-             and coalesce((select at from user_words w where w.artifact_id=?1 and w.comment_id=?2 and w.user_id=?3 and w.kind=?4),'')=?5`,
-          ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind, r.at ?? ""),
-        ),
+      const stale = results.filter(
+        (r) => r.at !== null && r.guest_text !== null && r.vat !== r.at,
       );
+      let failed: QueueRow[] = [];
+      if (stale.length) {
+        let embedded: Awaited<ReturnType<typeof embedRows>>;
+        try {
+          embedded = await embedRows(env, stale, now);
+        } catch (e) {
+          if (e instanceof Paused) return;
+          throw e;
+        }
+        failed = embedded.failed;
+        const ok = stale.filter((r) => embedded.vectors.has(r));
+        if (ok.length) {
+          const ids = await Promise.all(
+            ok.map((r) =>
+              vectorId(r.artifact_id, r.comment_id, r.user_id, r.kind),
+            ),
+          );
+          try {
+            await index.upsert(
+              ok.map((r, i) => ({
+                id: ids[i] as string,
+                values: embedded.vectors.get(r) as number[],
+                metadata: {
+                  u: r.user_id,
+                  a: r.artifact_id,
+                  t: Date.parse(r.at as string),
+                  s: "word",
+                },
+              })),
+            );
+          } catch (e) {
+            await pauseRecall(env, now);
+            logWarn("user_words_embed_paused", e, { why: "index_write" });
+            return;
+          }
+          await env.DB.batch(
+            ok.map((r, i) =>
+              env.DB.prepare(
+                `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model)
+                 values(?1,?2,?3,?4,?5,?6,?7)
+                 on conflict(vector_id) do update set at=excluded.at, model=excluded.model`,
+              ).bind(
+                ids[i],
+                r.artifact_id,
+                r.comment_id,
+                r.user_id,
+                r.kind,
+                r.at,
+                RECALL_MODEL,
+              ),
+            ),
+          );
+        }
+      }
+      const park = failed.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS);
+      for (const r of park)
+        logWarn("user_words_embed_dropped", undefined, {
+          artifactId: r.artifact_id,
+          commentId: r.comment_id,
+          kind: r.kind,
+          attempts: r.attempts + 1,
+        });
+      const retry = failed.filter((r) => !park.includes(r));
+      await env.DB.batch([
+        // Leave a row queued when it changed while we worked: the current at
+        // must still be the one we handled (empty when the entry is gone).
+        ...results
+          .filter((r) => !retry.includes(r))
+          .map((r) =>
+            env.DB.prepare(
+              `delete from user_words_embed_queue
+               where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4
+               and coalesce((select at from user_words w where w.artifact_id=?1 and w.comment_id=?2 and w.user_id=?3 and w.kind=?4),'')=?5`,
+            ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind, r.at ?? ""),
+          ),
+        ...retry.map((r) =>
+          env.DB.prepare(
+            "update user_words_embed_queue set attempts=attempts+1 where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4",
+          ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind),
+        ),
+      ]);
       if (results.length < BATCH) return;
     }
   } catch (e) {

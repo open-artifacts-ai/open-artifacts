@@ -78,6 +78,7 @@ afterEach(async () => {
   index.failQuery = null;
   index.hang = false;
   ai.failWith = null;
+  ai.failWhen = null;
   ai.hang = false;
   vi.useRealTimers();
   await env.DB.prepare("delete from settings where key=?")
@@ -288,6 +289,77 @@ describe("recall by meaning", () => {
     });
   });
 
+  it("4b: an edited answer with the same key drops its old vector before the drain (original answer re-check)", async () => {
+    const id = await pub();
+    const commentId = await say(owner, id, "bandaids on top of bandaids");
+    await drain();
+    const c = await client(owner);
+    expect(
+      (await find(c, { artifactId: id, q: "patching things" })).entries[0],
+    ).toMatchObject({ commentId });
+    const thread = await env.DB.prepare(
+      "select thread_id as t, at from user_words where artifact_id=? and comment_id=?",
+    )
+      .bind(id, commentId)
+      .first<{ t: string; at: string }>();
+    const e = await api(
+      app,
+      R.comment(id, thread?.t as string, commentId),
+      owner.cookie,
+      { method: "PATCH", body: { body: "saffron for the paella" } },
+    );
+    expect(e.status).toBe(200);
+    const row = await env.DB.prepare(
+      "select kind, at from user_words where artifact_id=? and comment_id=?",
+    )
+      .bind(id, commentId)
+      .first<{ kind: string; at: string }>();
+    // Same key, newer at: the stored vector is for the old words.
+    expect(row?.kind).toBe("typed_comment");
+    expect(row?.at).not.toBe(thread?.at);
+    const stale = await env.DB.prepare(
+      "select at from user_word_vectors where artifact_id=? and comment_id=?",
+    )
+      .bind(id, commentId)
+      .first<{ at: string }>();
+    expect(stale?.at).toBe(thread?.at);
+    expect(
+      (await find(c, { artifactId: id, q: "patching things" })).entries,
+    ).toEqual([]);
+    await drain();
+    expect(
+      (await find(c, { artifactId: id, q: "spices" })).entries[0],
+    ).toMatchObject({ commentId, text: "saffron for the paella" });
+  });
+
+  it("4c: the option label alone carries the meaning of a plain pick", async () => {
+    const id = await pub();
+    const c = await client(owner);
+    const r = await tool(c, "add_comment", {
+      id,
+      body: "Question",
+      ask: {
+        question: "What do we do?",
+        options: [
+          { id: "fix", label: "Bandaid fix" },
+          { id: "redo", label: "Full rewrite" },
+        ],
+        recommended: { optionId: "redo", why: "Cleaner" },
+        to: [{ key: "me" }],
+      },
+    });
+    const row = r.structuredContent as { threadId: string; commentId: string };
+    await decide(id, row, { optionId: "fix" });
+    await drain();
+    expect(ai.documents().at(-1)).toContain("Bandaid fix");
+    const found = await find(c, { artifactId: id, q: "patching things" });
+    expect(found.recall).toBe("hybrid");
+    expect(found.entries[0]).toMatchObject({
+      kind: "decision",
+      optionLabel: "Bandaid fix",
+    });
+  });
+
   it("5/6: yes is true only for the asking agent; a close match and a sign-off vote never make it true", async () => {
     const id = await pub();
     const asker = await client(owner);
@@ -392,7 +464,8 @@ describe("keyword fallback", () => {
   it("9: no bindings means keyword mode, same entries as before", async () => {
     const id = await pub();
     await say(owner, id, "bandaids on top of bandaids");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Not having the bindings is normal on self-host: an info line, not a warning.
+    const warn = vi.spyOn(console, "log").mockImplementation(() => {});
     const keyword = await find(await client(owner, E), {
       artifactId: id,
       q: "bandaids",
@@ -412,6 +485,21 @@ describe("keyword fallback", () => {
     const plain = await find(await client(owner, E), { artifactId: id });
     expect(plain.recall).toBeUndefined();
     warn.mockRestore();
+  });
+
+  it("9b: the keyword list ranks by matched terms, then newest, and a natural question still finds words", async () => {
+    const id = await pub();
+    const both = await say(owner, id, "bandaids and saffron");
+    const one = await say(owner, id, "only bandaids");
+    await say(owner, id, "nothing relevant");
+    const c = await client(owner, E);
+    const r = await find(c, { artifactId: id, q: "bandaids saffron" });
+    expect(r.entries.map((e) => e.commentId)).toEqual([both, one]);
+    const nat = await find(c, {
+      artifactId: id,
+      q: "what did we decide about bandaids",
+    });
+    expect(nat.entries.map((e) => e.commentId)).toEqual([one, both]);
   });
 
   it("10: an AI error falls back to keywords; a quota error pauses until 00:00 UTC", async () => {
@@ -660,6 +748,32 @@ describe("the drain", () => {
       .run();
     await drain();
     expect(await queued()).toBe(0);
+    warn.mockRestore();
+  });
+
+  it("one bad row cannot block the queue: it is retried alone, then dropped, and its neighbours embed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const id = await pub();
+    await say(owner, id, "poison words that the model rejects");
+    const good = await say(owner, id, "bandaids on top of bandaids");
+    ai.failWhen = (t) => t.includes("poison");
+    await drain();
+    const c = await client(owner);
+    expect(
+      (await find(c, { artifactId: id, q: "patching things" })).recall,
+    ).toBe("hybrid");
+    expect(
+      (await find(c, { artifactId: id, q: "patching things" })).entries[0],
+    ).toMatchObject({ commentId: good });
+    expect(await queued()).toBe(1);
+    await drain();
+    await drain();
+    expect(await queued()).toBe(0);
+    expect(
+      warn.mock.calls.some((a) =>
+        String(a[0]).includes("user_words_embed_dropped"),
+      ),
+    ).toBe(true);
     warn.mockRestore();
   });
 

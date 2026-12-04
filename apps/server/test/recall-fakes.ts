@@ -68,11 +68,15 @@ export function fakeAi() {
     calls,
     /** Throw this from the next and every later call until cleared. */
     failWith: null as Error | null,
+    /** Reject any request that holds a text this matches (one bad row). */
+    failWhen: null as ((text: string) => boolean) | null,
     /** A call that never settles, for the time budget. */
     hang: false,
     async run(model: string, body: { input: string[]; dimensions: number }) {
       calls.push({ model, input: body.input, dimensions: body.dimensions });
       if (ai.failWith) throw ai.failWith;
+      if (ai.failWhen && body.input.some(ai.failWhen))
+        throw new Error("input rejected");
       if (ai.hang) return new Promise<never>(() => {});
       if (model !== RECALL_MODEL) throw new Error(`unexpected model ${model}`);
       return {

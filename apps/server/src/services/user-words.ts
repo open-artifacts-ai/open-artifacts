@@ -6,7 +6,7 @@ import { isGuestRole } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { logWarn } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
@@ -56,6 +56,26 @@ export async function backfillUserWords(env: Env, marker: string) {
       .bind(marker)
       .run();
   }
+}
+
+/**
+ * The keyword list for a ranked query: entries that match at least one term
+ * (the last term also as a prefix), best first by how many terms match, then
+ * newest. `score` counts matched terms.
+ */
+function keywordScore(query: string, guest: boolean) {
+  const terms = keywords(query).slice(0, 16);
+  if (!terms.length) throw new ApiError("bad_request", "q needs a keyword.");
+  return sql.join(
+    terms.map((term, index) => {
+      const match =
+        index === terms.length - 1
+          ? sql`k.term glob ${term + "*"}`
+          : sql`k.term=${term}`;
+      return sql`(exists (select 1 from user_words_search k where k.entry_id=w.id and k.guest=${Number(guest)} and ${match}))`;
+    }),
+    sql` + `,
+  );
 }
 
 function keywordFilter(query: string, guest: boolean) {
@@ -283,12 +303,10 @@ async function rankedHits(
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
   const scope = wordScope(caller, i);
-  const keywordScope = {
-    ...scope,
-    filters: [...scope.filters, keywordFilter(i.q, scope.guest)],
-  };
-  const keyword = await selectHits(env, keywordScope, {
-    order: NEWEST,
+  const score = keywordScore(i.q, scope.guest);
+  const keyword = await selectHits(env, scope, {
+    where: sql`(${score}) > 0`,
+    order: sql`(${score}) desc, ${NEWEST}`,
     limit: MAX_RANKED,
   });
   let mode: "hybrid" | "keyword" = "keyword";
@@ -307,9 +325,9 @@ async function rankedHits(
       logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
     }
   } else if (reason === "paused") {
-    logWarn("user_words_recall_fallback", undefined, { reason: "paused" });
+    logInfo("user_words_recall_fallback", { reason: "paused" });
   } else {
-    logWarn("user_words_recall_fallback", undefined, { reason: "unbound" });
+    logInfo("user_words_recall_fallback", { reason: "unbound" });
   }
   const fused = fuseRanks([keyword, meaning]).slice(0, MAX_RANKED);
   const page = fused.slice(offset, offset + limit);
