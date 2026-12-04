@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROTOCOL_VERSION } from "@oa/shared";
-import { expect, type Page, test } from "@playwright/test";
+import { devices, expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, an image or a pdf under ?mock=pins
 const DIST = join(process.cwd(), "../../packages/runtime/dist");
@@ -549,3 +549,167 @@ for (const width of [1280, 390]) {
     await expect(frame.locator(".pin")).toHaveCount(1);
   });
 }
+
+for (const size of [
+  { width: 1280, device: undefined },
+  { width: 390, device: devices["iPhone 13"] },
+  { width: 820, device: devices["iPad (gen 7)"] },
+]) {
+  test.describe(`HTML selection at ${size.width}px`, () => {
+    test.use({
+      hasTouch: !!size.device,
+      isMobile: !!size.device,
+      deviceScaleFactor: size.device?.deviceScaleFactor ?? 1,
+      userAgent: size.device?.userAgent,
+    });
+    for (const theme of ["light", "dark"] as const) {
+      test(`selection controls clear the selected line in ${theme}`, {
+        tag: "@smoke",
+      }, async ({ page }) => {
+        await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
+        const frame = await open(
+          page,
+          "html",
+          size.width,
+          theme,
+          () =>
+            `<meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:${theme};background:Canvas;color:CanvasText;font:16px system-ui}body{background:Canvas!important;min-height:180vh}article{padding:24px;max-width:38em}p{position:absolute;right:16px;bottom:18px;margin:0}</style><article><h1>Review notes</h1><div>Select the closing line to leave a comment.</div></article><p>Review the selected paragraph</p>`,
+        );
+        const entry = page.getByRole("button", {
+          name: "Comment on an element",
+        });
+        await expect(entry).toBeVisible();
+        if (size.device)
+          await page.setViewportSize({
+            width: size.width,
+            height: size.width === 390 ? 844 : 1180,
+          });
+        const line = frame.locator("p");
+        const bubble = frame.getByRole("button", {
+          name: "Comment",
+          exact: true,
+        });
+        const bar = page
+          .locator("[data-oa-keep-selection] button")
+          .filter({ hasText: "Comment on selection" });
+        for (const position of ["bottom", "zoomed", "top"] as const) {
+          await line.evaluate((el, pos) => {
+            el.style.top = pos === "top" ? "2px" : "auto";
+            el.style.bottom = pos === "top" ? "auto" : "18px";
+            document.documentElement.style.zoom =
+              pos === "bottom" ? "1" : "1.5";
+            getSelection()?.selectAllChildren(el);
+            document.dispatchEvent(new Event("selectionchange"));
+          }, position);
+          if (size.device) {
+            await expect(bar).toBeVisible();
+            await expect(bubble).toHaveCount(0);
+            if (position === "bottom") {
+              await expect
+                .poll(async () => {
+                  const [selected, action] = await Promise.all([
+                    line.boundingBox(),
+                    bar.boundingBox(),
+                  ]);
+                  return (
+                    !!selected &&
+                    !!action &&
+                    selected.y + selected.height < action.y
+                  );
+                })
+                .toBe(true);
+            }
+          } else {
+            await expect(bubble).toBeVisible();
+            await expect(bubble.locator("svg")).toBeVisible();
+            await expect
+              .poll(() =>
+                bubble.evaluate((el) => {
+                  const range = getSelection()
+                    ?.getRangeAt(0)
+                    .getBoundingClientRect();
+                  if (!range) return null;
+                  const pill = el.getBoundingClientRect();
+                  const below = el.classList.contains("below");
+                  const pointer = getComputedStyle(el, "::after");
+                  return {
+                    below,
+                    centered:
+                      Math.abs(
+                        (range.left + range.right - pill.left - pill.right) / 2,
+                      ) < 2,
+                    radius: getComputedStyle(el).borderRadius,
+                    pointerSize: pointer.width,
+                    clear:
+                      (below
+                        ? pill.top - range.bottom
+                        : range.top - pill.bottom) > 5,
+                  };
+                }),
+              )
+              .toEqual({
+                below: position === "top",
+                centered: true,
+                radius: "9px",
+                pointerSize: "10px",
+                clear: true,
+              });
+          }
+          await expect(entry).toBeHidden();
+          if (position === "bottom") {
+            const name = `selection-${size.width}-${theme}.png`;
+            if (OUT) mkdirSync(OUT, { recursive: true });
+            await test.info().attach(name, {
+              body: await page.screenshot({
+                path: OUT ? join(OUT, name) : undefined,
+                animations: "disabled",
+              }),
+              contentType: "image/png",
+            });
+          }
+        }
+        await line.evaluate(() => getSelection()?.removeAllRanges());
+        await expect(entry).toBeVisible();
+      });
+    }
+  });
+}
+
+test("a visible bubble moves with the selection before the next paint at 150% zoom", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
+  const frame = await open(
+    page,
+    "html",
+    1280,
+    "dark",
+    () =>
+      "<style>html{font:16px/1.6 system-ui;color-scheme:dark}article{padding:24px;max-width:38em}</style><article><h1>Review notes</h1><p>Your agents put their work in an artifact. Your team reads it, comments and decides, right where the work is. Works with Claude, Codex, Gemini and any agent that can publish a page.</p></article>",
+  );
+  await expect(
+    page.getByRole("button", { name: "Comment on an element" }),
+  ).toBeVisible();
+  await frame
+    .locator("h1")
+    .evaluate((el) => getSelection()?.selectAllChildren(el));
+  const bubble = frame.getByRole("button", { name: "Comment", exact: true });
+  await expect(bubble).toHaveClass(/below/);
+  const gap = await bubble.evaluate((el) => {
+    document.documentElement.style.zoom = "1.5";
+    const text = document.querySelector("p")?.firstChild;
+    const selection = getSelection();
+    if (!text || !selection) throw new Error("Missing selectable paragraph");
+    const range = document.createRange();
+    range.setStart(text, 5);
+    range.setEnd(text, 150);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    // Read in the same event turn: polling would miss the stale heading position.
+    return (
+      range.getBoundingClientRect().top - el.getBoundingClientRect().bottom
+    );
+  });
+  expect(gap).toBeCloseTo(15, 0);
+});
