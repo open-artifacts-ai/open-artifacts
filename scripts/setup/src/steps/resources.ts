@@ -13,6 +13,8 @@ export const names = (name: string) => ({
   d1: name,
   r2: name,
   kv: `${name}-oauth`,
+  /** Recall by meaning: one index per install, model and dimensions in the name (they are fixed for an index). */
+  recall: `${name}-recall-eg2-256`,
 });
 
 async function find(ctx: Ctx, accountId: string) {
@@ -76,6 +78,25 @@ export function applyTunables(
   return `${JSON.stringify(cfg, null, 2)}\n`;
 }
 
+/**
+ * A line filter that drops each line matching `start` when `off`, and, when
+ * that line opens a multi-line array (the formatter wraps long ones), every
+ * line up to its closing bracket.
+ */
+function dropBlocks(off: boolean, start: RegExp) {
+  let open = false;
+  return (l: string) => {
+    if (!off) return true;
+    if (open) {
+      open = !/^\s*\],?\s*$/.test(l);
+      return false;
+    }
+    if (!start.test(l)) return true;
+    open = /\[\s*$/.test(l);
+    return false;
+  };
+}
+
 /** Fills `{{KEY}}` with JSON-escaped values, then asserts the result is valid production config. */
 export function renderConfig(
   template: string,
@@ -84,6 +105,7 @@ export function renderConfig(
   email = false,
   plan: "free" | "paid" = "free",
   tunables: Record<string, string> = {},
+  recall = false,
 ): string {
   // The server answers these two hosts only (no any-host fallback), so a
   // template naming them must get a pair it can serve. A missing value is
@@ -105,6 +127,7 @@ export function renderConfig(
     .split("\n")
     .filter((l) => browser || !/^\s*"(browser|SERVER_THUMBNAILS)":/.test(l))
     .filter((l) => email || !/^\s*"(send_email|EMAIL_FROM)":/.test(l))
+    .filter(dropBlocks(!recall, /^\s*"(ai|vectorize)":/))
     .join("\n")
     .replace(/^(\s*"PLAN":\s*)"[^"\n]*"/m, `$1"${plan}"`)
     .replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
@@ -135,6 +158,7 @@ const configVars = (s: State, ctx: Ctx) => ({
   // Filled by the `access` step (B16-2); B16-3's deploy refuses them empty.
   ACCESS_TEAM_DOMAIN: s.teamDomain ?? "",
   ACCESS_CLIENT_ID: s.accessClientId ?? "",
+  RECALL_INDEX: names(ctx.opts.name).recall,
   EMAIL_FROM: ctx.opts.email ? `noreply@${ctx.opts.emailDomain}` : undefined,
 });
 
@@ -164,6 +188,7 @@ export function renderedConfig(state: State, ctx: Ctx): string {
       // The template has no sign-in vars: only set ones are added.
       ...(ctx.signin && setOnly(ctx.signin)),
     },
+    ctx.opts.recall,
   );
 }
 
