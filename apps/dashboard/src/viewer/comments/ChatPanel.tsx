@@ -158,11 +158,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         ))}
       </div>
       {!comments.guest && !comments.outsider && !comments.capped && (
-        <ChatComposer
-          artifactId={id}
-          agent={conversation.agent}
-          say={say}
-        />
+        <ChatComposer artifactId={id} agent={conversation.agent} say={say} />
       )}
     </div>
   );
