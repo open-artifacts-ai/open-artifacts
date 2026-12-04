@@ -247,7 +247,7 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       picks: [{ by: priya, at: at(30), typed: true, ownWords: { text: LONG } }],
     }),
     build(
-      13,
+      23,
       "Long name, weigher decided in own words: which pricing table?",
       agent("Maya"),
       {
@@ -266,7 +266,7 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
         ],
       },
     ),
-    build(14, "Long name, open: which pricing table?", agent("Maya"), {
+    build(24, "Long name, open: which pricing table?", agent("Maya"), {
       to: [maya, maria, me],
       decider: maya,
       role: "weigh",
@@ -280,7 +280,7 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       ],
     }),
     build(
-      15,
+      25,
       "Long name, picked an option, open: which pricing table?",
       agent("Maya"),
       {
@@ -291,7 +291,7 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       },
     ),
     build(
-      16,
+      26,
       "Long name, picked an option, decided: which pricing table?",
       agent("Maya"),
       {

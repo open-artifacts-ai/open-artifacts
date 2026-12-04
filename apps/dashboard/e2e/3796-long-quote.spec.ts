@@ -155,7 +155,7 @@ for (const w of [390, 1280]) {
         if (c.decided) await expect(author).toContainText("weighed in");
         if (c.typed) {
           await expect(
-            card.locator("[data-own-words-text]").first(),
+            card.locator("[data-own-words-row] [data-own-words-text]"),
           ).toContainText("Two columns");
         }
         const cb = await card.boundingBox();
@@ -165,8 +165,7 @@ for (const w of [390, 1280]) {
         expect(ab.x).toBeGreaterThanOrEqual(cb.x - 0.5);
         if (c.typed) {
           const qb = await card
-            .locator("[data-own-words-text]")
-            .first()
+            .locator("[data-own-words-row] [data-own-words-text]")
             .boundingBox();
           if (!qb) throw new Error("no quote box");
           expect(qb.x + qb.width).toBeLessThanOrEqual(cb.x + cb.width + 0.5);
@@ -182,6 +181,7 @@ for (const w of [390, 1280]) {
           OUT &&
           ((w === 390 && theme === "dark") || (w === 1280 && theme === "light"))
         ) {
+          await author.scrollIntoViewIfNeeded();
           await page.screenshot({
             path: `${OUT}/long-name-${c.name.replace(/\W+/g, "-")}-${w}-${theme}.png`,
           });
