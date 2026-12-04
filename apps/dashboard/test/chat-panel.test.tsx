@@ -98,7 +98,12 @@ it("lists each live agent once and leaves out gone sessions in the agent picker"
       HttpResponse.json({ ...artifact, chat: true, access: "owner" }),
     ),
     http.get(`*${R.chat(artifact.id)}`, () =>
-      HttpResponse.json({ agent: null, answering: false, messages: [] }),
+      HttpResponse.json({
+        agent: null,
+        answering: false,
+        unread: null,
+        messages: [],
+      }),
     ),
     http.get(`*${R.busAgents}`, () =>
       HttpResponse.json({

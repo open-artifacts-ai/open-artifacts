@@ -141,6 +141,92 @@ describe("#3822: a chat message the agent never reads", () => {
     }
   });
 
+  it("keeps the owner's warning while only another person or a page event is answered, on a pinned clock", async () => {
+    const owner = await member();
+    const guest = await member();
+    const mach = await machine("Chat 3822 pinned", owner.userId);
+    const d = await daemon(mach.token);
+    d.send({
+      ...hello(),
+      caps: [BUS_CAPS.link, BUS_CAPS.follow, BUS_CAPS.noticeMeta],
+    } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    d.send(up("open", "publisher", "Coach", ns("chat3822pin")));
+    await waitFor(d, "agent_ok");
+    const proof = `${crypto.randomUUID().replaceAll("-", "")}abcdefghijk`;
+    d.send({
+      v: 1,
+      type: "link_bind",
+      id: "bind",
+      agent_ref: "publisher",
+      hash: await sha256Hex(proof),
+    });
+    await waitFor(d, "link_bound");
+    const client = await connect(
+      (await createPat(e, owner.userId, "Pinned")).token,
+      { headers: { [LINK_PROOF_HEADER]: proof } },
+    );
+    try {
+      const pub = await tool(client, "publish_artifact", {
+        title: "Pinned",
+        format: "markdown",
+        content: "# Pinned",
+      });
+      const id = String(pub.structuredContent?.id);
+      const page = { id, chat: 1, comments: 1 };
+      const T0 = 1_800_000_000_000;
+      const late = T0 + UNREAD_AFTER_MS + 1000;
+      let seq = 0;
+      const add = async (
+        key: string,
+        kind: "user" | "agent" | "page",
+        ref: string | null,
+        extra: { inReplyTo?: string; notice?: string } = {},
+      ) => {
+        seq += 1;
+        await e.DB.prepare(
+          `insert into chat_messages
+          (id, artifact_id, seq, author_kind, author_ref, author_name, text, in_reply_to, notice_outcome, created_at)
+          values (?, ?, ?, ?, ?, 'n', 't', ?, ?, ?)`,
+        )
+          .bind(
+            `${id}-${key}`,
+            id,
+            seq,
+            kind,
+            ref,
+            extra.inReplyTo ? `${id}-${extra.inReplyTo}` : null,
+            extra.notice ?? null,
+            T0 + seq,
+          )
+          .run();
+      };
+      const unread = async () =>
+        (await listChat(e, page, undefined, late)).unread;
+
+      // (a) A member's message after the overdue owner message changes nothing.
+      await add("owner1", "user", owner.userId, { notice: "delivered" });
+      expect(await unread()).toMatchObject({ messageId: `${id}-owner1` });
+      await add("guest1", "user", guest.userId);
+      expect(await unread()).toMatchObject({ messageId: `${id}-owner1` });
+
+      // (b) An agent reply to a page event does not answer the owner message.
+      await add("event1", "page", null);
+      await add("agent1", "agent", "agent-id", { inReplyTo: "event1" });
+      expect(await unread()).toMatchObject({ messageId: `${id}-owner1` });
+
+      // (c) A reply to the owner message clears it.
+      await add("agent2", "agent", "agent-id", { inReplyTo: "owner1" });
+      expect(await unread()).toBeNull();
+
+      // The newest eligible owner message is reported when an older one is answered.
+      await add("owner2", "user", owner.userId, { notice: "delivered" });
+      expect(await unread()).toMatchObject({ messageId: `${id}-owner2` });
+    } finally {
+      await close(client);
+    }
+  });
+
   it("advertises no tools list_changed push, as the server is stateless", async () => {
     const owner = await member();
     const client = await connect(
