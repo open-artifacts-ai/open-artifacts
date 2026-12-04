@@ -151,10 +151,27 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: inherit;
+  /* The mock's span is the placeholder, in --mut; typed words read as text. */
+  color: var(--oa-chat-fg);
   font: inherit;
   padding: 0;
   resize: none;
+}
+.oa-chat .inp input::placeholder,
+.oa-chat .inp textarea::placeholder {
+  color: var(--oa-chat-mut);
+  opacity: 1;
+}
+/* The field has no outline of its own, so the bar shows the product's focus
+   ring (the mock is static and draws no focus state). */
+.oa-chat .inp:has(:focus-visible) {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.oa-chat .ico:focus-visible,
+.oa-chat .btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
 }
 
 .oa-chat .ico {
