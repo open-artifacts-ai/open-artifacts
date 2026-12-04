@@ -3,9 +3,11 @@ import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
+import { JSON_BODY_MAX, readCappedAhead } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, resolveSession } from "../http/middleware.js";
 import { MEMORY_GUARD_ROUTES, memoryTargets } from "../mcp/memory-guard.js";
+import { utf8Decoder } from "../util/text.js";
 import {
   accessLevel,
   authorize,
@@ -272,14 +274,24 @@ export const enforcePolicy = (
             .filter((x) => x.startsWith("param."))
             .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
         );
-        const body = entry.targets.some((x) => x.startsWith("body."))
-          ? // A clone: the handlers read the raw body stream themselves
-            // (readCapped), so c.req.json() here would lock it.
-            ((await c.req.raw
-              .clone()
-              .json()
-              .catch(() => null)) as Record<string, unknown> | null)
-          : null;
+        // One bounded read with the handlers' own cap, shared with them
+        // (readCapped answers from it); over the cap or not JSON: no body
+        // targets, and the handler gives its own 413 or 400.
+        let body: Record<string, unknown> | null = null;
+        if (entry.targets.some((x) => x.startsWith("body."))) {
+          const buf = await readCappedAhead(c, JSON_BODY_MAX);
+          if (buf) {
+            try {
+              const j: unknown = JSON.parse(utf8Decoder.decode(buf));
+              body =
+                j && typeof j === "object"
+                  ? (j as Record<string, unknown>)
+                  : null;
+            } catch {
+              // Not JSON: the handler answers its own 400.
+            }
+          }
+        }
         const ids = memoryTargets("route", key, { params, body });
         if (ids.length)
           await refuseMemoryWrite(c.env, c.var.user?.id ?? null, ids);

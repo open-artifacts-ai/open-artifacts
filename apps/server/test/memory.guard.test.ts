@@ -20,7 +20,7 @@ import {
   makeFolder,
 } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, errOf, fetchAndWait, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -397,6 +397,143 @@ describe("REST", () => {
       { waitUntil() {}, passThroughOnException() {} } as never,
     );
     expect(r.status).toBe(400);
+    expect((await errOf(r)).code).not.toBe("memory_folder");
+  });
+});
+
+// Review of #3888: the guard reads a body-target route's body once, with the
+// route's own cap, and shares it with the handler.
+describe("REST body targets: one bounded read", () => {
+  const CAP = 32 * 1024;
+  const slotPath = () => R.askSlot(own2, "bounded");
+  const slotBody = (home: string) => ({
+    homeArtifactId: home,
+    threadId: THREAD,
+    commentId: "c",
+  });
+  const raw = (
+    path: string,
+    pat: string,
+    method: string,
+    body: BodyInit,
+    headers: Record<string, string> = {},
+  ) =>
+    fetchAndWait(
+      app,
+      new Request(`http://app.localhost${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${pat}`,
+          "x-oa-request": "1",
+          "content-type": "application/json",
+          ...headers,
+        },
+        body,
+        // @ts-expect-error workerd and Node need it for a stream body
+        duplex: "half",
+      }),
+    );
+  /** A stream of `n` 1 KiB chunks, counting how many were pulled. */
+  const stream = (n: number) => {
+    const state = { pulled: 0 };
+    const body = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (state.pulled >= n) return ctl.close();
+        state.pulled++;
+        ctl.enqueue(new Uint8Array(1024).fill(32));
+      },
+    });
+    return { body, state };
+  };
+  const slotRows = async () =>
+    (
+      await E.DB.prepare(
+        "select count(*) n from artifact_ask_slots where artifact_id in (?, ?)",
+      )
+        .bind(own2, mem)
+        .first<{ n: number }>()
+    )?.n;
+  const versionOf = async (id: string) =>
+    (
+      await E.DB.prepare("select updated_at u from artifacts where id = ?")
+        .bind(id)
+        .first<{ u: number }>()
+    )?.u;
+
+  it("a stream with no Content-Length over the cap gets the route's 413, read only up to the cap", async () => {
+    const { body, state } = stream(4096); // 4 MiB offered
+    const r = await raw(slotPath(), ownerPat, "PUT", body);
+    expect(r.status).toBe(413);
+    expect((await errOf(r)).code).toBe("too_large");
+    // The guard stopped at the cap (plus a chunk or two of read-ahead).
+    expect(state.pulled).toBeLessThan(CAP / 1024 + 8);
+    expect(await slotRows()).toBe(0);
+  });
+
+  it("an oversized declared length is 413 for each body-target route", async () => {
+    const big = JSON.stringify({ pad: "x".repeat(CAP + 1) });
+    for (const [m, p] of [
+      ["PUT", slotPath()],
+      ["POST", R.uploads],
+    ] as const) {
+      const r = await raw(p, ownerPat, m, big);
+      expect(r.status, p).toBe(413);
+    }
+  });
+
+  it("malformed JSON keeps the route's 400", async () => {
+    for (const [m, p] of [
+      ["PUT", slotPath()],
+      ["POST", R.uploads],
+    ] as const) {
+      const r = await raw(p, ownerPat, m, "{nope");
+      expect(r.status, p).toBe(400);
+      expect((await errOf(r)).code, p).toBe("bad_request");
+    }
+  });
+
+  it("alternate encodings: a form body is the route's 400; JSON under another content type is read and guarded", async () => {
+    const form = new URLSearchParams({ homeArtifactId: mem }).toString();
+    const f = await raw(slotPath(), ownerPat, "PUT", form, {
+      "content-type": "application/x-www-form-urlencoded",
+    });
+    expect(f.status).toBe(400);
+    const text = JSON.stringify(slotBody(mem));
+    for (const type of ["text/plain", "application/vnd.api+json"]) {
+      const r = await raw(slotPath(), ownerPat, "PUT", text, {
+        "content-type": type,
+      });
+      expect(r.status, type).toBe(403);
+      expect((await errOf(r)).code, type).toBe("memory_folder");
+    }
+    expect(await slotRows()).toBe(0);
+  });
+
+  it("a refusal leaves the primary and the secondary target unchanged", async () => {
+    const before = [await versionOf(own2), await versionOf(mem)];
+    const r = await api(app, slotPath(), ownerPat, {
+      method: "PUT",
+      body: slotBody(mem),
+    });
+    expect(r.status).toBe(403);
+    expect((await errOf(r)).code).toBe("memory_folder");
+    expect([await versionOf(own2), await versionOf(mem)]).toEqual(before);
+    expect(await slotRows()).toBe(0);
+  });
+
+  it("a valid request's body is still read by the handler: an ordinary upload is created", async () => {
+    const r = await api(app, R.uploads, ownerPat, {
+      method: "POST",
+      body: { artifactId: own2, path: "a.txt", size: 1 },
+    });
+    expect(r.status).toBe(201);
+  });
+
+  it("a stranger still gets the route's own answer for a body target, with the body shared", async () => {
+    const r = await api(app, slotPath(), strangerPat, {
+      method: "PUT",
+      body: slotBody(mem),
+    });
     expect((await errOf(r)).code).not.toBe("memory_folder");
   });
 });
