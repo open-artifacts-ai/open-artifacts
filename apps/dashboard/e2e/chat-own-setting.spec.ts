@@ -98,3 +98,59 @@ test("creating with comments off and chat omitted: chat_off", async ({
     code: "chat_off",
   });
 });
+
+// A repeated comments-off update keeps chat following comments.
+test("a repeated comments-off update keeps chat following comments", async ({
+  page,
+}) => {
+  await page.goto("/?mock=bus");
+  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  const out = await page.evaluate(async () => {
+    const h = { "Content-Type": "application/json", "X-OA-Request": "1" };
+    const make = async () =>
+      (
+        await (
+          await fetch("/api/v1/artifacts", {
+            method: "POST",
+            headers: h,
+            body: JSON.stringify({
+              title: "n",
+              format: "html",
+              content: "x",
+              comments: "off",
+            }),
+          })
+        ).json()
+      ).id as string;
+    const patch = (id: string, comments: string) =>
+      fetch(`/api/v1/artifacts/${id}`, {
+        method: "PATCH",
+        headers: h,
+        body: JSON.stringify({ comments }),
+      });
+    const control = await make();
+    const again = await make();
+    await patch(again, "off");
+    const res: Record<string, unknown> = {};
+    for (const [k, id] of [
+      ["control", control],
+      ["again", again],
+    ] as const) {
+      await patch(id, "everyone");
+      const summary = await (await fetch(`/api/v1/artifacts/${id}`)).json();
+      const chat = await fetch(`/api/v1/artifacts/${id}/chat`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({ text: "hi" }),
+      });
+      res[k] = {
+        comments: summary.comments,
+        chat: summary.chat,
+        post: chat.status,
+      };
+    }
+    return res;
+  });
+  const same = { comments: true, chat: true, post: 201 };
+  expect(out).toEqual({ control: same, again: same });
+});

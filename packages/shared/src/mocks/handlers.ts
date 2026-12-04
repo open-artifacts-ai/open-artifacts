@@ -816,8 +816,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     const cs = commentsSettingOf(input.comments);
     // The pin is for turning comments off on an existing page; a new page
     // with chat unset follows its comments setting.
-    if (!creating && cs.comments === false && input.chat === undefined)
-      a.chat ??= a.comments !== false;
+    // Only on an on-to-off change: an off-to-off update keeps following.
+    if (
+      !creating &&
+      cs.comments === false &&
+      input.chat === undefined &&
+      a.comments !== false
+    )
+      a.chat ??= true;
     if (cs.comments !== undefined) a.comments = cs.comments;
     if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
@@ -1665,8 +1671,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
         // #3828: turning comments off keeps a following chat (and its history) on.
-        if (rest.comments === false && rest.chat === undefined)
-          rest.chat = a.chat ?? a.comments !== false;
+        // Only on an on-to-off change: an off-to-off update keeps following.
+        if (
+          rest.comments === false &&
+          rest.chat === undefined &&
+          a.comments !== false
+        )
+          rest.chat = a.chat ?? true;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;

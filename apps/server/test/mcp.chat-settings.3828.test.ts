@@ -86,4 +86,22 @@ describe("publish_artifact chat setting (#3828)", () => {
       "chat_off",
     );
   });
+
+  it("a settings-only repeated comments-off update keeps chat following comments", async () => {
+    const control = await make({ comments: false });
+    const again = await make({ comments: false });
+    const r = await tool(client, "publish_artifact", {
+      id: again,
+      comments: false,
+    });
+    expect(r.isError, textOf(r)).toBeFalsy();
+    for (const id of [control, again]) {
+      const on = await tool(client, "publish_artifact", { id, comments: true });
+      expect(on.isError, textOf(on)).toBeFalsy();
+    }
+    for (const id of [control, again]) {
+      expect(await summary(id)).toMatchObject({ comments: true, chat: true });
+      expect((await say(id)).status).toBe(201);
+    }
+  });
 });

@@ -1453,4 +1453,41 @@ describe("publish with comments off and chat on (#3828)", () => {
     );
     expect(s).toMatchObject({ comments: false, chat: true });
   });
+  it("a repeated comments-off update keeps chat following comments (off-to-off)", async () => {
+    for (const via of ["patch", "version"] as const) {
+      fresh();
+      const make = async () =>
+        PublishResultSchema.parse(
+          await (
+            await call("POST", R.artifacts, {
+              title: "t",
+              format: "html",
+              content: "x",
+              comments: "off",
+            })
+          ).json(),
+        ).id;
+      const control = await make();
+      const again = await make();
+      if (via === "patch")
+        await call("PATCH", R.artifact(again), { comments: "off" });
+      else
+        await call("POST", R.versions(again), {
+          format: "html",
+          content: "y",
+          comments: "off",
+        });
+      for (const id of [control, again])
+        await call("PATCH", R.artifact(id), { comments: "everyone" });
+      for (const id of [control, again]) {
+        const s = ArtifactSummarySchema.parse(
+          await (await call("GET", R.artifact(id))).json(),
+        );
+        expect(s, via).toMatchObject({ comments: true, chat: true });
+        expect((await call("POST", R.chat(id), { text: "hi" })).status).toBe(
+          201,
+        );
+      }
+    }
+  });
 });

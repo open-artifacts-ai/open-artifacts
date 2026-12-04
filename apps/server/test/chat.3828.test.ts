@@ -130,4 +130,38 @@ describe("chat's own setting (#3828)", () => {
     ).rejects.toThrow(/only the owner can change sharing/);
     expect((await summary(id, owner.cookie)).chat).toBe(true);
   });
+
+  // The reviewer's sequence: two pages created with comments off and chat
+  // omitted; one gets a redundant comments-off update; both then turn comments
+  // on. Neither ever set chat, so both must follow comments.
+  for (const via of ["patch", "publish"] as const) {
+    it(`a repeated comments-off update keeps chat following comments (${via})`, async () => {
+      const owner = await mk(`r-${via}`);
+      const control = await pub(owner, { comments: false });
+      const again = await pub(owner, { comments: false });
+      if (via === "patch")
+        await api(app, R.artifact(again.id), owner.cookie, {
+          method: "PATCH",
+          body: { comments: false },
+        });
+      else
+        await pub(owner, {
+          id: again.id,
+          comments: false,
+          content: "<p>y</p>",
+        });
+      for (const { id } of [control, again])
+        await api(app, R.artifact(id), owner.cookie, {
+          method: "PATCH",
+          body: { comments: true },
+        });
+      for (const { id } of [control, again]) {
+        expect(await summary(id, owner.cookie)).toMatchObject({
+          comments: true,
+          chat: true,
+        });
+        expect((await say(id, owner.cookie, "hi")).status).toBe(201);
+      }
+    });
+  }
 });
