@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.338.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.0...v0.338.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** messages are the mock's bubbles, own ones labelled You ([#3830](https://github.com/open-artifacts-ai/open-artifacts/issues/3830)) ([#3865](https://github.com/open-artifacts-ai/open-artifacts/issues/3865)) ([e34f397](https://github.com/open-artifacts-ai/open-artifacts/commit/e34f397706cdd0edf8e9ac9ecaa639836a996f78))
+
 ## [0.338.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.337.0...v0.338.0) (2026-12-04)
 
 
