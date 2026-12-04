@@ -1427,6 +1427,20 @@ export function AskBlock({
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
       : null;
+  // #3801: who named the decider, shown only when someone other than the
+  // asker's own user was chosen (the server sets chosenBy only then).
+  const chosenBy = ask.chosenBy;
+  const chosenWho = chosenBy
+    ? chosenBy.me
+      ? chosenBy.kind === "agent"
+        ? "Your Claude"
+        : "You"
+      : chosenBy.name
+    : "";
+  const chosenLine =
+    chosenBy && decider && deciderLine && !ask.closed
+      ? `${chosenWho} asked ${decider.name} to decide`
+      : null;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
   const weighers = ask.to
     .filter(
@@ -1562,6 +1576,23 @@ export function AskBlock({
                   <span className="font-medium text-foreground">
                     {deciderLine}
                   </span>
+                </span>
+              )}
+              {chosenLine && decider && (
+                <span
+                  data-ask-chosen=""
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <FaceStack
+                    faces={[
+                      {
+                        key: `chosen-${decider.id ?? decider.name}`,
+                        round: decider.kind !== "agent",
+                        el: <AuthorFace a={decider} small />,
+                      },
+                    ]}
+                  />
+                  <span>{chosenLine}</span>
                 </span>
               )}
               {weighers.length > 0 && (
