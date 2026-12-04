@@ -1438,9 +1438,7 @@ export function AskBlock({
       : chosenBy.name
     : "";
   const chosenLine =
-    chosenBy && decider && deciderLine && !ask.closed
-      ? `${chosenWho} asked ${decider.name} to decide`
-      : null;
+    chosenBy && decider && deciderLine && !ask.closed ? chosenWho : null;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
   const weighers = ask.to
     .filter(
@@ -1592,7 +1590,13 @@ export function AskBlock({
                       },
                     ]}
                   />
-                  <span>{chosenLine}</span>
+                  <span>
+                    {chosenLine} asked{"\u00a0"}
+                    <b className="font-semibold text-foreground">
+                      {decider.name}
+                    </b>
+                    {"\u00a0"}to decide
+                  </span>
                 </span>
               )}
               {weighers.length > 0 && (
