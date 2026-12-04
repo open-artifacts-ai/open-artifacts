@@ -601,7 +601,7 @@ when the closure table is rewritten.
 |---|---|
 | A new request, page load, API or MCP call, reconnect | None: every check reads committed rows. |
 | Open runtime or doc socket | Closed by the drain, normally within seconds. Past the request's budget, within 30 seconds plus one drain run. If every drain fails, the socket's remaining 10-minute lifetime. |
-| A signed content URL already issued (frame, download) | Until it expires: at most 600 seconds (`LIMITS.signedUrlTtlSec`). Content serving checks deletion and the viewer's session epoch, not current share membership (`content/app.ts:457-475`). Tracked as its own issue; folders do not shorten it. |
+| A signed content URL already issued (frame, download) | Until it expires: at most 600 seconds (`LIMITS.signedUrlTtlSec`). Content serving checks deletion and the viewer's session epoch, not current share membership (`content/app.ts:457-475`). Tracked in #3818; folders do not shorten it. |
 | Ask-slot responses cached on another isolate | At most 5 seconds (`ASK_SLOTS_CACHE_TTL_MS`). |
 
 Trashing the page itself fences content fetches at once, as today. Tests
