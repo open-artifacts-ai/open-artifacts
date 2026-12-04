@@ -37,6 +37,7 @@ import {
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { VERSION } from "./version.gen.js";
 
@@ -204,6 +205,8 @@ export function createApp(
       plan: planOf(c.env.PLAN),
       version: VERSION,
       oauthStore,
+      // Whether list_user_decisions can match by meaning right now.
+      recall: await recallMode(c.env),
       // Only where hooks are on (the redline bundle); absent means off, so
       // production's /healthz bytes are unchanged.
       ...(hooks && hooks.testHooksOn(c.env) ? { testHooks: true } : {}),

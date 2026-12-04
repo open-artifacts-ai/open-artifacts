@@ -42,6 +42,8 @@ const cloud = (o: Parameters<typeof world>[0] = {}) =>
 const READ_ONLY = [
   /^whoami --json$/,
   /^auth token --json$/,
+  /^vectorize list --json$/,
+  /^vectorize (list-metadata-index|get) [\w-]+( --json)?$/,
   /^secret list --name [\w-]+ --format json$/,
   /^d1 execute [\w-]+ --remote --json --command SELECT [^;]*;$/,
 ];
@@ -217,6 +219,7 @@ describe("--check is read-only", () => {
     expect(statuses(w)).toEqual([
       "prereqs:done",
       "resources:done",
+      "recall:todo",
       "access:done",
       "secrets:done",
       "email:done",
@@ -256,8 +259,9 @@ describe("--check is read-only", () => {
     expect(violations).toEqual([]);
     expect(w.files.has(STATE)).toBe(false);
     expect(w.creates).toEqual([]);
-    expect(statuses(w).slice(1, 4)).toEqual([
+    expect(statuses(w).slice(1, 5)).toEqual([
       "resources:todo",
+      "recall:todo",
       "access:todo",
       "secrets:todo",
     ]);

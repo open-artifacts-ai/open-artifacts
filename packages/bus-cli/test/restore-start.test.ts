@@ -337,6 +337,50 @@ describe("oa-bus start (#3530)", () => {
     expect(launched).toHaveLength(0);
   });
 
+  it("registers an OpenCode start with the role name before opening its tab", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-start-oc-"));
+    const registerLaunch = vi.fn(async () => ({ ok: true }));
+    const launchTab = vi.fn(async (): Promise<TerminalTarget> => "tmux");
+    const ctx = fakeCtx({
+      cwd: dir,
+      restoreState: async () => stateReply({ running: 0, saved: [] }),
+      registerLaunch,
+      launchTab,
+    });
+    expect(
+      await main(
+        [
+          "start",
+          "--app",
+          "opencode",
+          "--name",
+          "Docs",
+          "--dir",
+          dir,
+          "--message",
+          "Check docs",
+        ],
+        () => ctx,
+      ),
+    ).toBe(0);
+    expect(registerLaunch).toHaveBeenCalledBefore(launchTab);
+    expect(registerLaunch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "start",
+        kind: "opencode",
+        roleName: "Docs",
+        cwd: dir,
+      }),
+    );
+    expect(launchTab).toHaveBeenCalledWith({
+      mode: "start",
+      kind: "opencode",
+      roleName: "Docs",
+      cwd: dir,
+      firstMessage: "Check docs",
+    });
+  });
+
   it("supports --name, --app, --dir, --message flags and fails clearly when daemon is down", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "ob-start-flags-"));
     const launched: TabLaunchSpec[] = [];

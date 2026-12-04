@@ -2,7 +2,9 @@ import type { AccessLevel } from "@oa/shared";
 import {
   ANON_ID_HEADER,
   AnswerBodySchema,
+  ASK_QUESTION_MAX,
   ASK_SLOT_HOMES_MAX,
+  type AskInput,
   type AskSlot,
   COMMENT_KEY_RE,
   type CommentThread,
@@ -11,6 +13,7 @@ import {
   NewThreadBodySchema,
   OWN_WORDS_MAX,
   PassAskBodySchema,
+  type PersonAsk,
   PlaceAskBodySchema,
   ReplyBodySchema,
   TakeBackBodySchema,
@@ -65,6 +68,7 @@ import {
   listThread,
   passAsk,
   reaskSplit,
+  recordComment,
   setStatus,
   setThreadAgent,
   takeBackAsk,
@@ -230,7 +234,79 @@ const StatusQuery = z.object({
   compact: z.enum(["true", "false"]).optional(),
 });
 const StatusPatch = z.strictObject({ status: z.enum(["open", "resolved"]) });
-const EditBody = z.strictObject({ body: z.string() });
+function requirePerson(c: Context<AppEnv>) {
+  const user = c.var.user;
+  if (
+    !interactiveSession(c) ||
+    !user ||
+    isOutsideUser(c.env, user) ||
+    capsReads(capOfCaller(callerOf(user)))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only a team member using the web app can do that",
+    );
+}
+
+function personExtras(
+  c: Context<AppEnv>,
+  data: {
+    body: string;
+    personAsk?: PersonAsk;
+    recordDecision?: true;
+    sharePeople?: string;
+  },
+  moderator: boolean,
+): { ask?: AskInput; recordDecision?: true } {
+  const ask = data.personAsk;
+  if (!ask && !data.recordDecision) return {};
+  requirePerson(c);
+  if (!data.body.trim() || (ask && data.recordDecision))
+    throw new ApiError(
+      "bad_request",
+      "Write a question or record a decision in your own words",
+    );
+  if (!ask) return { recordDecision: true };
+  if (!moderator)
+    throw new ApiError("forbidden", "Only the owner and editors can ask");
+  if (data.body.length > ASK_QUESTION_MAX)
+    throw new ApiError(
+      "bad_request",
+      `Keep the question to ${ASK_QUESTION_MAX} characters or fewer`,
+    );
+  if (data.sharePeople)
+    throw new ApiError("bad_request", "Choose people who already have access");
+  const question = data.body;
+  if ("signers" in ask)
+    return {
+      ask: {
+        question,
+        shape: "signoff",
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        to: ask.signers.map((key) => ({ key })),
+      },
+    };
+  return {
+    ask: {
+      question,
+      options: ask.options.map((label, i) => ({
+        id: `option_${i + 1}`,
+        label,
+      })),
+      decider: { key: ask.decider },
+      to: [...new Set([ask.decider, ...(ask.alsoAsk ?? [])])].map((key) => ({
+        key,
+      })),
+    },
+  };
+}
+const EditBody = z.union([
+  z.strictObject({ body: z.string() }),
+  z.strictObject({ recordDecision: z.literal(true) }),
+]);
 const ChallengeBodySchema = z.strictObject({
   optionId: z.string().regex(COMMENT_KEY_RE),
 });
@@ -321,6 +397,10 @@ export function mountComments(app: AppType): void {
     // #2080: a signed-out viewer under signed-in-only may edit and delete nothing.
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
+    if (viewer.guest && viewer.userId)
+      viewer.readOnly =
+        (await accessLevel(c.env, cw, id))?.shareRole !== "commenter" ||
+        capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
       return c.json(await listComments(c.env, id, q.data.status, v));
@@ -537,6 +617,7 @@ export function mountComments(app: AppType): void {
     const canShare = shareOf(cw, level, artifact);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
+    const fields = personExtras(c, raw.data, moderator);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
     const shared = await shareMentionedPeople(
@@ -556,7 +637,7 @@ export function mountComments(app: AppType): void {
       artifact,
       w,
       { ...viewer, owner: level === "owner" },
-      raw.data,
+      { ...raw.data, ...fields },
       {
         moderator,
         canShare,
@@ -580,6 +661,7 @@ export function mountComments(app: AppType): void {
     const canShare = shareOf(cw, level, artifact);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
+    const fields = personExtras(c, raw.data, moderator);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
     const shared = await shareMentionedPeople(
@@ -606,6 +688,7 @@ export function mountComments(app: AppType): void {
         people,
         pictures: raw.data.pictures,
         requestCommentId,
+        ...fields,
       },
       {
         moderator,
@@ -670,6 +753,14 @@ export function mountComments(app: AppType): void {
     const actor = who ?? guestOf(c, viewer);
     if (!actor)
       throw new ApiError("forbidden", "Only the author can edit a comment");
+    if ("recordDecision" in raw.data) {
+      requirePerson(c);
+      if (actor.kind !== "user")
+        throw new ApiError("forbidden", "Log in to record a decision");
+      return c.json(
+        await recordComment(c.env, id, threadId, commentId, actor.id, viewer),
+      );
+    }
     const out = await editComment(
       c.env,
       id,
@@ -893,6 +984,7 @@ export function mountComments(app: AppType): void {
         undefined,
         pass?.threadId ?? raw.data.threadId,
         pass ? { within: passWithin } : undefined,
+        raw.data.decidersOnly,
       ),
     );
   });
@@ -928,18 +1020,27 @@ export function mountComments(app: AppType): void {
     });
 
   app.delete(COMMENT, async (c) => {
+    const guestShare = capOfCaller(caller(c)) === "guest";
     const {
       id,
       who: callerWho,
       level,
       artifact,
-    } = await open(c, "comments.read", true);
+    } = await open(c, guestShare ? "comments.write" : "comments.read", true);
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
     const { who, viewer } = await identity(c, id, false);
     const actor = who ?? guestOf(c, viewer);
     const moderator = modOf(callerWho, level, artifact);
-    await deleteComment(c.env, id, threadId, commentId, actor, moderator);
+    await deleteComment(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      actor,
+      moderator,
+      guestShare,
+    );
     return c.body(null, 204);
   });
 }

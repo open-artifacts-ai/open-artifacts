@@ -1,0 +1,276 @@
+// #1218: the memory guard's classification, and only that. Every MCP write
+// tool and every REST write route that can touch an artifact is classified as
+// either "targets": the fields that name an artifact id, or "exempt": a
+// reason no memory item can be written through it. memoryTargets() turns a
+// call into the artifact ids it names. No imports (like write-tools.ts), so
+// Node can load it.
+//
+// Not wired. The runtime check (a refusal in enforceToolPolicy and
+// enforcePolicy) comes with folders slice 1 (sealed folders), because memory
+// lives only in a sealed folder. Until then there is no memory marker of any
+// kind: no tag, column, table, title prefix, KV key or reserved space.
+//
+// Read tools are classified once, by READ_TOOLS in write-tools.ts, and GET
+// and HEAD routes by their method; neither appears here.
+//
+// Share, visibility and move entries: folders slice 1's sealed-folder rule
+// also refuses them for every caller (a sealed folder and everything in it is
+// never shared, never public or team, never moved out). This table is the
+// memory-specific layer on top: it names every write, whoever the caller is.
+// A person in the dashboard may still view, delete, restore a version of and
+// undelete a memory item; the runtime check, not this table, carries that
+// carve-out.
+
+/** A call names these artifact ids, or can never write a memory item. */
+export type MemoryGuardEntry =
+  | { readonly targets: readonly string[] }
+  | { readonly exempt: string };
+
+/**
+ * The implementation comes with folders slice 1 (sealed folders) and must not
+ * exist before: it may not read a tag, column, title prefix, KV key or
+ * reserved space as a stand-in for the folder.
+ */
+export type MemoryPredicate = {
+  isMemoryArtifact(env: unknown, id: string): Promise<boolean>;
+  isMemoryFolder(env: unknown, id: string): Promise<boolean>;
+};
+
+/** MCP write tools. `targets` are input field paths (dotted for nested
+ * fields) holding an artifact id. */
+export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
+  // A new artifact when `id` is absent; an update (or settings change) when given.
+  publish_artifact: { targets: ["id"] },
+  // Creates a fresh server-owned artifact id; never updates an existing one.
+  // Revisit the create exemption when sealed-folder targets are introduced.
+  design_create: {
+    exempt:
+      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+  },
+  design_apply: { targets: ["id"] },
+  design_undo: { targets: ["id"] },
+  create_upload: { targets: ["artifactId"] },
+  restore_version: { targets: ["id"] },
+  edit_doc: { targets: ["id"] },
+  // Also refused by the sealed-folder rule for every caller; this table is the
+  // memory layer on top.
+  share_artifact: { targets: ["id"] },
+  // Also refused by the sealed-folder rule for every caller; this table is the
+  // memory layer on top.
+  unshare_artifact: { targets: ["id"] },
+  // Also refused by the sealed-folder rule for every caller; this table is the
+  // memory layer on top.
+  set_visibility: { targets: ["id"] },
+  delete_artifact: { targets: ["id"] },
+  undelete_artifact: { targets: ["id"] },
+  artifact_data_set: { targets: ["id"] },
+  artifact_data_update: { targets: ["id"] },
+  artifact_data_delete: { targets: ["id"] },
+  post_chat: { targets: ["id"] },
+  // `ask.replaces.artifactId` is a second artifact: the cross-page replace
+  // withdraws the card there, which writes to it.
+  add_comment: { targets: ["id", "ask.replaces.artifactId"] },
+  resolve_comment: { targets: ["id"] },
+  // `replacedBy.artifactId` is only read (checkCrossReplace), but its
+  // reference is persisted on the withdrawn card, so it is a target too.
+  withdraw_ask: { targets: ["id", "replacedBy.artifactId"] },
+  edit_comment: { targets: ["id"] },
+  // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
+  place_ask: { targets: ["id", "homeArtifactId"] },
+  remove_ask_slot: { targets: ["id"] },
+  bus_role_propose: {
+    exempt: "proposes a bus role for the caller's own hub; names no artifact",
+  },
+};
+
+const ID = ["param.id"] as const;
+const SIGNED_PUT =
+  "signed reservation PUT; the POST that reserves it is guarded";
+const BULK_MEMBER =
+  "bulk, names no artifact id; the sealed-folder rule (folders slice 1) must leave sealed folders out";
+const READ_SHAPED = "read-shaped POST; writes nothing";
+
+/**
+ * Preference routes that can name a page but only for a person in a browser: a
+ * token or an OAuth grant is refused (404 or 403) before the body is read, so
+ * the memory guard, which covers the MCP endpoint and token REST, never sees
+ * them. Each is pinned by test/memory-guard.session-only.1218.test.ts, which
+ * sends a PAT; if one becomes token-reachable that test fails and the route
+ * must become a target instead. [route key, where the refusal is].
+ */
+export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
+  ["POST /api/v1/me/inbox/mutes", "routes/me.ts, interactiveSession, 404"],
+  ["DELETE /api/v1/me/inbox/mutes", "routes/me.ts, interactiveSession, 404"],
+  [
+    "DELETE /api/v1/me/inbox/mutes/:kind/:id",
+    "routes/me.ts, interactiveSession, 404",
+  ],
+  ["POST /api/v1/me/agent-listens", "routes/agent-requests.ts member(), 403"],
+];
+
+/**
+ * REST write routes (not GET or HEAD) that can touch an artifact. Targets read
+ * `param.<name>` from the route path and `body.<field>` from the JSON body.
+ */
+export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
+  // Create mode only: an existing id is refused as not_reserved, so today it
+  // cannot name a memory item. Revisit when it takes a folder target.
+  "POST /api/v1/artifacts": {
+    exempt: "create mode; an existing id is refused (not_reserved)",
+  },
+  "POST /api/v1/design": {
+    exempt:
+      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+  },
+  "POST /api/v1/artifacts/:id/design": { targets: ID },
+  "POST /api/v1/artifacts/:id/design/undo": { targets: ID },
+  // Settings, visibility and sharing changes: also refused by the sealed-folder
+  // rule for every caller; this table is the memory layer on top.
+  "PATCH /api/v1/artifacts/:id": { targets: ID },
+  "DELETE /api/v1/artifacts/:id": { targets: ID },
+  "POST /api/v1/artifacts/:id/undelete": { targets: ID },
+  // Move: also refused by the sealed-folder rule for every caller; this table
+  // is the memory layer on top.
+  "POST /api/v1/artifacts/:id/move": { targets: ID },
+  "POST /api/v1/artifacts/:id/transfer": { targets: ID },
+  // The source is the named artifact; a copy out of memory is a write of it.
+  "POST /api/v1/artifacts/:id/copy": { targets: ID },
+  "POST /api/v1/artifacts/:id/versions": { targets: ID },
+  "POST /api/v1/artifacts/:id/versions/:v/restore": { targets: ID },
+  "PUT /api/v1/artifacts/:id/versions/:v/text": { targets: ID },
+  "PUT /api/v1/artifacts/:id/thumbnail": { targets: ID },
+  // Share: also refused by the sealed-folder rule for every caller; this table
+  // is the memory layer on top.
+  "PUT /api/v1/artifacts/:id/shares": { targets: ID },
+  // Same note as the shares PUT above.
+  "DELETE /api/v1/artifacts/:id/shares/:email": { targets: ID },
+  "POST /api/v1/artifacts/:id/pictures": { targets: ID },
+  "PUT /api/v1/artifacts/:id/pictures/:pictureId": { exempt: SIGNED_PUT },
+  // Body-targeted: `artifactId` is the artifact the upload is for.
+  "POST /api/v1/uploads": { targets: ["body.artifactId"] },
+  "PUT /api/v1/uploads/:uploadId": { exempt: SIGNED_PUT },
+  "POST /api/v1/artifacts/:id/data/:col/query": { exempt: READ_SHAPED },
+  "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
+  "PUT /api/v1/artifacts/:id/data": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/ops": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/versions": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/versions/:v/restore": { targets: ID },
+  "PUT /api/v1/artifacts/:id/storage/:key": { targets: ID },
+  "DELETE /api/v1/artifacts/:id/storage/:key": { targets: ID },
+  // `param.id` is the page that shows the slot, `body.homeArtifactId` the page
+  // of the ask: the same two ids as MCP place_ask.
+  "PUT /api/v1/artifacts/:id/ask-slots/:key": {
+    targets: ["param.id", "body.homeArtifactId"],
+  },
+  "DELETE /api/v1/artifacts/:id/ask-slots/:key": { targets: ID },
+  // The REST comment bodies take no `ask` (MCP only), so no nested target.
+  "POST /api/v1/artifacts/:id/comments": { targets: ID },
+  "POST /api/v1/artifacts/:id/chat/pictures": { targets: ID },
+  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId": {
+    exempt: SIGNED_PUT,
+  },
+  "POST /api/v1/artifacts/:id/chat": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/comments/:threadId": { targets: ID },
+  "POST /api/v1/artifacts/:id/comments/:threadId/replies": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
+    targets: ID,
+  },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer": {
+    targets: ID,
+  },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer/challenge":
+    {
+      exempt:
+        "passkey challenge for a pick; stores nothing on the artifact, the answer POST is guarded",
+    },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/ask/decider":
+    { targets: ID },
+  "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
+    { targets: ["param.id", "body.replacedBy.artifactId"] },
+  "POST /api/v1/artifacts/:id/mention-candidates": { exempt: READ_SHAPED },
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
+    targets: ID,
+  },
+  "PUT /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
+    targets: ID,
+  },
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
+    targets: ID,
+  },
+  // Bulk member routes: they name a member, not an artifact id, yet can move or
+  // delete that member's artifacts. Until folders slice 1, nothing here keeps a
+  // memory item out of them; the sealed-folder SQL in transferPersonal and the
+  // erase path must leave sealed folders out (folders share-row design).
+  "POST /api/v1/members/:id/transfer": {
+    exempt: `${BULK_MEMBER}; rewrites owner and space of personal artifacts`,
+  },
+  "POST /api/v1/members/:id/erase": {
+    exempt: `${BULK_MEMBER}; deletes the member's personal artifacts`,
+  },
+  "DELETE /api/v1/members/:id": {
+    exempt: `${BULK_MEMBER}; only drops the member's shares on others' pages`,
+  },
+  // Custom-domain sites (#3313): the host serves `artifactId` publicly, so
+  // binding a memory page would publish it. A person in a browser only; no MCP
+  // tool binds a site.
+  "PUT /api/v1/sites/:host": { targets: ["body.artifactId"] },
+  "DELETE /api/v1/sites/:host": {
+    exempt: "unbinds a host; writes nothing to any artifact",
+  },
+  ...Object.fromEntries(
+    SESSION_ONLY_ROUTES.map(([key, ref]) => [
+      key,
+      {
+        exempt: `interactive session only; token and grant requests are refused (${ref})`,
+      },
+    ]),
+  ),
+};
+
+/** Walk a dotted path through plain objects; undefined when it breaks. */
+function valueAt(root: unknown, path: string): unknown {
+  let v = root;
+  for (const k of path.split(".")) {
+    if (typeof v !== "object" || v === null || !Object.hasOwn(v, k))
+      return undefined;
+    v = (v as Record<string, unknown>)[k];
+  }
+  return v;
+}
+
+export type MemoryCallArgs = {
+  /** Route path params (kind "route"). */
+  params?: Readonly<Record<string, unknown>>;
+  /** Parsed JSON body (kind "route"). */
+  body?: Readonly<Record<string, unknown>> | null;
+  /** Tool input (kind "tool"). */
+  input?: Readonly<Record<string, unknown>> | null;
+};
+
+/**
+ * The artifact ids a call names, in target order, without duplicates.
+ * Absent or non-string fields are skipped (an optional `id` names nothing when
+ * it is missing). An exempt entry names none. An unclassified name throws, so
+ * a caller cannot treat a new tool or route as harmless.
+ */
+export function memoryTargets(
+  kind: "tool" | "route",
+  name: string,
+  args: MemoryCallArgs,
+): string[] {
+  const table = kind === "tool" ? MEMORY_GUARD_TOOLS : MEMORY_GUARD_ROUTES;
+  const entry = Object.hasOwn(table, name) ? table[name] : undefined;
+  if (!entry) throw new Error(`memory guard: unclassified ${kind} ${name}`);
+  if ("exempt" in entry) return [];
+  const ids: string[] = [];
+  for (const t of entry.targets) {
+    let v: unknown;
+    if (kind === "tool") v = valueAt(args.input, t);
+    else if (t.startsWith("param.")) v = args.params?.[t.slice(6)];
+    else if (t.startsWith("body.")) v = valueAt(args.body, t.slice(5));
+    if (typeof v === "string" && v !== "" && !ids.includes(v)) ids.push(v);
+  }
+  return ids;
+}

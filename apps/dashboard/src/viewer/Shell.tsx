@@ -66,6 +66,10 @@ import {
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  emptyChatDraft,
+  type Held,
+  type HeldChatDraft,
+  type PanelView,
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
@@ -216,6 +220,8 @@ function Viewer({
   org = "",
   chromeless,
   colState,
+  viewState,
+  chatTextState,
   slot,
   newer = false,
   gone = null,
@@ -241,6 +247,9 @@ function Viewer({
   designSelection: [DesignSelection, Dispatch<SetStateAction<DesignSelection>>];
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
+  /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
+  viewState: Held<PanelView>;
+  chatTextState: HeldChatDraft;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
@@ -401,7 +410,10 @@ function Viewer({
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: (pinFmt === "html" && !phone) || surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
+    viewerId: meId ?? null,
     outsider: authed && role === "guest",
+    viewState,
+    chatTextState,
   });
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
@@ -1341,6 +1353,7 @@ function Viewer({
                 cmt.canComment &&
                 cmt.pinFormat === "html" &&
                 cmt.mode === "select" &&
+                !cmt.hasSelection &&
                 !cmt.draft &&
                 !dialogOpen && <HtmlCommentButton />}
               {commentsOn && <PinBeside frame={el} />}
@@ -1456,6 +1469,10 @@ function ArtifactShell({
   const designState = useState<DesignEditorState>({ draft: {} });
   const designCommitState = useDesignCommitState();
   const designSelection = useState<DesignSelection>({});
+  // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
+  // unsent words; without this a new version reopened on Comments.
+  const viewState = useState<PanelView>("comments");
+  const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -1595,6 +1612,8 @@ function ArtifactShell({
               designCameras={designCameras}
               designCommitState={designCommitState}
               designSelection={designSelection}
+              viewState={viewState}
+              chatTextState={chatTextState}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}

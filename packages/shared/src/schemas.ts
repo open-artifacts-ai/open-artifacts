@@ -546,6 +546,24 @@ export const AudienceFilterSchema = z.enum([
 ]);
 export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
 
+export const MAX_FILTER_OWNERS = 16;
+/** Stable IDs in a URL filter. Each owner ID is 16 characters. */
+export const OwnerIdsSchema = z
+  .string()
+  .max(MAX_FILTER_OWNERS * 17 - 1)
+  .refine(
+    (value) => value.split(",").every(isId),
+    "Expected comma-separated owner IDs",
+  );
+export const OwnerCandidatesSchema = z.object({
+  items: z.array(
+    z.object({ id: IdSchema, name: z.string(), handle: z.string().nullable() }),
+  ),
+});
+export const OwnerCandidateQuerySchema = z.strictObject({
+  q: z.string().trim().max(40).optional(),
+  owners: OwnerIdsSchema.optional(),
+});
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -569,6 +587,9 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
       audience: AudienceFilterSchema.optional(),
       /** An owner's email, or the literal "me" for the caller. */
       owner: z.string().optional(),
+      owners: OwnerIdsSchema.optional(),
+      updatedBefore: z.string().optional(),
+      madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
       agent: z.string().optional(),
       q: z.string().optional(),
       updatedSince: z.string().optional(),
@@ -807,6 +828,8 @@ export const MemberSetupSchema = z.object({
 export type MemberSetup = z.infer<typeof MemberSetupSchema>;
 
 export const MemberSchema = z.object({
+  /** On the hosted billing contact in the Members list. */
+  billingContact: z.literal(true).optional(),
   id: z.string(),
   /** A stored value, never input: `removed+<id>@invalid` after a directory deletion or an erase (R.memberErase). */
   email: z.string(),
@@ -843,8 +866,8 @@ export type Member = z.infer<typeof MemberSchema>;
 
 /** The roles an invite may name (#2520: a guest invite too). */
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
-/** The roles a role change may name: an invite's, but never guest. */
-export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
+/** Roles available for a member role change. Only an owner may grant ownership. */
+export const MemberPatchRoleSchema = RoleSchema.exclude(["guest"]);
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
@@ -1812,6 +1835,7 @@ const searchInput = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
   owner: z.string().optional(),
+  owners: OwnerIdsSchema.optional(),
   format: FormatSchema.optional(),
   scope: z
     .enum(["mine", "shared", "team", "all", "space", "spaces"])
@@ -1829,6 +1853,7 @@ export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
     q.q?.trim() ||
     q.spaceId ||
     q.owner ||
+    q.owners ||
     q.agent ||
     q.agentVia ||
     q.madeByAgent ||
@@ -2147,6 +2172,10 @@ export const LoginSettingsPutSchema = z.strictObject({
   autoJoin: z.boolean(),
   domains: z.array(z.string().min(1).max(253)).max(20),
   seatLimit: SeatLimit.optional(),
+});
+export const LoginProviderPutSchema = z.strictObject({
+  provider: z.enum(["microsoft", "github", "apple"]),
+  enabled: z.boolean(),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 

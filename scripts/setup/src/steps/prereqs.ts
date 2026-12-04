@@ -6,6 +6,7 @@ import { type Ctx, NeedInput, type Step } from "../step.ts";
 import {
   ENV_NAME,
   linkFor,
+  manualSteps,
   type Token,
   tokens,
   type Zone,
@@ -67,6 +68,10 @@ export const PROBES: Record<string, (i: ProbeIds) => string[]> = {
   "workers_r2:edit": ({ a }) => [`/accounts/${a}/r2/buckets?per_page=1`],
   "d1:edit": ({ a }) => [`/accounts/${a}/d1/database?per_page=1`],
   "billing:read": ({ a }) => [`/accounts/${a}/subscriptions`],
+  // Path verified: wrangler 4.151.1 cli.js bundles cloudflare@5.2.0, whose
+  // indexes.mjs lists `/accounts/${account_id}/vectorize/v2/indexes` (GET).
+  // "vectorize:edit" is the Vectorize Write permission, added by hand (see tokens.ts).
+  "vectorize:edit": ({ a }) => [`/accounts/${a}/vectorize/v2/indexes`],
   "zone:read": ({ a }) => [`/zones?account.id=${a}&per_page=1`],
   "workers_routes:edit": ({ zones }) =>
     zones.map((z) => `/zones/${z.id}/workers/routes`),
@@ -85,6 +90,8 @@ export type TokenIssue = {
   env: string;
   missing?: string[];
   optional?: string[];
+  /** By-hand permission steps (not in the link) for the optional permissions that are absent. */
+  manual?: string[];
   required: boolean;
   url: string;
   zoneScope?: ZoneScope;
@@ -154,6 +161,7 @@ export async function tokenIssues(
     }
     const missing: string[] = [];
     const optional: string[] = [];
+    const manual: string[] = [];
     for (const p of t.permissions) {
       if (p.required === false && quiet) continue;
       for (const path of PROBES[`${p.key}:${p.type}`]?.(ids) ?? []) {
@@ -162,9 +170,11 @@ export async function tokenIssues(
         } catch (e) {
           const s = (e as { status?: number }).status;
           if (s !== 401 && s !== 403) continue;
-          if (p.required === false)
+          if (p.required === false) {
             optional.push(`${p.label} (optional, ${p.note})`);
-          else missing.push(p.label);
+            if (p.manual)
+              manual.push(...manualSteps({ ...t, permissions: [p] }));
+          } else missing.push(p.label);
           break;
         }
       }
@@ -175,9 +185,10 @@ export async function tokenIssues(
         status: "lacks",
         missing,
         ...(optional.length ? { optional } : {}),
+        ...(manual.length ? { manual } : {}),
       });
     else if (optional.length)
-      out.push({ ...base, status: "optional", missing, optional });
+      out.push({ ...base, status: "optional", missing, optional, manual });
   }
   return out;
 }
@@ -192,7 +203,8 @@ const issueNote = (i: TokenIssue) => {
     return `${i.env} is the deploy token (same token id); create a dedicated read-only one: ${i.url}`;
   const opt = i.optional?.length ? `${i.optional.join(", ")} not granted` : "";
   const lacks = i.missing?.length ? `lacks ${i.missing.join(", ")}` : "";
-  return `${i.name} token (${i.env}) ${[lacks, opt].filter(Boolean).join("; ")}; ${lacks ? "create one" : "add it"}: ${i.url}${zones}`;
+  const hand = i.manual?.length ? ` ${i.manual.join(" ")}` : "";
+  return `${i.name} token (${i.env}) ${[lacks, opt].filter(Boolean).join("; ")}; ${lacks ? "create one" : "add it"}: ${i.url}${zones}${hand}`;
 };
 
 /** pnpm 11 needs Node 22.13 or later. Undefined when `version` is new enough. */

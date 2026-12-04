@@ -8,6 +8,7 @@ import {
 } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
 import { cookieKeys } from "./keys.js";
+import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
 
 /**
  * The __Host-oa_session payload (#359 SessionPayload): uid, exp, iat (ms),
@@ -24,6 +25,9 @@ const MAX_COOKIE_LEN = 1024;
 const PROVIDERS: readonly SessionProvider[] = [
   "access",
   "google",
+  "microsoft",
+  "github",
+  "apple",
   "code",
   "dev",
   "test",
@@ -42,6 +46,8 @@ export async function signSession(
      * (deactivation, role change, sync) and looped Access users on 401.
      */
     epoch: number;
+    /** Generation already checked by the atomic link insert. A concurrent toggle invalidates it. */
+    linkGeneration?: string;
     tenant?: string;
     /** The verified token hd (SessionPayload.h); proof only, never access. */
     hd?: string;
@@ -58,13 +64,21 @@ export async function signSession(
 ): Promise<string> {
   if (!isId(uid)) throw new Error("invalid uid");
   const { key } = await cookieKeys(env, "oa:session", now);
+  const generation = isLinkOnlyProvider(opts.provider)
+    ? (opts.linkGeneration ?? (await providerGeneration(env, opts.provider)))
+    : null;
+  if (isLinkOnlyProvider(opts.provider) && !generation)
+    throw new Error("Sign-in method is disabled");
   const payload: Session = {
+    ...(generation ? { g: generation } : {}),
     uid,
     exp: now + (opts.maxAgeS ?? MAX_AGE_S) * 1000,
     iat: now,
     p: opts.provider,
     ...(opts.tenant ? { t: opts.tenant } : {}),
-    ...(opts.hd ? { h: opts.hd.toLowerCase() } : {}),
+    ...(opts.provider === "google" && opts.hd
+      ? { h: opts.hd.toLowerCase() }
+      : {}),
     e: opts.epoch,
     ...(opts.authAt !== undefined ? { a: opts.authAt } : {}),
     ...(opts.rowCode ? { m: 1 as const } : {}),
@@ -105,6 +119,11 @@ export async function readSession(
     if (!PROVIDERS.includes(prov)) return null;
     if (s.t !== undefined && typeof s.t !== "string") return null;
     if (s.h !== undefined && typeof s.h !== "string") return null;
+    if (
+      isLinkOnlyProvider(prov) &&
+      (typeof s.g !== "string" || s.g !== (await providerGeneration(env, prov)))
+    )
+      return null;
     const e = s.e ?? 0;
     if (!Number.isSafeInteger(e) || e < 0) return null;
     const iat =
@@ -118,8 +137,9 @@ export async function readSession(
       exp: s.exp,
       iat,
       p: prov,
+      ...(isLinkOnlyProvider(prov) ? { g: s.g } : {}),
       ...(s.t !== undefined ? { t: s.t } : {}),
-      ...(s.h !== undefined ? { h: s.h } : {}),
+      ...(prov === "google" && s.h !== undefined ? { h: s.h } : {}),
       e,
       ...(a !== undefined ? { a } : {}),
       ...(s.m === 1 ? { m: 1 as const } : {}),

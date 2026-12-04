@@ -41,6 +41,7 @@ export const TOOLS = [
   "post_chat",
   "get_chat_picture",
   "list_comments",
+  "list_user_decisions",
   "get_comment_picture",
   "add_comment",
   "resolve_comment",

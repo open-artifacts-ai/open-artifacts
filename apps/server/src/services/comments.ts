@@ -137,8 +137,8 @@ import {
   type CommentNoticeKind,
   type DeliveryState,
   notifyAgent,
-  notifyAnswered,
   notifyAskPassed,
+  notifyAskPick,
   observedAway,
   type RosterAgent,
   roleIdFromKey,
@@ -162,9 +162,16 @@ import {
   releasePictures,
 } from "./comment-pictures.js";
 import {
+  isTyped,
+  maskBody,
+  matchesAsker,
+  personalPick,
+} from "./comment-provenance.js";
+import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
   cleanGuestName,
+  GUEST_EDIT_MS,
 } from "./comment-rules.js";
 import { addressKey, inBackground, notifyCommented } from "./follows.js";
 import {
@@ -259,18 +266,13 @@ export type CommentViewer = {
   interactive?: boolean;
 };
 
+export { maskBody } from "./comment-provenance.js";
+
 /** #2224: the viewer may take an answer on this ask as its yes: not an agent, or the agent that posted it. */
 const askedByViewer = (c: StoredComment, viewer: CommentViewer): boolean => {
   if (viewer.agent === undefined) return true;
   const mine = c.author.kind === "user" ? c.author.agent : undefined;
-  if (!mine || !viewer.agent) return false;
-  if (mine.identity)
-    return mine.identity.identityId === viewer.agent.identity?.identityId;
-  return (
-    !viewer.agent.identity &&
-    mine.name === viewer.agent.name &&
-    mine.via === (viewer.agent.via ? viaKey(viewer.agent.via) : null)
-  );
+  return matchesAsker(mine, viewer.agent);
 };
 
 /** Anonymous, guest-role, or capped to guest or restricted: never wakes an agent without an @. */
@@ -985,7 +987,9 @@ async function threadViews(
     out.flatMap((t) => t.comments),
     new Set(
       threads.flatMap((t) =>
-        t.comments.filter((c) => maskedFor(c, viewer)).map((c) => c.id),
+        t.comments
+          .filter((c) => c.deleted || maskedFor(c, viewer))
+          .map((c) => c.id),
       ),
     ),
   );
@@ -1422,37 +1426,6 @@ const agentName = (
     ? agentOwnedBy(owner, clash)
     : plainAgentName(bus);
 
-const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * A body with each "@<stored name>" of a mention swapped for the
- * name shown (one pass), whatever the case. An "@" inside a word, an email or
- * a URL is not a mention, and a longer name wins over its prefix. A name
- * with more letters after it is masked too, so no bus name stays visible.
- */
-export const maskBody = (body: string, pairs: [string, string][]): string => {
-  const changed = pairs.filter(([from, to]) => from !== to);
-  if (changed.length === 0) return body;
-  const re = new RegExp(
-    `(?<![\\p{L}\\p{N}_.+\\-/])(?:${changed
-      .map(([f]) => `@${escRe(f)}`)
-      .sort((x, y) => y.length - x.length)
-      .join("|")})`,
-    "giu",
-  );
-  const exact = new Map(changed.map(([f, t]) => [`@${f}`.toLowerCase(), t]));
-  return body.replace(re, (m) => {
-    const t =
-      exact.get(m.toLowerCase()) ??
-      changed.find(([f]) => new RegExp(`^@${escRe(f)}$`, "iu").test(m))?.[1];
-    return t === undefined ? m : `@${t}`;
-  });
-};
-
-/** A stored actor a person typed in the web app (#1797); an agent row or an old row is not. */
-const isTyped = (a: StoredActor): boolean =>
-  a.kind === "user" && a.typed === true && !a.agent;
-
 /** A named teammate settled a work choice. The reading agent is checked separately. */
 export function teammateWorkChoice(ask: StoredAsk, askerId: string): boolean {
   const answer = ask.answer;
@@ -1610,6 +1583,7 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
+    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1688,10 +1662,18 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
-    typed: isTyped(c.author),
+    ...(!c.deleted && c.recordedAt ? { recordedAt: c.recordedAt } : {}),
+    typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
-      : { edit: author.me, delete: author.me || viewer.moderator === true },
+      : {
+          edit:
+            !c.deleted &&
+            author.me &&
+            (!(viewer.userId && viewer.guest) ||
+              Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
+          delete: (!c.deleted && author.me) || viewer.moderator === true,
+        },
     ...(c.ask
       ? {
           ask: {
@@ -1763,15 +1745,7 @@ const commentOfRaw = (
                     // A replaced ask is never a yes: the newer ask is the question now (#2323).
                     // #2895: own words are never a yes, on any ask.
                     yes:
-                      !c.ask.shape &&
-                      c.ask.answer.ownWords === undefined &&
-                      !c.ask.replacedBy &&
-                      !c.ask.withdrawn &&
-                      viewer.userId !== null &&
-                      isTyped(c.ask.answer.by) &&
-                      c.ask.answer.by.ref === viewer.userId &&
-                      c.author.kind === "user" &&
-                      c.author.ref === viewer.userId &&
+                      personalPick(c, viewer.userId) &&
                       askedByViewer(c, viewer),
                   },
                 }
@@ -1864,7 +1838,11 @@ async function commentView(
     await ctxFor(env, ids, hasAgent(c), { comments: [c] }),
   );
   await fillReplacedTitles(env, [out], viewer);
-  await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
+  await withPictures(
+    env,
+    [out],
+    new Set(c.deleted || maskedFor(c, viewer) ? [c.id] : []),
+  );
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
@@ -2288,8 +2266,9 @@ const emailPeople = (
       )
     : undefined;
 
-/** What a comment may carry besides its body (#1535). `ask` is for the MCP tool: no REST body takes it. */
+/** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
+  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
@@ -2618,7 +2597,7 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: undefined,
+    extras: x.recordDecision ? { recordDecision: true } : undefined,
     agents: [],
     mentions: [],
     mentionKind: "mention",
@@ -2782,7 +2761,7 @@ async function resolveExtras(
       const dk = deciderKey ?? "";
       const du = isId(dk) ? await getUser(env, dk) : null;
       const dl = du ? await accessLevel(env, callerOf(du), artifactId) : null;
-      if (!du || !dl || !meetsLevel(dl.level, "editor"))
+      if (!du || !eligibleDecider(du, dl?.level))
         throw new ApiError(
           "bad_request",
           "A decider must be a member who can edit this page",
@@ -2907,6 +2886,7 @@ async function resolveExtras(
   // mentioned agent through thread_reply participants (#1900).
   return {
     extras: {
+      ...none.extras,
       ...(ask ? { ask } : {}),
       ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
@@ -2994,7 +2974,9 @@ async function deliver(
               kind,
               agent,
               // Only a comment a person typed, to an agent of that same person.
-              isTyped(c.author) && c.author.ref === agent.userId,
+              !c.recordedAt &&
+                isTyped(c.author) &&
+                c.author.ref === agent.userId,
               c.body,
               askPictureSummary(c.ask),
             ),
@@ -3614,7 +3596,9 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                isTyped(c.author) && c.author.ref === agent.userId,
+                !c.recordedAt &&
+                  isTyped(c.author) &&
+                  c.author.ref === agent.userId,
                 c.body,
                 askPictureSummary(c.ask),
               ),
@@ -4038,11 +4022,11 @@ export async function answerAsk(
     after &&
     !unchanged &&
     c.author.kind === "user" &&
-    (!ask.shape || decided)
+    (decided || (!ask.shape && !stored))
   )
     await inBackground(
       after.ctx,
-      notifyAnswered(
+      notifyAskPick(
         env,
         artifactId,
         Math.max(1, after.version),
@@ -4050,12 +4034,10 @@ export async function answerAsk(
         commentId,
         c.author.ref,
         await askingAddress(env, artifactId, threadId, c.author, c.createdAt),
-        // Only an answer the asker picked themselves in the web app.
-        decided &&
-          !ask.shape &&
-          c.ask?.answer !== undefined &&
-          isTyped(c.ask.answer.by) &&
-          c.ask.answer.by.ref === c.author.ref,
+        !ask.shape &&
+          who.kind === "user" &&
+          who.id === c.author.ref &&
+          isTyped(actorOf(who)),
         undefined,
         // #2895: their own words ride along, only when they are their own user's.
         decided &&
@@ -4067,7 +4049,11 @@ export async function answerAsk(
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
         askPictureSummary(c.ask),
-        ask.shape === "signoff",
+        !decided
+          ? "weighed_in"
+          : ask.shape === "signoff"
+            ? "signed_off"
+            : "answered",
       ),
     );
   return commentView(env, c, viewer);
@@ -4097,6 +4083,7 @@ async function tellAskerOfPass(
     c.author.ref,
     agent,
     decider,
+    c.ask?.handoffs?.length ?? 0,
   );
 }
 
@@ -4761,6 +4748,20 @@ async function withdrawHeldFor(
   }
 }
 
+export async function recordComment(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  userId: string,
+  viewer: CommentViewer,
+): Promise<Comment> {
+  const comment = await call(() =>
+    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
+  );
+  return commentView(env, comment, viewer);
+}
+
 /** Edits a comment's body: its author only (403 forbidden). */
 export async function editComment(
   env: Env,
@@ -4797,6 +4798,7 @@ export async function editComment(
       commentId,
       by: { kind: a.kind, ref: a.ref },
       body: text,
+      guestShare: !!(viewer.userId && viewer.guest),
       typed: a.kind === "user" && a.typed === true,
       rate: rateKeyOf(who),
     }),
@@ -4815,7 +4817,7 @@ export async function editComment(
 /**
  * Deletes a comment. `who` is the caller as an author (null: a guest with no
  * id); `moderator`: the caller's level may delete anyone's (editor and up).
- * The root takes the whole thread with it, permanently.
+ * A shared guest leaves the root as a placeholder when it has replies.
  */
 export async function deleteComment(
   env: Env,
@@ -4824,6 +4826,7 @@ export async function deleteComment(
   commentId: string,
   who: CommentWho | null,
   moderator: boolean,
+  guestShare = false,
 ): Promise<void> {
   const a = who ? actorOf(who) : null;
   // `r` is undefined from an older DO mid-deploy: the delete stands, the index heals on read.
@@ -4833,6 +4836,7 @@ export async function deleteComment(
       commentId,
       by: a ? { kind: a.kind, ref: a.ref } : null,
       moderator,
+      guestShare,
       ...(who ? { rate: rateKeyOf(who) } : {}),
     }),
   );

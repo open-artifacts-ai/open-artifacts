@@ -21,7 +21,9 @@ const SECRETS = [
 ];
 const CONFIG = `${ROOT}/apps/server/wrangler.jsonc`;
 /** The B16-2 scope: prereqs, resources, access, secrets. */
-const B16_2 = STEPS.slice(0, 4);
+const B16_2 = STEPS.filter((s) =>
+  ["prereqs", "resources", "access", "secrets"].includes(s.name),
+);
 
 /** Every secret value the fake saw must be absent from output, json, state and files. */
 function noLeak(w: W, extra: string[] = []) {

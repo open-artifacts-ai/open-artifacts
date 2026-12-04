@@ -647,11 +647,15 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     await runbookThread.getByRole("button", { name: /^Edit$/ }).click();
     await runbookThread
       .getByRole("textbox")
-      .fill("Use the new opening runbook? (revised)");
+      .fill("Revised: start the new runbook on Monday.");
     await runbookThread.getByRole("button", { name: /^Save$/ }).click();
     await editRefetch;
-    await expect(runbookThread).toContainText(
-      "Use the new opening runbook? (revised)",
+    // #3776: check the settled card, not a frame mid-save. The edit box closes
+    // once the PATCH settles. The ask card hides a body that repeats the
+    // question (#3752), so the edit is new context that must show below it.
+    await expect(runbookThread.getByRole("textbox")).toHaveCount(0);
+    await expect(runbookThread.locator("[data-ask-body]")).toContainText(
+      "Revised: start the new runbook on Monday.",
     );
 
     // 3. Withdraw eligible unanswered slotted ask "runbook" via the real

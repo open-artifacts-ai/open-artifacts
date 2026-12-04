@@ -154,7 +154,7 @@ describe("JSON shapes (byte snapshots)", () => {
     expect(r.status).toBe(200);
     const body = await r.text();
     expect(body).toBe(
-      `{"ok":true,"plan":"free","version":"${VERSION}","oauthStore":{"mode":"kv","backfilled":false,"kvWritesOffSince":null}}`,
+      `{"ok":true,"plan":"free","version":"${VERSION}","oauthStore":{"mode":"kv","backfilled":false,"kvWritesOffSince":null},"recall":"keyword"}`,
     );
     expect(body.replace(VERSION, "<VERSION>")).toMatchSnapshot("healthz");
   });

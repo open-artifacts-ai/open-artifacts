@@ -42,6 +42,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "artifact_data_query",
   "list_chat",
   "list_comments",
+  "list_user_decisions",
   "get_comment_picture",
   "get_chat_picture",
   "list_spaces",

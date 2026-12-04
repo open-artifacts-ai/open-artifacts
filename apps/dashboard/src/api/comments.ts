@@ -523,6 +523,8 @@ export const useReply = (id: string, guest = false) =>
         R.commentReplies(id, v.thread),
         {
           body: v.body,
+          ...(v.recordDecision ? { recordDecision: true } : {}),
+          ...(v.personAsk ? { personAsk: v.personAsk } : {}),
           ...(v.guestName ? { guestName: v.guestName } : {}),
           ...(v.mentions?.length ? { mentions: v.mentions } : {}),
           ...(v.people?.length ? { people: v.people } : {}),
@@ -673,6 +675,18 @@ export const useAnswerAsk = (id: string) =>
     },
   );
 
+export const useRecordComment = (id: string) =>
+  useRefetching(id, false, false, (v: { thread: string; comment: string }, x) =>
+    api.send(
+      "PATCH",
+      R.comment(id, v.thread, v.comment),
+      { recordDecision: true },
+      CommentSchema,
+      undefined,
+      x,
+    ),
+  );
+
 /** #2381: the asker's own user takes the decision back ("I'll decide this"). */
 export const useTakeBackAsk = (id: string) =>
   useRefetching(id, false, false, (v: { thread: string; comment: string }, x) =>
@@ -778,7 +792,11 @@ export const useEditComment = (id: string, guest = false) =>
         x,
       ),
   );
-export const useDeleteComment = (id: string, guest = false) =>
+export const useDeleteComment = (
+  id: string,
+  guest = false,
+  guestShare = false,
+) =>
   useRefetching(
     id,
     guest,
@@ -797,6 +815,7 @@ export const useDeleteComment = (id: string, guest = false) =>
       apply: (list, v) => {
         const t = list.threads.find((x) => x.id === v.thread);
         if (!t) return list;
+        if (guestShare && t.comments[0]?.id === v.comment) return list;
         if (t.comments[0]?.id === v.comment)
           return {
             ...list,

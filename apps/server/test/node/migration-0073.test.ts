@@ -7,7 +7,7 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0070_design_native.sql";
+const target = "0073_design_native.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
@@ -63,21 +63,21 @@ it("preserves the preceding schema except for native Design support", () => {
   }
 });
 
-it.each(["fresh install", "upgrade from 0069"])(
+it.each(["fresh install", "upgrade from 0072"])(
   "preserves the Design migration contract on %s",
   async (scenario) => {
-    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0070-"));
+    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0073-"));
     const configPath = join(scratch, "wrangler.json");
     writeFileSync(
       configPath,
       JSON.stringify({
-        name: "oa-mig0070",
+        name: "oa-mig0073",
         compatibility_date: "2026-01-01",
         d1_databases: [
           {
             binding: "DB",
-            database_name: "oa-mig0070",
-            database_id: "00000000-0000-0000-0000-000000000070",
+            database_name: "oa-mig0073",
+            database_id: "00000000-0000-0000-0000-000000000073",
           },
         ],
       }),
@@ -131,6 +131,11 @@ it.each(["fresh install", "upgrade from 0069"])(
           "insert into github_events (id, delivery_id, repo, kind, pr_number, insider, received_at) values ('event-1', 'delivery-1', 'fixture/repo', 'pr_opened', 4, 1, 1)",
           "insert into github_app_config (id, app_id, app_slug, permissions_ok, permissions_checked_at, connected_by, created_at, updated_at) values ('default', '1234', 'fixture', 1, 1, 'owner', 1, 1)",
           "insert into github_read_cache (cache_key, repo, kind, etag, payload_json, fetched_at, expires_at) values ('pr4', 'fixture/repo', 'pr', 'etag', '{}', 1, 100)",
+          "update artifacts set chat_agent_name = 'Fixture Agent' where id = 'old'",
+          "insert into user_words_copy_origins (artifact_id, imported_through) values ('old', 7)",
+          "insert into user_words (id, artifact_id, thread_id, comment_id, kind, user_id, at, text, guest_text, eligible, keywords, guest_keywords) values (65, 'old', 't1', 'c1', 'decision', 'owner', '2026-12-04', 'Recorded words', 'Recorded words', 1, '[\"recorded\"]', '[\"recorded\"]')",
+          "insert into user_word_vectors (vector_id, artifact_id, comment_id, user_id, kind, at, model) values ('vector1', 'old', 'c1', 'owner', 'decision', '2026-12-04', 'fixture')",
+          "insert into user_word_vector_deletes (vector_id) values ('retired-vector')",
         ].map(prepare),
       );
 
@@ -168,6 +173,18 @@ it.each(["fresh install", "upgrade from 0069"])(
           ...tables.map((table) =>
             prepare(`select rowid, * from ${table} order by rowid`),
           ),
+          prepare(
+            "select rowid, * from user_words_copy_origins order by artifact_id",
+          ),
+          prepare("select rowid, * from user_words order by id"),
+          prepare(
+            "select * from user_words_search order by entry_id, guest, term",
+          ),
+          prepare("select rowid, * from user_word_vectors order by vector_id"),
+          prepare("select * from user_word_vector_deletes order by vector_id"),
+          prepare(
+            "select * from user_words_embed_queue order by artifact_id, comment_id, user_id, kind",
+          ),
         ]).then((rows) =>
           rows.map(({ results }) =>
             results.map(({ native_design, ...row }) => {
@@ -178,9 +195,10 @@ it.each(["fresh install", "upgrade from 0069"])(
         );
       const before = await snapshot();
       expect(before.map((rows) => rows.length)).toEqual([
-        2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 2, 1, 1, 1,
       ]);
-      if (scenario === "upgrade from 0069") {
+      if (scenario === "upgrade from 0072") {
         for (const file of files.filter((file) => file >= target))
           await apply(file);
         expect(await snapshot()).toEqual(before);

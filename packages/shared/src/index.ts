@@ -20,6 +20,7 @@ export * from "./hosts.js";
 export * from "./ids.js";
 export * from "./inbox.js";
 export * from "./limits.js";
+export * from "./memory.js";
 export * from "./meta.js";
 export * from "./nonce.js";
 export * from "./passkeys.js";
