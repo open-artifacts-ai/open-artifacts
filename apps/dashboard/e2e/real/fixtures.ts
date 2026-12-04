@@ -8,6 +8,7 @@ import {
   openSync,
   readFileSync,
   rmSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { connect } from "node:net";
@@ -76,6 +77,7 @@ export function devConfig(): Record<string, unknown> {
     ACCESS_TEAM_DOMAIN,
     ACCESS_CLIENT_ID: "e2e-client",
     CF_ACCOUNT_ID: "e2e-account",
+    RECALL_INDEX: "oa-e2e-recall",
   };
   const raw = readFileSync(join(SERVER, "wrangler.template.jsonc"), "utf8");
   const filled = raw.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
@@ -87,10 +89,20 @@ export function devConfig(): Record<string, unknown> {
   // Custom-domain routes would make wrangler dev rewrite the request host.
   delete cfg.routes;
   delete cfg.triggers;
+  // Workers AI and Vectorize have no local simulation: the suite runs keyword-only.
+  delete cfg.ai;
+  delete cfg.vectorize;
   cfg.main = join(SERVER, cfg.main);
   cfg.assets.directory = join(SERVER, cfg.assets.directory);
   for (const db of cfg.d1_databases)
     db.migrations_dir = join(SERVER, db.migrations_dir);
+  // The suite runs far faster than a person: past a real install's per-IP
+  // limits (device codes, token polls, sign-ins), which only slow a local run.
+  // The limits themselves are the server tests' to prove, not this suite's.
+  for (const rl of (cfg.ratelimits ?? []) as {
+    simple?: { limit: number };
+  }[])
+    if (rl.simple) rl.simple.limit *= 100;
   const secret = () => randomBytes(32).toString("hex");
   cfg.vars = {
     ...cfg.vars,
@@ -110,14 +122,6 @@ export function devConfig(): Record<string, unknown> {
     CONTENT_SIGNING_KEY: secret(),
   };
   return cfg;
-}
-
-async function healthy(): Promise<boolean> {
-  try {
-    return (await fetch(`${APP}/healthz`)).ok;
-  } catch {
-    return false;
-  }
 }
 
 /** Whether anything accepts connections on `port`, on 127.0.0.1 or ::1. */
@@ -213,31 +217,66 @@ export async function startServer(): Promise<() => Promise<void>> {
       exited = true;
     });
     // Ours, not whatever else answers on PORT: our wrangler is alive and has
-    // logged that it bound the port, and only then does /healthz count.
-    const ready = () =>
-      readFileSync(logPath, "utf8").includes(
-        `Ready on http://127.0.0.1:${PORT}`,
+    // logged that it bound the port. The log file is watched for that line (a
+    // file change wakes the check; nothing polls on a timer), then /healthz
+    // is asked once, bounded.
+    const marker = `Ready on http://127.0.0.1:${PORT}`;
+    await new Promise<void>((resolve, reject) => {
+      const logged = () => readFileSync(logPath, "utf8");
+      const watcher = watch(logPath);
+      const cleanup = () => {
+        clearTimeout(deadline);
+        watcher.close();
+        proc.off("exit", check);
+      };
+      const check = () => {
+        if (exited) {
+          cleanup();
+          reject(
+            new Error(`fixtures: wrangler dev did not start\n${logged()}`),
+          );
+        } else if (logged().includes(marker)) {
+          cleanup();
+          resolve();
+        }
+      };
+      const deadline = setTimeout(() => {
+        cleanup();
+        reject(new Error(`fixtures: wrangler dev did not start\n${logged()}`));
+      }, 120_000);
+      watcher.on("change", check);
+      proc.once("exit", check);
+      // The line may already be there before the watch began.
+      check();
+    });
+    const ask = await fetch(`${APP}/healthz`, {
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => undefined);
+    if (!ask?.ok || exited)
+      throw new Error(
+        `fixtures: wrangler dev is not healthy after Ready\n${readFileSync(logPath, "utf8")}`,
       );
-    const deadline = Date.now() + 120_000;
-    for (;;) {
-      if (exited || Date.now() > deadline) {
-        const out = readFileSync(logPath, "utf8");
-        throw new Error(`fixtures: wrangler dev did not start\n${out}`);
-      }
-      if (ready() && (await healthy()) && !exited) break;
-      await new Promise((r) => setTimeout(r, 250));
-    }
     return async () => {
-      const gone = new Promise<boolean>((r) =>
-        exited ? r(true) : proc.once("exit", () => r(true)),
-      );
+      const gone = exited
+        ? Promise.resolve(true)
+        : new Promise<void>((resolve, reject) => {
+            const onDone = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              proc.removeListener("exit", onDone);
+              reject(new Error("wrangler exit timeout"));
+            }, 10_000).unref();
+            proc.once("exit", onDone);
+          }).then(
+            () => true,
+            () => false,
+          );
       kill();
-      const timeout = new Promise<boolean>((r) =>
-        setTimeout(() => r(false), 10_000).unref(),
-      );
       // Still up after SIGTERM: kill the whole group (workerd too) while the
       // group is certainly still ours.
-      if (!(await Promise.race([gone, timeout]))) kill("SIGKILL");
+      if (!(await gone)) kill("SIGKILL");
       process.removeListener("exit", onExit);
       rmSync(dir, { recursive: true, force: true });
     };

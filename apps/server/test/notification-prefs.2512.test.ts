@@ -38,20 +38,25 @@ describe("GET and PUT /me/notification-prefs", () => {
     const g = await api(app, R.meNotificationPrefs, a.cookie);
     expect(g.status).toBe(200);
     expect(await g.json()).toEqual(DEFAULT_PREFS);
+    // #3024 step 3: the browser switch off is Nothing, whatever else is sent.
     const next = prefs({
-      needsYou: { inApp: true, browser: true },
+      interrupt: "none",
+      needsYou: { inApp: true, browser: false },
       updates: { inApp: true, browser: true },
-      browserAllAsks: true,
+      browserAllAsks: false,
       quietHours: { start: "22:00", end: "07:30" },
       timeZone: "America/Los_Angeles",
       lockScreenDetail: true,
     });
+    // No device is enrolled: the account choices save all the same. Updates are
+    // list-only (#3024): their browser setting is never saved, so it reads off.
     const r = await put(a.cookie, next);
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual(next);
+    const saved = { ...next, updates: { inApp: true, browser: false } };
+    expect(await r.json()).toEqual(saved);
     expect(
       await (await api(app, R.meNotificationPrefs, a.cookie)).json(),
-    ).toEqual(next);
+    ).toEqual(saved);
     const rows = (await mine(a.userId)).results;
     expect(rows).toHaveLength(1);
     expect(rows[0]?.target_id).toBe(a.userId);
@@ -59,11 +64,29 @@ describe("GET and PUT /me/notification-prefs", () => {
     expect(Object.keys(changes).sort()).toEqual([
       "browser",
       "browserAllAsks",
+      "interrupt",
       "lockScreenDetail",
       "quietHours",
       "timeZone",
-      "updatesBrowser",
     ]);
+    expect(
+      (
+        await E.DB.prepare(
+          "select count(*) as n from push_subscriptions where user_id = ?",
+        )
+          .bind(a.userId)
+          .first<{ n: number }>()
+      )?.n,
+    ).toBe(0);
+    // Updates still read off.
+    expect(
+      (
+        (await (
+          await api(app, R.meNotificationPrefs, a.cookie)
+        ).json()) as NotificationPrefs
+      ).updates.browser,
+    ).toBe(false);
+    next.updates.browser = false;
     // Turning quiet hours off clears them.
     await put(a.cookie, { ...next, quietHours: null });
     expect(
@@ -76,6 +99,36 @@ describe("GET and PUT /me/notification-prefs", () => {
     // An unchanged save writes no audit row.
     await put(a.cookie, { ...next, quietHours: null });
     expect((await mine(a.userId)).results).toHaveLength(2);
+  });
+
+  it("a row written before the level existed reads by its old browser switch (#3024)", async () => {
+    const off = await mk("legacy-off");
+    const on = await mk("legacy-on");
+    for (const [id, browser] of [
+      [off.userId, 0],
+      [on.userId, 1],
+    ] as const)
+      await E.DB.prepare(
+        `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, time_zone, lock_detail, updated_at)
+         values (?, ?, 1, 'UTC', 0, ?)`,
+      )
+        .bind(id, browser, Date.now())
+        .run();
+    const read = async (cookie: string) =>
+      (await (await api(app, R.meNotificationPrefs, cookie)).json()) as {
+        interrupt: string;
+        needsYou: { browser: boolean };
+        pausedUntil: string | null;
+      };
+    expect(await read(off.cookie)).toMatchObject({
+      interrupt: "none",
+      needsYou: { browser: false },
+      pausedUntil: null,
+    });
+    expect(await read(on.cookie)).toMatchObject({
+      interrupt: "mentions",
+      needsYou: { browser: true },
+    });
   });
 
   it("is each person's own", async () => {
@@ -150,7 +203,7 @@ describe("GET and PUT /me/notification-prefs", () => {
         ).toBe(200);
       const r = await put(
         a.cookie,
-        prefs({ lockScreenDetail: false, browserAllAsks: true }),
+        prefs({ lockScreenDetail: false, browserAllAsks: false }),
       );
       expect(r.status).toBe(429);
     } finally {

@@ -25,18 +25,31 @@ import {
 } from "../http/errors.js";
 import { logError } from "../log.js";
 import { toRuntimeApiError } from "../runtime/do.js";
-import { type AgentAttr, clientVersionOf } from "../services/agent-usage.js";
-import { hasConnectedMachine } from "../services/bus.js";
+import {
+  type AgentAttr,
+  clientVersionOf,
+  lateVersion,
+} from "../services/agent-usage.js";
+import { machineLinkState } from "../services/bus.js";
 import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
-import { INSTRUCTIONS, RUNTIME_DOC_URI } from "./instructions.js";
-import { renderSkill, SKILL_DOC_URI, skillUrl } from "./skill.js";
+import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
+import {
+  IMPORT_DOC_URI,
+  renderSkill,
+  renderSkillPart,
+  SKILL_DOC_URI,
+  skillUrl,
+} from "./skill.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerBusTools } from "./tools/bus.js";
+import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
-import { unlinkedNote } from "./unlinked-note.js";
+import { registerGithubTools } from "./tools/github.js";
+import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
+import { WRITE_TOOLS } from "./write-tools.js";
 
 export type McpContext = {
   env: Env;
@@ -95,8 +108,43 @@ export function errorResult(e: unknown): CallToolResult {
 }
 
 /**
+ * Appends a server notice (CPU-limit nudge or unlinked-agent note) to a tool
+ * result: always appends a text content block, and when `r` is a successful
+ * structured result, mirrors the notice into `structuredContent.notices` so
+ * structuredContent-reading clients (Claude Code, Codex, OpenCode) don't drop
+ * it and non-structuredContent clients (Antigravity) get it in the serialized
+ * JSON payload too (#3473). Never adds `structuredContent` to errors or
+ * non-structured tools (e.g. `get_comment_picture`).
+ */
+function appendNotice(r: CallToolResult, notice: string): CallToolResult {
+  const content: CallToolResult["content"] = [
+    ...r.content,
+    { type: "text" as const, text: notice },
+  ];
+  if (
+    r.isError ||
+    !r.structuredContent ||
+    typeof r.structuredContent !== "object"
+  ) {
+    return { ...r, content };
+  }
+  const sc = r.structuredContent as Record<string, unknown>;
+  const prev = Array.isArray(sc.notices) ? sc.notices : [];
+  return {
+    ...r,
+    content,
+    structuredContent: {
+      ...sc,
+      notices: [...prev, notice],
+    },
+  };
+}
+
+/**
  * Runs a tool body, mapping thrown errors to an isError result. Appends the
- * CPU-limit nudge as its own text item (from the per-isolate usage memo; no fetch).
+ * CPU-limit nudge as its own text item and mirrors it into
+ * `structuredContent.notices` on structured results (from the per-isolate
+ * usage memo; no fetch).
  */
 export async function guard(
   fn: () => Promise<CallToolResult>,
@@ -108,14 +156,20 @@ export async function guard(
     r = errorResult(e);
   }
   const nudge = cpuNudge();
-  return nudge
-    ? { ...r, content: [...r.content, { type: "text", text: nudge }] }
-    : r;
+  return nudge ? appendNotice(r, nudge) : r;
 }
 
 export function createServer(ctx: McpContext): McpServer {
   const { plan, docBytes } = dataLimits(ctx.env);
   const instructions = INSTRUCTIONS(
+    plan,
+    skillUrl(ctx.env),
+    docBytes,
+    spacesOn(ctx.env),
+  );
+  // #3169: RUNTIME_DOC_URI keeps the full runtime guide while session
+  // instructions stay short (< 2 KB).
+  const runtimeDoc = RUNTIME_DOC(
     plan,
     skillUrl(ctx.env),
     docBytes,
@@ -140,8 +194,10 @@ export function createServer(ctx: McpContext): McpServer {
   enforceToolPolicy(server, t);
   registerArtifactTools(server, t);
   registerDataTools(server, t);
+  registerChatTools(server, t);
   registerCommentTools(server, t);
   registerBusTools(server, t);
+  registerGithubTools(server, t);
   server.registerResource(
     "runtime-docs",
     RUNTIME_DOC_URI,
@@ -156,12 +212,12 @@ export function createServer(ctx: McpContext): McpServer {
         {
           uri: uri.href,
           mimeType: "text/markdown",
-          text: instructions,
+          text: runtimeDoc,
         },
       ],
     }),
   );
-  if (skillUrl(ctx.env))
+  if (skillUrl(ctx.env)) {
     server.registerResource(
       "skill",
       SKILL_DOC_URI,
@@ -181,6 +237,26 @@ export function createServer(ctx: McpContext): McpServer {
         ],
       }),
     );
+    server.registerResource(
+      "import-skill",
+      IMPORT_DOC_URI,
+      {
+        title: "Import artifacts from past chats",
+        description:
+          "Guide for importing artifacts from past chats (also at /skill/import.md): discovery, private publishing, version history and wrapping React artifacts as working HTML pages.",
+        mimeType: "text/markdown",
+      },
+      async (uri) => ({
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "text/markdown",
+            text: await renderSkillPart("import", ctx.env),
+          },
+        ],
+      }),
+    );
+  }
   return server;
 }
 
@@ -321,6 +397,64 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
     set.every((k) => k === "id" || k === "visibility" || k === "message")
   );
 };
+/**
+ * #3593: a write by a must-link session (its credential has linked before)
+ * that carries no link proof this time is refused BEFORE the tool runs, so
+ * nothing is written. Reads and never-linked credentials are never refused.
+ */
+function notLinkedRefusal(
+  name: string | undefined,
+  t: ToolEnv,
+): CallToolResult | null {
+  if (!name || !WRITE_TOOLS.has(name)) return null;
+  const a = t.agentNow();
+  if (!a) return null;
+  // #3593 review: a linked write whose must-link registration did not land
+  // (the verdict RPC failed) is refused too, so an acknowledged linked write
+  // always leaves durable must-link state behind it.
+  if (a.identity) {
+    if (!a.linkUnknown) return null;
+    const line = "not linked: the bus could not record this connection's link";
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `not_linked: This call's link proof was valid, but the bus could not record the link (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds.`,
+        },
+      ],
+      structuredContent: { notLinked: line, retryable: true },
+    };
+  }
+  if (!(a.mustLink || a.linkUnknown)) return null;
+  const line = a.mustLink
+    ? (unlinkedLine(a.unlinked) ??
+      "not linked: this call carried no link proof")
+    : "not linked: the bus could not confirm this connection's link state";
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `not_linked: ${a.mustLink ? "This session has linked before but this call carried no valid link proof" : "This call carried no valid link proof and the bus could not confirm whether this connection must link"} (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: /mcp then Reconnect.`,
+      },
+    ],
+    structuredContent: { notLinked: line, retryable: true },
+  };
+}
+/** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
+const PUBLISH_EXISTING = { artifact: "publish" } as const;
+/** #3593: `id` is this user's create_upload reservation with no artifact yet. */
+const ownReservation = async (
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<boolean> =>
+  (await env.DB.prepare(
+    "select 1 from reserved_artifacts r where r.id = ? and r.user_id = ? and not exists (select 1 from artifacts a where a.id = r.id)",
+  )
+    .bind(id, userId)
+    .first()) !== null;
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
   const run = d.executeToolHandler.bind(server);
@@ -351,15 +485,145 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       } catch (e) {
         return guard(() => Promise.reject(e));
       }
-      return withUnlinkedNote(name, t, run(tool, args, ctx));
-    });
+      const refused = notLinkedRefusal(name, t);
+      if (refused) {
+        // #3593: an authorization denial wins over the link refusal. Only
+        // publish_artifact targets an existing artifact behind an org-level
+        // gate; check the target as edit_doc does before refusing, so any
+        // inaccessible or unknown id gets one and the same denial. Exceptions,
+        // which get the retryable refusal: a visibility-only call (it already
+        // passed set_visibility above) and the caller's own outstanding
+        // create_upload reservation (no artifact row yet), as the publish
+        // service itself accepts.
+        const target = (args as { id?: unknown } | undefined)?.id;
+        if (
+          name === "publish_artifact" &&
+          p !== TOOL_POLICY.set_visibility &&
+          typeof target === "string" &&
+          !(await ownReservation(t.env, t.user.id, target))
+        )
+          try {
+            await enforce(PUBLISH_EXISTING, t.caller, t.env, () => target);
+          } catch (e) {
+            return guard(() => Promise.reject(e));
+          }
+        return refused;
+      }
+      const r = (await withUnlinkedNote(name, t, run(tool, args, ctx))) as
+        | CallToolResult
+        | undefined;
+      return withTextPayload(server, t, ctx, r);
+    }).finally(() => t.agent?.[lateVersion]?.settle(null));
   };
 }
 
-/** The writes that carry the unlinked note (#2688): never a read. */
+/** MCP protocol version that introduced `structuredContent` on tool results. */
+const STRUCTURED_CONTENT_PROTOCOL = "2025-06-18";
+const PROTOCOL_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const AGY_META_PREFIX = "antigravity.google/";
+const AGY_NAME = /antigravity|^agy(?:$|[^a-z0-9])/i;
+const AGY_UA = /antigravity/i;
+const UA_PREFIX_MAX = 512;
+
+type ToolCallCtx = {
+  mcpReq?: { _meta?: Record<string, unknown> };
+  http?: { req?: Request };
+};
+
+/**
+ * Whether this MCP client does not consume `structuredContent` and therefore
+ * needs the JSON payload in `content[0].text` (#3473).
+ *
+ * Stateless Streamable HTTP creates a fresh McpServer per request, so 2025-era
+ * `initialize` clientInfo/capabilities are absent on `tools/call` (and MCP
+ * ClientCapabilities has no structuredContent flag). Detection therefore reads
+ * per-request facts on `tools/call`:
+ * - Antigravity `params._meta` (`antigravity.google/*`, present on OAuth, PAT,
+ *   linked, unlinked, and subagent calls; verified on agy 1.5.19/1.5.20).
+ * - OAuth registered `client_name` (`via.kind === "grant"`, e.g. "Google
+ *   Antigravity"); user-chosen PAT labels are never checked.
+ * - Bus-linked Antigravity session (`identity.kind === "antigravity"`).
+ * - Per-request `clientInfo.name` (2026-07-28 envelope / stateful sessions,
+ *   e.g. "antigravity-client") or `User-Agent` naming Antigravity.
+ * - Pre-2025-06-18 MCP protocol version (`2024-10-07`, `2024-11-05`,
+ *   `2025-03-26`), before `structuredContent` existed in MCP.
+ */
+function needsTextPayload(
+  server: McpServer,
+  t: ToolEnv,
+  ctx: ToolCallCtx | undefined,
+): boolean {
+  const meta = ctx?.mcpReq?._meta;
+  if (meta && typeof meta === "object") {
+    for (const key of Object.keys(meta)) {
+      if (key.startsWith(AGY_META_PREFIX)) return true;
+    }
+  }
+  if (t.agent?.identity?.kind === "antigravity") return true;
+  if (
+    t.agent &&
+    t.agent.via?.kind !== "token" &&
+    (t.agent.via?.kind === "grant" || t.clientVersion === true) &&
+    AGY_NAME.test(t.agent.name.trim())
+  )
+    return true;
+  const clientName = server.server.getClientVersion()?.name;
+  if (clientName && AGY_NAME.test(clientName.trim())) return true;
+  const headers = ctx?.http?.req?.headers;
+  const ua = headers?.get("user-agent");
+  if (ua && AGY_UA.test(ua.slice(0, UA_PREFIX_MAX))) return true;
+  const proto = (
+    headers?.get("mcp-protocol-version") ??
+    server.server.getNegotiatedProtocolVersion()
+  )?.trim();
+  if (proto && PROTOCOL_DATE.test(proto) && proto < STRUCTURED_CONTENT_PROTOCOL)
+    return true;
+  return false;
+}
+
+/**
+ * Includes the serialized `structuredContent` JSON in `content[0].text` for
+ * clients that ignore `structuredContent`, keeping `structuredContent` intact
+ * and leaving `structuredContent`-capable clients (Claude Code, Codex) lean.
+ */
+function withTextPayload(
+  server: McpServer,
+  t: ToolEnv,
+  ctx: unknown,
+  r: CallToolResult | undefined,
+): CallToolResult | undefined {
+  if (
+    !r ||
+    r.isError ||
+    !r.structuredContent ||
+    typeof r.structuredContent !== "object" ||
+    !needsTextPayload(server, t, ctx as ToolCallCtx | undefined)
+  )
+    return r;
+  const json = JSON.stringify(r.structuredContent);
+  const first = r.content[0];
+  if (first?.type === "text") {
+    return {
+      ...r,
+      content: [
+        { ...first, text: first.text ? `${first.text}\n${json}` : json },
+        ...r.content.slice(1),
+      ],
+    };
+  }
+  return {
+    ...r,
+    content: [{ type: "text" as const, text: json }, ...r.content],
+  };
+}
+
+/** The writes that carry the unlinked note (#2688, #3290): never a read. */
 const NOTE_TOOLS: ReadonlySet<string> = new Set([
   "publish_artifact",
+  "restore_version",
+  "edit_doc",
   "add_comment",
+  "place_ask",
   "artifact_data_set",
   "artifact_data_update",
   "artifact_data_delete",
@@ -378,15 +642,28 @@ async function withUnlinkedNote(
   const r = (await result) as CallToolResult | undefined;
   try {
     if (!r || r.isError || !name || !NOTE_TOOLS.has(name)) return r;
-    const why = t.agentNow()?.unlinked;
-    // No proof sent is only worth saying to a member who has a bus machine:
-    // someone who never connected one has nothing to link.
-    if (why === "no_proof" && !(await hasConnectedMachine(t.env, t.user.id)))
-      return r;
+    let why = t.agentNow()?.unlinked;
+    // No proof sent is silent for a member who never approved a bus machine on
+    // this instance; otherwise name the concrete machine/daemon state (#3290).
+    if (why === "no_proof") {
+      const st = await machineLinkState(t.env, t.user.id);
+      if (st === "none") return r;
+      if (st === "revoked") why = "revoked";
+      else if (st === "pending") why = "daemon_offline";
+    }
     const note = unlinkedNote(why);
-    return note
-      ? { ...r, content: [...r.content, { type: "text" as const, text: note }] }
-      : r;
+    if (!note) return r;
+    const next = appendNotice(r, note);
+    const line = unlinkedLine(why);
+    return line &&
+      !next.isError &&
+      next.structuredContent &&
+      typeof next.structuredContent === "object"
+      ? {
+          ...next,
+          structuredContent: { ...next.structuredContent, notLinked: line },
+        }
+      : next;
   } catch (e) {
     logError("mcp_unlinked_note_failed", e);
     return r;

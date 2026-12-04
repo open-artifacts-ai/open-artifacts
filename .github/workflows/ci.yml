@@ -27,13 +27,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - name: no sleeps in tests (fake timers or a signal, never sleep)
-        # The baseline may only shrink: it is compared with the base branch's
-        # copy. One commit, not the full history (80 MiB on every lint run).
-        # A queue build (merge_group) merges the change into this same main, so
-        # one fetch covers a pull request and a queue run alike.
-        run: |
-          git fetch --depth=1 origin main
-          pnpm run check-no-sleeps -- --base FETCH_HEAD
+        run: pnpm run check-no-sleeps
       - name: version-consistency (package.json, release manifest, CHANGELOG)
         run: node --experimental-strip-types scripts/ci/version-consistency.ts
       - name: actionlint (runs shellcheck on run blocks)
@@ -49,7 +43,11 @@ jobs:
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
           mkdir "$RUNNER_TEMP/actionlint"
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/actionlint" actionlint
-          "$RUNNER_TEMP/actionlint/actionlint" -color .github/workflows/*.yml
+          # actionlint has no release that knows concurrency `queue` yet
+          # (rhysd/actionlint#654); flaky-tracker.yml uses `queue: max`.
+          "$RUNNER_TEMP/actionlint/actionlint" -color \
+            -ignore 'unexpected key "queue" for "concurrency" section' \
+            .github/workflows/*.yml
       - run: node --experimental-strip-types --no-warnings scripts/ci/workspace-reads.ts check
       - run: node --experimental-strip-types --no-warnings scripts/ci/workspace-imports.ts cycles
   typecheck:
@@ -191,21 +189,23 @@ jobs:
   # passes only when every shard passed: a skipped, cancelled or failed shard
   # fails it.
   test:
-    needs: [test-shard, released-migrations-frozen, pack-bus]
+    needs: [test-shard, released-migrations-frozen, migrations-additive, pack-bus]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every shard passed, no shipped migration changed, and the bus packs
+      - name: Every shard passed, no shipped migration changed, migrations are additive, and the bus packs
         env:
           SHARDS: ${{ needs.test-shard.result }}
           FROZEN: ${{ needs.released-migrations-frozen.result }}
+          ADDITIVE: ${{ needs.migrations-additive.result }}
           PACKED: ${{ needs.pack-bus.result }}
         run: |
           echo "test-shard: $SHARDS"
           echo "released-migrations-frozen: $FROZEN"
+          echo "migrations-additive: $ADDITIVE"
           echo "pack-bus: $PACKED"
-          [ "$SHARDS" = success ] && [ "$FROZEN" = success ] && [ "$PACKED" = success ]
+          [ "$SHARDS" = success ] && [ "$FROZEN" = success ] && [ "$ADDITIVE" = success ] && [ "$PACKED" = success ]
   # #2568: every other job runs .nvmrc ("22", the newest 22.x), so the lowest
   # Node the bus allows is never exercised. This runs the updater's tests on
   # the floor of @sigstore/verify's range (SIGSTORE_NODE_RANGE, 22.22.2;
@@ -276,7 +276,7 @@ jobs:
             # packages/shared is here too: the bus bundles its secrets and
             # harness-skills sources, so a shared change can break the tarball.
             if [ -z "${BASE_SHA:-}" ] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
-              || grep -qE '^(packages/bus-|packages/shared/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$)' <<< "$files"; then
+              || grep -qE '^(packages/bus-|packages/shared/|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/check-bus-bundle\.ts$)' <<< "$files"; then
               run=true
             fi
           fi
@@ -307,15 +307,15 @@ jobs:
           npm pack --pack-destination "$out"
           tgz=$(ls "$out"/*.tgz)
           echo "packed $tgz"
-          # The exact class this job exists for: the bundle keeping an import of
-          # a workspace package that only resolves inside the monorepo.
-          if grep -nE "from *[\"']@oa/" dist/index.js; then
-            echo "::error::the bundle still imports a workspace package (@oa/*); add a bundle alias or import a subpath the bundle can resolve"
-            exit 1
-          fi
           cd "$clean"
           npm init -y > /dev/null
           npm install --ignore-scripts "$tgz"
+          # #2994 / #2999: verify every static and dynamic import in the built
+          # bundle (no @oa/* workspace imports left, and every external resolves
+          # inside the installed tarball).
+          node --experimental-import-meta-resolve --experimental-strip-types "$GITHUB_WORKSPACE/scripts/ci/check-bus-bundle.ts" \
+            "$GITHUB_WORKSPACE/packages/bus-cli/dist" \
+            --installed "$clean/node_modules/@open-artifacts/bus"
           got=$(./node_modules/.bin/oa-bus --version)
           echo "$got"
           [ "$got" = "oa-bus 0.0.0-pr" ] || { echo "::error::the packed bin reports '$got'"; exit 1; }
@@ -368,6 +368,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
         if: ${{ steps.ro.outputs.release_only != 'true' }}
       - run: pnpm --filter @oa/server test:authz
+        if: ${{ steps.ro.outputs.release_only != 'true' }}
+      # Red-line split: the same matrix with hosted settings (ENVIRONMENT
+      # production, HOSTED 1, the business tier's FEATURES plus usage_off,
+      # bus off as on staging's rl-b install), so the live per-route red-line
+      # file's hosted proof runs here.
+      - run: pnpm --filter @oa/server test:authz:hosted
         if: ${{ steps.ro.outputs.release_only != 'true' }}
   build:
     runs-on: ubuntu-latest
@@ -425,6 +431,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: bash scripts/ci/released-migrations-frozen.sh
+  # #3711: a migration may remove or rename a column or table only when neither
+  # this code nor the newest release names it (the two-release pattern), so no
+  # person has to approve it. Always runs; it is part of the required check.
+  migrations-additive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check-migrations-additive
   no-test-hooks:
     runs-on: ubuntu-latest
     steps:
@@ -627,7 +651,18 @@ jobs:
         run: |
           echo "e2e-shard: $SHARDS"
           [ "$SHARDS" = success ]
-      # The merged html report, also when a shard failed (that's when it's read).
+
+  # The merged html report, in its own job so nothing in it can fail the
+  # required e2e check: in merge queue run 45756613297 attempt 1 every shard
+  # passed, then a truncated shard blob failed the report merge and the check.
+  # Not a required check; it reports even when a shard failed (that's when
+  # the report is read).
+  e2e-report:
+    needs: [e2e-shard]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -638,8 +673,25 @@ jobs:
         continue-on-error: true
         with:
           pattern: blob-report-*
-          path: apps/dashboard/blob-report
+          path: ${{ runner.temp }}/blob-stage
           merge-multiple: true
+      - name: Stage intact blob archives
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/e2e.sh stage-blobs "$RUNNER_TEMP/blob-stage"
+      - name: Back off before retrying partial blob download
+        if: ${{ !cancelled() && steps.blobs.outcome != 'success' }}
+        run: sleep 5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ !cancelled() && steps.blobs.outcome != 'success' }}
+        id: blobs_retry
+        continue-on-error: true
+        with:
+          pattern: blob-report-*
+          path: ${{ runner.temp }}/blob-stage
+          merge-multiple: true
+      - name: Stage intact blob archives (retry)
+        if: ${{ !cancelled() && steps.blobs.outcome != 'success' }}
+        run: bash scripts/ci/e2e.sh stage-blobs "$RUNNER_TEMP/blob-stage"
       - id: any
         if: ${{ !cancelled() }}
         run: |
@@ -781,3 +833,20 @@ jobs:
           # or container checkout never fails "dubious ownership".
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bash scripts/ci/public-only-guard.sh
+  # release-cadence reads main's required checks from rules/branches/main with
+  # its job token and fails closed when it can't. This proves, on every run,
+  # that a job token with only contents: read can read it. Not a required
+  # check; nothing waits on it.
+  cadence-rules-read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: release-cadence can read main's rules with a read-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Every page, as the planner reads it; a failed page fails the step.
+          out=$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" --jq '.[] | select(.type == "required_status_checks") | .type')
+          [ -n "$out" ] || { echo "no required_status_checks rule readable on main" >&2; exit 1; }

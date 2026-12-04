@@ -24,16 +24,23 @@
 import { delay, type HttpHandler, HttpResponse, http } from "msw";
 import type { z } from "zod";
 import {
+  AwayRoleActionSchema,
   BUS_LINK_MAX,
   BUS_LINKS_PER_NAMESPACE,
-  type BusAddress,
   type BusLink,
   BusLinkPutSchema,
   type BusRole,
+  type BusRoleProposal,
+  BusRoleProposalDecideSchema,
   BusRolePutSchema,
   BusUpdatesPausedPutSchema,
-  ShareNoticeAgentsSchema,
 } from "../bus-notices.js";
+import {
+  CHAT_MAX_BYTES,
+  type ChatMessage,
+  ChatPostBodySchema,
+} from "../chat.js";
+import { CommentPictureTypeSchema } from "../comments.js";
 import {
   type ErrorCode,
   QUOTA_MESSAGE,
@@ -41,6 +48,8 @@ import {
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
+import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -55,11 +64,11 @@ import {
 } from "../limits.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
-  AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
   type BusAgent,
   type BusMachine,
+  CopyArtifactInputSchema,
   commentsSettingOf,
   type DataDoc,
   DataNameSchema,
@@ -67,6 +76,7 @@ import {
   DataQuerySchema,
   DataSetBodySchema,
   DocSaveVersionBodySchema,
+  defaultCopyTitle,
   type FileEntry,
   type InstanceUpdate,
   ListQuerySchema,
@@ -77,8 +87,10 @@ import {
   OAuthClientPatchSchema,
   type Onboarding,
   OnboardingPatchSchema,
+  OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
+  SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
   ShareInputSchema,
@@ -110,6 +122,7 @@ import {
   welcomeFixture,
 } from "./fixtures.js";
 import { createForYouMock, type ForYouVariant } from "./for-you.js";
+import { createGithubMock, type GithubMockOptions } from "./github.js";
 import { createHostedMock, type HostedMockOptions } from "./hosted.js";
 import { createPasskeyMock, type PasskeyMockState } from "./passkeys.js";
 
@@ -124,8 +137,13 @@ export type MockOptions = {
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
   commentsRateLimit?: number;
+  commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
+  optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
+  picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -163,6 +181,15 @@ export type MockOptions = {
    * default: no machines, and GET R.busAgents answers `live: false`.
    */
   bus?: boolean;
+  awayName?: boolean;
+  /**
+   * #3829, with `bus`: every agent is linked, a live session also has its
+   * auto-name role, one session has exited (away, its auto-name role vacant),
+   * so the page chat's agent picker has gone sessions to leave out.
+   */
+  chatPicker?: boolean;
+  /** #3252: Agents after a confirmed handover, with another session waiting. */
+  handoverAfter?: boolean;
   /**
    * #2287: the Welcome artifact is seeded for the owner, first in the
    * Library, and R.onboarding names it. The flags set how far the checklist
@@ -189,9 +216,12 @@ export type MockOptions = {
         commentStep?: boolean;
         /** #2890: false is a chat-only person who never connected the bus: three steps. Default true. */
         bus?: boolean;
+        awayName?: boolean;
       };
   /** #2263: the caller's passkeys (default "none"; see ./passkeys.ts). */
   passkeys?: PasskeyMockState;
+  /** #2619: initial GitHub App and connected repositories state. */
+  github?: GithubMockOptions;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -303,6 +333,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -409,6 +444,29 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   const artifacts: ArtifactSummary[] = f.artifacts;
+  const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
+  const chatMessages = new Map<string, ChatMessage[]>();
+  const chatBindings = new Map<string, string>();
+  /**
+   * #3825: the caller may write in the page's chat. Mirrors the server's
+   * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
+   * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
+   * "viewer" share is refused unless the page also gives them inherited access:
+   * a role in the page's shared space (spaceRank > 0), a public page, or a team
+   * page for a team member (guests are refused above).
+   */
+  const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
+      return false;
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      a.visibility === "team"
+    );
+  };
+
+  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -438,9 +496,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
-  let shareNoticeAgents: BusAddress[] = [];
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
   const onboarding: Onboarding = {
     dismissed: false,
@@ -508,9 +569,138 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const busMachines: BusMachine[] = opts.bus ? f.busMachines.map(at) : [];
   let busUpdatesPaused = false;
   let busAgents: BusAgent[] = opts.bus ? f.busAgents.map(at) : [];
+  if (opts.forYou === "handover")
+    busAgents = busAgents.map((a) =>
+      a.id === f.busRoleProposals[0]?.priorAgentId
+        ? {
+            ...a,
+            state: "away",
+            since: new Date(Date.now() - 40 * 60_000).toISOString(),
+          }
+        : a,
+    );
   let busRoles: BusRole[] = opts.bus ? f.busRoles.map(at) : [];
   let busLinks: BusLink[] = opts.bus ? f.busLinks.map(at) : [];
-  const busRoleProposals = opts.bus ? f.busRoleProposals.map(at) : [];
+  let busRoleProposals: BusRoleProposal[] = opts.bus
+    ? f.busRoleProposals.map((p) => ({
+        ...at(p),
+        ...(opts.forYou === "handover"
+          ? {
+              targetMachine: "workstation",
+              priorMachine: "laptop",
+              awaySince: new Date(Date.now() - 40 * 60_000).toISOString(),
+            }
+          : {}),
+      }))
+    : [];
+  if (opts.bus && opts.chatPicker) {
+    const base = busAgents[0];
+    if (base) {
+      const session = (id: string, name: string, state: BusAgent["state"]) => ({
+        ...base,
+        id,
+        name,
+        state,
+        status: undefined,
+        statusLabel: undefined,
+        statusAt: undefined,
+      });
+      busAgents = [
+        ...busAgents,
+        session("BaP1nPqRsTu4vWxY", "M2PW Chat 3810", "live"),
+        session("BaP2nPqRsTu4vWxY", "M2PW Old 3810", "away"),
+      ].map((a) => ({ ...a, linked: true }));
+      const auto = (agent: BusAgent, gone: boolean): BusRole => ({
+        id: `Br${agent.id.slice(2)}`,
+        namespace: agent.namespace,
+        name: agent.name,
+        agentId: agent.id,
+        holderName: agent.name,
+        autoName: true,
+        vacant: gone,
+        ...(gone ? { awayHolder: true as const } : {}),
+        setAt: agent.updatedAt,
+      });
+      busRoles = [
+        ...busRoles,
+        ...busAgents
+          .filter((a) => a.id.startsWith("BaP"))
+          .map((a) => auto(a, a.state === "away")),
+      ];
+    }
+  }
+  if (opts.awayName && busRoles[0]) {
+    const role = busRoles[0];
+    busRoles[0] = {
+      ...role,
+      vacant: true,
+      awayHolder: true,
+      awayMachine: "laptop",
+      awaySince: new Date(Date.now() - 19 * 3600000).toISOString(),
+    };
+    const waiting = busRoleProposals.find((p) => p.roleId === role.id);
+    busAgents = busAgents
+      .filter((a) => a.id !== role.agentId)
+      .map((a) =>
+        a.id === waiting?.agentId
+          ? {
+              ...a,
+              name: `${role.name}-2`,
+              pendingRole: role.name,
+              privateSessionName: true,
+            }
+          : a,
+      );
+  }
+
+  if (opts.handoverAfter && busRoleProposals[0]) {
+    const proposal = busRoleProposals[0];
+    const role = busRoles.find((r) => r.id === proposal.roleId);
+    const successor = busAgents.find((a) => a.id === proposal.agentId);
+    const previous = busAgents.find((a) => a.id === proposal.priorAgentId);
+    const waiting = busAgents.find(
+      (a) =>
+        a.namespace === role?.namespace && a !== successor && a !== previous,
+    );
+    if (role && successor && previous && waiting) {
+      const route = `${role.name}-2`;
+      busAgents = [
+        {
+          ...successor,
+          name: route,
+          role: role.name,
+          roleId: role.id,
+          privateSessionName: true,
+        },
+        { ...previous, handedOver: true },
+        {
+          ...waiting,
+          name: `${role.name}-3`,
+          state: "live",
+          pendingRole: role.name,
+          privateSessionName: true,
+        },
+      ];
+      busRoles = [
+        {
+          ...role,
+          agentId: successor.id,
+          holderName: route,
+          privateSessionName: true,
+          vacant: false,
+        },
+      ];
+      busRoleProposals = [
+        {
+          ...proposal,
+          priorAgentId: successor.id,
+          priorHolderName: route,
+          agentId: waiting.id,
+          agentName: `${role.name}-3`,
+        },
+      ];
+    }
+  }
   const data = new Map<string, Map<string, Map<string, DataDoc>>>();
   const storage = new Map<string, Map<string, StorageEntry>>();
   for (const d of f.data) {
@@ -668,7 +858,27 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     const scope = q.get("scope") ?? "all";
     const owner = q.get("owner");
     const via = q.get("agentVia");
+    const audience = q.get("audience");
+    const isSharedSpace = a.space?.kind === "shared";
+    const hasShares =
+      (shares[a.id]?.length ?? 0) > 0 ||
+      (a.visibility === "private" &&
+        !isSharedSpace &&
+        a.owner.id !== me.user.id);
+    const matchesAudience =
+      !audience ||
+      (audience === "public" && a.visibility === "public") ||
+      (audience === "team" && a.visibility === "team") ||
+      (audience === "only_me" &&
+        a.visibility === "private" &&
+        !isSharedSpace &&
+        a.owner.id === me.user.id &&
+        !hasShares) ||
+      (audience === "shared" &&
+        a.visibility === "private" &&
+        (isSharedSpace || hasShares));
     return (
+      Boolean(a.archived) === (q.get("archived") === "true") &&
       (q.get("includeDeleted") === "true" || a.deletedAt === null) &&
       (scope === "all" ||
         (scope === "mine" && a.owner.id === me.user.id) ||
@@ -676,16 +886,37 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (scope === "team" && a.visibility === "team")) &&
       (!q.get("format") || a.format === q.get("format")) &&
       (!q.get("visibility") || a.visibility === q.get("visibility")) &&
+      matchesAudience &&
       (!owner ||
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
           : a.owner.id === owner || a.owner.email === owner)) &&
+      (!q.get("owners") || q.get("owners")?.split(",").includes(a.owner.id)) &&
+      (!q.get("updatedSince") ||
+        Date.parse(a.updatedAt) >= Date.parse(q.get("updatedSince") ?? "")) &&
+      (!q.get("updatedBefore") ||
+        Date.parse(a.updatedAt) < Date.parse(q.get("updatedBefore") ?? "")) &&
+      (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
       (!needle ||
         a.title.toLowerCase().includes(needle) ||
         (a.description ?? "").toLowerCase().includes(needle))
     );
+  };
+  /** #3292 S4: expose shareCount only when the caller can share this page. */
+  const withShareCount = (
+    a: ArtifactSummary,
+    req: Request,
+  ): ArtifactSummary => {
+    const out = redactArt(a, req);
+    const canShare = !isAnon(req) && (out.can ? out.can.share : full(out));
+    if (!canShare) {
+      if (out.shareCount === undefined) return out;
+      const { shareCount: _, ...rest } = out;
+      return rest;
+    }
+    return { ...out, shareCount: shares[a.id]?.length ?? 0 };
   };
   const mark = (text: string, needle: string) => {
     const i = text.toLowerCase().indexOf(needle.toLowerCase());
@@ -695,7 +926,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   };
   const byId = <T>(list: T[], key: (x: T) => string, id: unknown): number =>
     list.findIndex((x) => key(x) === id);
+  let outsideSharing = true;
   const settings = () => ({
+    outsideSharing,
     name: me.instance.name,
     defaultVisibility: me.instance.defaultVisibility,
   });
@@ -743,7 +976,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       // Signed-URL uploads carry no session; public artifact reads are anonymous-OK.
       const needsAuth = mutating
         ? !/^\/uploads\/[^/]+$/.test(path)
-        : /^\/(me|members|tokens|oauth-clients|settings|onboarding|usage|artifacts|search|bus\/(share-notices|machines|agents|roles|links))\/?$/.test(
+        : /^\/(me|members|tokens|oauth-clients|settings|onboarding|usage|artifacts|search|bus\/(machines|agents|roles|links))\/?$/.test(
             path,
           );
       // Runtime routes (data/storage) check access first, as on the server:
@@ -775,7 +1008,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
+    guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
+    seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
+    seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
@@ -789,6 +1026,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       versions[id]?.find((x) => x.version === v)?.contentHash,
   });
   const passkeyMock = createPasskeyMock(opts.passkeys ?? "none", { err, body });
+  const githubMock = createGithubMock(opts.github, {
+    hosted: Boolean(opts.hosted),
+    getRole: () => me.user.role,
+    getMembers: () => members,
+    err,
+    body,
+  });
   const landingId = artifacts.find((a) => a.title === "Landing page")?.id ?? "";
   const agentAsksMock = opts.agentAsks
     ? createAgentAsksMock({
@@ -810,15 +1054,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ...(agentAsksMock?.handlers ?? []),
     ...(h?.handlers ?? []),
     ...passkeyMock.handlers,
+    ...githubMock.handlers,
     ...commentMock.handlers,
     // #2512: with a For you variant, Me carries the inbox counts for the bell.
     http.get("*/api/v1/me", () => {
       const inbox = forYouMock.counts();
       return HttpResponse.json(inbox ? { ...me, inbox } : me);
     }),
+    http.get(`*${R.meHandle}`, () =>
+      HttpResponse.json({ available: true, suggestion: null }),
+    ),
     http.patch("*/api/v1/me", async ({ request }) => {
       const r = await body(request, MePatchSchema);
       if (r.error) return r.error;
+      if (r.data.handle !== undefined) me.handle = r.data.handle;
       if (r.data.displayName !== undefined) {
         me.displayName = r.data.displayName;
         me.needsDisplayName = false;
@@ -831,20 +1080,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.data.commentEmail !== undefined)
         me.commentEmail = r.data.commentEmail;
       return HttpResponse.json(me);
-    }),
-    // #1292: the caller's share-notice picks; none by default.
-    http.get(`*${R.shareNotices}`, () =>
-      HttpResponse.json({ agents: shareNoticeAgents }),
-    ),
-    http.put(`*${R.shareNotices}`, async ({ request }) => {
-      const r = await body(request, ShareNoticeAgentsSchema);
-      if (r.error) return r.error;
-      const seen = new Set<string>();
-      shareNoticeAgents = r.data.agents.filter((a) => {
-        const k = `${a.namespace}\n${a.name}`;
-        return seen.has(k) ? false : (seen.add(k), true);
-      });
-      return HttpResponse.json({ agents: shareNoticeAgents });
     }),
     // #1291/#1293: the caller's bus machines; active newest first, then revoked.
     http.get(`*${R.busMachines}`, ({ request }) =>
@@ -890,17 +1125,85 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }),
     ),
     // #1296: role addresses, ordered by namespace then name.
-    http.get(`*${R.busRoles}`, () =>
-      HttpResponse.json({
+    http.get(`*${R.busRoles}`, ({ request }) => {
+      const name = new URL(request.url).searchParams.get("reservedName");
+      if (name !== null)
+        return HttpResponse.json({
+          reservations: busAgents
+            .filter(
+              (a) => a.running && a.name.toLowerCase() === name.toLowerCase(),
+            )
+            .map((a) => ({
+              name: a.name,
+              namespace: a.global ? null : a.namespace,
+              holder: a.name,
+              machine: a.machineLabel,
+              kind: "live",
+              expiresAt: null,
+            })),
+        });
+      return HttpResponse.json({
         roles: [...busRoles].sort(
           (a, b) =>
             a.namespace.localeCompare(b.namespace) ||
             a.name.localeCompare(b.name),
         ),
-        proposals: busRoleProposals,
+        proposals: busRoleProposals.filter(
+          (p) =>
+            p.status !== "pending" ||
+            p.action !== "repoint" ||
+            !busAgents.some(
+              (a) => a.id === p.priorAgentId && a.state === "live",
+            ),
+        ),
         live: opts.bus === true,
-      }),
-    ),
+      });
+    }),
+    http.post(`*${R.busRoles}`, async ({ request }) => {
+      const parsed = await body(request, AwayRoleActionSchema);
+      if (parsed.error) return parsed.error;
+      const { roleId, holderId, targetId } = parsed.data;
+      const role = busRoles.find(
+        (r) => r.id === roleId && r.agentId === holderId && r.awayHolder,
+      );
+      if (!role) return err("conflict", "The holder has changed.");
+      if (targetId === null) {
+        busRoles = busRoles.filter((r) => r !== role);
+        busRoleProposals = busRoleProposals.filter((p) => p.roleId !== role.id);
+        busAgents = busAgents.map((a) =>
+          a.namespace === role.namespace && a.pendingRole === role.name
+            ? { ...a, pendingRole: undefined }
+            : a,
+        );
+      } else {
+        const target = busAgents.find(
+          (a) =>
+            a.id === targetId &&
+            a.state === "live" &&
+            (a.global || a.namespace === role.namespace),
+        );
+        if (!target) return err("conflict", "The destination has changed.");
+        busRoles = busRoles.map((r) =>
+          r === role
+            ? {
+                ...r,
+                agentId: target.id,
+                holderName: target.name,
+                vacant: false,
+                awayHolder: undefined,
+                awayMachine: undefined,
+                awaySince: undefined,
+              }
+            : r,
+        );
+        busAgents = busAgents.map((a) =>
+          a.id === target.id
+            ? { ...a, role: role.name, roleId: role.id, pendingRole: undefined }
+            : a,
+        );
+      }
+      return noContent();
+    }),
     // Set, re-point or vacate; the holder must be an open agent there (else 409 agent_not_open).
     http.put(`*${R.busRoles}`, async ({ request }) => {
       const r = await body(request, BusRolePutSchema);
@@ -930,6 +1233,45 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       busRoles = [...busRoles.filter((x) => x !== was), role];
       return HttpResponse.json({ role });
     }),
+    // #3132: the handover card's answer. Yes re-points the role, No refuses; either way the card leaves.
+    http.post(
+      `*${R.busRoles}/proposals/:id`,
+      async ({ request, params: p }) => {
+        const r = await body(request, BusRoleProposalDecideSchema);
+        if (r.error) return r.error;
+        const prop = busRoleProposals.find((x) => x.id === p.id);
+        const card = forYouMock.answerRole(String(p.id));
+        if (!prop && !card) return err("not_found", "Not found");
+        if (prop && prop.status !== "pending")
+          return err("conflict", "Already decided", { reason: "used" });
+        let role: BusRole | null = null;
+        if (prop && r.data.decision === "confirm") {
+          const was = busRoles.find((x) => x.id === prop.roleId);
+          const holder = busAgents.find((a) => a.id === prop.agentId);
+          if (was && holder) {
+            role = {
+              ...was,
+              agentId: holder.id,
+              holderName: holder.name,
+              vacant: false,
+              setAt: iso(),
+            };
+            busRoles = busRoles.map((x) => (x === was ? (role as BusRole) : x));
+          }
+        }
+        const decided: BusRoleProposal = {
+          ...(prop as BusRoleProposal),
+          status: r.data.decision === "confirm" ? "applied" : "refused",
+          reason: r.data.decision === "confirm" ? null : "rejected",
+          decidedAt: iso(),
+        };
+        if (prop)
+          busRoleProposals = busRoleProposals.map((x) =>
+            x === prop ? decided : x,
+          );
+        return HttpResponse.json({ proposal: decided, role });
+      },
+    ),
     http.delete(`*${R.busRoles}/:id`, ({ params: p }) => {
       busRoles = busRoles.filter((x) => x.id !== p.id);
       return noContent();
@@ -989,9 +1331,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           )
           .map((a) => {
             const asksForYou = commentMock.asksForYou(a.id);
-            return asksForYou > 0
-              ? { ...redactArt(a, request), asksForYou }
-              : redactArt(a, request);
+            const item = withShareCount(a, request);
+            return asksForYou > 0 ? { ...item, asksForYou } : item;
           }),
         q,
       );
@@ -1073,20 +1414,260 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }),
     http.get(
       A,
-      withArt((a, { request }) => HttpResponse.json(redactArt(a, request))),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        return HttpResponse.json({
+          ...out,
+          ...(isAnon(request)
+            ? {}
+            : { can: { ...can, chat: mayChat(a, request) } }),
+          chat: chatOn(a),
+        });
+      }),
+    ),
+    http.post(`${A}/copy`, async (ctx) => {
+      if (isAnon(ctx.request))
+        return err("unauthorized", "Authentication required");
+      return withArt(async (src) => {
+        const r = await body(ctx.request, CopyArtifactInputSchema);
+        if (r.error) return r.error;
+        if (h) {
+          const refused = h.refuseCappedCreate();
+          if (refused) return refused;
+        }
+        const canShare = src.can ? src.can.share : full(src);
+        if (r.data.copyShares && !canShare)
+          return err(
+            "forbidden",
+            "Only people who can share this page can copy its shares",
+          );
+        const vNum = r.data.version ?? src.currentVersion;
+        const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
+        if (!srcVer) return notFound();
+        const placed = h?.checkPublish(
+          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          undefined,
+        );
+        if (placed instanceof Response) return placed;
+        let visibility = r.data.copyShares ? src.visibility : "private";
+        if (
+          visibility === "public" &&
+          placed?.space &&
+          placed.space.kind === "shared" &&
+          !placed.space.publicLinks
+        )
+          visibility = "team";
+        const id = newId();
+        const now = iso();
+        const origin = new URL(ctx.request.url).origin;
+        const copy: ArtifactSummary = {
+          id,
+          title: r.data.title ?? defaultCopyTitle(src.title),
+          description: `Copied from "${src.title}" (${origin}${viewerPath(src.id)})`,
+          format: srcVer.format,
+          visibility,
+          owner: userRef(me.user),
+          currentVersion: 1,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          lastAgent: null,
+          thumbnailUrl: null,
+          thumbnailVersion: null,
+          access: "owner",
+          capabilities: { ...src.capabilities },
+          dataWriters: src.dataWriters,
+          allowAnonymousWrites: src.allowAnonymousWrites,
+          comments: src.comments,
+          commenters: src.commenters,
+        };
+        artifacts.unshift(copy);
+        h?.placeNew(copy, placed?.space ?? null);
+        versions[id] = [
+          {
+            ...srcVer,
+            version: 1,
+            message: null,
+            agent: null,
+            createdBy: userRef(me.user),
+            createdAt: now,
+            files: srcVer.files.map((x) => ({ ...x })),
+          },
+        ];
+        for (const file of srcVer.files) {
+          const content = files.get(`${src.id}/${vNum}/${file.path}`);
+          if (content !== undefined) files.set(`${id}/1/${file.path}`, content);
+        }
+        if (r.data.copyShares) {
+          const mine = me.user.email.toLowerCase();
+          shares[id] = (shares[src.id] ?? [])
+            .filter((s) => s.email.toLowerCase() !== mine)
+            .map((s) => ({ ...s, createdAt: now }));
+        }
+        if (r.data.copyComments && src.comments !== false) {
+          commentMock.copyThreads(src.id, id);
+        }
+        return HttpResponse.json(copy, { status: 201 });
+      }, "read")(ctx);
+    }),
+    http.post(
+      `${A}/chat/pictures`,
+      withArt((a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (!mayChat(a, ctx.request)) return notFound();
+        const pictureId = newId();
+        chatPhotos.set(pictureId, { page: a.id });
+        return HttpResponse.json(
+          {
+            pictureId,
+            url: new URL(
+              `/__mock-chat-upload/${a.id}/${pictureId}`,
+              ctx.request.url,
+            ).href,
+            expiresAt: iso(),
+          },
+          { status: 201 },
+        );
+      }),
+    ),
+    http.put("*/__mock-chat-upload/:id/:pid", async ({ params, request }) => {
+      const p = chatPhotos.get(String(params.pid));
+      if (!p || p.page !== params.id) return notFound();
+      p.blob = await request.blob();
+      return HttpResponse.json({});
+    }),
+    http.get(`${A}/chat/pictures/:pid`, ({ params }) => {
+      const p = chatPhotos.get(String(params.pid));
+      return p?.page === params.id && p?.blob
+        ? new HttpResponse(p.blob)
+        : notFound();
+    }),
+    http.get(
+      `${A}/chat`,
+      withArt((a) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        const ref = chatBindings.get(a.id);
+        const role = busRoles.find((r) => `role:${r.id}` === ref);
+        const target = busAgents.find(
+          (agent) => agent.id === (role?.agentId ?? ref),
+        );
+        return HttpResponse.json({
+          messages: chatMessages.get(a.id) ?? [],
+          agent: role?.name ?? target?.name ?? null,
+          answering: target?.state === "live",
+        });
+      }),
+    ),
+    http.post(
+      `${A}/chat`,
+      withArt(async (a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (!mayChat(a, ctx.request)) return notFound();
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const text = r.data.text.trim();
+        if (
+          r.data.pictures?.some(({ pictureId }) => {
+            const reservation = chatPhotos.get(pictureId);
+            return !reservation?.blob || reservation.page !== a.id;
+          })
+        )
+          return badRequest("Choose photos uploaded to this chat.");
+        const pictures = r.data.pictures?.map(({ pictureId }) => {
+          const blob = chatPhotos.get(pictureId)?.blob;
+          return {
+            id: pictureId,
+            type: CommentPictureTypeSchema.parse(blob?.type),
+            bytes: blob?.size ?? 0,
+            w: 1,
+            h: 1,
+          };
+        });
+        if (!text && !pictures?.length)
+          return badRequest("A message needs text");
+        if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
+          return err("too_large", "A message holds at most 8 KB");
+        const message: ChatMessage = {
+          pictures,
+          id: newId(),
+          text,
+          author: {
+            kind: "user",
+            id: me.user.id,
+            name: me.user.name ?? me.user.email,
+          },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: false,
+          suggestedByPage: r.data.text === r.data.suggested,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
+    // Mock only (#3821): a stand-in for the page's agent calling post_chat, so
+    // a spec can have an agent reply arrive while a person has Chat open.
+    http.post(
+      `${A}/chat/__mock-agent`,
+      withArt(async (a, ctx) => {
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const message: ChatMessage = {
+          id: newId(),
+          text: r.data.text,
+          author: { kind: "agent", id: "mock-agent", name: "manager" },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: true,
+          suggestedByPage: false,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
     ),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
         if (r.error) return r.error;
-        if (r.data.visibility !== undefined && !full(a)) return notFound();
+        if (
+          (r.data.archived !== undefined || r.data.visibility !== undefined) &&
+          !full(a)
+        )
+          return notFound();
         const noPublic = h?.refusePublic(
           a.space,
           r.data.visibility,
           a.visibility,
         );
         if (noPublic) return noPublic;
-        const { capabilities, comments: setting, ...patchRest } = r.data;
+        const {
+          capabilities,
+          comments: setting,
+          chatAgent,
+          ...patchRest
+        } = r.data;
+        if (chatAgent !== undefined) {
+          if (a.owner.id !== me.user.id || a.access !== "owner")
+            return notFound();
+          if (chatAgent === null) chatBindings.delete(a.id);
+          else {
+            if (
+              !busAgents.some(
+                (agent) => agent.linked && agent.id === chatAgent,
+              ) &&
+              !busRoles.some((role) => `role:${role.id}` === chatAgent)
+            )
+              return badRequest("Choose one of your agents or roles");
+            chatBindings.set(a.id, chatAgent);
+          }
+        }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
@@ -1397,12 +1978,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const list = shares[a.id] ?? [];
         shares[a.id] = list;
         const i = byId(list, (s) => s.email, email);
-        // The server's rule: a guest defaults to commenter and is never stored as editor.
-        const guest = h?.shareGuest(email) === true;
-        const asked = r.data.role ?? (guest ? "commenter" : "viewer");
         const share: Share = {
           email,
-          role: guest && asked === "editor" ? "commenter" : asked,
+          role: r.data.role ?? "editor",
           createdAt: list[i]?.createdAt ?? iso(),
         };
         if (i >= 0) list[i] = share;
@@ -1451,37 +2029,78 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     }),
     http.put("*/api/v1/uploads/:uploadId", () => noContent()),
+    http.get(`*${R.searchOwners}`, ({ request }) => {
+      if (isAnon(request))
+        return err("unauthorized", "Authentication required");
+      const parsed = OwnerCandidateQuerySchema.safeParse(
+        params(new URL(request.url).searchParams),
+      );
+      if (!parsed.success) return badRequest("Invalid owner query");
+      const needle = (parsed.data.q ?? "").replace(/^@/, "").toLowerCase();
+      const selected = parsed.data.owners?.split(",");
+      const visible = new Map(
+        artifacts
+          .filter((a) => !h?.hidden(a.id) && !a.deletedAt && !a.archived)
+          .map((a) => [a.owner.id, a.owner]),
+      );
+      const items = [...visible.values()]
+        .map((o) => ({
+          id: o.id,
+          name: o.name ?? "Member",
+          handle: members.find((m) => m.id === o.id)?.handle ?? null,
+        }))
+        .filter(
+          (o) =>
+            (!selected || selected.includes(o.id)) &&
+            (o.name.toLowerCase().includes(needle) ||
+              o.handle?.startsWith(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.id === me.user.id) - Number(a.id === me.user.id) ||
+            a.name.localeCompare(b.name),
+        )
+        .slice(0, 16);
+      return HttpResponse.json({ items });
+    }),
     http.get("*/api/v1/search", ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
       const needle = (q.get("q") ?? "").trim();
-      if (!needle) return badRequest("q is required");
-      const via = q.get("agentVia");
-      if (via !== null && !AgentViaSchema.safeParse(via).success)
-        return badRequest("Invalid agentVia");
-      // spaceId narrows the hits as the list's scope "space" does.
-      const spaceId = q.get("spaceId") ?? undefined;
-      const inSpace = spaceId ? h?.listScope("space", spaceId) : null;
+      const parsed = SearchQuerySchema.safeParse(params(q));
+      if (!parsed.success)
+        return err("bad_request", "Invalid query", parsed.error.issues);
+      const filters = parsed.data;
+      const inSpace = filters.spaceId
+        ? h?.listScope("space", filters.spaceId)
+        : null;
       if (inSpace instanceof Response) return inSpace;
+      const scope = filters.scope ?? "all";
+      const inScope = h?.listScope(scope, filters.spaceId);
+      if (inScope instanceof Response) return inScope;
+      const criteria = inScope ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
-            a.deletedAt === null &&
             !h?.hidden(a.id) &&
             (!inSpace || inSpace(a.space)) &&
-            matches(
-              a,
-              new URLSearchParams({ q: needle, ...(via && { agentVia: via }) }),
-            ),
+            (!inScope || inScope(a.space)) &&
+            matches(a, criteria),
         )
         .map((a) => ({
-          ...redactArt(a, request),
-          snippet:
-            mark(a.description ?? "", needle) ??
-            mark(a.title, needle) ??
-            a.title,
+          ...withShareCount(a, request),
+          snippet: !needle
+            ? ""
+            : (mark(a.description ?? "", needle) ??
+              mark(a.title, needle) ??
+              a.title),
         }));
+      if (!needle || filters.sort === "updated")
+        hits.sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+        );
       return paginate(hits, q);
     }),
     http.get("*/api/v1/members", () => HttpResponse.json(members)),
@@ -1494,7 +2113,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const m: Member = {
         id: newId(),
         email,
-        name: null,
+        name: r.data.name ?? null,
         role: r.data.role,
         lastSeenAt: null,
       };
@@ -1513,14 +2132,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
       return noContent();
@@ -1544,7 +2191,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!t) return notFound();
       const r = await body(request, TokenPatchSchema);
       if (r.error) return r.error;
-      t.label = r.data.label;
+      if (r.data.label !== undefined) t.label = r.data.label;
+      if (r.data.githubReads !== undefined) {
+        if (r.data.githubReads) t.githubReads = true;
+        else delete t.githubReads;
+      }
       return HttpResponse.json(t);
     }),
     http.delete("*/api/v1/tokens/:id", ({ params }) => {
@@ -1561,8 +2212,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (!c) return notFound();
         const r = await body(request, OAuthClientPatchSchema);
         if (r.error) return r.error;
-        if (r.data.label === null) delete c.label;
-        else c.label = r.data.label;
+        if (r.data.label !== undefined) {
+          if (r.data.label === null) delete c.label;
+          else c.label = r.data.label;
+        }
+        if (r.data.githubReads !== undefined) {
+          if (r.data.githubReads) c.githubReads = true;
+          else delete c.githubReads;
+        }
         return HttpResponse.json(c);
       },
     ),
@@ -1576,7 +2233,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.patch("*/api/v1/settings", async ({ request }) => {
       const r = await body(request, SettingsPatchSchema);
       if (r.error) return r.error;
-      Object.assign(me.instance, r.data);
+      const { outsideSharing: next, ...rest } = r.data;
+      if (next !== undefined) {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only the owner can change this");
+        outsideSharing = next;
+      }
+      Object.assign(me.instance, rest);
       return HttpResponse.json(settings());
     }),
     http.get("*/api/v1/onboarding", () =>
@@ -1786,6 +2449,33 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return noContent();
       }),
     ),
+    http.get("*/api/v1/audit", ({ request }) => {
+      if (isAnon(request)) return err("unauthorized", "Unauthorized");
+      if (me.user.role !== "owner" && me.user.role !== "admin")
+        return notFound();
+      return HttpResponse.json({
+        items: [],
+        nextCursor: null,
+        total: 0,
+        totalCapped: false,
+      });
+    }),
+    http.get("*/api/v1/audit/export", ({ request }) => {
+      if (isAnon(request)) return err("unauthorized", "Unauthorized");
+      if (me.user.role !== "owner" && me.user.role !== "admin")
+        return notFound();
+      const format = new URL(request.url).searchParams.get("format");
+      if (format === "csv")
+        return new HttpResponse(formatAuditCsvHeader(), {
+          headers: {
+            "content-type": "text/csv; charset=utf-8",
+            "content-disposition": 'attachment; filename="audit-log.csv"',
+          },
+        });
+      return new HttpResponse("", {
+        headers: { "content-type": "application/x-ndjson; charset=utf-8" },
+      });
+    }),
     http.post("*/auth/logout", () => noContent()),
   ];
 }

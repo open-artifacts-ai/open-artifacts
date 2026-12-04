@@ -1,5 +1,5 @@
 import type { SignInMethodProvider } from "./hosted/auth.js";
-import type { NoticeId } from "./hosted/core.js";
+import type { IdentityProvider, NoticeId } from "./hosted/core.js";
 
 const A = "/api/v1/artifacts";
 // "." and ".." segments (even percent-encoded) are collapsed by URL parsers, so they cannot be
@@ -19,6 +19,7 @@ export const R = {
   meSignInMethod: (provider: SignInMethodProvider) =>
     `/api/v1/me/sign-in-methods/${seg(provider)}`,
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
+  meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
   meInboxRead: "/api/v1/me/inbox/read",
@@ -26,7 +27,8 @@ export const R = {
   meInboxReadAll: "/api/v1/me/inbox/read-all",
   /** POST InboxLaterBody (`{ until: "hour" | "morning" }`) -> 200 InboxItem (the deferred item). Defers a needs-you item once; a second time is 409 later_used. */
   meInboxLater: (id: string) => `/api/v1/me/inbox/${seg(id)}/later`,
-  /** GET -> InboxMutes; POST InboxMuteBody (`{ kind: "agent" | "page", id }`) -> 204 (404 for an id the caller can't see: a page they can't read, or an agent on none of their items; 409 mutes_full past 200; a person in a browser, a token gets 404). A mute stops push only: a muted agent's or page's items (asks and updates) stay in the inbox list. */
+  /** GET -> InboxMutes; POST InboxMuteBody (`{ kind, id }`, or #2921's `{ kind: "agent", artifactId, threadId, agentKey }` and `{ kind: "agent", grantId }` for the caller's own agents and connections) -> 200 InboxMute (404 for what the caller can't see or doesn't own: a page they can't read, an agent on none of their items, another member's agent, a grant not theirs; 409 mutes_full past 200; a person in a browser, a token gets 404). A mute stops push only: a muted agent's or page's items (asks and updates) stay in the inbox list. */
+  /** DELETE InboxMuteBody (#2921: a thread agent's `{ kind: "agent", artifactId, threadId, agentKey }`, resolved as POST does) -> 204: unmutes one without its id. */
   meInboxMutes: "/api/v1/me/inbox/mutes",
   /** DELETE -> 204. Unmutes one agent or page. */
   meInboxMute: (kind: "agent" | "page", id: string) =>
@@ -39,17 +41,19 @@ export const R = {
   meOnboardingListensAsked: "/api/v1/me/onboarding/listens-asked",
   /** GET -> PushKey (`{ publicKey }`); 404 push_unavailable when the server has no push key. */
   mePushKey: "/api/v1/me/push/key",
+  /** POST -> PushTestResult (`{ sent, devices }`): one test notification to every enrolled device of the caller. A person in a browser only. */
+  mePushTest: "/api/v1/me/push/test",
   /** GET -> PushSubscriptions; POST PushSubscribeBody -> 201 `{ id }`. */
   mePushSubscriptions: "/api/v1/me/push/subscriptions",
   /** PATCH PushSubscriptionPatchBody (`{ needsYou?, updates? }`) -> 200 { needsYou, updates }: this browser's switches. DELETE -> 204: removes it. The caller's own subscription only (404 otherwise); a person in a browser (a token gets 404). */
   mePushSubscription: (id: string) =>
     `/api/v1/me/push/subscriptions/${seg(id)}`,
-  /** GET -> ShareNoticeAgents; PUT ShareNoticeAgents -> ShareNoticeAgents (replaces the list; 400 bad_request on an invalid address, details { path: "agents[i].name", reason: "invalid" | "reserved" }, or more than SHARE_NOTICE_MAX, details { path: "agents", reason: "too_many" }). The bus addresses that get "shared with you" notices; empty (the default) drops them. Callers who may connect agents (mcp.connect), their own list only; PUT takes an interactive cookie session (a PAT or OAuth grant gets 404) (#1292). */
-  shareNotices: "/api/v1/bus/share-notices",
   /** GET (ListQuery) -> Page<ArtifactSummary>; POST PublishInput (JSON) -> PublishResult. Inline content (content, text files and base64 together) is limited to LIMITS.inlineBytes (128 KB): over it, or a body over twice that plus 64 KB, 413 too_large (INLINE_TOO_LARGE_MESSAGE); larger files go through R.uploads then files: { path: { uploadId } }. Publishing to an uploaded/reserved id with no existing artifact requires title; the server returns 400 without it. Create only: an existing artifact's id is 400 bad_request (details { path: "id", reason: "not_reserved" }); publish a new version with POST R.versions(id). (MCP publish_artifact with an id does publish a new version.) */
   artifacts: A,
   /** GET -> ArtifactSummary; PATCH ArtifactPatch -> ArtifactPatchResult; DELETE soft-delete -> 204 */
   artifact: (id: string) => `${A}/${seg(id)}`,
+  /** POST CopyArtifactInput -> 201 ArtifactSummary (#3461). Any uncapped signed-in viewer+ can copy to a space they can publish to. */
+  copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
   /**
@@ -67,12 +71,24 @@ export const R = {
    * A page holds at most VERSIONS_PAGE_SIZE (20) and stops early once its manifests pass
    * ~1 MiB (always at least one), so pages may be shorter than 20: page on with
    * `before` = the last version; only an empty array means the end.
+   * `wait` (ms, a safe integer >= 0, at most 16 digits; the server clamps it to LIMITS.indexWaitMaxMs):
+   * on the first page (no `before`), while the newest version's search index
+   * is still pending (`textIndexed` false), the request is held and answers the
+   * moment that index job settles, or at the cap with the then-current list; it
+   * never blocks anything else and changes nothing. Absent or 0: answers at
+   * once. Same access as the plain read.
    * POST PublishInput (new version) -> PublishResult
    */
-  versions: (id: string, before?: number) => {
+  versions: (id: string, before?: number, wait?: number) => {
     if (before !== undefined && !(Number.isInteger(before) && before >= 1))
       throw new RangeError(`before must be an integer >= 1: ${before}`);
-    return `${A}/${seg(id)}/versions${before === undefined ? "" : `?before=${before}`}`;
+    if (wait !== undefined && !(Number.isSafeInteger(wait) && wait >= 0))
+      throw new RangeError(`wait must be an integer >= 0: ${wait}`);
+    const q = [
+      before === undefined ? "" : `before=${before}`,
+      wait === undefined ? "" : `wait=${wait}`,
+    ].filter(Boolean);
+    return `${A}/${seg(id)}/versions${q.length === 0 ? "" : `?${q.join("&")}`}`;
   },
   /** GET raw file bytes (auth), for diff */
   versionFile: (id: string, v: number, path: string) =>
@@ -103,6 +119,8 @@ export const R = {
     `${A}/${seg(id)}/content-url${v !== undefined ? `?v=${v}` : ""}`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
+  /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */
+  askSlot: (id: string, key: string) => `${A}/${seg(id)}/ask-slots/${seg(key)}`,
   /** GET -> Share[]; PUT ShareInput -> Share */
   shares: (id: string) => `${A}/${seg(id)}/shares`,
   /** DELETE -> 204 */
@@ -123,6 +141,7 @@ export const R = {
    * document's entry file is indexed: text past that never matches.
    */
   search: "/api/v1/search",
+  searchOwners: "/api/v1/search/owners",
   /** GET -> Member[]; POST MemberInvite -> Member. Uncapped org owner or admin only (anyone else 404); space managers use spaceCandidates. */
   members: "/api/v1/members",
   /** GET ?email= -> InviteReach (#2520): the ways in for one address, for the invite box. Owner or admin. */
@@ -181,6 +200,15 @@ export const R = {
    * Send BUS_MACHINES_PAUSED_HEADER: 1 (#2552) to also receive `updatesPaused`;
    * without it the answer is exactly `{ machines }`.
    */
+  /**
+   * GET -> Site[] (#3313): the hostnames this install serves as sites, their
+   * artifact and mode. PUT SitePutSchema on R.site(host) -> Site; DELETE -> 204.
+   * Org owner/admin only (an org policy, `sites.manage`); a write needs an
+   * interactive cookie session, never a PAT. Audited site.upsert / site.delete.
+   */
+  sites: "/api/v1/sites",
+  /** PUT SitePutSchema { artifactId, mode } -> Site; DELETE -> 204, idempotent. */
+  site: (host: string) => `/api/v1/sites/${seg(host)}`,
   busMachines: "/api/v1/bus/machines",
   busPing: "/api/v1/bus/ping",
   /**
@@ -216,7 +244,9 @@ export const R = {
   busAgents: "/api/v1/bus/agents",
   /**
    * GET -> BusRoles: the caller's role addresses (#1296), with `live` false
-   * when the bus could not be asked. PUT BusRolePut -> `{ role: BusRole }`:
+   * when the bus could not be asked. POST AwayRoleAction -> 204: move an away-held
+   * name to a live session or free it. A changed holder or destination returns 409.
+   * PUT BusRolePut -> `{ role: BusRole }`:
    * sets, re-points or (agentId null) vacates the role (namespace, name),
    * creating it if needed; 400 bad_request (invalid body, name or
    * namespace), 409 conflict with details `{ reason }`: `name_taken` (a live
@@ -231,6 +261,18 @@ export const R = {
   busRoles: "/api/v1/bus/roles",
   /** DELETE -> 204: removes the caller's role (idempotent: unknown is 204 too). Same rules as PUT R.busRoles. */
   busRole: (id: string) => `/api/v1/bus/roles/${seg(id)}`,
+  /**
+   * POST BusRoleProposalDecide { decision: "confirm" | "reject" } ->
+   * BusRoleProposalDecided (#3132): the member answers the handover card for
+   * role proposal `id` (For you, Agents > Roles). Confirm moves the role (the
+   * hub checks again that it is still as proposed); reject refuses it. 404
+   * unknown proposal; 409 conflict with details `{ reason }` when it can't
+   * apply: `used` (decided already), `expired` (a day after it was made),
+   * `changed` (the role moved since), or a PUT R.busRoles refusal. Takes an
+   * interactive cookie session only (a PAT, OAuth grant or machine token gets
+   * 404), so no AI agent can answer for the member.
+   */
+  busRoleProposal: (id: string) => `/api/v1/bus/roles/proposals/${seg(id)}`,
   /**
    * GET -> BusLinks: the member's links between namespaces (#1567). PUT
    * BusLinkPut -> { link: BusLink }: links two namespaces (idempotent: an
@@ -270,12 +312,16 @@ export const R = {
   busReachGrant: (id: string) => `/api/v1/bus/reach/${seg(id)}`,
   /** POST (a bus machine token only) -> { confirmUrl, expiresAt }: an agent asks that its role reach namespaces (#1346). Grants nothing until the member confirms the URL in a browser. 409 details.reason: no_role, ambiguous, rate_limited, proposal_limit, no_bus. */
   busReachProposals: "/api/v1/bus/reach/proposals",
+  /** GET (a bus machine token only) -> { creds: { cred, first_linked_at, last_linked_at, last_ref }[], misses: { at, cred, why }[] }: the member's hub link report (#3593), for `oa-bus doctor`. 404 while the bus is off. */
+  busLinkReport: "/api/v1/bus/link-report",
   /** GET -> Settings; PATCH SettingsPatch -> Settings (hosted: spaceManagerMappings, settings.manage, audited settings.space_manager_mappings) */
   settings: "/api/v1/settings",
-  /** GET -> LoginSettings (owner or admin); PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
+  /** GET -> LoginSettings (owner or admin); PUT LoginProviderPut { provider, enabled } updates one link-only provider and returns LoginSettings. PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
   loginSettings: "/api/v1/settings/login",
   /** POST -> 204: marks the first-invite question answered for the caller. #2520 */
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
+  /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
+  loginSeatLimit: "/api/v1/settings/login/seat-limit",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`
    * (invocations ending exceededCpu or exceededResources; limit 0) and
@@ -343,7 +389,12 @@ export const R = {
   docOps: (id: string) => `${A}/${seg(id)}/doc/ops`,
   /** GET ?status=open|resolved|all (default all) -> CommentList; POST NewThreadBody -> 201 CommentThread (#682). */
   comments: (id: string) => `${A}/${seg(id)}/comments`,
+  /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
+  chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
+  chatPictures: (id: string) => `${A}/${seg(id)}/chat/pictures`,
+  chatPicture: (id: string, pictureId: string) =>
+    `${A}/${seg(id)}/chat/pictures/${seg(pictureId)}`,
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */
   commentPicture: (id: string, pictureId: string) =>
@@ -373,7 +424,7 @@ export const R = {
    */
   commentAnswerChallenge: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/answer/challenge`,
-  /** POST TakeBackBody { takeBack: true } -> Comment (#2381). Only the ask's own asker (the person the asking agent acts for) while someone else decides; 409 already_decided / conflict once closed. */
+  /** POST TakeBackBody, PassAskBody, or { reaskTo: editorId } on a split sign-off -> Comment. The current decider can pass an open work ask to an eligible editor. expectedMoves is the length of the card's handoffs array (zero when absent). */
   commentAskDecider: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/ask/decider`,
   /** POST WithdrawBody { replacedBy? } -> Comment (#2511). The ask's own asker (the asking agent, or the person it acts for) while it has no decision; 409 already_answered once decided; 409 already_replaced when another card replaced it. Idempotent; a retry with replacedBy finishes a cross-page replace. */
@@ -531,8 +582,8 @@ export const R = {
    * Org owners and admins can't be restricted: PUT on one is 400 restrict_admin.
    */
   memberRestricted: (id: string) => `/api/v1/members/${seg(id)}/restricted`,
-  /** DELETE -> 204: reset a member's Google link (owner, admin; never the owner's link). */
-  memberIdentity: (id: string, provider: "google") =>
+  /** DELETE -> 204: reset a member's provider link (owner, admin; never the owner's link). */
+  memberIdentity: (id: string, provider: IdentityProvider) =>
     `/api/v1/members/${seg(id)}/identities/${seg(provider)}`,
   /**
    * POST -> 200 { auth, directory }, each { ok, reached, status, ms,
@@ -550,6 +601,39 @@ export const R = {
    * uncapped org owner only. Anyone else, and an unknown notice, 404.
    */
   noticeDismiss: (notice: NoticeId) => `/api/v1/notices/${seg(notice)}/dismiss`,
+  /** GET -> GithubAppView (org owner or admin). DELETE -> 204 disconnects App & clears read cache. */
+  githubApp: "/api/v1/integrations/github/app",
+  /** POST GithubAppManifestInput -> GithubManifestStartView (interactive browser session owner/admin). */
+  githubAppManifest: "/api/v1/integrations/github/app/manifest",
+  /** GET ?code&state -> 302 Settings Integrations after converting manifest & verifying read-only permissions. */
+  githubAppCallback: "/api/v1/integrations/github/app/callback",
+  /** POST -> GithubAppView (org owner or admin): live-verifies App & installation read-only permissions with GitHub. */
+  githubAppVerify: "/api/v1/integrations/github/app/verify",
+  /** GET -> GithubRepoView[] (org owner or admin). PUT GithubRepoPut -> 200 GithubRepoView. */
+  githubRepos: "/api/v1/integrations/github/repos",
+  /** GET -> GithubRepoView; PATCH GithubRepoPatch -> GithubRepoView; DELETE -> 204 (org owner or admin). */
+  githubRepo: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}`,
+  /** PUT GithubRepoAccessPut -> 200 GithubRepoView (org owner or admin). Sets private-repo followers and drops revoked follows. */
+  githubRepoAccess: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/access`,
+  /** GET -> GithubPrStatusView (active permitted non-guest member). */
+  githubRepoPull: (owner: string, name: string, number: number | string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/pulls/${seg(String(number))}`,
+  /** GET (?prNumber=&sha=&ref=&runId=) -> GithubChecksView. */
+  githubRepoChecks: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/checks`,
+  /** GET (?kind=releases|tags&limit=) -> GithubReleasesView. */
+  githubRepoReleases: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/releases`,
+  /** GET (?sha=&path=) -> GithubFileView. */
+  githubRepoContents: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/contents`,
+  /** GET (?prNumber=&sha=) -> GithubDiffView. */
+  githubRepoDiff: (owner: string, name: string) =>
+    `/api/v1/integrations/github/repos/${seg(owner)}/${seg(name)}/diff`,
+  /** GET (?repo=&limit=) -> GithubEventView[] (active non-guest members, filtered to repos they may access). */
+  githubEvents: "/api/v1/integrations/github/events",
   /**
    * GET -> Onboarding; PUT OnboardingPatch -> Onboarding: the first-run
    * "Get started" checklist's install-wide state, kept on the server. Both
@@ -558,12 +642,22 @@ export const R = {
    * was done. Idempotent; neither can be undone through the API.
    */
   onboarding: "/api/v1/onboarding",
-  /** GET ?cursor&limit -> Page<AuditEvent> (org owner, admin). */
+  /**
+   * GET ?cursor&limit&actor&category&action&via&from&to&target -> AuditPage
+   * (org owner or admin in an interactive browser session only; members,
+   * guests, PATs and OAuth grants get 404). `total`, `totalCapped` and `hasAny`
+   * are returned on the first page (when `cursor` is omitted).
+   */
   audit: "/api/v1/audit",
   /**
-   * GET ?cursor -> NDJSON of AuditEvent, newest first, at most 5000 events
-   * (10 pages of 500) per request. When more remain, the response carries
-   * AUDIT_NEXT_CURSOR_HEADER; pass it back as ?cursor to continue.
+   * GET ?cursor&format=ndjson|csv&actor&category&action&via&from&to&target
+   * (org owner or admin in an interactive browser session only; 404 otherwise).
+   * - `format=ndjson` (default): NDJSON of AuditEvent, newest first, up to
+   *   5000 events (10 pages of 500) per request; AUDIT_NEXT_CURSOR_HEADER
+   *   continues it.
+   * - `format=csv`: UTC RFC 4180 CSV with spreadsheet formula neutralization,
+   *   up to AUDIT_CSV_MAX_ROWS (10,000) matching rows (400 too_many_rows past
+   *   that).
    */
   auditExport: "/api/v1/audit/export",
 } as const;
@@ -581,6 +675,7 @@ export const AUDIT_WINDOW_HEADER = "X-OA-Audit-Window-Days";
  * `updatesPaused` sends `1` and gets it; a build from before #2552 parses this
  * read with a strict schema, so the field must stay absent from its answer.
  */
+export const BUS_MACHINES_VERSIONS_HEADER = "X-OA-Wants-Bus-Versions";
 export const BUS_MACHINES_PAUSED_HEADER = "X-OA-Wants-Updates-Paused";
 
 export const AUTH = {

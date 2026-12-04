@@ -12,7 +12,11 @@ import "./shadcn.css";
 
 /** Dev-only: serve the API from in-browser MSW handlers. Dead-code-eliminated from production builds. */
 async function startMocks() {
-  if (import.meta.env.VITE_MOCK !== "1") return;
+  if (
+    import.meta.env.VITE_MOCK !== "1" ||
+    new URLSearchParams(location.search).get("mock") === "off"
+  )
+    return;
   const [
     { setupWorker },
     { createArtifactEvents, createHandlers, fixtures },
@@ -26,6 +30,23 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
+  // #3825: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows). ?mock=chat-private-viewer makes it private (a viewer grant alone: read-only line); ?mock=chat-commenter-share makes the share a commenter one.
+  const guideMock = params.get("mock");
+  const guide = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
+  if (guide && guideMock === "chat-private-viewer")
+    guide.visibility = "private";
+  if (guide && guideMock === "chat-commenter-share")
+    guide.shareRole = "commenter";
+  // ?mock=chat-space-viewer (with ?hosted=1): private, in the Exec space where the caller has a role, with the explicit viewer share: inherited space access (spaceRank > 0), so the box shows.
+  if (guide && guideMock === "chat-space-viewer") {
+    guide.visibility = "private";
+    guide.space = {
+      id: "SpExcNpQrSt3uVwX",
+      kind: "shared",
+      name: "Exec",
+      publicLinks: false,
+    };
+  }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
   // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
   const docMock = params.get("mock");
@@ -105,6 +126,56 @@ async function startMocks() {
         }),
       ),
     );
+  // &publisher=person (#2610): every version was published by a person (no agent).
+  if (params.get("publisher") === "person")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(list.map((v) => ({ ...v, agent: null })));
+      }),
+    );
+  // &publisher=linked (#2610): a bus-linked agent with its animal picture and product.
+  if (params.get("publisher") === "linked")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as object[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            agent: {
+              name: "OA Design",
+              version: null,
+              linked: true,
+              product: "Claude Code",
+              animal: { id: "fox", color: 1 },
+            },
+          })),
+        );
+      }),
+    );
+  // &publisher=noname (#2610, OA Axe): the publisher has no name, only an email.
+  if (params.get("publisher") === "noname")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/versions", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const list = (await res.json()) as { createdBy: object }[];
+        return HttpResponse.json(
+          list.map((v) => ({
+            ...v,
+            createdBy: {
+              ...v.createdBy,
+              name: null,
+              email: "ada@example.com",
+            },
+          })),
+        );
+      }),
+    );
   // &push=off (#2512 slice 3): the server has no push key (404 push_unavailable).
   if (params.get("push") === "off")
     extra.push(
@@ -170,8 +241,9 @@ async function startMocks() {
       }),
     );
   }
-  // #2590 (PROVISIONAL): a guest's artifact says who shared it (`sharedBy`);
-  // &sharedBy=none answers null. #2702: as the server does, the guest's own
+  // #2590/#3619: a guest's artifact says who shared it (`sharedBy`, now a
+  // real @oa/shared field); &sharedBy=none answers without it, as the server
+  // does for a guest who reached the page another way. #2702: as the server does, the guest's own
   // share decides can.comment (&share=viewer: View only; else Can comment).
   if (role === "guest")
     extra.push(
@@ -191,8 +263,32 @@ async function startMocks() {
             dataWrite: false,
             comment: params.get("share") !== "viewer",
           },
-          sharedBy:
-            params.get("sharedBy") === "none" ? null : { name: "Ada Lovelace" },
+          ...(params.get("sharedBy") === "none"
+            ? {}
+            : { sharedBy: { name: "Ada Lovelace" } }),
+        });
+      }),
+    );
+  // ?pageagent=own|teammate (#2610): the page was published by the caller's
+  // own agent or a teammate's. Members only: a guest never gets it, as on the server.
+  const pageAgent = params.get("pageagent");
+  if ((pageAgent === "own" || pageAgent === "teammate") && role !== "guest")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id", async ({ request }) => {
+        const res = await getResponse(mainHandlers, request);
+        if (!res?.ok) return res;
+        const body = (await res.json()) as object;
+        return HttpResponse.json({
+          ...body,
+          pageAgent: {
+            key: "role:EfjbhAUGRURazbuj:0123456789abcdef0123456789abcdef",
+            name: "OA Design",
+            for: pageAgent === "own" ? "Ada Lovelace" : "Leo Urbina",
+            me: pageAgent === "own",
+            linked: true,
+            product: "Claude Code",
+            animal: { id: "fox", color: 1 },
+          },
         });
       }),
     );
@@ -454,6 +550,50 @@ async function startMocks() {
           },
           { status: 503, headers: { "Retry-After": "5" } },
         ),
+      ),
+    );
+  // ?mock=chat-revoked (#3825): the box is offered, but the page's access was
+  // taken away meanwhile, so a Send is refused as the route policy does (404).
+  if (params.get("mock") === "chat-revoked")
+    extra.push(
+      http.post("*/api/v1/artifacts/:id/chat", () =>
+        HttpResponse.json(
+          { error: { code: "not_found", message: "Not found" } },
+          { status: 404 },
+        ),
+      ),
+    );
+  // ?mock=chat-seeded and chat-private-viewer (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
+  if (
+    params.getAll("mock").includes("chat-seeded") ||
+    params.getAll("mock").includes("chat-private-viewer")
+  )
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/chat", () =>
+        HttpResponse.json({
+          agent: "Onboarding Coach",
+          answering: true,
+          messages: [
+            {
+              id: "m1",
+              author: { kind: "user", id: "u-bob", name: "Bob" },
+              text: "Where do I start?",
+              inReplyTo: null,
+              done: false,
+              suggestedByPage: false,
+              createdAt: "2026-12-03T12:00:00.000Z",
+            },
+            {
+              id: "m2",
+              author: { kind: "agent", id: "a1", name: "Onboarding Coach" },
+              text: "Start with the first section, then ask me anything.",
+              inReplyTo: "m1",
+              done: true,
+              suggestedByPage: false,
+              createdAt: "2026-12-03T12:00:05.000Z",
+            },
+          ],
+        }),
       ),
     );
   // ?mock=name: no display name yet (suggested "Ada Lovelace"); after a PATCH the shared mock answers.
@@ -759,7 +899,16 @@ async function startMocks() {
     .addEventListener("connection", ({ client }) => {
       urls.push(client.url.href);
     });
+  const { copiedHostedParam, copyMockHandlers } = await import("./mockCopy");
+  const hostedRaw =
+    params.get("hosted") ?? copiedHostedParam(location.pathname);
   const mainHandlers = createHandlers({
+    commentGuestShare:
+      role === "guest"
+        ? params.get("share") === "viewer"
+          ? "viewer"
+          : "commenter"
+        : undefined,
     quotaExceeded,
     emailEnabled,
     plan: params.get("mock")?.startsWith("paid") ? "paid" : "free",
@@ -774,7 +923,7 @@ async function startMocks() {
             : undefined,
     update,
     // ?hosted=1 (or tokens, see hostedParam.ts): the hosted M1 mocks.
-    hosted: parseHostedParam(params.get("hosted")),
+    hosted: parseHostedParam(hostedRaw),
     events,
     // ?mock=welcome (#2287): Welcome is seeded and named by the onboarding state.
     // &ticks=connect,name,publish,mention,ask (or stalled) sets how far it is; &opened=1 skips the first-open redirect; &bus=0 hides name and mention (never connected the bus).
@@ -800,6 +949,10 @@ async function startMocks() {
         : false,
     // ?mock=asks (#1535): the "Landing page" artifact carries two asks.
     // &asks=1: the same asks with another mock (e.g. ?mock=doc, #1100).
+    optionPicture: params.get("optionPicture") === "1",
+    // ?mock=asks&pictured=1 (#3804): the pictured ask cards of the Pictures in Comments mock.
+    picturedAsks: params.get("pictured") === "1",
+    picturedViewer: params.get("pv") ?? undefined,
     commentAsks:
       params.get("mock") === "asks" ||
       params.get("mock") === "own-words" ||
@@ -827,12 +980,102 @@ async function startMocks() {
     // ?mock=signed-out (#2080): a signed-out viewer on the public "Landing page", where only signed-in people may comment.
     commentersSignedIn: params.get("mock") === "signed-out",
     // ?mock=bus (#1293): the bus is on, with machines and agents.
-    bus: params.get("mock") === "bus",
+    bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
+    awayName: params.get("mock") === "bus" && params.has("awayName"),
+    // &chatPicker (#3829): gone sessions and auto-name roles, for the chat's agent picker.
+    chatPicker: params.get("mock") === "bus" && params.has("chatPicker"),
+    handoverAfter:
+      params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's
     // examples; &foryou=calm (nothing needs you), empty (first time), back (back from Later) or error (the list fails).
     forYou: forYouVariant(params),
     // ?mock=foryou&foryou=held or ?mock=agent-asks (#2577): a held request, the switch and the "listens to" list.
     agentAsks: agentAsksOn(params),
+    // ?mock=github | github-ready | github-writable (#2619): Settings > Integrations preview states.
+    github:
+      params.get("mock") === "github"
+        ? {
+            app: {
+              configured: true,
+              readReady: false,
+              appId: "421098",
+              slug: "acme-oa-reader",
+              permissionsOk: false,
+              permissionsError: null,
+              permissionsCheckedAt: null,
+              hasPrivateKey: false,
+            },
+            repos: [
+              {
+                repo: "acme/core",
+                visibility: "private",
+                installationId: 77001122,
+                suspendedAt: null,
+                allowedUserIds: [fixtures.me.user.id],
+                insiderLogins: ["ada-dev", "dependabot[bot]"],
+                createdAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+                updatedAt: new Date(Date.now() - 3600_000).toISOString(),
+              },
+            ],
+          }
+        : params.get("mock") === "github-ready"
+          ? {
+              app: {
+                configured: true,
+                readReady: true,
+                appId: "421098",
+                slug: "acme-oa-reader",
+                permissionsOk: true,
+                permissionsError: null,
+                permissionsCheckedAt: new Date(
+                  Date.now() - 12 * 60_000,
+                ).toISOString(),
+                hasPrivateKey: true,
+              },
+              repos: [
+                {
+                  repo: "acme/core",
+                  visibility: "private",
+                  installationId: 77001122,
+                  suspendedAt: null,
+                  allowedUserIds: [fixtures.me.user.id],
+                  insiderLogins: ["ada-dev", "dependabot[bot]"],
+                  createdAt: new Date(
+                    Date.now() - 5 * 86_400_000,
+                  ).toISOString(),
+                  updatedAt: new Date(Date.now() - 3600_000).toISOString(),
+                },
+                {
+                  repo: "acme/docs",
+                  visibility: "public",
+                  installationId: 77001122,
+                  suspendedAt: null,
+                  allowedUserIds: [],
+                  insiderLogins: [],
+                  createdAt: new Date(
+                    Date.now() - 3 * 86_400_000,
+                  ).toISOString(),
+                  updatedAt: new Date(Date.now() - 7200_000).toISOString(),
+                },
+              ],
+            }
+          : params.get("mock") === "github-writable"
+            ? {
+                app: {
+                  configured: true,
+                  readReady: false,
+                  appId: "421098",
+                  slug: "acme-oa-reader",
+                  permissionsOk: false,
+                  permissionsError: "writable_permissions",
+                  permissionsCheckedAt: new Date(
+                    Date.now() - 60_000,
+                  ).toISOString(),
+                  hasPrivateKey: true,
+                },
+                repos: [],
+              }
+            : undefined,
   });
   // e2e (#1100): window.__oaDocVersion makes the doc's GET answer that
   // currentVersion, so a test can watch the version pill tick after the room
@@ -956,6 +1199,7 @@ async function startMocks() {
         asked: params.get("asked") === "1",
       }),
     );
+  extra.unshift(...copyMockHandlers(mainHandlers, hostedRaw));
   // #1910: &waiting=1 carries the waiting fields.
   extra.unshift(
     ...(await import("./mockWaiting")).waitingHandlers(mainHandlers, params),

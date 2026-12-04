@@ -1,7 +1,9 @@
 import {
   type ArtifactSummary,
+  type Capabilities,
   isExpiredMessage,
   type Me,
+  onPrintShortcut,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -46,6 +48,7 @@ import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
   CompactComments,
+  HtmlCommentButton,
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
@@ -54,10 +57,15 @@ import {
   CommentsColumn,
   CommentsDialog,
   SelectionBar,
+  usePhone,
   useSurface,
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  emptyChatDraft,
+  type Held,
+  type HeldChatDraft,
+  type PanelView,
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
@@ -191,12 +199,15 @@ function Viewer({
   anonymous,
   readOnly = false,
   viewer,
+  meId,
   role,
   hosted,
   plan,
   org = "",
   chromeless,
   colState,
+  viewState,
+  chatTextState,
   slot,
   newer = false,
   gone = null,
@@ -214,6 +225,9 @@ function Viewer({
   chromeless: boolean;
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
+  /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
+  viewState: Held<PanelView>;
+  chatTextState: HeldChatDraft;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
@@ -249,6 +263,8 @@ function Viewer({
   /** A capped (guest or restricted) member: the server refuses their comment writes. */
   readOnly?: boolean;
   viewer: { email: string; name: string | null } | null;
+  /** The signed-in viewer's id ("your agent"); never sent to the frame. */
+  meId?: string | null;
 }) {
   const content = useContentUrl(artifact.id, version, gone !== null);
   const url = safeContentUrl(content.url);
@@ -269,6 +285,7 @@ function Viewer({
     panel?: string;
     tab?: string;
     thread?: unknown;
+    copied?: unknown;
   };
   const panelOpen = search.panel === "open";
   const requestedTab: PanelTab = isPanelTab(search.tab)
@@ -296,6 +313,7 @@ function Viewer({
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
+  const phone = usePhone();
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
@@ -310,21 +328,30 @@ function Viewer({
     pinned: explicitVersion,
     authed,
     readOnly,
-    pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
+    pinFormat:
+      pinFmt === "html" || pinFmt === "image" || pinFmt === "pdf"
+        ? pinFmt
+        : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
     openSurface: () => openSurface.current(),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
-    besideOk: surface !== "dialog",
+    besideOk: (pinFmt === "html" && !phone) || surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
+    viewerId: meId ?? null,
     outsider: authed && role === "guest",
+    viewState,
+    chatTextState,
   });
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
   // #2019: so is a pin being placed on a phone: the flag stays in view while the box is typed in.
   const pinCard =
-    cmt.threads.find((t) => t.id === cmt.active && t.anchor.kind === "pin")
-      ?.id ?? (cmt.draft && "pin" in cmt.draft ? "new-pin" : null);
+    cmt.threads.find(
+      (t) =>
+        t.id === cmt.active &&
+        (t.anchor.kind === "pin" || t.anchor.kind === "element"),
+    )?.id ?? (cmt.draft && "pin" in cmt.draft ? "new-pin" : null);
   // #1783: a pin with replies needs the half height to show one.
   const pinReplies =
     (cmt.threads.find((t) => t.id === pinCard)?.comments.length ?? 0) > 1;
@@ -345,7 +372,8 @@ function Viewer({
         ),
   );
   const commentsOn =
-    cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
+    cmt.chatEnabled ||
+    (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
   // The panel's Comments tab: offered only where comments are on and the list
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
@@ -360,7 +388,7 @@ function Viewer({
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
   // a thread's highlight opens it (each calls openSurface). A list that fails
   // to load opens it too, so the failure and its Retry are seen.
-  const columnShown = colOpen ?? cmt.error != null;
+  const columnShown = colOpen ?? (cmt.enabled && cmt.error != null);
   // Where the list is on screen its Pin button is the cue; otherwise (a closed
   // column, another panel tab, a phone with no sheet) the bar is, so pin mode
   // never runs unannounced. Hidden under the sheet too: it would overlap it.
@@ -423,6 +451,14 @@ function Viewer({
   });
   const cbs = useRef({ onReady, onTouched, onAccessLost, onScroll });
   cbs.current = { onReady, onTouched, onAccessLost, onScroll };
+  // #3037: the live data boxes this page's code has called for. The layer
+  // remounts per version, so a new version starts the marks over.
+  const [usedCaps, setUsedCaps] = useState<ReadonlySet<keyof Capabilities>>(
+    new Set(),
+  );
+  const noteUse = useCallback((cap: keyof Capabilities) => {
+    setUsedCaps((prev) => (prev.has(cap) ? prev : new Set(prev).add(cap)));
+  }, []);
   // Fixed at mount: a swap shows this layer on load, before its hello.
   const restore = useRef(restoreScroll);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on mount
@@ -497,6 +533,21 @@ function Viewer({
   const isDoc =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
+  const print = useCallback(() => {
+    if (!isDoc) return bridge.current?.print();
+    const root = rootRef.current;
+    if (!root || root.hasAttribute("data-print-doc")) return;
+    root.setAttribute("data-print-doc", "");
+    window.addEventListener(
+      "afterprint",
+      () => root.removeAttribute("data-print-doc"),
+      { once: true },
+    );
+    window.print();
+  }, [isDoc]);
+  useEffect(() => {
+    if (shown && gone === null) return onPrintShortcut(print);
+  }, [shown, gone, print]);
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
   const renameDoc = usePatchArtifact(artifact.id);
   // The room broadcasts saved and restored versions: refresh the version
@@ -709,6 +760,11 @@ function Viewer({
       url: src,
       ...latest.current,
       onboarding: () => gate.current,
+      // #3037: what this page's code reaches for, for the Share panel. In
+      // memory only: a full page reload clears the marks, a frame reload keeps
+      // them. It is a report of calls so far, never a promise of what the page
+      // needs.
+      onCapability: noteUse,
       version,
       formatOf: () => formatRef.current,
       onHello: () => {
@@ -729,6 +785,17 @@ function Viewer({
       onCommentPositions: (p, ghost) => cmtRef.current.onPositions(p, ghost),
       onCommentOpen: (id) => cmtRef.current.onOpen(id),
       onCommentPin: (p, at) => cmtRef.current.onPin(p, at),
+      onCommentPinMode: () => {
+        const c = cmtRef.current;
+        if (
+          c.enabled &&
+          c.canComment &&
+          c.pinFormat === "html" &&
+          !c.draft &&
+          c.mode === "select"
+        )
+          c.setMode("pin");
+      },
       onCommentEscape: () => cmtRef.current.onEscape(),
       onCommentSelection: (has) => cmtRef.current.onSelection(has),
       onCommentAway: () => cmtRef.current.onAway(),
@@ -749,7 +816,7 @@ function Viewer({
       // A new frame reports its own slots.
       setAskSlots([]);
     };
-  }, [el, src, version, onHello, onRenavigated, touch, gone]);
+  }, [el, src, version, onHello, onRenavigated, touch, gone, noteUse]);
 
   // Focus moved into the frame (a window blur with the frame active): touched.
   useEffect(() => {
@@ -781,14 +848,37 @@ function Viewer({
       ? { count: asksForMe(all).length }
       : undefined;
   }, [cmt.ordered, cmt.orphans]);
-  // #1467: a comment email links to ?thread=<id>. Once the list has loaded,
-  // open the comments at that thread (showing resolved ones if it is), then
-  // drop the parameter so a reload or Back doesn't jump again. Only the shown
-  // layer acts; a failed list waits for its Retry.
+  // #3461: landing on a newly copied page (?copied=1) shows "Copy made" once
+  // and drops the parameter so reloads or Back do not repeat the toast.
+  const copiedDone = useRef(false);
+  useEffect(() => {
+    if (search.copied !== "1" || !shown || copiedDone.current) return;
+    copiedDone.current = true;
+    toast({ title: "Copy made", tone: "success", id: "oa-copy-made" });
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (({ copied: _, ...p }: Record<string, unknown>) => p) as never,
+    });
+  }, [search.copied, shown, navigate]);
+  // #1467 / #2458: a comment email (?thread=<id>) or audit link (#thread-<id>)
+  // opens the comments at that thread (showing resolved ones if it is), then
+  // drops the parameter/hash so a reload or Back doesn't jump again. Only the
+  // shown layer acts; a failed list waits for its Retry.
+  const hashThread = (() => {
+    if (typeof window === "undefined") return undefined;
+    const m = /^#thread-(.+)$/.exec(window.location.hash);
+    if (!m?.[1]) return undefined;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  })();
   const wantThread =
     typeof search.thread === "string" && search.thread
       ? search.thread
-      : undefined;
+      : hashThread;
   const threadDone = useRef<string | null>(null);
   useEffect(() => {
     if (!wantThread || !shown || threadDone.current === wantThread) return;
@@ -802,6 +892,16 @@ function Viewer({
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
     if (t) cmt.reveal(t.id);
+    if (
+      typeof window !== "undefined" &&
+      window.location.hash.startsWith("#thread-")
+    ) {
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
     void navigate({
       to: ".",
       replace: true,
@@ -853,6 +953,7 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
+    chatOnly: !cmt.enabled,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -861,8 +962,8 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // #2486: between phones and wide windows the open list has its own pill.
-          inPanel: surface === "panel" && panelOpen && tab === "comments",
+          // The visible comments list carries the ask count.
+          inPanel: listShown && cmt.view !== "decisions",
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
@@ -874,20 +975,24 @@ function Viewer({
   return (
     <CommentsProvider value={cmt}>
       <div ref={rootRef} className="oa-viewer">
+        <p className="oa-print-hint">
+          {chromeless || !authed
+            ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
+            : "To print the entire artifact, open More actions (•••) and choose Print / Save as PDF."}
+        </p>
         {!chromeless && (
           <>
             {role === "guest" && authed ? (
               <GuestBar
-                sender={
-                  (artifact as { sharedBy?: { name: string } | null }).sharedBy
-                    ?.name ?? null
-                }
+                sender={artifact.sharedBy?.name ?? null}
                 hosted={hosted}
               />
             ) : (
               <Crumbs title={artifact.title} />
             )}
             <TitleBar
+              onPrint={print}
+              meId={meId ?? null}
               org={org}
               outsider={authed && role === "guest"}
               artifact={artifact}
@@ -1085,6 +1190,13 @@ function Viewer({
                 referrerPolicy="no-referrer"
                 allow="clipboard-write"
               />
+              {commentsOn &&
+                cmt.canComment &&
+                cmt.pinFormat === "html" &&
+                cmt.mode === "select" &&
+                !cmt.hasSelection &&
+                !cmt.draft &&
+                !dialogOpen && <HtmlCommentButton />}
               {commentsOn && <PinBeside frame={el} />}
               <AskSlots
                 frame={el}
@@ -1119,6 +1231,7 @@ function Viewer({
                 surface === "panel" && commentsTab ? cmt.listedOpen : undefined
               }
               tab={tab}
+              usedCaps={usedCaps}
               onTab={(t) => setPanel(true, t)}
               onClose={() => setPanel(false)}
             />
@@ -1168,6 +1281,10 @@ function ArtifactShell({
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
+  // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
+  // unsent words; without this a new version reopened on Comments.
+  const viewState = useState<PanelView>("comments");
+  const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -1297,6 +1414,8 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              viewState={viewState}
+              chatTextState={chatTextState}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}
@@ -1309,6 +1428,7 @@ function ArtifactShell({
                   ? { email: me.me.user.email, name: me.me.user.name }
                   : null
               }
+              meId={authed ? me.me.user.id : null}
               shown={shown}
               slot={shown ? slot : undefined}
               newer={shown && newer}

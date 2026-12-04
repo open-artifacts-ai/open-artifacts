@@ -1,9 +1,11 @@
 // Pictures on comments (#2508). A reservation (R.commentPictures) binds a
 // picture to one artifact and one person; the signed PUT stores the checked,
-// metadata-free bytes in R2 under a random private key; a comment claims it;
-// R.commentPicture serves it to whoever may read the page's comments, on every
-// request. No public or guessable URL, ever.
+// metadata-free bytes in R2 under a random private key, downscaled once if it
+// is past the store limits (#3007); a comment claims it; R.commentPicture
+// serves it to whoever may read the page's comments, on every request. No
+// public or guessable URL, ever.
 import {
+  ASK_OPTIONS_MAX,
   COMMENT_PICTURE_HEIC_MESSAGE,
   COMMENT_PICTURE_MAX_BYTES,
   COMMENT_PICTURE_PENDING_MAX,
@@ -30,7 +32,7 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
-import { readPicture } from "./picture-image.js";
+import { type PictureRead, readPicture } from "./picture-image.js";
 
 const digestHex = async (b: Uint8Array): Promise<string> =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", b as BufferSource))]
@@ -41,6 +43,14 @@ const MAX_SIDE = 16_384;
 const MAX_PIXELS = 50_000_000;
 const notFound = () => new ApiError("not_found", "Not found");
 const MB = COMMENT_PICTURE_MAX_BYTES / 1024 / 1024;
+/**
+ * A comment picture is downscaled once, at upload, and only past these limits
+ * (#3007): a longest side over the 1568 px agents are served, or over the 3 MB
+ * the agent read path would send. At or under them the uploaded bytes are
+ * stored exactly as they came (metadata cleaning aside), never re-encoded.
+ */
+export const PICTURE_STORE_MAX_SIDE = 1568;
+export const PICTURE_STORE_MAX_BYTES = 3 * 1024 * 1024;
 /** The signed PUT's life: ten minutes. */
 const PUT_TTL_SEC = 600;
 /** Plain text, one line, at most 200 characters (the same cleaning the audit text gets). */
@@ -55,13 +65,21 @@ export function cleanAlt(raw: string | undefined): string | undefined {
 
 const signingKey = (env: Env) => contentKey(env, "oa:upload");
 /** A prefix of its own: an upload's signature can never verify as a picture's. */
-const payload = (id: string, exp: number) => `cpic:${id}:${exp}`;
+type PictureTable = "comment_pictures" | "chat_pictures";
+/** Shared eligibility for both claim paths. Each caller also matches the artifact and uploader. */
+export function uploadedAndUnclaimed(table: PictureTable) {
+  const parent = table === "chat_pictures" ? "message_id" : "comment_id";
+  return `${parent} is null and received_at > 0`;
+}
+const payload = (id: string, exp: number, table: PictureTable) =>
+  `${table === "chat_pictures" ? "chatpic" : "cpic"}:${id}:${exp}`;
 
 export const signPicture = async (
   env: Env,
   id: string,
   exp: number,
-): Promise<string> => hmacSign(await signingKey(env), payload(id, exp));
+  table: PictureTable = "comment_pictures",
+): Promise<string> => hmacSign(await signingKey(env), payload(id, exp, table));
 
 const HEIC_TYPES = new Set([
   "image/heic",
@@ -87,7 +105,9 @@ type Row = {
   received_at: number | null;
 };
 
-const asPicture = (r: Row): CommentPicture => ({
+export const asPicture = (
+  r: Pick<Row, "id" | "type" | "w" | "h" | "bytes" | "alt">,
+): CommentPicture => ({
   id: r.id,
   type: r.type as CommentPicture["type"],
   w: r.w,
@@ -108,6 +128,7 @@ export async function reservePicture(
   artifactId: string,
   input: CommentPictureReserve,
   now = Date.now(),
+  table: PictureTable = "comment_pictures",
 ): Promise<CommentPictureReserved> {
   const type = input.type.trim().toLowerCase();
   if (HEIC_TYPES.has(type))
@@ -129,14 +150,15 @@ export async function reservePicture(
   // Unused reservations first (they expire after an hour), then the day.
   const pending = await stmt(
     env.DB,
-    "select count(*) as n from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2",
+    `select (select count(*) from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2)
+     + (select count(*) from chat_pictures where user_id = ?1 and message_id is null and created_at > ?2) as n`,
   )
     .bind(user.id, now - COMMENT_PICTURE_PENDING_TTL_MS)
     .first<{ n: number }>();
   if ((pending?.n ?? 0) >= COMMENT_PICTURE_PENDING_MAX)
     throw new ApiError(
       "rate_limited",
-      "Too many pictures are waiting to be used. Attach them to a comment, or try again in an hour.",
+      "Too many pictures are waiting to be used. Attach them, or try again in an hour.",
       { reason: "pending", limit: COMMENT_PICTURE_PENDING_MAX },
     );
   const day = new Date(now).toISOString().slice(0, 10);
@@ -154,7 +176,7 @@ export async function reservePicture(
   const id = newId();
   await stmt(
     env.DB,
-    `insert into comment_pictures (id, artifact_id, user_id, type, r2_key, bytes, expected_sha256, created_at)
+    `insert into ${table} (id, artifact_id, user_id, type, r2_key, bytes, expected_sha256, created_at)
      values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
   )
     .bind(
@@ -171,12 +193,92 @@ export async function reservePicture(
     )
     .run();
   const exp = Math.floor(now / 1000) + PUT_TTL_SEC;
-  const sig = await signPicture(env, id, exp);
+  const sig = await signPicture(env, id, exp, table);
   return {
     pictureId: id,
-    url: `${appOrigin(env)}${R.commentPicture(artifactId, id)}?exp=${exp}&sig=${sig}`,
+    url: `${appOrigin(env)}${(table === "chat_pictures" ? R.chatPicture : R.commentPicture)(artifactId, id)}?exp=${exp}&sig=${sig}`,
     expiresAt: new Date(exp * 1000).toISOString(),
   };
+}
+
+/** Whether an uploaded picture is past the store limits, i.e. whether it is
+ * downscaled: the longest side over 1568 px, or over 3 MB of bytes. */
+export const beyondStoreLimits = (p: {
+  w: number;
+  h: number;
+  bytes: number;
+}): boolean =>
+  Math.max(p.w, p.h) > PICTURE_STORE_MAX_SIDE ||
+  p.bytes > PICTURE_STORE_MAX_BYTES;
+
+/** How a downscaled copy is written back: the picture's own type, so the
+ * declared type, the stored row and the served content-type still agree. */
+const RESIZE_OUTPUT = {
+  "image/png": { format: "image/png" },
+  "image/jpeg": { format: "image/jpeg", quality: 85 },
+  "image/webp": { format: "image/webp", quality: 85, anim: false },
+  "image/gif": { format: "image/gif", anim: true },
+} as const;
+
+/**
+ * The bytes that get stored (#3007). At or under the store limits this is the
+ * cleaned original itself, untouched and byte for byte. Past them, Workers
+ * Images makes a copy whose longest side fits 1568 px; the copy is read back
+ * like any upload (same type, real width and height) and kept only if it is
+ * smaller. A resize that fails or gains nothing leaves the original in place:
+ * the upload succeeds either way.
+ */
+export async function fitForStorage(
+  env: Env,
+  read: PictureRead,
+): Promise<PictureRead & { downscaled: boolean }> {
+  const images = env.IMAGES;
+  if (!beyondStoreLimits({ w: read.w, h: read.h, bytes: read.bytes.length }))
+    return { ...read, downscaled: false };
+  // No binding: the upload is kept as it came, as before #3007.
+  if (!images) return { ...read, downscaled: false };
+  const output = RESIZE_OUTPUT[read.type];
+  const keep = (why: string, e?: unknown, status?: number) => {
+    logError("comment_picture_resize_failed", e, {
+      why,
+      status,
+      type: read.type,
+      bytes: read.bytes.length,
+      w: read.w,
+      h: read.h,
+    });
+    return { ...read, downscaled: false };
+  };
+  try {
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(read.bytes);
+        c.close();
+      },
+    });
+    const res = (
+      await images
+        .input(body)
+        .transform({
+          width: PICTURE_STORE_MAX_SIDE,
+          height: PICTURE_STORE_MAX_SIDE,
+          fit: "scale-down",
+        })
+        .output(output)
+    ).response();
+    if (!res.ok || res.headers.get("content-type") !== output.format)
+      return keep("images_status", undefined, res.status);
+    const bytes = await readCappedRequest(res, COMMENT_PICTURE_MAX_BYTES);
+    const again = readPicture(bytes);
+    if (typeof again === "string" || again.type !== read.type)
+      return keep("copy_unreadable");
+    // A copy no smaller than the original would only cost a re-encode.
+    if (again.bytes.length >= read.bytes.length)
+      return { ...read, downscaled: false };
+    return { ...again, downscaled: true };
+  } catch (e) {
+    return keep("images_threw", e);
+  }
 }
 
 /**
@@ -194,20 +296,21 @@ export async function putPicture(
   sig: string,
   req: Request,
   now = Date.now(),
+  table: PictureTable = "comment_pictures",
 ): Promise<CommentPicture> {
   if (!isId(pictureId) || !/^\d{1,12}$/.test(exp) || !sig) throw notFound();
   if (Number(exp) * 1000 <= now) throw notFound();
   if (
     !(await hmacVerify(
       await signingKey(env),
-      payload(pictureId, Number(exp)),
+      payload(pictureId, Number(exp), table),
       sig,
     ))
   )
     throw notFound();
   const row = await stmt(
     env.DB,
-    "select * from comment_pictures where id = ?1 and artifact_id = ?2",
+    `select * from ${table} where id = ?1 and artifact_id = ?2`,
   )
     .bind(pictureId, artifactId)
     .first<Row>();
@@ -223,7 +326,7 @@ export async function putPicture(
     );
   const claim = await stmt(
     env.DB,
-    "update comment_pictures set received_at = -1 where id = ?1 and received_at is null",
+    `update ${table} set received_at = -1 where id = ?1 and received_at is null`,
   )
     .bind(pictureId)
     .run();
@@ -232,7 +335,7 @@ export async function putPicture(
   const release = () =>
     stmt(
       env.DB,
-      "update comment_pictures set received_at = null where id = ?1 and received_at = -1",
+      `update ${table} set received_at = null where id = ?1 and received_at = -1`,
     )
       .bind(pictureId)
       .run();
@@ -270,16 +373,26 @@ export async function putPicture(
         `A picture can be up to ${MAX_SIDE} pixels on a side and ${MAX_PIXELS / 1_000_000} megapixels.`,
         { reason: "dimensions" },
       );
-    // The cleaned size is what is stored, and what counts.
-    await requireFreeStorage(env, read.bytes.length);
-    await env.FILES.put(row.r2_key, read.bytes, {
-      httpMetadata: { contentType: read.type },
+    // The bytes are final here: over the store limits (#3007) an Images copy
+    // takes the place of the original; at or under them they are kept as sent.
+    const stored = await fitForStorage(env, read);
+    // The stored size is what counts.
+    await requireFreeStorage(env, stored.bytes.length);
+    await env.FILES.put(row.r2_key, stored.bytes, {
+      httpMetadata: { contentType: stored.type },
     });
     const done = await stmt(
       env.DB,
-      "update comment_pictures set bytes = ?2, w = ?3, h = ?4, received_at = ?5 where id = ?1 and received_at = -1",
+      `update ${table} set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5 where id = ?1 and received_at = -1`,
     )
-      .bind(pictureId, read.bytes.length, read.w, read.h, now)
+      .bind(
+        pictureId,
+        stored.bytes.length,
+        stored.w,
+        stored.h,
+        now,
+        stored.type,
+      )
       .run();
     if (!done.meta.changes) {
       await env.FILES.delete(row.r2_key).catch(() => {});
@@ -287,10 +400,10 @@ export async function putPicture(
     }
     return asPicture({
       ...row,
-      type: read.type,
-      bytes: read.bytes.length,
-      w: read.w,
-      h: read.h,
+      type: stored.type,
+      bytes: stored.bytes.length,
+      w: stored.w,
+      h: stored.h,
     });
   } catch (e) {
     await env.FILES.delete(row.r2_key).catch(() => {});
@@ -309,8 +422,10 @@ export async function claimPictures(
   env: Env,
   artifactId: string,
   userId: string,
-  refs: CommentPictureRef[],
+  commentRefs: CommentPictureRef[],
+  optionRefs: CommentPictureRef[],
 ): Promise<{ holder: string; refs: CommentPictureRef[] }> {
+  const refs = [...commentRefs, ...optionRefs];
   const ids = new Set(refs.map((r) => r.pictureId));
   const bad = () =>
     new ApiError(
@@ -318,7 +433,11 @@ export async function claimPictures(
       "A picture isn't yours, isn't uploaded, was already used, or is on another page.",
       { reason: "picture" },
     );
-  if (ids.size !== refs.length || refs.length > COMMENT_PICTURES_MAX)
+  if (
+    ids.size !== refs.length ||
+    commentRefs.length > COMMENT_PICTURES_MAX ||
+    optionRefs.length > ASK_OPTIONS_MAX
+  )
     throw bad();
   const holder = `hold:${newId()}`;
   for (const r of refs) {
@@ -331,7 +450,7 @@ export async function claimPictures(
       env.DB,
       `update comment_pictures set comment_id = ?1, alt = ?2
         where id = ?3 and user_id = ?4 and artifact_id = ?5
-          and comment_id is null and received_at > 0`,
+          and ${uploadedAndUnclaimed("comment_pictures")}`,
     )
       .bind(holder, alt, r.pictureId, userId, artifactId)
       .run();
@@ -457,9 +576,10 @@ export async function getPicture(
   };
 }
 
-// Three MiB of image data yields at most four MiB of base64 in the MCP response.
-const PREVIEW_MAX_BYTES = 3 * 1024 * 1024;
-const PREVIEW_SIDE = 1568;
+// The agent read path's budget: the same numbers a stored picture is kept
+// within at upload (#3007).
+const PREVIEW_MAX_BYTES = PICTURE_STORE_MAX_BYTES;
+const PREVIEW_SIDE = PICTURE_STORE_MAX_SIDE;
 
 type PictureForAgent = { data: Uint8Array; mimeType: string };
 
@@ -543,11 +663,15 @@ export const deleteCommentPictures = (
     : deleteWhere(env, "comment_id", commentId);
 
 /** The daily sweep: reservations and uploads no comment used for an hour, and rows stuck under a "hold:" claim that long (and their bytes). */
-export async function sweepPictures(env: Env, now: number): Promise<number> {
+export async function sweepPictures(
+  env: Env,
+  now: number,
+  table: PictureTable = "comment_pictures",
+): Promise<number> {
   const { results } = await stmt(
     env.DB,
-    `select id, r2_key from comment_pictures
-      where (comment_id is null or comment_id like 'hold:%') and created_at < ?1 limit 500`,
+    `select id, r2_key from ${table}
+      where (${table === "chat_pictures" ? "message_id" : "comment_id"} is null ${table === "comment_pictures" ? "or comment_id like 'hold:%'" : ""}) and created_at < ?1 limit 500`,
   )
     .bind(now - COMMENT_PICTURE_PENDING_TTL_MS)
     .all<{ id: string; r2_key: string }>();
@@ -555,7 +679,7 @@ export async function sweepPictures(env: Env, now: number): Promise<number> {
   await env.FILES.delete(results.map((r) => r.r2_key));
   await stmt(
     env.DB,
-    "delete from comment_pictures where id in (select value from json_each(?1))",
+    `delete from ${table} where id in (select value from json_each(?1))`,
   )
     .bind(JSON.stringify(results.map((r) => r.id)))
     .run();

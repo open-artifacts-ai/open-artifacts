@@ -79,13 +79,13 @@ const rowOf = (email: string) =>
   });
 
 describe("members", () => {
-  it("the owner row has no Remove and no role select", async () => {
+  it("the owner row has no Remove and a disabled role select", async () => {
     mount("/settings/members");
     const row = await rowOf(owner.email);
     expect(
       within(row).queryByRole("button", { name: /^More for / }),
     ).toBeNull();
-    expect(within(row).queryByRole("combobox")).toBeNull();
+    expect(within(row).getByRole("combobox")).toBeDisabled();
     const bob = await rowOf((fixtures.members[1] as Member).email);
     expect(
       within(bob).getByRole("button", { name: /^More for / }),
@@ -537,6 +537,39 @@ describe("members: failures and edge cases", () => {
       (o) => o.textContent,
     );
     expect(names).toEqual(["Admin", "Member"]);
+  });
+
+  it("shows each person's @handle after their name in muted style, and nothing when absent (#3375)", async () => {
+    const withHandle: Member = {
+      ...other,
+      id: "mem-handle",
+      name: "Ana Ruiz",
+      email: "ana@example.com",
+      handle: "ana-ruiz",
+    };
+    const withoutHandle: Member = {
+      ...other,
+      id: "mem-plain",
+      name: "Bob Lee",
+      email: "bob@example.com",
+      handle: null,
+    };
+    as(owner, [owner, withHandle, withoutHandle]);
+    mount("/settings/members");
+
+    const anaRow = await rowOf("ana@example.com");
+    const anaName = within(anaRow).getByText("Ana Ruiz");
+    const anaHandle = within(anaRow).getByText("@ana-ruiz");
+    expect(anaHandle).toHaveClass("text-muted-foreground");
+    expect(anaHandle).toHaveClass("max-[600px]:basis-full");
+    expect(anaName.compareDocumentPosition(anaHandle)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    const bobRow = await rowOf("bob@example.com");
+    const bobHeading = bobRow.querySelector("b");
+    expect(bobHeading).toBeTruthy();
+    expect(bobHeading?.textContent).toBe("Bob Lee");
   });
 });
 

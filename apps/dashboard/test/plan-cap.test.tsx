@@ -62,7 +62,7 @@ const LOCKED_BUSINESS = {
 };
 const NOTICE = "This instance is read-only right now. Ask your instance owner.";
 const locked =
-  (role: "member" | "admin") =>
+  (role: "member" | "admin" | "owner") =>
   (m: Me): Me => ({
     ...m,
     user: { ...m.user, role },
@@ -237,7 +237,7 @@ it("instance: a locked admin sees the settings; the fields are disabled", async 
 });
 
 it("tokens: a locked admin sees the token list; Create token is disabled", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   expect(
     await screen.findByRole("region", { name: "Personal access tokens" }),
   ).toBeVisible();
@@ -246,7 +246,7 @@ it("tokens: a locked admin sees the token list; Create token is disabled", async
 });
 
 it("reads stay enabled for a locked admin: snippet tabs; Copy URL is off (Design)", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   expect(
     await screen.findByRole("button", { name: "Copy URL" }),
   ).toBeDisabled();
@@ -313,16 +313,31 @@ it("reads stay enabled for a locked admin: space people search and Load more", a
   ).toBeDisabled();
 });
 
-it("nothing is hidden: the members list is the same with and without the cap", async () => {
-  mountHosted("/settings/members", true);
-  await memberRow(BOB.name);
-  const names = () => screen.getAllByRole("listitem").map((l) => l.textContent);
-  const uncapped = names();
-  cleanup();
-  lockedAdmin("/settings/members");
-  await memberRow(BOB.name);
-  expect(names()).toEqual(uncapped);
-});
+it.each(["admin", "owner"] as const)(
+  "the %s sees the same members list with and without the plan cap",
+  async (role) => {
+    mountHosted("/settings/members", true, (m) => ({
+      ...m,
+      user: { ...m.user, role },
+    }));
+    await memberRow(BOB.name);
+    const names = () =>
+      screen.getAllByRole("listitem").map((l) => l.textContent);
+    const uncapped = names();
+    cleanup();
+    mountHosted("/settings/members", OPTS, locked(role));
+    await memberRow(BOB.name);
+    expect(names()).toEqual(uncapped);
+    if (role === "owner") {
+      expect(
+        screen.getByRole("button", { name: "More for Ada Lovelace" }),
+      ).toBeDisabled();
+      expect(
+        screen.getByRole("combobox", { name: "Role for Erin Admin" }),
+      ).toBeDisabled();
+    }
+  },
+);
 
 it("the locked owner isn't read-only: controls stay enabled and refusals use the owner copy", async () => {
   const posts = calls("POST");
@@ -490,7 +505,7 @@ it("departed: a restricted caller still gets no Transfer all to me", async () =>
 });
 
 it("agents: a restricted member still gets no Create token or MCP URL", async () => {
-  mountHosted("/settings/agents", OPTS, (m) => ({
+  mountHosted("/settings/connections", OPTS, (m) => ({
     ...m,
     user: { ...m.user, role: "member" },
     auth: {
@@ -508,7 +523,7 @@ it("agents: a restricted member still gets no Create token or MCP URL", async ()
 });
 
 it("agents: a locked admin sees Add label on a connected agent, disabled", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   const label = await screen.findByRole("button", { name: "Add label" });
   expect(label).toBeDisabled();
   fireEvent.click(label);
@@ -520,7 +535,7 @@ it("agents: a locked admin sees Add label on a connected agent, disabled", async
 // any cap (CAPPED_ALLOWED: DELETE /tokens/:id, DELETE /oauth-clients/:id).
 
 it("agents: a locked admin's copy buttons are disabled; the text stays readable", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   expect(
     await screen.findByRole("button", { name: "Copy setup prompt" }),
   ).toBeDisabled();
@@ -549,15 +564,15 @@ it("library: a locked admin's agent setup prompt shows, its Copy disabled", asyn
 });
 
 it("agents: both revokes stay enabled for a locked admin", async () => {
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   const token = await screen.findByRole("button", { name: /^Revoke / });
   expect(token).toBeEnabled();
   fireEvent.click(token);
   expect(await screen.findByRole("alertdialog")).toBeVisible();
   cleanup();
-  lockedAdmin("/settings/agents");
+  lockedAdmin("/settings/connections");
   const agents = await screen.findByRole("region", {
-    name: "Connected agents",
+    name: "Connected apps",
   });
   fireEvent.pointerDown(
     within(agents).getByRole("button", { name: /^More for / }),

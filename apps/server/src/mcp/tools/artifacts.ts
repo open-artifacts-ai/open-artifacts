@@ -3,6 +3,7 @@ import {
   type ArtifactSummary,
   DOC_ENTRY,
   type GetArtifactResult,
+  type VersionInfo,
   viewerPath,
 } from "@oa/shared";
 import {
@@ -25,6 +26,11 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import {
+  findInText,
+  htmlToText,
+  unifiedDiff,
+} from "../../services/page-text.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -34,6 +40,14 @@ import {
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
+import {
+  clipJsonUtf8,
+  fitItemsToBudget,
+  MCP_DEFAULT_JSON_BUDGET_BYTES,
+  MCP_DEFAULT_LIST_LIMIT,
+  MCP_OFFLOAD_CLIFF_BYTES,
+  utf8Bytes,
+} from "../size-budget.js";
 import { toolConfig } from "../tool-defs.js";
 
 /** get_artifact inlines text files up to this size. */
@@ -42,6 +56,8 @@ export const INLINE_TEXT_BYTES = 1024 * 1024;
 const TEXT_TYPE =
   /^(text\/|application\/(json|javascript|ecmascript|xml|x-yaml|yaml|toml|x-sh|sql|graphql)\b|image\/svg\+xml\b|[a-z]+\/[\w.-]+\+(json|xml)\b)/i;
 export const isTextType = (ct: string) => TEXT_TYPE.test(ct);
+const HTML_TYPE = /^text\/html\b/i;
+const isHtmlType = (ct: string) => HTML_TYPE.test(ct);
 
 const notFound = () => new ApiError("not_found", "Not found");
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
@@ -74,6 +90,25 @@ async function downloadUrl(
 import { editDoc } from "../../services/doc-edit.js";
 import { docCreationOpen } from "../../services/doc-switch.js";
 import { docsAvailable } from "../../services/docs-available.js";
+
+/** Bounded (< 2 KiB) summary/reference for a single version whose file manifest exceeds the 10 KiB default budget. */
+function summarizeOversizedVersion(v: VersionInfo) {
+  const files: VersionInfo["files"] = [];
+  let used = 0;
+  for (const f of v.files) {
+    const next = utf8Bytes(JSON.stringify(f)) + 1;
+    if (files.length >= 5 || used + next > 1_024) break;
+    files.push(f);
+    used += next;
+  }
+  return {
+    ...v,
+    message: v.message ? clipJsonUtf8(v.message, 256) : v.message,
+    files,
+    fileCount: v.files.length,
+    truncated: true as const,
+  };
+}
 
 export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   const { env, user, caller } = t;
@@ -117,8 +152,26 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("get_artifact", toolConfig("get_artifact", sp), (input) =>
     guard(async () => {
+      // #3165: sinceVersion cannot combine with find or view.
+      if (input.sinceVersion !== undefined) {
+        if (input.find !== undefined)
+          throw new ApiError(
+            "bad_request",
+            "sinceVersion cannot be combined with find",
+          );
+        if (input.view !== undefined)
+          throw new ApiError(
+            "bad_request",
+            "sinceVersion cannot be combined with view",
+          );
+      }
       const artifact = await getSummary(env, caller, input.id);
       const v = input.version ?? artifact.currentVersion;
+      if (input.sinceVersion !== undefined && input.sinceVersion >= v)
+        throw new ApiError(
+          "bad_request",
+          `sinceVersion (${input.sinceVersion}) must be less than version (${v})`,
+        );
       const [version] = await listVersions(env, caller, input.id, v + 1);
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
@@ -131,15 +184,60 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         file.size <= INLINE_TEXT_BYTES
       ) {
         const { body } = await readVersionFile(env, caller, input.id, v, path);
-        out.content = await body.text();
+        let raw = await body.text();
         // A doc's room holds edits newer than its last saved version.
         if (artifact.format === "doc" && v === artifact.currentVersion) {
           const rooms = env.DOC_ROOM;
           if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            out.content = await rooms
+            raw = await rooms
               .get(rooms.idFromName(input.id))
               .markdown()
-              .catch(() => out.content as string);
+              .catch(() => raw);
+        }
+        const html = isHtmlType(file.contentType);
+        // #3165: optional text view, block find, or unified diff from sinceVersion.
+        if (input.sinceVersion !== undefined) {
+          const [prevVersion] = await listVersions(
+            env,
+            caller,
+            input.id,
+            input.sinceVersion + 1,
+          );
+          if (!prevVersion || prevVersion.version !== input.sinceVersion)
+            throw notFound();
+          const prevPath = input.path ?? prevVersion.entry;
+          const prevFile = prevVersion.files.find((f) => f.path === prevPath);
+          let prevText = "";
+          if (
+            prevFile &&
+            isTextType(prevFile.contentType) &&
+            prevFile.size <= INLINE_TEXT_BYTES
+          ) {
+            const prev = await readVersionFile(
+              env,
+              caller,
+              input.id,
+              input.sinceVersion,
+              prevPath,
+            );
+            const prevRaw = await prev.body.text();
+            prevText = isHtmlType(prevFile.contentType)
+              ? htmlToText(prevRaw)
+              : prevRaw;
+          }
+          const curText = html ? htmlToText(raw) : raw;
+          out.content =
+            unifiedDiff(prevText, curText, input.sinceVersion, v) ||
+            `No text changes from v${input.sinceVersion} to v${v}.`;
+        } else if (input.find !== undefined) {
+          const text = html ? htmlToText(raw) : raw;
+          const found = findInText(text, input.find);
+          out.content = found.content;
+          out.matches = found.matches;
+        } else if (input.view === "text") {
+          out.content = html ? htmlToText(raw) : raw;
+        } else {
+          out.content = raw;
         }
       } else {
         out.downloadUrl = await downloadUrl(
@@ -152,7 +250,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       }
       const what =
         out.content !== undefined
-          ? `${path} inline`
+          ? input.sinceVersion !== undefined
+            ? `${path} diff v${input.sinceVersion}..v${v}`
+            : input.find !== undefined
+              ? `${path} ${plural(out.matches ?? 0, "match")}`
+              : input.view === "text"
+                ? `${path} text inline`
+                : `${path} inline`
           : `${path} at downloadUrl (10 min)`;
       return ok(
         `"${artifact.title}" ${artifact.format} v${v}, ${what}: ${viewUrl(env, artifact.id)}`,
@@ -166,9 +270,22 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
-        const page = await list(env, caller, input);
+        const explicit = input.limit !== undefined;
+        const page = await list(
+          env,
+          caller,
+          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
+          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
+        );
+        const hasOversized = page.items.some(
+          (i) => "truncated" in i && i.truncated === true,
+        );
         return ok(
-          `${plural(page.items.length, "artifact")}${more(page.nextCursor)}: ${appOrigin(env)}/`,
+          `${plural(page.items.length, "artifact")}${
+            hasOversized
+              ? " (oversized item summarized: call get_artifact for full details)"
+              : ""
+          }${more(page.nextCursor)}: ${appOrigin(env)}/`,
           page,
         );
       }),
@@ -179,17 +296,36 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
+        const explicit = input.limit !== undefined;
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(input)) {
+          if (value !== undefined && key !== "limit" && key !== "cursor")
+            params.set(key === "spaceId" ? "space" : key, String(value));
+        }
+        const searchUrl = `${appOrigin(env)}/search?${params}`;
+        const searchBudget = Math.min(
+          MCP_DEFAULT_JSON_BUDGET_BYTES,
+          Math.max(1024, MCP_OFFLOAD_CLIFF_BYTES - 192 - utf8Bytes(searchUrl)),
+        );
         const page = await search(
           env,
           caller,
           input.q,
           input.cursor,
-          input.limit,
+          input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
+          { ...input, maxBytes: explicit ? undefined : searchBudget },
+        );
+        const hasOversized = page.items.some(
+          (i) => "truncated" in i && i.truncated === true,
         );
         return ok(
-          `${plural(page.items.length, "match")}${more(page.nextCursor)}: ${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`,
+          `${plural(page.items.length, "match")}${
+            hasOversized
+              ? " (oversized match summarized: call get_artifact for full details)"
+              : ""
+          }${more(page.nextCursor)}: ${searchUrl}`,
           page,
         );
       }),
@@ -200,14 +336,23 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_versions", sp),
     (input) =>
       guard(async () => {
-        const items = await listVersions(
+        const raw = await listVersions(
           env,
           caller,
           input.id,
           input.cursor === undefined ? undefined : Number(input.cursor),
         );
+        const items =
+          input.limit !== undefined
+            ? raw.slice(0, input.limit)
+            : fitItemsToBudget(
+                raw,
+                64,
+                MCP_DEFAULT_JSON_BUDGET_BYTES,
+                summarizeOversizedVersion,
+              ).items;
         // The REST cursor: page on with before = the last version. A page may stop
-        // short of 20 on manifest bytes, so only version 1 (or nothing) ends it.
+        // short of 20 on manifest/size bytes, so only version 1 (or nothing) ends it.
         const last = items[items.length - 1];
         const nextCursor =
           last && last.version > 1 ? String(last.version) : null;
@@ -270,7 +415,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
                 ? ` ${s.email} can't log in until an admin invites them as a member.`
                 : s.recipient.reason === "workspace_only"
                   ? ` ${s.email} can log in only if the address is a Google Workspace account.`
-                  : ` ${s.email} can't log in to this instance with the login methods it offers.`
+                  : s.recipient.status === "removed"
+                    ? ` ${s.email} was removed from this team, so they can't open it until an admin restores them in Settings › Members.`
+                    : s.recipient.status === "suspended"
+                      ? ` ${s.email}'s account is suspended, so they can't open it until an admin restores it in Settings › Members.`
+                      : ` ${s.email} can't log in to this instance with the login methods it offers.`
               : ""
           }`,
           s,

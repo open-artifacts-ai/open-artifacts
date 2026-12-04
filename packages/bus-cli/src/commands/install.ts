@@ -1,8 +1,9 @@
 import { dirname, join } from "node:path";
 import { canonicalHome, daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import {
-  MIN_PROMPT_ID_VERSION,
+  MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import { codexBinFile } from "@oa/bus-daemon";
@@ -28,20 +29,23 @@ import {
   readAssets,
   unshownNotes,
 } from "../steps/adapters.ts";
+import { installClaudeWaitingHooks } from "../steps/claude-hooks.ts";
 import { installClaudePlugins } from "../steps/claude-plugins.ts";
 import { readCodexVersion } from "../steps/codex.ts";
+import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { noteMade, pruneMade } from "../steps/leftovers.ts";
+import {
+  isMacPlatform,
+  readMenubarSetting,
+  setMenubarEnabled,
+} from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { fetchSkillText, installSkill } from "../steps/skill.ts";
 import { checkSteps, runSteps, type Step } from "../steps/step.ts";
-import {
-  type HabitsMode,
-  habitsAfterInstall,
-  habitsCommand,
-} from "./habits.ts";
+import { type HabitsMode, habitsCommand, removeOldHabits } from "./habits.ts";
 import { LoginFailed, login } from "./login.ts";
 
 /** Transcript state 6: four attempts, waiting 2, 4 and 8 s between them. */
@@ -64,6 +68,8 @@ export type InstallOpts = {
   alongside?: boolean;
   /** --habits, --no-habits or --show-habits: only the always-on block, nothing else reruns. */
   habits?: HabitsMode;
+  /** #3531: --menubar or --no-menubar: macOS menu-bar icon preference. */
+  menubar?: boolean;
   /** The result as one JSON line on stdout; the human lines go to stderr. */
   json?: boolean;
 };
@@ -201,13 +207,15 @@ async function harnessesStep(
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
   if (out.codexNoWake) say(ctx, c.codexNoWake());
   if (out.hermesRestart) say(ctx, c.hermesRestart());
+  if (out.cyberstrikeRestart) say(ctx, c.cyberstrikeRestart());
   if (out.openclawRestart) say(ctx, c.openclawRestart());
   if (out.openclawNix) say(ctx, c.openclawNix());
   for (const n of unshownNotes(out.notes)) say(ctx, [n]);
   for (const s of out.skipped)
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
   if (out.installed.includes("opencode")) {
-    if (out.opencodeRestartByUser)
+    if (out.opencodeV1) say(ctx, c.opencodeV1Restart());
+    else if (out.opencodeRestartByUser)
       say(ctx, c.opencodeRestartYourself(out.opencodeIsolated));
     else if (out.opencodeRestarted) say(ctx, c.restarted());
     else if (
@@ -262,6 +270,17 @@ async function harnessesStep(
   } catch (e) {
     say(ctx, c.pluginsSetupFailed(e instanceof Error ? e.message : String(e)));
   }
+  // #3363: Claude Code permission-wait hooks in ~/.claude/settings.json.
+  if (out.installed.includes("claude")) {
+    try {
+      installClaudeWaitingHooks({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.cli(),
+      });
+    } catch {}
+  }
   // Written quietly: the harnesses line above is the user-visible outcome, and
   // a run that writes nothing has nothing to say.
   return true;
@@ -291,8 +310,8 @@ async function skippedLines(ctx: Ctx, h: Harness, reason: string) {
   if (h !== "opencode") return ctx.copy.skipped(h, tildeReason(ctx, h, reason));
   const v = await opencodeVersion(ctx.exec);
   if (v === undefined) return ctx.copy.opencodeUnknown();
-  if (!supportsPromptId(v))
-    return ctx.copy.opencodeTooOld(v, MIN_PROMPT_ID_VERSION);
+  if (!supportsPromptId(v) && !supportsOpenCodeV1(v))
+    return ctx.copy.opencodeTooOld(v, MIN_OPENCODE_V1_VERSION);
   // Not the version: a malformed config, a dangling link…
   return ctx.copy.skipped(h, reason);
 }
@@ -340,8 +359,54 @@ export async function waitForDaemon(
   }
 }
 
-async function daemonStep(ctx: Ctx, noService = false): Promise<boolean> {
+/**
+ * #3531: applies explicit `--menubar` / `--no-menubar`, or offers the macOS
+ * menu-bar helper once in an interactive Mac terminal when not yet decided
+ * (covering both fresh `oa-bus install` and `oa-bus upgrade`).
+ */
+async function configureMenubarForInstall(
+  ctx: Ctx,
+  opts: InstallOpts,
+): Promise<void> {
+  const stamp = () => new Date(ctx.now()).toISOString();
+  if (opts.menubar === true) {
+    setMenubarEnabled(ctx.home, true, stamp());
+    say(ctx, ctx.copy.menubarEnabledOnInstall());
+    return;
+  }
+  if (opts.menubar === false) {
+    setMenubarEnabled(ctx.home, false, stamp());
+    say(ctx, ctx.copy.menubarOff());
+    return;
+  }
+  if (
+    isMacPlatform(ctx.platform) &&
+    readMenubarSetting(ctx.home) === undefined &&
+    ctx.stdinIsTTY === true &&
+    ctx.stdout.isTTY === true &&
+    ctx.readLine &&
+    !opts.json
+  ) {
+    const answer = (await ctx.readLine(ctx.copy.menubarPrompt()))
+      .trim()
+      .toLowerCase();
+    const enable = answer === "" || answer === "y" || answer === "yes";
+    setMenubarEnabled(ctx.home, enable, stamp());
+    say(
+      ctx,
+      enable ? ctx.copy.menubarEnabledOnInstall() : ctx.copy.menubarOff(),
+    );
+  }
+}
+
+async function daemonStep(
+  ctx: Ctx,
+  opts: InstallOpts,
+  noService = Boolean(opts.noService),
+  offerMenubar = true,
+): Promise<boolean> {
   const c = ctx.copy;
+  if (offerMenubar) await configureMenubarForInstall(ctx, opts);
   if (noService) {
     // No service call at all: report the daemon if the user already runs one.
     const st = await askDaemon(ctx, { cwd: ctx.cwd, timeoutMs: 1000 }).catch(
@@ -359,7 +424,7 @@ async function daemonStep(ctx: Ctx, noService = false): Promise<boolean> {
   const { running, skipped, idle } = await ctx.service.ensure();
   if (skipped) say(ctx, c.serviceOtherHome(skipped, false, !idle));
   // Nothing was started: report a daemon already running, or how to start one.
-  if (idle) return daemonStep(ctx, true);
+  if (idle) return daemonStep(ctx, opts, true, false);
   if (running !== undefined) {
     sayErr(ctx, c.daemonInTheWay(shownSocket(ctx), running));
     return false;
@@ -510,7 +575,7 @@ export const installSteps = (
         return "todo";
       }
     },
-    apply: (ctx) => daemonStep(ctx, opts.noService),
+    apply: (ctx) => daemonStep(ctx, opts),
   },
 ];
 
@@ -600,6 +665,10 @@ async function installRun(
     return 1;
   }
   if (opts.habits) return habitsCommand(opts.habits, realCtx);
+  if (opts.menubar === true && !isMacPlatform(realCtx.platform)) {
+    sayErr(realCtx, realCtx.copy.menubarMacOnly());
+    return 1;
+  }
   const json = Boolean(opts.json && !opts.check);
   const ctx: Ctx = json ? { ...realCtx, stdout: realCtx.stderr } : realCtx;
   const c = ctx.copy;
@@ -618,6 +687,16 @@ async function installRun(
     }
     return results.every((r) => r.state === "done") ? 0 : 1;
   }
+  // #3043: habits now come with the bus; remove any old managed blocks left by
+  // earlier installs before runSteps restarts the daemon (which also removes
+  // them on startup for the auto-update path), so install sees the true count.
+  const preRemoved = !second
+    ? removeHabitsBlocks({
+        home: ctx.userHome,
+        env: ctx.env,
+        busHome: ctx.home,
+      })
+    : undefined;
   const ok = await runSteps(steps, ctx, {
     path: join(ctx.home, "install.json"),
     now: ctx.now,
@@ -629,21 +708,21 @@ async function installRun(
     useBusCmd(ctx);
   }
   const skillFailed = reportSkillFailure(ctx);
-  // The always-on habits come last, once everything else is done: a person is
-  // asked, an agent gets a question for its user. Nothing is written unasked.
-  const habits =
-    ok && !second ? await habitsAfterInstall(ctx, json) : undefined;
+  // Print the moved line even if runSteps failed: the files were already changed.
+  const removed = preRemoved ? removeOldHabits(ctx, preRemoved) : 0;
   const code = ok && !skillFailed ? 0 : 1;
   if (json)
     realCtx.stdout.write(
       `${JSON.stringify({
         ok: code === 0,
-        habits: habits && {
-          state: habits.state,
-          files: habits.files,
-          plugins: habits.plugins,
-        },
-        question: habits?.question ?? null,
+        habits:
+          ok && !second
+            ? {
+                state: habitsOptedOut(ctx.home) ? "off" : "on",
+                removed,
+              }
+            : undefined,
+        question: null,
       })}\n`,
     );
   return code;

@@ -4,6 +4,7 @@ import {
   type ArtifactSummary,
   type ArtifactToShell,
   ASK_SLOTS_MAX,
+  type Capabilities,
   DataChangeSchema,
   DataDocSchema,
   type ErrorCode,
@@ -16,6 +17,9 @@ import {
   PROTOCOL_ASK_SLOTS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_COMMENT_ENTRY,
+  PROTOCOL_ELEMENT_PINS,
+  PROTOCOL_ELEMENT_VERSIONS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -117,8 +121,15 @@ export interface BridgeOptions {
     ghost?: { x: number; y: number },
   ) => void;
   onCommentOpen?: (id: string) => void;
+  /**
+   * #3037: a capability the page's own code reached for (a runtime call), so
+   * the Share panel can say which live data boxes it uses. Counted even when
+   * the call is refused for that capability: that is the page failing.
+   */
+  onCapability?: (cap: keyof Capabilities) => void;
   /** A click in pin mode: x and y are 0..1 of the image or page. */
   onCommentEscape?: () => void;
+  onCommentPinMode?: () => void;
   onCommentSelection?: (has: boolean, bottom: number) => void;
   /** A pointer went down in the frame (outside the runtime's own button). */
   onCommentAway?: () => void;
@@ -209,8 +220,12 @@ export function createBridge(opts: BridgeOptions) {
   const id = artifact.id; // the only artifact id any route is ever built from
   // Framed, the artifact never learns who is viewing, whatever the caller passed.
   const embed = isEmbed();
-  const viewer = () =>
-    artifact.capabilities.viewer && !embed ? opts.viewer : null;
+  // Exactly { email, name }: the runtime's welcome schema is strict, so any
+  // other field would make it drop the welcome and never get ready (#2644).
+  const viewer = (): Viewer | null =>
+    artifact.capabilities.viewer && !embed && opts.viewer
+      ? { email: opts.viewer.email, name: opts.viewer.name }
+      : null;
   // The anonId header rides only on anonymous calls (viewer null for any
   // reason: signed out, or embed mode) to artifacts that allow anonymous
   // writes; never signed in, never into the frame.
@@ -539,6 +554,11 @@ export function createBridge(opts: BridgeOptions) {
     const method = m.method;
     if (inFlight >= MAX_IN_FLIGHT)
       return fail(m.id, "rate_limited", "Too many concurrent calls");
+    // #3037: what the page asks for, taken before the capability gate below so
+    // a refused call still marks the box (the page is failing on it).
+    // onboarding.get isn't viewer identity: only the Welcome page may call it.
+    if (method !== "onboarding.get")
+      opts.onCapability?.(METHOD_CAPABILITY[method]);
     // onboarding.get has its own, stricter gate in run(): Welcome and its owner.
     if (
       method !== "onboarding.get" &&
@@ -652,6 +672,9 @@ export function createBridge(opts: BridgeOptions) {
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
           opts.onAskSlots?.(m.slots.slice(0, ASK_SLOTS_MAX));
         break;
+      case "comment.pinMode":
+        if (frameProtocol >= PROTOCOL_COMMENT_ENTRY) opts.onCommentPinMode?.();
+        break;
       case "comment.escape":
         opts.onCommentEscape?.();
         break;
@@ -662,6 +685,7 @@ export function createBridge(opts: BridgeOptions) {
         opts.onCommentAway?.();
         break;
       case "comment.pin":
+        if ("kind" in m.pin && frameProtocol < PROTOCOL_ELEMENT_PINS) break;
         opts.onCommentPin?.(m.pin, m.at);
         break;
     }
@@ -697,6 +721,9 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    print() {
+      reply({ oa: 1, type: "print" });
+    },
     requestThumbnail(): boolean {
       if (disposed) return false;
       thumbPending = true;
@@ -715,6 +742,7 @@ export function createBridge(opts: BridgeOptions) {
       if (next.id === id) artifact = next;
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
+    supportsElementPins: () => frameProtocol >= PROTOCOL_ELEMENT_PINS,
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
       reply({ oa: 1, type: "comments.mode", mode });
     },
@@ -724,6 +752,7 @@ export function createBridge(opts: BridgeOptions) {
         x: number;
         y: number;
         page?: number;
+        path?: string;
         badge?: Extract<
           ShellToArtifact,
           { type: "comments.set" }
@@ -739,6 +768,14 @@ export function createBridge(opts: BridgeOptions) {
         // over one field it does not know, and every pin would vanish. Leave
         // out what that runtime cannot read; it draws the pins unmarked.
         threads: threads
+          .filter(
+            (t) =>
+              t.anchor.kind !== "element" ||
+              frameProtocol >=
+                (t.earlierVersion
+                  ? PROTOCOL_ELEMENT_VERSIONS
+                  : PROTOCOL_ELEMENT_PINS),
+          )
           .map((t) => {
             if (frameProtocol >= PROTOCOL_PIN_BADGE) return t;
             const { badge: _b, ...rest } = t;
@@ -754,7 +791,7 @@ export function createBridge(opts: BridgeOptions) {
             const { changed: _c, ...rest } = t;
             return rest;
           }),
-        ...(ghost
+        ...(ghost && (!ghost.path || frameProtocol >= PROTOCOL_ELEMENT_PINS)
           ? {
               ghost:
                 frameProtocol >= PROTOCOL_PIN_BADGE

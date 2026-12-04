@@ -113,8 +113,22 @@ const invite = async (email: string) => {
 
 describe("invite reachability", () => {
   it("outside_domains: the field error, no toast", async () => {
-    // Codes only: outside the domain, nothing admits the address.
-    mountHosted("/settings/members", { providers: ["email"] });
+    // #3184: with codes on every invite is reachable, so the server's
+    // refusal is stubbed to check the copy.
+    mountHosted("/settings/members", { providers: ["email"] }, undefined, [
+      http.post(`*${R.members}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "invite_unreachable",
+              message: "server text",
+              details: { field: "email", reason: "outside_domains" },
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    ]);
     const dialog = await invite("pat@elsewhere.org");
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "pat@elsewhere.org can't log in here. Only addresses at your login domains can. Use one of those addresses.",
@@ -284,6 +298,130 @@ describe("share box when the recipient can't log in", () => {
     noLink(box);
   });
 
+  // Product's copy at #3633: a removed or suspended person is restored, not
+  // replaced by another address.
+  it.each([
+    [
+      "removed",
+      "gone@example.com was removed from this team, so they can't open this. An admin can restore them in Settings › Members.",
+    ],
+    [
+      "suspended",
+      "gone@example.com's account is suspended, so they can't open this. An admin can restore it in Settings › Members.",
+    ],
+  ] as const)(
+    "%s: restore in Settings › Members, no link",
+    async (status, line) => {
+      mountHosted(PANEL, true, undefined, [
+        http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
+          const { email, role } = (await request.json()) as {
+            email: string;
+            role: string;
+          };
+          return HttpResponse.json({
+            email,
+            role,
+            createdAt: "2026-01-04T10:00:00.000Z",
+            emailed: false,
+            signInMethods: [],
+            reach: { ways: [] },
+            recipient: {
+              canSignIn: false,
+              reason: "no_sign_in_method",
+              status,
+            },
+          });
+        }),
+        http.get(`*${R.shares(LANDING)}`, () =>
+          HttpResponse.json([
+            {
+              email: "gone@example.com",
+              role: "viewer",
+              createdAt: "2026-01-04T10:00:00.000Z",
+            },
+          ]),
+        ),
+      ]);
+      const box = await share("gone@example.com");
+      expect(box).toHaveTextContent(line);
+      expect(box).not.toHaveTextContent("one-time code");
+      noLink(box);
+    },
+  );
+
+  // #3620: a removed member on a server with no recipient for them (before
+  // the removed reason). It answered no ways in, no sign-in methods
+  // and no recipient, so the panel promised a one-time code to someone whose
+  // code request is refused as ineligible.
+  it("a removed member (no ways in, no methods): the can't-log-in warning, not the code line", async () => {
+    mountHosted(PANEL, true, undefined, [
+      http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
+        const { email, role } = (await request.json()) as {
+          email: string;
+          role: string;
+        };
+        return HttpResponse.json({
+          email,
+          role,
+          createdAt: "2026-01-04T10:00:00.000Z",
+          emailed: false,
+          signInMethods: [],
+          reach: { ways: [] },
+        });
+      }),
+      http.get(`*${R.shares(LANDING)}`, () =>
+        HttpResponse.json([
+          {
+            email: "gone@example.com",
+            role: "viewer",
+            createdAt: "2026-01-04T10:00:00.000Z",
+          },
+        ]),
+      ),
+    ]);
+    const box = await share("gone@example.com");
+    expect(box).toHaveTextContent(
+      "No login method here fits gone@example.com, so they can't open this. Share with another address.",
+    );
+    expect(box).not.toHaveTextContent("one-time code");
+    noLink(box);
+  });
+
+  // The same panel on an Access install: `ways` names guest ways only, so it is
+  // [] there even though the organization's sign-in admits them.
+  it("Access only (ways empty, methods not): still the success box", async () => {
+    mountHosted(PANEL, true, undefined, [
+      http.put(`*${R.shares(LANDING)}`, async ({ request }) => {
+        const { email, role } = (await request.json()) as {
+          email: string;
+          role: string;
+        };
+        return HttpResponse.json({
+          email,
+          role,
+          createdAt: "2026-01-04T10:00:00.000Z",
+          emailed: false,
+          signInMethods: ["access"],
+          reach: { ways: [] },
+        });
+      }),
+      http.get(`*${R.shares(LANDING)}`, () =>
+        HttpResponse.json([
+          {
+            email: "pat@example.com",
+            role: "viewer",
+            createdAt: "2026-01-04T10:00:00.000Z",
+          },
+        ]),
+      ),
+    ]);
+    const box = await share("pat@example.com");
+    expect(box).not.toHaveTextContent("can't log in");
+    expect(
+      within(box).getByRole("textbox", { name: "Artifact link" }),
+    ).toBeVisible();
+  });
+
   it("a recipient who can log in gets the success box, its link, and how they log in", async () => {
     mountHosted(PANEL);
     const box = await share("guest@elsewhere.org");
@@ -300,8 +438,12 @@ describe("share box when the recipient can't log in", () => {
   it("removing the person clears the warning box", async () => {
     mountHosted(PANEL);
     await share("pat@example.com");
+    fireEvent.keyDown(
+      await screen.findByRole("combobox", { name: "Role for pat@example.com" }),
+      { key: "Enter" },
+    );
     fireEvent.click(
-      screen.getByRole("button", { name: "Remove pat@example.com" }),
+      await screen.findByRole("option", { name: "Remove access" }),
     );
     await waitFor(() =>
       expect(screen.queryByText(/can't log in until/)).toBeNull(),

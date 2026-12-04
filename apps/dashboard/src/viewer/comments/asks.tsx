@@ -1,3 +1,7 @@
+import { isSendingAnswer, myPickOf, needsMe } from "./askState";
+
+export { isSendingAnswer, needsMe } from "./askState";
+
 import type {
   ArtifactAgent,
   CommentAuthor,
@@ -9,24 +13,40 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import { viewerPath } from "@oa/shared";
+import {
+  ASK_PASS_REASON_MAX,
+  PRESENCE_PALETTE_SIZE,
+  viewerPath,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
+  usePassAsk,
+  useReaskSplit,
   useTakeBackAsk,
 } from "../../api/comments";
+import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
+import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
-import { AuthorFace, PartyFace } from "./AuthorFace";
+import { AuthorFace, AuthorSub, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
 import { lastWasTouch, useInputKind } from "./inputKind";
 import { Markdown, MarkdownInline } from "./Markdown";
+import { type Block, type Inline, parseMarkdown } from "./mdparse";
 import {
   OWN_ID,
   OWN_PLACEHOLDER,
@@ -36,44 +56,67 @@ import {
   optionsWithOwn,
   textOf,
 } from "./ownWords";
-import { isPersonKey } from "./people";
+import { isPersonKey, useMentionCandidates } from "./people";
+import { OptionPicture } from "./pictures/view";
+import { onViewport } from "./viewport";
 
 const MUTED = "text-muted-foreground";
 
 /** What the composer sends beyond the text. */
 export type Extras = {
+  personAsk?: import("@oa/shared").PersonAsk;
+  recordDecision?: true;
   mentions: KeyRef[];
   /** The people @mentioned, by user id. */
   people?: string[];
+  /** #3376 part 2: share the artifact with mentioned non-readers before posting. */
+  sharePeople?: "commenter" | "viewer";
   /** #2508: the pictures attached in the box. */
   pictures?: PictureRef[];
 };
 
 export const extrasBody = (x: Extras) => ({
+  ...(x.personAsk ? { personAsk: x.personAsk } : {}),
+  ...(x.recordDecision ? { recordDecision: true as const } : {}),
   ...(x.mentions.length ? { mentions: x.mentions } : {}),
   ...(x.people?.length ? { people: x.people } : {}),
+  ...(x.sharePeople ? { sharePeople: x.sharePeople } : {}),
   ...(x.pictures?.length ? { pictures: x.pictures } : {}),
 });
 
-/** An answer that is only the pick on its way (the optimistic one), not yet the server's record. */
-export const isSendingAnswer = (a: object | undefined) =>
-  !!a && (a as { sending?: boolean }).sending === true;
-
 type AskT = NonNullable<CommentT["ask"]>;
 
-/** #2381: the viewer's own current pick on an ask, if they have weighed in. */
-const myPickOf = (ask: AskT) => ask.picks?.find((p) => p.by.me);
-
-/** An ask that still waits for the viewer: their decision, or (weighing in) their view. */
-export const needsMe = (ask: AskT): boolean => {
-  // A withdrawn or replaced card waits for no one (#2511).
-  if (ask.withdrawn || ask.replacedBy) return false;
-  if (ask.role === "decide") return !ask.answer || isSendingAnswer(ask.answer);
-  if (ask.role === "weigh") return !myPickOf(ask) && !ask.answer;
+export function SignoffSummary({ ask }: { ask: AskT }) {
+  const picks = ask.picks ?? [];
+  const ready = picks.filter((p) => p.optionId === "ready").length;
   return (
-    (!ask.answer || isSendingAnswer(ask.answer)) && ask.to.some((a) => a.me)
+    <div className="flex flex-col gap-1">
+      <strong>
+        {ask.signoffState === "ready"
+          ? "Everyone is Ready"
+          : ask.signoffState === "split"
+            ? "Split"
+            : "Everyone signs off"}{" "}
+        · {ready} of {ask.to.length} Ready
+      </strong>
+      <ul className="m-0 list-none p-0">
+        {ask.to.map((person) => {
+          const pick = picks.find((p) => p.by.id === person.id);
+          return (
+            <li key={person.id}>
+              {person.me ? "You" : person.name} ·{" "}
+              {pick?.optionId === "ready"
+                ? "Ready"
+                : pick?.optionId === "not_yet"
+                  ? `Not yet — ${pick.reason}`
+                  : "Waiting"}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
-};
+}
 
 /** A risky ask: any option with an `action`. It is only answered in the pane. A passkey is never asked for (#2864). */
 export const isRiskyAsk = (ask: AskT): boolean =>
@@ -113,15 +156,82 @@ export function nextAskFor(
 }
 
 type DState = MentionDelivery;
-/** What a mark shows: a queued notice is "sending" until the comment is HELD_AFTER_MS old. */
-type Shown = DState | "sending";
-const isWait = (d: Shown) => d === "queued" || d === "gone";
+type RequestFact = NonNullable<CommentT["requestFacts"]>[number];
+/** What a mark shows: a queued notice is "busy" when the live session is mid-turn, or "sending" until the comment is HELD_AFTER_MS old. */
+type Shown = DState | "sending" | "busy";
+const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
+
+const factMap = (facts?: readonly RequestFact[]) =>
+  new Map((facts ?? []).map((f) => [f.key, f]));
+
+/** #2577: tooltip/description copy when the server reports a per-target requestFact. */
+export const factMarkText = (
+  name: string,
+  fact: RequestFact,
+  owner?: string,
+  multi = false,
+): string => {
+  const who = owner ? firstName(owner) : "the owner";
+  if (fact.status === "waiting_owner") return `${name}: Waiting for ${who}`;
+  if (fact.status === "lapsed")
+    return multi ? `${name}: lapsed after 7 days` : "Lapsed after 7 days";
+  return multi
+    ? `${name}: offline, gets it when back`
+    : `Sent. ${name} is offline and gets it when it is back.`;
+};
+
+/** #2577: comment problem line when the server reports a per-target requestFact. */
+export const factProblemLine = (
+  name: string,
+  fact: RequestFact,
+  owner?: string,
+): string => {
+  const who = owner ? firstName(owner) : undefined;
+  if (fact.status === "waiting_owner")
+    return `Waiting for ${who ?? "the owner"}`;
+  if (fact.status === "lapsed")
+    return who
+      ? `${who} didn't pass this on. Mention ${who} to reach them.`
+      : "Not passed on after 7 days.";
+  return `Sent. ${name} is offline and gets it when it is back.`;
+};
 
 /** A queued notice is delivered within moments; it is "held" only after this long. */
 export const HELD_AFTER_MS = 30_000;
 
+/** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
+function busyDuration(
+  busySince?: string,
+  now = Date.now(),
+): string | undefined {
+  if (!busySince) return undefined;
+  const since = Date.parse(busySince);
+  if (!Number.isFinite(since)) return undefined;
+  const mins = Math.floor((now - since) / 60_000);
+  if (mins < 1) return undefined;
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${h} hr ${rem} min` : `${h} hr`;
+}
+
+/** #3425: plain-English delivery copy when a live agent is busy in its current step. */
+export const busyText = (
+  name: string,
+  busySince?: string,
+  now = Date.now(),
+): string => {
+  const dur = busyDuration(busySince, now);
+  return dur
+    ? `Will reach ${name} when it finishes its current step (busy for ${dur})`
+    : `Will reach ${name} when it finishes its current step`;
+};
+
 /** Maps each state to what to show now; re-renders once when the oldest pending one turns held. */
-function useShown(createdAt: string | undefined, states: readonly DState[]) {
+function useShown(
+  createdAt: string | undefined,
+  items: readonly { delivery: DState; busy?: boolean; fact?: RequestFact }[],
+) {
   const [, tick] = useState(0);
   const born = createdAt ? Date.parse(createdAt) : Number.NaN;
   // The end of "sending", fixed on first sight and clamped: a client clock running
@@ -133,32 +243,49 @@ function useShown(createdAt: string | undefined, states: readonly DState[]) {
       : Date.now() + Math.min(HELD_AFTER_MS, born + HELD_AFTER_MS - Date.now());
   const end = until.current;
   const sending = Date.now() < end;
-  const pending = sending && states.includes("queued");
+  const pending =
+    sending && items.some((x) => x.delivery === "queued" && !x.busy && !x.fact);
   useEffect(() => {
     if (!pending) return;
     const t = setTimeout(() => tick((n) => n + 1), end - Date.now() + 5);
     return () => clearTimeout(t);
   }, [pending, end]);
-  return (d: DState): Shown => (d === "queued" && sending ? "sending" : d);
+  return (d: DState, busy?: boolean, fact?: RequestFact): Shown =>
+    fact
+      ? "queued"
+      : d === "queued"
+        ? busy
+          ? "busy"
+          : sending
+            ? "sending"
+            : "queued"
+        : d;
 }
 
-/** #2229: the details a mark opens, always "<agent>: <state>". A mention's gone is its own word. */
-export const markText = (name: string, d: Shown, mention = false) =>
-  `${name}: ${
-    d === "sending"
-      ? "sending"
-      : d === "queued"
-        ? "held until it's back"
-        : d === "gone"
-          ? mention
-            ? "not on the bus"
-            : "expired, offline too long"
-          : d === "withdrawn"
-            ? "removed before delivery"
-            : d === "seen"
-              ? "seen"
-              : "delivered"
-  }`;
+/** #2229/#3425: the details a mark opens. A busy live session says when it will reach it; a mention's gone is its own word. */
+export const markText = (
+  name: string,
+  d: Shown,
+  mention = false,
+  busySince?: string,
+) =>
+  d === "busy"
+    ? busyText(name, busySince)
+    : `${name}: ${
+        d === "sending"
+          ? "sending"
+          : d === "queued"
+            ? "held until it's back"
+            : d === "gone"
+              ? mention
+                ? "not on the bus"
+                : "expired, offline too long"
+              : d === "withdrawn"
+                ? "removed before delivery"
+                : d === "seen"
+                  ? "seen"
+                  : "delivered"
+      }`;
 
 /** Two ticks for delivered or seen, a clock for held or expired. */
 export function DeliveryIcon({ d }: { d: Shown }) {
@@ -209,6 +336,19 @@ function useDetail() {
   const float = useRef<HTMLSpanElement>(null);
   const [shift, setShift] = useState(0);
   const open = hover || focus || tap;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setHover(false);
+      setFocus(false);
+      setTap(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured once per opening
   useLayoutEffect(() => {
     const t = float.current;
@@ -270,19 +410,28 @@ function MarkedChip({
   p,
   guest,
   createdAt,
+  fact,
 }: {
   text: string;
   face: Parameters<typeof PartyFace>[0]["p"] & {
     name: string;
+    for?: string;
     delivery: DState;
+    busy?: boolean;
+    busySince?: string;
   };
   p: Parameters<typeof PartyFace>[0]["p"];
   guest: boolean;
   createdAt?: string;
+  fact?: RequestFact;
 }) {
   const { open, props, float } = useDetail();
-  const shown = useShown(createdAt, [face.delivery])(face.delivery);
-  const detail = markText(face.name, shown, true);
+  const shown = useShown(createdAt, [
+    { delivery: face.delivery, busy: face.busy, fact },
+  ])(face.delivery, face.busy, fact);
+  const detail = fact
+    ? factMarkText(face.name, fact, face.for)
+    : markText(face.name, shown, true, face.busySince);
   const did = useId();
   return (
     <span className="relative inline-block align-middle">
@@ -294,6 +443,8 @@ function MarkedChip({
         type="button"
         data-mention-chip=""
         data-delivery={face.delivery}
+        data-delivery-busy={!fact && shown === "busy" ? "" : undefined}
+        data-request-fact={fact?.status}
         aria-describedby={did}
         aria-expanded={open}
         className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-accent-soft)] px-1 py-0.5 text-[var(--oa-accent-fg)] font-[inherit] text-[length:inherit]"
@@ -317,15 +468,76 @@ function MarkedChip({
   );
 }
 
-/** #2229: a problem's sentence, shown on the first comment it happens in. */
-const problemLine = (name: string, d: DState, notified: boolean) =>
-  d === "queued"
-    ? `${name} is offline. Held until it's back.`
-    : notified
-      ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
-      : `${name} isn't on the bus anymore. Mention another agent.`;
+/** #3565: a posted mention pill for an invited member who hasn't signed in yet. */
+function InvitedPersonChip({
+  text,
+  person,
+}: {
+  text: string;
+  person: CommentAuthor;
+}) {
+  const { open, props, float } = useDetail();
+  const did = useId();
+  const detail = "Invited, hasn't signed in yet. Sent by email.";
+  return (
+    <span className="relative inline-block align-middle">
+      <span id={did} hidden>
+        {`${person.name}: ${detail}`}
+      </span>
+      <button
+        type="button"
+        data-mention-chip=""
+        data-invited="true"
+        aria-describedby={did}
+        aria-expanded={open}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-warning-soft)] px-1.5 py-0.5 font-[inherit] text-[length:inherit] font-medium text-[var(--oa-warning)]"
+        {...props}
+      >
+        <span
+          aria-hidden="true"
+          data-invited-dot=""
+          className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
+        />
+        {text}
+      </button>
+      {open && (
+        <span
+          role="tooltip"
+          data-invited-detail=""
+          className={`${FLOAT} left-0 w-[230px] min-w-0 whitespace-normal ${TXT}`}
+          {...float}
+        >
+          <strong className="block truncate font-semibold">
+            {person.name}
+          </strong>
+          <span className="text-muted-foreground">{detail}</span>
+        </span>
+      )}
+    </span>
+  );
+}
 
-type Problem = { id: string; m: CommentNotified; notified: boolean };
+/** #2229/#3425: a problem's sentence, shown on the first comment it happens in. */
+const problemLine = (
+  name: string,
+  d: Shown,
+  notified: boolean,
+  busySince?: string,
+) =>
+  d === "busy"
+    ? busyText(name, busySince)
+    : d === "queued"
+      ? `${name} is offline. Held until it's back.`
+      : notified
+        ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
+        : `${name} isn't on the bus anymore. Mention another agent.`;
+
+type Problem = {
+  id: string;
+  m: CommentNotified;
+  notified: boolean;
+  fact?: RequestFact;
+};
 
 /** Per comment, the problems that are new in it: an agent held or expired in an
     earlier comment of the thread is not told again, only marked. */
@@ -333,16 +545,23 @@ export function newProblems(comments: readonly CommentT[]) {
   const seen = new Set<string>();
   const out = new Map<string, Problem[]>();
   for (const c of comments) {
+    const facts = factMap(c.requestFacts);
     const list: Problem[] = [];
+    const addedKeys = new Set<string>();
     const add = (m: CommentMention, notified: boolean) => {
-      if (!m.delivery || !isWait(m.delivery)) return;
-      const id = `${m.key}:${m.delivery}`;
+      const fact = facts.get(m.key);
+      if (!fact && (!m.delivery || !isWait(m.delivery))) return;
+      const id = fact
+        ? `${m.key}:fact:${fact.status}`
+        : `${m.key}:${m.delivery}`;
       if (seen.has(id)) return;
       seen.add(id);
+      addedKeys.add(m.key);
       list.push({
         id: `${notified ? "n" : "m"}-${m.key}`,
-        m: m as CommentNotified,
+        m: { ...m, delivery: m.delivery ?? "queued" } as CommentNotified,
         notified,
+        fact,
       });
     };
     for (const m of c.mentions ?? []) add(m, false);
@@ -364,25 +583,35 @@ export function Delivery({
   problems?: readonly Problem[];
 }) {
   const all = problems ?? newProblems([c]).get(c.id) ?? [];
-  // A queued notice is only "held" once the comment is HELD_AFTER_MS old.
+  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy or requestFact).
   const shownOf = useShown(
     c.createdAt,
-    all.map((p) => p.m.delivery),
+    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy, fact: p.fact })),
   );
-  const list = all.filter((p) => shownOf(p.m.delivery) !== "sending");
+  const list = all.filter(
+    (p) => shownOf(p.m.delivery, p.m.busy, p.fact) !== "sending",
+  );
   if (!list.length) return null;
   return (
     <ul className={`m-0 list-none p-0 ${TXT} ${MUTED}`}>
-      {list.map(({ id, m, notified }) => (
+      {list.map(({ id, m, notified, fact }) => (
         <li
           key={id}
           {...(notified
             ? { "data-notified": m.key }
             : { "data-mention": m.key })}
+          data-request-fact={fact?.status}
           className="flex items-center gap-1"
         >
           <PartyFace p={m} guest={guest} />
-          {problemLine(m.name, m.delivery, notified)}
+          {fact
+            ? factProblemLine(m.name, fact, m.for)
+            : problemLine(
+                m.name,
+                shownOf(m.delivery, m.busy),
+                notified,
+                m.busySince,
+              )}
         </li>
       ))}
     </ul>
@@ -393,11 +622,14 @@ export function Delivery({
 export function DeliveryFaces({
   mentions = [],
   told = [],
+  requestFacts,
   createdAt,
   compact = false,
 }: {
   mentions?: readonly CommentNotified[];
   told?: readonly CommentNotified[];
+  /** #2577: per-target request facts on the sender's own comment. */
+  requestFacts?: readonly RequestFact[];
   /** The comment's createdAt: a queued notice reads "sending" until it is HELD_AFTER_MS old. */
   createdAt?: string;
   /** A tight header: the summary mark and its count, no faces. */
@@ -405,18 +637,22 @@ export function DeliveryFaces({
 }) {
   const { open, props, float } = useDetail();
   const did = useId();
+  const facts = factMap(requestFacts);
   const seen = new Set<string>();
   // A mention keeps its own wording for a gone agent ("not on the bus"), as its chip does.
   const merged = [
-    ...mentions.map((m) => ({ ...m, mention: true })),
-    ...told.map((m) => ({ ...m, mention: false })),
+    ...mentions.map((m) => ({ ...m, mention: true, fact: facts.get(m.key) })),
+    ...told.map((m) => ({ ...m, mention: false, fact: facts.get(m.key) })),
   ].filter((m) => !seen.has(m.key) && seen.add(m.key));
   const shownOf = useShown(
     createdAt,
-    merged.map((m) => m.delivery),
+    merged.map((m) => ({ delivery: m.delivery, busy: m.busy, fact: m.fact })),
   );
   if (!merged.length) return null;
-  const all = merged.map((m) => ({ ...m, shown: shownOf(m.delivery) }));
+  const all = merged.map((m) => ({
+    ...m,
+    shown: shownOf(m.delivery, m.busy, m.fact),
+  }));
   // A removed notice was never sent: it is listed in the details, not counted.
   const told2 = all.filter((m) => m.shown !== "withdrawn");
   const rank = (d: Shown) => (isWait(d) ? 2 : d === "sending" ? 1 : 0);
@@ -425,6 +661,10 @@ export function DeliveryFaces({
   const held = told2.filter((m) => isWait(m.shown)).length;
   const sending = told2.length - ok - held;
   const rows = [...sorted, ...all.filter((m) => m.shown === "withdrawn")];
+  const rowText = (m: (typeof rows)[number]) =>
+    m.fact
+      ? factMarkText(m.name, m.fact, m.for, true)
+      : markText(m.name, m.shown, m.mention, m.busySince);
   const faces: Face[] = sorted.map((m) => ({
     key: m.key,
     round: false,
@@ -437,7 +677,7 @@ export function DeliveryFaces({
     <span className="relative inline-flex shrink-0" data-delivery-faces="">
       {/* #2247: the label is the name; each agent's state is the description. */}
       <span id={did} hidden>
-        {rows.map((m) => markText(m.name, m.shown, m.mention)).join(". ")}
+        {rows.map(rowText).join(". ")}
       </span>
       <button
         type="button"
@@ -476,10 +716,11 @@ export function DeliveryFaces({
             <span
               key={m.key}
               data-told={m.key}
+              data-request-fact={m.fact?.status}
               className="flex items-center gap-1.5"
             >
               <PartyFace p={m} />
-              {markText(m.name, m.shown, m.mention)}
+              {rowText(m)}
             </span>
           ))}
         </span>
@@ -506,58 +747,36 @@ export const askedWho = (to: { name: string }[], mine: boolean) => {
     : ` ${a.name} and ${to.length - 1} others`;
 };
 
-/**
- * The ask's author line: "Sam Rivera asks you". With `when` (#2486, the
- * compact card, where it stands in for the comment's header) the date follows.
- */
-export function AskFrom({
-  c,
-  when,
-  className = "",
-  face,
-}: {
-  c: CommentT;
-  when?: boolean;
-  className?: string;
-  /** #2512: a face before the name (For you's panel, where no card header shows one). */
-  face?: React.ReactNode;
-}) {
+/** The comment and For you share the asker's identity, addressee and timestamp. */
+export function AskHeader({ c }: { c: CommentT }) {
   const ask = c.ask;
   if (!ask) return null;
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
+  const who =
+    ask.decider && !isRiskyAsk(ask)
+      ? askedWho([ask.decider], ask.role === "decide" || !!ask.decider.me)
+      : askedWho(ask.to, mine);
   return (
-    <p
-      className={`${TXT} ${MUTED} ${face ? "flex flex-wrap items-center gap-1.5" : ""} ${className}`}
-      data-ask-from=""
-    >
-      {face}
-      {c.author.name}
-      {c.author.kind === "agent" && (
-        <>
-          {" "}
-          <span
-            data-agent-tag=""
-            className="rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
-          >
-            agent
+    <div className="flex min-w-0 items-start gap-2" data-ask-head="">
+      <AuthorFace a={c.author} />
+      <div className="flex min-w-0 flex-col self-center">
+        <p className={`m-0 min-w-0 ${TXT} ${MUTED}`} data-ask-from="">
+          <b className="text-foreground">{c.author.name}</b> asks{who}
+          <span title={exactDate(c.createdAt)}>
+            {" "}
+            · {versionDate(c.createdAt)}
+            {c.editedAt !== null && " · edited"}
           </span>
-        </>
-      )}{" "}
-      asks{askedWho(ask.to, mine)}
-      {askWaitingSince(c) && (
-        <>
-          {" "}
-          <AskWaiting c={c} />
-        </>
-      )}
-      {when && (
-        <span title={exactDate(c.createdAt)}>
-          {" · "}
-          {versionDate(c.createdAt)}
-          {c.editedAt !== null && " · edited"}
-        </span>
-      )}
-    </p>
+          {askWaitingSince(c) && (
+            <>
+              {" "}
+              <AskWaiting c={c} />
+            </>
+          )}
+        </p>
+        <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
+      </div>
+    </div>
   );
 }
 
@@ -568,37 +787,86 @@ const showLetters = (opts: { id: string; label: string }[]) =>
     (o) => o.id.trim().toLowerCase() === o.label.trim().toLowerCase(),
   );
 
-const squash = (t: string) => t.replace(/\s+/g, " ").trim();
-/** An ask's comment body is worth showing unless empty or just the question again. */
-export const showsAskBody = (body: string, question: string) =>
-  squash(body) !== "" && squash(body) !== squash(question);
+const inlineText = (nodes: Inline[]): string =>
+  nodes
+    .map((n) => ("s" in n ? n.s : "label" in n ? n.label : inlineText(n.c)))
+    .join("");
+
+const blockText = (blocks: Block[]): string =>
+  blocks
+    .map((b) =>
+      b.t === "pre"
+        ? b.s
+        : b.t === "list"
+          ? b.items.map(inlineText).join(" ")
+          : b.t === "q"
+            ? blockText(b.c)
+            : inlineText(b.c),
+    )
+    .join(" ");
+
+const words = (s: string) =>
+  s
+    .normalize("NFKC")
+    .toLowerCase()
+    .match(/[\p{L}\p{N}\p{M}]+/gu)
+    ?.join(" ") ?? "";
+
+function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const preview = blockText(parseMarkdown(c.body));
+  const context = words(preview);
+  const question = words(blockText(parseMarkdown(c.ask?.question ?? "")));
+  if (
+    !preview.trim() ||
+    (context &&
+      question &&
+      (` ${context} `.includes(` ${question} `) ||
+        ` ${question} `.includes(` ${context} `)))
+  )
+    return null;
+  return (
+    <div className={`flex min-w-0 items-baseline gap-1 ${TXT} ${MUTED}`}>
+      <div
+        id={id}
+        className={expanded ? "min-w-0 flex-1" : "min-w-0 truncate"}
+        data-ask-body=""
+      >
+        {expanded ? body : preview}
+      </div>
+      <button
+        type="button"
+        className="shrink-0 cursor-pointer underline"
+        aria-controls={id}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {expanded ? "Less" : "More"}
+      </button>
+    </div>
+  );
+}
 
 /**
- * #2381: who weighed in on an option, as names (3 people or fewer) or a bar and
- * a count (4 or more), and the decider's tick on the chosen one. No vote total.
+ * #2381: the bar and count under an option (4 people or more). No vote total. Up to 3 weigh-ins are named
+ * inside the option's own box (OptionWeighIns), not here.
  */
 function OptionViews({
   views,
   total,
   bars,
-  decided,
 }: {
   views: NonNullable<AskT["picks"]>;
   total: number;
   bars: boolean;
-  decided: string | null;
 }) {
-  if (views.length === 0 && !decided && !bars) return null;
+  if (!bars) return null;
   return (
     <div
       data-option-views=""
       className={`flex flex-col gap-0.5 px-2 pt-0.5 ${TXT} ${MUTED}`}
     >
-      {decided && (
-        <span className="font-medium text-[var(--oa-success-fg)]">
-          ✓ {decided} decided
-        </span>
-      )}
       {bars ? (
         <span className="flex items-center gap-2" data-option-bar="">
           <span
@@ -611,34 +879,112 @@ function OptionViews({
           />
           <span className="font-medium text-foreground">{views.length}</span>
         </span>
-      ) : (
-        views.map((p, i) => (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
-            key={`${p.by.id ?? p.by.name}-${i}`}
-            data-view-by={p.by.id ?? p.by.name}
-            className="inline-flex items-center gap-1"
-          >
-            <FaceStack
-              faces={[
-                {
-                  key: String(p.by.id ?? p.by.name),
-                  round: p.by.kind !== "agent",
-                  el: <AuthorFace a={p.by} small />,
-                },
-              ]}
-            />
-            {p.by.me ? "You" : p.by.name}
-            {p.guest ? " (guest)" : ""} weighed in
-            {textOf(p) && (
-              <q data-own-words-text="" className="whitespace-pre-wrap">
-                {textOf(p)}
-              </q>
-            )}
-          </span>
-        ))
-      )}
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * #3794, mock 72J9 ".av.sm": a weigh-in face is an 18px filled round avatar
+ * with one white letter. People have no colour of their own, so it comes from
+ * the presence palette, stable per person. An agent keeps its tile.
+ */
+function WeighFace({ a }: { a: CommentAuthor }) {
+  if (a.kind === "agent") {
+    return (
+      <FaceStack
+        faces={[
+          {
+            key: String(a.id ?? a.name),
+            round: false,
+            el: <AuthorFace a={a} small />,
+          },
+        ]}
+      />
+    );
+  }
+  const key = String(a.id ?? a.name);
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      style={{
+        backgroundColor: `var(--oa-presence-${h % PRESENCE_PALETTE_SIZE})`,
+      }}
+      className="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-semibold text-white"
+    >
+      {Array.from(a.name.trim())[0]?.toUpperCase() ?? "?"}
+    </span>
+  );
+}
+
+/**
+ * #3794, mock 72J9 "1 Decider" (".faces"): who weighed in on an option, as one
+ * flex row inside that option's box: every face first, then the names joined
+ * by ", ". Once it is decided the text ends " weighed in". Four or more people
+ * draw bars instead.
+ */
+function OptionWeighIns({
+  views,
+  decided,
+}: {
+  views: NonNullable<AskT["picks"]>;
+  decided: boolean;
+}) {
+  if (views.length === 0) return null;
+  const name = (p: (typeof views)[number]) =>
+    `${p.by.me ? "You" : p.by.name}${p.guest ? " (guest)" : ""}`;
+  // The mock draws only ordinary picks. A weigh-in in own words keeps its
+  // author with the typed response, one row each, as it shipped before.
+  const plain = views.filter((p) => !textOf(p));
+  const typed = views.filter((p) => textOf(p));
+  return (
+    <>
+      {plain.length > 0 && (
+        <span
+          data-weigh-ins=""
+          data-faces={plain.length}
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+        >
+          {plain.map((p, i) => (
+            <span
+              // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+              key={`${p.by.id ?? p.by.name}-${i}`}
+              data-view-by={p.by.id ?? p.by.name}
+              className="flex"
+            >
+              <WeighFace a={p.by} />
+            </span>
+          ))}
+          <span data-weigh-names="">
+            {plain.map(name).join(", ")}
+            {decided ? " weighed in" : ""}
+          </span>
+        </span>
+      )}
+      {typed.map((p, i) => (
+        <span
+          // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+          key={`${p.by.id ?? p.by.name}-${i}`}
+          data-weigh-ins=""
+          data-own-words-row=""
+          data-faces={1}
+          data-view-by={p.by.id ?? p.by.name}
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+        >
+          <WeighFace a={p.by} />
+          <span data-weigh-names="">
+            {name(p)}
+            {decided ? " weighed in" : ""}
+          </span>
+          <q data-own-words-text="" className="whitespace-pre-wrap">
+            {textOf(p)}
+          </q>
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -663,6 +1009,232 @@ function Fold({
   );
 }
 
+/** #3794, mock 72J9 ".tag.ok": the "✓ Maya decided" tag beside the chosen option's title. Same markup as #3797. */
+function DecidedTag({ by }: { by: string }) {
+  return (
+    <span
+      data-decided-tag=""
+      className="shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] leading-snug font-medium text-[var(--oa-success-fg)]"
+    >
+      ✓ {by} decided
+    </span>
+  );
+}
+
+function ReaskSplit({
+  artifactId,
+  thread,
+  comment,
+}: {
+  artifactId: string;
+  thread: string;
+  comment: string;
+}) {
+  const reask = useReaskSplit(artifactId);
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [decider, setDecider] = useState("");
+  const candidates = useMentionCandidates(
+    artifactId,
+    search,
+    open,
+    thread,
+    comment,
+  );
+  if (!open)
+    return (
+      <Button size="xs" variant="link" onClick={() => setOpen(true)}>
+        Close and ask one person
+      </Button>
+    );
+  return (
+    <form
+      className="grid gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (decider) reask.mutate({ thread, comment, decider });
+      }}
+    >
+      <label>
+        Who should decide?
+        <input
+          className="block rounded border p-1"
+          placeholder="Search by name"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setDecider("");
+          }}
+        />
+      </label>
+      <select
+        aria-label="New decider"
+        value={decider}
+        onChange={(e) => setDecider(e.target.value)}
+      >
+        <option value="">Choose an editor</option>
+        {candidates.items
+          .filter((p) => p.id)
+          .map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+      </select>
+      <div>
+        <Button size="xs" type="submit" disabled={!decider || reask.isPending}>
+          Close and re-ask
+        </Button>
+        <Button
+          size="xs"
+          variant="link"
+          type="button"
+          onClick={() => setOpen(false)}
+        >
+          Cancel
+        </Button>
+      </div>
+      {reask.isError && <p role="alert">{answerError(reask.error)}</p>}
+    </form>
+  );
+}
+
+function PassAsk({
+  artifactId,
+  threadId,
+  commentId,
+  ask,
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  ask: NonNullable<CommentT["ask"]>;
+}) {
+  const pass = usePassAsk(artifactId);
+  const [passing, setPassing] = useState(false);
+  const [search, setSearch] = useState("");
+  const [passTo, setPassTo] = useState("");
+  const [reason, setReason] = useState("");
+  const candidates = useMentionCandidates(
+    artifactId,
+    search,
+    passing,
+    threadId,
+    commentId,
+  );
+  const choices = candidates.items.filter(
+    (p) =>
+      p.id &&
+      p.id !== ask.decider?.id &&
+      (!ask.passWithin || ask.passWithin.includes(p.id)),
+  );
+  const recipient = choices.find((p) => p.id === passTo);
+  return (
+    <>
+      {passing ? (
+        <form
+          className="grid gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!recipient?.id || pass.isPending) return;
+            pass.reset();
+            pass.mutate(
+              {
+                thread: threadId,
+                comment: commentId,
+                passTo: recipient.id,
+                reason,
+                expectedMoves: ask.handoffs?.length ?? 0,
+              },
+              {
+                onSuccess: () => {
+                  setPassing(false);
+                  setSearch("");
+                  setPassTo("");
+                  setReason("");
+                },
+              },
+            );
+          }}
+        >
+          <label>
+            Who should decide?
+            <input
+              className="block rounded border p-1"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPassTo("");
+              }}
+              placeholder="Search by name"
+            />
+          </label>
+          {ask.passWithin && (
+            <p className={TXT}>
+              This ask has ten people. Choose someone already on it.
+            </p>
+          )}
+          <select
+            aria-label="New decider"
+            value={passTo}
+            onChange={(e) => setPassTo(e.target.value)}
+          >
+            <option value="">Choose an editor</option>
+            {choices.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <label>
+            Why (optional)
+            <input
+              className="block rounded border p-1"
+              maxLength={ASK_PASS_REASON_MAX}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          <div>
+            <Button
+              type="submit"
+              size="xs"
+              disabled={!recipient || pass.isPending}
+            >
+              Pass to {recipient?.name ?? "teammate"}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="link"
+              onClick={() => setPassing(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <Button
+          type="button"
+          size="xs"
+          variant="link"
+          onClick={() => {
+            pass.reset();
+            setPassing(true);
+          }}
+        >
+          Not mine to decide
+        </Button>
+      )}{" "}
+      {pass.error && (
+        <p role="alert" className={TXT}>
+          {pass.error.message}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** The ask on a comment: question, options, recommendation, and the answer buttons for those it is addressed to. */
 export function AskBlock({
   artifactId,
@@ -672,7 +1244,6 @@ export function AskBlock({
   reply,
   guest = false,
   body,
-  face,
   from = true,
   boxed = true,
   openCard,
@@ -682,9 +1253,7 @@ export function AskBlock({
   /** The ask's own ring; off where the thread's card is the box (#2486). */
   boxed?: boolean;
   artifactId: string;
-  /** #2512: a face before the asker's name (For you's panel); none by default. */
-  face?: React.ReactNode;
-  /** The comment's own text (its steps), shown above the question; the caller renders it. */
+  /** The comment's own text (its steps), shown below the question; the caller renders it. */
   body?: React.ReactNode;
   /** A guest sees the masked name and no tile (#1890). */
   guest?: boolean;
@@ -707,8 +1276,12 @@ export function AskBlock({
   const errCtx = useCommentErrorCtx();
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [showUnpicked, setShowUnpicked] = useState(false);
   // the own-words box under "Something else".
   const [ownOpen, setOwnOpen] = useState(false);
+  const [addendum, setAddendum] = useState<{ at: string; text: string } | null>(
+    null,
+  );
   const [ownText, setOwnText] = useState("");
   const qid = useId();
   // #2381: what the viewer's own controls show: their weigh-in, or the decision.
@@ -736,6 +1309,7 @@ export function AskBlock({
     if (picked === undefined) return;
     setErr(null);
     setChanging(false);
+    setShowUnpicked(false);
   }, [picked]);
   if (!ask) return null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
@@ -748,13 +1322,13 @@ export function AskBlock({
           data-ask=""
           data-ask-withdrawn=""
         >
-          {from && <AskFrom c={c} face={face} />}
-          {body}
+          {from && <AskHeader c={c} />}
           <div
             className={`${TXT} font-semibold break-words ${MUTED} line-through`}
           >
             <Markdown body={ask.question} />
           </div>
+          {body && <AskContext c={c} body={body} />}
           <p data-ask-withdrawn-line="" className={`m-0 ${TXT} ${MUTED}`}>
             {to ? (
               to.title ? (
@@ -799,6 +1373,107 @@ export function AskBlock({
       </div>
     );
   }
+  if (ask.shape === "signoff")
+    return (
+      <section
+        data-ask=""
+        className={`flex flex-col gap-2 rounded-md ${boxed ? "p-2 ring-1 ring-border" : ""}`}
+      >
+        {from && <AskHeader c={c} />}
+        <div id={qid} className={`${TXT} font-semibold break-words`}>
+          <Markdown body={ask.question} />
+        </div>
+        {body && <AskContext c={c} body={body} />}
+        <SignoffSummary ask={ask} />
+        {ask.canReask && (
+          <ReaskSplit
+            artifactId={artifactId}
+            thread={thread.id}
+            comment={c.id}
+          />
+        )}
+        {ask.canSignOff && (
+          <div className="flex flex-col gap-2">
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                disabled={
+                  answer.isPending || myPickOf(ask)?.optionId === "ready"
+                }
+                onClick={() => {
+                  setOwnOpen(false);
+                  answer.mutate(
+                    { thread: thread.id, comment: c.id, optionId: "ready" },
+                    { onError: setErr },
+                  );
+                }}
+              >
+                Ready
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={answer.isPending}
+                onClick={() => {
+                  setOwnText(myPickOf(ask)?.reason ?? "");
+                  setOwnOpen(true);
+                }}
+              >
+                Not yet
+              </Button>
+            </div>
+            {ownOpen && (
+              <form
+                className="flex flex-col gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!ownText.trim()) return;
+                  answer.mutate(
+                    {
+                      thread: thread.id,
+                      comment: c.id,
+                      optionId: "not_yet",
+                      reason: ownText.trim(),
+                    },
+                    { onError: setErr, onSuccess: () => setOwnOpen(false) },
+                  );
+                }}
+              >
+                <label>
+                  What needs to change?
+                  <input
+                    className="block w-full rounded border p-1"
+                    maxLength={280}
+                    required
+                    value={ownText}
+                    onChange={(e) => setOwnText(e.target.value)}
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <Button
+                    size="xs"
+                    type="submit"
+                    disabled={!ownText.trim() || answer.isPending}
+                  >
+                    Send reason
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    type="button"
+                    onClick={() => setOwnOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+        {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
+        <small>Sign-off records readiness. Actions need a separate ask.</small>
+      </section>
+    );
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
   // Addressed agents with identity fields; legacy ones add no line, and the
   // server sends none to a signed-out, guest or restricted viewer (#1890).
@@ -815,22 +1490,24 @@ export function AskBlock({
   const decisionIdx = options.findIndex((o) => o.id === optionIdOf(ask.answer));
   const decisionOpt = options[decisionIdx];
   const answerWords = textOf(ask.answer);
+  const startingOption = ask.options.find(
+    (o) => o.id === ask.answer?.startedFromOptionId,
+  );
+  const remaining = OWN_WORDS_MAX - (answerWords ? answerWords.length + 1 : 0);
   const weighing = ask.role === "weigh";
   const decider = ask.decider;
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
   const deciderLine =
-    !decider || risky
-      ? null
-      : ask.role === "decide"
-        ? "You decide"
-        : ask.chosenBy
-          ? `${ask.chosenBy.me ? "You" : ask.chosenBy.name} asked ${decider.name} to decide`
-          : `${decider.name} decides`;
+    decider && !decider.me && ask.role !== "decide" && !risky
+      ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
+      : null;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
   const weighers = ask.to
-    .filter((p) => p.kind !== "agent" && p.id !== decider?.id)
+    .filter(
+      (p) => p.kind !== "agent" && p.id !== decider?.id && !(weighing && p.me),
+    )
     .sort((x, y) => Number(y.me) - Number(x.me));
   const names = weighers.map((p) => (p.me ? "You" : p.name));
   const weighersText =
@@ -848,7 +1525,6 @@ export function AskBlock({
     views.length,
   );
   const bars = people >= 4;
-  const recIdx = options.findIndex((o) => o.id === ask.recommended?.optionId);
   const letters = showLetters(ask.options);
   // the decider's own words are the decision: one green card, the options folded.
   const ownDecided =
@@ -876,7 +1552,23 @@ export function AskBlock({
   // Amber while it waits for this reader, as asksForMe counts it: a weigh-in
   // waits no longer once the decider has answered (#2503 review).
   const waiting = canAnswer && (needsMe(ask) || sendingPick);
-  const decided = ask.closed && decisionOpt;
+  const picturedDecision =
+    decisionOpt &&
+    !ownDecided &&
+    !changing &&
+    !sendingPick &&
+    !risky &&
+    !ask.confirm &&
+    ask.options.some((o) => o.picture);
+  const decided = ask.closed && decisionOpt && !picturedDecision;
+  // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
+  const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
+  // The "Not picked" line names the asked options; the own-words row is an affordance, not one of them.
+  const notPicked = options.flatMap((o) =>
+    o.id === decisionOpt?.id || o.id === ownId
+      ? []
+      : [`${letters ? `${letter(options.indexOf(o))} ` : ""}${o.label}`],
+  );
   const line = decided && (
     <>
       <button
@@ -887,9 +1579,10 @@ export function AskBlock({
         className={`flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-[var(--oa-success-soft)] px-2 py-1 text-left font-medium text-[var(--oa-success-fg)] ${TXT}`}
       >
         <span className="min-w-0 flex-1 break-words">
-          {ask.question.trimEnd().endsWith("?")
-            ? `${ask.question} `
-            : `${ask.question}: `}
+          {!open &&
+            (ask.question.trimEnd().endsWith("?")
+              ? `${ask.question} `
+              : `${ask.question}: `)}
           {answerWords
             ? `"${answerWords}"`
             : `${letters && decisionIdx < ask.options.length ? `${letter(decisionIdx)}, ` : ""}${decisionOpt.label}`}{" "}
@@ -929,30 +1622,32 @@ export function AskBlock({
           data-ask=""
           data-needs-you={waiting ? "" : undefined}
         >
-          {from && <AskFrom c={c} face={face} />}
-          {body}
+          {from && <AskHeader c={c} />}
           <div id={qid} className={`${TXT} font-semibold break-words`}>
             <Markdown body={ask.question} />
           </div>
-          {deciderLine && decider && (
+          {body && <AskContext c={c} body={body} />}
+          {decider && !risky && (deciderLine || weighers.length > 0) && (
             <div
               data-ask-decider=""
               className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
             >
-              <span className="flex flex-wrap items-center gap-1.5">
-                <FaceStack
-                  faces={[
-                    {
-                      key: decider.id ?? decider.name,
-                      round: decider.kind !== "agent",
-                      el: <AuthorFace a={decider} small />,
-                    },
-                  ]}
-                />
-                <span className="font-medium text-foreground">
-                  {deciderLine}
+              {deciderLine && (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <FaceStack
+                    faces={[
+                      {
+                        key: decider.id ?? decider.name,
+                        round: decider.kind !== "agent",
+                        el: <AuthorFace a={decider} small />,
+                      },
+                    ]}
+                  />
+                  <span className="font-medium text-foreground">
+                    {deciderLine}
+                  </span>
                 </span>
-              </span>
+              )}
               {weighers.length > 0 && (
                 <span
                   data-ask-weighers=""
@@ -965,7 +1660,13 @@ export function AskBlock({
                       el: <AuthorFace a={p} small />,
                     }))}
                   />
-                  <span>{weighersText} weigh in</span>
+                  <span>
+                    {weighersText}{" "}
+                    {names.length === 1 && !weighers[0]?.me
+                      ? "weighs"
+                      : "weigh"}{" "}
+                    in
+                  </span>
                 </span>
               )}
             </div>
@@ -989,13 +1690,6 @@ export function AskBlock({
               </Button>
             </p>
           )}
-          {ask.role && !risky && !ask.closed && !pickedOpt && (
-            <p data-ask-verb="" className={`${TXT} ${MUTED}`}>
-              {weighing
-                ? `Pick an option to weigh in. ${decider?.name ?? "The decider"} decides.`
-                : "Pick an option to decide."}
-            </p>
-          )}
           {bars && !risky && (
             <p data-ask-tally="" className={`${TXT} ${MUTED}`}>
               {views.length} of {people} weighed in. The tally decides nothing.
@@ -1016,9 +1710,11 @@ export function AskBlock({
                 ✓ {actor(ask.answer.by, "You")} decided
               </span>
               <span className={MUTED}>
-                {ask.answer.by.me
-                  ? "Your own words, not one of the options."
-                  : `${ask.answer.by.name}'s own words, not one of the options.`}
+                {startingOption
+                  ? `Started from: ${startingOption.label}`
+                  : ask.answer.by.me
+                    ? "Your own words, not one of the options."
+                    : `${ask.answer.by.name}'s own words, not one of the options.`}
               </span>
             </div>
           )}
@@ -1028,86 +1724,192 @@ export function AskBlock({
               aria-labelledby={qid}
               aria-busy={answer.isPending || undefined}
               data-sending={answer.isPending ? "" : undefined}
-              className="m-0 flex list-none flex-col gap-1 p-0"
+              className={`m-0 flex list-none flex-col p-0 ${optBox ? "gap-[7px]" : "gap-1"}`}
             >
               {options.map((o, i) => {
+                if (
+                  picturedDecision &&
+                  !showUnpicked &&
+                  o.id !== decisionOpt.id
+                )
+                  return null;
                 const isOwn = o.id === ownId;
                 const rec = ask.recommended?.optionId === o.id;
+                const why = rec ? ask.recommended?.why : undefined;
+                const whyId = why ? `${qid}-why` : undefined;
                 const sel = picked === o.id;
                 // The decision keeps full strength in green; only unpicked options fade.
                 const isDecision =
                   optionIdOf(ask.answer) === o.id &&
                   !isSendingAnswer(ask.answer);
+                // The pick's tag already says who decided: no "weighed in" beside it,
+                // in the faces and names (OptionWeighIns) or in OptionViews.
+                const ownDecided = (p: NonNullable<AskT["picks"]>[number]) =>
+                  !!(
+                    optBox &&
+                    isDecision &&
+                    ask.answer?.by.me &&
+                    (p.by.id ?? p.by.name) ===
+                      (ask.answer.by.id ?? ask.answer.by.name)
+                  );
                 return (
                   <li key={o.id}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className={`h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
-                        isDecision
-                          ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
-                          : sel
-                            ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                            : ""
-                      }`}
-                      disabled={
-                        !canAnswer ||
-                        answer.isPending ||
-                        // Own words can be sent again once Change reopens the options.
-                        (isOwn ? locked : sel || (locked && !sel))
+                    <div
+                      data-option-box={optBox ? "" : undefined}
+                      className={
+                        optBox
+                          ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
+                              isDecision || sel
+                                ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
+                                : "border-[var(--oa-border)]"
+                            }${o.picture ? "" : " items-center px-[11px] py-[9px]"}`
+                          : undefined
                       }
-                      aria-pressed={sel}
-                      aria-expanded={isOwn ? ownOpen : undefined}
-                      data-option={o.id}
-                      data-own-words={isOwn ? "" : undefined}
-                      onClick={() => {
-                        // "Something else" opens its box; Send records it.
-                        if (isOwn) {
-                          if (!ownOpen && ownText === "" && sel && answerWords)
-                            setOwnText(answerWords);
-                          setOwnOpen((v) => !v);
-                          return;
-                        }
-                        setErr(null);
-                        const v = {
-                          thread: thread.id,
-                          comment: c.id,
-                          optionId: o.id,
-                        };
-                        const failed = (e: unknown) => {
-                          setErr(e);
-                          // Back to unanswered: focus returns to the option.
-                          setRefocus(o.id);
-                        };
-                        answer.mutate(v, { onError: failed });
-                      }}
                     >
-                      {letters && !isOwn && i < ask.options.length && (
-                        <span
-                          data-option-key=""
-                          className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
-                        >
-                          {letter(i)}
-                        </span>
+                      {o.picture && !ask.confirm && !risky && (
+                        <OptionPicture
+                          artifactId={artifactId}
+                          pictureId={o.picture.pictureId}
+                          description={o.detail || o.label}
+                          who={{
+                            name: c.author.name,
+                            when: versionDate(c.createdAt),
+                          }}
+                        />
                       )}
-                      <span className="min-w-0 flex-1 break-words">
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <b>{o.label}</b>
-                          {rec && (
-                            <span
-                              className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
-                            >
-                              Recommended
-                            </span>
-                          )}
-                        </span>
-                        {o.detail && (
-                          <span className={`block font-normal ${MUTED}`}>
-                            <MarkdownInline body={o.detail} links={false} />
+                      <Button
+                        variant={optBox ? "ghost" : "outline"}
+                        size="sm"
+                        className={
+                          optBox
+                            ? `static h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal before:absolute before:inset-0 before:rounded-[9px] before:content-[''] hover:bg-transparent dark:hover:bg-transparent ${
+                                isDecision || (sel && !answer.isPending)
+                                  ? "disabled:opacity-100"
+                                  : sel
+                                    ? "disabled:opacity-60"
+                                    : ""
+                              }`
+                            : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
+                                !sel && !isDecision
+                                  ? "disabled:opacity-100"
+                                  : isDecision
+                                    ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
+                                    : sel
+                                      ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                      : ""
+                              }`
+                        }
+                        disabled={
+                          !canAnswer ||
+                          answer.isPending ||
+                          // Own words can be sent again once Change reopens the options.
+                          (isOwn ? locked : sel || (locked && !sel))
+                        }
+                        aria-describedby={whyId}
+                        aria-pressed={sel}
+                        aria-expanded={isOwn ? ownOpen : undefined}
+                        data-option={o.id}
+                        data-own-words={isOwn ? "" : undefined}
+                        onClick={() => {
+                          // "Something else" opens its box; Send records it.
+                          if (isOwn) {
+                            if (
+                              !ownOpen &&
+                              ownText === "" &&
+                              sel &&
+                              answerWords
+                            )
+                              setOwnText(answerWords);
+                            setOwnOpen((v) => !v);
+                            return;
+                          }
+                          setErr(null);
+                          const v = {
+                            thread: thread.id,
+                            comment: c.id,
+                            optionId: o.id,
+                          };
+                          const failed = (e: unknown) => {
+                            setErr(e);
+                            // Back to unanswered: focus returns to the option.
+                            setRefocus(o.id);
+                          };
+                          answer.mutate(v, { onError: failed });
+                        }}
+                      >
+                        {!isOwn && !optBox && (
+                          <span
+                            data-option-key=""
+                            className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
+                          >
+                            {letter(i)}
                           </span>
                         )}
-                      </span>
-                    </Button>
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          <span
+                            className={`flex flex-wrap items-center gap-y-0.5 ${optBox ? "gap-x-[7px] text-[14.5px]" : "gap-x-2"}`}
+                          >
+                            {!isOwn && optBox && (
+                              <span
+                                data-option-key=""
+                                className="shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 py-px font-mono text-[11.5px] leading-normal font-semibold text-[var(--oa-accent-fg)]"
+                              >
+                                {letter(i)}
+                              </span>
+                            )}
+                            <b>{isOwn ? `${o.label}…` : o.label}</b>
+                            {optBox && isDecision && ask.answer?.by.me ? (
+                              <span
+                                data-option-pick=""
+                                className="shrink-0 text-[11.5px] font-semibold text-[var(--oa-accent-fg)]"
+                              >
+                                ✓ Your pick
+                              </span>
+                            ) : (
+                              !risky &&
+                              ask.answer &&
+                              optionIdOf(ask.answer) === o.id &&
+                              !isSendingAnswer(ask.answer) && (
+                                <DecidedTag by={actor(ask.answer.by, "You")} />
+                              )
+                            )}
+                            {rec && (
+                              <span
+                                className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
+                              >
+                                Recommended
+                              </span>
+                            )}
+                          </span>
+                          {o.detail && (
+                            <span
+                              className={`block font-normal ${MUTED} ${optBox ? "text-[13.5px]" : ""}`}
+                            >
+                              <MarkdownInline body={o.detail} links={false} />
+                            </span>
+                          )}
+                          {why && (
+                            <span
+                              id={whyId}
+                              aria-hidden="true"
+                              className={`mt-1 block font-normal ${MUTED}`}
+                            >
+                              Why: {why}
+                            </span>
+                          )}
+                          {!bars && (
+                            <OptionWeighIns
+                              views={views.filter(
+                                (p) => optionIdOf(p) === o.id && !ownDecided(p),
+                              )}
+                              decided={
+                                !!ask.answer && !isSendingAnswer(ask.answer)
+                              }
+                            />
+                          )}
+                        </span>
+                      </Button>
+                    </div>
                     {isOwn && ownOpen && canAnswer && (
                       <form
                         data-own-words-box=""
@@ -1160,17 +1962,11 @@ export function AskBlock({
                       views.some((p) => optionIdOf(p) === o.id) ||
                       optionIdOf(ask.answer) === o.id) && (
                       <OptionViews
-                        views={views.filter((p) => optionIdOf(p) === o.id)}
+                        views={views.filter(
+                          (p) => optionIdOf(p) === o.id && !ownDecided(p),
+                        )}
                         total={views.length}
                         bars={bars}
-                        decided={
-                          !risky &&
-                          ask.answer &&
-                          optionIdOf(ask.answer) === o.id &&
-                          !isSendingAnswer(ask.answer)
-                            ? actor(ask.answer.by, "You")
-                            : null
-                        }
                       />
                     )}
                   </li>
@@ -1178,15 +1974,48 @@ export function AskBlock({
               })}
             </ul>
           </Fold>
-          {ask.recommended?.why && (
-            <p className={`${TXT} ${MUTED} break-words`}>
-              Why{recIdx >= 0 && letters ? ` ${letter(recIdx)}` : ""}:{" "}
-              {ask.recommended.why}
+          {picturedDecision && (
+            <p
+              data-ask-not-picked=""
+              className="m-0 mt-0.5 text-[12.5px] text-muted-foreground"
+            >
+              Not picked: {notPicked.join(" · ")}{" "}
+              {!showUnpicked && (
+                <button
+                  type="button"
+                  aria-label="Show other options"
+                  className="inline cursor-pointer border-0 bg-transparent p-0 text-inherit underline"
+                  onClick={() => setShowUnpicked(true)}
+                >
+                  Show
+                </button>
+              )}
             </p>
+          )}
+          {ask.handoffs?.map((move) => (
+            <div
+              key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
+              className={TXT}
+            >
+              {move.takeBack
+                ? `${move.to.name} took the decision back`
+                : `${move.from.name} passed this to ${move.to.name}`}{" "}
+              · {versionDate(move.at)}
+              {move.reason && <p>{move.reason}</p>}
+            </div>
+          ))}
+          {ask.canPass && !risky && (
+            <PassAsk
+              key={ask.handoffs?.length ?? 0}
+              artifactId={artifactId}
+              threadId={thread.id}
+              commentId={c.id}
+              ask={ask}
+            />
           )}
           {weighing && myPick && !answer.isPending && (
             <p className={TXT} data-ask-answer="">
-              Your view is in. {decider?.name ?? "The decider"} decides.
+              Your view is in.
               {canAnswer && locked && (
                 <>
                   {" · "}
@@ -1208,28 +2037,40 @@ export function AskBlock({
             !isSendingAnswer(ask.answer) &&
             !answer.isPending && (
               <>
-                <p className={`${TXT} font-medium`} data-ask-answer="">
-                  {answerWords && optionIdOf(ask.answer) === ownId
-                    ? ask.answer.by.me
-                      ? "You answered in your own words"
-                      : `${actor(ask.answer.by, "You")} answered in their own words`
-                    : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
-                  · {versionDate(ask.answer.at)}
-                  {ask.closed ? " · closed" : ""}
-                  {canAnswer && locked && (
-                    <>
-                      {" · "}
-                      <Button
-                        size="xs"
-                        variant="link"
-                        className="h-auto p-0"
-                        onClick={() => setChanging(true)}
-                      >
-                        Change
-                      </Button>
-                    </>
-                  )}
-                </p>
+                {picturedDecision && canAnswer && locked ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-ask-answer=""
+                    className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
+                    onClick={() => setChanging(true)}
+                  >
+                    Change my answer
+                  </Button>
+                ) : (
+                  <p className={`${TXT} font-medium`} data-ask-answer="">
+                    {answerWords && optionIdOf(ask.answer) === ownId
+                      ? ask.answer.by.me
+                        ? "You answered in your own words"
+                        : `${actor(ask.answer.by, "You")} answered in their own words`
+                      : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
+                    · {versionDate(ask.answer.at)}
+                    {ask.closed ? " · closed" : ""}
+                    {canAnswer && locked && (
+                      <>
+                        {" · "}
+                        <Button
+                          size="xs"
+                          variant="link"
+                          className="h-auto p-0"
+                          onClick={() => setChanging(true)}
+                        >
+                          Change
+                        </Button>
+                      </>
+                    )}
+                  </p>
+                )}
                 {ask.answer.verified === "passkey" && (
                   <span
                     data-ask-verified=""
@@ -1241,6 +2082,73 @@ export function AskBlock({
                 )}
               </>
             )}
+          {ask.canAddToAnswer &&
+            ask.answer &&
+            locked &&
+            remaining > 0 &&
+            (addendum && addendum.at === ask.answer.at ? (
+              <form
+                className="flex flex-col gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!addendum.text.trim() || answer.isPending) return;
+                  setErr(null);
+                  answer.mutate(
+                    {
+                      thread: thread.id,
+                      comment: c.id,
+                      addToAnswer: addendum.at,
+                      ownWords: { text: addendum.text.trim() },
+                    },
+                    { onError: setErr, onSuccess: () => setAddendum(null) },
+                  );
+                }}
+              >
+                <textarea
+                  // biome-ignore lint/a11y/noAutofocus: the decider opened the field
+                  autoFocus
+                  aria-label="Add to your answer"
+                  rows={3}
+                  className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+                  maxLength={remaining}
+                  value={addendum.text}
+                  disabled={answer.isPending}
+                  onChange={(e) =>
+                    setAddendum({ ...addendum, text: e.target.value })
+                  }
+                />
+                <div className="flex gap-2">
+                  <Button
+                    size="xs"
+                    type="submit"
+                    disabled={!addendum.text.trim() || answer.isPending}
+                  >
+                    Add to my answer
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    type="button"
+                    disabled={answer.isPending}
+                    onClick={() => setAddendum(null)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto w-fit p-0"
+                disabled={sendingPick}
+                onClick={() =>
+                  setAddendum({ at: ask.answer?.at ?? "", text: "" })
+                }
+              >
+                Add to your answer
+              </Button>
+            ))}
           {asked.length > 0 && (
             <p
               data-ask-to=""
@@ -1284,8 +2192,11 @@ export function AskBlock({
 /** The @ picker's matches for the text before the caret, or null when no mention is being typed. */
 export function mentionQuery(before: string): string | null {
   // A trailing "-" or "." is punctuation after the name ("@Bob-"), not part of it.
-  const m = /(?:^|\s)@([\w .-]{0,40}?)[.-]*$/.exec(before);
-  return m ? (m[1] ?? "") : null;
+  // Also allow an email address after "@" ("@pablo.reyes@mit.edu") without swallowing prior "@Name " tokens.
+  const m = /(?:^|\s)@((?:[\w.+-]+@[\w.-]+|[\w .-]{0,40}?))[.-]*$/.exec(before);
+  if (!m) return null;
+  const q = m[1] ?? "";
+  return q.length <= 40 ? q : null;
 }
 
 /**
@@ -1313,6 +2224,8 @@ export function matchAgents(
 
 const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
+
 /**
  * Keys of the agents named as "@Name" in the text: after the start or
  * whitespace (so not in an email), before the end, whitespace or punctuation.
@@ -1334,10 +2247,7 @@ export function mentionSpans(
   let rest = text;
   const out: { key: string; start: number; end: number }[] = [];
   for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(
-      `(^|\\s)@${esc(a.name)}(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))`,
-      "i",
-    );
+    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
     const m = re.exec(rest);
     if (!m) continue;
     const at = m.index + (m[1]?.length ?? 0);
@@ -1382,7 +2292,50 @@ export function atomicBackspace(
   return s ? { start: s.start, end: s.end } : null;
 }
 
-const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
+/**
+ * #2306: the `@Name` tokens in the text that name no listed agent. A token is
+ * `@` at the start or after whitespace, then capitalised words ("@OA Platform
+ * how" is "OA Platform"). Lower-case words, emails, "@ 5pm" and code never
+ * count, so the warning stays rare and right.
+ */
+export function unmatchedMentions(
+  text: string,
+  agents: readonly ArtifactAgent[],
+): string[] {
+  let rest = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (m) =>
+    " ".repeat(m.length),
+  );
+  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
+    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
+    for (;;) {
+      const m = re.exec(rest);
+      if (!m) break;
+      const at = m.index + (m[1]?.length ?? 0);
+      rest =
+        rest.slice(0, at) +
+        " ".repeat(a.name.length + 1) +
+        rest.slice(at + a.name.length + 1);
+    }
+  }
+  const out: string[] = [];
+  const re = /(^|\s)@([A-Z][\w]*(?:[ \t]+[A-Z][\w]*)*)(?!\.\w|[\w@/])/g;
+  for (let m = re.exec(rest); m; m = re.exec(rest)) {
+    const name = m[2] ?? "";
+    if (!out.some((n) => n.toLowerCase() === name.toLowerCase()))
+      out.push(name);
+  }
+  return out;
+}
+
+/** #2306: inline status line for `@Name` tokens that match no listed agent or picked person. */
+export function unmatchedMessage(names: readonly string[]): string {
+  const tail =
+    "won't be notified. To notify someone, pick them from the @ list.";
+  const [a, b] = names;
+  if (a && names.length === 1) return `@${a} ${tail}`;
+  if (a && b && names.length === 2) return `@${a} and @${b} ${tail}`;
+  return `@${a}, @${b} and ${names.length - 2} more ${tail}`;
+}
 
 /** Drops every `@name` that `mentionedKeys` would count (same boundary), with a
     trailing `'s` and the space before it. An `@name` that is the start of a longer agent's
@@ -1428,10 +2381,15 @@ type MentionedProps = {
   mentions?: readonly (Parameters<typeof PartyFace>[0]["p"] & {
     key: string;
     name: string;
+    for?: string;
     delivery?: DState;
+    busy?: boolean;
+    busySince?: string;
     /** A mentioned person, shown with their initials. */
     person?: CommentAuthor;
   })[];
+  /** #2577: per-target request facts on the sender's own comment. */
+  requestFacts?: readonly RequestFact[];
   guest?: boolean;
   /** #2229: show each mention's delivery in its chip. */
   marks?: boolean;
@@ -1442,9 +2400,10 @@ type MentionedProps = {
 /** One run of plain text with its mention chips. Links were cut out by the parser. */
 function mentioned(
   body: string,
-  { mentions, guest = false, marks, createdAt }: MentionedProps,
+  { mentions, requestFacts, guest = false, marks, createdAt }: MentionedProps,
 ): React.ReactNode[] {
   if (!mentions?.length) return [body];
+  const facts = factMap(requestFacts);
   const names = [...new Set(mentions.map((m) => m.name))]
     .sort((x, y) => y.length - x.length)
     .map(esc);
@@ -1470,6 +2429,22 @@ function mentioned(
           p={face}
           guest={guest}
           createdAt={createdAt}
+          fact={facts.get(face.key)}
+        />,
+      );
+      last = end;
+      continue;
+    }
+    if (!guest && face?.person?.invited) {
+      out.push(
+        <InvitedPersonChip
+          key={at}
+          text={
+            face.person.handle
+              ? `${face.person.name} @${face.person.handle}`
+              : body.slice(at, end)
+          }
+          person={face.person}
         />,
       );
       last = end;
@@ -1486,7 +2461,9 @@ function mentioned(
         ) : (
           face && <PartyFace p={face} guest={guest} />
         )}
-        {body.slice(at, end)}
+        {face?.person?.handle
+          ? `${face.person.name} @${face.person.handle}`
+          : body.slice(at, end)}
       </span>,
     );
     last = end;
@@ -1496,13 +2473,15 @@ function mentioned(
   return out;
 }
 
-/** Who gets notified: the mentioned agents. */
+/** Who gets notified: the mentioned agents and readable signed-in people (invitees have their own note). */
 export function notifyNames(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[],
 ): string[] {
   const keys = new Set(mentionedKeys(text, agents));
-  return agents.filter((a) => keys.has(a.key)).map((a) => a.name);
+  return agents
+    .filter((a) => keys.has(a.key) && a.canRead !== false && !a.invited)
+    .map((a) => a.name);
 }
 
 /** The picked mentions as removable chips, and the "Will notify" line. */
@@ -1512,7 +2491,7 @@ export function MentionChips({
   onRemove,
 }: {
   text: string;
-  agents: readonly ArtifactAgent[];
+  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[];
   onRemove: (a: ArtifactAgent) => void;
 }) {
   const keys = mentionedKeys(text, agents);
@@ -1520,14 +2499,26 @@ export function MentionChips({
   const names = notifyNames(text, agents);
   return (
     <div aria-live="polite" className={`flex flex-col gap-1 ${TXT}`}>
-      {names.length > 0 && chips.length > 0 && (
+      {chips.length > 0 && (
         <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
           {chips.map((a) => (
             <li
               key={a.key}
               data-chip={a.key}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--oa-accent-soft)] py-0.5 pr-1 pl-2 text-[var(--oa-accent-fg)]"
+              data-invited={a.invited ? "true" : undefined}
+              className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2 ${
+                a.invited
+                  ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
+                  : "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
+              }`}
             >
+              {a.invited && (
+                <span
+                  aria-hidden="true"
+                  data-invited-dot=""
+                  className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
+                />
+              )}
               @{a.name}
               <button
                 type="button"
@@ -1565,12 +2556,6 @@ export function sortAgents(agents: readonly ArtifactAgent[]): ArtifactAgent[] {
 }
 
 /** "OA Manager-2" and "OA Manager (Sam)" both have the stem "oa manager". */
-const stemOf = (name: string) =>
-  name
-    .replace(/ \([^)]*\)$/, "")
-    .replace(/-\d+$/, "")
-    .toLowerCase();
-
 /** "19h", "5m", "3d": how long ago an away session was last active. */
 function ago(iso: string | null | undefined, now = Date.now()): string {
   const t = iso ? Date.parse(iso) : Number.NaN;
@@ -1581,12 +2566,19 @@ function ago(iso: string | null | undefined, now = Date.now()): string {
   return `${Math.floor(m / 1440)}d`;
 }
 
+/** "since 08:10": local 24h start time for live own agents (#3143). */
+function sinceTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `since ${hh}:${mm}`;
+}
+
 /**
- * "online" or "away 19h" for the viewer's own agent, with the machine after a
- * dot when the name stem repeats among their own agents. Another member's
- * agent leads with its owner and shows the state alone: "online · Sam's".
+ * #2577: what asking another person's agent does, in three plain states.
  */
-/** #2577: what asking another person's agent does, in three plain states. */
 export function askLine(a: ArtifactAgent): string | null {
   if (!a.owner || !a.askState) return null;
   return a.askState === "held"
@@ -1596,88 +2588,350 @@ export function askLine(a: ArtifactAgent): string | null {
       : `only answers ${a.owner}`;
 }
 
-function stateText(a: ArtifactAgent, all: readonly ArtifactAgent[]): string {
+function ownerStateText(a: ArtifactAgent): string {
   const line = askLine(a);
   if (line) return `${a.owner}'s agent \u00b7 ${line}`;
-  // No state at all: the bus did not answer, so nothing is claimed (an empty column; "Sam's" alone for another member's).
-  if (a.state === undefined && !a.online && !a.owner) return "";
-  if (a.owner && a.state === undefined && !a.online) return `${a.owner}'s`;
-  if (a.owner) return `${isOnline(a) ? "online" : "away"} \u00b7 ${a.owner}'s`;
-  const head = isOnline(a)
-    ? "online"
-    : ["away", ago(a.lastActiveAt)].filter(Boolean).join(" ");
-  const stem = stemOf(a.name);
-  const repeats =
-    all.filter((o) => !o.owner && stemOf(o.name) === stem).length > 1;
-  return repeats && a.machine ? `${head} \u00b7 ${a.machine}` : head;
+  if (a.state === undefined && !a.online) return `${a.owner}'s`;
+  return `${isOnline(a) ? "online" : "away"} \u00b7 ${a.owner}'s`;
+}
+
+/**
+ * Subtitle for one of the viewer's own agents (#3143 v8):
+ * app mark + app name, machine icon + short machine name, project folder,
+ * and start time ("since HH:MM") — no "online" text, since away plain
+ * sessions leave the list. Away roles still show "away <ago>".
+ */
+function OwnAgentSubtitle({
+  a,
+  grouped,
+}: {
+  a: ArtifactAgent;
+  grouped: boolean;
+}) {
+  const parts: ReactNode[] = [];
+  if (a.product || a.appKind) {
+    const label = appName({ kind: a.appKind ?? "", product: a.product });
+    parts.push(
+      <span
+        key="app"
+        className="inline-flex items-center gap-1 whitespace-nowrap"
+      >
+        <AppMark
+          product={a.product}
+          kind={a.appKind}
+          name={label}
+          className="size-[14px] align-[-2px]"
+        />
+        <span aria-hidden="true">{label}</span>
+      </span>,
+    );
+  }
+  if (a.machine) {
+    parts.push(
+      <span
+        key="machine"
+        className="inline-flex items-center gap-1 whitespace-nowrap"
+      >
+        <MachineIcon machine={a.machine} />
+        <span>{a.machine}</span>
+      </span>,
+    );
+  }
+  if (a.folder) {
+    parts.push(
+      <span key="folder" className="truncate">
+        {a.folder}
+      </span>,
+    );
+  }
+  if (a.state === "away") {
+    parts.push(
+      <span key="away" className="whitespace-nowrap">
+        {["away", ago(a.lastActiveAt)].filter(Boolean).join(" ")}
+      </span>,
+    );
+  } else if (isOnline(a)) {
+    const started = sinceTime(a.startedAt);
+    if (started) {
+      parts.push(
+        <span key="since" className="whitespace-nowrap">
+          {started}
+        </span>,
+      );
+    }
+  }
+  if (grouped) {
+    parts.push(
+      <span key="yours" className="whitespace-nowrap">
+        yours
+      </span>,
+    );
+  }
+  if (parts.length === 0) return null;
+  return (
+    <span
+      className={`flex flex-wrap items-center gap-x-1 text-[length:var(--oa-text-xs)] ${MUTED}`}
+    >
+      {parts.map((part, idx) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
+        <span key={idx} className="inline-flex min-w-0 items-center gap-1">
+          {idx > 0 && <span aria-hidden="true">{"\u00b7"}</span>}
+          {part}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /** The row's name: the bare agent name when the status line already names the owner ("Sam's"). */
-const rowName = (a: ArtifactAgent) =>
-  a.owner && a.name.endsWith(` (${a.owner})`)
-    ? a.name.slice(0, -` (${a.owner})`.length)
-    : a.name;
+const rowName = (a: ArtifactAgent & { personName?: string }) =>
+  a.personName
+    ? `${a.personName} @${a.name}`
+    : a.owner && a.name.endsWith(` (${a.owner})`)
+      ? a.name.slice(0, -` (${a.owner})`.length)
+      : a.name;
+
+export type MentionMenuPos = {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+};
+
+/**
+ * Computes fixed-position coordinates for MentionMenu next to `anchor`, kept
+ * inside the visible area (`visualViewport` when present, so iOS keyboard
+ * shrink/pan never pushes the menu off-screen or behind the keyboard, #3426).
+ * Opening above anchors `bottom` to `anchor.top - 4` so short menus hug the
+ * composer instead of floating at the top of the viewport.
+ */
+export function mentionMenuPos(
+  anchor: { top: number; bottom: number; right: number },
+  vp: {
+    innerWidth: number;
+    innerHeight: number;
+    vvTop?: number;
+    vvLeft?: number;
+    vvWidth?: number;
+    vvHeight?: number;
+  },
+): MentionMenuPos {
+  const GAP = 4;
+  const PAD = 8;
+  const MAX_H = 460;
+  const MIN_H = 48;
+  const vvTop = Math.max(0, vp.vvTop ?? 0);
+  const vvLeft = Math.max(0, vp.vvLeft ?? 0);
+  const vvWidth = vp.vvWidth ?? vp.innerWidth;
+  const vvHeight = vp.vvHeight ?? vp.innerHeight;
+  const vvBottom = vvTop + vvHeight;
+  const vvRight = vvLeft + vvWidth;
+
+  const width = Math.min(400, vvWidth - 24);
+  const right = Math.min(anchor.right, vvRight - 12);
+  const left = Math.max(vvLeft + 12, right - width);
+
+  const below = vvBottom - (anchor.bottom + GAP) - PAD;
+  const above = anchor.top - GAP - (vvTop + PAD);
+
+  if (below >= 220 || below >= above) {
+    const top = Math.max(vvTop + PAD, anchor.bottom + GAP);
+    const maxHeight = Math.min(MAX_H, Math.max(MIN_H, vvBottom - top - PAD));
+    return { top, left, width, maxHeight };
+  }
+  const bottomEdge = Math.min(vvBottom - PAD, anchor.top - GAP);
+  const maxHeight = Math.min(
+    MAX_H,
+    Math.max(MIN_H, bottomEdge - (vvTop + PAD)),
+  );
+  return {
+    bottom: vp.innerHeight - bottomEdge,
+    left,
+    width,
+    maxHeight,
+  };
+}
 
 export function MentionMenu({
   id,
   matches,
   all = matches,
   active,
+  query,
   onPick,
+  onMentionOwner,
+  unnamedCount = 0,
+  anchorRef,
 }: {
   id: string;
   matches: readonly ArtifactAgent[];
-  /** Every agent on the menu's roster: a machine shows on rows whose name stem repeats among these. */
+  /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
   all?: readonly ArtifactAgent[];
   active: number;
+  /** The typed query after `@`, for the empty-match message (#3376). */
+  query?: string;
   onPick: (a: ArtifactAgent) => void;
+  /** #2577 gap 5: fallback when clicking "Mention <owner> instead" if the person isn't in `all`/`matches`. */
+  onMentionOwner?: (owner: string) => void;
+  /** #3143: live unnamed agents of the viewer hidden from @; shows "N agents not named yet · Name them" when > 0. */
+  unnamedCount?: number;
+  /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
+  anchorRef?: { current: HTMLElement | null };
 }) {
+  const [pos, setPos] = useState<MentionMenuPos | null>(null);
+  useLayoutEffect(() => {
+    const el = anchorRef?.current;
+    if (!el) return;
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      const vv = window.visualViewport;
+      setPos(
+        mentionMenuPos(r, {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          vvTop: vv?.offsetTop,
+          vvLeft: vv?.offsetLeft,
+          vvWidth: vv?.width,
+          vvHeight: vv?.height,
+        }),
+      );
+    };
+    place();
+    const offViewport = onViewport(place);
+    const sheet = el.closest("[data-sheet-height]");
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(place);
+      ro.observe(el);
+      if (sheet) ro.observe(sheet);
+    }
+    sheet?.addEventListener("transitionend", place);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      offViewport();
+      ro?.disconnect();
+      sheet?.removeEventListener("transitionend", place);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchorRef]);
   // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
   const grouped = matches.some((a) => a.owner && a.askState);
-  const row = (a: ArtifactAgent, i: number) => (
-    <div
-      key={a.key}
-      id={`${id}-${i}`}
-      role="option"
-      tabIndex={-1}
-      aria-selected={i === active}
-      aria-disabled={a.askState === "off" ? true : undefined}
-      className={`flex w-full cursor-pointer items-center gap-2 border-l-[3px] border-transparent px-2 py-1 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
-      // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
-      onMouseDown={(e) => {
-        e.preventDefault();
-        // Asking is off for this agent's person: it can't be picked.
-        if (a.askState !== "off") onPick(a);
-      }}
-    >
-      {isPersonKey(a.key) ? (
-        <AuthorFace a={{ kind: "user", name: a.name, me: false }} small />
-      ) : (
-        !isUnknown(a) && (
-          <span
-            aria-hidden="true"
-            className={`size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
-          />
-        )
-      )}
-      <span
-        className={`min-w-0 flex-1 ${grouped ? "flex flex-col" : "flex items-center gap-2"}`}
+  const row = (
+    a: ArtifactAgent & {
+      personName?: string;
+      canRead?: boolean;
+      invited?: boolean;
+    },
+    i: number,
+  ) => {
+    const isPerson = isPersonKey(a.key);
+    const noAccess = isPerson && a.canRead === false;
+    const isInvited = isPerson && a.invited === true;
+    return (
+      <div
+        key={a.key}
+        id={`${id}-${i}`}
+        role="option"
+        tabIndex={-1}
+        aria-selected={i === active}
+        aria-disabled={a.askState === "off" ? true : undefined}
+        className={`flex w-full cursor-pointer items-start gap-2 border-l-[3px] border-transparent px-2 py-1.5 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
+        // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
+        onMouseDown={(e) => {
+          e.preventDefault();
+          // Asking is off for this agent's person: it can't be picked.
+          if (a.askState !== "off") onPick(a);
+        }}
       >
-        <b
-          className={`min-w-0 ${grouped ? "" : "flex-1"} truncate ${a.state === "away" ? MUTED : ""}`}
-        >
-          {rowName(a)}
-        </b>
-        <span className={`${MUTED} ${grouped ? "" : "shrink-0"}`}>
-          {isPersonKey(a.key)
-            ? "Person"
-            : grouped && !a.owner
-              ? [stateText(a, all), "yours"].filter(Boolean).join(" \u00b7 ")
-              : stateText(a, all)}
+        {isPerson ? (
+          <AuthorFace
+            a={{
+              kind: "user",
+              name: a.personName ?? a.name,
+              me: false,
+              ...(isInvited ? { invited: true } : {}),
+            }}
+            small
+          />
+        ) : (
+          <>
+            {!isUnknown(a) && (
+              <span
+                aria-hidden="true"
+                className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
+              />
+            )}
+            <PartyFace p={a} />
+          </>
+        )}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <b
+            className={`flex min-w-0 items-center gap-1.5 font-semibold ${a.state === "away" ? MUTED : ""}`}
+          >
+            <span className="min-w-0 truncate">{rowName(a)}</span>
+            {isInvited && (
+              <span
+                data-invited-badge=""
+                className="shrink-0 rounded-full bg-[var(--oa-warning-soft)] px-[7px] text-[11px] leading-[18px] font-semibold text-[var(--oa-warning)]"
+              >
+                Invited
+              </span>
+            )}
+          </b>
+          {isInvited ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              {noAccess
+                ? "Hasn't signed in · can't see this page"
+                : "Hasn't signed in · gets an email"}
+            </span>
+          ) : noAccess ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              Can't see this page
+            </span>
+          ) : isPerson ? (
+            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+              Person
+            </span>
+          ) : a.owner ? (
+            <>
+              <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
+                {ownerStateText(a)}
+              </span>
+              {a.askState === "off" && (
+                <button
+                  type="button"
+                  data-mention-instead=""
+                  className="mt-0.5 self-start border-0 bg-transparent p-0 text-[length:var(--oa-text-xs)] font-medium text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const owner = a.owner;
+                    if (!owner) return;
+                    const person = [...matches, ...all].find(
+                      (p) =>
+                        isPersonKey(p.key) &&
+                        (p.name === owner ||
+                          firstName(p.name) === firstName(owner)),
+                    );
+                    if (person) onPick(person);
+                    else onMentionOwner?.(owner);
+                  }}
+                >
+                  {`Mention ${a.owner} instead`}
+                </button>
+              )}
+            </>
+          ) : (
+            <OwnAgentSubtitle a={a} grouped={grouped} />
+          )}
         </span>
-      </span>
-    </div>
-  );
+      </div>
+    );
+  };
   const group = (label: string, from: number, to: number) => (
     <fieldset key={label} className="m-0 min-w-0 border-0 p-0">
       <legend className="sr-only">{label}</legend>
@@ -1703,11 +2957,30 @@ export function MentionMenu({
           ? "Agents and people"
           : "Agents on this page"
       }
-      className="rounded-md border border-border bg-background"
+      className={
+        pos
+          ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+          : anchorRef
+            ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+            : "rounded-md border border-border bg-background"
+      }
+      style={
+        pos
+          ? {
+              ...(pos.top !== undefined ? { top: pos.top } : {}),
+              ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
+              left: pos.left,
+              width: pos.width,
+              maxHeight: pos.maxHeight,
+            }
+          : undefined
+      }
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
-          No agent works on this page with that name.
+          {query?.trim()
+            ? `No one called "${query.trim()}" here`
+            : "No agent works on this page with that name."}
         </p>
       ) : grouped ? (
         <>
@@ -1719,6 +2992,23 @@ export function MentionMenu({
         </>
       ) : (
         matches.map(row)
+      )}
+      {unnamedCount > 0 && (
+        <div
+          className={`sticky bottom-0 border-t border-border bg-background px-2 py-1.5 text-[length:var(--oa-text-xs)] ${MUTED}`}
+        >
+          {unnamedCount === 1
+            ? "1 agent not named yet"
+            : `${unnamedCount} agents not named yet`}
+          {" \u00b7 "}
+          <a
+            href="/agents"
+            className="text-[var(--oa-accent-fg)] hover:underline"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            Name them
+          </a>
+        </div>
       )}
     </div>
   );

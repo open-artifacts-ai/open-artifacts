@@ -1,4 +1,5 @@
 export * from "./artifacts.js";
+export * from "./audit-format.js";
 export * from "./auth.js";
 export * from "./billing.js";
 export * from "./core.js";

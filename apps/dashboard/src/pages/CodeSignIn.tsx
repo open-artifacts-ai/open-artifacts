@@ -10,6 +10,7 @@ import {
 } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { safeNext } from "../auth/safeNext";
+import { useInstanceName } from "../layout/useDocumentTitle";
 import { requestLinkedCode } from "./codeLink";
 import { Turnstile, type TurnstileHandle } from "./Turnstile";
 
@@ -84,14 +85,15 @@ const codesOff = (e: unknown) =>
   e instanceof ApiClientError && e.status === 503 && e.code !== "cpu_limit";
 
 /** `details.reason` on 401 from the code verify route (`CodeVerifyFailureDetails`); the UI shows no try counts. */
-type VerifyFailure = "invalid_code" | "expired" | "no_pending";
+type VerifyFailure = "invalid_code" | "expired" | "no_pending" | "seat_limit";
 
 const verifyFailure = (details: unknown): VerifyFailure | null => {
   if (!details || typeof details !== "object") return null;
   const { reason } = details as { reason?: unknown };
   return reason === "invalid_code" ||
     reason === "expired" ||
-    reason === "no_pending"
+    reason === "no_pending" ||
+    reason === "seat_limit"
     ? reason
     : null;
 };
@@ -116,6 +118,10 @@ type Pending = {
   resendAfter: number;
   codeLength: number;
 };
+
+/** #2580: a new person at the login domains, past the join's seat limit (OA Product's words). */
+export const SEAT_LIMIT = (name: string) =>
+  `${name} isn't taking new members by itself right now. Ask an owner or admin for an invite.`;
 
 /**
  * The emailed-code steps: the address, then the 8-digit code. `next` is
@@ -155,6 +161,7 @@ export function CodeSignIn({
   /** The send button's words, when the page names them. */
   submitLabel?: string;
 }) {
+  const instance = useInstanceName();
   const [pending, setPending] = useState<Pending | null>(null);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -304,6 +311,12 @@ export function CodeSignIn({
           // No (or a stale) request in this browser: back to the address, kept.
           backToEmail();
           setError("Start again: enter your email to get a code.");
+          return;
+        }
+        if (failure === "seat_limit") {
+          // #2580: the join is full; a new code won't help, an invite will.
+          backToEmail();
+          setError(SEAT_LIMIT(instance));
           return;
         }
         setCode("");

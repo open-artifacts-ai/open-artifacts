@@ -19,9 +19,12 @@ import {
   usePictureDrawer,
 } from "../src/viewer/comments/pictures/drawer";
 import { fitSide, isHeic } from "../src/viewer/comments/pictures/shrink";
+import { installClock, settle } from "./clock";
 import { calls, installHarness, mount, mountHosted, server } from "./harness";
 
 // jsdom draws nothing: shrinking is the browser's, so it is stood in for here.
+const decode = vi.hoisted(() => vi.fn());
+vi.mock("heic2any", () => ({ default: decode }));
 const shrunk = vi.hoisted(() => ({ size: 1000 }));
 vi.mock("../src/viewer/comments/pictures/shrink", async (orig) => {
   const real =
@@ -86,6 +89,7 @@ vi.mock("../src/viewer/bridge", async () => {
 });
 
 installHarness();
+installClock();
 
 const OWNED = (
   fixtures.artifacts.find((a) => a.title === "Landing page") as { id: string }
@@ -123,6 +127,7 @@ const uploads = () => [
 ];
 
 beforeEach(() => {
+  decode.mockReset();
   putFails = 0;
   shrunk.size = 1000;
   URL.createObjectURL = vi.fn(() => "blob:x");
@@ -139,9 +144,9 @@ beforeEach(() => {
 });
 
 describe("shrink rules", () => {
-  it("fits the longest side to 2,560px, keeping the shape", () => {
-    expect(fitSide(4000, 3000)).toEqual({ w: 2560, h: 1920 });
-    expect(fitSide(1200, 5120)).toEqual({ w: 600, h: 2560 });
+  it("fits the longest side to 1,568px, keeping the shape", () => {
+    expect(fitSide(4000, 3000)).toEqual({ w: 1568, h: 1176 });
+    expect(fitSide(1200, 5120)).toEqual({ w: 368, h: 1568 });
     expect(fitSide(800, 600)).toEqual({ w: 800, h: 600 });
   });
   it("knows HEIC by type or name", () => {
@@ -153,11 +158,24 @@ describe("shrink rules", () => {
 });
 
 describe("the drawer", () => {
-  it("uploads, and refuses HEIC and a fifth picture with Product's words", async () => {
+  it("uploads a HEIC as JPEG when the browser needs the fallback", async () => {
+    decode.mockResolvedValue(new Blob(["decoded"], { type: "image/jpeg" }));
+    server.use(...uploads());
+    const { result } = renderHook(() => usePictureDrawer(OWNED));
+    await act(() => result.current.add([png("IMG.HEIC", "")]));
+    await waitFor(() => expect(result.current.refs).toHaveLength(1));
+    expect(result.current.items[0]?.blob?.type).toBe("image/jpeg");
+    expect(result.current.notes).toEqual([]);
+  });
+
+  it("keeps other pictures when HEIC decoding fails and enforces the limit", async () => {
+    decode.mockRejectedValue(new Error("invalid HEIC"));
     server.use(...uploads());
     const { result } = renderHook(() => usePictureDrawer(OWNED));
     await act(() => result.current.add([png(), png("IMG.HEIC", "image/heic")]));
-    expect(result.current.notes).toEqual([PICTURE_WORDS.heic]);
+    await waitFor(() =>
+      expect(result.current.notes).toEqual([PICTURE_WORDS.heic]),
+    );
     await waitFor(() => expect(result.current.refs).toHaveLength(1));
     expect(result.current.ready).toBe(true);
     await act(() => result.current.add([png(), png(), png(), png()]));
@@ -281,7 +299,7 @@ describe("the drawer", () => {
     await act(() => result.current.add([png("notes.pdf", "application/pdf")]));
     expect(result.current.items).toHaveLength(0);
     expect(result.current.notes).toEqual([
-      "Only pictures can go in a comment: PNG, JPEG, GIF or WebP.",
+      "Only pictures can go in a comment: PNG, JPEG, GIF, WebP or HEIC.",
     ]);
   });
 
@@ -311,10 +329,13 @@ describe("in the viewer", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     return screen.findByRole("complementary", { name: "Comments" });
   };
-  const noteCard = (c: HTMLElement) =>
-    within(c)
+  const noteCard = (c: HTMLElement) => {
+    const card = within(c)
       .getByRole("textbox", { name: "Comment on the whole page" })
-      .closest("div.flex.flex-col.gap-2.rounded-lg") as HTMLElement;
+      .closest<HTMLElement>(".person-composer");
+    if (!card) throw new Error("Missing whole-page comment composer");
+    return card;
+  };
 
   it("a member attaches a picture and the new thread carries it", async () => {
     server.use(...uploads());
@@ -345,13 +366,75 @@ describe("in the viewer", () => {
     });
   });
 
+  it("#3610: a picture-only note shows no Notifying chip and no pending agent (the server notifies nobody for it)", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      ...uploads(),
+      http.get(`*${R.artifact(OWNED)}`, () =>
+        HttpResponse.json({
+          ...fixtures.artifacts.find((x) => x.id === OWNED),
+          pageAgent: {
+            key: "agent:0123456789abcdef0123456789abcdef",
+            name: "OA Design",
+            for: "Ada Lovelace",
+            me: true,
+          },
+        }),
+      ),
+      http.post(`*${R.comments(OWNED)}`, async () => {
+        await held;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "x" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const posts = calls("POST");
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const card = noteCard(c);
+    const chip = () => card.querySelector("[data-notify-chip]");
+    await waitFor(() => expect(chip()).not.toBeNull());
+    const input = card.querySelector("[data-attach-input]") as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [png()] } });
+    await waitFor(() =>
+      expect(
+        card.querySelector('[data-attached-picture="done"]'),
+      ).not.toBeNull(),
+    );
+    // A picture and no words: the chip goes.
+    expect(chip()).toBeNull();
+    try {
+      fireEvent.click(within(card).getByRole("button", { name: "Comment" }));
+      await waitFor(() =>
+        expect(posts.some((x) => x.path === R.comments(OWNED))).toBe(true),
+      );
+      // In flight: the thread shows the person only.
+      expect(
+        await within(c).findByRole("button", {
+          name: "1 person in this thread",
+        }),
+      ).toBeTruthy();
+      expect(
+        within(c).queryByRole("button", {
+          name: "1 person and 1 agent in this thread",
+        }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
   it("no picture button for a guest", async () => {
     mountHosted(viewerPath(OWNED), true, (m) => ({
       ...m,
       user: { ...m.user, role: "guest" },
     }));
     await col();
-    await new Promise((r) => setTimeout(r, 200));
+    await settle(200);
     expect(document.querySelector("[data-attach-picture]")).toBeNull();
   });
 

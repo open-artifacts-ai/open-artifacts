@@ -1,10 +1,15 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type DataDoc, type Member, newId, R, type Share } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
+import { enforce, ROUTE_POLICY } from "../src/auth/route-policy.js";
 import type { Env } from "../src/env.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
+import { installDelivery } from "../src/services/bus-delivery.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { APP, callWorker, connect, tool } from "./mcp-helpers.js";
@@ -69,17 +74,17 @@ const replyTo = (id: string, tid: string, u: U) =>
   });
 
 describe("a commenter share", () => {
-  it("is a valid role and is stored; a guest's default is commenter, anyone else's viewer", async () => {
+  it("is a valid role and is stored; new shares default to Editor for everyone", async () => {
     const id = await page();
     const a = (await (
       await share(id, guest.email, "commenter")
     ).json()) as Share;
     expect(a.role).toBe("commenter");
     const b = (await (await share(id, member.email)).json()) as Share;
-    expect(b.role).toBe("viewer");
+    expect(b.role).toBe("editor");
     const g2 = await mk("sc-guest2", "guest");
     const c = (await (await share(id, g2.email)).json()) as Share;
-    expect(c.role).toBe("commenter");
+    expect(c.role).toBe("editor");
   });
 
   it("a guest with a commenter share comments and replies", async () => {
@@ -89,6 +94,154 @@ describe("a commenter share", () => {
     expect(res.status).toBe(201);
     const t = (await res.json()) as { id: string };
     expect((await replyTo(id, t.id, guest)).status).toBe(201);
+  });
+
+  it("requires a commenter share for guest deletes at the route policy gate", async () => {
+    const id = await page();
+    const policy =
+      ROUTE_POLICY[
+        "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId"
+      ];
+    const check = () => enforce(policy, callerOf(guest.member), E, () => id);
+    await share(id, guest.email, "viewer");
+    await expect(check()).rejects.toMatchObject({ code: "not_found" });
+    await share(id, guest.email, "commenter");
+    await expect(check()).resolves.toBeUndefined();
+  });
+
+  it("keeps replies when a shared guest deletes their first comment", async () => {
+    const id = await page();
+    await share(id, guest.email, "commenter");
+    const thread = (await (await comment(id, guest)).json()) as {
+      id: string;
+      comments: [{ id: string }];
+    };
+    await replyTo(id, thread.id, owner);
+    const indexed = () =>
+      E.DB.prepare(
+        "select text from user_words where artifact_id=? and user_id=?",
+      )
+        .bind(id, guest.userId)
+        .all<{ text: string }>();
+    expect((await indexed()).results).toEqual([{ text: "hi" }]);
+    const path = R.comment(id, thread.id, thread.comments[0].id);
+    expect(
+      (await api(app, path, guest.cookie, { method: "DELETE" })).status,
+    ).toBe(204);
+    expect((await indexed()).results).toEqual([]);
+    const result = await (await api(app, R.comments(id), owner.cookie)).json();
+    expect(result).toMatchObject({
+      threads: [
+        {
+          comments: [
+            { body: "Comment deleted", can: { edit: false } },
+            { body: "again" },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("a guest changes only their own reply, without notifying agents", async () => {
+    const id = await page();
+    await share(id, guest.email, "commenter");
+    const thread = (await (await comment(id, owner)).json()) as {
+      id: string;
+      comments: [{ id: string }];
+    };
+    const root = R.comment(id, thread.id, thread.comments[0].id);
+    const reply = (await (await replyTo(id, thread.id, guest)).json()) as {
+      id: string;
+    };
+    const path = R.comment(id, thread.id, reply.id);
+    const edit = (url: string) =>
+      api(app, url, guest.cookie, {
+        method: "PATCH",
+        body: { body: "@Codex fixed" },
+      });
+    const del = (url: string) =>
+      api(app, url, guest.cookie, { method: "DELETE" });
+    const deliver = vi.fn(async () => "delivered" as const);
+    const previous = installDelivery({ deliver });
+    try {
+      expect((await edit(root)).status).toBe(403);
+      expect((await del(root)).status).toBe(403);
+      expect((await edit(path)).status).toBe(200);
+      expect((await del(path)).status).toBe(204);
+      expect(deliver).not.toHaveBeenCalled();
+    } finally {
+      installDelivery(previous);
+    }
+    const result = await (await api(app, R.comments(id), owner.cookie)).json();
+    expect(result).toMatchObject({
+      threads: [{ comments: [{ id: thread.comments[0].id, body: "hi" }] }],
+    });
+  });
+
+  it.each(["owner", "editor"])(
+    "%s can delete a guest's comment",
+    async (role) => {
+      const id = await page();
+      await share(id, guest.email, "commenter");
+      await share(id, member.email, "editor");
+      const thread = (await (await comment(id, guest)).json()) as {
+        id: string;
+        comments: [{ id: string }];
+      };
+      const moderator = role === "owner" ? owner : member;
+      expect(
+        (
+          await api(
+            app,
+            R.comment(id, thread.id, thread.comments[0].id),
+            moderator.cookie,
+            { method: "DELETE" },
+          )
+        ).status,
+      ).toBe(204);
+    },
+  );
+
+  it("checks the original 15-minute edit window and current share on each mutation", async () => {
+    const id = await page();
+    await share(id, guest.email, "commenter");
+    const start = Date.UTC(2026, 11, 3);
+    const clock = (at: number) =>
+      runInDurableObject(
+        runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+        (instance) => {
+          instance.now = () => at;
+        },
+      );
+    await clock(start);
+    const thread = (await (await comment(id, guest)).json()) as {
+      id: string;
+      comments: [{ id: string }];
+    };
+    const path = R.comment(id, thread.id, thread.comments[0].id);
+    const edit = () =>
+      api(app, path, guest.cookie, {
+        method: "PATCH",
+        body: { body: "fixed" },
+      });
+    const del = () => api(app, path, guest.cookie, { method: "DELETE" });
+    await clock(start + 899_999);
+    expect(await (await edit()).json()).toMatchObject({
+      body: "fixed",
+      editedAt: new Date(start + 899_999).toISOString(),
+    });
+    await clock(start + 900_000);
+    expect((await edit()).status).toBe(403);
+    await share(id, guest.email, "viewer");
+    expect((await edit()).status).toBe(404);
+    expect((await del()).status).toBe(404);
+    await api(app, R.share(id, guest.email), owner.cookie, {
+      method: "DELETE",
+    });
+    expect((await del()).status).toBe(404);
+    expect((await edit()).status).toBe(404);
+    await share(id, guest.email, "commenter");
+    expect((await del()).status).toBe(204);
   });
 
   it("a guest with a commenter share still writes nothing else", async () => {
@@ -110,6 +263,45 @@ describe("a commenter share", () => {
       body: { email: `x-${tag}@x.com`, role: "viewer" },
     });
     expect(put.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it("reads a legacy Viewer as Commenter until the owner explicitly narrows or revokes it", async () => {
+    const id = await page();
+    await E.DB.prepare(
+      "INSERT INTO shares (artifact_id,email,role,created_by,created_at) VALUES (?,?,'viewer',?,1)",
+    )
+      .bind(id, member.email, owner.userId)
+      .run();
+    const role = async () =>
+      (
+        (await (await api(app, R.shares(id), owner.cookie)).json()) as Share[]
+      ).find((row) => row.email === member.email)?.role;
+    expect(await role()).toBe("commenter");
+    expect((await comment(id, member)).status).toBe(201);
+    expect((await share(id, member.email, "viewer")).status).toBe(200);
+    expect(await role()).toBe("viewer");
+    expect((await comment(id, member)).status).toBe(404);
+    await api(app, R.share(id, member.email), owner.cookie, {
+      method: "DELETE",
+    });
+    expect((await share(id, member.email, "viewer")).status).toBe(200);
+    expect(await role()).toBe("viewer");
+  });
+
+  it("refuses comments and replies after a member is set to Viewer", async () => {
+    const id = await page();
+    await share(id, member.email, "commenter");
+    const thread = (await (await comment(id, member)).json()) as { id: string };
+    await share(id, member.email, "viewer");
+    expect((await comment(id, member)).status).toBe(404);
+    expect((await replyTo(id, thread.id, member)).status).toBe(404);
+    const summary = await (
+      await api(app, R.artifact(id), member.cookie)
+    ).json();
+    expect(summary).toMatchObject({
+      shareRole: "viewer",
+      can: { comment: false },
+    });
   });
 
   it("a guest with a viewer share cannot comment or reply", async () => {
@@ -144,11 +336,11 @@ describe("a commenter share", () => {
   });
 });
 
-describe("an outsider is never stored as editor", () => {
-  it("an editor share to a guest is clamped to commenter and the response says so; a member's stays editor", async () => {
+describe("an outside Editor share", () => {
+  it("stores Editor for both members and guests", async () => {
     const id = await page();
     const g = (await (await share(id, guest.email, "editor")).json()) as Share;
-    expect(g.role).toBe("commenter");
+    expect(g.role).toBe("editor");
     const m = (await (await share(id, member.email, "editor")).json()) as Share;
     expect(m.role).toBe("editor");
     const row = await E.DB.prepare(
@@ -156,8 +348,8 @@ describe("an outsider is never stored as editor", () => {
     )
       .bind(id, guest.email)
       .first<{ role: string; c: number }>();
-    // Stored as viewer with can_comment; the API says commenter (checked above).
-    expect(row).toEqual({ role: "viewer", c: 1 });
+    expect(row).toEqual({ role: "editor", c: 0 });
+    expect((await comment(id, guest)).status).toBe(404);
   });
 });
 
@@ -372,11 +564,60 @@ describe("can.comment on the artifact summary (#2590)", () => {
     ];
   };
 
-  it("a guest with a commenter share can comment; with a viewer share, not", async () => {
+  it.each(["team", "public"] as const)(
+    "keeps %s comment access when a member also has a Viewer share",
+    async (visibility) => {
+      const id = await page({ visibility });
+      expect(await can(id, member)).toEqual([true, true]);
+      await share(id, member.email, "viewer");
+      expect(await can(id, member)).toEqual([true, true]);
+      expect((await comment(id, member)).status).toBe(201);
+      await share(id, guest.email, "viewer");
+      expect((await comment(id, guest)).status).toBe(404);
+    },
+  );
+
+  it("keeps a space viewer’s comment access on a private page with a direct Viewer share", async () => {
     const id = await page();
-    await share(id, guest.email, "commenter");
-    expect(await can(id, guest)).toEqual([true, true]);
-    await share(id, guest.email, "viewer");
-    expect(await can(id, guest)).toEqual([false, false]);
+    await share(id, member.email, "viewer");
+    const space = newId();
+    await E.DB.batch([
+      E.DB.prepare(
+        "INSERT INTO spaces (id, kind, name, created_at) VALUES (?, 'shared', 'Design', 1)",
+      ).bind(space),
+      E.DB.prepare(
+        "INSERT INTO space_members (space_id, user_id, role, source, created_at) VALUES (?, ?, 'viewer', 'manual', 1)",
+      ).bind(space, member.userId),
+      E.DB.prepare("UPDATE artifacts SET space_id = ? WHERE id = ?").bind(
+        space,
+        id,
+      ),
+    ]);
+    expect(await can(id, member)).toEqual([true, true]);
+    expect((await comment(id, member)).status).toBe(201);
   });
+
+  it.each([
+    ["member", "viewer", false, false],
+    ["member", "commenter", true, false],
+    ["member", "editor", true, true],
+    ["guest", "viewer", false, false],
+    ["guest", "commenter", true, false],
+    ["guest", "editor", false, false],
+  ] as const)(
+    "enforces %s %s for comments and publishing",
+    async (kind, role, mayComment, mayPublish) => {
+      const id = await page();
+      const user = kind === "guest" ? guest : member;
+      const saved = await share(id, user.email, role);
+      expect(await saved.json()).toMatchObject({ role });
+      expect(await can(id, user)).toEqual([mayComment, mayComment]);
+      expect((await comment(id, user)).status).toBe(mayComment ? 201 : 404);
+      const version = await api(app, R.versions(id), user.cookie, {
+        method: "POST",
+        body: { title: "Updated", format: "html", content: "<p>Revision</p>" },
+      });
+      expect(version.status).toBe(mayPublish ? 201 : 404);
+    },
+  );
 });

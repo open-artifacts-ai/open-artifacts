@@ -8,10 +8,12 @@ export const HARNESSES = [
   "claude",
   "codex",
   "opencode",
+  "cyberstrike",
   "pi",
   "omp",
   "hermes",
   "openclaw",
+  "antigravity",
 ] as const;
 export type Harness = (typeof HARNESSES)[number];
 
@@ -39,6 +41,11 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
     skillPath: "~/.config/opencode/skills/open-artifacts/SKILL.md",
     busToolName: (tool) => `oa_bus_${tool}`,
   },
+  // OpenCode v1 fork using the same in-process plugin and `oa_bus_` tool prefix.
+  cyberstrike: {
+    skillPath: "~/.config/cyberstrike/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `oa_bus_${tool}`,
+  },
   // The extension's tools carry an `oabus_` prefix (packages/bus-adapter-pi/assets/oa-bus.ts, #1448).
   pi: {
     skillPath: "~/.agents/skills/open-artifacts/SKILL.md",
@@ -59,6 +66,13 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
   openclaw: {
     skillPath: "~/.openclaw/skills/open-artifacts/SKILL.md",
     busToolName: (tool) => `oabus_${tool}`,
+  },
+  // agy S4: agy's global skills folder. agy calls every MCP tool through one
+  // tool of its own, call_mcp_tool, by server and tool name (seen live, 1.5.17).
+  antigravity: {
+    skillPath: "~/.gemini/config/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) =>
+      `call_mcp_tool(ServerName="oa_bus", ToolName="${tool}")`,
   },
 };
 

@@ -1,18 +1,37 @@
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { BUS_CAPS } from "@oa/bus-protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { CodexControlWatch } from "../src/transports/codex-control-watch.ts";
 import { steerCodex } from "../src/transports/codex-steer.ts";
+import { daemonHarness, deliverFrame, stopAll } from "./helpers.ts";
+
+afterEach(stopAll);
 
 describe.skipIf(process.platform === "win32")(
-  "steering through the local Codex control socket",
+  "steering and waking through the local Codex control socket (#2956, #3539)",
   () => {
     it.each([
       "active",
       "idle",
-      "finished",
+      "unloaded",
+      "empty-turns",
+      "steer-finished-race",
+      "resume-active-race",
+      "resume-error",
+      "start-rejected",
+      "start-disconnect",
+      "start-lost-reply",
       "overload",
       "unsafe",
       "disconnect",
@@ -29,32 +48,69 @@ describe.skipIf(process.platform === "win32")(
       const server = createServer();
       const rpc = new WebSocketServer({ server });
       const calls: { method: string; params?: unknown }[] = [];
+      let listCount = 0;
       rpc.on("connection", (ws) =>
         ws.on("message", (raw) => {
           const m = JSON.parse(raw.toString());
           calls.push(m);
           const result = (value: unknown) =>
             ws.send(JSON.stringify({ id: m.id, result: value }));
+          const error = (code: number, message = "err") =>
+            ws.send(JSON.stringify({ id: m.id, error: { code, message } }));
           if (m.method === "initialize") result({});
-          if (m.method === "thread/turns/list")
-            result({
+          if (m.method === "thread/turns/list") {
+            listCount++;
+            if (mode === "unloaded") return error(-32600, "thread not loaded");
+            if (mode === "empty-turns") return result({ data: [] });
+            if (mode === "resume-active-race") {
+              return result({
+                data: [
+                  {
+                    id: listCount === 1 ? "turn-old" : "turn-B",
+                    status: listCount === 1 ? "completed" : "inProgress",
+                  },
+                ],
+              });
+            }
+            const idle =
+              mode === "idle" ||
+              mode === "resume-error" ||
+              mode === "start-rejected" ||
+              mode === "start-disconnect" ||
+              mode === "start-lost-reply";
+            return result({
               data: [
-                {
-                  id: "turn-A",
-                  status: mode === "idle" ? "completed" : "inProgress",
-                },
+                { id: "turn-A", status: idle ? "completed" : "inProgress" },
               ],
             });
+          }
           if (m.method === "turn/steer") {
-            // Accepted, but the reply never arrives: the socket stays open and
-            // silent, so only the timer ends the wait.
             if (mode === "lost-reply") return;
-            if (mode === "disconnect") ws.terminate();
-            else if (mode === "overload")
-              ws.send(JSON.stringify({ id: m.id, error: { code: -32001 } }));
-            else if (mode === "finished")
-              ws.send(JSON.stringify({ id: m.id, error: { code: -32600 } }));
-            else result({ turnId: "turn-A" });
+            if (mode === "disconnect") return ws.terminate();
+            if (mode === "overload") return error(-32001);
+            if (mode === "steer-finished-race") return error(-32600);
+            const expectedTurnId = (m.params as { expectedTurnId?: string })
+              ?.expectedTurnId;
+            return result({ turnId: expectedTurnId ?? "turn-A" });
+          }
+          if (m.method === "thread/resume") {
+            if (mode === "resume-error") return error(-32600, "missing");
+            return result({
+              thread: {
+                id: "thread-A",
+                status: {
+                  type: mode === "resume-active-race" ? "active" : "idle",
+                },
+              },
+            });
+          }
+          if (m.method === "turn/start") {
+            if (mode === "start-lost-reply") return;
+            if (mode === "start-disconnect") return ws.terminate();
+            if (mode === "start-rejected") return error(-32600);
+            return result({
+              turn: { id: "turn-new", status: "inProgress" },
+            });
           }
         }),
       );
@@ -62,25 +118,282 @@ describe.skipIf(process.platform === "win32")(
         server.once("error", reject).listen(path, resolve),
       );
       try {
-        const result = await steerCodex(home, "thread-A", "[oa-bus] message");
-        expect(result).toBe(
-          mode === "active"
-            ? "accepted"
-            : mode === "disconnect" || mode === "lost-reply"
-              ? "uncertain"
-              : "fallback",
-        );
-        const steer = calls.filter((c) => c.method === "turn/steer");
-        if (mode === "idle" || mode === "unsafe") expect(steer).toEqual([]);
-        else
-          expect(steer.map((c) => c.params)).toEqual([
+        const result = await steerCodex(home, "thread-A", "[oa-bus] message", {
+          timeoutMs: mode.endsWith("lost-reply") ? 150 : 2_000,
+        });
+        const expected =
+          mode === "active" || mode === "resume-active-race"
+            ? "steered"
+            : mode === "idle" ||
+                mode === "unloaded" ||
+                mode === "empty-turns" ||
+                mode === "steer-finished-race"
+              ? "started"
+              : mode === "disconnect" ||
+                  mode === "lost-reply" ||
+                  mode === "start-disconnect" ||
+                  mode === "start-lost-reply"
+                ? "uncertain"
+                : "fallback";
+        expect(result).toBe(expected);
+
+        const steers = calls.filter((c) => c.method === "turn/steer");
+        const resumes = calls.filter((c) => c.method === "thread/resume");
+        const starts = calls.filter((c) => c.method === "turn/start");
+
+        if (mode === "unsafe") {
+          expect(calls).toEqual([]);
+        } else if (mode === "active") {
+          expect(steers.map((c) => c.params)).toEqual([
             {
               threadId: "thread-A",
               expectedTurnId: "turn-A",
               input: [{ type: "text", text: "[oa-bus] message" }],
             },
           ]);
+          expect(resumes).toEqual([]);
+          expect(starts).toEqual([]);
+        } else if (
+          mode === "idle" ||
+          mode === "unloaded" ||
+          mode === "empty-turns"
+        ) {
+          expect(steers).toEqual([]);
+          expect(resumes.map((c) => c.params)).toEqual([
+            { threadId: "thread-A", excludeTurns: true },
+          ]);
+          expect(starts.map((c) => c.params)).toEqual([
+            {
+              threadId: "thread-A",
+              input: [{ type: "text", text: "[oa-bus] message" }],
+            },
+          ]);
+        } else if (mode === "steer-finished-race") {
+          expect(steers).toHaveLength(1);
+          expect(resumes).toHaveLength(1);
+          expect(starts).toHaveLength(1);
+        } else if (mode === "resume-active-race") {
+          expect(resumes).toHaveLength(1);
+          expect(starts).toEqual([]);
+          expect(steers.map((c) => c.params)).toEqual([
+            {
+              threadId: "thread-A",
+              expectedTurnId: "turn-B",
+              input: [{ type: "text", text: "[oa-bus] message" }],
+            },
+          ]);
+        }
       } finally {
+        rpc.close();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    });
+
+    it("CodexControlWatch connects while pending, fires on thread/status/changed and turn/completed, and closes when idle (#3539)", async () => {
+      const home = mkdtempSync(join(tmpdir(), "ob-cw-"));
+      const dir = join(home, "app-server-control");
+      mkdirSync(dir, { mode: 0o700 });
+      const target = join(home, "target");
+      mkdirSync(target, { mode: 0o700 });
+      const path = join(target, "s");
+      symlinkSync(path, join(dir, "app-server-control.sock"));
+      const server = createServer();
+      const rpc = new WebSocketServer({ server });
+      let sock: import("ws").WebSocket | undefined;
+      let closed = false;
+      let initialized = false;
+      rpc.on("connection", (ws) => {
+        sock = ws;
+        ws.on("close", () => {
+          closed = true;
+        });
+        ws.on("message", (raw) => {
+          const m = JSON.parse(raw.toString());
+          if (m.method === "initialize")
+            ws.send(JSON.stringify({ id: m.id, result: {} }));
+          if (m.method === "initialized") initialized = true;
+        });
+      });
+      await new Promise<void>((resolve, reject) =>
+        server.once("error", reject).listen(path, resolve),
+      );
+      let pending = false;
+      const seen: string[] = [];
+      const watch = new CodexControlWatch({
+        home,
+        hasPending: () => pending,
+        onEvent: (tid) => seen.push(tid),
+      });
+      try {
+        // Nothing pending -> does not connect.
+        watch.sync();
+        expect(sock).toBeUndefined();
+
+        // Pending mail arrives -> connects and initializes.
+        pending = true;
+        watch.sync();
+        await vi.waitFor(() => expect(initialized).toBe(true));
+
+        // Server pushes thread/status/changed and turn/completed -> onEvent fires immediately.
+        sock?.send(
+          JSON.stringify({
+            method: "thread/status/changed",
+            params: { threadId: "t-1", status: { type: "idle" } },
+          }),
+        );
+        sock?.send(
+          JSON.stringify({
+            method: "turn/completed",
+            params: {
+              threadId: "t-2",
+              turn: { id: "u1", status: "completed" },
+            },
+          }),
+        );
+        await vi.waitFor(() => expect(seen).toEqual(["t-1", "t-2"]));
+
+        // No more pending mail -> closes socket cleanly.
+        pending = false;
+        watch.sync();
+        await vi.waitFor(() => expect(closed).toBe(true));
+      } finally {
+        watch.stop();
+        rpc.close();
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    });
+
+    it("daemon acks idle Codex immediately via turn/start and fast-acks steered mail on turn/completed (#3539)", async () => {
+      const THREAD = "019a0000-0000-7000-8000-000000000099";
+      const home = mkdtempSync(join(tmpdir(), "ob-e2e-"));
+      const dir = join(home, "app-server-control");
+      mkdirSync(dir, { mode: 0o700 });
+      const target = join(home, "target");
+      mkdirSync(target, { mode: 0o700 });
+      const sockPath = join(target, "s");
+      symlinkSync(sockPath, join(dir, "app-server-control.sock"));
+      const day = join(home, "sessions", "2026", "11", "30");
+      mkdirSync(day, { recursive: true });
+      const rollout = join(day, `rollout-2026-11-30T00-00-00-${THREAD}.jsonl`);
+      writeFileSync(
+        rollout,
+        `${JSON.stringify({ type: "session_meta", payload: { id: THREAD, cwd: home } })}\n`,
+      );
+
+      let threadState: "idle" | "busy" = "idle";
+      let watcherSock: import("ws").WebSocket | undefined;
+      let steeredText = "";
+      const server = createServer();
+      const rpc = new WebSocketServer({ server });
+      rpc.on("connection", (ws) =>
+        ws.on("message", (raw) => {
+          const m = JSON.parse(raw.toString());
+          const result = (value: unknown) =>
+            ws.send(JSON.stringify({ id: m.id, result: value }));
+          if (m.method === "initialize") {
+            if (m.params?.clientInfo?.name === "oa-bus-watch") watcherSock = ws;
+            return result({});
+          }
+          if (m.method === "thread/turns/list") {
+            return result({
+              data: [
+                {
+                  id: "turn-1",
+                  status: threadState === "busy" ? "inProgress" : "completed",
+                },
+              ],
+            });
+          }
+          if (m.method === "thread/resume") {
+            return result({
+              thread: { id: THREAD, status: { type: "idle" } },
+            });
+          }
+          if (m.method === "turn/start") {
+            return result({ turn: { id: "turn-2", status: "inProgress" } });
+          }
+          if (m.method === "turn/steer") {
+            steeredText = String(m.params?.input?.[0]?.text ?? "");
+            return result({ turnId: "turn-1" });
+          }
+        }),
+      );
+      await new Promise<void>((resolve, reject) =>
+        server.once("error", reject).listen(sockPath, resolve),
+      );
+      const takenFile = join(mkdtempSync(join(tmpdir(), "ob-tf-")), "p.json");
+      const h = await daemonHarness({
+        claude: { syncMs: 60_000 }, // long sync interval proves event-driven fast ack
+        codex: {
+          home,
+          takenFile,
+          resolveBin: () => undefined, // no CLI binary needed when socket works!
+          wakes: async () => true,
+        } as never,
+      });
+      try {
+        h.toDaemon({
+          id: "h0",
+          type: "hello_ok",
+          machine_id: "mmmmmmmmmmmmmmmm",
+          machine_label: "laptop",
+          server_version: "0.0.0",
+          caps: [BUS_CAPS.ackConfirm],
+        });
+        h.daemon.agents.up({
+          ref: THREAD,
+          kind: "codex",
+          proposedName: "cx",
+          busName: "cx",
+          namespace: "ns",
+          global: false,
+          instance: "main",
+          pid: process.pid,
+          cwd: home,
+          live: true,
+        });
+
+        // 1. Idle thread: thread/resume + turn/start -> immediate ack (no syncNow needed).
+        const ID1 = "mmmmmmmmmmmmmm11";
+        h.toDaemon(deliverFrame(ID1, THREAD));
+        await vi.waitFor(() =>
+          expect(h.of("ack").some((f) => f.msg_id === ID1)).toBe(true),
+        );
+        const ack1 = h.of("ack").find((f) => f.msg_id === ID1);
+        h.toDaemon({ id: ack1?.id, type: "acked", msg_id: ID1 });
+        await vi.waitFor(() => {
+          const rec = JSON.parse(readFileSync(takenFile, "utf8"))[ID1];
+          expect(rec?.confirmed).toBe(true);
+        });
+
+        // 2. Busy thread: turn/steer accepted -> no immediate ack; watcher receives turn/completed -> immediate ack!
+        threadState = "busy";
+        const ID2 = "mmmmmmmmmmmmmm22";
+        h.toDaemon(deliverFrame(ID2, THREAD));
+        await vi.waitFor(() => expect(steeredText).toContain(`msg_id ${ID2}`));
+        await vi.waitFor(() => expect(watcherSock).toBeDefined());
+        expect(h.of("ack").some((f) => f.msg_id === ID2)).toBe(false);
+
+        // Codex appends the steered user item to rollout and emits turn/completed on socket.
+        writeFileSync(
+          rollout,
+          `${readFileSync(rollout, "utf8")}${JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: steeredText } })}\n`,
+        );
+        watcherSock?.send(
+          JSON.stringify({
+            method: "turn/completed",
+            params: {
+              threadId: THREAD,
+              turn: { id: "turn-1", status: "completed" },
+            },
+          }),
+        );
+        // Ack arrives immediately via CodexControlWatch despite 60s syncMs!
+        await vi.waitFor(() =>
+          expect(h.of("ack").some((f) => f.msg_id === ID2)).toBe(true),
+        );
+      } finally {
+        await stopAll();
         rpc.close();
         await new Promise<void>((r) => server.close(() => r()));
       }

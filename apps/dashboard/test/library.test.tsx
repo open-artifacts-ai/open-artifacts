@@ -5,6 +5,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import {
   arts,
+  calls,
   installHarness,
   intersect,
   mount,
@@ -25,6 +26,155 @@ describe("Library", () => {
         await screen.findByRole("link", { name: a.title }),
       ).toBeInTheDocument();
     expect(screen.getAllByRole("article")).toHaveLength(arts.length);
+  });
+
+  it.each(["list", "grid"])(
+    "selects manageable %s items without opening them",
+    async (view) => {
+      const router = mount(`/?view=${view}`);
+      const select = await screen.findByRole("button", { name: "Select" });
+      fireEvent.click(select);
+      expect(screen.getByRole("button", { name: "Archive" })).toBeDisabled();
+      const checkboxes = (await screen.findAllByRole(
+        "checkbox",
+      )) as HTMLInputElement[];
+      const allowed = checkboxes.filter((box) => !box.disabled);
+      const first = allowed[0];
+      if (!first) throw new Error("Expected an owned artifact");
+      fireEvent.click(first);
+      expect(screen.getByText("1 selected")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+      expect(router.state.location.pathname).toBe("/");
+      const last = allowed.at(-1);
+      if (last && last !== first) {
+        fireEvent.click(last, { shiftKey: true });
+        expect(screen.getByText(`${allowed.length} selected`)).toBeVisible();
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(screen.queryByText("Move to folder…")).toBeNull();
+    },
+  );
+
+  it("opens the sharing panel from an owned row menu", async () => {
+    const router = mount("/?view=list");
+    const menu = await screen.findByRole("button", {
+      name: "Actions for Landing page",
+    });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    await screen.findByRole("menuitem", { name: "Share…" });
+    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    expect(
+      screen.queryByRole("menuitem", { name: "Move to folder…" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Share…" }));
+    await screen.findByRole("combobox", { name: "Invite role" });
+    expect(router.state.location.search).toMatchObject({
+      panel: "open",
+      tab: "share",
+    });
+  });
+
+  it("moves a row to Workspace Archived and unarchives it", async () => {
+    const router = mount("/");
+    fireEvent.keyDown(
+      await screen.findByRole("button", { name: "Actions for Landing page" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "Landing page" })).toBeNull(),
+    );
+    fireEvent.click(await screen.findByRole("link", { name: "Archived" }));
+    await link("Landing page");
+    expect(router.state.location.pathname).toBe("/archived");
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive" }));
+    await screen.findByText("No archived artifacts.");
+    await router.navigate({ to: "/" });
+    await link("Landing page");
+  });
+
+  it("opens a confirmation before deleting from the menu", async () => {
+    mount("/");
+    const menu = await screen.findByRole("button", {
+      name: "Actions for Landing page",
+    });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+      "Landing page",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await link("Landing page")).toBeVisible();
+  });
+
+  it("counts distinct recipients, identifies public links and retries only failed deletes", async () => {
+    const titles = ["Landing page", "Q4 report"];
+    const attempts: string[] = [];
+    const report = arts.find((a) => a.title === "Q4 report");
+    if (!report) throw new Error("Missing report fixture");
+    server.use(
+      http.get("*/api/v1/artifacts/:id/shares", () =>
+        HttpResponse.json([
+          {
+            email: "sam@example.com",
+            role: "viewer",
+            createdAt: "2026-11-01T00:00:00Z",
+          },
+        ]),
+      ),
+      http.delete("*/api/v1/artifacts/:id", ({ params }) => {
+        const id = String(params.id);
+        attempts.push(id);
+        if (id === report.id && attempts.filter((x) => x === id).length === 1)
+          return new HttpResponse(null, { status: 503 });
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    mount("/");
+    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+    for (const title of titles)
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: `Select ${title}` }),
+      );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(
+      await screen.findByRole("alertdialog", { name: "Delete 2 artifacts?" }),
+    ).toHaveTextContent("Trash for 30 days");
+    expect(await screen.findByText(/1 person loses access/)).toHaveTextContent(
+      "1 public link stops working",
+    );
+    expect(screen.getByText(`/a/${report.id}`)).toBeVisible();
+    expect(attempts).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2" }));
+    expect(await screen.findByText(/Couldn’t delete Q4 report/)).toBeVisible();
+    const retry = screen.getByRole("button", { name: "Delete 1" });
+    await screen.findByText(/1 person loses access/);
+    fireEvent.click(retry);
+    await screen.findByRole("button", { name: "Select" });
+    expect(attempts.filter((x) => x === report.id)).toHaveLength(2);
+    expect(attempts).toHaveLength(3);
+  });
+
+  it("keeps deletion unavailable when sharing details cannot be checked", async () => {
+    const deletes = calls("DELETE");
+    server.use(
+      http.get(
+        "*/api/v1/artifacts/:id/shares",
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    );
+    mount("/");
+    fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select Landing page" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(
+      await screen.findByRole("button", { name: "Retry access check" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Delete 1" })).toBeDisabled();
+    expect(deletes).toHaveLength(0);
   });
 
   it("format filter updates the URL and the request", async () => {
@@ -373,5 +523,42 @@ describe("Library", () => {
     intersect();
     await waitFor(() => expect(second).toBe(1));
     expect(screen.getAllByRole("article")).toHaveLength(1);
+  });
+
+  it("shows a linked agent's session/role name on cards, rows, and agent filter (#3527)", async () => {
+    const linkedArt = {
+      ...(arts[0] as ArtifactSummary),
+      lastAgent: {
+        name: "Kerberos",
+        version: "2.1.0",
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "fox", color: 3 },
+      },
+    };
+    const otherArt = {
+      ...(arts[1] as ArtifactSummary),
+      id: "x-other-3527",
+      lastAgent: { name: "Codex", version: "1.0" },
+    };
+    server.use(
+      http.get("*/api/v1/artifacts", ({ request }) => {
+        const ag = new URL(request.url).searchParams.get("agent");
+        const all = [linkedArt, otherArt];
+        return page(
+          all.filter((a) => !ag || a.lastAgent?.name === ag),
+          null,
+        );
+      }),
+    );
+    mount("/?view=grid");
+    await link(linkedArt.title);
+    expect(screen.getByText("Kerberos")).toBeVisible();
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Kerberos" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: otherArt.title })).toBeNull(),
+    );
+    expect(await link(linkedArt.title)).toBeInTheDocument();
   });
 });

@@ -134,7 +134,8 @@ function LinkDialog({
   );
 }
 
-/** The Links card on Agents › Namespaces. `known` is every namespace in view. */
+/** The Links section under Settings › Agents › Projects. `known` is every
+    namespace in view. */
 export function LinksCard({ known }: { known: string[] }) {
   const q = useBusLinks();
   const remove = useDeleteBusLink();
@@ -195,6 +196,7 @@ export function LinksCard({ known }: { known: string[] }) {
   return (
     <>
       <SettingsCard
+        flat
         id="oa-links-h"
         title="Links"
         subtitle="Linked namespaces see each other's agents and can message each other, on every machine. Links don't chain."

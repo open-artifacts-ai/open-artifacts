@@ -5,11 +5,14 @@ session as `session_id`; it is resolved to its root, and a subagent is refused.
 """
 
 import json
+import re
 import time
 
 from . import copy
 from .link import LinkError
 from .roots import NotOnBus
+
+_REPLACE_KEY = re.compile(r"[A-Za-z0-9._:/-]{1,64}")
 
 STATES = ["working", "idle", "blocked", "waiting_on_owner"]
 
@@ -19,7 +22,16 @@ TOOLS = [
     {
         "name": "oabus_list_agents",
         "description": "List the agents you can message, in your Open Artifacts bus namespace and linked ones.",
-        "parameters": _NONE,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "all": {
+                    "type": "boolean",
+                    "description": "true lists away agents too",
+                },
+            },
+            "additionalProperties": False,
+        },
     },
     {
         "name": "oabus_send_message",
@@ -32,6 +44,11 @@ TOOLS = [
                 "to_namespace": {
                     "type": "string",
                     "description": "The recipient's namespace, when the target name exists in several: a global agent's, or a linked project's.",
+                },
+                "replace_key": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "Optional key (1-64 chars: letters, digits, . _ : / -). Supersedes any earlier undelivered message from you to the same recipient with the same key.",
                 },
             },
             "required": ["to", "text"],
@@ -72,27 +89,31 @@ TOOLS = [
     },
     {
         "name": "oabus_follow",
-        "description": "Follow an Open Artifacts artifact, by id or link, to get a notice when it changes.",
+        "description": "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
         "parameters": {
             "type": "object",
-            "properties": {"artifact": {"type": "string"}},
-            "required": ["artifact"],
+            "properties": {
+                "artifact": {"type": "string"},
+                "target": {"type": "string"},
+            },
             "additionalProperties": False,
         },
     },
     {
         "name": "oabus_unfollow",
-        "description": "Stop following an artifact, by id or link.",
+        "description": "Stop following an artifact, GitHub PR, or repo releases (id or link).",
         "parameters": {
             "type": "object",
-            "properties": {"artifact": {"type": "string"}},
-            "required": ["artifact"],
+            "properties": {
+                "artifact": {"type": "string"},
+                "target": {"type": "string"},
+            },
             "additionalProperties": False,
         },
     },
     {
         "name": "oabus_following",
-        "description": "List the artifacts you follow.",
+        "description": "List the artifacts and GitHub PRs or repos you follow.",
         "parameters": _NONE,
     },
 ]
@@ -120,7 +141,9 @@ def run(name, args, link):
         r = link.request({"type": "list"})
         if r["type"] != "roster":
             _failed(r)
-        return copy.roster_text(r.get("agents", []), int(time.time() * 1000))
+        return copy.roster_text(
+            r.get("agents", []), int(time.time() * 1000), args.get("all") is True
+        )
     if name == "oabus_send_message":
         to = str(args.get("to") or "")
         body = str(args.get("text") or "")
@@ -128,9 +151,17 @@ def run(name, args, link):
             raise ToolError("oa-bus: to and text are required")
         ns = args.get("to_namespace")
         namespace = ns if isinstance(ns, str) and ns else None
+        rk = args.get("replace_key")
+        replace_key = None
+        if rk is not None and rk != "":
+            if not isinstance(rk, str) or _REPLACE_KEY.fullmatch(rk) is None:
+                raise ToolError("oa-bus: replace_key: use 1 to 64 letters, digits, or . _ : / -")
+            replace_key = rk
         frame = {"type": "send", "to": to, "body": body}
         if namespace:
             frame["namespace"] = namespace
+        if replace_key:
+            frame["replace_key"] = replace_key
         r = link.request(frame)
         if r["type"] != "receipt":
             _failed(r)
@@ -138,8 +169,10 @@ def run(name, args, link):
         if isinstance(r.get("text"), str) and r["text"]:
             return r["text"]
         receipt = {"state": str(r["state"]), "reason": r.get("reason")}
+        if isinstance(r.get("queued"), str):
+            receipt["queued"] = r["queued"]
         reason = receipt["reason"]
-        n = moved = linked = None
+        n = moved = linked = suggestions = None
         if reason == "ambiguous":
             agents = _roster(link)
             if agents is not None:
@@ -154,7 +187,15 @@ def run(name, args, link):
             agents = _roster(link)
             if agents is not None:
                 linked = copy.linked_live_namespace(to, agents)
-        out = copy.receipt_text(receipt, to, n, copy.excerpt_of(body), moved, linked)
+        if reason == "unknown_agent":
+            agents = _roster(link)
+            if agents is not None:
+                hints = copy.suggest_names(to, agents, namespace)
+                if hints:
+                    suggestions = hints
+        out = copy.receipt_text(
+            receipt, to, n, copy.excerpt_of(body), moved, linked, suggestions
+        )
         if receipt["state"] in ("refused", "expired"):
             raise ToolError(out)
         return out
@@ -175,10 +216,11 @@ def run(name, args, link):
 
 
 def _follow(name, args, link):
-    """follow, unfollow and following (#1317). Refusals are the hub's or daemon's copy, as-is."""
-    artifact = args.get("artifact").strip() if isinstance(args.get("artifact"), str) else ""
+    """follow, unfollow and following (#1317, #2619). Refusals are the hub's or daemon's copy, as-is."""
+    raw = args.get("target") if isinstance(args.get("target"), str) and args.get("target").strip() else args.get("artifact")
+    artifact = raw.strip() if isinstance(raw, str) else ""
     if name != "following" and not artifact:
-        raise ToolError("oa-bus: artifact is required (an id or a link)")
+        raise ToolError("oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)")
     r = link.request({"type": name} if name == "following" else {"type": name, "artifact": artifact})
     if r["type"] == "followed":
         return copy.follow_text(str(r["url"]))

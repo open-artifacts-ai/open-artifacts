@@ -54,6 +54,10 @@ const READS: Record<string, string> = {
     "tightens: the hosted skill (no upgrade line) gets its own ETag (review item 39)",
   "mcp/skill.ts: upgradeLine":
     "tightens: the skill omits its upgrade line (review item 39)",
+  "mcp/skill.ts: renderSkillPart":
+    "tightens: memo key for a skill part without the upgrade line (#3169)",
+  "mcp/skill.ts: skillPartEtag":
+    "tightens: a hosted skill part gets its own ETag (#3169)",
   "mcp/upgrade.ts: serveUpgrade":
     "tightens: GET /upgrade.md is 404 (review item 39)",
   "billing/plan.ts: billingActive":
@@ -68,6 +72,10 @@ const READS: Record<string, string> = {
     "fail closed: only a hosted install can be suspended, so a self-host install skips the marker read; the marker only ever refuses a bus connect (cloud #228)",
   "directory/transport.ts: resolve":
     "fail closed: hosted directory sync requires the broker; direct vars or no broker resolve to none",
+  "services/github-app.ts: githubAppSelfHostOnly":
+    "fail closed: hosted installs do not run self-hosted GitHub App manifest setup or hold an App private key (#2619)",
+  "services/github-app.ts: githubReadsConfigured":
+    "type only + fails closed via githubAppSelfHostOnly: hosted installs do not mint self-hosted App tokens (#2619)",
 };
 
 function files(dir: string): string[] {

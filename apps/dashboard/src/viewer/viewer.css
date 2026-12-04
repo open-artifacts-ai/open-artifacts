@@ -489,6 +489,59 @@ a.oa-lpill-gone {
   z-index: 20;
   pointer-events: none;
 }
+/* #3442: on iPhone standalone PWAs (iOS 26+), padding .oa-bare with a separate
+   ::before cap above a static bg-card title bar leaves row 1 of .oa-vt inside
+   WebKit's top scroll-edge blur. Let the opaque header own safe-area-inset-top
+   as a sticky bar from y=0, and only show ::before when a visual-viewport pan
+   moves the header off-screen (or when a banner sits above the viewer). */
+@media (max-width: 600px) {
+  .oa-bare:has(
+    > .oa-viewer:first-child > .oa-vt,
+    > .oa-vstack:first-child .oa-viewer > .oa-vt
+  ):not(:has([data-guest-bar])) {
+    padding-top: 0;
+  }
+  html:not([data-oa-vv-panned])
+    .oa-bare:has(
+      > .oa-viewer:first-child > .oa-vt,
+      > .oa-vstack:first-child .oa-viewer > .oa-vt
+    ):not(:has([data-guest-bar]))::before {
+    display: none;
+  }
+  .oa-bare:has(
+      > .oa-viewer:first-child > .oa-vt,
+      > .oa-vstack:first-child .oa-viewer > .oa-vt
+    ):not(:has([data-guest-bar]))
+    .oa-vt {
+    position: sticky;
+    top: 0;
+    z-index: 21;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  }
+  .oa-bare:has(
+    > .oa-viewer:first-child > [data-guest-bar],
+    > .oa-vstack:first-child .oa-viewer > [data-guest-bar]
+  ) {
+    padding-top: 0;
+  }
+  html:not([data-oa-vv-panned])
+    .oa-bare:has(
+      > .oa-viewer:first-child > [data-guest-bar],
+      > .oa-vstack:first-child .oa-viewer > [data-guest-bar]
+    )::before {
+    display: none;
+  }
+  .oa-bare:has(
+      > .oa-viewer:first-child > [data-guest-bar],
+      > .oa-vstack:first-child .oa-viewer > [data-guest-bar]
+    )
+    [data-guest-bar] {
+    position: sticky;
+    top: 0;
+    z-index: 21;
+    padding-top: calc(6px + env(safe-area-inset-top, 0px));
+  }
+}
 /* #2172: with a viewer mounted the app never scrolls the document, and clip
    (unlike hidden) can't be scrolled by scrollIntoView or focus either. Only
    the frame and the comments panel scroll, inside themselves. The full-page
@@ -1211,5 +1264,38 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 @media (prefers-reduced-motion: reduce) {
   [data-comment][data-live] {
     animation: none;
+  }
+}
+
+.oa-print-hint {
+  display: none;
+}
+
+@media print {
+  .oa-print-hint {
+    display: block;
+  }
+  /* Put only the active artifact's printable content into normal page flow. */
+  html:has(.oa-viewer),
+  body:has(.oa-viewer),
+  body :has(.oa-viewer),
+  .oa-bare .oa-vlayer > .oa-viewer,
+  .oa-viewer .oa-vbody,
+  .oa-viewer .oa-vmain,
+  .oa-viewer .oa-doc,
+  .oa-viewer .oa-doc-scroll {
+    display: block;
+    overflow: visible;
+    height: auto;
+  }
+  body:has(.oa-viewer)
+    :is(.oa-vlayer[inert], .oa-bare > :not(.oa-vstack, .oa-viewer)),
+  .oa-viewer > :not(.oa-print-hint, .oa-vbody),
+  .oa-viewer:not([data-print-doc]) > .oa-vbody,
+  .oa-viewer[data-print-doc] > .oa-print-hint,
+  .oa-viewer .oa-vbody > :not(.oa-vmain),
+  .oa-viewer .oa-doc > :not(.oa-doc-scroll),
+  .oa-doc-page :is(.oa-doc-selcomment, .oa-doc-caret) {
+    display: none;
   }
 }

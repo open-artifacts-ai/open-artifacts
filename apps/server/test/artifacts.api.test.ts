@@ -80,6 +80,48 @@ beforeAll(async () => {
 });
 
 describe("list", () => {
+  it("archives discovery while preserving direct access, sharing, comments and publishing", async () => {
+    const title = "Archivecheck" + tag;
+    const { id } = await pub(owner, title);
+    const path = R.artifact(id);
+    const toggle = (u: U, archived: boolean) =>
+      api(app, path, u.cookie, { method: "PATCH", body: { archived } });
+    const search = async () =>
+      Page.parse(
+        await (await api(app, R.search + "?q=" + title, owner.cookie)).json(),
+      ).items.map((a) => a.id);
+    expect(await search()).toContain(id);
+    expect((await toggle(owner, true)).status).toBe(200);
+    expect(
+      (await items(owner, "scope=mine")).items.map((a) => a.id),
+    ).not.toContain(id);
+    expect(await search()).not.toContain(id);
+    expect(
+      (await items(owner, "archived=true")).items.map((a) => a.id),
+    ).toContain(id);
+    expect(
+      (await items(member, "archived=true")).items.map((a) => a.id),
+    ).not.toContain(id);
+    await share(id, editor.email, "editor");
+    expect((await api(app, path, editor.cookie)).status).toBe(200);
+    expect((await toggle(editor, false)).ok).toBe(false);
+    expect(
+      (
+        await api(app, R.comments(id), editor.cookie, {
+          method: "POST",
+          body: { anchor: { kind: "note" }, body: "Still open" },
+        })
+      ).status,
+    ).toBe(201);
+    await pub(editor, title, { id }, "second version");
+    expect(await search()).not.toContain(id);
+    expect((await toggle(owner, false)).status).toBe(200);
+    expect(await search()).toContain(id);
+    expect((await items(owner, "scope=mine")).items.map((a) => a.id)).toContain(
+      id,
+    );
+  });
+
   it("paginates 30 items as 25 + 5 with a keyset cursor", async () => {
     const pager = await mk("pager");
     for (let i = 0; i < 30; i++) await pub(pager, `p${i}`);
@@ -215,6 +257,80 @@ describe("summary, patch, delete", () => {
     expect(ArtifactSummarySchema.parse(await e.json()).access).toBe("editor");
     expect((await api(app, R.artifact(id), member.cookie)).status).toBe(404);
     expect((await api(app, R.artifact(id), null)).status).toBe(404);
+  });
+
+  it("chat follows the comments setting until the page sets its own (#3624)", async () => {
+    const a = await api(app, R.artifact(id), owner.cookie);
+    const summary = (x: unknown) =>
+      ArtifactSummarySchema.parse(x) as { chat?: boolean; comments?: boolean };
+    // No choice made: the page follows its comments setting (on by default).
+    expect(summary(await a.json())).toMatchObject({
+      comments: true,
+      chat: true,
+    });
+    // Comments off and no own setting: chat is off too.
+    const off = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    expect(summary(await off.json())).toMatchObject({
+      comments: false,
+      chat: false,
+    });
+    // Its own switch: on, with comments still off.
+    const on = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: true },
+    });
+    expect(summary(await on.json())).toMatchObject({
+      comments: false,
+      chat: true,
+    });
+    // Changing comments alone after that keeps the override.
+    const back = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: true },
+    });
+    expect(summary(await back.json())).toMatchObject({
+      comments: true,
+      chat: true,
+    });
+    const stored = await env.DB.prepare(
+      "select chat, comments from artifacts where id = ?",
+    )
+      .bind(id)
+      .first<{ chat: number | null; comments: number }>();
+    expect(stored).toEqual({ chat: 1, comments: 1 });
+    // The summary is what the chat route serves: chat is on for this page.
+    expect((await api(app, R.chat(id), owner.cookie)).status).toBe(200);
+  });
+
+  it("the chat switch is a sharing change: an editor is refused, the value stands (#3624)", async () => {
+    const before = (await (
+      await api(app, R.artifact(id), owner.cookie)
+    ).json()) as { chat?: boolean };
+    const refused = await api(app, R.artifact(id), editor.cookie, {
+      method: "PATCH",
+      body: { chat: !before.chat },
+    });
+    expect(refused.status).toBe(400);
+    expect(
+      ((await refused.json()) as { error: { message: string } }).error.message,
+    ).toMatch(/only the owner can change sharing/);
+    expect(
+      (
+        (await (await api(app, R.artifact(id), owner.cookie)).json()) as {
+          chat?: boolean;
+        }
+      ).chat,
+    ).toBe(before.chat);
+    // An owner may switch it either way.
+    const own = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: !before.chat },
+    });
+    expect(own.status).toBe(200);
+    expect(((await own.json()) as { chat?: boolean }).chat).toBe(!before.chat);
   });
 
   it("PATCH: unknown field → 400; editor may retitle but not change sharing", async () => {
@@ -589,5 +705,49 @@ describe("dataWriters (#681)", () => {
       expect(r.status, JSON.stringify(body)).toBe(400);
     }
     expect((await row(a.id))?.dw).toBe("viewers");
+  });
+
+  // Red-line port (later.spec.ts "#794: a member viewing live data that only
+  // editors may change sees 'View only'"): the route's can.dataWrite, which
+  // the viewer's read-only label follows, matches what the data route does.
+  it("#794: GET R.artifact gives a viewer of an editors-only page can.dataWrite false; the owner true", async () => {
+    const a = await publish(
+      env,
+      owner.member,
+      {
+        title: "live",
+        format: "html",
+        content: "<p>x</p>",
+        visibility: "private",
+        capabilities: { db: true, viewer: false, storage: false },
+        dataWriters: "editors",
+      } as never,
+      null,
+    );
+    await share(a.id, member.email, "viewer");
+    const canOf = async (u: U) => {
+      const r = await api(app, R.artifact(a.id), u.cookie);
+      expect(r.status).toBe(200);
+      return ArtifactSummarySchema.parse(await r.json()).can?.dataWrite;
+    };
+    const write = (u: U) =>
+      api(app, R.dataDoc(a.id, "c", "d"), u.cookie, {
+        method: "PUT",
+        body: { v: 1 },
+      });
+    expect(await canOf(member)).toBe(false);
+    const refused = await write(member);
+    expect(refused.status).toBe(403);
+    expect((await errOf(refused)).code).toBe("data_editors_only");
+    expect(await canOf(owner)).toBe(true);
+    expect((await write(owner)).status).toBe(200);
+    // Viewers may write once dataWriters is "viewers": the flag follows.
+    const p = await api(app, R.artifact(a.id), owner.cookie, {
+      method: "PATCH",
+      body: { dataWriters: "viewers" },
+    });
+    expect(p.status).toBe(200);
+    expect(await canOf(member)).toBe(true);
+    expect((await write(member)).status).toBe(200);
   });
 });

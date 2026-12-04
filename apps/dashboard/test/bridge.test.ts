@@ -4,6 +4,7 @@ import {
   LIMITS,
   PROTOCOL_VERSION,
   R,
+  ShellToArtifactSchema,
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -64,7 +65,8 @@ const send = (
   });
   win.dispatchEvent(ev);
 };
-const flush = () => new Promise((r) => setTimeout(r, 0));
+// Zero-delay turn on the fake clock: queued promise work and 0 ms timers run.
+const flush = () => vi.advanceTimersByTimeAsync(0);
 const call = (method: string, params: unknown, id = "c1") =>
   send({ oa: 1, type: "call", id, method, params });
 const mk = (art = ART) => {
@@ -87,6 +89,7 @@ const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status });
 
 beforeEach(() => {
+  vi.useFakeTimers();
   FakeWS.all = [];
   frame = new FakeFrame(contentWindow);
   iframe = asFrame(frame);
@@ -150,6 +153,29 @@ describe("bridge message gating", () => {
 });
 
 describe("hello / welcome", () => {
+  it("#2644: the welcome and viewer.get carry exactly { email, name }, whatever else the caller passed", async () => {
+    const b = createBridge({
+      iframe,
+      url: URL_,
+      artifact: ART,
+      version: 1,
+      viewer: { ...VIEWER, id: "u-1" } as typeof VIEWER,
+      theme: "light",
+      onPdfText: vi.fn(),
+      onThumb: vi.fn(),
+    });
+    live.push(b);
+    send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
+    const welcome = post.mock.calls.find((c) => c[0].type === "welcome")?.[0];
+    expect(ShellToArtifactSchema.safeParse(welcome).success).toBe(true);
+    expect(welcome.viewer).toEqual(VIEWER);
+    call("viewer.get", {}, "v");
+    await flush();
+    expect(post.mock.calls.find((c) => c[0].id === "v")?.[0].value).toEqual(
+      VIEWER,
+    );
+  });
+
   it("sends viewer when capability set, targeting '*'", () => {
     mk();
     send({ oa: 1, type: "hello", protocol: 1, kind: "html" });
@@ -193,6 +219,29 @@ describe("hello / welcome", () => {
 });
 
 describe("calls", () => {
+  it("reports the live data box a call reaches for, denied or not (#3037)", async () => {
+    const used: string[] = [];
+    const b = createBridge({
+      iframe,
+      url: URL_,
+      artifact: ART,
+      version: 1,
+      viewer: VIEWER,
+      theme: "light",
+      onPdfText: vi.fn(),
+      onThumb: vi.fn(),
+      onCapability: (cap) => used.push(cap),
+    });
+    live.push(b);
+    call("db.get", { collection: "c", id: "d" }, "a");
+    // storage is off on this artifact: the refused call still marks the box.
+    call("storage.get", { key: "k" }, "b");
+    // The Welcome page's own call is not viewer identity.
+    call("onboarding.get", {}, "c");
+    await flush();
+    expect(used).toEqual(["db", "storage"]);
+  });
+
   it("capability_denied makes zero fetches", async () => {
     mk();
     call("storage.get", { key: "k" });
@@ -722,6 +771,51 @@ describe("comments (#682)", () => {
       expect.objectContaining({
         threads: [expect.objectContaining({ changed: true })],
       }),
+      "*",
+    );
+  });
+
+  it("withholds element threads and the draft path until the frame announces protocol 9", () => {
+    const b = mk();
+    const anchor = {
+      kind: "element",
+      version: 1,
+      path: "#heading",
+      label: "heading",
+      x: 0.2,
+      y: 0.3,
+    } as const;
+    const threads = [{ id: "p", anchor, n: 1 }];
+    const ghost = { path: anchor.path, x: anchor.x, y: anchor.y };
+    send({ oa: 1, type: "hello", protocol: 8, kind: "html" });
+    expect(b.supportsElementPins()).toBe(false);
+    b.setComments(threads, ghost);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads: [] },
+      "*",
+    );
+    send({ oa: 1, type: "hello", protocol: 9, kind: "html" });
+    expect(b.supportsElementPins()).toBe(true);
+    const earlier = {
+      id: "older",
+      anchor,
+      n: 2,
+      earlierVersion: true as const,
+    };
+    b.setComments([...threads, earlier]);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads },
+      "*",
+    );
+    send({ oa: 1, type: "hello", protocol: 10, kind: "html" });
+    b.setComments([earlier]);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads: [earlier] },
+      "*",
+    );
+    b.setComments(threads, ghost);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads, ghost },
       "*",
     );
   });
@@ -1490,12 +1584,14 @@ describe("the frame can't change the bridge's artifact", () => {
         "commentOnSelection",
         "dispose",
         "focusComment",
+        "print",
         "requestThumbnail",
         "scrollTo",
         "setAskSlotSize",
         "setArtifact",
         "setComments",
         "setCommentsMode",
+        "supportsElementPins",
         "setTheme",
       ].sort(),
     );

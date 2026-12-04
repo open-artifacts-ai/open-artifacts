@@ -19,6 +19,7 @@ import {
   revokeToken,
 } from "./steps/owner-token.ts";
 import { prereqs } from "./steps/prereqs.ts";
+import { recall } from "./steps/recall.ts";
 import { resources } from "./steps/resources.ts";
 import { secrets } from "./steps/secrets.ts";
 import { healthcheck, selftest } from "./steps/selftest.ts";
@@ -30,6 +31,7 @@ import { uninstallCommand } from "./uninstall.ts";
 export const STEPS: Step[] = [
   prereqs,
   resources,
+  recall,
   access,
   secrets,
   email,
@@ -115,6 +117,8 @@ async function resolve(
       solo: { type: "boolean", default: false },
       team: { type: "boolean", default: false },
       "no-email": { type: "boolean", default: false },
+      recall: { type: "boolean", default: false },
+      "no-recall": { type: "boolean", default: false },
       "email-domain": { type: "string" },
       "yes-email-domain": { type: "boolean", default: false },
       "yes-paid": { type: "boolean", default: false },
@@ -175,6 +179,8 @@ async function resolve(
     throw new Error(
       `invalid --plan: ${JSON.stringify(v.plan)} (expected paid or free)`,
     );
+  if (v.recall && v["no-recall"])
+    throw new Error("--recall and --no-recall conflict; pass one");
   if (v.solo && v.team) throw new Error("--solo and --team conflict; pass one");
   if (v.browser && v["no-browser"])
     throw new Error("--browser and --no-browser conflict; pass one");
@@ -239,6 +245,8 @@ async function resolve(
     emailDomainFlag: v["email-domain"] !== undefined,
     team: false,
     noEmail: v["no-email"],
+    recallFlag: v.recall ? true : v["no-recall"] ? false : undefined,
+    recall: false,
     email: false,
     yesEmailDomain: v["yes-email-domain"],
     yesPaid: v["yes-paid"],
@@ -303,6 +311,7 @@ const REPORTED = [
   "team",
   "email",
   "emailDomain",
+  "recall",
   "workerVersion",
   "previousWorkerVersion",
 ] as const;
@@ -389,6 +398,12 @@ export const HELP = `Usage: pnpm oa:setup [options]
                 on free; on unknown, saved state decides. --browser forces it on
                 (warns on free), --no-browser off. A deploy never drops a live
                 BROWSER without --no-browser. --check/--json report browser.
+  --recall | --no-recall  Recall by meaning: a Vectorize index (<name>-recall-eg2-256) and the
+                AI and RECALL_INDEX bindings. On by default, also with --upgrade (the one
+                resource --upgrade creates). If the token lacks Vectorize permission or
+                creation fails, recall stays off and setup goes on. --no-recall opts out
+                (saved; --recall turns it back on). A deploy never drops a live AI or
+                RECALL_INDEX binding without --no-recall.
   --solo | --team  "Just you, or a team?" Solo sends no email. Required with --json,
                 --yes or --ci when no choice is saved (action_required otherwise).
                 Team turns on the email step: invites via Cloudflare Email Sending

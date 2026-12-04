@@ -951,7 +951,7 @@ describe("comments: actions", () => {
     expect(within(c).getAllByText("Whole page").length).toBeGreaterThan(0);
   });
 
-  it("#2118: the composer card shows its hint and Comment button before focus", async () => {
+  it("#2118: the person composer shows Record and Comment on the same row before focus", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     expect(
@@ -959,8 +959,9 @@ describe("comments: actions", () => {
     ).toBeInTheDocument();
     const btn = within(c).getByRole("button", { name: "Comment" });
     expect(btn).toBeDisabled();
-    expect(c.querySelector("[data-send-hint]")?.textContent).toMatch(
-      /(⌘|Ctrl) Enter to send/,
+    expect(c.querySelector("[data-send-hint]")).toBeNull();
+    expect(btn.parentElement).toContainElement(
+      within(c).getByRole("checkbox", { name: "Record as a decision" }),
     );
   });
 
@@ -1239,6 +1240,55 @@ describe("comments: actions", () => {
     ).toBeInTheDocument();
   });
 
+  it("places Edit/Delete and the Delete confirmation directly below the header, above the body (#3532)", async () => {
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await openReplied(c);
+
+    for (const [text, prompt] of [
+      [
+        "Can we tighten this headline?",
+        "Delete this thread? Its replies go too.",
+      ],
+      ["Agreed, shorter is better.", "Delete this reply?"],
+    ] as const) {
+      const bodyEl = await within(c).findByText(text);
+      const row = bodyEl.closest("li") as HTMLElement;
+      const header = row.querySelector("[data-header-stage]") as HTMLElement;
+      expect(header).toBeTruthy();
+
+      fireEvent.click(
+        within(row).getByRole("button", { name: "Comment actions" }),
+      );
+      const deleteBtn = within(row).getByRole("button", { name: "Delete" });
+      expect(
+        header.compareDocumentPosition(deleteBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        deleteBtn.compareDocumentPosition(bodyEl) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      fireEvent.click(deleteBtn);
+      const dialog = within(row).getByRole("alertdialog", { name: "Delete" });
+      expect(within(dialog).getByText(prompt)).toBeInTheDocument();
+      expect(
+        header.compareDocumentPosition(dialog) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        dialog.compareDocumentPosition(bodyEl) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+      expect(
+        within(row).queryByRole("alertdialog", { name: "Delete" }),
+      ).toBeNull();
+    }
+  });
+
   it("P2: opening the column fetches no agents; focusing a composer fetches once", async () => {
     const agentCalls: string[] = [];
     server.use(
@@ -1311,6 +1361,7 @@ describe("comments: actions", () => {
     expect(tabs.map((t) => t.textContent?.replace(/\d+$/, ""))).toEqual([
       "Comments",
       "Decisions",
+      "Chat",
       "Versions",
       "Share",
       "Details",
@@ -1332,8 +1383,10 @@ describe("comments: actions", () => {
     const row = screen.getByRole("button", { name: "Comment" })
       .parentElement as HTMLElement;
     const names = [...row.querySelectorAll("button")].map((b) => b.textContent);
-    expect(names).toEqual(["Cancel", "Comment"]);
-    expect(row.className).toContain("ml-auto");
+    expect(names.slice(-2)).toEqual(["Cancel", "Comment"]);
+    expect(
+      within(row).getByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Comment" }).className).toContain(
       "--oa-accent",
     );

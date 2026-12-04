@@ -11,6 +11,7 @@ import {
   linkedLiveNamespace,
   movedName,
   REACH_OLD_DAEMON,
+  ReplaceKeySchema,
   reachNamespacesOf,
   reachProposedText,
   receiptText,
@@ -20,6 +21,7 @@ import {
   selfText,
   statusLabelTooLong,
   statusSetText,
+  suggestNames,
   unfollowText,
 } from "@oa/bus-ipc";
 
@@ -37,7 +39,16 @@ export const TOOLS = [
     name: "list_agents",
     description:
       "List the agents you can message, in your Open Artifacts bus namespace and linked ones.",
-    inputSchema: none,
+    inputSchema: {
+      type: "object",
+      properties: {
+        all: {
+          type: "boolean",
+          description: "true lists away agents too",
+        },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: "send_message",
@@ -51,6 +62,12 @@ export const TOOLS = [
           type: "string",
           description:
             "The recipient's namespace, when the target name exists in several: a global agent's, or a linked project's.",
+        },
+        replace_key: {
+          type: "string",
+          maxLength: 64,
+          description:
+            "Optional key (1-64 chars: letters, digits, . _ : / -). Supersedes any earlier undelivered message from you to the same recipient with the same key.",
         },
       },
       required: ["to", "text"],
@@ -96,27 +113,32 @@ export const TOOLS = [
   {
     name: "follow",
     description:
-      "Follow an Open Artifacts artifact, by id or link, to get a notice when it changes.",
+      "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
     inputSchema: {
       type: "object",
-      properties: { artifact: { type: "string" } },
-      required: ["artifact"],
+      properties: {
+        artifact: { type: "string" },
+        target: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "unfollow",
-    description: "Stop following an artifact, by id or link.",
+    description:
+      "Stop following an artifact, GitHub PR, or repo releases (id or link).",
     inputSchema: {
       type: "object",
-      properties: { artifact: { type: "string" } },
-      required: ["artifact"],
+      properties: {
+        artifact: { type: "string" },
+        target: { type: "string" },
+      },
       additionalProperties: false,
     },
   },
   {
     name: "following",
-    description: "List the artifacts you follow.",
+    description: "List the artifacts and GitHub PRs or repos you follow.",
     inputSchema: none,
   },
   {
@@ -204,7 +226,7 @@ async function run(
       const r = await request({ type: "list" });
       if (r.type !== "roster") return failed(r);
       const now = Date.now();
-      return text(rosterText(r.agents, now));
+      return text(rosterText(r.agents, now, args.all === true));
     }
     if (name === "send_message") {
       const to = String(args.to ?? "");
@@ -214,11 +236,24 @@ async function run(
         typeof args.to_namespace === "string" && args.to_namespace
           ? args.to_namespace
           : undefined;
+      let replaceKey: string | undefined;
+      if (args.replace_key !== undefined && args.replace_key !== "") {
+        if (
+          typeof args.replace_key !== "string" ||
+          !ReplaceKeySchema.safeParse(args.replace_key).success
+        )
+          return text(
+            "oa-bus: replace_key: use 1 to 64 letters, digits, or . _ : / -",
+            true,
+          );
+        replaceKey = args.replace_key;
+      }
       const r = await request({
         type: "send",
         to,
         body,
         ...(namespace ? { namespace } : {}),
+        ...(replaceKey ? { replace_key: replaceKey } : {}),
       });
       if (r.type !== "receipt") return failed(r);
       // The daemon's copy for a send it gave up on (C16): verbatim, not an error.
@@ -233,8 +268,12 @@ async function run(
         (r.reason === "closed" || r.reason === "revoked") && !namespace
           ? await linkedLive(to, request)
           : undefined;
+      const suggestions =
+        r.reason === "unknown_agent"
+          ? await suggestAgents(to, namespace, request)
+          : undefined;
       return text(
-        receiptText(r, to, n, excerptOf(body), moved, linked),
+        receiptText(r, to, n, excerptOf(body), moved, linked, suggestions),
         r.state === "refused" || r.state === "expired",
       );
     }
@@ -313,10 +352,16 @@ async function followTool(
   args: Record<string, unknown>,
   request: Request,
 ): Promise<ToolResult> {
-  const artifact =
-    typeof args.artifact === "string" ? args.artifact.trim() : "";
+  const raw =
+    typeof args.target === "string" && args.target.trim()
+      ? args.target
+      : args.artifact;
+  const artifact = typeof raw === "string" ? raw.trim() : "";
   if (name !== "following" && !artifact)
-    return text("oa-bus: artifact is required (an id or a link)", true);
+    return text(
+      "oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)",
+      true,
+    );
   const r =
     name === "following"
       ? await request({ type: "following" })
@@ -407,6 +452,22 @@ async function linkedLive(
     const r = await request({ type: "list" });
     if (r.type !== "roster") return undefined;
     return linkedLiveNamespace(name, r.agents);
+  } catch {
+    return undefined;
+  }
+}
+
+/** #3539: close active-agent name suggestions for an unknown_agent refusal; undefined when none or roster unavailable. */
+async function suggestAgents(
+  name: string,
+  namespace: string | undefined,
+  request: Request,
+): Promise<string[] | undefined> {
+  try {
+    const r = await request({ type: "list" });
+    if (r.type !== "roster") return undefined;
+    const hints = suggestNames(name, r.agents, namespace);
+    return hints.length > 0 ? hints : undefined;
   } catch {
     return undefined;
   }

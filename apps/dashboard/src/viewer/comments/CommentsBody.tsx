@@ -6,11 +6,12 @@ import {
   type Comment as CommentT,
   type CommentThread,
   MENTIONS_MAX,
+  type MentionCandidate,
   viewerPath,
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, FileText } from "lucide-react";
+import { Check, FileText, Mail } from "lucide-react";
 import {
   createContext,
   useContext,
@@ -29,20 +30,24 @@ import {
   TooManyMentions,
   useArtifactAgents,
   useCommentErrorCtx,
+  useCommentNotice,
   useCreateThread,
   useDeleteComment,
   useEditComment,
+  useRecordComment,
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
+import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
+import { firstName } from "../../foryou/held";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
 import { useActionRowSlot } from "./actionRow";
 import {
   AskBlock,
-  AskFrom,
+  AskHeader,
   actor,
   asksForMe,
   atomicBackspace,
@@ -59,8 +64,10 @@ import {
   newProblems,
   nextAskFor,
   removeMention,
-  showsAskBody,
+  unmatchedMentions,
+  unmatchedMessage,
 } from "./asks";
+import { ChatPanel } from "./ChatPanel";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   focusRow,
@@ -79,8 +86,10 @@ import {
   useLostPost,
 } from "./lostPosts";
 import { MentionMirror } from "./MentionMirror";
-import { pinChanged } from "./model";
+import { htmlPinNumbers, pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
+import { NotifyChip, usePageAgentChip } from "./notifyChip";
+import { PersonAskForm } from "./PersonAskForm";
 import {
   isPersonKey,
   mentionsWithPeople,
@@ -101,9 +110,15 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
+import { signInHref } from "./signInHref";
 import { ThreadAgents } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
-import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
+import {
+  type CommentsApi,
+  type Lost,
+  MODAL_OR_FIELD,
+  useCommentsApi,
+} from "./useComments";
 import {
   fieldCap,
   keyboardInset,
@@ -158,6 +173,56 @@ function Tools({ api }: { api: CommentsApi }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** Start pin mode from the viewer, with or without focus inside the frame. */
+export function HtmlCommentButton() {
+  const api = useCommentsApi();
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if (
+        e.key.toLowerCase() !== "c" ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey ||
+        e.repeat ||
+        e.isComposing ||
+        e.defaultPrevented
+      )
+        return;
+      if (
+        e
+          .composedPath()
+          .some(
+            (t) =>
+              t instanceof HTMLElement &&
+              (t.isContentEditable || t.closest(MODAL_OR_FIELD)),
+          )
+      )
+        return;
+      if (document.querySelector('[aria-modal="true"], [role="alertdialog"]'))
+        return;
+      e.preventDefault();
+      button.current?.click();
+    };
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, []);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      aria-label="Comment on an element"
+      aria-keyshortcuts="C"
+      title="Comment (C)"
+      className="absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 rounded-full shadow-md"
+      onClick={() => api.setMode("pin")}
+    >
+      Comment
+    </Button>
   );
 }
 
@@ -227,9 +292,7 @@ function SignInLink({ box = false }: { box?: boolean }) {
           ? `${TXT} flex min-h-9 w-full items-center justify-center rounded-md border border-[var(--oa-border)] px-3 text-[var(--oa-accent-fg)] underline focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]`
           : `${TXT} text-[var(--oa-accent-fg)] underline`
       }
-      href={`/sign-in?next=${encodeURIComponent(
-        `${window.location.pathname}${window.location.search}`,
-      )}`}
+      href={signInHref()}
       target={isEmbed() ? "_blank" : undefined}
       rel="noopener noreferrer"
     >
@@ -276,22 +339,50 @@ function QuoteBar({
 }
 
 /**
- * #2234: the outlined field. One line when empty, then it grows a line at a
- * time up to ~10 lines (240px; ~6 on a phone) and scrolls inside its own edge.
+ * #2234: the outlined field. Two lines when empty, then it grows a line at a
+ * time up to ten lines and scrolls inside its own edge: 10 x 21px of text
+ * (210px) at the body font, 10 x 24px (240px) at the phone's 16px. Both caps
+ * are `min` with 40% of the visible height, so the phone keyboard shrinks them.
+ * The lines are `em`, so the cap follows the font the field actually renders in.
  */
 export const FIELD =
-  "min-h-[42px] max-h-[min(9rem,calc(var(--oa-vvh,1svh)*40))] md:max-h-[min(15rem,calc(var(--oa-vvh,1svh)*40))] resize-none overflow-y-auto border-input bg-card px-2.5 py-2 leading-[1.45] focus-visible:border-ring focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-[599px]:text-[16px] [@media(pointer:coarse)]:text-[16px]";
-export const FIELD_MAX = 240;
-export const FIELD_MAX_PHONE = 144;
+  "min-h-[calc(3em_+_18px)] max-h-[min(calc(15em_+_18px),calc(var(--oa-vvh,1svh)*40))] resize-none overflow-y-auto border-input bg-card px-2.5 py-2 leading-[1.5] focus-visible:border-ring focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-[599px]:text-[16px] [@media(pointer:coarse)]:text-[16px]";
+/** The field's own chrome: 8px of padding top and bottom, and a 1px border each. */
+export const FIELD_CHROME = 18;
+/** One line at the body font (14px, 1.5) and at the phone font (16px, 1.5). */
+export const FIELD_LINE = 21;
+export const FIELD_LINE_PHONE = 24;
+/** Two lines when empty, ten before it scrolls (#2234). */
+export const FIELD_MIN_LINES = 2;
+export const FIELD_MAX_LINES = 10;
+/** 228px: 210px of text plus the chrome. 258px on the phone font. */
+export const FIELD_MAX = FIELD_MAX_LINES * FIELD_LINE + FIELD_CHROME;
+export const FIELD_MAX_PHONE =
+  FIELD_MAX_LINES * FIELD_LINE_PHONE + FIELD_CHROME;
+
+/**
+ * The cap the field's own CSS gives it, in px: `max-height` is written in `em`
+ * at the field's line-height, so it follows whatever font the field really got
+ * (16px on a coarse pointer, 14px elsewhere). Reading it from the element keeps
+ * this fallback in step with that rule instead of re-deciding the font by
+ * width — an iPad is coarse and wider than 767px, and guessed 228px there
+ * (8.75 lines) while rendering at 16px.
+ */
+export function cssCap(el: HTMLElement, win = window): number {
+  const own = Number.parseFloat(getComputedStyle(el).maxHeight);
+  if (Number.isFinite(own) && own > 0) return own;
+  // No usable max-height (an old stylesheet): fall back to the width guess.
+  const phone = win.matchMedia?.("(max-width: 767px)").matches === true;
+  return phone ? FIELD_MAX_PHONE : FIELD_MAX;
+}
 
 /** Fallback for browsers without `field-sizing: content`: size to the text, capped. */
 export function growField(el: HTMLTextAreaElement | null) {
   if (!el) return;
   if (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content"))
     return;
-  const phone = !!window.matchMedia?.("(max-width: 767px)").matches;
   // #2239: 40% of what is visible, so the iOS keyboard counts.
-  const max = fieldCap(phone ? FIELD_MAX_PHONE : FIELD_MAX);
+  const max = fieldCap(cssCap(el));
   // Measuring with height:auto shortens the list and clamps the scroller:
   // put its scrollTop back.
   const box = scrollerOf(el);
@@ -426,8 +517,89 @@ function LostDrafts({ api }: { api: CommentsApi }) {
   );
 }
 
+/** #3432: true when a thread has any other human participant (author or mentioned person). */
+function threadHasOtherPeople(t: CommentThread): boolean {
+  const isOther = (a: CommentAuthor) =>
+    a.kind === "user" && !a.me && Boolean(a.id);
+  return t.comments.some(
+    (c) => isOther(c.author) || (c.people ?? []).some(isOther),
+  );
+}
+
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
-function Composer({
+function Composer(props: React.ComponentProps<typeof CommentComposer>) {
+  const api = useCommentsApi();
+  const [ask, setAsk] = useState(false);
+  const [record, setRecord] = useState(false);
+  if (
+    !props.pictures ||
+    !api.canComment ||
+    api.outsider ||
+    api.guest ||
+    api.capped
+  )
+    return <CommentComposer {...props} />;
+  return (
+    <div className="person-composer">
+      {api.canAsk && !api.pinFormat && (
+        <fieldset aria-label="Post type" className="composer-modes">
+          <button
+            type="button"
+            aria-label="Comment mode"
+            aria-pressed={!ask}
+            onClick={() => setAsk(false)}
+          >
+            Comment
+          </button>
+          <button type="button" aria-pressed={ask} onClick={() => setAsk(true)}>
+            Ask
+          </button>
+        </fieldset>
+      )}
+      {ask && (
+        <PersonAskForm
+          id={api.artifactId}
+          threadId={props.mentionThreadId}
+          submit={async (question, personAsk) => {
+            await props.onSubmit(question, { mentions: [], personAsk });
+            setAsk(false);
+          }}
+        />
+      )}
+      <div hidden={ask}>
+        <CommentComposer
+          {...props}
+          float={props.float && !ask}
+          instant={props.instant && !record}
+          personal
+          requireText={record}
+          extra={
+            <>
+              {props.extra}
+              <label className="record-control flex items-center gap-1 text-xs">
+                <input
+                  type="checkbox"
+                  checked={record}
+                  onChange={(e) => setRecord(e.target.checked)}
+                />
+                Record as a decision
+              </label>
+            </>
+          }
+          onSubmit={async (body, extras) => {
+            await props.onSubmit(body, {
+              ...extras,
+              ...(record ? { recordDecision: true as const } : {}),
+            });
+            setRecord(false);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function CommentComposer({
   placeholder,
   mentionPlaceholder,
   label,
@@ -457,9 +629,16 @@ function Composer({
   onLost,
   collapse = false,
   pictures = false,
+  personal = false,
+  requireText = false,
+  mentionThreadId,
 }: {
+  /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
+  mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
+  personal?: boolean;
+  requireText?: boolean;
   /**
    * #2486: an empty box is one line (the field alone) until it is focused,
    * and goes back to one line when focus leaves it still empty.
@@ -490,8 +669,17 @@ function Composer({
   float?: boolean;
   /** The new-comment layout: Cancel and the accent submit at the right. */
   buttonsRight?: boolean;
-  /** Shown at the left of the button row (a guest's Sign in link). */
-  lead?: React.ReactNode;
+  /**
+   * Shown at the left of the button row (a guest's Sign in link). A function
+   * is told whether an agent is @mentioned in the box (people don't count).
+   */
+  lead?:
+    | React.ReactNode
+    | ((s: {
+        agentMentioned: boolean;
+        /** #3610: pictures and no text: the server notifies no page agent for it. */
+        picturesOnly: boolean;
+      }) => React.ReactNode);
   /** Called when the box gains or loses text the reader typed. */
   onDirty?: (dirty: boolean, unmounting?: boolean) => void;
   placeholder: string;
@@ -569,7 +757,9 @@ function Composer({
     };
   }, []);
   const [busy, setBusy] = useState(false);
+  const [waitingSubmit, setWaitingSubmit] = useState(false);
   const once = useRef(false);
+  const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [menuOff, setMenuOff] = useState(false);
@@ -586,57 +776,121 @@ function Composer({
     mentionable && wantAgents && api.canMention && api.canComment,
   );
   const agents = agentsQ.data;
+  const agentsNotFound =
+    agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404;
   // #1711: in the short pin sheet the sheet's own outlet takes the row, so it
   // stays at the sheet's bottom for a long thread too. The outlet carries the
   // surface, the padding and the safe-area inset; the card keeps it elsewhere.
   const slot = useActionRowSlot(float && open);
   const retryAgents = () => {
     if (!wantAgents) setWantAgents(true);
-    if (
-      agentsQ.isError &&
-      !agentsQ.isFetching &&
-      !(agentsQ.error instanceof ApiClientError && agentsQ.error.status === 404)
-    )
+    if (agentsQ.isError && !agentsQ.isFetching && !agentsNotFound)
       void agentsQ.refetch();
   };
-  // People join the agents in one list. The server
-  // answers only for the owner and editors (everyone else gets none).
+  // #3376: people and agents share one list for any member who can comment.
   const peopleOn = mentionable && api.canMention && api.canComment;
-  const [picked, setPicked] = useState<CommentAuthor[]>([]);
+  const mentionOk = peopleOn;
+  const hasAt = /(^|\s)@/.test(text);
+  // #2306: never resolve against a missing list. While it loads, Send waits;
+  // after a failure, the first Send retries once and warns if it still fails.
+  const checking = mentionOk && hasAt && agentsQ.isFetching && !agents;
+  const [listFailed, setListFailed] = useState(false);
+  useEffect(() => {
+    if (agents) setListFailed(false);
+  }, [agents]);
+  const [picked, setPicked] = useState<MentionCandidate[]>([]);
+  const [shareConfirm, setShareConfirm] = useState(false);
   const query =
     agents?.length || peopleOn ? mentionQuery(text.slice(0, caret)) : null;
-  const candidates = useMentionCandidates(
-    api.artifactId,
-    peopleOn && !menuOff ? query : null,
-    peopleOn,
-  );
+  const { items: candidates, settled: candidatesSettled } =
+    useMentionCandidates(
+      api.artifactId,
+      peopleOn && !menuOff ? query : null,
+      peopleOn,
+      mentionThreadId,
+    );
   // The agents and the picked people: what the @names in the text can mean.
   const pool = useMemo(
     () => [...(agents ?? []), ...picked.map(personAsAgent)],
     [agents, picked],
   );
+  const unmatched = useMemo(
+    () => (mentionOk && agents ? unmatchedMentions(text, pool) : []),
+    [mentionOk, agents, text, pool],
+  );
+  // #3479: whenever the @ picker opens or reopens in this composer, bypass the
+  // 30s cache and fetch a fresh roster before offering agent rows, so a session
+  // that just exited cannot reappear from stale cached data.
+  const pickerWanted =
+    peopleOn && query !== null && !menuOff && matchAgents(pool, query) !== null;
+  const [wasPickerWanted, setWasPickerWanted] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [settledNonce, setSettledNonce] = useState(0);
+  if (pickerWanted !== wasPickerWanted) {
+    setWasPickerWanted(pickerWanted);
+    if (pickerWanted && !agentsNotFound) {
+      if (!wantAgents) setWantAgents(true);
+      if (agentsQ.data !== undefined || agentsQ.isError) {
+        setRefreshNonce((n) => n + 1);
+      }
+    }
+  }
+  const refetchAgentsRef = useRef(agentsQ.refetch);
+  refetchAgentsRef.current = agentsQ.refetch;
+  useEffect(() => {
+    if (refreshNonce === 0) return;
+    const n = refreshNonce;
+    void refetchAgentsRef.current().finally(() => {
+      if (mounted.current) setSettledNonce((s) => (s < n ? n : s));
+    });
+  }, [refreshNonce]);
+  const waitingForFreshAgents = refreshNonce !== settledNonce;
+  const pickerAgents =
+    waitingForFreshAgents || agentsQ.isError ? [] : (agents ?? []);
   const mentionedNow = mentionedKeys(text, pool);
+  const unreadablePicked = picked.filter(
+    (p) => p.canRead === false && mentionedNow.includes(personAsAgent(p).key),
+  );
+  const invitedPicked = picked.filter(
+    (p) => p.invited === true && mentionedNow.includes(personAsAgent(p).key),
+  );
+  const unreadableNonInvited = unreadablePicked.filter((p) => !p.invited);
   const atCap = mentionedNow.length >= MENTIONS_MAX;
   const found = (() => {
     if (query === null || menuOff) return null;
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
     const list = [
-      ...(matchAgents(agents ?? [], query) ?? []),
+      ...(matchAgents(pickerAgents, query) ?? []),
       ...candidates
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
     ];
-    return list.length > 0 || agents?.length ? list : null;
+    if (list.length > 0) return list;
+    // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
+    if (
+      query.trim() !== "" &&
+      !waitingForFreshAgents &&
+      (!peopleOn || candidatesSettled)
+    )
+      return list;
+    return pickerAgents.length ? list : null;
   })();
   const matches = found ?? [];
   const menuOpen = matches.length > 0;
+  // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
+  // menu footer offers "N agents not named yet · Name them".
+  const busAgents = useBusAgents(canMention && Boolean(found));
+  const unnamedCount = (busAgents.data?.agents ?? []).filter(
+    (a) => a.state === "live" && a.unnamed === true && !a.role,
+  ).length;
   // #2577: the active row is never an agent whose person turned asking off (a reset to 0 lands on the first pickable row).
   const firstOk = matches.findIndex((a) => a.askState !== "off");
   const activeIdx =
     matches[activeOpt]?.askState === "off" ? Math.max(firstOk, 0) : activeOpt;
   const pickedAt = useRef<number | null>(null);
   const pick = (a: ArtifactAgent) => {
+    if (waitingSubmit) return;
     // #2577: its person turned asking off; a mention would be refused.
     if (a.askState === "off") return;
     // Over the cap nothing more is added (the note under the list says so).
@@ -648,7 +902,9 @@ function Composer({
           cur.some((p) => personAsAgent(p).key === a.key) ? cur : [...cur, who],
         );
     }
-    const before = text.slice(0, caret).replace(/@[\w .-]{0,40}$/, "");
+    const before = text
+      .slice(0, caret)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
     setText(`${before}@${a.name} ${text.slice(caret)}`);
     const at = before.length + a.name.length + 2;
     setCaret(at);
@@ -656,6 +912,36 @@ function Composer({
     setActiveOpt(0);
     pickedAt.current = at;
   };
+  const mentionOwner = (owner: string) => {
+    if (waitingSubmit) return;
+    const before = text
+      .slice(0, caret)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
+    setText(`${before}@${owner} ${text.slice(caret)}`);
+    const at = before.length + owner.length + 2;
+    setCaret(at);
+    setMenuOff(false);
+    setActiveOpt(0);
+    pickedAt.current = at;
+  };
+  // #2577 gap 2: owners whose agent will hold the mention until allowed.
+  const heldOwners = useMemo(() => {
+    const keys = new Set(mentionedKeys(text, pool));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const a of pool) {
+      if (
+        keys.has(a.key) &&
+        a.owner &&
+        a.askState === "held" &&
+        !seen.has(a.owner)
+      ) {
+        seen.add(a.owner);
+        out.push(a.owner);
+      }
+    }
+    return out;
+  }, [text, pool]);
   // Put the caret after the picked name in the same commit as the new text. A
   // frame later is too late: keys typed in between land before it (#1795).
   useLayoutEffect(() => {
@@ -712,7 +998,9 @@ function Composer({
   const needWords =
     withPictures && mentionedKeys(body, pool).length > 0 && words.trim() === "";
   const canSend = withPictures
-    ? (body !== "" || pics.refs.length > 0) && pics.ready && !needWords
+    ? (body !== "" || (!requireText && pics.refs.length > 0)) &&
+      pics.ready &&
+      !needWords
     : body !== "";
   // Words in the box, or an edit in progress: a live swap must not drop them.
   const composing = body !== "" || initial !== "";
@@ -723,13 +1011,35 @@ function Composer({
     onDirty?.(body !== "");
     return () => onDirty?.(false, true);
   }, [body, onDirty]);
-  const go = async () => {
+  const submitNow = async (sharePeople?: "commenter" | "viewer") => {
     if (!canSend || once.current) return;
+    setShareConfirm(false);
     once.current = true;
+    const rawAtSubmit = text;
+    const epoch = cancelEpoch.current;
+    let handedOff = false;
     setError(null);
     try {
+      let list = agents;
+      if (mentionOk && /(^|\s)@/.test(body) && !list && !listFailed) {
+        if (!agentsNotFound) {
+          setWaitingSubmit(true);
+          if (!wantAgents) setWantAgents(true);
+          list = (await agentsQ.refetch({ cancelRefetch: false })).data;
+        }
+        if (!mounted.current || cancelEpoch.current !== epoch) return;
+        if (!list) {
+          setListFailed(true);
+          return;
+        }
+        setWaitingSubmit(false);
+      }
       // Only agents whose @name is still in the text are mentioned.
-      const keys = mentionedKeys(body, pool);
+      const sendPool =
+        list === agents
+          ? pool
+          : [...(list ?? []), ...picked.map(personAsAgent)];
+      const keys = mentionedKeys(body, sendPool);
       if (keys.length > MENTIONS_MAX) throw new TooManyMentions();
       const mentions = keys
         .filter((k) => !isPersonKey(k))
@@ -740,8 +1050,10 @@ function Composer({
       if (instant) {
         // Clear now; the empty box is what stops a double submit, so the next
         // post can start while this one is on its way.
-        setText("");
+        setText((cur) => (cur === rawAtSubmit ? "" : cur));
+        setListFailed(false);
         setBusy(false);
+        handedOff = true;
         setTimeout(() => {
           once.current = false;
         }, 0);
@@ -750,6 +1062,7 @@ function Composer({
           await onSubmit(body, {
             mentions,
             ...(people.length ? { people } : {}),
+            ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
         } catch (e) {
@@ -766,19 +1079,30 @@ function Composer({
       await onSubmit(body, {
         mentions,
         ...(people.length ? { people } : {}),
+        ...(sharePeople ? { sharePeople } : {}),
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
-      setText("");
+      setText((cur) => (cur === rawAtSubmit ? "" : cur));
+      setListFailed(false);
       if (withPictures) pics.take();
       if (!alwaysOpen) setOpen(false);
     } catch (e) {
       setError(e);
     } finally {
-      if (!instant) {
+      setWaitingSubmit(false);
+      if (!handedOff) {
         once.current = false;
         setBusy(false);
       }
     }
+  };
+  const go = async () => {
+    if (!canSend || once.current) return;
+    if (api.canShare && unreadablePicked.length > 0 && !shareConfirm) {
+      setShareConfirm(true);
+      return;
+    }
+    await submitNow();
   };
   // Words, an error or a seed keep the box grown.
   const shut =
@@ -799,8 +1123,12 @@ function Composer({
     return () => el.removeEventListener("focusout", out);
   }, [collapse]);
   const cancel = () => {
+    cancelEpoch.current++;
+    setWaitingSubmit(false);
     setText(initial);
     setError(null);
+    setListFailed(false);
+    setShareConfirm(false);
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
   };
@@ -808,7 +1136,7 @@ function Composer({
     // biome-ignore lint/a11y/noStaticElementInteractions: #2508 drop target; the picture button is the keyboard way in.
     <div
       className={
-        card && !shut
+        card && !shut && !personal
           ? `flex flex-col gap-2 rounded-lg bg-card p-3${flat ? "" : " border border-input"}`
           : "flex flex-col gap-2"
       }
@@ -865,6 +1193,7 @@ function Composer({
               : placeholder
           }
           value={text}
+          readOnly={waitingSubmit}
           maxLength={COMMENT_BODY_MAX}
           rows={1}
           data-oa-field=""
@@ -872,6 +1201,7 @@ function Composer({
           onPaste={
             attach
               ? (e) => {
+                  if (waitingSubmit) return;
                   const f = filesOf(e.clipboardData);
                   if (!f.length) return;
                   e.preventDefault();
@@ -885,12 +1215,16 @@ function Composer({
             retryAgents();
           }}
           onChange={(e) => {
+            if (waitingSubmit) return;
             setText(e.target.value);
             setCaret(e.target.selectionStart);
             setMenuOff(false);
+            setShareConfirm(false);
             setActiveOpt(0);
           }}
-          aria-describedby={card && !coarse && !shut ? hintId : undefined}
+          aria-describedby={
+            card && !personal && !coarse && !shut ? hintId : undefined
+          }
           aria-controls={menuOpen ? menuId : undefined}
           aria-activedescendant={
             menuOpen ? `${menuId}-${activeIdx}` : undefined
@@ -899,6 +1233,7 @@ function Composer({
           onKeyDown={(e) => {
             if (
               e.key === "Backspace" &&
+              !waitingSubmit &&
               !e.nativeEvent.isComposing &&
               !e.shiftKey &&
               !e.metaKey &&
@@ -998,9 +1333,13 @@ function Composer({
         <MentionMenu
           id={menuId}
           matches={matches}
-          all={agents}
+          all={pickerAgents}
           active={activeIdx}
+          query={query ?? ""}
           onPick={pick}
+          onMentionOwner={mentionOwner}
+          unnamedCount={unnamedCount}
+          anchorRef={ref}
         />
       )}
       {found && atCap && (
@@ -1013,9 +1352,125 @@ function Composer({
         <MentionChips
           text={text}
           agents={pool}
-          onRemove={(a) => setText((t) => removeMention(t, a.name, pool))}
+          onRemove={(a) => {
+            if (waitingSubmit) return;
+            setShareConfirm(false);
+            setText((t) => removeMention(t, a.name, pool));
+          }}
         />
       )}
+      {heldOwners.length > 0 && (
+        <p
+          role="status"
+          data-held-hint=""
+          className={`m-0 ${TXT} text-muted-foreground`}
+        >
+          {heldOwners
+            .map((owner) => `${owner}'s agent answers once ${owner} allows it.`)
+            .join(" ")}
+        </p>
+      )}
+      {invitedPicked.length > 0 &&
+        (() => {
+          const readable = invitedPicked.filter((p) => p.canRead !== false);
+          const unreadable = invitedPicked.filter((p) => p.canRead === false);
+          const readNames = readable.map((p) => p.name).join(", ");
+          const unreadNames = unreadable.map((p) => p.name).join(", ");
+          return (
+            <p
+              role="status"
+              data-invited-note=""
+              className={`m-0 flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 ${TXT} text-muted-foreground`}
+            >
+              <Mail aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+              <span className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]">
+                {readable.length > 0 && (
+                  <span>
+                    {readNames} {readable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in yet. They'll get this by email and can read it
+                    once they sign in.
+                  </span>
+                )}
+                {unreadable.length > 0 && (
+                  <span>
+                    {unreadNames} {unreadable.length > 1 ? "haven't" : "hasn't"}{" "}
+                    signed in and can't open this page.{" "}
+                    {!api.canShare ? (
+                      "Ask the owner to share it."
+                    ) : shareConfirm ? (
+                      "Share it so they get this by email."
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-[var(--oa-accent-fg)] underline underline-offset-2 hover:opacity-80"
+                          onClick={() => setShareConfirm(true)}
+                        >
+                          Share it
+                        </button>{" "}
+                        so they get this by email.
+                      </>
+                    )}
+                  </span>
+                )}
+              </span>
+            </p>
+          );
+        })()}
+      {!api.canShare && unreadableNonInvited.length > 0 && (
+        <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
+          {unreadableNonInvited.map((p) => p.name).join(", ")} can't see this
+          page. Ask the owner to share it.
+        </p>
+      )}
+      {shareConfirm && api.canShare && unreadablePicked.length > 0 && (
+        <section
+          aria-label="Share before commenting"
+          className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-2.5"
+        >
+          <p className={`m-0 font-medium ${TXT}`}>
+            Share with {unreadablePicked.map((p) => p.name).join(", ")}?
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="xs"
+              className="bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]"
+              disabled={busy}
+              onClick={() => void submitNow("commenter")}
+            >
+              Share as commenter
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void submitNow("viewer")}
+            >
+              Share as viewer
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void submitNow(undefined)}
+            >
+              Mention without sharing
+            </Button>
+          </div>
+        </section>
+      )}
+      {mentionOk &&
+        (unmatched.length > 0 || (listFailed && hasAt && !agents)) && (
+          <p
+            role="status"
+            data-unmatched-mention=""
+            className={`m-0 ${TXT} text-muted-foreground`}
+          >
+            {unmatched.length > 0
+              ? unmatchedMessage(unmatched)
+              : "Couldn't check who's on this page, so @names won't notify anyone. Send again to post anyway."}
+          </p>
+        )}
       {error != null && (
         <p role="alert" className={`${TXT} text-destructive`}>
           {commentError(error, capped, errCtx)}
@@ -1033,50 +1488,66 @@ function Composer({
           // Portaled into the sheet's outlet, the row keeps its layout and
           // drops its own surface: the outlet is the surface (#1711).
           const surface = slot ? "" : actions;
-          const row = buttonsRight ? (
-            <div
-              data-oa-actions=""
-              className={`flex flex-col gap-2 ${surface}`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                {attach && <AttachButton d={pics} />}
-                {lead}
-                {attach && <UploadStatus d={pics} />}
-                {card && !(attach && pics.uploading > 0) && (
-                  <SendHint id={hintId} />
-                )}
-                <div className="ml-auto flex items-center gap-2">
-                  {extra}
-                  {cancelBtn}
-                  <Button
-                    size="xs"
-                    className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy}
-                    onClick={() => void go()}
+          const row =
+            buttonsRight || personal ? (
+              <div
+                data-oa-actions=""
+                className={`flex flex-col gap-2 ${surface}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {attach && !personal && <AttachButton d={pics} />}
+                  {typeof lead === "function"
+                    ? lead({
+                        agentMentioned: mentionedNow.some(
+                          (k) => !isPersonKey(k),
+                        ),
+                        picturesOnly:
+                          text.trim() === "" && attach && pics.items.length > 0,
+                      })
+                    : lead}
+                  {attach && <UploadStatus d={pics} />}
+                  {card && !personal && !(attach && pics.uploading > 0) && (
+                    <SendHint id={hintId} />
+                  )}
+                  <div
+                    className={
+                      personal
+                        ? "personal-actions"
+                        : "ml-auto flex items-center gap-2"
+                    }
                   >
-                    {submit}
-                  </Button>
+                    {extra}
+                    {personal && attach && <AttachButton d={pics} />}
+                    {cancelBtn}
+                    <Button
+                      size="xs"
+                      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+                      disabled={!canSend || busy || waitingSubmit}
+                      onClick={() => void go()}
+                    >
+                      {checking || waitingSubmit ? "Checking names…" : submit}
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div
-              data-oa-actions=""
-              className={`flex flex-wrap items-center gap-2 ${surface}`}
-            >
-              {attach && <AttachButton d={pics} />}
-              {attach && <UploadStatus d={pics} />}
-              <Button
-                size="xs"
-                disabled={!canSend || busy}
-                onClick={() => void go()}
+            ) : (
+              <div
+                data-oa-actions=""
+                className={`flex flex-wrap items-center gap-2 ${surface}`}
               >
-                {submit}
-              </Button>
-              {extra}
-              {cancelBtn}
-            </div>
-          );
+                {attach && <AttachButton d={pics} />}
+                {attach && <UploadStatus d={pics} />}
+                <Button
+                  size="xs"
+                  disabled={!canSend || busy || waitingSubmit}
+                  onClick={() => void go()}
+                >
+                  {checking || waitingSubmit ? "Checking names…" : submit}
+                </Button>
+                {extra}
+                {cancelBtn}
+              </div>
+            );
           return slot ? createPortal(row, slot) : row;
         })()}
     </div>
@@ -1153,11 +1624,13 @@ function Who({
   at,
   edited,
   hideTime = false,
+  askedBy,
 }: {
   a: CommentAuthor;
   at: string;
   edited: boolean;
   hideTime?: boolean;
+  askedBy?: string;
 }) {
   const isAgent = a.kind === "agent";
   return (
@@ -1171,6 +1644,7 @@ function Who({
             title={hideTime ? `${a.name}, ${exactDate(at)}` : a.name}
           >
             {a.name}
+            {a.handle && ` @${a.handle}`}
           </b>
           {isAgent && (
             <span
@@ -1189,10 +1663,24 @@ function Who({
           </span>
         </p>
         {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
-        <AuthorSub a={a} />
+        <AuthorSub a={a} askedBy={askedBy} />
       </div>
     </div>
   );
+}
+
+const RATE_LIMIT_NOTICE =
+  "That's a lot of mentions. Try again in a few minutes.";
+
+/** #2577 gap 6: turns the server's generic hourly-limit notice into the named 10/hour line when an owner is known. */
+function formatCommentNotice(notice: string, c: CommentT): string {
+  if (notice !== RATE_LIMIT_NOTICE) return notice;
+  const owner = (c.mentions ?? []).find((m) => m.for)?.for;
+  if (!owner) {
+    return "You've asked other people's agents 10 times this hour. Try again in a few minutes.";
+  }
+  const name = firstName(owner);
+  return `You've asked ${name}'s agents 10 times this hour. Try again in a few minutes, or mention ${name}.`;
 }
 
 function CommentRow({
@@ -1213,9 +1701,13 @@ function CommentRow({
   replyHere: () => void;
 }) {
   const nextAsk = nextAskFor(api, thread.id);
+  const storedNotice = useCommentNotice(c.id);
+  const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
-  const del = useDeleteComment(api.artifactId, api.guest);
+  const record = useRecordComment(api.artifactId);
+  const guestShare = api.outsider && !api.guest;
+  const del = useDeleteComment(api.artifactId, api.guest, guestShare);
   const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
@@ -1233,14 +1725,11 @@ function CommentRow({
     marks && (mentioned.length > 0 || told.length > 0),
   );
   const roving = useRoving<HTMLParagraphElement>();
-  // #2486: in the compact panel an open ask's own line is the header ("X asks
-  // you · yesterday", with the face and an agent's identity line) and its text
-  // takes the full width; replies and a closed ask keep the usual header.
-  const askHead =
-    useContext(Compact) && root && !!c.ask && !c.ask.closed && mode !== "edit";
+  const askHead = !!c.ask && mode !== "edit";
   return (
     <li
       className={`flex flex-col gap-1 transition-opacity${isSending(c.id) ? " opacity-60" : ""}`}
+      data-recorded={c.recordedAt ? "" : undefined}
       data-comment={c.id}
       data-sending={isSending(c.id) ? "" : undefined}
       aria-busy={isSending(c.id) || undefined}
@@ -1252,20 +1741,14 @@ function CommentRow({
         className="flex items-start justify-between gap-2"
       >
         {askHead ? (
-          <div className="flex min-w-0 items-start gap-2" data-ask-head="">
-            <AuthorFace a={c.author} />
-            <div className="flex min-w-0 flex-col self-center">
-              <AskFrom c={c} when className="m-0 min-w-0" />
-              {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} />
-            </div>
-          </div>
+          <AskHeader c={c} />
         ) : (
           <Who
             a={c.author}
             at={c.createdAt}
             edited={c.editedAt !== null}
             hideTime={tight.stage >= 1}
+            askedBy={c.askedBy?.name}
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
@@ -1273,6 +1756,7 @@ function CommentRow({
             <DeliveryFaces
               mentions={mentioned}
               told={told}
+              requestFacts={c.requestFacts}
               createdAt={c.createdAt}
               compact={tight.stage >= 2}
             />
@@ -1292,7 +1776,7 @@ function CommentRow({
       </div>
       {/* #2118: the face hangs in its own column; the text lines up with the name. */}
       <div
-        className={`flex flex-col gap-1 ${askHead ? "" : "pl-8"}`}
+        className={`flex flex-col gap-1 ${askHead || c.recordedAt ? "" : "pl-8"}`}
         data-comment-body=""
       >
         {menu && mode === "view" && (
@@ -1309,11 +1793,41 @@ function CommentRow({
                 Edit
               </Button>
             )}
+            {c.can.edit &&
+              c.author.me &&
+              c.author.kind === "user" &&
+              c.typed &&
+              c.body &&
+              !c.ask &&
+              !c.recordedAt &&
+              !api.guest &&
+              !api.capped &&
+              !api.outsider && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={record.isPending}
+                  onClick={() =>
+                    record.mutate(
+                      { thread: thread.id, comment: c.id },
+                      { onSuccess: () => setMenu(false) },
+                    )
+                  }
+                >
+                  Record as a decision
+                </Button>
+              )}
+            {record.error && (
+              <span role="alert">
+                {commentError(record.error, api.capped, errCtx)}
+              </span>
+            )}
             {c.can.delete && (
               <Button
                 size="xs"
                 variant="outline"
                 onClick={() => {
+                  setDelError(null);
                   setMode("delete");
                   setMenu(false);
                 }}
@@ -1321,6 +1835,52 @@ function CommentRow({
                 Delete
               </Button>
             )}
+          </div>
+        )}
+        {mode === "delete" && (
+          <div
+            role="alertdialog"
+            aria-label="Delete"
+            className="flex flex-col gap-2 pb-1"
+          >
+            <p className={TXT}>
+              {root
+                ? guestShare
+                  ? "Delete this comment?"
+                  : "Delete this thread? Its replies go too."
+                : "Delete this reply?"}
+            </p>
+            {delError != null && (
+              <p role="alert" className={`${TXT} text-destructive`}>
+                {commentError(delError, api.capped, errCtx)}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                variant="destructive"
+                disabled={del.isPending}
+                onClick={() => {
+                  setDelError(null);
+                  del.mutate(
+                    { thread: thread.id, comment: c.id },
+                    { onError: setDelError, onSuccess: () => setMode("view") },
+                  );
+                }}
+              >
+                Delete
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setDelError(null);
+                  setMode("view");
+                }}
+              >
+                Keep
+              </Button>
+            </div>
           </div>
         )}
         {mode === "edit" ? (
@@ -1355,37 +1915,45 @@ function CommentRow({
               if (to) api.reveal(to.id);
             }}
             guest={api.guest}
-            from={!askHead}
-            boxed={!askHead}
+            from={false}
+            boxed={false}
             body={
-              showsAskBody(c.body, c.ask.question) ? (
-                <div
-                  className={`break-words ${CTXT}`}
-                  data-ask-body=""
-                  {...roving}
-                >
-                  <MentionedText
-                    body={c.body}
-                    mentions={mentionsWithPeople(c)}
-                    guest={api.guest}
-                    marks={marks}
-                    createdAt={c.createdAt}
-                  />
-                </div>
-              ) : undefined
+              <div className={`break-words ${CTXT}`} {...roving}>
+                <MentionedText
+                  body={c.body}
+                  mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
+                  guest={api.guest}
+                  marks={marks}
+                  createdAt={c.createdAt}
+                />
+              </div>
             }
           />
         ) : (
           <>
             {c.body !== "" && (
-              <div className={`break-words ${CTXT}`} {...roving}>
+              <div
+                className={`break-words ${CTXT} ${c.recordedAt ? "recorded-body" : ""}`}
+                {...roving}
+              >
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
                   guest={api.guest}
                   marks={marks}
                   createdAt={c.createdAt}
                 />
+              </div>
+            )}
+            {c.recordedAt && (
+              <div className="recorded-by">
+                <span>
+                  <AuthorFace a={c.author} small />
+                  <b>{c.author.me ? "You" : c.author.name}</b> decided
+                </span>
+                <span>Recorded</span>
               </div>
             )}
             <CommentPictures
@@ -1400,43 +1968,22 @@ function CommentRow({
           guest={api.guest}
           problems={api.guest ? [] : (problems ?? [])}
         />
-        {mode === "delete" && (
-          <div
-            role="alertdialog"
-            aria-label="Delete"
-            className="flex flex-col gap-2"
-          >
-            <p className={TXT}>
-              {root
-                ? "Delete this thread? Its replies go too."
-                : "Delete this reply?"}
-            </p>
-            {delError != null && (
-              <p role="alert" className={`${TXT} text-destructive`}>
-                {commentError(delError, api.capped, errCtx)}
-              </p>
-            )}
-            <div className="flex gap-2">
-              <Button
-                size="xs"
-                variant="destructive"
-                disabled={del.isPending}
-                onClick={() => {
-                  setDelError(null);
-                  del.mutate(
-                    { thread: thread.id, comment: c.id },
-                    { onError: setDelError },
-                  );
-                }}
-              >
-                Delete
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setMode("view")}>
-                Keep
-              </Button>
-            </div>
-          </div>
+        {notice && (
+          <p role="status" className={`m-0 ${TXT} text-muted-foreground`}>
+            {formatCommentNotice(notice, c)}
+          </p>
         )}
+        {!api.guest &&
+          !api.capped &&
+          c.author.kind === "agent" &&
+          (c.mentions ?? []).some((m) => m.for && m.for !== c.author.for) && (
+            <p
+              data-agent-no-ask=""
+              className={`m-0 ${TXT} text-muted-foreground`}
+            >
+              Agents can't ask other people's agents.
+            </p>
+          )}
       </div>
     </li>
   );
@@ -1472,6 +2019,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
       </div>
     );
   }
+  if (a.kind === "element") return <QuoteBar>{a.label}</QuoteBar>;
   const where = a.block?.page
     ? `Page ${a.block.page}`
     : a.block?.line
@@ -1495,10 +2043,17 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
+function ThreadCard({
+  t,
+  api,
+  number,
+}: {
+  t: CommentThread;
+  api: CommentsApi;
+  number?: number;
+}) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
-  const compact = useContext(Compact);
   const reply = useReply(api.artifactId, api.guest);
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
@@ -1601,6 +2156,14 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
     if (!isActive) setReplyWanted(0);
   }, [isActive]);
   if (!first) return null;
+  const anchorLabel =
+    t.anchor.kind === "text"
+      ? t.anchor.exact
+      : t.anchor.kind === "element"
+        ? t.anchor.label
+        : "comment";
+  const showLabel =
+    number === undefined ? "Show in page" : `Show pin ${number} in page`;
   const toggle = () => {
     setStatusErr(null);
     status.mutate(
@@ -1614,7 +2177,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
       data-thread={t.id}
       data-active={isActive ? "" : undefined}
       tabIndex={-1}
-      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring${compact ? " has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]" : ""}`}
+      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]`}
     >
       <div className="flex flex-col gap-2">
         <div className="flex items-start gap-2">
@@ -1624,12 +2187,25 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `Show in page: ${t.anchor.kind === "text" ? t.anchor.exact : "comment"}`
+                : `${showLabel}: ${anchorLabel}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
           >
-            <Quote t={t} api={api} />
+            <div className="flex items-start gap-2">
+              {number !== undefined && (
+                <span
+                  aria-hidden="true"
+                  data-pin-number={number}
+                  className="inline-flex min-w-5 h-5 shrink-0 items-center justify-center rounded-full bg-[#1f5fbf] px-1 text-xs font-semibold text-white"
+                >
+                  {number}
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <Quote t={t} api={api} />
+              </div>
+            </div>
           </button>
           <ThreadParticipants t={t} api={api} />
         </div>
@@ -1718,7 +2294,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
           <>
             {api.guest && <GuestName api={api} />}
             {!api.guest && !api.capped && <ThreadAgents t={t} api={api} />}
-            <Composer
+            <CommentComposer
               label="Reply"
               focusKey={replyWanted}
               actions={ACTIONS_PLAIN}
@@ -1726,6 +2302,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
               mentionPlaceholder="Reply. Type @ to mention an agent or a person."
               submit="Reply"
               mentionable
+              mentionThreadId={threadHasOtherPeople(t) ? t.id : undefined}
               pictures
               float
               instant
@@ -1758,9 +2335,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
         ) : (
           canAct && (
             // #2486: under a compact ask the row lines up with the ask's full-width text.
-            <div
-              className={`flex gap-2 ${compact && first.ask && !first.ask.closed ? "" : "pl-8"}`}
-            >
+            <div className={`flex gap-2 ${first.ask ? "" : "pl-8"}`}>
               <Button size="xs" variant="outline" onClick={replyHere}>
                 Reply
               </Button>
@@ -1842,6 +2417,8 @@ function NewThread({
   flat?: boolean;
 }) {
   const create = useCreateThread(api.artifactId, api.guest);
+  // #2610: the page's agent this thread will notify, removable.
+  const notify = usePageAgentChip(api);
   const last = useRef("");
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
@@ -1873,7 +2450,14 @@ function NewThread({
             <QuoteBar>{draft.anchor.exact}</QuoteBar>
           )
         }
-        lead={api.guest ? <SignInLink /> : undefined}
+        // The server adds the page agent only when no other agent is named.
+        lead={({ agentMentioned, picturesOnly }) =>
+          api.guest ? (
+            <SignInLink />
+          ) : notify.shown && !agentMentioned && !picturesOnly ? (
+            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
+          ) : undefined
+        }
         mentionable
         instant
         seed={api.draftSeed}
@@ -1891,16 +2475,23 @@ function NewThread({
           const done = create.mutateAsync({
             anchor:
               "pin" in draft
-                ? { kind: "pin", version: api.version, ...draft.pin }
+                ? { kind: "pin", ...draft.pin, version: api.version }
                 : { ...draft.anchor, kind: "text", version: api.version },
             body,
             ...extrasBody(x),
             ...guest,
+            ...notify.bodyFor(x),
+            pageAgent: notify.pendingFor(body, x),
             contentHash: api.contentHash,
           });
           // The thread shows at once, so the draft closes now. Keep the quote
           // painted until the list carries the thread (#1834), so the draft
           // highlight becomes the thread's, no gap.
+          if (x.personAsk || x.recordDecision)
+            return done.then((t) => {
+              api.cancelDraft(true);
+              return t;
+            });
           api.cancelDraft(true);
           return done;
         }}
@@ -1917,6 +2508,10 @@ function NewThread({
                       anchor: { kind: "note" },
                       body: last.current || api.draftSeed?.text || "",
                       ...guest,
+                      ...notify.bodyFor(),
+                      pageAgent: notify.pendingFor(
+                        last.current || api.draftSeed?.text || "",
+                      ),
                     })
                     .then(
                       (t) => {
@@ -1956,6 +2551,8 @@ function NoteComposer({ api }: { api: CommentsApi }) {
     [quote, api.artifactId],
   );
   const compact = useContext(Compact);
+  // #2610: the page's agent this thread will notify, removable.
+  const notify = usePageAgentChip(api);
   return (
     <div className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
@@ -1969,7 +2566,14 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         keepOnEsc
         pictures
         actions={ACTIONS_PLAIN}
-        lead={api.guest ? <SignInLink /> : undefined}
+        // The server adds the page agent only when no other agent is named.
+        lead={({ agentMentioned, picturesOnly }) =>
+          api.guest ? (
+            <SignInLink />
+          ) : notify.shown && !agentMentioned && !picturesOnly ? (
+            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
+          ) : undefined
+        }
         mentionable
         instant
         collapse={compact}
@@ -1977,12 +2581,18 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         onLost={lost.onLost}
         onSubmit={(body, x) => {
           lost.clear();
+          const optOut = notify.bodyFor(x);
+          const pageAgent = notify.pendingFor(body, x);
+          // The next thread starts with the chip again.
+          notify.reset();
           return create
             .mutateAsync({
               anchor: { kind: "note" },
               body,
               ...extrasBody(x),
               ...(api.guest ? { guestName: api.guestName.trim() } : {}),
+              ...optOut,
+              pageAgent,
             })
             .then((t) => {
               // #3032: a posted note goes to the top of the list, so bring it
@@ -2037,6 +2647,13 @@ export function CommentsBody({
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
+  const numbers = useMemo(
+    () =>
+      api.pinFormat === "html"
+        ? htmlPinNumbers(api.threads, api.version)
+        : undefined,
+    [api.pinFormat, api.threads, api.version],
+  );
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved",
   ).length;
@@ -2054,6 +2671,22 @@ export function CommentsBody({
   const draftOpen = api.draft != null && api.canComment;
   const box = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(box, api.live.arrived);
+  const tabsHeader = heading && (
+    <div
+      key="tabs"
+      data-comments-header=""
+      className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
+    >
+      <CommentsTabs api={api} />
+    </div>
+  );
+  if (api.view === "chat")
+    return (
+      <div className="flex min-w-0 flex-1 flex-col gap-4 p-4">
+        {tabsHeader}
+        <ChatPanel key={api.artifactId} comments={api} />
+      </div>
+    );
   return (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after
@@ -2077,14 +2710,7 @@ export function CommentsBody({
         {api.live.announce.text}
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
-      {heading && (
-        <div
-          data-comments-header=""
-          className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
-        >
-          <CommentsTabs api={api} />
-        </div>
-      )}
+      {tabsHeader}
       {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.
@@ -2165,7 +2791,14 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
+            renderThread={(t) => (
+              <ThreadCard
+                key={t.id}
+                t={t}
+                api={api}
+                number={numbers?.get(t.id)}
+              />
+            )}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -2179,7 +2812,12 @@ export function CommentsBody({
           <>
             <ul className="m-0 flex list-none flex-col gap-3 p-0">
               {ordered.map((t) => (
-                <ThreadCard key={t.id} t={t} api={api} />
+                <ThreadCard
+                  key={t.id}
+                  t={t}
+                  api={api}
+                  number={numbers?.get(t.id)}
+                />
               ))}
             </ul>
             {orphans.length > 0 && (
@@ -2192,7 +2830,12 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard key={t.id} t={t} api={api} />
+                    <ThreadCard
+                      key={t.id}
+                      t={t}
+                      api={api}
+                      number={numbers?.get(t.id)}
+                    />
                   ))}
                 </ul>
               </section>

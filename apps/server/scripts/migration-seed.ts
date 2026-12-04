@@ -45,6 +45,8 @@ export const SHAPE = {
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
   uploads: 100_000,
+  user_words: 12_000,
+  user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
@@ -53,6 +55,8 @@ export const SHAPE = {
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
+  chat_pictures: 800, // #3625: a photo on roughly one in five messages
+  chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
   passkeys: 2_000, // #2263
@@ -77,6 +81,15 @@ export const SHAPE = {
   comment_pictures: 20_000, // #2508: one comment in a few carries a picture
   email_optouts: 2_000, // #2590: an address that chose "Don't email me again"
   audit_events: 1_000_000,
+  github_repos: 100,
+  github_repo_access: 500,
+  github_follows: 5_000,
+  github_prs: 2_000,
+  github_branch_heads: 500,
+  github_deliveries: 2_000,
+  github_events: 5_000,
+  github_app_config: 1,
+  github_read_cache: 1_000,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -97,6 +110,7 @@ export interface Ctx {
   users: { id: string; email: string; status: string; reason: string }[];
   /** The users that aren't active (filled on first use). */
   changed?: Ctx["users"];
+  photoMessages: { id: string; artifactId: string; userId: string }[];
   sharedSpaces: string[];
   artifacts: { id: string; owner: string; deleted: boolean }[];
   groups: { id: string; email: string }[];
@@ -369,6 +383,24 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  // #3313: a custom-domain site points at an existing artifact and its owner.
+  sites: {
+    rows: (c) => Math.min(4, c.count("artifacts")),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      const at = c.time();
+      return {
+        host: `site${i}.example.com`,
+        artifact_id: a.id,
+        mode: i % 3 === 0 ? "hub" : "single",
+        robots_index: i % 2 === 0 ? 1 : 0,
+        created_by: a.owner,
+        created_at: at,
+        updated_at: at,
+      };
+    },
+  },
   versions: {
     // 1 to 4 versions per artifact (i % 4 + 1), matching current_version.
     rows: (c) => c.artifacts.length * 4,
@@ -590,6 +622,52 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  user_words_copy_origins: {
+    rows: (c) => Math.min(1, c.artifacts.length),
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page ? { artifact_id: page.id, imported_through: null } : null;
+    },
+  },
+  user_words: {
+    rows: (c) => c.count("user_words"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      const body = words(c, 12);
+      return {
+        artifact_id: a.id,
+        thread_id: c.id("th"),
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        text: body,
+        guest_text: body,
+        keywords: JSON.stringify([...new Set(body.split(" "))]),
+        guest_keywords: JSON.stringify([...new Set(body.split(" "))]),
+        eligible: 0,
+      };
+    },
+  },
+  user_word_vectors: {
+    rows: (c) => c.count("user_word_vectors"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      return {
+        vector_id: `w:${c.id("vec")}`,
+        artifact_id: a.id,
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        model: "seed",
+      };
+    },
+  },
   artifact_asks: {
     rows: (c) => c.count("artifact_asks"),
     row(i, c) {
@@ -719,6 +797,56 @@ export const RULES: Record<string, Rule> = {
         agent_name: kind === "mention" ? "Scout" : null,
         created_at: Date.now() - c.int(30 * 86_400_000),
         read_at: c.rand() < 0.33 ? Date.now() : null,
+      };
+    },
+  },
+  // #3624: a page's chat with its agent. One conversation per page, each row
+  // naming its sender; seq is per page and never repeats.
+  chat_messages: {
+    rows: (c) => c.count("chat_messages"),
+    row(i, c) {
+      const a = c.artifacts[(i * 31) % c.artifacts.length];
+      const u = c.users[(i * 13) % c.users.length];
+      if (!a || !u) return null;
+      const kind = i === 0 ? "user" : c.pick(["user", "agent", "page"]);
+      const id = c.id("chm");
+      if (kind === "user")
+        c.photoMessages.push({ id, artifactId: a.id, userId: u.id });
+      return {
+        id,
+        artifact_id: a.id,
+        seq: Math.floor(i / Math.max(1, c.artifacts.length)) + 1,
+        author_kind: kind,
+        author_ref: kind === "page" ? null : u.id,
+        author_name: kind === "agent" ? "Scout" : "Seed",
+        text: `seed message ${i}`,
+        data: null,
+        in_reply_to: null,
+        done: 0,
+        suggested_by_page: c.rand() < 0.1 ? 1 : 0,
+        created_at: Date.now() - c.int(7 * 86_400_000),
+      };
+    },
+  },
+  chat_pictures: {
+    rows: (c) => c.count("chat_pictures"),
+    row(i, c) {
+      const m = c.photoMessages[i % c.photoMessages.length];
+      if (!m) return null;
+      const id = c.id("photo");
+      return {
+        id,
+        artifact_id: m.artifactId,
+        user_id: m.userId,
+        message_id: m.id,
+        position: Math.floor(i / c.photoMessages.length),
+        type: "image/jpeg",
+        r2_key: `files/${m.artifactId}/${id}`,
+        bytes: 10_000 + c.int(2_000_000),
+        w: 1_280,
+        h: 960,
+        created_at: c.time(),
+        received_at: c.time(),
       };
     },
   },
@@ -1062,9 +1190,147 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  github_repos: {
+    rows: (c) => c.count("github_repos"),
+    row: (i, c) => {
+      const t = c.time();
+      const admin = c.users[0]?.id ?? null;
+      return {
+        repo: `org/repo-${i}`,
+        visibility: i % 2 === 0 ? "private" : "public",
+        installation_id: 1000 + i,
+        insider_logins: '["octocat"]',
+        added_by: admin,
+        suspended_at: null,
+        created_at: t,
+        updated_at: t,
+      };
+    },
+  },
+  github_repo_access: {
+    rows: (c) => c.count("github_repo_access"),
+    row(i, c) {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      const uIdx = Math.floor(i / nRepos);
+      const u = c.users[uIdx];
+      if (!u) return null;
+      return {
+        repo: `org/repo-${i % nRepos}`,
+        user_id: u.id,
+        granted_by: c.users[0]?.id ?? null,
+        created_at: c.time(),
+      };
+    },
+  },
+  github_follows: {
+    rows: (c) => c.count("github_follows"),
+    row(i, c) {
+      const u = c.users[(i * 7) % c.users.length];
+      if (!u) return null;
+      const nRepos = Math.max(1, c.count("github_repos"));
+      const repo = `org/repo-${i % nRepos}`;
+      const pr = 1 + i;
+      return {
+        user_id: u.id,
+        repo,
+        target_kind: "pr",
+        pr_number: pr,
+        target_id: `github:${repo}#${pr}`,
+        namespace: "github.com/open-artifacts-ai/open-artifacts",
+        agent_name: `agent-${i % 5}`,
+        created_at: c.time(),
+        last_notice_at: null,
+      };
+    },
+  },
+  github_prs: {
+    rows: (c) => c.count("github_prs"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      return {
+        repo: `org/repo-${i % nRepos}`,
+        pr_number: 1 + i,
+        head_sha: `${i.toString(16).padStart(40, "0")}`,
+        is_same_repo: 1,
+        closed: 0,
+        updated_at: c.time(),
+      };
+    },
+  },
+  github_branch_heads: {
+    rows: (c) => c.count("github_branch_heads"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      return {
+        repo: `org/repo-${i % nRepos}`,
+        ref_hash: `${i.toString(16).padStart(64, "0")}`,
+        head_sha: `${(i + 1).toString(16).padStart(40, "0")}`,
+        updated_at: c.time(),
+      };
+    },
+  },
+  github_deliveries: {
+    rows: (c) => c.count("github_deliveries"),
+    row: (i, c) => ({
+      delivery_id: `del_${i}`,
+      body_sha256: `${i.toString(16).padStart(64, "0")}`,
+      received_at: c.time(),
+    }),
+  },
+  github_events: {
+    rows: (c) => c.count("github_events"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      return {
+        id: `ge_${i}`,
+        delivery_id: `del_${i}`,
+        repo: `org/repo-${i % nRepos}`,
+        kind: "pr_opened",
+        pr_number: 1 + i,
+        commit_sha: `${i.toString(16).padStart(40, "0")}`,
+        result: null,
+        insider: 1,
+        pushed: 1,
+        received_at: c.time(),
+      };
+    },
+  },
+  github_app_config: {
+    rows: (c) => Math.min(c.count("github_app_config"), 1),
+    row: (_i, c) => {
+      const t = c.time();
+      return {
+        id: "default",
+        app_id: "123456",
+        app_slug: "oa-github-app",
+        permissions_ok: 1,
+        permissions_error: null,
+        permissions_checked_at: t,
+        connected_by: c.users[0]?.id ?? null,
+        created_at: t,
+        updated_at: t,
+      };
+    },
+  },
+  github_read_cache: {
+    rows: (c) => c.count("github_read_cache"),
+    row: (i, c) => {
+      const nRepos = Math.max(1, c.count("github_repos"));
+      const t = c.time();
+      return {
+        cache_key: `${i.toString(16).padStart(64, "0")}`,
+        repo: `org/repo-${i % nRepos}`,
+        kind: "pr",
+        etag: `"etag-${i}"`,
+        payload_json: "{}",
+        fetched_at: t,
+        expires_at: t + 30_000,
+      };
+    },
+  },
 };
 
-/** Tables the seeder doesn't own: SQLite's, D1's and FTS shadow tables. */
+/** Tables with independent seed data. SQLite, D1 and triggers populate the rest. */
 export function seedableTables(db: DatabaseSync): string[] {
   const rows = db
     .prepare(
@@ -1081,6 +1347,10 @@ export function seedableTables(db: DatabaseSync): string[] {
         !n.startsWith("sqlite_") &&
         !n.startsWith("_cf_") &&
         n !== "d1_migrations" &&
+        n !== "user_word_vector_deletes" && // 0071: filled only by the drain, empty at migration time.
+        n !== "user_words_embed_queue" && // 0071 fills the queue from user_words by trigger.
+        n !== "user_words_search" && // 0070 populates the keyword index when seeding user_words.
+        n !== "legacy_viewer_comments" && // 0054 populates these when seeding shares.
         !virtual.some((v) => n.startsWith(`${v}_`)),
     );
 }
@@ -1131,6 +1401,7 @@ function context(scale: number): Ctx {
     scale,
     count: (t) => Math.max(1, Math.round(SHAPE[t] * scale)),
     users: [],
+    photoMessages: [],
     sharedSpaces: [],
     artifacts: [],
     groups: [],

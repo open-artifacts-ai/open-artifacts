@@ -1,47 +1,119 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
+import type { ReactNode } from "react";
 import { LibraryAsks } from "../foryou/waiting";
-import { SpaceMarker, VisibilityWithHint } from "../spaces/SpaceMarker";
+import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
 import { Snippet } from "./Snippet";
 import { relativeTime } from "./time";
 import { META, STRETCH, TITLE_LINK } from "./ui";
+import { WhoCanSeeBadge } from "./whoCanSee";
 
-const ROW = `lib-row ${STRETCH} flex flex-wrap items-center gap-y-[var(--oa-space-1)] gap-[var(--oa-space-3)] rounded-md bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-card-foreground shadow-[var(--oa-shadow-1)] transition-colors duration-(--oa-duration-fast) ease-(--oa-ease) hover:bg-[var(--oa-surface-2)] has-[a:focus-visible]:outline-offset-[-2px] active:bg-[var(--oa-sunken)]`;
+export type ControlsSlot = "icon" | "button" | "none";
+
+function desktopGrid(showSpace: boolean, controlsSlot: ControlsSlot): string {
+  if (showSpace) {
+    if (controlsSlot === "button") {
+      return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(84px,124px)_minmax(72px,104px)_92px] min-[601px]:items-center";
+    }
+    if (controlsSlot === "icon") {
+      return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(84px,124px)_minmax(72px,104px)_32px] min-[601px]:items-center";
+    }
+    return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(84px,124px)_minmax(72px,104px)] min-[601px]:items-center";
+  }
+  if (controlsSlot === "button") {
+    return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(72px,104px)_92px] min-[601px]:items-center";
+  }
+  if (controlsSlot === "icon") {
+    return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(72px,104px)_32px] min-[601px]:items-center";
+  }
+  return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(72px,104px)] min-[601px]:items-center";
+}
+
+const ROW_BASE = `lib-row ${STRETCH} flex flex-wrap items-center gap-x-[var(--oa-space-3)] gap-y-[var(--oa-space-1)] rounded-md bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-card-foreground shadow-[var(--oa-shadow-1)] transition-colors duration-(--oa-duration-fast) ease-(--oa-ease) hover:bg-[var(--oa-surface-2)] has-[a:focus-visible]:outline-offset-[-2px] active:bg-[var(--oa-sunken)]`;
+
+/** Desktop column header matching ArtifactRow's grid tracks; hidden on phones. */
+export function LibraryListHeader({
+  showSpace = true,
+  controlsSlot = "icon",
+}: {
+  showSpace?: boolean;
+  controlsSlot?: ControlsSlot;
+}) {
+  return (
+    <div
+      data-library-list-header=""
+      className={`max-[600px]:hidden ${desktopGrid(showSpace, controlsSlot)} gap-x-[var(--oa-space-3)] px-[var(--oa-space-3)] text-[length:var(--oa-text-xs)] font-medium text-muted-foreground`}
+    >
+      <span>Name</span>
+      <span>Who can see</span>
+      {showSpace && <span>Folder</span>}
+      <span>Changed</span>
+      {controlsSlot !== "none" && <span aria-hidden="true" />}
+    </div>
+  );
+}
 
 export function ArtifactRow({
   artifact: a,
+  controls,
+  controlsSlot = "icon",
   snippet,
-  showSpace,
+  showSpace = false,
+  meId,
 }: {
   artifact: ArtifactSummary;
+  controls?: ReactNode;
+  controlsSlot?: ControlsSlot;
   snippet?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
+  meId?: string;
 }) {
   return (
-    <article className={ROW}>
-      <FormatIcon format={a.format} />
-      <div className="min-w-0 flex-1">
-        <AppLink className={TITLE_LINK} href={`/a/${a.id}`}>
-          {a.title}
-        </AppLink>
-        {snippet && (
-          <p className="mt-[var(--oa-space-1)] mb-0 text-muted-foreground">
-            <Snippet text={snippet} />
-          </p>
+    <article className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}>
+      <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
+        <FormatIcon format={a.format} />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
+            <AppLink
+              className={`${TITLE_LINK} min-w-0 truncate`}
+              href={`/a/${a.id}`}
+            >
+              {a.title}
+            </AppLink>
+            <LibraryAsks a={a} />
+            {a.lastAgent && (
+              <span className={`truncate ${META}`}>{a.lastAgent.name}</span>
+            )}
+          </div>
+          {snippet && (
+            <p className="mt-[var(--oa-space-1)] mb-0 text-muted-foreground">
+              <Snippet text={snippet} />
+            </p>
+          )}
+        </div>
+      </div>
+      {/* Who can see column; on phones sits directly beneath the title on its own line. */}
+      <div className="min-w-0 max-[600px]:order-3 max-[600px]:basis-full max-[600px]:pl-[calc(16px+var(--oa-space-3))]">
+        <WhoCanSeeBadge artifact={a} meId={meId} />
+      </div>
+      {/* Folder and Changed: separate grid columns on desktop, compact sub-line on phones. */}
+      <div className="min-[601px]:contents max-[600px]:order-4 max-[600px]:flex max-[600px]:basis-full max-[600px]:flex-wrap max-[600px]:items-center max-[600px]:gap-[var(--oa-space-2)] max-[600px]:pl-[calc(16px+var(--oa-space-3))]">
+        {showSpace && (
+          <div className="min-w-0">
+            <SpaceMarker space={a.space} />
+          </div>
         )}
+        <time className={`whitespace-nowrap ${META}`} dateTime={a.updatedAt}>
+          {relativeTime(a.updatedAt)}
+        </time>
       </div>
-      {/* Visibility, agent, time; on phones a second line under the title. */}
-      <div
-        className={`flex flex-none items-center gap-[var(--oa-space-3)] ${META} max-[600px]:basis-full max-[600px]:pl-[calc(16px+var(--oa-space-3))]`}
-      >
-        <VisibilityWithHint visibility={a.visibility} space={a.space} />
-        {showSpace && <SpaceMarker space={a.space} />}
-        <LibraryAsks a={a} />
-        {a.lastAgent && <span>{a.lastAgent.name}</span>}
-        <time dateTime={a.updatedAt}>{relativeTime(a.updatedAt)}</time>
-      </div>
+      {controlsSlot !== "none" && (
+        <div className="flex items-center justify-end min-[601px]:min-h-8 max-[600px]:order-2">
+          {controls}
+        </div>
+      )}
     </article>
   );
 }

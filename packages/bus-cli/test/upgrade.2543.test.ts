@@ -14,6 +14,7 @@ import { join } from "node:path";
 import {
   installVersion,
   markFailed,
+  ReleaseError,
   readPolicy,
   setOff,
   startSelfCheck,
@@ -323,9 +324,9 @@ describe("oa-bus upgrade: the same gates as update (#2543 review)", () => {
     expect(text(c)).toContain("Auto-update is off");
   });
 
-  it("a failed version refuses unless --allow-failed", async () => {
+  it("a failed version defers during backoff unless --allow-failed", async () => {
     const c = world(GOLDEN_VERSION);
-    markFailed(c.home, GOLDEN_VERSION);
+    markFailed(c.home, GOLDEN_VERSION, c.now());
     const { d, ran } = deps();
     expect(await upgrade(c, {}, d)).toBe(1);
     expect(ran).toEqual([]);
@@ -334,12 +335,35 @@ describe("oa-bus upgrade: the same gates as update (#2543 review)", () => {
     expect(ran.length).toBe(1);
   });
 
-  it("no terminal: refuses and runs no installer", async () => {
-    const c = world(GOLDEN_VERSION, "0.185.0", {}, false);
+  it("allows a manual upgrade when that release's retry deadline expires", async () => {
+    const c = world(GOLDEN_VERSION);
+    markFailed(c.home, GOLDEN_VERSION, c.now());
+    c.clock.t += 15 * 60_000;
+    const { d, ran } = deps();
+    expect(await upgrade(c, {}, d)).toBe(0);
+    expect(ran).toHaveLength(1);
+  });
+
+  it("no terminal: runs non-interactively without typed yes, still checks release proof (#3388)", async () => {
+    const readLine = vi.fn(async () => "no");
+    const c = world(GOLDEN_VERSION, "0.185.0", { readLine }, false);
     const { d, ran, fetched } = deps();
-    expect(await upgrade(c, {}, d)).toBe(2);
-    expect(fetched).toEqual([]);
+    expect(await upgrade(c, {}, d)).toBe(0);
+    expect(fetched).toEqual([GOLDEN_VERSION]);
+    expect(ran).toHaveLength(1);
+    expect(readLine).not.toHaveBeenCalled();
+  });
+
+  it("no terminal: still refuses when release proof fails (#3388)", async () => {
+    const c = world(GOLDEN_VERSION, "0.185.0", {}, false);
+    const { d, ran } = deps({
+      verifyRelease: () => {
+        throw new ReleaseError("proof_failed", "bad sig");
+      },
+    });
+    expect(await upgrade(c, {}, d)).toBe(1);
     expect(ran).toEqual([]);
+    expect(text(c)).toContain("did not pass its release proof (proof_failed)");
   });
 
   it("anything but a typed yes declines", async () => {
@@ -483,7 +507,7 @@ describe("oa-bus upgrade: the same gates as update (#2543 review)", () => {
     expect(exits).toEqual([1]);
     const p = readPolicy(c.home);
     expect(p.current).toBe("0.185.0");
-    expect(p.failed).toContain(GOLDEN_VERSION);
+    expect(p.startFailures[GOLDEN_VERSION]).toEqual({ count: 1, at: t });
     expect(p.pending).toBeUndefined();
   });
 });

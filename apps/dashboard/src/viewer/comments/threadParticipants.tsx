@@ -1,5 +1,8 @@
 import type { CommentAuthor, CommentThread, ThreadAgent } from "@oa/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { commentsKey } from "../../api/comments";
+import { useMuteToggle } from "../../foryou/muteToggle";
 import { TXT } from "../ui";
 import { AuthorFace, initials, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
@@ -34,6 +37,51 @@ const Person = ({ a }: { a: CommentAuthor }) => (
 );
 
 /**
+ * #2921: mute one of your own agents from browser notifications, right where it
+ * talks. The server resolves the thread's agent from the post; the Muted list
+ * (here, or in Settings, Notifications) undoes it.
+ */
+function AgentMute({
+  a,
+  artifactId,
+  t,
+}: {
+  a: ThreadAgent;
+  artifactId: string;
+  t: CommentThread;
+}) {
+  const qc = useQueryClient();
+  // Muted or not comes from the server (ThreadAgent.muted), so it holds across
+  // reopening and reloads; no identity id ever reaches the page.
+  const m = useMuteToggle(
+    {
+      kind: "agent",
+      post: { kind: "agent", artifactId, threadId: t.id, agentKey: a.key },
+      muted: a.muted === true,
+      changed: () =>
+        void qc.invalidateQueries({ queryKey: commentsKey(artifactId) }),
+    },
+    a.name,
+  );
+  if (!m.available || !m.loaded) return null;
+  return (
+    <button
+      type="button"
+      data-agent-mute={a.key}
+      aria-label={
+        m.muted
+          ? `Unmute ${a.name} in browser notifications`
+          : `Mute ${a.name} in browser notifications`
+      }
+      className="cursor-pointer whitespace-nowrap rounded-md border-0 bg-transparent p-0 px-1 text-[length:var(--oa-text-xs)] text-muted-foreground underline hover:text-foreground"
+      onClick={m.toggle}
+    >
+      {m.muted ? "Unmute" : "Mute"}
+    </button>
+  );
+}
+
+/**
  * #2174: who is in this thread, at its top right. People are circles, agents
  * are tiles, then a count. Pointing at it, tapping it or focusing it with the
  * keyboard opens a list over the thread (nothing below moves): every person
@@ -48,8 +96,13 @@ export function ThreadParticipants({
   api: CommentsApi;
 }) {
   const rm = useAgentRemoval(t, api);
-  const { gone, run } = rm;
+  const { gone, run, clear } = rm;
   const [open, setOpen] = useState(false);
+  // #3263: closing the list ends the "won't get replies" line.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `clear` is a fresh closure each render
+  useEffect(() => {
+    if (!open) clear();
+  }, [open]);
   const box = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -198,6 +251,9 @@ export function ThreadParticipants({
               </h4>
               {list.map((a) => {
                 const off = isOff(a);
+                const detail = [a.session, a.machine]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <div
                     key={a.key}
@@ -206,10 +262,20 @@ export function ThreadParticipants({
                     className={`flex items-center gap-2 ${TXT}`}
                   >
                     <PartyFace p={a} />
-                    <span
-                      className={`min-w-0 truncate ${off ? `line-through ${MUTED}` : ""}`}
-                    >
-                      {a.name}
+                    <span className="flex min-w-0 flex-col">
+                      <span
+                        className={`min-w-0 truncate ${off ? `line-through ${MUTED}` : ""}`}
+                      >
+                        {a.name}
+                      </span>
+                      {detail && (
+                        <span
+                          data-participant-detail=""
+                          className={`min-w-0 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
+                        >
+                          {detail}
+                        </span>
+                      )}
                     </span>
                     <span className={`ml-auto whitespace-nowrap ${MUTED}`}>
                       {off ? "Not notified" : "Gets replies"}
@@ -228,6 +294,9 @@ export function ThreadParticipants({
                             : "Another agent"}
                         </button>
                       </Tip>
+                    )}
+                    {a.canMute && (
+                      <AgentMute a={a} artifactId={api.artifactId} t={t} />
                     )}
                     {mayRemove(a) && !off && (
                       <button

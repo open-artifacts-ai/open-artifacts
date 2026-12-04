@@ -1,6 +1,7 @@
 // #2508 slice A2: pictures in the comments drawer (mocks in src/mockPictures.ts).
 // Two happy paths at 1280 light; the limits, errors, HEIC, alt text, removal
 // and guests are vitest cases in test/comment-pictures.test.tsx (#2711).
+import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
@@ -31,7 +32,10 @@ const file = async (page: Page, hue: number, name = `shot-${hue}.png`) => ({
 
 async function open(page: Page, query = "mock=agents") {
   await page.goto(`/a/${ID}?${query}`);
-  await page.getByRole("button", { name: /^Comments/ }).click();
+  await page
+    .getByRole("button", { name: /^Comments/ })
+    .first()
+    .click();
   const box = page.getByRole("textbox", { name: "Comment on the whole page" });
   await expect(box).toBeVisible();
   return box;
@@ -70,6 +74,35 @@ test("posted: the comment shows its picture", async ({ page }) => {
   await expect(card.locator("[data-attached-picture]")).toHaveCount(0);
   await posted.scrollIntoViewIfNeeded();
 });
+
+for (const width of [1280, 390]) {
+  test(`posts a HEIC comment picture as JPEG at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+    const card = cardOf(await open(page));
+    const input = card.locator("[data-attach-input]");
+    await input.setInputFiles(
+      fileURLToPath(new URL("./fixtures/chat-photo.heic", import.meta.url)),
+    );
+    await expect(card.locator('[data-attached-picture="done"]')).toHaveCount(1);
+    await card.getByRole("button", { name: "Comment", exact: true }).click();
+    const photo = page.locator('[data-thread] [data-picture="ok"] img').last();
+    await expect(photo).toBeVisible();
+    const jpeg = await photo.evaluate(async (img) => {
+      const response = await fetch((img as HTMLImageElement).src);
+      const blob = await response.blob();
+      return {
+        type: blob.type,
+        signature: Array.from(
+          new Uint8Array(await blob.slice(0, 3).arrayBuffer()),
+        ),
+      };
+    });
+    expect(jpeg).toEqual({ type: "image/jpeg", signature: [255, 216, 255] });
+  });
+}
 
 test("the full-size view: Open original, arrows, Esc", async ({ page }) => {
   await open(page, "mock=pictures");

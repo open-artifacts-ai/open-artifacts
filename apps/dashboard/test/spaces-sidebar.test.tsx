@@ -314,9 +314,11 @@ it("visibilityHint", () => {
   expect(visibilityHint("team", undefined, "Acme")).toBeNull();
 });
 
-it("#2509: a team card's badge reads the install name; hovering says who can open it", async () => {
+it("#2509 / #3292: a team card's badge reads the team Who can see label; hovering says who can open it", async () => {
   mountHosted("/");
-  const team = within(await card("Meeting notes")).getByText("Acme Artifacts");
+  const team = within(await card("Meeting notes")).getByText(
+    "Anyone in Acme Artifacts with the link",
+  );
   fireEvent.pointerMove(team);
   expect(await screen.findByRole("tooltip")).toHaveTextContent(
     "Every member of Acme Artifacts can open it.",

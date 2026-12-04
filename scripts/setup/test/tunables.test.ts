@@ -31,9 +31,10 @@ const err = (name: string, value: string) => {
 };
 
 describe("validators", () => {
-  it("the allowlist is exactly the nine tunables", () => {
+  it("the allowlist matches the shared tunables", () => {
     expect(Object.keys(TUNABLES).sort()).toEqual([
       "ANON_WRITES_PER_MIN",
+      "AUDIT_TEAM_WINDOW_DAYS",
       "DATA_DAILY_WRITES",
       "DATA_DOC_BYTES",
       "EMBED_ALLOW_SAME_SITE",
@@ -43,7 +44,19 @@ describe("validators", () => {
       "FREE_DATA_DOCS",
       "FREE_STORAGE_BYTES",
       "PUBLIC_HOME",
+      "SITE_HOSTS",
     ]);
+  });
+
+  it("AUDIT_TEAM_WINDOW_DAYS: integer 0..400, or empty to clear", () => {
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "0")).toBeUndefined();
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "30")).toBeUndefined();
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "400")).toBeUndefined();
+    expect(err("AUDIT_TEAM_WINDOW_DAYS", "")).toBeUndefined();
+    for (const bad of ["-1", "401", "01", "abc"])
+      expect(err("AUDIT_TEAM_WINDOW_DAYS", bad), bad).toMatch(
+        /AUDIT_TEAM_WINDOW_DAYS/,
+      );
   });
 
   it("PUBLIC_HOME: an artifact id, or empty to clear", () => {
@@ -51,6 +64,23 @@ describe("validators", () => {
     expect(err("PUBLIC_HOME", "")).toBeUndefined();
     expect(err("PUBLIC_HOME", "short")).toMatch(/PUBLIC_HOME/);
     expect(err("PUBLIC_HOME", `${ID}0`)).toMatch(/PUBLIC_HOME/);
+  });
+
+  it("SITE_HOSTS: bare lowercase hostnames, no scheme or port", () => {
+    expect(err("SITE_HOSTS", "blog.open-artifacts.com")).toBeUndefined();
+    expect(
+      err("SITE_HOSTS", "blog.example.com,docs.example.com"),
+    ).toBeUndefined();
+    expect(err("SITE_HOSTS", "")).toBeUndefined();
+    for (const bad of [
+      "https://blog.example.com",
+      "blog.example.com/blog",
+      "blog.example.com:8443",
+      "Blog.Example.com",
+      "blog example.com",
+      ",blog.example.com",
+    ])
+      expect(err("SITE_HOSTS", bad), bad).toMatch(/SITE_HOSTS/);
   });
 
   it("EMBED_ORIGINS: https origins only, no paths or wildcards", () => {
@@ -185,6 +215,18 @@ describe("resolveVars precedence", () => {
     });
     expect(r.values.PUBLIC_HOME).toBe("");
     expect(r.values).not.toHaveProperty("PLAN");
+  });
+});
+
+describe("SITE_HOSTS normalization", () => {
+  it("lowercases, trims and de-duplicates", () => {
+    expect(
+      normalizeVar(
+        "SITE_HOSTS",
+        " Blog.Example.com , docs.example.com,blog.example.com ",
+      ),
+    ).toBe("blog.example.com,docs.example.com");
+    expect(normalizeVar("SITE_HOSTS", "")).toBe("");
   });
 });
 

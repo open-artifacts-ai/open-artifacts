@@ -1,10 +1,11 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { type Member, newId, type Role, type UserRef } from "@oa/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { withCap, withPlan } from "../auth/authz.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
-import { capOf, isGuestRole, planCapsRole } from "../auth/policy.js";
+import { capOf, isGuestRole } from "../auth/policy.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
 import {
   billingActive,
@@ -16,9 +17,11 @@ import { getDb } from "../db/client.js";
 import { shares, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { publicName, readsAsAgent } from "./agent-display.js";
 import { inviteAcceptAuditDrizzle, signInAuditByEmail } from "./audit.js";
 import { outsiderLoginOff } from "./outside.js";
+import { handleAvailability } from "./person-handles.js";
 
 type UserRow = typeof users.$inferSelect;
 type NameFields = Pick<UserRow, "email" | "name" | "displayName">;
@@ -30,6 +33,10 @@ export function idpName(name: string | null, email: string): string | null {
   const n = (name ?? "").trim();
   return n && n.toLowerCase() !== localPart(email).toLowerCase() ? n : null;
 }
+
+/** Only a usable provider name can replace the name an inviter supplied. */
+export const inviteLoginName = (name: string | null, email: string) =>
+  publicName({ name: idpName(name, email) });
 
 /** The name to render: display name, else a real IdP name, else the full email. Never the bare local part. */
 export function effectiveName(u: NameFields): string {
@@ -88,13 +95,14 @@ export function toMember(
   r: Pick<
     UserRow,
     "id" | "email" | "name" | "displayName" | "role" | "lastSeenAt"
-  >,
+  > & { handle?: string | null },
 ): Member {
   const email = normalizeEmail(r.email) ?? r.email;
   return {
     id: r.id,
     email,
     name: shownEffectiveName({ ...r, email }),
+    ...(r.handle !== undefined ? { handle: r.handle } : {}),
     role: r.role as Role,
     lastSeenAt:
       r.lastSeenAt == null ? null : new Date(r.lastSeenAt).toISOString(),
@@ -118,11 +126,31 @@ export function insertUser(
     createdAt: number;
     lastSeenAt?: number;
     invitedAt?: number;
+    displayName?: string;
   },
 ) {
   return getDb(env)
     .insert(users)
     .values({ id: newId(), ...u });
+}
+
+/**
+ * #2580: a new member by the domain join through an email code, made only
+ * while `seatGuard` (SEAT_OK_SQL, services/seat-limit.ts) holds: the seat
+ * check and the insert are one statement, so two joins can't both take the
+ * last seat. last_seen_at is set, so the row counts as billed at once. An
+ * existing row (an invite made meanwhile) is left as it is.
+ */
+export function insertJoiningMember(
+  env: Env,
+  p: { email: string; name: string; now: number; seatGuard: string },
+): D1PreparedStatement {
+  return stmt(
+    env.DB,
+    `insert into users (id, email, name, role, created_at, last_seen_at)
+     select ?1, ?2, ?3, 'member', ?4, ?4 where ${p.seatGuard}
+     on conflict (email) do nothing`,
+  ).bind(newId(), p.email, p.name, p.now);
 }
 
 /**
@@ -146,6 +174,13 @@ export function identityLinkStmts(
     subject: string;
     tenant: string;
     now: number;
+    /**
+     * #2580: a new member by the domain join: pass SEAT_OK_SQL
+     * (services/seat-limit.ts). The row is made only while a seat is left,
+     * checked in the same statement; else nothing is written and the read
+     * finds no row.
+     */
+    seatGuard?: string;
   },
 ): D1PreparedStatement[] {
   return [
@@ -153,10 +188,21 @@ export function identityLinkStmts(
       ? stmt(
           env.DB,
           // One owner: an 'owner' insert while an owner row exists becomes a member.
-          `insert into users (id, email, name, role, created_at, last_seen_at) values (?1, ?2, ?3,
-         case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5)
-       on conflict(email) do update set last_seen_at = excluded.last_seen_at where users.status = 'active'`,
-        ).bind(newId(), p.email, p.name ?? defaultName(p.email), p.role, p.now)
+          `insert into users (id, email, name, role, created_at, last_seen_at) select ?1, ?2, ?3,
+         case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5
+       where ${p.seatGuard ?? "true"}
+       on conflict(email) do update set last_seen_at = excluded.last_seen_at,
+         name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then excluded.name else users.name end,
+         display_name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then null else users.display_name end
+         where users.status = 'active'`,
+        ).bind(
+          newId(),
+          p.email,
+          p.name ?? defaultName(p.email),
+          p.role,
+          p.now,
+          inviteLoginName(p.name, p.email),
+        )
       : stmt(
           env.DB,
           "update users set last_seen_at = ?1 where email = ?2 and status = 'active'",
@@ -243,8 +289,32 @@ export async function upsertOnLogin(
   // Only the admitting writes below carry it: a refusal writes nothing.
   const auditQ = signIn ? signInAuditByEmail(env, e, signIn.provider) : null;
   const owner = normalizeEmail(env.OWNER_EMAIL ?? "");
-  if (owner && e === owner)
-    return toMember(await upsert(env, e, name, "owner", true, auditQ));
+  if (owner && e === owner) {
+    // Bootstrap once. A departed or demoted founder signs in under the same
+    // rules as any other existing member while another owner is active.
+    const now = Date.now();
+    const bootstrap = stmt(
+      env.DB,
+      `insert into users
+      (id, email, name, role, created_at, last_seen_at)
+      select ?1, ?2, ?3, 'owner', ?4, ?4
+      where not exists (select 1 from users where role = 'owner' and status = 'active')
+      on conflict(email) do update set role = 'owner', last_seen_at = excluded.last_seen_at,
+        name = coalesce(?5, users.name) where users.status = 'active'
+      returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`,
+    ).bind(newId(), e, name ?? defaultName(e), now, name);
+    const statements = [bootstrap];
+    if (auditQ) {
+      const audit = auditQ.toSQL();
+      statements.push(
+        stmt(env.DB, `${audit.sql} and changes() > 0`).bind(...audit.params),
+      );
+    }
+    const [result] =
+      await env.DB.batch<Parameters<typeof toMember>[0]>(statements);
+    const boot = result?.results[0];
+    if (boot) return toMember(boot);
+  }
 
   const db = getDb(env);
   const existing = (
@@ -260,11 +330,17 @@ export async function upsertOnLogin(
       (await outsiderLoginOff(env, existing.id, e))
     )
       return null;
-    const set: Partial<UserRow> = { lastSeenAt: Date.now() };
-    if (name !== null) set.name = name;
     const update = db
       .update(users)
-      .set(set)
+      .set({
+        lastSeenAt: Date.now(),
+        name: name ?? undefined,
+        ...(inviteLoginName(name, e)
+          ? {
+              displayName: sql`case when ${users.invitedAt} is not null and ${users.lastSeenAt} is null then null else ${users.displayName} end`,
+            }
+          : {}),
+      })
       .where(eq(users.id, existing.id))
       .returning();
     // A never-seen row may be an invite: invite.accept goes first, while
@@ -336,7 +412,9 @@ const CAP_SINCE = `case when ?2 = 1 and d.st not in ('', 'ok') and ${SYNCED}
  * statements are main's): the cached plan and its read attempts, two settings PK probes in the same
  * statement. withEpoch derives the plan cap from them (billing/plan.ts).
  */
-const PLAN_COLS = `, (select value from settings where key = '${PLAN_KEY}') as billingPlan,
+const planCols = (
+  emailParam: string,
+) => `, case when users.role = 'owner' then users.id is ${contactIdSql(emailParam)} else 0 end as billingContact, (select value from settings where key = '${PLAN_KEY}') as billingPlan,
   (select value from settings where key = '${CHECK_KEY}') as billingCheck`;
 
 const userById = (
@@ -344,14 +422,14 @@ const userById = (
 ) => `select ${USER_COLS}, ${CAP_SINCE}${plan} from ${STATE}, users
   where id = ?1 and status = 'active' and not ${MISMATCH} limit 1`;
 const USER_BY_ID = userById("");
-const USER_BY_ID_HOSTED = userById(PLAN_COLS);
+const USER_BY_ID_HOSTED = userById(planCols("?3"));
 /** The org owner denied by customer_mismatch, for break-glass only (T18). */
 const mismatchOwner = (
   plan: string,
 ) => `select ${USER_COLS}, null as capSince${plan} from ${STATE}, users
   where id = ?1 and status = 'active' and role = 'owner' and ${MISMATCH} limit 1`;
 const MISMATCH_OWNER = mismatchOwner("");
-const MISMATCH_OWNER_HOSTED = mismatchOwner(PLAN_COLS);
+const MISMATCH_OWNER_HOSTED = mismatchOwner(planCols("?2"));
 
 type UserByIdRow = Pick<
   UserRow,
@@ -368,6 +446,7 @@ type UserByIdRow = Pick<
 > & {
   capSince: number | null;
   /** Hosted statements only: the settings rows (billing/plan.ts). */
+  billingContact?: number;
   billingPlan?: string | null;
   billingCheck?: string | null;
 };
@@ -393,11 +472,8 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
   // The same statement read the plan: this invocation keeps it (no second
   // read for its features checks).
   seedPlan(plan);
-  // P2/P3's cap first; then, hosted, the plan cap: a solo or read-only
-  // instance is read-only for everyone but the org owner (writes only). The
-  // unpaid-Solo view-only lock caps non-owners the same way; it also binds
-  // the owner (no cap) for publishing and live-data writes (policy
-  // planRefuses, services/artifacts.ts refuseViewOnly).
+  // Restrictions apply first. A hosted lock also caps co-owners unless
+  // they hold billing; the separate view-only publishing rule still applies.
   const cap =
     capOf(
       {
@@ -407,7 +483,7 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
         restrictedSync: row.restrictedSync !== 0,
       },
       authConfig(env),
-    ) ?? (plan?.lock && planCapsRole(row.role as Role) ? "plan" : null);
+    ) ?? (plan?.lock && !row.billingContact ? "plan" : null);
   return {
     user: withPlan(withCap(toMember(row), cap), plan),
     sessionEpoch: row.sessionEpoch,
@@ -428,10 +504,15 @@ export async function getUserWithEpoch(
   id: string,
   o: { cookie?: boolean } = {},
 ): Promise<UserWithEpoch | null> {
+  const hosted = billingActive(env);
   return withEpoch(
     env,
-    await stmt(env.DB, billingActive(env) ? USER_BY_ID_HOSTED : USER_BY_ID)
-      .bind(id, o.cookie ? 1 : 0)
+    await stmt(env.DB, hosted ? USER_BY_ID_HOSTED : USER_BY_ID)
+      .bind(
+        id,
+        o.cookie ? 1 : 0,
+        ...(hosted ? [configuredOwnerEmail(env)] : []),
+      )
       .first<UserByIdRow>(),
   );
 }
@@ -444,13 +525,11 @@ export async function getMismatchOwner(
   env: Env,
   id: string,
 ): Promise<UserWithEpoch | null> {
+  const hosted = billingActive(env);
   return withEpoch(
     env,
-    await stmt(
-      env.DB,
-      billingActive(env) ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER,
-    )
-      .bind(id)
+    await stmt(env.DB, hosted ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER)
+      .bind(id, ...(hosted ? [configuredOwnerEmail(env)] : []))
       .first<UserByIdRow>(),
   );
 }
@@ -464,11 +543,13 @@ export async function getUsers(
   ids: string[],
 ): Promise<Map<string, Member>> {
   const out = new Map<string, Member>();
-  const sql = billingActive(env) ? USER_BY_ID_HOSTED : USER_BY_ID;
+  const hosted = billingActive(env);
+  const sql = hosted ? USER_BY_ID_HOSTED : USER_BY_ID;
+  const contactArgs = hosted ? [configuredOwnerEmail(env)] : [];
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50);
     const res = await env.DB.batch(
-      chunk.map((id) => stmt(env.DB, sql).bind(id, 0)),
+      chunk.map((id) => stmt(env.DB, sql).bind(id, 0, ...contactArgs)),
     );
     chunk.forEach((id, j) => {
       const row = (res[j]?.results as UserByIdRow[] | undefined)?.[0] ?? null;
@@ -493,6 +574,7 @@ export function nameHiddenAs(u: NameFields): NameHiddenAs {
 }
 
 export type Profile = {
+  handle: string | null;
   displayName: string | null;
   suggestedName: string | null;
   needsDisplayName: boolean;
@@ -502,10 +584,13 @@ export type Profile = {
   nameHiddenAs: NameHiddenAs;
 };
 
-function toProfile(r: NameFields & { commentEmail: number }): Profile {
+function toProfile(
+  r: NameFields & { commentEmail: number; handle: string | null },
+): Profile {
   const suggestedName = idpName(r.name, r.email);
   return {
     displayName: r.displayName,
+    handle: r.handle,
     suggestedName,
     needsDisplayName: !r.displayName && !suggestedName,
     commentEmail: r.commentEmail !== 0,
@@ -521,6 +606,7 @@ export async function getProfile(env: Env, id: string): Promise<Profile> {
         email: users.email,
         name: users.name,
         displayName: users.displayName,
+        handle: users.handle,
         commentEmail: users.commentEmail,
       })
       .from(users)
@@ -538,11 +624,12 @@ export async function getProfile(env: Env, id: string): Promise<Profile> {
 export async function setDisplayName(
   env: Env,
   id: string,
-  patch: { displayName?: string; commentEmail?: boolean },
+  patch: { displayName?: string; commentEmail?: boolean; handle?: string },
 ): Promise<{ member: Member; profile: Profile }> {
   const [row] = await getDb(env)
     .update(users)
     .set({
+      handle: patch.handle,
       ...(patch.displayName !== undefined
         ? { displayName: patch.displayName }
         : {}),
@@ -550,8 +637,21 @@ export async function setDisplayName(
         ? { commentEmail: patch.commentEmail ? 1 : 0 }
         : {}),
     })
-    .where(eq(users.id, id))
+    .where(
+      and(
+        eq(users.id, id),
+        patch.handle === undefined
+          ? undefined
+          : sql`not exists (select 1 from users where handle = ${patch.handle} and id <> ${id})`,
+      ),
+    )
     .returning();
+  if (!row && patch.handle)
+    throw new ApiError(
+      "conflict",
+      `@${patch.handle} is taken`,
+      await handleAvailability(env, id, patch.handle),
+    );
   if (!row) throw new Error("user not found");
   return { member: toMember(row), profile: toProfile(row) };
 }

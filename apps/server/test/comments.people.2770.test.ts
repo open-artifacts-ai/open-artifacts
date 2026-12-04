@@ -24,7 +24,10 @@ import {
   editComment,
 } from "../src/services/comments.js";
 import { PERSON_MENTIONS_PER_DAY } from "../src/services/inbox-items.js";
-import { MENTION_SEARCHES_PER_MIN } from "../src/services/mention-candidates.js";
+import {
+  MENTION_SEARCHES_PER_MIN,
+  mentionCandidates,
+} from "../src/services/mention-candidates.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -75,7 +78,7 @@ async function mkArtifact(readers: U[] = [sam, pat]) {
   for (const u of readers)
     await api(app, R.shares(a.id), owner.cookie, {
       method: "PUT",
-      body: { email: u.email, role: "viewer" },
+      body: { email: u.email, role: "commenter" },
     });
   await E.DB.prepare("delete from inbox_items where artifact_id = ?")
     .bind(a.id)
@@ -279,20 +282,25 @@ describe("who may be mentioned, and by whom", () => {
     expect(await rows(id, outsider)).toEqual([]);
   });
 
-  it("only owner and editors may mention a person (403 for a viewer, over HTTP)", async () => {
+  it("a commenter may mention a reader (including the owner) and notifies them; signed-out is 403 (#3376)", async () => {
     const id = await mkArtifact();
     const r = await api(app, R.comments(id), sam.cookie, {
       method: "POST",
-      body: { anchor: { kind: "note" }, body: "hi", people: [pat.userId] },
+      body: { anchor: { kind: "note" }, body: "hi", people: [owner.userId] },
     });
-    expect(r.status).toBe(403);
-    expect(await rows(id, pat)).toEqual([]);
-    const ok = await api(app, R.comments(id), owner.cookie, {
+    expect(r.status).toBe(201);
+    expect(await rows(id, owner)).toHaveLength(1);
+    const r2 = await api(app, R.comments(id), sam.cookie, {
+      method: "POST",
+      body: { anchor: { kind: "note" }, body: "hi pat", people: [pat.userId] },
+    });
+    expect(r2.status).toBe(201);
+    expect(await rows(id, pat)).toHaveLength(1);
+    const anon = await api(app, R.comments(id), null, {
       method: "POST",
       body: { anchor: { kind: "note" }, body: "hi", people: [pat.userId] },
     });
-    expect(ok.status).toBe(201);
-    expect(await rows(id, pat)).toHaveLength(1);
+    expect(anon.status).toBeGreaterThanOrEqual(401);
   });
 
   it("a guest names no one; a guest who has access can be named but has no inbox to put it in", async () => {
@@ -411,16 +419,20 @@ describe("the candidates route", () => {
     expect(body.items.map((i) => i.id)).toEqual([sam.userId]);
     expect(body.items[0]?.kind).toBe("user");
     expect(JSON.stringify(body)).not.toContain("@");
-    // A person who can't read it is not offered, however well they match.
+    // #3376 part 2: a member who can't read it is still offered, marked canRead: false, with no email.
+    const zedBody = (await (
+      await find(id, owner, "zed")
+    ).json()) as MentionCandidates;
     expect(
-      ((await (await find(id, owner, "zed")).json()) as MentionCandidates)
-        .items,
-    ).toEqual([]);
+      zedBody.items.map((i) => ({ id: i.id, canRead: i.canRead })),
+    ).toEqual([{ id: outsider.userId, canRead: false }]);
+    expect(JSON.stringify(zedBody)).not.toContain("@");
     // Not yourself.
     expect(
-      ((await (await find(id, owner, "p-owner")).json()) as MentionCandidates)
-        .items,
-    ).toEqual([]);
+      (
+        (await (await find(id, owner, "p-owner")).json()) as MentionCandidates
+      ).items.map((i) => i.id),
+    ).not.toContain(owner.userId);
   });
 
   it("names only: an email matches only when typed in full and exactly; a prefix of it matches nothing", async () => {
@@ -448,18 +460,56 @@ describe("the candidates route", () => {
     const items = (
       (await (await find(id, owner, `zzbig-`)).json()) as MentionCandidates
     ).items;
-    expect(items.map((i) => i.id).sort()).toEqual(
-      readers.map((r) => r.userId).sort(),
+    // #3376 part 2: readers come first (all 3), followed by non-readers up to the cap.
+    expect(
+      items
+        .slice(0, readers.length)
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual(readers.map((r) => r.userId).sort());
+    expect(
+      items.slice(0, readers.length).every((i) => i.canRead === true),
+    ).toBe(true);
+    expect(items.slice(readers.length).every((i) => i.canRead === false)).toBe(
+      true,
     );
   });
 
-  it("only owner and editors; a viewer, a guest and a signed-out caller get none", async () => {
+  it("returns no directory candidates to a guest, even for an exact member email", async () => {
+    const id = await mkArtifact([sam, pat, guest]);
+    const search = (u: U) =>
+      mentionCandidates(E, id, u.member, view(u), pat.email);
+    expect((await search(sam)).items.map((item) => item.id)).toContain(
+      pat.userId,
+    );
+    expect(await search(guest)).toEqual({ items: [] });
+    expect(
+      await mentionCandidates(
+        E,
+        id,
+        guest.member,
+        view(guest),
+        pat.email,
+        undefined,
+        undefined,
+        {},
+      ),
+    ).toEqual({ items: [] });
+  });
+
+  it("commenters see readers (owner included); guests and signed-out get none (#3376)", async () => {
     const id = await mkArtifact([sam, pat, guest]);
     // None: an empty answer, or the write refused for a caller who can't comment on this page.
     const none = async (r: Response) =>
       r.status === 200 ? ((await r.json()) as MentionCandidates).items : [];
-    expect(await none(await find(id, sam, "pat"))).toEqual([]);
-    expect(await none(await find(id, guest, "pat"))).toEqual([]);
+    const samHits = await none(await find(id, sam, "pat"));
+    expect(samHits.map((i) => i.id)).toEqual([pat.userId]);
+    const ownerHits = await none(await find(id, sam, owner.email));
+    expect(ownerHits.map((i) => i.id)).toContain(owner.userId);
+    const guestResponse = await find(id, guest, "pat");
+    expect([200, 403, 404]).toContain(guestResponse.status);
+    if (guestResponse.ok)
+      expect(await guestResponse.json()).toEqual({ items: [] });
     expect(
       (
         await api(app, R.artifactMentionCandidates(id), null, {
@@ -475,9 +525,9 @@ describe("the candidates route", () => {
     ).toBe(404);
   });
 
-  it("an empty, long or missing search is a 400; the search is rate limited per person", async () => {
+  it("a long or missing search is a 400; an empty search is 200; the search is rate limited per person", async () => {
     const id = await mkArtifact([sam]);
-    expect((await find(id, owner, "")).status).toBe(400);
+    expect((await find(id, owner, "")).status).toBe(200);
     expect((await find(id, owner, "a".repeat(41))).status).toBe(400);
     expect(
       (

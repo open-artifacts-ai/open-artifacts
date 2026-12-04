@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { insertComment } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -28,6 +29,8 @@ import {
   notifyCommented,
 } from "../src/services/follows.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
+import { projectWords } from "../src/services/user-word-projection.js";
+import { backfillUserWords } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, login } from "./helpers.js";
@@ -132,15 +135,188 @@ beforeAll(async () => {
 });
 
 describe("comment tools over MCP", () => {
-  it("add, list, reply, resolve and reopen", async () => {
+  it("finds only my browser-typed words on pages I can still open", async () => {
+    const id = await pub({ visibility: "private" });
+    const body = "Remember saffron for the launch";
+    const response = await api(app, comments(id), owner.cookie, {
+      method: "POST",
+      body: { body, anchor: { kind: "note" } },
+    });
+    expect(response.status).toBe(201);
+    await tool(owner.client, "add_comment", { id, body: "Agent said saffron" });
+    const find = async (client: Client) =>
+      sc<{ entries: unknown[] }>(
+        await tool(client, "list_user_decisions", {
+          artifactId: id,
+          q: "saffron",
+        }),
+      ).entries;
+    expect(await find(owner.client)).toEqual([
+      expect.objectContaining({
+        artifactId: id,
+        kind: "typed_comment",
+        text: body,
+        yes: false,
+      }),
+    ]);
+    expect(await find(reader.client)).toEqual([]);
+    await putShare(E, owner.member, id, {
+      email: reader.email,
+      role: "commenter",
+    });
+    expect(await find(reader.client)).toEqual([]);
+    const shared = await api(app, comments(id), reader.cookie, {
+      method: "POST",
+      body: { body: "My own saffron note", anchor: { kind: "note" } },
+    });
+    expect(shared.status).toBe(201);
+    expect(await find(reader.client)).toEqual([
+      expect.objectContaining({ text: "My own saffron note" }),
+    ]);
+    await deleteShare(E, owner.member, id, reader.email);
+    expect(await find(reader.client)).toEqual([]);
+    await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    expect(await find(owner.client)).toEqual([]);
+  });
+
+  it("hides typed words after trashing a page or leaving its shared space", async () => {
+    const id = await pub({ visibility: "private" });
+    const text = "Saffron scope";
+    expect(
+      (
+        await api(app, comments(id), owner.cookie, {
+          method: "POST",
+          body: { body: text, anchor: { kind: "note" } },
+        })
+      ).status,
+    ).toBe(201);
+    const find = async () =>
+      sc<{ entries: unknown[] }>(
+        await tool(owner.client, "list_user_decisions", { artifactId: id }),
+      ).entries;
+    expect(await find()).toHaveLength(1);
+    const space = newId();
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into spaces(id,name,kind,created_at) values (?,'Search test','shared',0)",
+      ).bind(space),
+      env.DB.prepare(
+        "insert into space_members(space_id,user_id,role,source,created_at) values (?,?,'manager','manual',0)",
+      ).bind(space, owner.userId),
+      env.DB.prepare("update artifacts set space_id=? where id=?").bind(
+        space,
+        id,
+      ),
+    ]);
+    expect(await find()).toHaveLength(1);
+    await env.DB.prepare(
+      "delete from space_members where space_id=? and user_id=?",
+    )
+      .bind(space, owner.userId)
+      .run();
+    expect(await find()).toEqual([]);
+    await env.DB.prepare("update artifacts set space_id=? where id=?")
+      .bind(owner.userId, id)
+      .run();
+    expect(await find()).toHaveLength(1);
+    expect(
+      (await api(app, R.artifact(id), owner.cookie, { method: "DELETE" })).ok,
+    ).toBe(true);
+    expect(await find()).toEqual([]);
+  });
+
+  it("pins a heading and element text in the stored HTML and reads both anchors over MCP", async () => {
+    const id = await pub({
+      content:
+        "<h2 hidden>Plans &amp; costs</h2><h2>Plans <em>&amp; costs</em></h2><table><tr><td>Monthly total</table>",
+    });
+    const labels: string[] = [];
+    for (const [anchor, expected] of [
+      [
+        { kind: "element", heading: "Plans & costs" },
+        {
+          label: "heading: Plans & costs",
+          path: "html > body:nth-of-type(1) > h2:nth-of-type(2)",
+        },
+      ],
+      [
+        { kind: "element", text: "Monthly total" },
+        {
+          label: "td: Monthly total",
+          path: "html > body:nth-of-type(1) > table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(1) > td:nth-of-type(1)",
+        },
+      ],
+    ] as const) {
+      const { threadId } = sc<{ threadId: string }>(
+        await tool(owner.client, "add_comment", {
+          id,
+          body: "Please review",
+          anchor,
+        }),
+      );
+      const result = await tool(owner.client, "list_comments", { id });
+      const list = sc<CommentList>(result);
+      labels.push(`${threadId}: "${expected.label}"`);
+      for (const label of labels) expect(textOf(result)).toContain(label);
+      expect(list.threads.find((t) => t.id === threadId)?.anchor).toEqual({
+        kind: "element",
+        version: 1,
+        x: 0.5,
+        y: 0.5,
+        heading: "Plans & costs",
+        ...expected,
+      });
+    }
+  });
+  it("notifies the readable person by handle and keeps their id across a rename", async () => {
     const id = await pub();
     await putShare(E, owner.member, id, {
       email: reader.email,
       role: "viewer",
     });
+    const handle = `reader-${tag}`;
+    await api(app, R.me, reader.cookie, { method: "PATCH", body: { handle } });
+    const added = sc<{
+      threadId: string;
+      commentId: string;
+      mentions: { id: string }[];
+    }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: `Please review @${handle}.`,
+      }),
+    );
+    expect(added.mentions).toMatchObject([{ id: reader.userId }]);
+    await settle(owner.client);
+    const item = await E.DB.prepare(
+      "select kind from inbox_items where artifact_id=? and user_id=? and comment_id=?",
+    )
+      .bind(id, reader.userId, added.commentId)
+      .first();
+    expect(item).toMatchObject({ kind: "mention" });
+    await api(app, R.me, reader.cookie, {
+      method: "PATCH",
+      body: { handle: handle + "-new" },
+    });
+    const list = sc<CommentList>(
+      await tool(owner.client, "list_comments", { id }),
+    );
+    expect(list.threads[0]?.comments[0]?.mentions).toMatchObject([
+      { id: reader.userId, handle: handle + "-new", mentionedAs: handle },
+    ]);
+  });
+  it("add, list, reply, resolve and reopen", async () => {
+    const id = await pub();
+    await putShare(E, owner.member, id, {
+      email: reader.email,
+      role: "commenter",
+    });
     const added = (await reader.client.callTool({
       name: "add_comment",
-      arguments: { id, body: "  Is this right?  " },
+      arguments: { id, body: "  Is this right?  ", verbose: true },
     })) as never;
     await settle(reader.client);
     const t = sc<{ thread: Thread }>(added).thread;
@@ -155,6 +331,7 @@ describe("comment tools over MCP", () => {
         id,
         threadId: t.id,
         body: "Yes.",
+        verbose: true,
       }),
     );
     expect(reply.comment.body).toBe("Yes.");
@@ -168,10 +345,14 @@ describe("comment tools over MCP", () => {
       "Yes.",
     ]);
 
-    const done = sc<{ thread: Thread }>(
+    const done = sc<{ threadId: string; commentId: string; status: string }>(
       await tool(reader.client, "resolve_comment", { id, threadId: t.id }),
-    ).thread;
-    expect(done.status).toBe("resolved");
+    );
+    expect(done).toEqual({
+      threadId: t.id,
+      commentId: t.comments[0]?.id,
+      status: "resolved",
+    });
     expect(
       sc<CommentList>(
         await tool(owner.client, "list_comments", { id, status: "open" }),
@@ -182,20 +363,106 @@ describe("comment tools over MCP", () => {
         await tool(owner.client, "list_comments", { id, status: "resolved" }),
       ).threads,
     ).toHaveLength(1);
-    const again = sc<{ thread: Thread }>(
+    const again = sc<{ threadId: string; commentId: string; status: string }>(
       await tool(reader.client, "resolve_comment", {
         id,
         threadId: t.id,
         resolved: false,
       }),
-    ).thread;
-    expect(again.status).toBe("open");
+    );
+    expect(again).toEqual({
+      threadId: t.id,
+      commentId: t.comments[0]?.id,
+      status: "open",
+    });
+
+    // #3139: one thread by id, and one comment with the one before it and the first.
+    const other = {
+      id: sc<{ threadId: string }>(
+        await tool(owner.client, "add_comment", {
+          id,
+          body: "Another thread.",
+        }),
+      ).threadId,
+    };
+    const one = sc<CommentList>(
+      await tool(owner.client, "list_comments", { id, threadId: t.id }),
+    );
+    expect(one.threads.map((x) => x.id)).toEqual([t.id]);
+    expect(one.threads[0]?.comments.map((c) => c.body)).toEqual([
+      "Is this right?",
+      "Yes.",
+    ]);
+    for (const b of ["third", "fourth", "fifth"])
+      sc(
+        await tool(owner.client, "add_comment", {
+          id,
+          threadId: t.id,
+          body: b,
+        }),
+      );
+    const all = sc<CommentList>(
+      await tool(owner.client, "list_comments", { id, threadId: t.id }),
+    ).threads[0]?.comments as Comment[];
+    const fifth = all.at(-1) as Comment;
+    const trimmed = sc<CommentList>(
+      await tool(owner.client, "list_comments", {
+        id,
+        threadId: t.id,
+        commentId: fifth.id,
+      }),
+    );
+    expect(trimmed.threads[0]?.comments.map((c) => c.body)).toEqual([
+      "Is this right?",
+      "fourth",
+      "fifth",
+    ]);
+    expect(
+      textOf(
+        await tool(owner.client, "list_comments", {
+          id,
+          threadId: "nope0000nope0000",
+        }),
+      ),
+    ).toMatch(/^not_found: No such thread/);
+    expect(
+      textOf(
+        await tool(owner.client, "list_comments", {
+          id,
+          threadId: t.id,
+          commentId: "nope0000nope0000",
+        }),
+      ),
+    ).toMatch(/^not_found: No such comment in this thread/);
+    expect(
+      textOf(
+        await tool(owner.client, "list_comments", { id, commentId: fifth.id }),
+      ),
+    ).toMatch(/^bad_request: commentId needs threadId/);
+    expect(
+      textOf(
+        await tool(owner.client, "list_comments", {
+          id,
+          threadId: t.id,
+          compact: true,
+        }),
+      ),
+    ).toMatch(/^bad_request: threadId reads one thread/);
+    // A stranger can't read a thread by id either.
+    expect(
+      textOf(
+        await tool(stranger.client, "list_comments", { id, threadId: t.id }),
+      ),
+    ).toMatch(/^not_found/);
+    expect(other.id).not.toBe(t.id);
 
     // The same threads over REST.
     const rest = (await (
       await api(app, comments(id), owner.cookie)
     ).json()) as CommentList;
-    expect(rest.threads.map((x) => x.id)).toEqual([t.id]);
+    expect(rest.threads.map((x) => x.id).sort()).toEqual(
+      [t.id, other.id].sort(),
+    );
   });
 
   it("a text anchor on html is verified like REST", async () => {
@@ -210,6 +477,7 @@ describe("comment tools over MCP", () => {
           prefix: "The ",
           suffix: " fox",
         },
+        verbose: true,
       }),
     );
     expect(ok.thread.anchor).toMatchObject({
@@ -225,6 +493,7 @@ describe("comment tools over MCP", () => {
         prefix: "",
         suffix: "",
       },
+      verbose: true,
     });
     expect(bad.isError).toBeFalsy();
     expect(sc<{ thread: Thread }>(bad).thread.anchor).toMatchObject({
@@ -252,15 +521,15 @@ describe("comment tools over MCP", () => {
     expect(
       textOf(await tool(owner.client, "add_comment", { id, body: "  " })),
     ).toMatch(/^invalid_body\b/);
-    const t = sc<{ thread: Thread }>(
+    const { threadId } = sc<{ threadId: string }>(
       await tool(owner.client, "add_comment", { id, body: "x" }),
-    ).thread;
+    );
     expect(
       textOf(
         await tool(owner.client, "add_comment", {
           id,
           body: "y",
-          threadId: t.id,
+          threadId,
           anchor: { kind: "note" },
         }),
       ),
@@ -305,6 +574,57 @@ describe("comment tools over MCP", () => {
     }
   });
 
+  it("#3139: a thread at the reply cap reads whole, root plus every reply", async () => {
+    const id = await pub();
+    const t = sc<{ thread: Thread }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "root",
+        verbose: true,
+      }),
+    ).thread;
+    const author = (t.comments[0] as Comment).author;
+    // The store's cap: the root plus COMMENTS_MAX_REPLIES (200) replies.
+    await inDo(id, (i) => {
+      const sql = (i as unknown as { ctx: DurableObjectState }).ctx.storage.sql;
+      const actor = sql
+        .exec<{ author: string }>(
+          "select author from comments where thread_id = ?",
+          t.id,
+        )
+        .toArray()[0]?.author as string;
+      for (let n = 1; n <= 200; n++)
+        insertComment(
+          sql,
+          new Date(Date.UTC(2030, 0, 1, 0, 0, n)).toISOString(),
+          t.id,
+          JSON.parse(actor),
+          `reply ${n}`,
+        );
+    });
+    expect(author).toBeTruthy();
+    const whole = sc<CommentList>(
+      await tool(owner.client, "list_comments", { id, threadId: t.id }),
+    );
+    const cs = whole.threads[0]?.comments as Comment[];
+    expect(cs).toHaveLength(201);
+    expect(whole.truncated).toBe(false);
+    const last = cs.at(-1) as Comment;
+    expect(last.body).toBe("reply 200");
+    const one = sc<CommentList>(
+      await tool(owner.client, "list_comments", {
+        id,
+        threadId: t.id,
+        commentId: last.id,
+      }),
+    );
+    expect(one.threads[0]?.comments.map((c) => c.body)).toEqual([
+      "root",
+      "reply 199",
+      "reply 200",
+    ]);
+  });
+
   it("shares the 30 a minute bucket with REST", async () => {
     const id = await pub();
     await inDo(id, (i) => {
@@ -342,17 +662,174 @@ describe("add_comment with an ask (#1535)", () => {
     to: to.map((key) => ({ key })),
   });
 
+  it("preserves caller-specific yes, indexes changed answers, and filters before paging", async () => {
+    const id = await pub();
+    await inDo(id, (i) => {
+      i.now = () => Date.UTC(2026, 9, 8, 12);
+    });
+    const postAsk = async (ask: object) =>
+      sc<{ threadId: string; commentId: string }>(
+        await tool(owner.client, "add_comment", { id, body: "Question", ask }),
+      );
+    const decide = async (
+      row: { threadId: string; commentId: string },
+      body: object,
+    ) => {
+      const r = await api(
+        app,
+        R.commentAnswer(id, row.threadId, row.commentId),
+        owner.cookie,
+        { method: "POST", body },
+      );
+      expect(r.status).toBe(200);
+    };
+    const find = async (filters: object = {}, client = owner.client) =>
+      sc<{
+        entries: {
+          commentId: string;
+          kind: string;
+          text: string;
+          yes: boolean;
+          at: string;
+        }[];
+        nextCursor: string | null;
+      }>(
+        await tool(client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      );
+    const withdrawn = await postAsk({
+      ...ASK(["me"]),
+      question: "Abandoned release?",
+    });
+    sc(
+      await tool(owner.client, "withdraw_ask", {
+        id,
+        threadId: withdrawn.threadId,
+        commentId: withdrawn.commentId,
+      }),
+    );
+    const late = await api(
+      app,
+      R.commentAnswer(id, withdrawn.threadId, withdrawn.commentId),
+      owner.cookie,
+      { method: "POST", body: { optionId: "wide" } },
+    );
+    expect(late.status).toBe(409);
+    expect((await find({ q: "Abandoned release" })).entries).toEqual([]);
+    const first = await postAsk(ASK(["me"]));
+    await decide(first, { optionId: "wide" });
+    const found = (await find({ q: "layout hero" })).entries;
+    expect(found).toEqual([
+      expect.objectContaining({
+        commentId: first.commentId,
+        threadId: first.threadId,
+        kind: "decision",
+        optionId: "wide",
+        optionLabel: "Wide hero",
+        text: null,
+        userId: owner.userId,
+        yes: true,
+      }),
+    ]);
+    // Backfill may encounter a stale answer on a retired card. Never project it as a yes.
+    const raw = (await runtimeStub(E, id).commentsGet(first.threadId))
+      .comments[0];
+    if (!raw?.ask?.answer) throw new Error("Missing stored pick");
+    const { at, by } = raw.ask.answer;
+    for (const retired of [
+      { withdrawn: { at, by } },
+      { replacedBy: "new-card" },
+    ]) {
+      const entries = projectWords({ ...raw, ask: { ...raw.ask, ...retired } });
+      expect(entries.find((e) => e.kind === "decision")?.eligible).toBe(false);
+    }
+    const other = await connect(
+      (await createPat(env, owner.userId, "another agent")).token,
+    );
+    try {
+      expect((await find({}, other)).entries[0]?.yes).toBe(false);
+    } finally {
+      await close(other);
+    }
+    expect((await find({ agent: "mc-owner" })).entries).toEqual(found);
+    expect((await find({ agent: "another agent" })).entries).toEqual([]);
+    expect((await find({ before: found[0]?.at })).entries).toEqual([]);
+    expect((await find({ since: found[0]?.at })).entries).toHaveLength(1);
+    await decide(first, { ownWords: { text: "Use saffron instead" } });
+    expect((await find({ q: "Wide hero" })).entries).toEqual([]);
+    expect((await find({ q: "saffron" })).entries).toContainEqual(
+      expect.objectContaining({
+        kind: "own_words_answer",
+        text: "Use saffron instead",
+        yes: false,
+      }),
+    );
+    const group = await postAsk({
+      shape: "signoff",
+      question: "Launch review?",
+      to: [{ key: "me" }],
+      options: [
+        { id: "ready", label: "Ready" },
+        { id: "not_yet", label: "Not yet" },
+      ],
+    });
+    await decide(group, { optionId: "ready" });
+    expect((await find({ q: "Launch review" })).entries).toEqual([
+      expect.objectContaining({
+        commentId: group.commentId,
+        threadId: group.threadId,
+        kind: "signoff_vote",
+        optionId: "ready",
+        optionLabel: "Ready",
+        text: null,
+        yes: false,
+        signoff: { count: 1, total: 1, outcome: "ready" },
+      }),
+    ]);
+    const all = (await find()).entries;
+    const one = await find({ limit: 1 });
+    expect(one.entries).toEqual(all.slice(0, 1));
+    expect((await find({ cursor: one.nextCursor })).entries).toEqual(
+      all.slice(1),
+    );
+    // Simulate existing DO records at upgrade, then repeat the same batch.
+    await env.DB.prepare("delete from user_words where artifact_id=?")
+      .bind(id)
+      .run();
+    const marker = JSON.stringify({ artifactId: id, after: 0 });
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_backfill',?)",
+    )
+      .bind(marker)
+      .run();
+    await backfillUserWords(E, marker);
+    expect((await find()).entries).toEqual(all);
+    await runtimeStub(E, id).backfillWords(0);
+    expect((await find()).entries).toEqual(all);
+    const removed = await api(
+      app,
+      R.comment(id, first.threadId, first.commentId),
+      owner.cookie,
+      { method: "DELETE" },
+    );
+    expect(removed.ok).toBe(true);
+    expect((await find({ q: "saffron" })).entries).toEqual([]);
+  });
+
   it("an owner's PAT asks; REST readers see an ask and the addressee can answer", async () => {
     const id = await pub();
     await putShare(E, owner.member, id, {
       email: reader.email,
-      role: "viewer",
+      role: "commenter",
     });
     const t = sc<{ thread: Thread }>(
       await tool(owner.client, "add_comment", {
         id,
         body: "Which layout?",
         ask: ASK([reader.userId]),
+        verbose: true,
       }),
     ).thread;
     const root = t.comments[0];
@@ -385,6 +862,7 @@ describe("add_comment with an ask (#1535)", () => {
           id,
           body: "q",
           ask: ASK([key]),
+          verbose: true,
         }),
       );
       return JSON.stringify(r.thread.comments[0]?.ask?.to);
@@ -399,6 +877,7 @@ describe("add_comment with an ask (#1535)", () => {
         id,
         body: "q",
         ask: ASK(["me", owner.userId]),
+        verbose: true,
       }),
     );
     expect(both.thread.comments[0]?.ask?.to).toHaveLength(1);
@@ -424,15 +903,16 @@ describe("add_comment with an ask (#1535)", () => {
       email: reader.email,
       role: "viewer",
     });
-    const t = sc<{ thread: Thread }>(
+    const { threadId } = sc<{ threadId: string }>(
       await tool(owner.client, "add_comment", { id, body: "start" }),
-    ).thread;
+    );
     const r = sc<{ comment: Comment }>(
       await tool(owner.client, "add_comment", {
         id,
-        threadId: t.id,
+        threadId,
         body: "Pick one",
         ask: ASK([reader.userId]),
+        verbose: true,
       }),
     );
     expect(r.comment.ask?.question).toBe("Which layout do we ship?");
@@ -459,6 +939,7 @@ describe("add_comment with an ask (#1535)", () => {
         id,
         body: "Which?",
         ask: ASK([reader.userId]),
+        verbose: true,
       }),
     ).thread;
     expect(t.comments[0]?.ask?.closed).toBe(false);
@@ -468,7 +949,7 @@ describe("add_comment with an ask (#1535)", () => {
     const id = await pub();
     await putShare(E, owner.member, id, {
       email: reader.email,
-      role: "viewer",
+      role: "commenter",
     });
     await putShare(E, owner.member, id, {
       email: stranger.email,
@@ -505,6 +986,7 @@ describe("add_comment with an ask (#1535)", () => {
         id,
         body: "x",
         ask: { ...ASK([reader.userId]), decider: { key: stranger.userId } },
+        verbose: true,
       }),
     ).thread;
     expect(ok.comments[0]?.ask).toMatchObject({
@@ -601,13 +1083,13 @@ describe("add_comment with an ask (#1535)", () => {
       email: reader.email,
       role: "viewer",
     });
-    const t = sc<{ thread: Thread }>(
+    const { threadId } = sc<{ threadId: string }>(
       await tool(owner.client, "add_comment", { id, body: "start" }),
-    ).thread;
-    sc(await tool(owner.client, "resolve_comment", { id, threadId: t.id }));
+    );
+    sc(await tool(owner.client, "resolve_comment", { id, threadId }));
     const args = {
       id,
-      threadId: t.id,
+      threadId,
       body: "Pick one",
       ask: ASK([reader.userId]),
     };
@@ -618,18 +1100,165 @@ describe("add_comment with an ask (#1535)", () => {
     sc(
       await tool(owner.client, "add_comment", {
         id,
-        threadId: t.id,
+        threadId,
         body: "plain",
       }),
     );
     sc(
       await tool(owner.client, "resolve_comment", {
         id,
-        threadId: t.id,
+        threadId,
         resolved: false,
       }),
     );
     sc(await tool(owner.client, "add_comment", args));
+  });
+});
+
+describe("compact write results (#3163)", () => {
+  const ASK = (to: string[]) => ({
+    question: "Which layout do we ship?",
+    options: [
+      { id: "wide", label: "Wide hero", detail: "Full bleed" },
+      { id: "compact", label: "Compact hero" },
+    ],
+    recommended: { optionId: "compact", why: "Loads faster" },
+    to: to.map((key) => ({ key })),
+  });
+
+  it("add_comment returns compact ids and status under 300 chars by default, and full shape with verbose: true", async () => {
+    const id = await pub();
+    const longBody = "A".repeat(400);
+
+    const created = await tool(owner.client, "add_comment", {
+      id,
+      body: longBody,
+    });
+    expect(created.isError, textOf(created)).toBeFalsy();
+    expect(JSON.stringify(created).length).toBeLessThan(300);
+    const cData = sc<Record<string, unknown>>(created);
+    expect(cData).toEqual({
+      threadId: expect.any(String),
+      commentId: expect.any(String),
+      status: "open",
+    });
+    expect(cData).not.toHaveProperty("thread");
+    expect(cData).not.toHaveProperty("comment");
+
+    const threadId = cData.threadId as string;
+    const replied = await tool(owner.client, "add_comment", {
+      id,
+      threadId,
+      body: longBody,
+    });
+    expect(replied.isError, textOf(replied)).toBeFalsy();
+    expect(JSON.stringify(replied).length).toBeLessThan(300);
+    const rData = sc<Record<string, unknown>>(replied);
+    // A plain reply never says the thread's status: it does not know it.
+    expect(rData).toEqual({ threadId, commentId: expect.any(String) });
+    expect(rData).not.toHaveProperty("thread");
+    expect(rData).not.toHaveProperty("comment");
+
+    const verboseThread = sc<{ thread: Thread }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "verbose thread",
+        verbose: true,
+      }),
+    );
+    expect(verboseThread.thread.comments[0]?.body).toBe("verbose thread");
+
+    const verboseReply = sc<{ threadId: string; comment: Comment }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        threadId,
+        body: "verbose reply",
+        verbose: true,
+      }),
+    );
+    expect(verboseReply.threadId).toBe(threadId);
+    expect(verboseReply.comment.body).toBe("verbose reply");
+  });
+
+  it("resolve_comment and withdraw_ask omit thread/comment by default and keep full fields with verbose: true", async () => {
+    const id = await pub();
+    await putShare(E, owner.member, id, {
+      email: reader.email,
+      role: "viewer",
+    });
+
+    const asked = await tool(owner.client, "add_comment", {
+      id,
+      body: "Which layout?",
+      ask: ASK([reader.userId]),
+    });
+    expect(asked.isError, textOf(asked)).toBeFalsy();
+    expect(JSON.stringify(asked).length).toBeLessThan(300);
+    const askData = sc<{
+      threadId: string;
+      commentId: string;
+      askId: string;
+      status: string;
+    }>(asked);
+    expect(askData).toEqual({
+      threadId: expect.any(String),
+      commentId: expect.any(String),
+      askId: askData.commentId,
+      status: "open",
+    });
+
+    const withdrawn = await tool(owner.client, "withdraw_ask", {
+      id,
+      threadId: askData.threadId,
+      commentId: askData.commentId,
+    });
+    const wData = sc<Record<string, unknown>>(withdrawn);
+    expect(wData).toEqual({
+      threadId: askData.threadId,
+      commentId: askData.commentId,
+      askId: askData.commentId,
+      status: "withdrawn",
+    });
+    expect(wData).not.toHaveProperty("thread");
+    expect(wData).not.toHaveProperty("comment");
+
+    const withdrawnVerbose = sc<{ threadId: string; comment: Comment }>(
+      await tool(owner.client, "withdraw_ask", {
+        id,
+        threadId: askData.threadId,
+        commentId: askData.commentId,
+        verbose: true,
+      }),
+    );
+    expect(withdrawnVerbose.threadId).toBe(askData.threadId);
+    expect(withdrawnVerbose.comment.ask?.withdrawn?.at).toEqual(
+      expect.any(String),
+    );
+
+    const resolved = await tool(owner.client, "resolve_comment", {
+      id,
+      threadId: askData.threadId,
+    });
+    const resData = sc<Record<string, unknown>>(resolved);
+    expect(resData).toEqual({
+      threadId: askData.threadId,
+      commentId: askData.commentId,
+      status: "resolved",
+    });
+    expect(resData).not.toHaveProperty("thread");
+    expect(resData).not.toHaveProperty("comment");
+
+    const reopenedVerbose = sc<{ thread: Thread }>(
+      await tool(owner.client, "resolve_comment", {
+        id,
+        threadId: askData.threadId,
+        resolved: false,
+        verbose: true,
+      }),
+    );
+    expect(reopenedVerbose.thread.id).toBe(askData.threadId);
+    expect(reopenedVerbose.thread.status).toBe("open");
+    expect(reopenedVerbose.thread.comments[0]?.body).toBe("Which layout?");
   });
 });
 

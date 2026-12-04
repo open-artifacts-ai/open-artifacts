@@ -62,14 +62,6 @@ export interface Env {
    * opt-out table keeps the plain SHA-256, as before. Never logged or sent.
    */
   INSTALL_OPTOUT_KEY?: string;
-  /**
-   * The instance's Web Push key pair (#2512 S5), base64url: the 65-byte
-   * uncompressed P-256 public point and the 32-byte private scalar. Secrets
-   * the platform sets on hosted and setup sets on self-host; the code never
-   * makes one. Either missing: push is off and every push route answers 404.
-   */
-  VAPID_PUBLIC_KEY?: string;
-  VAPID_PRIVATE_KEY?: string;
   /** The platform's public unsubscribe page (on the sign-up host), the base of every outside share email's opt-out link (#2652). Unset with the switch on: no email goes out. */
   OPTOUT_UNSUBSCRIBE_URL?: string;
   /**
@@ -108,6 +100,13 @@ export interface Env {
    * `ratelimits`; ANON_WRITES_PER_MIN does not change it.
    */
   RL_ANON_WRITES?: RateLimit;
+  /**
+   * The test hooks' own limiter (apps/server/src/test-hooks), keyed like
+   * RL_ANON, 600 a minute. Charged only for a call whose hook key verified; a
+   * wrong or absent key still spends RL_ANON. Unbound (a build or config from
+   * before it): a right key spends RL_ANON too, as it did.
+   */
+  RL_HOOKS?: RateLimit;
   /** Sign-in code limiter, keyed `${installKey}:${ip}`; unbound in the test pool. */
   RL_AUTH?: RateLimit;
   /** GET R.directoryGroups limiter, keyed per caller (P3 T13); unbound: unlimited. */
@@ -126,11 +125,23 @@ export interface Env {
   /** Browser Run, for server-side thumbnails (services/thumbs.ts); optional. */
   BROWSER?: Fetcher;
   /**
-   * Workers Images, to downscale a large comment picture for an agent
-   * (services/comment-pictures.ts). Without this binding the tool serves the
-   * original up to its byte limit.
+   * Workers Images: it downscales a comment picture over the store limits once,
+   * at upload (#3007), and a large one for an agent on the read path
+   * (services/comment-pictures.ts). Without this binding the upload is stored as
+   * it came and the tool serves the original up to its byte limit.
    */
   IMAGES?: ImagesBinding;
+  /**
+   * Embeds recorded words for recall by meaning (services/user-word-recall.ts).
+   * Optional: without this or RECALL_INDEX, list_user_decisions with q matches
+   * by keyword only.
+   */
+  AI?: Ai;
+  /**
+   * The vector index that holds those embeddings (created with
+   * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
+   */
+  RECALL_INDEX?: Vectorize;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
   /**
@@ -200,6 +211,12 @@ export interface Env {
    * Space-separated https origins allowed to frame /a/:id/full (and the
    * content host beneath it); unset/empty = none. Validated in http/embed.ts.
    */
+  /**
+   * #3313: custom-domain hostnames this Worker serves sites for (lowercase,
+   * comma-separated, no scheme). Empty means none; it fails closed when
+   * APP_HOST is unset, and never names APP_HOST, CONTENT_HOST or a loopback.
+   */
+  SITE_HOSTS?: string;
   EMBED_ORIGINS?: string;
   /**
    * "1" keeps EMBED_ORIGINS entries that are same-site with APP_HOST (they
@@ -248,6 +265,12 @@ export interface Env {
   COMMENT_EMAIL_DAILY_CAP?: string;
   /** "1" on hosted installs (Me.instance.hosted). */
   HOSTED?: string;
+  /**
+   * Hosted Team (and Team trial) audit log read/export window in days (#2458):
+   * 0..400, default AUDIT_TEAM_WINDOW_DAYS (30). "0" refuses Team like Solo
+   * (403 plan_required) without a rebuild. Ignored on Business and self-host.
+   */
+  AUDIT_TEAM_WINDOW_DAYS?: string;
   /**
    * Comma list of FeatureFlag (@oa/shared parseFeatures). Unset (self-host
    * default): today's behaviour. usage_off: R.usage is 404 (hosted, P3 T19).
@@ -309,4 +332,18 @@ export interface Env {
   WORKER_NAME?: string;
   /** OAUTH_KV's namespace id (filters KV analytics); unset -> no kv_writes. */
   OAUTH_KV_ID?: string;
+  /** GitHub App webhook HMAC-SHA256 secret (#2619). Never logged or returned. */
+  GITHUB_WEBHOOK_SECRET?: string;
+  /** Optional secondary GitHub webhook secret for zero-downtime rotation (#2619). */
+  GITHUB_WEBHOOK_SECRET_NEXT?: string;
+  /** Optional dedicated per-installation rate limit for GitHub webhooks; falls back to RL_ANON_WRITES. */
+  RL_GITHUB_WEBHOOK?: RateLimit;
+  /** Numeric GitHub App ID for self-hosted shared GitHub reads (#2619 Step 2). */
+  GITHUB_APP_ID?: string;
+  /** Owner-set GitHub App private key PEM (PKCS#1 or PKCS#8). Never logged, returned, or stored in DB. */
+  GITHUB_APP_PRIVATE_KEY?: string;
+  /** Optional secondary GitHub App private key PEM for zero-downtime key rotation (#2619 Step 2). */
+  GITHUB_APP_PRIVATE_KEY_NEXT?: string;
+  /** Optional edge rate limiter for shared GitHub reads (#2619 Step 2). */
+  RL_GITHUB_READ?: RateLimit;
 }

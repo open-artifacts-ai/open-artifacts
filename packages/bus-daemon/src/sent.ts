@@ -11,6 +11,7 @@ import {
   BusNameSchema,
   MAILBOX_RETAIN_MS,
   MsgIdSchema,
+  type QueuedReason,
   type ReceiptReason,
   ReceiptReasonSchema,
   type ReceiptState,
@@ -50,6 +51,8 @@ type Entry = SentMeta & {
   /** A delivered the sender is owed a "delivered after all" correction for, until told (#1951). */
   correction?: true;
   late?: true;
+  /** Delivery delay in ms when marked late (deliveredAt - sentAt). */
+  delay_ms?: number;
   shown?: true;
 };
 type Late = { msgId: string; meta: SentMeta };
@@ -60,6 +63,7 @@ const metaOf = ({
   outcome: __,
   delivered: ___,
   late: ____,
+  delay_ms: _________,
   shown: _____,
   native: ______,
   expired: _______,
@@ -93,6 +97,8 @@ const valid = (id: string, e: unknown): e is Entry => {
     (r.expired === undefined || r.expired === true) &&
     (r.correction === undefined || r.correction === true) &&
     (r.late === undefined || r.late === true) &&
+    (r.delay_ms === undefined ||
+      (typeof r.delay_ms === "number" && r.delay_ms >= 0)) &&
     (r.shown === undefined || r.shown === true) &&
     (r.native === undefined || r.native === true)
   );
@@ -161,12 +167,14 @@ export class SentStore {
     // An outcome already settled is still owed to its sender.
     if (!e || e.outcome) return;
     const { outcome: _, ...rest } = e;
+    const now = this.#now();
+    const delayMs = Math.max(0, Math.round(now - e.at));
     this.#all.delete(msgId);
     this.#all.set(msgId, {
       ...rest,
-      at: this.#now(),
+      at: now,
       delivered: true,
-      ...(late && !e.native ? { late } : {}),
+      ...(late && !e.native ? { late, delay_ms: delayMs } : {}),
     });
     this.#save();
   }
@@ -192,11 +200,16 @@ export class SentStore {
   }
 
   /** Every late delivery since `cutoff` (ms), oldest first; read-only. */
-  lateSince(cutoff: number): (Late & { at: number })[] {
-    const out: (Late & { at: number })[] = [];
+  lateSince(cutoff: number): (Late & { at: number; delay_ms?: number })[] {
+    const out: (Late & { at: number; delay_ms?: number })[] = [];
     for (const [msgId, e] of this.#all)
       if (e.late && e.at >= cutoff)
-        out.push({ msgId, meta: metaOf(e), at: e.at });
+        out.push({
+          msgId,
+          meta: metaOf(e),
+          at: e.at,
+          ...(e.delay_ms !== undefined ? { delay_ms: e.delay_ms } : {}),
+        });
     return out;
   }
 
@@ -437,7 +450,12 @@ export type Notice = { msgId: string; meta: SentMeta } & (
   | Outcome
   | { state: "corrected"; reason?: undefined }
 );
-type Final = { msg_id: string; state: ReceiptState; reason?: ReceiptReason };
+type Final = {
+  msg_id: string;
+  state: ReceiptState;
+  reason?: ReceiptReason;
+  queued?: QueuedReason;
+};
 
 /** How long a tool call's send waits past its receipt for delivered (or a refusal or expiry). */
 export const DELIVERED_WAIT_MS = 5000;
@@ -552,7 +570,21 @@ export class Receipts {
   }
 
   update(f: Final, inFlight = false): Notice | undefined {
-    if (f.state === "pending") return undefined;
+    if (f.state === "pending") {
+      // #3539: non-final active_turn update wakes the waiting send_message
+      // tool call immediately without settling the receipt (later ack still
+      // marks delivered and surfaces a late notice).
+      if (f.queued !== "active_turn") return undefined;
+      if (this.#finals.has(f.msg_id) || this.store.isDelivered(f.msg_id))
+        return undefined;
+      if (!this.store.get(f.msg_id)) {
+        const prev = this.#early.get(f.msg_id);
+        if (!prev || prev.state === "pending") this.#keepEarly(f);
+        return undefined;
+      }
+      this.#answer(f);
+      return undefined;
+    }
     // #1760: a delivered after a reasonless expiry (a lost body the recipient
     // did take) is the one final that may follow another. Nothing else does.
     const corrects =
@@ -621,6 +653,7 @@ export class Receipts {
       msg_id: f.msg_id,
       state: f.state,
       ...(f.reason ? { reason: f.reason } : {}),
+      ...(f.queued ? { queued: f.queued } : {}),
     };
     if (w.done) w.done(final);
     else w.final = final;

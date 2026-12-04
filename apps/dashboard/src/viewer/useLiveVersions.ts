@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ASK_SLOTS_KEY } from "../api/askSlots";
+import { ASK_SLOTS_KEY, invalidateAskSlots } from "../api/askSlots";
 import { ApiClientError, api } from "../api/client";
 import { commentsKey, commentsUnavailable } from "../api/comments";
 import { qk } from "../api/queries";
@@ -349,6 +349,7 @@ export function useLiveVersions(o: {
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
     void generation;
+    let sawHello = false;
     const s = connectArtifactEvents({
       id,
       embed,
@@ -364,10 +365,17 @@ export function useLiveVersions(o: {
             commentsKey(id),
             e.type === "hello" ? commentsUnavailable : undefined,
           );
-          // #2426 B: an ask shown in this page's slots may have been decided.
-          void refetchNow(qc, ASK_SLOTS_KEY);
+          // #2426 B / #3504: a live comments change or a reconnect catch-up
+          // hello (after a prior hello or a failed connect) bypasses both
+          // browser and isolate caches so missed updates never stay stale.
+          const catchUp =
+            e.type === "comments" ||
+            (e.type === "hello" && (sawHello || down.current));
+          if (catchUp) void invalidateAskSlots(qc);
+          else void refetchNow(qc, ASK_SLOTS_KEY);
         }
         if (e.type === "hello") {
+          sawHello = true;
           down.current = false;
           enqueue({ version: e.version });
         } else if (e.type === "version") {

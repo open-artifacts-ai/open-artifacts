@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
-  MIN_PROMPT_ID_VERSION,
+  MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
+  supportsOpenCodeV1,
   supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import {
   codexBinFile,
+  codexOaEntries,
+  formatEvent,
   globalFile,
   isGlobalDir,
   nearestConfig,
@@ -28,13 +31,20 @@ import {
 } from "../context.ts";
 import { readMachine } from "../machine.ts";
 import {
+  agyEntryIo,
   agyProblem,
+  agyTargets,
   checkAdapters,
   codexProxyProblem,
   type Harness,
   opencodeProxyProblem,
+  opencodeV1Configured,
+  opencodeV2Configured,
   skippedProxyEntries,
 } from "../steps/adapters.ts";
+import { agyPagesState } from "../steps/agy-proof.ts";
+import { agyRuleState } from "../steps/agy-rule.ts";
+import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
 import {
   claudePluginsState,
   claudeVersion,
@@ -48,7 +58,10 @@ import {
   safeText,
 } from "../steps/claude-proof-check.ts";
 import {
+  entryApplies,
+  fetchLinkReport,
   hubOrigin,
+  linkReportChecks,
   sessionChecks,
   sseCheck,
   sseEntries,
@@ -61,6 +74,7 @@ import {
   sandboxRisk,
 } from "../steps/codex.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
+import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
@@ -68,6 +82,7 @@ import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
+import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
 import { type Healthz, healthzBody, hostOf, updateTarget } from "./status.ts";
 
@@ -139,6 +154,61 @@ function asksForGlobal(ctx: Ctx, dirs: string[]): boolean {
  * Codex's own folder, which the attestation assumes only Codex writes
  * (docs/probes/codex.md §2).
  */
+/** Only this much of the end of events.log is read. */
+const EVENTS_TAIL = 512 * 1024;
+/** A link older than this reads as not seen: the entry links on its next call. */
+const LINK_RECENT_MS = 7 * 24 * 3600_000;
+
+/** `5 minutes ago`, `3 hours ago`, `2 days ago`. */
+function ago(ms: number): string {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} minute${m === 1 ? "" : "s"} ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} hour${h === 1 ? "" : "s"} ago`;
+  return `${Math.floor(h / 24)} days ago`;
+}
+
+/**
+ * #3108: each Codex entry that signs in by itself is linked through the
+ * server's call check. Reported only from what the daemon logged: a recent
+ * `codex_call_linked` for the entry, else that it links on its first call.
+ */
+function codexLinkLines(ctx: Ctx, hub: string): void {
+  let origin: string;
+  try {
+    origin = new URL(hub).origin;
+  } catch {
+    return;
+  }
+  const names = codexOaEntries(ctx.home, origin);
+  if (names.length === 0) return;
+  let tail = "";
+  try {
+    const file = join(ctx.home, "logs", "events.log");
+    const text = readFileSync(file, "utf8");
+    tail = text.length > EVENTS_TAIL ? text.slice(-EVENTS_TAIL) : text;
+  } catch {}
+  const lines = tail.split("\n");
+  for (const name of names) {
+    // The log's own writer makes the token, so quoting matches.
+    const token = formatEvent(new Date(0), "codex_call_linked", { name })
+      .split(" ")
+      .slice(1)
+      .join(" ");
+    let last: number | undefined;
+    for (const l of lines) {
+      if (!l.endsWith(` ${token}`)) continue;
+      const at = Date.parse(l.slice(0, l.indexOf(" ")));
+      if (Number.isFinite(at) && (last === undefined || at > last)) last = at;
+    }
+    const age = last === undefined ? undefined : ctx.now() - last;
+    if (age !== undefined && age <= LINK_RECENT_MS)
+      say(ctx, ctx.copy.codexLinked(safeText(name, 80), ago(age)));
+    else say(ctx, ctx.copy.codexLinksOnFirstCall(safeText(name, 80)));
+  }
+}
+
 function codexChecks(
   ctx: Ctx,
   out: { pass: (line: string) => void; warn: (lines: string[]) => void },
@@ -161,7 +231,7 @@ function codexChecks(
   const skill = codexSkillState({ home: ctx.userHome, env: ctx.env });
   if (skill.file && skill.block && skill.shared)
     out.warn(c.codexSkillSharedTwice());
-  else if (skill.file && skill.block)
+  else if (skill.file && skill.block && !skill.separate)
     out.warn(
       c.codexSkillTwice(tilde(ctx, skill.file), tilde(ctx, skill.block)),
     );
@@ -260,10 +330,13 @@ export async function doctor(ctx: Ctx): Promise<number> {
   }
 
   if (hub !== undefined) {
-    const { error, problem } = await health();
+    const { error, problem, recall } = await health();
     if (error === undefined) pass(c.hubReachable(hostOf(hub)));
     else fail(c.hubNotReachable(hostOf(hub), error, "doctor"));
     if (problem !== undefined) fail(c.hubProblem(problem));
+    // An instance without the field predates recall by meaning: keywords only.
+    if (error === undefined && problem === undefined)
+      say(ctx, c.hubRecall(recall === "hybrid"));
   }
 
   const wiring = checkAdapters({
@@ -277,6 +350,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
   for (const h of [
     "claude",
     "opencode",
+    "cyberstrike",
     "pi",
     "omp",
     "codex",
@@ -291,29 +365,77 @@ export async function doctor(ctx: Ctx): Promise<number> {
         busHome: ctx.home,
         env: ctx.env,
       });
+      const plugin = agyPluginProblem(ctx.userHome);
       if (bad?.problem === "malformed")
         fail(c.agyMalformed(tilde(ctx, bad.file)));
+      else if (plugin?.problem === "foreign")
+        fail(c.agyPluginForeign(tilde(ctx, plugin.dir)));
       else if (wiring[h] === "configured") pass(c.wired(h));
       else fail(c.notWired(h));
       if (bad?.problem === "disabled" && wiring[h] === "configured")
         warn(c.agyDisabled());
+      say(ctx, `Antigravity — ${habitsLine(ctx)}`);
+      // agy S5: each Open Artifacts entry, and whether it links pages.
+      if (bad?.problem !== "malformed")
+        try {
+          const deps = {
+            home: ctx.userHome,
+            busHome: ctx.home,
+            env: ctx.env,
+            busBin: ctx.service.argv?.() ?? [],
+            ...(hub !== undefined ? { hub } : {}),
+          };
+          for (const l of agyPagesState(agyEntryIo(deps), agyTargets(deps)))
+            if (l.state === "linked")
+              pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
+            else if (l.state === "pending") warn(c.agyPagesPending(l.name));
+            else warn(c.agyPagesLeft(l.note));
+        } catch {}
+      if (plugin?.problem === "off" && wiring[h] === "configured")
+        warn(c.agyPluginOff());
+      // agy S3: the always-allow rule for exactly the watcher's line.
+      if (wiring[h] === "configured") {
+        const bin = ctx.service.argv?.();
+        // agy S2b: the watcher's line pins the home, default too, like the hook.
+        const rule = agyRuleState(
+          ctx.userHome,
+          ctx.home,
+          bin === undefined
+            ? undefined
+            : agyWatchCommand(bin, resolve(ctx.home)),
+        );
+        if (rule.missingTools.length)
+          warn(c.agyToolsMissing(rule.missingTools));
+        if (rule.state === "present") pass(c.agyRulePresent());
+        else if (rule.state === "missing") warn(c.agyRuleMissing());
+        else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
+      }
       continue;
     }
     let version: string | undefined;
+    let opencodeIsV1 = false;
     if (h === "opencode") {
-      // Checked before wiring: an OpenCode install skipped is not wired.
+      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
       version = await opencodeVersion(ctx.exec);
       if (version === undefined) {
         warn(c.opencodeUnknown());
         continue;
       }
-      if (!supportsPromptId(version)) {
-        warn(c.opencodeTooOld(version, MIN_PROMPT_ID_VERSION));
+      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
+        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
         continue;
       }
+      opencodeIsV1 = supportsOpenCodeV1(version);
     }
+    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+    const wired =
+      h === "opencode"
+        ? opencodeIsV1
+          ? opencodeV1Configured(ocDeps)
+          : opencodeV2Configured(ocDeps)
+        : wiring[h] === "configured";
     if (
-      wiring[h] === "configured" &&
+      wired &&
       (h !== "hermes" ||
         (await hermesEnabled({
           home: ctx.userHome,
@@ -375,11 +497,26 @@ export async function doctor(ctx: Ctx): Promise<number> {
           const k = sseCheck(ctx, name);
           warn(c.check(k.level, k.head, k.notes));
         }
-      for (const chk of sessionChecks(
-        ctx,
-        probe.state === "up" ? probe.st : undefined,
-        hub,
-      )) {
+      // #3593: the server's own record: proof-less writes by a connection that had linked.
+      // Skipped when the daemon says no live session uses this instance.
+      const live = probe.state === "up" ? probe.st : undefined;
+      const origin = hub === undefined ? undefined : hubOrigin(hub);
+      const relevant =
+        live?.claude_sessions === undefined ||
+        origin === undefined ||
+        live.claude_sessions.some((s) => entryApplies(ctx, origin, s.cwd));
+      const serverChecks =
+        relevant && hub !== undefined && m.state === "ok" && !m.revoked
+          ? linkReportChecks(
+              ctx,
+              await fetchLinkReport(ctx, hub, m.token),
+              live === undefined,
+            )
+          : [];
+      for (const chk of [
+        ...sessionChecks(ctx, probe.state === "up" ? probe.st : undefined, hub),
+        ...serverChecks,
+      ]) {
         const ls = c.check(chk.level, chk.head, chk.notes);
         if (chk.level === "pass") pass(ls[0] as string);
         else if (chk.level === "warn") warn(ls);
@@ -387,7 +524,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         else fail(ls);
       }
     }
-    if (h === "opencode") {
+    if (h === "opencode" && !opencodeIsV1) {
       const gone = opencodeProxyProblem({
         home: ctx.userHome,
         busHome: ctx.home,
@@ -409,9 +546,11 @@ export async function doctor(ctx: Ctx): Promise<number> {
         which: ctx.which,
       });
       if (gone) fail(c.codexProxyMissing(gone.name, gone.missing));
-      if (hub !== undefined)
+      if (hub !== undefined) {
         for (const k of skippedProxyEntries({ ...skipDeps(ctx), hub }))
           if (k.harness === "Codex") warn([`Codex: ${safeText(k.note, 400)}`]);
+        codexLinkLines(ctx, hub);
+      }
     }
     if (h === "openclaw") say(ctx, c.openclawDmNote());
   }
@@ -438,8 +577,9 @@ export async function doctor(ctx: Ctx): Promise<number> {
   if (others.length > 0) say(ctx, c.otherHomes(others));
 
   // Not a pass or a warning: the habits are the user's choice either way.
-  const habits = habitsLine(ctx);
-  if (habits) say(ctx, habits);
+  say(ctx, habitsLine(ctx));
+  if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
+    say(ctx, menubarLine(ctx));
 
   const allow = globalFile(ctx.home);
   const list = readGlobalDirs(allow);

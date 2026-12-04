@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   type Anchor,
+  ASK_PASSES_MAX,
+  ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
   DATA_LIMIT_DEFAULTS,
@@ -22,7 +24,9 @@ import {
   type ErrorCode,
   HELD_LAPSE_MS,
   LIMITS,
+  OWN_WORDS_MAX,
   type Page,
+  type PassAskBody,
   planOf,
   QUERY_TOO_LARGE_MESSAGE,
   type StorageEntry,
@@ -35,12 +39,23 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
 import {
+  fitItemsToBudget,
+  type OversizedDataDocSummary,
+  summarizeOversizedDoc,
+} from "../mcp/size-budget.js";
+import {
   ASKER_NOTICE_WINDOW_MS,
   ASKER_NOTICES_MAX,
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
+  GUEST_EDIT_MS,
   THREAD_REPLY_NOTICES_MAX,
 } from "../services/comment-rules.js";
+import {
+  deliverMemberPush,
+  type PushItem,
+  queuePush,
+} from "../services/push.js";
 import { indexVersionOrThrow } from "../services/search.js";
 import {
   captureThumbnail,
@@ -55,6 +70,7 @@ import {
   askAuthors,
   askedByOf,
   askerNoticeDue,
+  askMembers,
   askRow,
   bodyOk,
   COMMENTS_SCHEMA,
@@ -70,10 +86,15 @@ import {
   heldOf,
   heldScan,
   heldTargets,
+  type ImportThread,
+  importThreads,
   insertComment,
   insertExtras,
   insertThread,
+  type LatestActivity,
+  latestActivity,
   listThreads,
+  mayExtendAnswer,
   type NewExtras,
   openCount,
   type ParticipantRow,
@@ -112,6 +133,7 @@ import {
   SKEW_MS,
   socketIndexStub,
 } from "./presence.js";
+import { flushWords, installWordTriggers } from "./user-words.js";
 
 // Errors cross the RPC boundary as plain Error (subclass + fields are lost), so the
 // code rides in the message: "oa:<code>:<message>". B13 maps it back with toRuntimeApiError.
@@ -595,6 +617,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           )
           .toArray().length > 0;
       sql.exec(SCHEMA);
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('comments') where name = 'deleted_at'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comments add column deleted_at text");
       // #2590: docs.outsider, for DOs created before it.
       if (
         !sql
@@ -641,6 +671,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "confirm")
       )
         sql.exec("alter table comment_asks add column confirm text");
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_asks')",
+          )
+          .toArray()
+          .some((c) => c.name === "handoffs")
+      )
+        sql.exec("alter table comment_asks add column handoffs text");
       // #2381: comment_asks.decider, for DOs created before it (the picks table is in the schema).
       if (
         !sql
@@ -668,6 +707,30 @@ export class ArtifactRuntime extends DurableObject<Env> {
           (select a.decider from comment_asks a where a.comment_id = comment_ask_picks.comment_id),
           (select json_extract(c.author, '$.ref') from comments c where c.id = comment_ask_picks.comment_id))`);
       }
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comments') where name='recorded_at'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comments add column recorded_at text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='shape'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column shape text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_ask_picks') where name='reason'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_ask_picks add column reason text");
       // #2895: comment_ask_picks.own_words, for DOs created before it.
       if (
         !sql
@@ -704,6 +767,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         );
       if (!pcols.some((c) => c.name === "identity"))
         sql.exec("alter table comment_participants add column identity text");
+      // #3132: when the agent joined the thread (ISO); null for older rows.
+      if (!pcols.some((c) => c.name === "joined_at"))
+        sql.exec("alter table comment_participants add column joined_at text");
       if (legacy)
         sql.exec(`insert or ignore into totals (id, bytes, day, writes, cols)
           select 1, coalesce((select v from meta where k = 'bytes'), 0), 0, 0,
@@ -712,6 +778,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       sql.exec(
         "insert or ignore into totals (id, bytes, day, writes, cols) values (1, 0, 0, 0, '{}')",
       );
+      installWordTriggers(sql);
       this.ready = true;
     }
     return this.ctx.storage.sql;
@@ -989,6 +1056,54 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const last = items[items.length - 1];
     return {
       items: items.map(toDoc),
+      nextCursor:
+        rows.length > n && last
+          ? encodeCursor({ u: last.updated_at, i: last.id })
+          : null,
+    };
+  }
+
+  /** #3473 P3: byte-budgeted variant of `list()` for default MCP `artifact_data_list` calls. */
+  listBudgeted(
+    collection: string,
+    cursor: string | undefined,
+    limit: number,
+    maxBytes: number,
+  ): Page<DataDoc | OversizedDataDocSummary> {
+    const c = dataName(collection, "collection");
+    const n = limitOf(limit);
+    const cur = decodeCursor(cursor, ["u", "i"] as const);
+    const params: SqlParam[] = cur
+      ? [c, cur.u, cur.u, cur.i, n + 1]
+      : [c, n + 1];
+    const rows = this.sql
+      .exec<DocRow>(
+        `select id, data, updated_at, updated_by, outsider from docs where collection = ?
+         ${cur ? "and (updated_at > ? or (updated_at = ? and id > ?))" : ""}
+         order by updated_at, id limit ?`,
+        ...params,
+      )
+      .toArray();
+    const items = rows.slice(0, n);
+    const docs = items.map(toDoc);
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(docs, 160, maxBytes, summarizeOversizedDoc);
+    if (trimmed || oversized) {
+      const lastKept = items[kept.length - 1];
+      return {
+        items: kept,
+        nextCursor:
+          rows.length > kept.length && lastKept
+            ? encodeCursor({ u: lastKept.updated_at, i: lastKept.id })
+            : null,
+      };
+    }
+    const last = items[items.length - 1];
+    return {
+      items: docs,
       nextCursor:
         rows.length > n && last
           ? encodeCursor({ u: last.updated_at, i: last.id })
@@ -1650,6 +1765,47 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (cur === null || cur > t) await this.ctx.storage.setAlarm(t);
   }
 
+  /** Requests held by whenIndexed, each waiting for its version's index job to settle. */
+  private indexWaiters = new Set<{ version: number; done: () => void }>();
+
+  private indexPending(version: number): boolean {
+    return this.pendingIndex()?.version === version;
+  }
+
+  /** The index job a waiter holds on is gone or was replaced: they answer. */
+  private notifyIndexWaiters(): void {
+    for (const w of [...this.indexWaiters])
+      if (!this.indexPending(w.version)) w.done();
+  }
+
+  /**
+   * GET versions `wait`: resolves true once `version`'s index job is no longer
+   * pending (indexed, given up, or replaced by a newer version), false when
+   * `ms` (at most LIMITS.indexWaitMaxMs) pass first. Woken by the job's own end,
+   * never by a timer poll; the timer is only the bound. No side effects.
+   */
+  async whenIndexed(version: number, ms: number): Promise<boolean> {
+    if (!Number.isSafeInteger(version) || version < 1)
+      fail("bad_request", "invalid version");
+    if (!this.indexPending(version)) return true;
+    const bound = Math.min(Math.max(0, Math.floor(ms)), LIMITS.indexWaitMaxMs);
+    return await new Promise<boolean>((resolve) => {
+      const waiter = {
+        version,
+        done: () => {
+          clearTimeout(timer);
+          this.indexWaiters.delete(waiter);
+          resolve(true);
+        },
+      };
+      const timer = setTimeout(() => {
+        this.indexWaiters.delete(waiter);
+        resolve(false);
+      }, bound);
+      this.indexWaiters.add(waiter);
+    });
+  }
+
   /**
    * Queues search indexing of `version` (C3): one pending job per artifact.
    * A newer version replaces the job (attempts reset, due INDEX_DELAY_MS from
@@ -1687,6 +1843,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       version,
       due,
     );
+    // A newer version replaced the job: a request held on the older one answers.
+    if (this.indexWaiters.size > 0) this.notifyIndexWaiters();
     if (thumb && serverThumbnails(this.env))
       this.sql.exec(
         `insert into thumb_job (id, artifact_id, version, attempts, due, state)
@@ -1840,6 +1998,40 @@ export class ArtifactRuntime extends DurableObject<Env> {
       : null;
   }
 
+  /** A reserved name in the existing binding gives each member one delivery queue and one alarm. */
+  private delivery: Promise<void> = Promise.resolve();
+
+  async pushEvent(
+    userId: string,
+    item?: PushItem,
+    wakeAt?: number,
+  ): Promise<void> {
+    if (this.ctx.id.name !== `push:${userId}`)
+      throw new Error("Wrong push recipient");
+    return this.runPush(userId, item, wakeAt);
+  }
+
+  private runPush(userId: string, item?: PushItem, wakeAt?: number) {
+    const work = this.delivery.then(async () => {
+      // The name can be absent when an alarm wakes a hibernated object.
+      await this.ctx.storage.put("pushRecipient", userId);
+      if (wakeAt !== undefined) return this.armAt(wakeAt);
+      const now = this.now();
+      if (item) await queuePush(this.env, [userId], item, now);
+      try {
+        const { next } = await deliverMemberPush(this.env, userId, now);
+        if (next === null) await this.ctx.storage.deleteAlarm();
+        else await this.ctx.storage.setAlarm(next);
+      } catch (error) {
+        // On an event there is no firing alarm to retry an interrupted database operation.
+        if (item) await this.armAt(now + 1000);
+        throw error;
+      }
+    });
+    this.delivery = work.catch(() => {});
+    return work;
+  }
+
   /**
    * One alarm, multiplexed by the next due time of both kinds of work:
    * - Socket lifetime: closes sockets older than LIMITS.signedUrlTtlSec (minus
@@ -1857,6 +2049,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * Re-arms for the oldest remaining socket or the pending job.
    */
   override async alarm(): Promise<void> {
+    const name = this.ctx.id.name;
+    const recipient = name
+      ? name.startsWith("push:")
+        ? name.slice(5)
+        : null
+      : await this.ctx.storage.get<string>("pushRecipient");
+    if (recipient) return this.runPush(recipient);
+    await this.syncWords(1);
     const sockets = this.ctx.getWebSockets();
     const job = this.pendingIndex();
     // Gate off: no thumbnail bookkeeping at all (a job queued while it was
@@ -1866,7 +2066,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const heldJob = this.pendingHeldRetry();
     if (!job && !thumb && !heldJob && sockets.length === 0) return;
     const now = this.now();
-    let next = Number.POSITIVE_INFINITY;
+    let next = this.wordsPending() ? now + 60_000 : Number.POSITIVE_INFINITY;
     for (const ws of sockets) {
       const t = (ws.deserializeAttachment() as SocketMeta | null)?.t ?? 0;
       if (now - t >= SOCKET_TTL_MS - SOCKET_TTL_SLACK_MS) {
@@ -1903,6 +2103,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           );
       }
     }
+    // The job ended (indexed, or dropped after its attempts): held requests answer.
+    if (indexDue && this.indexWaiters.size > 0) this.notifyIndexWaiters();
     if (!indexDue && thumb && (thumb.attempts === 0 || thumb.due <= now))
       await this.runThumbnail(thumb);
     // #2851: the hold retry shares this alarm; it never waits on or delays the other work.
@@ -2190,6 +2392,53 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.commentRate.set(k, n);
   }
 
+  private async indexedWords<T>(result: T): Promise<T> {
+    await this.syncWords();
+    return result;
+  }
+
+  private wordsPending(): boolean {
+    return (
+      this.sql.exec("select 1 from dirty_words limit 1").toArray().length > 0
+    );
+  }
+
+  // A thread delete can retire 201 comments. A copy can add thousands: its remainder
+  // drains in bounded alarm batches. The local queue survives an interrupted D1 write.
+  private async syncWords(maxBatches = 11): Promise<void> {
+    if (!this.wordsPending()) return;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await this.armAt(this.now() + 60_000);
+      try {
+        await flushWords(this.sql, this.env.DB, this.artifactId(), maxBatches);
+      } catch (error) {
+        // The authoritative comment already committed. A retry of add/reply would duplicate it.
+        logError("user_words_index_failed", error, {
+          artifactId: this.artifactId(),
+        });
+      }
+    });
+  }
+
+  async backfillWords(after: number): Promise<number | null> {
+    const rows = this.sql
+      .exec<{ id: string; thread_id: string; n: number }>(
+        "select id, thread_id, rowid as n from comments where rowid > ? order by rowid limit 20",
+        after,
+      )
+      .toArray();
+    this.ctx.storage.transactionSync(() => {
+      for (const row of rows)
+        this.sql.exec(
+          "insert or replace into dirty_words values (?,?)",
+          row.id,
+          row.thread_id,
+        );
+    });
+    await this.syncWords();
+    return rows.length === 20 ? (rows.at(-1)?.n ?? null) : null;
+  }
+
   /** The events sockets learn only how many threads are open: no text, ids or names. */
   private broadcastComments(): void {
     const msg = JSON.stringify({ type: "comments", open: openCount(this.sql) });
@@ -2213,9 +2462,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
-  commentsList(status: CommentStatus | "all"): StoredList {
+  commentsList(
+    status: CommentStatus | "all",
+    since?: LatestActivity,
+  ): StoredList {
     this.ensureSchema();
-    return listThreads(this.sql, status);
+    return listThreads(this.sql, status, undefined, since);
   }
 
   /**
@@ -2239,12 +2491,57 @@ export class ArtifactRuntime extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Page through live person mentions after a grant, including pre-upgrade comments. */
+  commentsOpenMentions(userId: string | null, after: number) {
+    this.ensureSchema();
+    return this.sql
+      .exec<{
+        cursor: number;
+        userId: string;
+        threadId: string;
+        id: string;
+        body: string;
+        author: string;
+        createdAt: string;
+        editedAt: string | null;
+        held: number;
+      }>(
+        `select m.rowid as cursor, m.key as userId, t.id as threadId,
+              c.id, c.body, c.author, c.created_at as createdAt, c.edited_at as editedAt,
+              exists(select 1 from comment_targets h where h.comment_id = c.id and h.kind = 'held' and h.owner = m.key) as held
+         from comment_targets m join comment_threads t on t.id = m.thread_id join comments c on c.id = m.comment_id
+        where m.kind = 'person' and m.state in ('deferred','noted') and t.status = 'open'
+          and (?1 is null or m.key = ?1) and m.rowid > ?2 order by m.rowid limit 50`,
+        userId,
+        after,
+      )
+      .toArray()
+      .map(({ cursor, userId, threadId, held, author, ...fields }) => ({
+        cursor,
+        userId,
+        threadId,
+        held,
+        comment: { ...fields, author: JSON.parse(author) as StoredActor },
+      }));
+  }
+
   /** One thread, or not_found. */
   commentsGet(threadId: string): StoredThread {
     this.ensureSchema();
     const t = getThread(this.sql, threadId);
     if (!t) fail("not_found", "Not found");
     return t;
+  }
+
+  /** #3168: one thread plus the artifact's latest activity instant (for list_comments cursor). */
+  commentsGetWithLatest(threadId: string): {
+    thread: StoredThread;
+    latest: LatestActivity;
+  } {
+    this.ensureSchema();
+    const thread = getThread(this.sql, threadId);
+    if (!thread) fail("not_found", "Not found");
+    return { thread, latest: latestActivity(this.sql) };
   }
 
   /**
@@ -2271,7 +2568,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     extras?: NewExtras;
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
-  }): StoredThread {
+  }): Promise<StoredThread> {
     this.checkBody(a.body, a.allowEmpty);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
@@ -2281,7 +2578,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return t;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** A reply. It never reopens a resolved thread. At most COMMENTS_MAX_REPLIES a thread (409 conflict). */
@@ -2296,8 +2593,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
     /** #2577: the comment this agent reply answers, and the agent's roster key (the service's verified author participant). */
-    request?: { commentId: string; key: string };
-  }): StoredComment {
+    request?: { commentId: string; key: string; sessionKey?: string };
+  }): Promise<StoredComment> {
     this.checkBody(a.body, a.allowEmpty);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
@@ -2334,6 +2631,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
             a.request.commentId,
             a.actor,
             a.request.key,
+            a.request.sessionKey,
           )
         : undefined;
       if (askedBy) extras = { ...extras, askedBy };
@@ -2344,7 +2642,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getComment(this.sql, a.threadId, c.id) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
@@ -2361,6 +2659,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     optionId: string;
     /** #2895: "Something else": the person's own words, trimmed, 1 to 1,000 characters (the service checked). */
     ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
     rate: string;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
@@ -2368,7 +2668,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     canDecide: boolean;
     /** #2381: the caller is a guest-role member (marked on a weigh-in). */
     guest: boolean;
-  }): { comment: StoredComment; unchanged: boolean; decided: boolean } {
+  }): Promise<{
+    comment: StoredComment;
+    unchanged: boolean;
+    decided: boolean;
+  }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2390,6 +2694,60 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("replaced", "A newer ask replaced this one: pick on that");
       // #2511: a withdrawn ask takes no picks.
       if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
+      if (r.ask.shape === "signoff") {
+        if (!asked || !a.by.typed || a.by.agent || a.guest)
+          fail(
+            "forbidden",
+            "Only a named person can sign off in their browser",
+          );
+        if (
+          a.ownWords !== undefined ||
+          !["ready", "not_yet"].includes(a.optionId) ||
+          (a.optionId === "not_yet") !== !!a.reason
+        )
+          fail("bad_request", "Pick Ready, or give a reason for Not yet");
+        const latest = new Map((r.ask.history ?? []).map((p) => [p.by.ref, p]));
+        const mine = latest.get(a.by.ref);
+        const unchanged =
+          mine?.optionId === a.optionId && mine.reason === a.reason;
+        if (r.ask.answer && !unchanged)
+          fail("conflict", "Everyone has already signed off");
+        let decided = !!r.ask.answer;
+        if (!unchanged) {
+          const at = this.iso();
+          const pick = {
+            by: a.by,
+            at,
+            optionId: a.optionId,
+            ...(a.reason ? { reason: a.reason } : {}),
+          };
+          latest.set(a.by.ref, pick);
+          decided = r.ask.to.every(
+            (p) => latest.get(p.key)?.optionId === "ready",
+          );
+          if (
+            a.optionId === "not_yet" &&
+            pickCount(this.sql, a.commentId, a.by.ref) >= PICKS_PER_PERSON_MAX
+          )
+            fail(
+              "rate_limited",
+              "You have changed your sign-off too many times",
+            );
+          addPick(this.sql, a.commentId, pick);
+          if (decided) setAnswer(this.sql, a.commentId, pick);
+          touchThread(this.sql, a.threadId, at);
+        }
+        return {
+          comment: getComment(
+            this.sql,
+            a.threadId,
+            a.commentId,
+          ) as StoredComment,
+          unchanged,
+          decided,
+        };
+      }
+      if (a.reason) fail("bad_request", "Only Not yet takes a reason");
       if (
         a.ownWords === undefined &&
         !r.ask.options.some((o) => o.id === a.optionId)
@@ -2413,17 +2771,44 @@ export class ArtifactRuntime extends DurableObject<Env> {
         .find((p) => p.by.ref === a.by.ref);
       const typedNow =
         a.by.kind === "user" && a.by.typed === true && !a.by.agent;
+      let words = a.ownWords;
+      let startedFromOptionId: string | undefined;
+      if (a.addToAnswer !== undefined) {
+        if (!isDecider || !typedNow || a.guest)
+          fail("forbidden", "Only the decider can add to their answer");
+        const prior = r.ask.answer;
+        if (
+          !prior ||
+          prior.at !== a.addToAnswer ||
+          !mayExtendAnswer(r.ask) ||
+          prior.by.ref !== decider
+        )
+          fail(
+            "conflict",
+            "This answer changed or cannot take additional words",
+          );
+        startedFromOptionId =
+          prior.startedFromOptionId ?? (prior.optionId || undefined);
+        if (!words)
+          fail("bad_request", "Write something to add to your answer");
+        if (prior.ownWords) words = `${prior.ownWords}\n${words}`;
+        if (words.length > OWN_WORDS_MAX)
+          fail(
+            "bad_request",
+            `Your answer is at most ${OWN_WORDS_MAX} characters`,
+          );
+      }
       // The decider's repeat is a no-op only when it would change neither the pick
       // nor the decision (same option, same typed and verified): else both are written.
       const unchanged = isDecider
         ? mine?.optionId === a.optionId &&
-          mine?.ownWords === a.ownWords &&
+          mine?.ownWords === words &&
           r.ask.answer?.optionId === a.optionId &&
-          r.ask.answer?.ownWords === a.ownWords &&
+          r.ask.answer?.ownWords === words &&
           (r.ask.answer.by.kind === "user" &&
             r.ask.answer.by.typed === true) === typedNow &&
           (r.ask.answer.verified ?? null) === (a.verified ?? null)
-        : mine?.optionId === a.optionId && mine?.ownWords === a.ownWords;
+        : mine?.optionId === a.optionId && mine?.ownWords === words;
       // #2886: on an action ask an untyped pick (a token, an agent) by the
       // decider is data in `picks`; it never replaces a typed decision.
       const keepTyped =
@@ -2432,7 +2817,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         !typedNow &&
         r.ask.answer?.by.kind === "user" &&
         r.ask.answer.by.typed === true;
-      const now = this.iso();
+      const clock = this.iso();
+      // The answer timestamp also guards stale addenda, including two picks in one millisecond.
+      const now =
+        isDecider && r.ask.answer && clock <= r.ask.answer.at
+          ? new Date(Date.parse(r.ask.answer.at) + 1).toISOString()
+          : clock;
       // The cap is for weigh-ins and for untyped picks kept beside a typed decision: a decision is never refused by it.
       if (
         !unchanged &&
@@ -2450,7 +2840,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           addPick(this.sql, a.commentId, r.ask.history[0]);
         addPick(this.sql, a.commentId, {
           optionId: a.optionId,
-          ...(a.ownWords !== undefined ? { ownWords: a.ownWords } : {}),
+          ...(words !== undefined ? { ownWords: words } : {}),
           by: a.by,
           at: now,
           ...(a.verified === "passkey" ? { verified: "passkey" as const } : {}),
@@ -2459,8 +2849,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         });
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
+            ...(startedFromOptionId ? { startedFromOptionId } : {}),
             optionId: a.optionId,
-            ...(a.ownWords !== undefined ? { ownWords: a.ownWords } : {}),
+            ...(words !== undefined ? { ownWords: words } : {}),
             by: a.by,
             at: now,
             ...(a.verified === "passkey"
@@ -2476,7 +2867,70 @@ export class ArtifactRuntime extends DurableObject<Env> {
       };
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
+  }
+
+  commentsPass(
+    a: PassAskBody & {
+      threadId: string;
+      commentId: string;
+      by: StoredActor;
+      rate: string;
+    },
+  ): Promise<StoredComment> {
+    this.ensureSchema();
+    const out = this.ctx.storage.transactionSync(() => {
+      this.countComment(a.rate, false);
+      const r = askRow(this.sql, a.threadId, a.commentId);
+      if (!r) fail("not_found", "Not found");
+      const ask = r.ask;
+      if (ask.shape === "signoff")
+        fail("forbidden", "Everyone named must sign off");
+      const from = ask.decider ?? r.author;
+      if (
+        a.by.kind !== "user" ||
+        !a.by.typed ||
+        a.by.agent ||
+        from !== a.by.ref
+      )
+        fail("forbidden", "Only the current decider can pass this ask");
+      if (ask.confirm || ask.options.some((o) => o.action))
+        fail("forbidden", "A risky ask cannot be passed on");
+      if (ask.replacedBy || ask.withdrawn || ask.closed || ask.answer)
+        fail("conflict", "Only an open, undecided ask can be passed on");
+      const moves = ask.handoffs ?? [];
+      if (moves.length !== a.expectedMoves)
+        fail("conflict", "The decider changed. Open the ask again.");
+      if (moves.filter((m) => !m.takeBack).length >= ASK_PASSES_MAX)
+        fail("conflict", "This ask has already been passed three times");
+      if (from === a.passTo)
+        fail("bad_request", "Choose someone else to decide");
+      const to = [...ask.to];
+      const members = askMembers(ask, r.author);
+      if (!members.has(a.passTo) && members.size >= ASK_TO_MAX)
+        fail(
+          "bad_request",
+          "This ask already has ten people. Choose someone already on it.",
+        );
+      for (const id of new Set([from, r.author, a.passTo]))
+        if (!to.some((p) => (p.kind === "user" ? p.key : p.owner) === id))
+          to.push({ kind: "user", key: id });
+      const at = this.iso();
+      this.sql.exec(
+        "update comment_asks set decider=?, addressees=?, handoffs=? where comment_id=?",
+        a.passTo,
+        JSON.stringify(to),
+        JSON.stringify([
+          ...moves,
+          { from, to: a.passTo, at, ...(a.reason ? { reason: a.reason } : {}) },
+        ]),
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
+      return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
+    });
+    this.broadcastComments();
+    return this.indexedWords(out);
   }
 
   /**
@@ -2490,7 +2944,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     by: StoredActor;
     rate: string;
-  }): StoredComment {
+  }): Promise<StoredComment> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2508,11 +2962,20 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (r.ask.answer) fail("already_decided", "This is already decided");
       if (!clearDecider(this.sql, a.commentId, r.ask.decider))
         fail("already_decided", "This is already decided");
-      touchThread(this.sql, a.threadId, this.iso());
+      const at = this.iso();
+      this.sql.exec(
+        "update comment_asks set handoffs=? where comment_id=?",
+        JSON.stringify([
+          ...(r.ask.handoffs ?? []),
+          { from: r.ask.decider, to: a.by.ref, at, takeBack: true },
+        ]),
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
@@ -2526,7 +2989,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     by: StoredActor;
     rate: string;
     replacedBy?: { artifactId: string; threadId: string; commentId: string };
-  }): { comment: StoredComment; changed: boolean } {
+  }): Promise<{ comment: StoredComment; changed: boolean }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2554,7 +3017,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       };
     });
     if (out.changed) this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** Records how a mention was delivered (the service, after it tried). */
@@ -2653,7 +3116,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     skipPage?: boolean;
     /** #2733: hold every other person's participant for this comment in the same step (fail closed). */
     hold?: { commentId: string; author: string };
-  }): StoredParticipant[] {
+  }): Promise<StoredParticipant[]> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() =>
       takeThreadReply(
@@ -2668,16 +3131,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
     );
     if (a.hold && out.some((p) => p.owner !== a.hold?.author))
       this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** #2733: lets go of the holds a reply took up front, for the agents the service may deliver to. */
-  commentsUnhold(a: { commentId: string; keys: string[] }): void {
+  commentsUnhold(a: { commentId: string; keys: string[] }): Promise<void> {
     this.ensureSchema();
     this.ctx.storage.transactionSync(() =>
       releaseHeldTargets(this.sql, a.commentId, a.keys),
     );
     this.broadcastComments();
+    return this.syncWords();
   }
 
   /** #2035: the participant agents of `threadIds`, removed ones included (the service decides what shows). */
@@ -2872,11 +3336,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     owner: string;
     expect: string;
-  }): {
+  }): Promise<{
     ok: boolean;
     keys: ReturnType<typeof heldOf>;
     comment: StoredComment | null;
-  } {
+  }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       const ok = releaseHeld(
@@ -2898,16 +3362,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
       };
     });
     if (out.ok) this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /** #2577: the notices went out; the held rows of these keys are gone. */
-  commentsFinishHeld(a: { commentId: string; keys: string[] }): void {
+  commentsFinishHeld(a: { commentId: string; keys: string[] }): Promise<void> {
     this.ensureSchema();
     this.ctx.storage.transactionSync(() =>
       finishHeld(this.sql, a.commentId, a.keys),
     );
     this.broadcastComments();
+    return this.syncWords();
   }
 
   /** #2035: records who a person's reply also told, and how it went; returns the comment. */
@@ -2975,6 +3440,42 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return out;
   }
 
+  commentsRecord(a: {
+    threadId: string;
+    commentId: string;
+    userId: string;
+  }): StoredComment {
+    this.ensureSchema();
+    let changed = false;
+    const out = this.ctx.storage.transactionSync(() => {
+      const c = getComment(this.sql, a.threadId, a.commentId);
+      if (!c) fail("not_found", "Comment not found");
+      if (
+        c.deleted ||
+        c.author.kind !== "user" ||
+        c.author.ref !== a.userId ||
+        !c.author.typed ||
+        c.author.agent
+      )
+        fail("forbidden", "Record only decisions you wrote yourself");
+      if (c.ask || !c.body.trim())
+        fail("bad_request", "Record a comment with your own decision in words");
+      if (c.recordedAt) return c;
+      this.countComment(`u:${a.userId}`, false);
+      const at = this.iso();
+      this.sql.exec(
+        "update comments set recorded_at=? where id=?",
+        at,
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
+      changed = true;
+      return { ...c, recordedAt: at };
+    });
+    if (changed) this.broadcastComments();
+    return out;
+  }
+
   /** Edits a comment: its author only (forbidden otherwise). Sets editedAt. */
   commentsEdit(a: {
     threadId: string;
@@ -2989,14 +3490,19 @@ export class ArtifactRuntime extends DurableObject<Env> {
     typed?: boolean;
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
-  }): StoredComment {
+    guestShare?: boolean;
+  }): Promise<StoredComment> {
     this.checkBody(a.body);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
-        .exec<{ author: string }>(
-          "select author from comments where id = ? and thread_id = ?",
+        .exec<{
+          author: string;
+          created_at: string;
+          deleted_at: string | null;
+        }>(
+          "select author, created_at, deleted_at from comments where id = ? and thread_id = ?",
           a.commentId,
           a.threadId,
         )
@@ -3005,6 +3511,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const who = JSON.parse(row.author) as StoredActor;
       if (who.kind !== a.by.kind || who.ref !== a.by.ref)
         fail("forbidden", "Only the author can edit a comment");
+      if (row.deleted_at) fail("forbidden", "This comment has been deleted");
+      if (
+        a.guestShare &&
+        this.now() >= Date.parse(row.created_at) + GUEST_EDIT_MS
+      )
+        fail(
+          "forbidden",
+          "Comments can be edited for 15 minutes after posting",
+        );
       // #2511: people may have read, or picked on, an ask: its comment is not
       // edited once anyone has picked, nor from the start when it names an
       // action or needs a passkey. Withdraw it and post a new card.
@@ -3023,7 +3538,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (who.typed && a.typed !== true) {
         const { typed: _typed, ...rest } = who;
         this.sql.exec(
-          "update comments set author = ? where id = ?",
+          "update comments set author = ?, recorded_at = null where id = ?",
           JSON.stringify(rest),
           a.commentId,
         );
@@ -3050,12 +3565,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getComment(this.sql, a.threadId, a.commentId) as StoredComment;
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
   }
 
   /**
    * Deletes a comment: its author, or a moderator (the route decides, from
-   * the caller's level). Deleting the root deletes the thread and its replies.
+   * the caller's level). A guest's root with replies keeps a placeholder.
    */
   commentsDelete(a: {
     threadId: string;
@@ -3064,7 +3579,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     moderator: boolean;
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
-  }): { root: boolean } {
+    guestShare?: boolean;
+  }): Promise<{ root: boolean }> {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       if (a.rate) this.countComment(a.rate, false);
@@ -3082,6 +3598,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (!mine && !a.moderator)
         fail("forbidden", "Only the author or an editor can delete a comment");
       const root = rootId(this.sql, a.threadId) === a.commentId;
+      if (a.guestShare && root && replyCount(this.sql, a.threadId) > 0) {
+        const now = this.iso();
+        this.sql.exec(
+          "update comments set body = 'Comment deleted', edited_at = null, recorded_at = null, deleted_at = ? where id = ?",
+          now,
+          a.commentId,
+        );
+        touchThread(this.sql, a.threadId, now);
+        deleteExtras(this.sql, { commentId: a.commentId });
+        return { root: false };
+      }
       if (root) {
         this.sql.exec("delete from comments where thread_id = ?", a.threadId);
         deleteExtras(this.sql, { threadId: a.threadId });
@@ -3105,7 +3632,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return { root };
     });
     this.broadcastComments();
-    return out;
+    return this.indexedWords(out);
+  }
+
+  /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
+  commentsImport(threads: ImportThread[]): Promise<void> {
+    if (threads.length === 0) return Promise.resolve();
+    this.ensureSchema();
+    this.ctx.storage.transactionSync(() => {
+      importThreads(this.sql, threads);
+    });
+    return this.syncWords(1);
   }
 
   /** Wipes all data (called by purge). The schema is recreated lazily on next use. */
@@ -3127,6 +3664,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 type RpcMethods =
   | "get"
   | "list"
+  | "listBudgeted"
   | "count"
   | "capUsage"
   | "query"
@@ -3148,12 +3686,15 @@ type RpcMethods =
   | "storageDelete"
   | "storageList"
   | "commentsList"
+  | "commentsOpenMentions"
   | "commentsTypedFirsts"
   | "commentsGet"
+  | "commentsGetWithLatest"
   | "commentsTake"
   | "commentsAdd"
   | "commentsReply"
   | "commentsAnswer"
+  | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"
   | "commentsTargetStates"
@@ -3176,7 +3717,10 @@ type RpcMethods =
   | "commentsFinishHeld"
   | "commentsStatus"
   | "commentsEdit"
+  | "commentsRecord"
   | "commentsDelete"
+  | "backfillWords"
+  | "commentsImport"
   | "destroy";
 
 /**

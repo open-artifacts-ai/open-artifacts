@@ -1,12 +1,14 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type Format,
+  hasSearchCriteria,
   LIMITS,
   type Page,
   type SearchHit,
+  type SearchQuery,
   SNIPPET_MARK,
 } from "@oa/shared";
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
@@ -17,14 +19,23 @@ import {
 } from "../auth/authz.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
+import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
-  agentViaSql,
+  fitItemsToBudget,
+  summarizeOversizedArtifact,
+} from "../mcp/size-budget.js";
+import { NAMES_OWNERS_MAX } from "./agent-faces.js";
+import {
+  artifactFilterConditions,
   decorate,
-  decorates,
+  lastAgentFaces,
   lastPublisherSql,
+  matchesAgentFilter,
   redact,
+  resolveCopiedDescriptions,
+  shareCountSql,
   shownLastAgent,
   spaceCols,
   toSummary,
@@ -82,6 +93,33 @@ export function sanitizeQuery(q: string): string | null {
   if (!toks.length) return null;
   toks[toks.length - 1] += "*";
   return toks.join(" AND ");
+}
+
+/** Common English words that would match almost every item. */
+const STOP_WORDS = new Set(
+  "a an and are as at be but by for from has have i if in into is it its of on or that the their then there these they this to was we were will with you your".split(
+    " ",
+  ),
+);
+
+/**
+ * Title + summary → FTS5 MATCH expression that finds close matches: the
+ * distinct lower-cased words of both, each a quoted phrase, ORed, at most
+ * MAX_TOKENS, no prefix star. Stop words and unsearchable words are dropped.
+ * Null if nothing is left.
+ */
+export function closeMatchQuery(title: string, summary: string): string | null {
+  const seen = new Set<string>();
+  for (const raw of `${title} ${summary}`.split(/\s+/)) {
+    const t = raw.replace(CONTROLS, "").toLowerCase();
+    if (!t || !WORDY.test(t)) continue;
+    if (STOP_WORDS.has(t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")))
+      continue;
+    seen.add(t);
+    if (seen.size === MAX_TOKENS) break;
+  }
+  if (!seen.size) return null;
+  return [...seen].map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
 }
 
 /** The list `q` filter: artifacts whose FTS row matches. 400 if empty/too long. */
@@ -460,6 +498,33 @@ export async function putExtractedText(
 
 // ------------------------------------------------------------------- search
 
+/** Owner suggestions only exist while at least one live artifact is list-visible. */
+export async function searchOwners(
+  env: Env,
+  who: Caller & { kind: "user" },
+  query = "",
+  selected?: string,
+) {
+  const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
+  const needle = query.replace(/^@/, "").toLowerCase();
+  return getDb(env)
+    .selectDistinct({ id: users.id, name, handle: users.handle })
+    .from(artifacts)
+    .innerJoin(users, eq(users.id, artifacts.ownerId))
+    .where(
+      and(
+        listFilterSql(who, "all"),
+        eq(artifacts.archived, 0),
+        selected ? inArray(users.id, selected.split(",")) : undefined,
+        needle
+          ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(eq(users.id, who.user.id)), sql`lower(${name})`, users.id)
+    .limit(16);
+}
+
 /** Deepest offset a search cursor may reach (bm25 order isn't keyset-stable). */
 export const MAX_OFFSET = 1000;
 const B64URL = /^[A-Za-z0-9_-]+$/;
@@ -503,7 +568,7 @@ const snip = (col: 1 | 2 | 3) =>
 const HIT = new RegExp(
   `${SNIPPET_MARK.open}[^${SNIPPET_MARK.open}${SNIPPET_MARK.close}]+${SNIPPET_MARK.close}`,
 );
-function pickSnippet(body: string, desc: string, title: string): string {
+export function pickSnippet(body: string, desc: string, title: string): string {
   for (const s of [body, desc, title]) if (HIT.test(s)) return s;
   // No real hit: never pass through stray markers.
   return stripMarks(body || desc || title);
@@ -518,17 +583,18 @@ function pickSnippet(body: string, desc: string, title: string): string {
 export function searchQuery(
   env: Env,
   caller: Caller & { kind: "user" },
-  m: string,
+  m: string | null,
   offset: number,
   limit: number,
   spaceId?: string,
   agentVia?: string,
+  filters: Partial<SearchQuery> = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
-  return getDb(env)
+  const base = getDb(env)
     .select({
       a: artifacts,
       ownerEmail: users.email,
@@ -536,15 +602,15 @@ export function searchQuery(
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
-      commenter: sql<number>`(case when ${shares.role} = 'viewer' and ${shares.canComment} = 1 then 1 else 0 end)`,
+      shareRole: shareRoleSql(),
+      shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
-      space: spaceCols(caller, decorates(env, caller)),
-      sb: snip(3),
-      sd: snip(2),
-      st: snip(1),
+      space: spaceCols(caller),
+      sb: m ? snip(3) : sql<string>`''`,
+      sd: m ? snip(2) : sql<string>`''`,
+      st: m ? snip(1) : sql<string>`''`,
     })
-    .from(artifactSearch)
-    .innerJoin(artifacts, sql`${artifacts}.rowid = ${artifactSearch.rowid}`)
+    .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(
@@ -554,15 +620,26 @@ export function searchQuery(
         email ? eq(shares.email, email) : sql`0`,
       ),
     )
+    .$dynamic();
+  const query = m
+    ? base.innerJoin(
+        artifactSearch,
+        sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
+      )
+    : base;
+  return query
     .where(
       and(
-        sql`${artifactSearch} match ${m}`,
-        listFilterSql(caller, "all", false, spaceId),
-        agentVia === undefined ? undefined : agentViaSql(caller, agentVia),
+        m ? sql`${artifactSearch} match ${m}` : undefined,
+        eq(artifacts.archived, 0),
+        listFilterSql(caller, filters.scope ?? "all", false, spaceId),
+        ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
     .orderBy(
-      sql`bm25(${artifactSearch}, 0, 10, 5, 1)`,
+      ...(m && filters.sort !== "updated"
+        ? [sql`bm25(${artifactSearch}, 0, 10, 5, 1)`]
+        : []),
       desc(artifacts.updatedAt),
       artifacts.id,
     )
@@ -585,62 +662,114 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
+  opts?: Partial<SearchQuery> & { maxBytes?: number },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
   const m = sanitizeQuery(q);
-  if (!m) throw bad("q has no searchable words", "q");
+  if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
+    throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
   if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.scope === "space" && !spaceId)
+    throw bad("space scope requires spaceId", "spaceId");
+  if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)
+    throw bad('scope "mine" is the personal space; use owner=me', "spaceId");
+  // Named-agent matches depend on resolved live names. Keep this page within
+  // the existing per-request owner lookup budget and resume at the next row.
+  const pageSize =
+    opts?.agent === undefined ? limit : Math.min(limit, NAMES_OWNERS_MAX);
   const rows = await searchQuery(
     env,
     caller,
     m,
     offset,
-    limit,
+    pageSize,
     spaceId,
     agentVia,
+    opts,
   );
-  const page = rows.slice(0, limit);
-  const next = offset + limit;
+  const page = rows.slice(0, pageSize);
+  const next = offset + pageSize;
+  const lastFaces = await lastAgentFaces(
+    env,
+    caller,
+    page.map((r) => r.lastPub),
+  );
+  const items: SearchHit[] = [];
+  const itemOffsets: number[] = [];
+  const copiedPairs: {
+    row: { copiedFromId: string | null; description: string | null };
+    out: SearchHit;
+  }[] = [];
+  for (const [idx, r] of page.entries()) {
+    const { level } = r;
+    if (!level) continue;
+    const out = toSummary(
+      env,
+      r.a,
+      redact(
+        {
+          id: r.a.ownerId,
+          email: r.ownerEmail,
+          name: r.ownerName,
+          displayName: r.ownerDisplayName,
+        },
+        caller,
+      ),
+      level,
+    );
+    out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
+    if (
+      opts?.agent !== undefined &&
+      !matchesAgentFilter(r.lastPub, out.lastAgent, opts.agent)
+    )
+      continue;
+    const decorated = decorate(
+      env,
+      caller,
+      out,
+      level,
+      r.a.spaceId,
+      r.space,
+      r.shareRole,
+    );
+    if (decorated.can?.share) decorated.shareCount = r.shareCount;
+    const hit: SearchHit = {
+      ...decorated,
+      snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
+    };
+    copiedPairs.push({ row: r.a, out: hit });
+    items.push(hit);
+    itemOffsets.push(offset + idx + 1);
+  }
+  await resolveCopiedDescriptions(env, caller, copiedPairs);
+  if (opts?.maxBytes !== undefined && items.length > 0) {
+    const {
+      items: kept,
+      trimmed,
+      oversized,
+    } = fitItemsToBudget(items, 96, opts.maxBytes, summarizeOversizedArtifact);
+    if (trimmed || oversized) {
+      const nextOff = itemOffsets[kept.length - 1] ?? offset + kept.length;
+      return {
+        items: kept,
+        nextCursor: trimmed
+          ? nextOff <= MAX_OFFSET
+            ? encodeOffset(nextOff)
+            : null
+          : rows.length > pageSize && next <= MAX_OFFSET
+            ? encodeOffset(next)
+            : null,
+      };
+    }
+  }
   return {
     // Built in SearchHitSchema's key order (summary fields, then snippet);
     // validated by the tests, not per hit in production.
     // Rows the policy denies are dropped (belt and braces with listFilterSql).
-    items: page.flatMap((r): SearchHit[] => {
-      const { level } = r;
-      if (!level) return [];
-      const out = toSummary(
-        env,
-        r.a,
-        redact(
-          {
-            id: r.a.ownerId,
-            email: r.ownerEmail,
-            name: r.ownerName,
-            displayName: r.ownerDisplayName,
-          },
-          caller,
-        ),
-        level,
-      );
-      out.lastAgent = shownLastAgent(r.lastPub, caller);
-      return [
-        {
-          ...decorate(
-            env,
-            caller,
-            out,
-            level,
-            r.a.spaceId,
-            r.space,
-            r.commenter === 1,
-          ),
-          snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),
-        },
-      ];
-    }),
+    items,
     nextCursor:
-      rows.length > limit && next <= MAX_OFFSET ? encodeOffset(next) : null,
+      rows.length > pageSize && next <= MAX_OFFSET ? encodeOffset(next) : null,
   };
 }

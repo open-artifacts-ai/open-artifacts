@@ -7,6 +7,7 @@ import {
   orderSignInMethods,
   type ShareRecipient,
   type ShareRole,
+  shareRoleLabel,
 } from "@oa/shared";
 import type { SignInProvider } from "../auth/config.js";
 import { escapeHtml } from "../mcp/template.js";
@@ -110,12 +111,6 @@ const FORMAT_LABEL: Record<Format, string> = {
   image: "Image",
   doc: "Doc",
 };
-const ROLE_LABEL: Record<ShareRole, string> = {
-  viewer: "Viewer",
-  commenter: "Commenter",
-  editor: "Editor",
-};
-
 const METHOD_PHRASE: Record<SignInProvider, (to: string) => string> = {
   google: () => "your Google account",
   access: () => "your organization's single sign-on",
@@ -255,7 +250,7 @@ export function shareEmail(
       artifactTitle: oneLine(p.title, TITLE_MAX),
       artifactUrl: linkOn(origin, p.path),
       artifactFormat: FORMAT_LABEL[p.format],
-      role: ROLE_LABEL[p.role],
+      role: shareRoleLabel(p.role),
       signInLine: signInSentence(p.signIn, values.recipientEmail, p),
     },
   );
@@ -408,9 +403,12 @@ const CODE_HTML = `<!doctype html>
 </body></html>
 `;
 
-/** The line that tells a login code from a Google link what it does (#2590 G2; OA Product owns the wording). */
-export const GOOGLE_LINK_CODE_LINE = (email: string): string =>
-  `Enter this code to finish logging in with Google as ${email}.`;
+const LINK_PROVIDER_NAMES = {
+  google: "Google",
+  github: "GitHub",
+  microsoft: "Microsoft",
+  apple: "Apple",
+} as const;
 const PLAIN_CODE_LINE = "Enter it on the login page.";
 
 /**
@@ -422,8 +420,7 @@ export function loginCodeEmail(p: {
   instance: string;
   appHost: string;
   minutes: number;
-  /** The address of the Google account this code finishes logging in (a link code). */
-  linkEmail?: string;
+  link?: { provider: keyof typeof LINK_PROVIDER_NAMES; email: string };
 }): EmailContent {
   if (!/^\d{8}$/.test(p.code)) throw new Error("invalid code");
   const url = new URL(`https://${p.appHost}/`);
@@ -433,8 +430,8 @@ export function loginCodeEmail(p: {
     code: `${p.code.slice(0, 4)} ${p.code.slice(4)}`,
     minutes: String(p.minutes),
     appHost: url.host,
-    enterLine: p.linkEmail
-      ? GOOGLE_LINK_CODE_LINE(oneLine(p.linkEmail, 320))
+    enterLine: p.link
+      ? `Enter this code to add ${LINK_PROVIDER_NAMES[p.link.provider]} as a sign-in method for ${oneLine(p.link.email, 320)}.`
       : PLAIN_CODE_LINE,
   };
   return render(
@@ -590,9 +587,12 @@ export type DirectoryAlert =
   | "scope_missing"
   | "break_glass"
   | "disconnected"
-  | "lifts_paused";
+  | "lifts_paused"
+  | "owner_offboarded";
 
 const DIRECTORY_ALERT_LINE: Record<DirectoryAlert, string> = {
+  owner_offboarded:
+    "Google Workspace offboarded an instance owner. Their owner role was removed. Check the audit log for the account and its new status.",
   unhealthy:
     "Google directory sync has been failing for 24 hours. People keep the access they had at the last successful sync until it recovers.",
   customer_mismatch:
@@ -642,6 +642,49 @@ export function directoryAlertEmail(p: {
       ...values,
       alertLine: DIRECTORY_ALERT_LINE[p.why],
       settingsUrl: linkOn(origin, "/settings/directory"),
+    },
+  );
+}
+
+const SEAT_LIMIT_TXT = `{{personEmail}} tried to join through your email domain, but {{instanceName}} is at its limit of {{limit}} members. Invite them, or raise the limit in Settings, Login.
+
+Open Login settings: {{settingsUrl}}
+
+{{appHost}}
+`;
+
+const SEAT_LIMIT_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Seat limit reached</title></head>
+<body style="margin:0;padding:24px;font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<p>{{personEmail}} tried to join through your email domain, but {{instanceName}} is at its limit of {{limit}} members. Invite them, or raise the limit in Settings, Login.</p>
+<p><a href="{{settingsUrl}}">Open Login settings</a></p>
+<p style="color:#5d636e">{{appHost}}</p>
+</body></html>
+`;
+
+/**
+ * #2580: to the owners when someone at the login domains was refused because
+ * the domain join's seat limit is reached (one a day at most). OA Product's
+ * words on #2580.
+ */
+export function seatLimitEmail(p: {
+  instance: string;
+  recipient: string;
+  appHost: string;
+  /** The refused person's address. */
+  person: string;
+  limit: number;
+}): EmailContent {
+  const { origin, values } = common({ ...p, inviter: p.instance });
+  return render(
+    SEAT_LIMIT_HTML,
+    SEAT_LIMIT_TXT,
+    "Someone couldn't join {{instanceName}}: seat limit reached",
+    {
+      ...values,
+      personEmail: oneLine(p.person, 320),
+      limit: String(p.limit),
+      settingsUrl: linkOn(origin, "/settings/login"),
     },
   );
 }

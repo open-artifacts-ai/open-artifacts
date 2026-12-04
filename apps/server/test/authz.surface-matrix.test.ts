@@ -13,16 +13,19 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main } from "../scripts/authz-probe.ts";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import {
   CONTENT_POLICY,
   ROUTE_POLICY,
   TOOL_POLICY,
 } from "../src/auth/route-policy.js";
+import { featuresOf } from "../src/billing/features.js";
 import { contentApp } from "../src/content/app.js";
 import { DIRECTORY_DISCONNECT_CRON, scheduled } from "../src/cron.js";
 import { type AppEnv, readOnlyCap } from "../src/http/middleware.js";
 import worker from "../src/index.js";
 import manifest from "../src/mcp/tool-manifest.json";
+import { busOn, lookupBounds } from "../src/services/bus.js";
 import {
   DOC_GATED_TOOLS,
   DOC_SWITCH,
@@ -37,6 +40,7 @@ import {
   type CallerName,
   expected,
   FOREIGN_CALLERS,
+  GUEST_CAPPED_WRITES,
   orgExpected,
   spaceExpected,
   TRAITS,
@@ -49,6 +53,7 @@ import {
   cookieOf,
   E,
   googleCookie,
+  HOSTED_RUN,
   io,
   mismatchHealth,
   staleHealth,
@@ -71,7 +76,9 @@ import {
   uncovered,
   unlisted,
 } from "./authz/surfaces.ts";
-import { fetchAndWait } from "./helpers.js";
+import { machine } from "./bus/helpers.js";
+import { fetchAndWait, login } from "./helpers.js";
+import { oauthToken } from "./mcp-helpers.js";
 
 let w: World;
 let target: OrgTarget;
@@ -177,33 +184,36 @@ describe("coverage (derived from the router and the registries)", () => {
         .sort(),
     );
   });
-  it("CAPPED_WRITES is readOnlyCap's own list (a capped caller's open writes)", async () => {
-    const member = await getUser(
-      env as never,
-      w.users.restrictedContractor as string,
-    );
-    if (!member) throw new Error("no restricted member");
-    const app = new Hono<AppEnv>();
-    app.use(async (c, next) => {
-      c.set("user", member);
-      await next();
-    });
-    app.use(readOnlyCap());
-    app.all("*", (c) => c.text("open"));
-    const open: string[] = [];
-    for (const k of Object.keys(ROUTE_POLICY)) {
-      const [m = "", path = ""] = k.split(" ");
-      if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
-        continue;
-      const r = await app.request(
-        path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
-        { method: m },
-        env,
-      );
-      if ((await r.text()) === "open") open.push(k);
-    }
-    expect(open.sort()).toEqual([...CAPPED_WRITES].sort());
-  });
+  it.each([
+    ["restrictedContractor", CAPPED_WRITES],
+    ["guestShared", GUEST_CAPPED_WRITES],
+  ] as const)(
+    "CAPPED_WRITES matches readOnlyCap for %s",
+    async (who, writes) => {
+      const member = await getUser(env as never, w.users[who] as string);
+      if (!member) throw new Error("missing matrix caller");
+      const app = new Hono<AppEnv>();
+      app.use(async (c, next) => {
+        c.set("user", member);
+        await next();
+      });
+      app.use(readOnlyCap());
+      app.all("*", (c) => c.text("open"));
+      const open: string[] = [];
+      for (const k of Object.keys(ROUTE_POLICY)) {
+        const [m = "", path = ""] = k.split(" ");
+        if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
+          continue;
+        const r = await app.request(
+          path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
+          { method: m },
+          env,
+        );
+        if ((await r.text()) === "open") open.push(k);
+      }
+      expect(open.sort()).toEqual([...writes].sort());
+    },
+  );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
     // offWhen (feature-off 404s, T19) is not an access rule.
     for (const s of ORG_SURFACES) {
@@ -416,6 +426,31 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
 const KNOWN: Partial<Record<CallerName, { via: string; traits: Traits }>> = {};
 
 /**
+ * The bus is off on this world (busOn false): the hosted run, as on
+ * staging's red-line installs (HOSTED 1, no bus feature for an rl- slug).
+ * Then its MCP tool isn't offered (mcp/tools/bus.ts registerBusTools) and
+ * these routes answer 404 to everyone (bus/routes.ts), as the live per-route
+ * file's bus-off cases on staging (cloud tests/redline/src/surfaces.ts
+ * BUS_TOOLS, BUS_OFF_ROUTES and the roleWriter writes). Self-hosted (the
+ * default run) the bus is on.
+ */
+const BUS_OFF = !busOn(E);
+const BUS_TOOL_SURFACES = new Set(["mcp bus_role_propose"]);
+const BUS_OFF_ROUTES = new Set([
+  "GET /api/v1/bus/ping",
+  "POST /api/v1/bus/roles",
+  "PUT /api/v1/bus/roles",
+  "POST /api/v1/bus/roles/proposals/:id",
+  "DELETE /api/v1/bus/roles/:id",
+  "PUT /api/v1/bus/links",
+  "DELETE /api/v1/bus/links/:id",
+  "PUT /api/v1/bus/reach",
+  "DELETE /api/v1/bus/reach/:id",
+]);
+/** A surface this world doesn't offer: a bus tool while the bus is off. */
+const notOffered = (s: Surface) => BUS_OFF && BUS_TOOL_SURFACES.has(s.name);
+
+/**
  * One caller's row on one surface: every artifact, probed. A surface with a
  * real mode (#839) writes for real on a per-cell copy and counts only its
  * documented success as allowed.
@@ -460,48 +495,51 @@ const want = (who: CallerName, s: Surface) => (art: ArtifactName) => {
 };
 
 describe("artifact surfaces (sync stale 8 days)", () => {
-  describe.each(SURFACES.map((s) => ({ ...s })))("$name", (s) => {
-    it.concurrent.each(CALLERS.map((c) => [c]))(
-      "%s",
-      async (who) => {
-        const { got, exp } = await row(s, w.creds[who], want(who, s));
-        expect(got).toEqual(exp);
-      },
-      SLOW,
-    );
-    it.concurrent(
-      "staleSynced's PAT (its grant runs above)",
-      async () => {
-        const cred = { ...w.creds.staleSynced, token: w.staleSyncedPat };
-        const { got, exp } = await row(s, cred, want("staleSynced", s));
-        expect(got).toEqual(exp);
-      },
-      SLOW,
-    );
-    // The 24 h browser-session cap while sync is unhealthy (T18): a synced
-    // user's 25 h old cookie resolves to no one; a 23 h one still works.
-    it.concurrent.each([
-      [25, "anonymous"],
-      [23, "staleSynced"],
-    ] as const)(
-      "staleSynced's %i h old cookie",
-      async (hours, as) => {
-        const cred = {
-          cookie: await cookieOf(
-            w.users.staleSynced as string,
-            hours * 3_600_000,
-          ),
-        };
-        const { got, exp } = await row(s, cred, (art) =>
-          s.via === "rest"
-            ? expected(as, art, s.action, s.via)
-            : expected("anonymous", art, s.action, s.via),
-        );
-        expect(got).toEqual(exp);
-      },
-      SLOW,
-    );
-  });
+  describe.each(SURFACES.filter((s) => !notOffered(s)).map((s) => ({ ...s })))(
+    "$name",
+    (s) => {
+      it.concurrent.each(CALLERS.map((c) => [c]))(
+        "%s",
+        async (who) => {
+          const { got, exp } = await row(s, w.creds[who], want(who, s));
+          expect(got).toEqual(exp);
+        },
+        SLOW,
+      );
+      it.concurrent(
+        "staleSynced's PAT (its grant runs above)",
+        async () => {
+          const cred = { ...w.creds.staleSynced, token: w.staleSyncedPat };
+          const { got, exp } = await row(s, cred, want("staleSynced", s));
+          expect(got).toEqual(exp);
+        },
+        SLOW,
+      );
+      // The 24 h browser-session cap while sync is unhealthy (T18): a synced
+      // user's 25 h old cookie resolves to no one; a 23 h one still works.
+      it.concurrent.each([
+        [25, "anonymous"],
+        [23, "staleSynced"],
+      ] as const)(
+        "staleSynced's %i h old cookie",
+        async (hours, as) => {
+          const cred = {
+            cookie: await cookieOf(
+              w.users.staleSynced as string,
+              hours * 3_600_000,
+            ),
+          };
+          const { got, exp } = await row(s, cred, (art) =>
+            s.via === "rest"
+              ? expected(as, art, s.action, s.via)
+              : expected("anonymous", art, s.action, s.via),
+          );
+          expect(got).toEqual(exp);
+        },
+        SLOW,
+      );
+    },
+  );
 });
 
 // #681: the same data-write and anon-id surfaces on copies of every artifact
@@ -528,6 +566,18 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
   });
 });
 
+/**
+ * A route its policy switches off under one of this world's FEATURES (the
+ * table's offWhen: GET /api/v1/usage under hosted's usage_off) answers 404
+ * to everyone (enforcePolicy, src/auth/route-policy.ts), and so does a bus
+ * route while the bus is off (BUS_OFF_ROUTES).
+ */
+const switchedOff = (route: string) => {
+  if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
+  const p = ROUTE_POLICY[route];
+  return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
+};
+
 describe("instance routes", () => {
   describe.each(ORG_SURFACES.map((s) => ({ ...s })))("$route", (s) => {
     it.concurrent(
@@ -537,12 +587,14 @@ describe("instance routes", () => {
         const exp = {} as Record<CallerName, string>;
         await Promise.all(
           CALLERS.map(async (who) => {
-            // This world is self-hosted (fixture E): a hosted-only route
-            // refuses everyone.
-            exp[who] = orgExpected(who, s.rule, s.route, {
-              hosted: E.HOSTED === "1",
-              ...(s.hostedOnly ? { hostedOnly: true } : {}),
-            });
+            // On a self-hosted world (fixture E) a hosted-only route
+            // refuses everyone; on any world, so does a switched-off one.
+            exp[who] = switchedOff(s.route)
+              ? "deny"
+              : orgExpected(who, s.rule, s.route, {
+                  hosted: E.HOSTED === "1",
+                  ...(s.hostedOnly ? { hostedOnly: true } : {}),
+                });
             // Allowed, it changes the instance: "instance writes" runs it
             // last, on its own.
             if (s.instance && exp[who] === "allow") {
@@ -563,6 +615,95 @@ describe("instance routes", () => {
       SLOW,
     );
   });
+});
+
+// The bus tool, while the bus is off: never allowed. A caller MCP admits
+// finds no such tool; the rest are refused before the tool list.
+describe.runIf(BUS_OFF)("bus off: its MCP tool is offered to no one", () => {
+  const s = SURFACES.find((x) => x.name === "mcp bus_role_propose") as Surface;
+  it.concurrent.each(CALLERS.map((c) => [c]))(
+    "%s",
+    async (who) => {
+      const { got } = await row(s, w.creds[who], () => "deny");
+      for (const [art, v] of Object.entries(got))
+        expect(v, `${who} on ${art}`).toMatch(
+          /^(deny|error: bus_role_propose: Tool bus_role_propose not found)$/,
+        );
+    },
+    SLOW,
+  );
+});
+
+// The status table above can't see a body: GET R.loginSettings answers 200
+// whether or not the owner may change the login. On the hosted run (staging's
+// props: LOGIN and LOGIN_EDITABLE true) it says editable; self-hosted, no.
+describe("GET /api/v1/settings/login: editable as the install's setup says", () => {
+  it.each([
+    ["session", "cookie"],
+    ["PAT", "token"],
+  ] as const)("the owner and an admin by %s", async (_, kind) => {
+    for (const who of ["orgOwner", "orgAdmin"] as const) {
+      const v = w.creds[who][kind] as string;
+      const r = (await io.fetch?.(
+        new Request(`${BASE}${R.loginSettings}`, {
+          headers:
+            kind === "cookie"
+              ? { cookie: v }
+              : { authorization: `Bearer ${v}` },
+        }),
+      )) as Response;
+      expect(r.status, `${who} by ${kind}`).toBe(200);
+      const body = (await r.json()) as { editable?: unknown };
+      expect(body.editable, `${who} by ${kind}`).toBe(HOSTED_RUN);
+    }
+  });
+});
+
+describe("ownership changes require a browser session", () => {
+  it.each(["PAT", "agent machine", "MCP OAuth"] as const)(
+    "%s cannot promote, demote or leave",
+    async (kind) => {
+      const email = `owner-${kind.split(" ")[0].toLowerCase()}@owner.test`;
+      const actor = await login(email, "owner");
+      const second = await login(`second-${email}`, "owner");
+      const target = await login(`member-${email}`, "member");
+      const token =
+        kind === "PAT"
+          ? (await createPat(E, actor.userId, "ownership matrix")).token
+          : kind === "agent machine"
+            ? (await machine("ownership matrix", actor.userId)).token
+            : (await oauthToken(email, "Ownership Matrix", actor)).accessToken;
+      for (const [method, id, role] of [
+        ["PATCH", target.userId, "owner"],
+        ["PATCH", second.userId, "member"],
+        ["DELETE", actor.userId, undefined],
+      ] as const) {
+        const result = await fetchAndWait(
+          createApp(),
+          new Request(`${BASE}${R.member(id)}`, {
+            method,
+            headers: {
+              authorization: `Bearer ${token}`,
+              "x-oa-request": "1",
+              "content-type": "application/json",
+            },
+            body: role ? JSON.stringify({ role }) : undefined,
+          }),
+          E,
+        );
+        expect(
+          [401, 403, 404],
+          `${kind} ${method} ${role ?? "leave"}`,
+        ).toContain(result.status);
+      }
+      for (const [user, role] of [
+        [actor, "owner"],
+        [second, "owner"],
+        [target, "member"],
+      ] as const)
+        expect((await getUser(E, user.userId))?.role).toBe(role);
+    },
+  );
 });
 
 describe("directory disconnect: cookie sessions only, plus the platform system job", () => {
@@ -755,44 +896,74 @@ describe("attack seeds: another member's personal space", () => {
   });
 });
 
+/** One cell of scripts/authz-probe.ts against this world. */
+async function probeCell(name: string) {
+  const lines: string[] = [];
+  const code = await main(
+    ["--base", BASE, "--creds", "world.json"],
+    {},
+    {
+      log: (l) => lines.push(l),
+      fetch: io.fetch,
+      only: (n) => n === name,
+      readFile: async () =>
+        JSON.stringify({
+          callers: w.creds,
+          artifacts: w.ids,
+          org: target,
+          space,
+          contentBase: io.contentBase,
+        }),
+    },
+  );
+  expect(lines.filter((l) => l.startsWith("MISMATCH"))).toEqual([]);
+  expect(code).toBe(0);
+  expect(lines.at(-1)).toMatch(/^[1-9]\d* cells, \d+ mismatches$/);
+}
+
+/** The one cell whose answer depends on latency (BUS_HUB_TIMEOUT_MS): see the describe below. */
+const PING_CELL = "GET /api/v1/bus/ping";
+
 describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
+  // The role proposal probe makes a real link-verdict RPC. Await its answer
+  // under concurrent load so the matrix measures access, not hub latency.
+  const verdictBound = lookupBounds.verdict;
+  beforeAll(() => {
+    lookupBounds.verdict = null;
+  });
+  afterAll(() => {
+    lookupBounds.verdict = verdictBound;
+  });
+
   const names = [
-    ...SURFACES.filter((s) => !s.mutates).map((s) => s.name),
+    ...SURFACES.filter((s) => !s.mutates && !notOffered(s)).map((s) => s.name),
     // realOnly: no refusal mode holds in this world (the instance routes
     // above run them for real).
-    ...ORG_SURFACES.filter((s) => !s.mutates && !s.realOnly).map(
-      (s) => s.route,
-    ),
+    // A switched-off route is the instance routes' deny for everyone.
+    ...ORG_SURFACES.filter(
+      (s) => !s.mutates && !s.realOnly && !switchedOff(s.route),
+    ).map((s) => s.route),
     ...SPACE_SURFACES.filter((s) => !s.mutates).map((s) => s.name),
   ];
-  it.concurrent.each(names.map((n) => [n]))(
+  // The ping cell is the one answer that depends on latency: the hub must
+  // answer inside BUS_HUB_TIMEOUT_MS (2 s), and 300 cells released together
+  // can stall the one isolate for longer than that, which turns the cell into
+  // a 503 that says nothing about who may ask. It runs alone, after them.
+  it.concurrent.each(names.filter((n) => n !== PING_CELL).map((n) => [n]))(
     "%s",
-    async (name) => {
-      const lines: string[] = [];
-      const code = await main(
-        ["--base", BASE, "--creds", "world.json"],
-        {},
-        {
-          log: (l) => lines.push(l),
-          fetch: io.fetch,
-          only: (n) => n === name,
-          readFile: async () =>
-            JSON.stringify({
-              callers: w.creds,
-              artifacts: w.ids,
-              org: target,
-              space,
-              contentBase: io.contentBase,
-            }),
-        },
-      );
-      expect(lines.filter((l) => l.startsWith("MISMATCH"))).toEqual([]);
-      expect(code).toBe(0);
-      expect(lines.at(-1)).toMatch(/^[1-9]\d* cells, \d+ mismatches$/);
-    },
+    probeCell,
     SLOW,
   );
 });
+
+// A switched-off route (the hosted run, bus off) is the instance routes' deny
+// for everyone, as in the group above: no cell to probe there.
+describe.skipIf(switchedOff(PING_CELL))(
+  "scripts/authz-probe.ts against this world (the ping cell, alone)",
+  () => {
+    it(PING_CELL, () => probeCell(PING_CELL), SLOW);
+  },
+);
 
 describe("scripts/authz-probe.ts on an install whose tools/list hides edit_doc", () => {
   // tools/list without edit_doc. `calls` "unknown": a call to it answers
@@ -1003,6 +1174,7 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   const SIGNED = [
     "PUT /api/v1/uploads/:uploadId",
     "PUT /api/v1/artifacts/:id/pictures/:pictureId",
+    "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   ];
   const routes = Object.keys(ROUTE_POLICY).filter(
     (k) => WRITE.test(k) && !SIGNED.includes(k),

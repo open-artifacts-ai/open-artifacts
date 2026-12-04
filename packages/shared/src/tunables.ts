@@ -17,6 +17,10 @@ const originOk = (o: string) => {
   const m = ORIGIN.exec(o);
   return Boolean(m) && portOk(m?.[2]);
 };
+/** A bare hostname as it appears in a URL: lowercase labels, dots, optional IPv6 brackets. */
+const HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/;
+const hostOk = (h: string) => HOST.test(h);
+
 const int =
   (min: number, max = Number.MAX_SAFE_INTEGER) =>
   (v: string) => {
@@ -38,6 +42,14 @@ export const TUNABLES: Record<string, Tunable> = {
         ? undefined
         : "expected comma-separated https://host[:port] origins (port 1-65535; no paths, wildcards or spaces)",
   },
+  // #3313: the custom-domain hosts the Worker answers with a site (the
+  // Cloudflare Custom Domains attached to it). Hostnames only, no scheme.
+  SITE_HOSTS: {
+    check: (v) =>
+      v === "" || v.split(",").every(hostOk)
+        ? undefined
+        : "expected comma-separated lowercase hostnames (no scheme, path, port or spaces)",
+  },
   EMBED_ALLOW_SAME_SITE: {
     check: (v) => (v === "1" ? undefined : 'expected "1" (or empty to clear)'),
   },
@@ -49,10 +61,26 @@ export const TUNABLES: Record<string, Tunable> = {
   FREE_DATA_DOCS: { check: int(1) },
   FREE_DATA_DAILY_WRITES: { check: int(1) },
   FREE_DATA_DAILY_WRITES_TOTAL: { check: int(1) },
+  // #2458: hosted Team audit log window in days (0..400; 0 = Business-only).
+  AUDIT_TEAM_WINDOW_DAYS: {
+    check: (v) =>
+      /^(?:0|[1-9]\d*)$/.test(v) && Number(v) <= 400
+        ? undefined
+        : "expected an integer from 0 to 400",
+  },
 };
 
 /** The canonical form of a valid value: EMBED_ORIGINS gets lowercase hosts, no :443, no duplicates. */
 export function normalizeVar(name: string, value: string): string {
+  // #3313: lowercase, de-duplicated, trimmed: SITE_HOSTS is compared to a hostname.
+  if (name === "SITE_HOSTS") {
+    if (value === "") return value;
+    const hosts = value
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    return [...new Set(hosts)].join(",");
+  }
   if (name !== "EMBED_ORIGINS" || value === "") return value;
   const seen = new Set<string>();
   for (const o of value.split(",")) {

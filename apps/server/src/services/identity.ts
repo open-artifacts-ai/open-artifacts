@@ -18,7 +18,11 @@ import {
   managesAdmins,
 } from "../auth/authz.js";
 import type { AuthConfig, IdentityProvider } from "../auth/config.js";
-import { isGuestRole, isMemberRole, orgCan } from "../auth/policy.js";
+import { isGuestRole, orgCan } from "../auth/policy.js";
+import {
+  isLinkOnlyProvider,
+  providerGeneration,
+} from "../auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../auth/providers/types.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -26,9 +30,16 @@ import { ApiError } from "../http/errors.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
+import { directoryAllowsLinkedSignIn } from "./directory.js";
 import { moveUserEmail } from "./email-move.js";
 import { outsiderLoginOff } from "./outside.js";
-import { identityLinkStmts, toMember } from "./users.js";
+import {
+  readSeatLimit,
+  SEAT_OK_SQL,
+  seatLimitAllows,
+  seatLimitRefused,
+} from "./seat-limit.js";
+import { identityLinkStmts, inviteLoginName, toMember } from "./users.js";
 
 // Admission and account linking for direct sign-in (P2). identities
 // (provider, subject) is the only link; email links an existing ACTIVE row at
@@ -46,7 +57,9 @@ export type AdmitResult =
         /** Weak evidence for a first link to an existing row: the code step (slice 2) is not built, so refused. */
         | "needs_code"
         /** A never-signed-in invited row past its window (30 days, 7 for an admin). */
-        | "invite_expired";
+        | "invite_expired"
+        /** #2580: a new member by the domain join, past its seat limit. */
+        | "seat_limit";
     };
 
 type UserRow = {
@@ -111,11 +124,18 @@ async function touch(
     stmt(
       env.DB,
       `update users set last_seen_at = ?1, name = coalesce(?2, name),
+         display_name = case when invited_at is not null and last_seen_at is null and ?5 is not null then null else display_name end,
          role = case when ?4 = 1 and not exists (select 1 from users where role = 'owner') then 'owner'
                      else role end
        where id = ?3 and status = 'active'
        returning id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, status`,
-    ).bind(now, id.name, row.id, owner && row.email === owner ? 1 : 0),
+    ).bind(
+      now,
+      id.name,
+      row.id,
+      owner && row.email === owner ? 1 : 0,
+      inviteLoginName(id.name, row.email),
+    ),
     signInAudit(env, row.id, id.provider, id.tenant, {
       sql: "changes() > 0",
       args: [],
@@ -266,6 +286,20 @@ export async function admit(
       return { ok: false, reason: "needs_code" };
     role = "guest";
   }
+  // #2580: a new member made by the domain join (no row, not the owner)
+  // stops at the seat limit: read first, then enforced again in the insert
+  // itself (SEAT_OK_SQL), so two joins can't both take the last seat.
+  // Invites, guests and existing rows never do.
+  const joining = !existing && role === "member";
+  const refuse = async (limit: number | null): Promise<AdmitResult> => {
+    // A refusal always has a saved limit; null never refuses (no limit).
+    if (limit !== null) await seatLimitRefused(env, email, limit, now);
+    return { ok: false, reason: "seat_limit" };
+  };
+  if (joining) {
+    const seats = await seatLimitAllows(env);
+    if (!seats.ok) return refuse(seats.limit);
+  }
 
   // An invited row (never seen) accepts its invite here: the audit statement
   // goes first, while last_seen_at is still null (the link sets it).
@@ -280,9 +314,15 @@ export async function admit(
       subject: id.subject,
       tenant: id.tenant ?? "",
       now,
+      ...(joining ? { seatGuard: SEAT_OK_SQL } : {}),
     }),
   ]);
   const row = results[2 + lead.length]?.results[0];
+  // The guarded insert found no seat left (a join raced for the last one).
+  if (!row && joining) {
+    const limit = await readSeatLimit(env);
+    if (limit !== null) return refuse(limit);
+  }
   if (!row) return { ok: false, reason: "no_access" };
   if (row.status !== "active") return { ok: false, reason: "removed" };
   if (row.subject !== id.subject)
@@ -290,18 +330,20 @@ export async function admit(
   return admitted(await touch(env, row, id, now));
 }
 
-/**
- * admit() for a link-only provider (#3087): no tenant rule (the hd rule is
- * Google's), no drift. Linked: that user, as admit does. Unlinked: an
- * existing ACTIVE row is required (else no_access); a lapsed invite is
- * invite_expired; otherwise needs_code, always, whatever the provider says
- * about the address: the emailed code makes the first link (verifyLink).
+/** Returning subjects use their stored directory identity. All first attempts
+ * get the same response. Only verified provider email can create a link
+ * cookie, and mailbox eligibility is evaluated by the code delivery path.
  */
 async function admitLinkOnly(
   env: Env,
   id: VerifiedIdentity,
   now: number,
 ): Promise<AdmitResult> {
+  if (
+    !isLinkOnlyProvider(id.provider) ||
+    !(await providerGeneration(env, id.provider))
+  )
+    return { ok: false, reason: "no_access" };
   const blocked = async (r: UserRow) =>
     (await unsharedGuest(env, r)) ||
     (isGuestRole(r.role as Role) &&
@@ -311,21 +353,13 @@ async function admitLinkOnly(
     .first<UserRow>();
   if (linked) {
     if (linked.status !== "active") return { ok: false, reason: "removed" };
-    if (await blocked(linked)) return { ok: false, reason: "no_access" };
-    return admitted(await touch(env, linked, id, now));
+    if (
+      !(await directoryAllowsLinkedSignIn(env, member(linked))) ||
+      (await blocked(linked))
+    )
+      return { ok: false, reason: "no_access" };
+    return admitted(await touch(env, linked, { ...id, name: null }, now));
   }
-  // The address matters only for a first link: a linked subject signs in by
-  // its stable id alone, whatever email the provider sends this time.
-  const email = normalizeEmail(id.email);
-  if (!email) return { ok: false, reason: "no_access" };
-  const existing = await stmt(env.DB, BY_EMAIL)
-    .bind(email, id.provider)
-    .first<UserRow & { subject: string | null; invitedAt: number | null }>();
-  if (existing?.status !== "active") return { ok: false, reason: "no_access" };
-  if (existing.subject) return { ok: false, reason: "identity_conflict" };
-  if (await blocked(existing)) return { ok: false, reason: "no_access" };
-  if (inviteLapsed(existing, now))
-    return { ok: false, reason: "invite_expired" };
   return { ok: false, reason: "needs_code" };
 }
 
@@ -372,13 +406,12 @@ const admitted = (user: Member | null): AdmitResult =>
 /**
  * Why a code isn't allowed, for the log only (#2656): a fixed word, never the
  * address. bad_address: not an address. row_inactive: the row is removed or
- * suspended. linked: the row has a Google link. invite_expired: a never-signed-in
- * invite past its window. domain_codes_off / domain_no_join: the address is in
- * the login domains, where codes are off or a new address can't join. not_guest:
- * an owner or admin row outside the domains, or a member row there on an
- * install without Google (they never sign in by code).
- * no_share: no row and no live share. outsider_off: the owner's outside-sharing
- * switch is off.
+ * suspended. linked: (link codes only, linkEligibility) the row already has a
+ * link for the requested provider. invite_expired: a never-signed-in invite past its window.
+ * domain_codes_off / domain_no_join: an address in the login domains with no
+ * row (or a guest row there), where codes are off or a new address can't join.
+ * no_share: no row and no live share. outsider_off: the owner's
+ * outside-sharing switch is off.
  */
 export type CodeWhy =
   | "bad_address"
@@ -387,7 +420,6 @@ export type CodeWhy =
   | "invite_expired"
   | "domain_codes_off"
   | "domain_no_join"
-  | "not_guest"
   | "no_share"
   | "outsider_off";
 
@@ -401,20 +433,28 @@ export const ELIGIBILITY = `select u.id, u.role, u.status,
     u.invited_at as invitedAt, u.last_seen_at as lastSeenAt,
     exists (select 1 from identities i where i.user_id = u.id) as linked
   from users u where u.email = ?1 limit 1`;
+/**
+ * ELIGIBILITY for linking a `?2` identity (#3087): linked is a link for THAT
+ * provider only, so a Google-linked member can add GitHub. Plain code
+ * sign-in uses its own mailbox eligibility rules.
+ */
+const LINK_ELIGIBILITY = `select u.id, u.role, u.status,
+    u.invited_at as invitedAt, u.last_seen_at as lastSeenAt,
+    exists (select 1 from identities i where i.user_id = u.id and i.provider = ?2) as linked
+  from users u where u.email = ?1 limit 1`;
 // A share on a deleted page admits nothing (#2598 N3).
 const SHARED = `select 1 as x from shares s join artifacts a on a.id = s.artifact_id
   where s.email = ?1 and a.deleted_at is null limit 1`;
 
 /**
- * Who may get an emailed code (no writes; checked at request and at verify):
- * - never a user with a Google link, nor a removed or suspended row;
+ * Who may get an emailed code (no writes; checked at request and at verify),
+ * #3184: every active row at its exact address keeps its own role (owner,
+ * admin, member; a Google link doesn't matter), on any install with codes on,
+ * unless its invite lapsed. Guest rows and addresses with no row as before:
  * - in a verified domain: only while domain codes are on (trial, Google
- *   off): an existing row keeps its role, a new address joins as member if
+ *   off): a guest row keeps its role, a new address joins as member if
  *   join = member;
- * - outside the domains: invited guests (a guest row, or a share and no
- *   row), and on a Google install an invited member row at that exact
- *   address (people with no Gmail or Workspace); owner and admin rows there
- *   never sign in by code.
+ * - outside the domains: a guest row, or a share and no row, as a guest.
  */
 export async function codeEligibility(
   env: Env,
@@ -442,23 +482,28 @@ export async function codeEligibility(
 }
 
 /**
- * Who may get a code to LINK a Google account that admit() refused with
- * needs_code (#2590 G2): the person proved the Google account, the code
- * proves the mailbox. An active, unlinked, unlapsed row (invited member or
- * admin, or a guest); or no row and a live share (a guest row is made at
- * verify). Never a removed or suspended row, a guest left with no share, or a
- * row that already has a Google link. No write; checked at request and verify.
+ * Who may get a code to LINK a `provider` account that admit() refused with
+ * needs_code (#2590 G2, #3087): the person proved the account, the code
+ * proves the mailbox. An active, unlapsed row with no link for this provider
+ * (another provider's link doesn't block it) (invited member or admin, or a
+ * guest); or, for Google only, no row and a live share (a guest row is made
+ * at verify). Never a removed or suspended row, a guest left with no share,
+ * or a row that already has a link for this provider. No write; checked at
+ * request and verify.
  */
 export async function linkEligibility(
   env: Env,
   rawEmail: string,
+  provider: IdentityProvider,
 ): Promise<CodeEligibility> {
   const email = normalizeEmail(rawEmail);
   if (!email) return { kind: "none", why: "bad_address" };
-  const row = await stmt(env.DB, ELIGIBILITY)
-    .bind(email)
+  const row = await stmt(env.DB, LINK_ELIGIBILITY)
+    .bind(email, provider)
     .first<CodeRow & { invitedAt: number | null; lastSeenAt: number | null }>();
   if (!row) {
+    // A link-only provider never creates a row, not even a share's guest.
+    if (linkOnly(provider)) return { kind: "none", why: "no_share" };
     if (!(await stmt(env.DB, SHARED).bind(email).first()))
       return { kind: "none", why: "no_share" };
     return (await outsiderLoginOff(env, null, email))
@@ -485,6 +530,7 @@ export type CodeRow = {
   id: string | null;
   role: Role;
   status: string;
+  /** Read for linkEligibility; codeRule ignores it (#3184). */
   linked: number | boolean;
 };
 
@@ -502,7 +548,11 @@ export async function codeRule(
 ): Promise<CodeEligibility> {
   if (row && row.status !== "active")
     return { kind: "none", why: "row_inactive" };
-  if (row?.linked) return { kind: "none", why: "linked" };
+  // #3184: a code proves the mailbox of the row's exact address, so any
+  // owner, admin or member row signs in by code as itself, linked or not,
+  // in the domains or out, Google on or off.
+  if (row && !isGuestRole(row.role))
+    return { kind: "member", userId: row.id, role: row.role };
   const domain = email.slice(email.lastIndexOf("@") + 1);
   if (inDomains(cfg.domains, domain)) {
     if (!cfg.domainCodes) return { kind: "none", why: "domain_codes_off" };
@@ -511,15 +561,7 @@ export async function codeRule(
       ? { kind: "member", userId: null, role: "member" }
       : { kind: "none", why: "domain_no_join" };
   }
-  if (row) {
-    if (isGuestRole(row.role)) return { kind: "guest", userId: row.id };
-    // An invited member with no Gmail or Workspace at the exact invited
-    // address (the row's email): a code proves that mailbox, on a Google
-    // install too. Owner and admin rows here still never sign in by code.
-    if (isMemberRole(row.role) && cfg.providers.has("google"))
-      return { kind: "member", userId: row.id, role: "member" };
-    return { kind: "none", why: "not_guest" };
-  }
+  if (row) return { kind: "guest", userId: row.id };
   return (await shared())
     ? { kind: "guest", userId: null }
     : { kind: "none", why: "no_share" };

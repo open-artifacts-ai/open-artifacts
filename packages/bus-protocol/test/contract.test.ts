@@ -44,10 +44,12 @@ describe("contract is pinned", () => {
       "sessions",
       "send",
       "ack",
+      "deliver_queued",
       "refuse",
       "list",
       "fetch",
       "status",
+      "agent_waiting",
       "rename",
       "follow",
       "unfollow",
@@ -57,6 +59,7 @@ describe("contract is pinned", () => {
       "update_report",
       "guest_up",
       "guest_down",
+      "codex_call_checked",
     ]);
     expect(SERVER_FRAMES).toEqual([
       "hello_ok",
@@ -80,6 +83,8 @@ describe("contract is pinned", () => {
       "update_ack",
       "owner_away",
       "proof_seen",
+      "codex_call_check",
+      "codex_call_verdict",
     ]);
   });
 

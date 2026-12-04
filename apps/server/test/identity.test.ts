@@ -1,10 +1,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { CapReason, Member } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { withCap } from "../src/auth/authz.js";
 import { authConfig } from "../src/auth/config.js";
 import { createPat } from "../src/auth/pat.js";
+import { setProviderEnabled } from "../src/auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../src/auth/providers/types.js";
 import type { Env } from "../src/env.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
@@ -327,6 +328,9 @@ describe("admit (Google)", () => {
 // #3087 slice 1: a provider other than Google or Access is link-only. "github"
 // stands in for any of them.
 describe("admit (link-only provider)", () => {
+  beforeEach(() =>
+    setProviderEnabled(env, "github", true, { kind: "system", id: null }),
+  );
   const gh = (o: Partial<VerifiedIdentity> = {}): VerifiedIdentity => ({
     provider: "github",
     emailVerified: true,
@@ -344,6 +348,15 @@ describe("admit (link-only provider)", () => {
       .run();
   const linksOf = (userId: string) =>
     count("identities where user_id = ?", userId);
+
+  it("an unverified address gets the same public response", async () => {
+    const id = gh({ emailVerified: false });
+    await seedUser(id.email, "member");
+    expect(await admit(env, cfg(), id)).toEqual({
+      ok: false,
+      reason: "needs_code",
+    });
+  });
 
   it("a linked subject signs in as that user, keeping its role", async () => {
     const id = gh();
@@ -377,12 +390,12 @@ describe("admit (link-only provider)", () => {
     });
   });
 
-  it("an unlinked identity with no email: no_access", async () => {
+  it("an unlinked identity with no email: needs_code", async () => {
     const id = gh();
     await seedUser(id.email, "member");
     expect(await admit(env, cfg(), { ...id, email: "" })).toEqual({
       ok: false,
-      reason: "no_access",
+      reason: "needs_code",
     });
   });
 
@@ -396,16 +409,16 @@ describe("admit (link-only provider)", () => {
     });
   });
 
-  it("unlinked, no row: no_access, even where Google would join a member", async () => {
+  it("unlinked, no row: needs_code, even where Google would join a member", async () => {
     const id = gh({ tenant: "a.com" });
     expect(await admit(env, cfg(), id)).toEqual({
       ok: false,
-      reason: "no_access",
+      reason: "needs_code",
     });
     expect(await count("users where email = ?", id.email)).toBe(0);
   });
 
-  it("unlinked, an active row: needs_code, whatever the provider vouches for; nothing linked", async () => {
+  it("unlinked, an active row: needs_code, verified email; nothing linked", async () => {
     const id = gh();
     const uid = await seedUser(id.email, "member");
     expect(await admit(env, cfg(), id)).toEqual({
@@ -424,18 +437,18 @@ describe("admit (link-only provider)", () => {
     });
   });
 
-  it("unlinked, a suspended or removed row: no_access", async () => {
+  it("unlinked, a suspended or removed row: needs_code", async () => {
     for (const status of ["suspended", "removed"]) {
       const id = gh();
       await seedUser(id.email, "member", { status });
       expect(await admit(env, cfg(), id)).toEqual({
         ok: false,
-        reason: "no_access",
+        reason: "needs_code",
       });
     }
   });
 
-  it("unlinked, a lapsed invite: invite_expired", async () => {
+  it("unlinked, a lapsed invite: needs_code", async () => {
     const id = gh({ tenant: "a.com" });
     const uid = await seedUser(id.email, "member");
     await env.DB.prepare(
@@ -445,17 +458,17 @@ describe("admit (link-only provider)", () => {
       .run();
     expect(await admit(env, cfg(), id)).toEqual({
       ok: false,
-      reason: "invite_expired",
+      reason: "needs_code",
     });
   });
 
-  it("the row has another subject for this provider: identity_conflict", async () => {
+  it("the row has another subject for this provider: needs_code", async () => {
     const id = gh();
     const uid = await seedUser(id.email, "member");
     await linkTo(uid, "github", `other-${id.subject}`);
     expect(await admit(env, cfg(), id)).toEqual({
       ok: false,
-      reason: "identity_conflict",
+      reason: "needs_code",
     });
   });
 
@@ -563,32 +576,53 @@ describe("codeEligibility", () => {
   const kind = async (e: Env, email: string) =>
     (await codeEligibility(env, authConfig(e), email)).kind;
 
-  it("a Google-linked user is ineligible", async () => {
+  // #3184: every active row at its exact address, its own role, Google on
+  // or off, linked or not, in the domains or out.
+  it("a Google-linked member keeps their role (trial and Google install)", async () => {
     const email = uniq("linked");
-    await seedUser(email, "member", { googleSub: `L-${email}` });
-    expect(await kind(trial(), email)).toBe("none");
+    const uid = await seedUser(email, "member", { googleSub: `L-${email}` });
+    const want = { kind: "member", userId: uid, role: "member" };
+    expect(await codeEligibility(env, authConfig(trial()), email)).toEqual(
+      want,
+    );
+    expect(await codeEligibility(env, authConfig(direct()), email)).toEqual(
+      want,
+    );
   });
-  it("a domain user is ineligible while Google is on", async () => {
+  it("a domain member row is eligible while Google is on", async () => {
     const email = uniq("dom");
-    await seedUser(email, "member");
-    expect(await kind(direct(), email)).toBe("none");
-  });
-  it("outside-domain owner and admin rows are ineligible", async () => {
-    for (const role of ["owner", "admin"] as const) {
-      const email = uniq(role, "x.com");
-      await seedUser(email, role);
-      expect(await kind(direct(), email)).toBe("none");
-    }
-  });
-  it("an invited member outside the domains: a member on a Google install, none without Google", async () => {
-    const email = uniq("member", "x.com");
     const uid = await seedUser(email, "member");
     expect(await codeEligibility(env, authConfig(direct()), email)).toEqual({
       kind: "member",
       userId: uid,
       role: "member",
     });
-    expect(await kind(trial(), email)).toBe("none");
+  });
+  it("outside-domain owner and admin rows keep their role", async () => {
+    for (const role of ["owner", "admin"] as const) {
+      const email = uniq(role, "x.com");
+      const uid = await seedUser(email, role, { googleSub: `L-${email}` });
+      for (const e of [direct(), trial()])
+        expect(await codeEligibility(env, authConfig(e), email)).toEqual({
+          kind: "member",
+          userId: uid,
+          role,
+        });
+    }
+  });
+  it("an invited member outside the domains: a member, Google on or off", async () => {
+    const email = uniq("member", "x.com");
+    const uid = await seedUser(email, "member");
+    const want = { kind: "member", userId: uid, role: "member" };
+    expect(await codeEligibility(env, authConfig(direct()), email)).toEqual(
+      want,
+    );
+    expect(await codeEligibility(env, authConfig(trial()), email)).toEqual(
+      want,
+    );
+  });
+  it("a new login-domain address is still ineligible while Google is on", async () => {
+    expect(await kind(direct(), uniq("newdom"))).toBe("none");
   });
   it("only the exact invited address: another address at that domain is not the member", async () => {
     const email = uniq("exact", "x.com");
@@ -635,11 +669,12 @@ describe("codeEligibility", () => {
     );
   });
   it("a removed or suspended row's address is ineligible", async () => {
-    for (const status of ["removed", "suspended"]) {
-      const email = uniq(status, "x.com");
-      await seedUser(email, "guest", { status });
-      expect(await kind(direct(), email)).toBe("none");
-    }
+    for (const status of ["removed", "suspended"])
+      for (const role of ["guest", "member", "admin", "owner"] as const) {
+        const email = uniq(`${status}-${role}`, "x.com");
+        await seedUser(email, role, { status });
+        expect(await kind(direct(), email)).toBe("none");
+      }
   });
   it("garbage is ineligible", async () => {
     expect(await kind(direct(), "not-an-email")).toBe("none");

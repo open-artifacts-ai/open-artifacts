@@ -99,7 +99,7 @@ const note = (
   over: Partial<BusNotice> = {},
 ): BusNotice => {
   const artifactId = over.artifactId ?? uniq("art");
-  const kind = over.kind ?? "shared";
+  const kind = over.kind ?? "changed";
   const url = `https://app.test/a/${artifactId}`;
   return {
     id: newId(),
@@ -155,11 +155,11 @@ async function goOffline(
 }
 
 describe("hub notice delivery (#1317)", () => {
-  it("delivers shared and changed to a live session as the reserved sender", async () => {
+  it("delivers commented and changed to a live session as the reserved sender", async () => {
     const s = await setup();
     const stub = await hubOf(s.userId);
     const to = { namespace: s.namespace, name: s.name };
-    for (const kind of ["shared", "changed"] as const) {
+    for (const kind of ["commented", "changed"] as const) {
       const n = note(to, { kind });
       expect(await stub.deliverNotice(n)).toBe("delivered");
       const f = await waitFor(s.d, "deliver");
@@ -954,7 +954,10 @@ describe("old-daemon notices: counted expiry and their own share (#1828)", () =>
     expect(logged(log, "bus_notice_dropped")).toEqual([
       { evt: "bus_notice_dropped", reason: "cap" },
     ]);
-  });
+    // Filling the cap is NOTICES_MAX deliveries, each a DO round trip: about
+    // 10 s on an idle machine, past the suite's 20 s default on a loaded
+    // runner (#2493). This bounds a hang; it is not a sleep.
+  }, 60_000);
 
   it("an old daemon is capped per address at insert and cannot crowd out a capable machine", async () => {
     const log = vi.spyOn(console, "log");
@@ -978,7 +981,9 @@ describe("old-daemon notices: counted expiry and their own share (#1828)", () =>
         await stub.deliverNotice(note(ct, { notBefore: t + 60_000 })),
       ).toBe("held");
     expect(await stub.deliverNotice(note(ct))).toBe("delivered");
-  });
+    // Two caps of NOTICES_MAX deliveries, each a DO round trip: past the
+    // suite's 20 s default on a loaded runner (#2493).
+  }, 60_000);
 
   it("old daemons share a hub-wide ceiling of NOTICES_OLD_MAX", async () => {
     const log = vi.spyOn(console, "log");

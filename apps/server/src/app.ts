@@ -28,10 +28,16 @@ import { cancelUnreadOnRefusal } from "./http/unread-body.js";
 import { LLMS_PATH, serveLlms } from "./mcp/llms.js";
 import { mountOAuthCopy } from "./mcp/oauth-copy.js";
 import { oauthStoreHealth } from "./mcp/oauth-store.js";
-import { SKILL_PATH, serveSkill } from "./mcp/skill.js";
+import {
+  SKILL_PART_PATH,
+  SKILL_PATH,
+  serveSkill,
+  serveSkillPart,
+} from "./mcp/skill.js";
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { VERSION } from "./version.gen.js";
 
@@ -59,7 +65,7 @@ export const methodNotAllowed = () =>
 // reserved for platform internals: a JSON 404, never the SPA, except POST
 // /__oa/oauth-store/copy where it is on (mcp/oauth-copy.ts).
 const WORKER_PREFIX =
-  /^\/(api|auth|oauth|\.well-known|mcp|_oa|__oa|__test|bus)(\/|$)/;
+  /^\/(api|auth|oauth|\.well-known|mcp|_oa|__oa|__test|bus|webhooks)(\/|$)/;
 
 // Text and Markdown files the Worker doesn't serve (/robots.txt, /skill.md,
 // /upgrade.md and /llms.txt are routes, matched before the fallback): a plain
@@ -102,7 +108,6 @@ const SESSION_PATHS = [
   "/bus",
   "/bus/approve",
   "/bus/machines/*",
-  "/bus/share-notices",
   // #1372 the role proposal confirm page.
   "/bus/roles/*",
   // #1567 the link confirm page, the same.
@@ -116,7 +121,8 @@ const SESSION_PATHS = [
 // PUT R.upload(id) is authorized by its signature: no session, no CSRF.
 const SIGNED_UPLOAD = /^\/api\/v1\/uploads\/[^/]+$/;
 // PUT R.commentPicture(id, pictureId) likewise (#2508): the reservation's signature.
-const SIGNED_PICTURE = /^\/api\/v1\/artifacts\/[^/]+\/pictures\/[^/]+$/;
+const SIGNED_PICTURE =
+  /^\/api\/v1\/artifacts\/[^/]+\/(?:chat\/)?pictures\/[^/]+$/;
 const isSignedUpload = (c: Context<AppEnv>) =>
   c.req.method === "PUT" &&
   (SIGNED_UPLOAD.test(c.req.path) || SIGNED_PICTURE.test(c.req.path));
@@ -199,6 +205,8 @@ export function createApp(
       plan: planOf(c.env.PLAN),
       version: VERSION,
       oauthStore,
+      // Whether list_user_decisions can match by meaning right now.
+      recall: await recallMode(c.env),
       // Only where hooks are on (the redline bundle); absent means off, so
       // production's /healthz bytes are unchanged.
       ...(hooks && hooks.testHooksOn(c.env) ? { testHooks: true } : {}),
@@ -213,6 +221,7 @@ export function createApp(
   // unless OAUTH_COPY_KEY is set (mcp/oauth-copy.ts decides).
   mountOAuthCopy(app);
   app.get(SKILL_PATH, serveSkill);
+  app.get(SKILL_PART_PATH, serveSkillPart);
   app.get(UPGRADE_PATH, serveUpgrade);
   app.get(LLMS_PATH, serveLlms);
   // Public sign-in offering (#359 AuthProviders): config only, before the
@@ -226,6 +235,7 @@ export function createApp(
   app.all("/healthz", methodNotAllowed);
   app.all("/robots.txt", methodNotAllowed);
   app.all(SKILL_PATH, methodNotAllowed);
+  app.all(SKILL_PART_PATH, methodNotAllowed);
   app.all(UPGRADE_PATH, methodNotAllowed);
   app.all(LLMS_PATH, methodNotAllowed);
 
@@ -276,6 +286,18 @@ export function createApp(
     ) {
       await res.body?.cancel();
       return textNotFound();
+    }
+    // The web app manifest (iOS Home Screen push): a real file, served with
+    // its own type whatever ASSETS' extension table says. Never relabels
+    // ASSETS' SPA fallback (text/html) as a manifest.
+    if (
+      path === "/manifest.webmanifest" &&
+      res.ok &&
+      !/^text\/html/i.test(res.headers.get("content-type") ?? "")
+    ) {
+      const headers = new Headers(res.headers);
+      headers.set("Content-Type", "application/manifest+json");
+      return new Response(res.body, { status: res.status, headers });
     }
     return bundle ? res : withInstanceMeta(c.env, res);
   });

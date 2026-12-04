@@ -108,6 +108,8 @@ describe("GET /api/v1/me/sign-in-methods", () => {
           linkedAt: new Date(ts).toISOString(),
           current: true,
         },
+        // #3215: every active row may sign in by email code on this install.
+        { provider: "email", linkedAt: null, current: false },
       ],
     });
   });
@@ -159,7 +161,8 @@ describe("GET /api/v1/me/sign-in-methods", () => {
       methods: [{ provider: "email", linkedAt: null, current: true }],
     });
 
-    // 4. Domain member on Google+email install (domainCodes is false) -> email NOT listed.
+    // 4. Domain member on a Google+email install: since #3215 every active
+    // row may sign in by code, so email is listed (not current on Access).
     const mAccessCookie = await cookieFor(m.userId, "access");
     const r4 = await api(
       app,
@@ -170,7 +173,7 @@ describe("GET /api/v1/me/sign-in-methods", () => {
     );
     expect(r4.status).toBe(200);
     expect(SignInMethodsSchema.parse(await r4.json())).toEqual({
-      methods: [],
+      methods: [{ provider: "email", linkedAt: null, current: false }],
     });
   });
 
@@ -189,6 +192,7 @@ describe("GET /api/v1/me/sign-in-methods", () => {
           linkedAt: new Date(ts).toISOString(),
           current: false,
         },
+        { provider: "email", linkedAt: null, current: false },
       ],
     });
 
@@ -283,7 +287,7 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
       R.meSignInMethod("google"),
       cookie,
       { method: "DELETE" },
-      googleEmailEnv(),
+      googleOnlyEnv(),
     );
     expect(r.status).toBe(409);
     const body = (await r.json()) as {

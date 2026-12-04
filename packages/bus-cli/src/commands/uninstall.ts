@@ -15,6 +15,7 @@ import {
   uninstallAdapters,
   unshownNotes,
 } from "../steps/adapters.ts";
+import { uninstallClaudeWaitingHooks } from "../steps/claude-hooks.ts";
 import { uninstallClaudePlugins } from "../steps/claude-plugins.ts";
 import { removeHabits, removeProjectHabits } from "../steps/habits.ts";
 import { hermesHome } from "../steps/hermes.ts";
@@ -74,6 +75,13 @@ async function unwire(ctx: Ctx): Promise<void> {
   }
   // The Claude Code output style setting, and an older install's marked file.
   try {
+    uninstallClaudeWaitingHooks({
+      home: ctx.userHome,
+      busHome: ctx.home,
+      env: ctx.env,
+    });
+  } catch {}
+  try {
     const style = uninstallOutputStyle({
       home: ctx.userHome,
       busHome: ctx.home,
@@ -85,7 +93,7 @@ async function unwire(ctx: Ctx): Promise<void> {
       `Could not remove the output style: ${e instanceof Error ? e.message : String(e)}`,
     ]);
   }
-  // The always-on habits block goes too: only our marked block, nothing else.
+  // Remove any old habits block left by earlier versions: only our marked block, nothing else.
   try {
     const habits = removeHabits({
       home: ctx.userHome,

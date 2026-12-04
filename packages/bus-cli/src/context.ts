@@ -15,7 +15,10 @@ import {
 import { CODEX_APP } from "@oa/bus-daemon";
 import {
   DaemonSilentError,
+  type daemonRegisterLaunch,
+  type daemonRestoreState,
   daemonStatus,
+  type SavedSessionInfo,
   type StatusReply,
   stripTerminalControls,
   systemTool,
@@ -23,6 +26,7 @@ import {
 import { BUS_CMD } from "@oa/bus-protocol";
 import { type Copy, copy } from "./copy.ts";
 import { type Deps, realDeps } from "./deps.ts";
+import type { TabLaunchSpec, TerminalTarget } from "./launcher.ts";
 import { cliSource, systemService } from "./steps/service.ts";
 import { detectStyle, type Env, type Stream, type Style } from "./term.ts";
 
@@ -93,7 +97,10 @@ export const noService: Service = {
   cli: () => ["oa-bus"],
 };
 
-export type Out = Stream & { write: (s: string) => unknown };
+export type Out = Stream & {
+  write: (s: string) => unknown;
+  columns?: number;
+};
 
 /** Everything a command touches outside its own logic. */
 export type Ctx = Deps & {
@@ -125,6 +132,11 @@ export type Ctx = Deps & {
   stdinIsTTY?: boolean;
   /** Prints `question` and reads one line from stdin. */
   readLine?: (question: string) => Promise<string>;
+  /** #3530: injectable seams for `oa-bus restore` and `oa-bus start`. */
+  restoreState?: typeof daemonRestoreState;
+  registerLaunch?: typeof daemonRegisterLaunch;
+  checkSessionAvailable?: (session: SavedSessionInfo) => boolean;
+  launchTab?: (spec: TabLaunchSpec) => Promise<TerminalTarget>;
 };
 
 /** The package's version, set by the bundler (scripts/bundle.mjs). */
@@ -239,19 +251,50 @@ export function realCtx(noColor: boolean): Ctx {
     nodeVersion: process.version,
     ...(process.platform === "darwin" ? { codexApp: CODEX_APP } : {}),
     stdinIsTTY: Boolean(process.stdin.isTTY),
-    readLine: async (question) => {
-      const rl = createInterface({
-        input: process.stdin,
-        output: process.stdout,
-      });
-      try {
-        return await new Promise<string>((resolve) =>
-          rl.question(question, resolve),
-        );
-      } finally {
-        rl.close();
-      }
-    },
+    readLine: (() => {
+      // On non-TTY piped stdin, read all lines once so consecutive prompts
+      // don't lose buffered input across separate readline interfaces.
+      let pipedLines: Promise<string[]> | undefined;
+      return async (question: string) => {
+        if (!process.stdin.isTTY) {
+          process.stdout.write(question);
+          pipedLines ??= new Promise<string[]>((resolve) => {
+            let buf = "";
+            process.stdin.setEncoding("utf8");
+            process.stdin.on("data", (chunk: string) => {
+              buf += chunk;
+            });
+            process.stdin.once("end", () => {
+              const lines = buf.split(/\r?\n/);
+              if (lines.at(-1) === "") lines.pop();
+              resolve(lines);
+            });
+            process.stdin.once("error", () => resolve([]));
+            process.stdin.resume();
+          });
+          const lines = await pipedLines;
+          return lines.shift() ?? "";
+        }
+        const rl = createInterface({
+          input: process.stdin,
+          output: process.stdout,
+        });
+        try {
+          return await new Promise<string>((resolve) => {
+            let settled = false;
+            const finish = (v: string) => {
+              if (settled) return;
+              settled = true;
+              resolve(v);
+            };
+            rl.once("close", () => finish(""));
+            rl.question(question, finish);
+          });
+        } finally {
+          rl.close();
+        }
+      };
+    })(),
   };
   ctx.service = systemService({
     platform: process.platform,

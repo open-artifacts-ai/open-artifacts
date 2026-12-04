@@ -38,6 +38,8 @@ const FETCHES: Record<string, string> = {
     "a member's browser push service (#2512 S5): fcm.googleapis.com, Mozilla autopush, *.push.apple.com or *.notify.windows.com only (pushEndpointOk); only with a VAPID key pair",
   "services/release.ts: checkLatestRelease: alias":
     "the default fetcher for the GitHub releases API and latest-release page",
+  "services/github-app.ts: githubApiFetch: url.toString()":
+    "SSRF-pinned https://api.github.com client (#2619 Step 2); never calls any broker",
 };
 
 /** Identifiers only the helper (and env.ts, the declaration) may name. */

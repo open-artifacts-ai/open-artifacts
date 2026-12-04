@@ -151,15 +151,96 @@ export const BUS_CAPS = {
    * refuse them).
    */
   guest: "guest",
+  /**
+   * Mail expiry: `deliver.expires_at` names when the hub drops an unacked
+   * mail receipt. The hub sets `deliver.expires_at` only to a socket whose
+   * hello listed it, and lists it in `hello_ok.caps`: Deliver is a strict
+   * object, so an older daemon would refuse the field.
+   */
+  mailExpiry: "mail_expiry",
+  /**
+   * Sessions gone (#3208): the client may send `sessions.gone` (refs of closed
+   * sessions that will never reopen, a subset of `closed`); the hub expires
+   * their pending mail as `recipient_closed` and drops their away
+   * reservations. The hub lists it in `hello_ok.caps`; a client sends it only
+   * after `hello_ok.caps` listed it (older hubs refuse the key).
+   */
+  sessionsGone: "sessions_gone",
+  /**
+   * #3108: the hub may send `codex_call_check` (a /mcp tools/call signed in
+   * as this member, with no proof, named a Codex thread and call) and the
+   * daemon answers `codex_call_checked`. Sent only to a socket whose hello
+   * listed it, and listed in `hello_ok.caps`.
+   */
+  codexCheck: "codex_check",
+  /**
+   * #3363: waiting_permission status state. Advertised via upgrade header
+   * (WAITING_PERMISSION_HEADER) so hello.caps stays <= 16 for older hubs.
+   * Hubs omit waiting_permission from roster rows for sockets without it, and
+   * daemons omit waiting_permission status frames when the hub did not list it.
+   */
+  waitingPermission: "waiting_permission",
+  /**
+   * #3539: honest 3-state delivery receipts (`queued: "active_turn"` via
+   * `deliver_queued`), `deliver.sent_at` send timestamps, and `send.replace_key`
+   * superseding earlier pending mail. Negotiated above the 16-cap legacy
+   * ceiling (#3242), so older hubs and daemons never see these fields/frames.
+   */
+  deliveryMeta: "delivery_meta",
+  /** Status roster includes name origin for Claude sessions. */
+  rosterNameChosen: "roster_name_chosen",
 } as const;
+/** Opt-in on the socket upgrade: released hubs accept at most 16 hello caps. */
+export const CODEX_VERDICT_HEADER = "x-oa-codex-link-verdict";
+
 export type BusCap = (typeof BUS_CAPS)[keyof typeof BUS_CAPS];
 
 /**
- * Most tokens one hello may list. BUS_CAPS outgrew 16 (#2759), so this is 32.
- * A daemon's own hello list stays at 16 or fewer, since an older hub refuses a
- * longer one.
+ * #3242: cap ceiling of pre-#2759 hubs and daemons. A daemon's initial hello
+ * stays at or below this unless the hub advertised a higher ceiling.
  */
-export const MAX_CAPS = 32;
+export const LEGACY_MAX_CAPS = 16;
+
+/**
+ * #3242: cap ceiling of #2759..0.289.0 hubs and daemons (before explicit
+ * cap-limit negotiation via BUS_MAX_CAPS_HEADER).
+ */
+export const PRIOR_MAX_CAPS = 32;
+
+/**
+ * Most tokens one hello or hello_ok may list. Raised from 32 to 128 (#3242);
+ * peers negotiate their actual cap ceiling via BUS_MAX_CAPS_HEADER on the
+ * upgrade (and hello_ok.max_caps as fallback) so older 16-cap and 32-cap peers
+ * are never sent more caps than they decode.
+ */
+export const MAX_CAPS = 128;
+
+/**
+ * #3242: WebSocket upgrade header carrying each peer's cap ceiling (base-10
+ * integer in 16..1024). Daemon -> hub declares the max hello_ok.caps it decodes;
+ * hub -> daemon (101 response) declares the max hello.caps it accepts (0-RTT).
+ */
+export const BUS_MAX_CAPS_HEADER = "x-oa-bus-max-caps";
+
+/** Upper bound accepted by parseMaxCapsHeader / hello_ok.max_caps for forward compatibility. */
+export const MAX_NEGOTIATED_CAPS = 1024;
+
+/** Parses a `x-oa-bus-max-caps` header into a valid cap ceiling, or undefined when absent/invalid. */
+export function parseMaxCapsHeader(
+  raw: string | readonly string[] | null | undefined,
+): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d{1,4}$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  if (
+    !Number.isSafeInteger(n) ||
+    n < LEGACY_MAX_CAPS ||
+    n > MAX_NEGOTIATED_CAPS
+  )
+    return undefined;
+  return n;
+}
 
 /** One capability token: lowercase, starts with a letter, at most 32 chars. */
 export const CapTokenSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
@@ -177,3 +258,6 @@ export function hasCap(
 ): boolean {
   return hello?.caps?.includes(cap) ?? false;
 }
+
+/** #3363: waiting_permission status support on the upgrade; legacy hubs accept at most 16 hello caps. */
+export const WAITING_PERMISSION_HEADER = "x-oa-bus-waiting-permission";

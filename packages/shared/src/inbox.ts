@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  type RoleTransferCounts,
+  RoleTransferCountsSchema,
+} from "./bus-notices.js";
 import { CommentAuthorSchema } from "./comments.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
@@ -29,6 +33,97 @@ const Iso = z.string().datetime({ offset: true });
 const Base64Url = z.string().regex(/^[A-Za-z0-9_-]+$/);
 const Hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
+/**
+ * #3132: a pending role proposal as a card. `holder` is where the role's
+ * current holder (priorHolderName) is: live now, or away since a time; null
+ * when the role has no holder, or the hub can't say.
+ */
+export const RoleCardSchema = z.object({
+  proposalId: z.string(),
+  action: z.enum(["set", "repoint", "clear"]),
+  /** The role's name and namespace. */
+  name: z.string(),
+  namespace: z.string(),
+  /** The agent that would hold it (null for a clear). */
+  agentName: z.string().nullable(),
+  priorHolderName: z.string().nullable(),
+  targetMachine: z.string().optional(),
+  priorMachine: z.string().optional(),
+  holder: z
+    .object({ state: z.enum(["live", "away"]), since: Iso.nullable() })
+    .nullable(),
+  /** #3314: what moves with the role on handover (open asks, mentions, followed pages). */
+  transfer: RoleTransferCountsSchema.optional(),
+  expiresAt: Iso,
+});
+export type RoleCard = z.infer<typeof RoleCardSchema>;
+
+/** #3314: plain-English summary of what moves to the successor on handover. */
+export function roleTransferText(t: RoleTransferCounts): string {
+  const plural = (n: number, one: string, many: string) =>
+    `${n} ${n === 1 ? one : many}`;
+  return `Moves with the role: ${plural(t.asks, "open ask", "open asks")} \u00b7 ${plural(t.mentions, "mention", "mentions")} \u00b7 ${plural(t.pages, "followed page", "followed pages")}`;
+}
+
+const roleMinutes = (since: string, now: number) => {
+  const t = Date.parse(since);
+  const min = Number.isNaN(t) ? 0 : Math.max(1, Math.floor((now - t) / 60_000));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h} h` : `${Math.floor(h / 24)} d`;
+};
+
+/**
+ * The sentence on a handover card, in plain words: "OA Platform W wants to
+ * take over OA Platform from OA Platform L (away 40 min)." Shared by the
+ * server's item text and the dashboard, which passes a live `now`.
+ */
+export function roleCardText(c: RoleCard, now = Date.now()): string {
+  if (c.action === "clear")
+    return `An agent asks to remove the role ${c.name}.`;
+  const who = c.agentName ?? "An agent";
+  if (c.action === "set") return `${who} asks for the role ${c.name}.`;
+  const state =
+    c.holder === null
+      ? ""
+      : c.holder.state === "live"
+        ? " (live)"
+        : c.holder.since
+          ? ` (away ${roleMinutes(c.holder.since, now)})`
+          : " (away)";
+  const target = c.targetMachine
+    ? `A new session on the ${c.targetMachine}`
+    : "A new session";
+  const prior = c.priorMachine
+    ? `the ${c.priorMachine} session`
+    : "the previous session";
+  return `${target} wants to take over ${c.name} from ${prior}${state}.`;
+}
+
+/**
+ * The kinds the For you list shows (#2512, #3024 step 5). An item of any other
+ * kind is not shown, so it is not counted either: the bell's red dot is what
+ * the list can hold. The server filters both by this list.
+ */
+export const SHOWN_INBOX_KINDS = [
+  "ask",
+  "mention",
+  "reply",
+  "comment",
+  "share",
+  "decision",
+  "machine_update",
+  "away",
+  // #2577: someone asked one of your agents; held for you.
+  "request",
+  // #3132: an agent asks to take over a role; the handover card.
+  "role",
+] as const;
+export type ShownInboxKind = (typeof SHOWN_INBOX_KINDS)[number];
+/** Whether the For you list shows an item of this kind (and so counts it). */
+export const isShownInboxKind = (kind: string): boolean =>
+  (SHOWN_INBOX_KINDS as readonly string[]).includes(kind);
+
 export const InboxItemSchema = z
   .object({
     id: z.string(),
@@ -40,17 +135,16 @@ export const InboxItemSchema = z
       "comment",
       "share",
       "decision",
-      "proposal",
       "away",
-      "member_set_up",
+      "machine_update",
       // #2577: someone asked one of your agents and it is held for you.
       "request",
-      // #2577: someone asked one of your agents and it is held for you.
-      "request",
+      // #3132: an agent asks to take over a role (the handover card).
+      "role",
     ]),
     urgency: z.enum(["waiting", "approval", "plain"]).optional(),
     waitingSince: Iso.optional(),
-    /** Null only for kind "proposal", "away" and "member_set_up"; every other kind has its page. */
+    /** Null only for kind "role", "away" and "machine_update"; every other kind has its page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),
     /** The agent's bus identity id, used by Mute agent. */
@@ -62,6 +156,8 @@ export const InboxItemSchema = z
         agentName: z.string(),
       })
       .optional(),
+    /** Kind "role" (#3132): what the handover card shows; `id` is `role:<proposalId>`. */
+    role: RoleCardSchema.optional(),
     away: z
       .object({
         since: Iso,
@@ -70,8 +166,19 @@ export const InboxItemSchema = z
       })
       .optional(),
     text: z.string(),
-    /** A mention, reply or comment: the comment's plain text, at most 120 characters. In-app only, never in a push. */
-    excerpt: z.string().max(120).optional(),
+    /**
+     * A mention, reply or comment: the comment's plain text, at most 120
+     * characters (code points). In-app; a push never carries this field. One
+     * later exception (#2781, #2798): a person's @-mention of the member is
+     * Needs you and pushes, and with the member's opt-in lock-screen detail on
+     * that push shows these words (by default it says only that someone
+     * mentioned you; a bundle shows counts only).
+     */
+    excerpt: z
+      .string()
+      // Characters as the server counts them (code points), so an emoji never pushes a quote over.
+      .refine((s) => [...s].length <= 120, "At most 120 characters")
+      .optional(),
     href: SameOriginPath,
     createdAt: Iso,
     readAt: Iso.nullable(),
@@ -81,9 +188,9 @@ export const InboxItemSchema = z
   .superRefine((item, ctx) => {
     if (
       item.artifact === null &&
-      item.kind !== "proposal" &&
+      item.kind !== "role" &&
       item.kind !== "away" &&
-      item.kind !== "member_set_up"
+      item.kind !== "machine_update"
     )
       ctx.addIssue({
         code: "custom",
@@ -133,8 +240,18 @@ export const InboxLaterBodySchema = z.object({
 export type InboxLaterBody = z.infer<typeof InboxLaterBodySchema>;
 
 export const NotificationPrefsSchema = z.object({
+  /**
+   * #3024 step 3: what interrupts this account. "mentions" is asks and
+   * @-mentions (the default); "everything" adds replies in my threads and
+   * shares; "none" interrupts for nothing. Optional on a write (an older client
+   * sends none) and always returned.
+   */
+  interrupt: z.enum(["mentions", "everything", "none"]).optional(),
+  /** Pause: nothing interrupts until this time. Null is not paused. Optional on a write, always returned. */
+  pausedUntil: Iso.nullable().optional(),
+  /** The browser preference is shared by every enrolled device. */
   needsYou: z.object({ inApp: z.literal(true), browser: z.boolean() }),
-  /** `browser` on both: the default a new browser starts with (each browser has its own switches, PushSubscriptions). */
+  /** Updates appear in For you. The server always returns browser false. */
   updates: z.object({ inApp: z.literal(true), browser: z.boolean() }),
   browserAllAsks: z.boolean(),
   quietHours: z.object({ start: Hhmm, end: Hhmm }).nullable(),
@@ -145,6 +262,15 @@ export type NotificationPrefs = z.infer<typeof NotificationPrefsSchema>;
 
 export const PushKeySchema = z.object({ publicKey: Base64Url });
 export type PushKey = z.infer<typeof PushKeySchema>;
+
+/** #3024 step 3: the answer to "Send a test". */
+export const PushTestResultSchema = z.object({
+  /** Devices the push service accepted it for. */
+  sent: z.number().int().min(0),
+  /** Devices enrolled when the test was sent. */
+  devices: z.number().int().min(0),
+});
+export type PushTestResult = z.infer<typeof PushTestResultSchema>;
 
 export const PushSubscribeBodySchema = z.object({
   endpoint: z
@@ -159,6 +285,8 @@ export const PushSubscribeBodySchema = z.object({
     }, "endpoint must be an https URL"),
   keys: z.object({ p256dh: Base64Url, auth: Base64Url }),
   label: z.string().max(80).optional(),
+  installationId: z.uuid().optional(),
+  previousSubscriptionId: z.string().min(1).max(128).optional(),
 });
 export type PushSubscribeBody = z.infer<typeof PushSubscribeBodySchema>;
 
@@ -169,7 +297,9 @@ export const PushSubscriptionsSchema = z.object({
       label: z.string().nullable(),
       createdAt: Iso,
       lastSentAt: Iso.nullable(),
-      /** This browser's own switches: Needs-you and Updates notifications on it. */
+      lastProviderStatus: z.number().int().nullable().optional(),
+      lastProviderReason: z.string().max(200).nullable().optional(),
+      /** Existing clients read these as true and false for every enrolled device. */
       needsYou: z.boolean(),
       updates: z.boolean(),
     }),
@@ -177,7 +307,7 @@ export const PushSubscriptionsSchema = z.object({
 });
 export type PushSubscriptions = z.infer<typeof PushSubscriptionsSchema>;
 
-/** PATCH R.mePushSubscription(id): this browser's switches; at least one. */
+/** Legacy device PATCH. Setting needsYou false unenrolls the device. */
 export const PushSubscriptionPatchBodySchema = z
   .strictObject({
     needsYou: z.boolean().optional(),
@@ -201,19 +331,41 @@ export const PushPayloadSchema = z.object({
 });
 export type PushPayload = z.infer<typeof PushPayloadSchema>;
 
-export const InboxMuteBodySchema = z.object({
-  kind: z.enum(["agent", "page"]),
-  id: z.string(),
-});
+export const InboxMuteKindSchema = z.enum(["agent", "page"]);
+export type InboxMuteKind = z.infer<typeof InboxMuteKindSchema>;
+
+/**
+ * POST R.meInboxMutes. One of:
+ * - `{ kind, id }`: a page id, or an agent id as For you gives it (`InboxItem.agentKey`).
+ * - `{ kind: "agent", artifactId, threadId, agentKey }` (#2921): one of the caller's own agents
+ *   in a thread's agents list (ThreadAgent `canMute`). The server resolves it; no identity id is
+ *   ever sent to a page reader.
+ * - `{ kind: "agent", grantId }` (#2921): one of the caller's own connections (Settings, Agents).
+ */
+export const InboxMuteBodySchema = z.union([
+  z.strictObject({ kind: InboxMuteKindSchema, id: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    artifactId: z.string().min(1).max(64),
+    threadId: z.string().min(1).max(64),
+    agentKey: z.string().min(1).max(128),
+  }),
+  z.strictObject({
+    kind: z.literal("agent"),
+    grantId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  }),
+]);
 export type InboxMuteBody = z.infer<typeof InboxMuteBodySchema>;
 
+export const InboxMuteSchema = z.object({
+  kind: InboxMuteKindSchema,
+  /** What R.meInboxMute(kind, id) takes to unmute it. */
+  id: z.string(),
+  name: z.string(),
+});
+export type InboxMute = z.infer<typeof InboxMuteSchema>;
+
 export const InboxMutesSchema = z.object({
-  items: z.array(
-    z.object({
-      kind: z.enum(["agent", "page"]),
-      id: z.string(),
-      name: z.string(),
-    }),
-  ),
+  items: z.array(InboxMuteSchema),
 });
 export type InboxMutes = z.infer<typeof InboxMutesSchema>;

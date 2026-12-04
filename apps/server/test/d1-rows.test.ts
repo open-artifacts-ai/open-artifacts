@@ -121,8 +121,8 @@ it("a Google login writes the user touch plus the auth.signin audit row", async 
     tenant: "a.com",
   });
   expect(r.ok).toBe(true);
-  // users touch 1 + audit_events 2 (table, audit_events_at_idx).
-  expect(rows.n).toBe(3);
+  // users touch 1 + audit_events 5 (table, at, actor_at, action_at, target_at).
+  expect(rows.n).toBe(6);
 });
 
 it("spaces API (P3 T9): create, member add, a no-op and a role change", async () => {
@@ -142,11 +142,11 @@ it("spaces API (P3 T9): create, member add, a no-op and a role change", async ()
   });
   expect(r.status).toBe(201);
   const { id } = (await r.json()) as { id: string };
-  // spaces 2 (WITHOUT ROWID table, spaces_kind_name_idx) + audit_events 2
-  // (table, audit_events_at_idx) for space.create; the creator's manager row
-  // (addMe, the default): space_members 2 (table, space_members_user_idx) +
-  // audit_events 2 for space.member.add.
-  expect(rows.n).toBe(8);
+  // spaces 2 (WITHOUT ROWID table, spaces_kind_name_idx) + audit_events 6
+  // (table, at, actor_at, action_at, target_at, space_at) for space.create;
+  // the creator's manager row (addMe, the default): space_members 2 (table,
+  // space_members_user_idx) + audit_events 6 for space.member.add.
+  expect(rows.n).toBe(16);
   const put = (role: string) =>
     api(S as never, R.spaceMember(id, m.userId), admin.cookie, {
       method: "PUT",
@@ -154,16 +154,16 @@ it("spaces API (P3 T9): create, member add, a no-op and a role change", async ()
     });
   rows.n = 0;
   expect((await put("viewer")).status).toBe(200);
-  // space_members 2 (table, space_members_user_idx) + audit 2.
-  expect(rows.n).toBe(4);
+  // space_members 2 (table, space_members_user_idx) + audit 6.
+  expect(rows.n).toBe(8);
   rows.n = 0;
   await put("viewer");
   // A no-op writes nothing: no audit row, no update.
   expect(rows.n).toBe(0);
   rows.n = 0;
   await put("editor");
-  // space_members role update 1 + audit 2.
-  expect(rows.n).toBe(3);
+  // space_members role update 1 + audit 6.
+  expect(rows.n).toBe(7);
 });
 
 it("frozen edits (P3 T15): an override records one row; the thaw writes only what it replaces", async () => {
@@ -206,14 +206,14 @@ it("frozen edits (P3 T15): an override records one row; the thaw writes only wha
     },
   );
   expect(r.status).toBe(200);
-  // audit 2 + frozen_edits 1 + the synced row deleted 1 + the manual row 2
+  // audit 6 + frozen_edits 1 + the synced row deleted 1 + the manual row 2
   // (table, user index).
-  expect(rows.n).toBe(6);
+  expect(rows.n).toBe(10);
   rows.n = 0;
   expect(await thawFrozenEdits(counted)).toBe(false);
-  // No manual row before the freeze: the manual row deleted 1 + its audit 2
-  // + the synced row added 2 + its audit 2 + frozen_edits 1.
-  expect(rows.n).toBe(8);
+  // No manual row before the freeze: the manual row deleted 1 + its sync audit 5
+  // + the synced row added 2 + its sync audit 5 + frozen_edits 1.
+  expect(rows.n).toBe(14);
   rows.n = 0;
   await thawFrozenEdits(counted);
   // Nothing left: one read, no batch.
@@ -342,8 +342,8 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   });
   expect(m.status).toBe(200);
   // The artifacts row 1 and its artifacts_space_live_idx entry 2 (out and
-  // in), plus audit_events 2 (table, audit_events_at_idx).
-  expect(rows.n).toBe(5);
+  // in), plus audit_events 6 (table, at, actor_at, action_at, target_at, space_at).
+  expect(rows.n).toBe(9);
   const given = await mk();
   rows.n = 0;
   const t = await api(S as never, R.transferArtifact(given), u.cookie, {
@@ -351,9 +351,9 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
     body: { userId: b.userId },
   });
   expect(t.status).toBe(200);
-  // Measured 8: the artifacts row and its owner and space index entries,
-  // the editor share (table, shares_email_idx) and audit 2.
-  expect(rows.n).toBe(8);
+  // Measured 12: the artifacts row and its owner and space index entries,
+  // the editor share (table, shares_email_idx) and audit 6.
+  expect(rows.n).toBe(12);
 });
 
 it("content host (P3 T11): one statement per file; the bound viewer adds one PK row", async () => {
@@ -494,17 +494,17 @@ it("directory connect (P3 T12): the pending flow, then binding, sealed token, au
   );
   expect(new URL(r.headers.get("location") ?? "").search).toBe("");
   // Consent only: pending delete 1 + binding 1 + refresh 1 + confirm row 1
-  // + audit 2 (table, audit_events_at_idx). No users, identities or spaces.
-  expect(w.n).toBe(6);
+  // + audit 5 (table, at, actor_at, action_at, target_at). No users, identities or spaces.
+  expect(w.n).toBe(9);
   w.n = 0;
   const c = await post(e, R.directoryConfirm, owner.cookie);
   expect(c.status).toBe(200);
   // Confirm: the swap (grant.sub 1, binding 1, refresh 1, pending rows
-  // deleted 2, confirm row deleted 1) + audit 2 + binding.initial 1, plus 6 per
+  // deleted 2, confirm row deleted 1) + audit 5 + binding.initial 1, plus 6 per
   // created user (the super admin and the new user): users 2 (table, email
   // unique), personal space 2 (table, spaces_kind_name_idx), identity 2
   // (table, identities_user_provider).
-  expect(w.n).toBe(21);
+  expect(w.n).toBe(24);
 
   // P3 T13 DirectorySync, steady state: after the first reconcile, a fast
   // tick with no events writes nothing, and the next hourly reconcile only

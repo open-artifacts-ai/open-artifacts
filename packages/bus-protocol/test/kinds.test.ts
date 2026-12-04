@@ -5,6 +5,7 @@ it("accepts exactly the known kinds", () => {
   expect(AGENT_KINDS).toEqual([
     "claude-code",
     "opencode",
+    "cyberstrike",
     "pi",
     "omp",
     "hermes",

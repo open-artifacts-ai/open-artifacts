@@ -1,5 +1,13 @@
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   ApiErrorSchema,
   ArtifactAgentSchema,
@@ -372,11 +380,12 @@ describe("comments mock", () => {
     );
     await new Promise((r) => ws.addEventListener("open", () => r(null)));
     await send("POST", base, { anchor: { kind: "note" }, body: "x" });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(frames).toContainEqual({
-      type: "comments",
-      open: expect.any(Number),
-    });
+    await vi.waitFor(() =>
+      expect(frames).toContainEqual({
+        type: "comments",
+        open: expect.any(Number),
+      }),
+    );
     ws.close();
   });
 });
@@ -650,4 +659,54 @@ describe("asks and mentions (#1535)", () => {
       (await send("POST", url, { anchor: { kind: "note" }, body: "x" })).status,
     ).toBe(201);
   });
+});
+
+it("keeps one picture on a described work option and rejects pictures on action asks", () => {
+  const picture = { pictureId: "Pc5mXc7KpR4tWbZ2" };
+  const pictured = {
+    id: "split",
+    label: "Split",
+    detail: "Headline on the left",
+    picture,
+  };
+  const plain = { id: "keep", label: "Keep it" };
+  const ask = {
+    question: "Which layout?",
+    to: [{ key: "me" }],
+    options: [pictured, plain],
+  };
+  expect(AskInputSchema.parse(ask).options).toEqual(ask.options);
+  for (const options of [
+    [{ ...pictured, detail: " " }, plain],
+    [{ ...pictured, picture: [picture] }, plain],
+    [pictured, { ...plain, action: "command" }],
+  ])
+    expect(AskInputSchema.safeParse({ ...ask, options }).success).toBe(false);
+});
+
+it("accepts two to four plain person-ask options and a separate signer list", () => {
+  const body = "Which plan?";
+  const options = ["First", "Second", "Third", "Fourth"];
+  for (const labels of [options.slice(0, 2), options]) {
+    const personAsk = { decider: "me", options: labels };
+    expect(ReplyBodySchema.parse({ body, personAsk }).personAsk).toEqual(
+      personAsk,
+    );
+  }
+  for (const personAsk of [
+    { decider: "me", options: ["Only one"] },
+    { decider: "me", options: [...options, "Fifth"] },
+    { decider: "me", options: ["   ", "Yes"] },
+    { decider: "me", options, deadline: "Friday" },
+    { decider: "me", options, confirm: "passkey" },
+    { signers: [], shape: "signoff" },
+    { signers: ["me"], shape: "signoff", options },
+  ])
+    expect(
+      NewThreadBodySchema.safeParse({
+        anchor: { kind: "note" },
+        body,
+        personAsk,
+      }).success,
+    ).toBe(false);
 });

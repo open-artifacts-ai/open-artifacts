@@ -59,15 +59,20 @@ import {
   type Tier,
 } from "../hosted/core.js";
 import {
+  AUDIT_CSV_MAX_ROWS,
   type AuditAction,
+  AuditCategorySchema,
   type AuditEvent,
+  auditActionsForCategory,
   type DirectoryGroup,
+  formatAuditCsvHeader,
+  formatAuditCsvRow,
   HELD_SNOOZE_MS,
   HELD_SNOOZE_REASON_MAX,
   HeldSnoozeInputSchema,
   type HeldSweep,
   type SyncStatus,
-} from "../hosted/directory.js";
+} from "../hosted/index.js";
 import {
   type GroupMapping,
   GroupMappingPutSchema,
@@ -87,6 +92,7 @@ import {
 } from "../hosted/spaces.js";
 import { OtpLatestInputSchema } from "../hosted/test-hooks.js";
 import { newId } from "../ids.js";
+import { AUDIT_TEAM_WINDOW_DAYS, AUDIT_WINDOW_HEADER } from "../routes.js";
 import type {
   AccessLevel,
   ArtifactSummary,
@@ -241,6 +247,73 @@ type MemberRow = {
 };
 
 const T0 = "2026-01-01T00:00:00.000Z";
+
+function filterMockAudit(
+  all: AuditEvent[],
+  q: URLSearchParams,
+  since: number,
+): AuditEvent[] {
+  const actor = q.get("actor");
+  const category = q.get("category");
+  const via = q.get("via");
+  const from = q.get("from");
+  const to = q.get("to");
+  const target = q.get("target");
+  const fromMs = Math.max(from ? Date.parse(from) || 0 : 0, since);
+  const toMs = to ? Date.parse(to) : Number.NaN;
+  const catParsed = category ? AuditCategorySchema.safeParse(category) : null;
+  const catActions = catParsed?.success
+    ? new Set(auditActionsForCategory(catParsed.data))
+    : null;
+  return all.filter((e) => {
+    const t = Date.parse(e.at);
+    if (t < fromMs) return false;
+    if (!Number.isNaN(toMs) && t > toMs) return false;
+    if (actor) {
+      if (actor === "sync" || actor === "system") {
+        if (e.actor.kind !== actor) return false;
+      } else if (e.actor.kind !== "user" || e.actor.id !== actor) {
+        return false;
+      }
+    }
+    if (catActions && !catActions.has(e.action)) return false;
+    if (via === "hand") {
+      const k = e.actor.cred?.kind;
+      if (k !== "session" && !(e.actor.kind === "user" && !k)) return false;
+    } else if (via === "agent") {
+      if (e.actor.cred?.kind !== "oauth_grant") return false;
+    } else if (via === "token") {
+      if (e.actor.cred?.kind !== "pat") return false;
+    }
+    if (target) {
+      const idx = target.indexOf(":");
+      const kind = target.slice(0, idx);
+      const id = target.slice(idx + 1);
+      if (kind === "artifact") {
+        if (
+          !(e.target.type === "artifact" && e.target.id === id) &&
+          e.detail?.artifactId !== id
+        )
+          return false;
+      } else if (kind === "space") {
+        if (
+          !(e.target.type === "space" && e.target.id === id) &&
+          e.spaceId !== id
+        )
+          return false;
+      } else if (kind === "user") {
+        if (
+          !(
+            (e.target.type === "user" || e.target.type === "invite") &&
+            e.target.id === id
+          )
+        )
+          return false;
+      }
+    }
+    return true;
+  });
+}
 const RANK: Record<SpaceRole, number> = { viewer: 1, editor: 2, manager: 3 };
 const maxRole = (...r: (SpaceRole | null | undefined)[]): SpaceRole | null =>
   r.reduce<SpaceRole | null>(
@@ -539,12 +612,20 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     audit.unshift({
       id: newId(),
       at: iso(),
-      actor: { kind: "user", id: me.user.id, email: me.user.email },
+      actor: {
+        kind: "user",
+        id: me.user.id,
+        email: me.user.email,
+        cred: { kind: "session", id: "google:1700000000000" },
+      },
       action,
       target,
       spaceId,
       reason: null,
       detail,
+      display: {
+        actorName: me.user.name,
+      },
     });
 
   const unhealthySince = o.unhealthy
@@ -1251,7 +1332,9 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
       );
     return null;
   };
+  let outsideSharing = !!o.selfHosted || billing.tier !== "business";
   const settingsView = () => ({
+    outsideSharing,
     name: me.instance.name,
     defaultVisibility: me.instance.defaultVisibility,
     spaceManagerMappings,
@@ -1568,8 +1651,10 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         );
       const inDomain = email.endsWith(`@${MOCK_DOMAIN}`);
       const google = providerIds.includes("google");
-      if (inDomain && (google || providerIds.includes("email")))
-        return undefined;
+      const codes = providerIds.includes("email");
+      if (inDomain && (google || codes)) return undefined;
+      // #3184: with codes on, any invited row signs in by code.
+      if (!google && codes) return undefined;
       if (!google) {
         const reason = inDomain ? "no_sign_in_method" : "outside_domains";
         return err("invite_unreachable", INVITE_UNREACHABLE_MESSAGE[reason], {
@@ -1582,7 +1667,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
       const m: Member = {
         id: newId(),
         email,
-        name: null,
+        name: r.data.name ?? null,
         role: r.data.role,
         lastSeenAt: null,
         status: "active",
@@ -1593,7 +1678,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
           ...m,
           emailed: false,
           signIn: { status: "uncertain", reason: "outside_domains" },
-          signInMethods: ["google"],
+          signInMethods: codes ? ["google", "email"] : ["google"],
         },
         { status: 201 },
       );
@@ -2342,7 +2427,16 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         if (!isAdmin()) return notFound();
         const r = await c.body(request, SettingsPatchSchema);
         if (r.error) return r.error;
-        const { spaceManagerMappings: next, ...rest } = r.data;
+        const {
+          spaceManagerMappings: next,
+          outsideSharing: outside,
+          ...rest
+        } = r.data;
+        if (outside !== undefined) {
+          if (me.user.role !== "owner" || cap() !== null)
+            return err("owner_only", "Only the owner can change this");
+          outsideSharing = outside;
+        }
         Object.assign(me.instance, rest);
         if (next !== undefined && next !== spaceManagerMappings) {
           spaceManagerMappings = next;
@@ -2737,9 +2831,113 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     ),
     http.get(
       "*/api/v1/audit",
-      authed(({ request }) =>
-        isAdmin() ? page(audit, new URL(request.url).searchParams) : notFound(),
-      ),
+      authed(({ request }) => {
+        if (!isAdmin()) return notFound();
+        const plan = me.instance.billing;
+        if (
+          !o.selfHosted &&
+          plan &&
+          (plan.tier === "solo" || plan.tier === "free")
+        )
+          return err(
+            "plan_required",
+            "The audit log is on the Business plan.",
+            {
+              requires: "business",
+              tier: plan.tier,
+            },
+          );
+        const windowDays =
+          !o.selfHosted &&
+          plan &&
+          (plan.tier === "team" || plan.tier === "trial")
+            ? AUDIT_TEAM_WINDOW_DAYS
+            : null;
+        const since = windowDays ? Date.now() - windowDays * 86_400_000 : 0;
+        const q = new URL(request.url).searchParams;
+        const filtered = filterMockAudit(audit, q, since);
+        const limit = Math.min(100, Math.max(1, Number(q.get("limit")) || 50));
+        const hasCursor = Boolean(q.get("cursor"));
+        const start = Number(hasCursor ? atob(q.get("cursor") as string) : 0);
+        const next = start + limit;
+        const hasAny = audit.some((e) => Date.parse(e.at) >= since);
+        return HttpResponse.json(
+          {
+            items: filtered.slice(start, next),
+            nextCursor: next < filtered.length ? btoa(String(next)) : null,
+            ...(hasCursor
+              ? {}
+              : {
+                  total: Math.min(filtered.length, AUDIT_CSV_MAX_ROWS),
+                  totalCapped: filtered.length > AUDIT_CSV_MAX_ROWS,
+                  hasAny,
+                }),
+          },
+          windowDays
+            ? { headers: { [AUDIT_WINDOW_HEADER]: String(windowDays) } }
+            : undefined,
+        );
+      }),
+    ),
+    http.get(
+      "*/api/v1/audit/export",
+      authed(({ request }) => {
+        if (!isAdmin()) return notFound();
+        const plan = me.instance.billing;
+        if (
+          !o.selfHosted &&
+          plan &&
+          (plan.tier === "solo" || plan.tier === "free")
+        )
+          return err(
+            "plan_required",
+            "The audit log is on the Business plan.",
+            {
+              requires: "business",
+              tier: plan.tier,
+            },
+          );
+        const windowDays =
+          !o.selfHosted &&
+          plan &&
+          (plan.tier === "team" || plan.tier === "trial")
+            ? AUDIT_TEAM_WINDOW_DAYS
+            : null;
+        const since = windowDays ? Date.now() - windowDays * 86_400_000 : 0;
+        const q = new URL(request.url).searchParams;
+        const format = q.get("format") ?? "ndjson";
+        const filtered = filterMockAudit(audit, q, since);
+        const headers: Record<string, string> = {
+          "cache-control": "no-store",
+        };
+        if (windowDays) headers[AUDIT_WINDOW_HEADER] = String(windowDays);
+        if (format === "csv") {
+          log("audit.export", { type: "audit", id: "log" }, null, {
+            rows: filtered.length,
+            format: "csv",
+          });
+          const body =
+            formatAuditCsvHeader() +
+            filtered.map((e) => formatAuditCsvRow(e)).join("");
+          return new HttpResponse(body, {
+            headers: {
+              ...headers,
+              "content-type": "text/csv; charset=utf-8",
+              "content-disposition": 'attachment; filename="audit-log.csv"',
+            },
+          });
+        }
+        log("audit.export", { type: "audit", id: "log" }, null, {
+          rows: filtered.length,
+        });
+        const body = filtered.map((e) => `${JSON.stringify(e)}\n`).join("");
+        return new HttpResponse(body, {
+          headers: {
+            ...headers,
+            "content-type": "application/x-ndjson; charset=utf-8",
+          },
+        });
+      }),
     ),
   ];
 
@@ -2855,13 +3053,11 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     const member =
       kind === "invite" ||
       members.some((m) => m.email === email && m.role !== "guest");
-    const guest = !member;
     const out: SignInProviderId[] = [];
     if (google && (inDomain ? member : kind === "invite")) out.push("google");
-    // Codes: domain codes (Google off) in the domain; outside it, guests,
-    // and invited members on a Google install.
-    if (codes && (inDomain ? !google && member : guest || google))
-      out.push("email");
+    // Codes (#3184): any member row or invite, at its exact address, Google
+    // on or off; guests outside the domain.
+    if (codes && (member || !inDomain)) out.push("email");
     return orderSignInMethods(out);
   };
 
@@ -2871,6 +3067,11 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     trashScope,
     /** No level for the signed-in caller: 404 and unlisted (sharedLevel). */
     hidden: (id: string) => hidden.has(id),
+    /** The caller's role in the artifact's shared space, or null (the server's spaceRank > 0). */
+    callerSpaceRole: (a: ArtifactSummary): SpaceRole | null => {
+      const s = findSpace(a.space?.id);
+      return s?.kind === "shared" ? roleIn(s) : null;
+    },
     shareRecipient,
     shareGuest,
     shareViewOnly,

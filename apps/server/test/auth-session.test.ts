@@ -28,6 +28,31 @@ import { login } from "./helpers.js";
 // P2 Task 2: provider interface, derived-key cookies, session epoch and tenant.
 const UID = "abcdefghjkmnpqrs";
 const now = 1_700_000_000_000;
+it("provider-off ends only its sessions and re-enabling requires a fresh session", async () => {
+  const { setProviderEnabled } = await import(
+    "../src/auth/provider-sessions.js"
+  );
+  const e = direct();
+  await setProviderEnabled(e, "apple", true, { kind: "user", id: UID });
+  const apple = await signSession(e, UID, now, { provider: "apple", epoch: 0 });
+  const google = await signSession(e, UID, now, {
+    provider: "google",
+    epoch: 0,
+  });
+  expect(await readSession(e, apple, now)).toBeTruthy();
+  await setProviderEnabled(e, "apple", false, { kind: "user", id: UID });
+  expect(await readSession(e, apple, now)).toBeNull();
+  expect(await readSession(e, google, now)).toBeTruthy();
+  await setProviderEnabled(e, "apple", true, { kind: "user", id: UID });
+  expect(await readSession(e, apple, now)).toBeNull();
+  expect(
+    await readSession(
+      e,
+      await signSession(e, UID, now, { provider: "apple", epoch: 0 }),
+      now,
+    ),
+  ).toBeTruthy();
+});
 const WEEK = 7 * 86400_000;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
 const SESSION = sessionCookieName(env);

@@ -64,6 +64,9 @@ describe("policy coverage", () => {
 const fill = (path: string, id: string) =>
   path
     .replace(":id", id)
+    .replace(":owner", "open-artifacts-ai")
+    .replace(":name", "open-artifacts")
+    .replace(":number", "1")
     .replace(":v", "1")
     .replace(":col", "c")
     .replace(":doc", "d")
@@ -137,7 +140,8 @@ describe("enforcement", () => {
     if (name === "unshare_artifact") args.email = "z@y.com";
     if (name === "set_visibility") args.visibility = "public";
     if (name === "add_comment") args.body = "hi";
-    if (name === "get_comment_picture") args.pictureId = "AAAAAAAAAAAAAAAA";
+    if (name === "get_comment_picture" || name === "get_chat_picture")
+      args.pictureId = "AAAAAAAAAAAAAAAA";
     if (name === "resolve_comment") args.threadId = "AAAAAAAAAAAAAAAA";
     if (name === "withdraw_ask" || name === "edit_comment")
       Object.assign(args, {
@@ -145,6 +149,14 @@ describe("enforcement", () => {
         commentId: "AAAAAAAAAAAAAAAA",
         ...(name === "edit_comment" ? { body: "hi" } : {}),
       });
+    if (name === "place_ask")
+      Object.assign(args, {
+        key: "probe",
+        homeArtifactId: "AAAAAAAAAAAAAAAA",
+        threadId: "AAAAAAAAAAAAAAAA",
+        commentId: "AAAAAAAAAAAAAAAA",
+      });
+    if (name === "remove_ask_slot") args.key = "probe";
     if (name.startsWith("artifact_data_"))
       Object.assign(args, { collection: "c" });
     if (

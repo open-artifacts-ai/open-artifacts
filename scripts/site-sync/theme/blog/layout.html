@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{page.title}} · {{site.title}}</title>
+    <meta name="description" content="{{page.summary}}" />
+    <link rel="canonical" href="{{page.canonicalUrl}}" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="{{site.title}}" />
+    <meta property="og:title" content="{{page.title}}" />
+    <meta property="og:description" content="{{page.summary}}" />
+    <meta property="og:url" content="{{page.canonicalUrl}}" />
+    <meta property="og:image" content="{{page.ogImage}}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/_theme/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/_theme/styles.css" />
+    <!-- Zero JS by design: the site's CSP is script-src 'none'. -->
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="top">
+      <div class="top-in">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">{{site.title}}</span>
+        </a>
+        <nav class="top-nav">
+          <a href="/rss.xml">RSS</a>
+          <a href="/llms.txt">llms.txt</a>
+        </nav>
+      </div>
+    </header>
+    <main id="content" class="wrap">
+      <article>
+        <header class="post-head">
+          <p class="post-date"><time>{{page.date}}</time></p>
+          <h1>{{page.title}}</h1>
+          <p class="post-summary">{{page.summary}}</p>
+          <p class="post-by">{{page.author}}</p>
+        </header>
+        <div class="prose">
+          {{{page.contentHtml}}}
+        </div>
+      </article>
+      <footer class="post-foot">
+        <a href="/">← All posts</a>
+        <a href="{{page.markdownUrl}}">Markdown version</a>
+      </footer>
+    </main>
+  </body>
+</html>

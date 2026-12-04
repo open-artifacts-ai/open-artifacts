@@ -97,9 +97,10 @@ function toError(
   return new ApiClientError(code, message, status, details);
 }
 
-/** Per-call extras: more request headers, and a look at a successful response. */
+/** Per-call extras: more request headers, fetch cache mode, and a look at a successful response. */
 export type RequestExtra = {
   headers?: Record<string, string>;
+  cache?: RequestCache;
   onResponse?: (res: Response) => void;
 };
 
@@ -127,6 +128,7 @@ async function request(
       path,
       requestInit({
         ...init,
+        ...(extra?.cache ? { cache: extra.cache } : {}),
         ...(extra?.headers
           ? { headers: { ...(init.headers as object), ...extra.headers } }
           : {}),

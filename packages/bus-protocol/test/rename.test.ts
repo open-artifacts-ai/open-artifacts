@@ -118,6 +118,12 @@ describe("hello caps", () => {
       noticeMeta: "notice_meta",
       ownerAway: "owner_away",
       guest: "guest",
+      mailExpiry: "mail_expiry",
+      sessionsGone: "sessions_gone",
+      codexCheck: "codex_check",
+      waitingPermission: "waiting_permission",
+      deliveryMeta: "delivery_meta",
+      rosterNameChosen: "roster_name_chosen",
     });
     expect(hasCap({ caps: ["x", "rename"] }, BUS_CAPS.rename)).toBe(true);
     expect(hasCap({ caps: ["x"] }, BUS_CAPS.rename)).toBe(false);

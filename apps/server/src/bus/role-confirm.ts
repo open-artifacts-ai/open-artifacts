@@ -180,6 +180,11 @@ const REFUSED: Record<
       "The new holder isn't open in that namespace any more. Nothing changed.",
     status: 409,
   },
+  holds_role: {
+    title: "Can't apply this change",
+    message: "That session already holds another role. Nothing changed.",
+    status: 409,
+  },
   role_limit: {
     title: "Can't apply this change",
     message: "You have too many role addresses. Nothing changed.",
@@ -192,9 +197,13 @@ const REFUSED: Record<
   },
 };
 
-const refused = (c: Context<AppEnv>, why: keyof typeof REFUSED) => {
+const refused = (
+  c: Context<AppEnv>,
+  why: keyof typeof REFUSED,
+  message?: string,
+) => {
   const r = REFUSED[why];
-  return page(c, r.title, r.message, r.status);
+  return page(c, r.title, message ?? r.message, r.status);
 };
 
 /** The decision may have applied before the audit write failed: a card the script renders, never "nothing changed". */
@@ -416,7 +425,7 @@ export function mountRoleConfirm(app: AppType): void {
     try {
       const v = await viewBusRoleProposal(c.env, who.user.id, secret);
       if (v === null) return refused(c, "unknown");
-      if (!v.ok) return refused(c, v.reason);
+      if (!v.ok) return refused(c, v.reason, v.conflictMessage);
       const p = v.proposal;
       return cardResponse(
         renderRoleConfirm({
@@ -493,7 +502,7 @@ export function mountRoleConfirm(app: AppType): void {
         decision,
       );
       if (r === null) return refused(c, "unknown");
-      if (!r.ok) return refused(c, r.reason);
+      if (!r.ok) return refused(c, r.reason, r.conflictMessage);
       const p = r.proposal;
       const message =
         p.action === "clear"

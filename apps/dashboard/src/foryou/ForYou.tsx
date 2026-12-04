@@ -3,9 +3,7 @@
  * a dropdown panel on desktop, a full screen on a phone (≤600px). The bell
  * reads Me.inbox; the list is R.meInbox, sorted by the server.
  */
-import type { Me } from "@oa/shared";
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -32,12 +30,12 @@ import {
 import { useHeld } from "../api/agentAsks";
 import { useThreads } from "../api/comments";
 import { useMe } from "../auth/useMe";
+import { RoleCard } from "../bus/RoleCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
-import { AskBlock, asksForMe, showsAskBody } from "../viewer/comments/asks";
+import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
-  browserTimeZone,
   failedToast,
   useDropItem,
   useInbox,
@@ -45,9 +43,7 @@ import {
   useLater,
   useMarkRead,
   useMute,
-  usePrefs,
   useReadAll,
-  useSavePrefs,
   useUnmute,
 } from "./api";
 import type { List as Inbox, Item as InboxItem } from "./contract";
@@ -71,18 +67,14 @@ import {
   iosNeedsHomeScreen,
   NOTIF_WORDS,
   nudgeDismissed,
-  PermissionRefused,
   PUSH_WORDS,
-  permission,
   pushSupported,
-  thisBrowser,
-  turnOn,
   useDropForeignSubscription,
   useMeId,
   useNotificationOpen,
   usePushKey,
+  usePushSubscriptions,
   useThisBrowserOn,
-  waitedFor,
 } from "./push";
 import { WaitMark } from "./waiting";
 
@@ -341,6 +333,17 @@ function Title({ phone }: { phone: boolean }) {
   );
 }
 
+function OpenInboxFooter({ close }: { close: () => void }) {
+  const go = useGo(close);
+  return (
+    <div className="border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-center">
+      <a href="/inbox" className={LINK} onClick={(e) => go(e, "/inbox")}>
+        Open Inbox
+      </a>
+    </div>
+  );
+}
+
 function SettingsLink({ close }: { close: () => void }) {
   const go = useGo(close);
   return (
@@ -490,6 +493,7 @@ function ForYouPanel({
           When an agent asks you something or someone replies to you, it shows
           here.
         </div>
+        <OpenInboxFooter close={close} />
       </div>
     );
   const row = (x: InboxItem, put?: boolean) => (
@@ -588,6 +592,7 @@ function ForYouPanel({
           {showLater && later.map((x) => row(x, true))}
         </ul>
       </section>
+      <OpenInboxFooter close={close} />
     </div>
   );
 }
@@ -621,80 +626,30 @@ function IosNote({ needsYou }: { needsYou: InboxItem[] }) {
 }
 
 /**
- * #2512 slice 3, Design's screen 3: asked in the inbox, once something has
- * waited on you, never on a phone (no push there in v1). "Turn on" is the click
- * the browser's own prompt needs; "Not now" hides it for good.
+ * #3024: a one-line link to Settings, shown while something waits on the person
+ * and this device is off. Turning it on, and every state that stops it, lives
+ * on the Settings page, where the banner says what to do. Never on a phone.
  */
 function PushNudge({ needsYou }: { needsYou: InboxItem[] }) {
   const userId = useMeId();
-  const key = usePushKey(
-    pushSupported() && needsYou.length > 0 && !nudgeDismissed(),
+  const key = usePushKey(pushSupported() && needsYou.length > 0);
+  const subs = usePushSubscriptions(!!key.data && pushSupported());
+  const [on] = useThisBrowserOn(
+    key.isError ? null : key.data,
+    subs.isError ? [] : subs.data?.items,
+    userId,
   );
-  const prefs = usePrefs(!!key.data);
-  const savePrefs = useSavePrefs();
-  const [gone, setGone] = useState(nudgeDismissed);
-  const [busy, setBusy] = useState(false);
-  const [on] = useThisBrowserOn();
-  const waits = needsYou
-    .map((x) => waitMs(x))
-    .filter((w): w is number => w !== undefined);
-  if (
-    gone ||
-    !key.data ||
-    on !== false ||
-    permission() !== "default" ||
-    waits.length === 0
-  )
-    return null;
-  const d = waitedFor(Math.max(...waits));
-  const turn = async () => {
-    setBusy(true);
-    try {
-      await turnOn(key.data as string, thisBrowser(), userId);
-      // As the Settings switch does: Needs you reaches the browser now.
-      const p = prefs.data;
-      if (p && !p.needsYou.browser)
-        await savePrefs.mutateAsync({
-          ...p,
-          needsYou: { ...p.needsYou, browser: true },
-          timeZone: browserTimeZone(),
-        });
-      setGone(true);
-    } catch (e) {
-      // A refusal ends the ask here; Settings says how to unblock.
-      if (e instanceof PermissionRefused) setGone(true);
-      else toast({ title: PUSH_WORDS.failed, tone: "danger" });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const go = useGo(() => {});
+  if (!key.data || on !== false || needsYou.length === 0) return null;
   return (
-    <div
+    <a
       data-push-nudge=""
-      className="mx-3 my-2.5 flex items-center gap-2.5 rounded-[10px] bg-[var(--oa-accent-soft)] px-3 py-2.5 text-[13.5px]"
+      href={FOR_YOU_SETTINGS}
+      onClick={(e) => go(e, FOR_YOU_SETTINGS)}
+      className="mx-3 my-2.5 flex items-center gap-2.5 rounded-[10px] bg-[var(--oa-accent-soft)] px-3 py-2.5 text-[13.5px] text-[var(--oa-accent-fg)] no-underline"
     >
-      <span className="min-w-0 flex-1">
-        {d ? PUSH_WORDS.waited(d) : PUSH_WORDS.ask}
-      </span>
-      <Button
-        size="sm"
-        className="flex-none"
-        disabled={busy}
-        onClick={() => void turn()}
-      >
-        {PUSH_WORDS.turnOn}
-      </Button>
-      <button
-        type="button"
-        className="flex-none cursor-pointer border-0 bg-transparent p-0 text-[13px] text-[var(--oa-accent-fg)] underline"
-        onClick={() => {
-          dismissNudge();
-          setGone(true);
-        }}
-      >
-        {PUSH_WORDS.notNow}
-      </button>
-    </div>
+      Get notified when something needs you · Settings
+    </a>
   );
 }
 
@@ -730,7 +685,9 @@ function Face({ x }: { x: InboxItem }) {
         {initials(a.name)}
       </span>
     );
-  return <Glyph>{x.kind === "away" ? "☾" : "•"}</Glyph>;
+  return (
+    <Glyph>{x.kind === "away" ? "☾" : x.kind === "role" ? "⇄" : "•"}</Glyph>
+  );
 }
 
 /** A waiting ask's calm mark: a clock and the server's duration. */
@@ -824,95 +781,107 @@ function Row({
       }
     >
       <Face x={x} />
-      <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
-        <b className="block leading-[1.35] font-semibold">
-          {isAsk && !put ? (
-            <button
-              type="button"
-              data-row-target=""
-              className={stretch}
-              onClick={open}
-            >
-              {title}
-            </button>
-          ) : href && !away ? (
-            <a
-              href={href}
-              data-row-target=""
-              className={stretch}
-              onClick={follow}
-            >
-              {title}
-            </a>
-          ) : (
-            title
-          )}
-        </b>
-        <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
-          {contextLine(x)}
-          {away && isUnread && (
-            <>
-              {" · "}
-              {/* The contract can't fold rows yet: "Show them" marks the summary read, and the updates are listed below. */}
+      {x.kind === "role" && x.role ? (
+        // #3132: the handover card answers on the row; one click moves the role.
+        <div className="min-w-0">
+          <div className="leading-[1.35] font-semibold">
+            <RoleCard card={x.role} />
+          </div>
+          <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
+            {contextLine(x)}
+          </small>
+        </div>
+      ) : (
+        <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
+          <b className="block leading-[1.35] font-semibold">
+            {isAsk && !put ? (
               <button
                 type="button"
-                className={`${LINK} relative z-[1] text-[12.5px]`}
-                onClick={() => markRead.mutate([x.id])}
+                data-row-target=""
+                className={stretch}
+                onClick={open}
               >
-                Show them
+                {title}
               </button>
-            </>
-          )}
-        </small>
-        {acts && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            <Urgency x={x} />
-            {x.backFromLater && (
-              <span
-                className={`${CHIP} bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]`}
-              >
-                Back from later
-              </span>
-            )}
-            {/* A mention's one action: open it where it was said. */}
-            {x.kind === "mention" && href && (
+            ) : href && !away ? (
               <a
                 href={href}
+                data-row-target=""
+                className={stretch}
                 onClick={follow}
-                className={`${BTN} border-[var(--oa-accent)] bg-[var(--oa-accent)] text-[var(--oa-accent-text)] no-underline`}
               >
-                Open
+                {title}
               </a>
+            ) : (
+              title
             )}
-            {canLater(x) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className={`${BTN} border-[var(--oa-border)] bg-[var(--oa-surface)] font-medium text-[var(--oa-text)]`}
-                  >
-                    Later <span aria-hidden="true">▾</span>
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-[180px]">
-                  <DropdownMenuItem
-                    onSelect={() => later.mutate({ id: x.id, until: "hour" })}
-                  >
-                    In an hour
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      later.mutate({ id: x.id, until: "morning" })
-                    }
-                  >
-                    Tomorrow morning
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+          </b>
+          <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
+            {contextLine(x)}
+            {away && isUnread && (
+              <>
+                {" · "}
+                {/* The contract can't fold rows yet: "Show them" marks the summary read, and the updates are listed below. */}
+                <button
+                  type="button"
+                  className={`${LINK} relative z-[1] text-[12.5px]`}
+                  onClick={() => markRead.mutate([x.id])}
+                >
+                  Show them
+                </button>
+              </>
             )}
-          </div>
-        )}
-      </div>
+          </small>
+          {acts && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Urgency x={x} />
+              {x.backFromLater && (
+                <span
+                  className={`${CHIP} bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]`}
+                >
+                  Back from later
+                </span>
+              )}
+              {/* A mention's one action: open it where it was said. */}
+              {x.kind === "mention" && href && (
+                <a
+                  href={href}
+                  onClick={follow}
+                  className={`${BTN} border-[var(--oa-accent)] bg-[var(--oa-accent)] text-[var(--oa-accent-text)] no-underline`}
+                >
+                  Open
+                </a>
+              )}
+              {canLater(x) && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className={`${BTN} border-[var(--oa-border)] bg-[var(--oa-surface)] font-medium text-[var(--oa-text)]`}
+                    >
+                      Later <span aria-hidden="true">▾</span>
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="min-w-[180px]">
+                    <DropdownMenuItem
+                      onSelect={() => later.mutate({ id: x.id, until: "hour" })}
+                    >
+                      In an hour
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        later.mutate({ id: x.id, until: "morning" })
+                      }
+                    >
+                      Tomorrow morning
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {x.level === "update" && !away && (isUnread || page || agent) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -1047,18 +1016,7 @@ function AskView({
             artifactId={page}
             thread={thread}
             c={c}
-            face={
-              c.author.kind === "agent" ? (
-                <AuthorFace a={c.author} />
-              ) : undefined
-            }
-            body={
-              c.ask && showsAskBody(c.body, c.ask.question) ? (
-                <div className="text-[13.5px] break-words text-[var(--oa-text-2)]">
-                  <Markdown body={c.body} />
-                </div>
-              ) : undefined
-            }
+            body={<Markdown body={c.body} />}
           />
         ) : threads.isError ? (
           // 403, 404 or comments off: say so; "Open the page" stays above.

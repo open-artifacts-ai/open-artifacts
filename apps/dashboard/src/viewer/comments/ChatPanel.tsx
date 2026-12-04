@@ -1,0 +1,179 @@
+import { ChatMessageSchema, R } from "@oa/shared";
+import { Button } from "@oa/ui/shadcn";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { api } from "../../api/client";
+import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
+import { ChatReadOnly } from "./chat/ChatReadOnly";
+import "./chat/chat.css";
+import { ChatComposer, type ChatSendInput } from "./chat/ChatComposer";
+import { ChatMessages } from "./chat/ChatMessages";
+import { chatKey, useChat } from "./useChat";
+import type { CommentsApi } from "./useComments";
+
+/** First entry per id, so one agent or role is never offered twice. */
+function uniqueById<T extends { id: string }>(items: T[] | undefined): T[] {
+  const seen = new Set<string>();
+  return (items ?? []).filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
+function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
+  const agents = useBusAgents();
+  const roles = useBusRoles();
+  const patch = usePatchArtifact(id);
+  const [selected, setSelected] = useState("");
+  const error = patch.error ?? agents.error ?? roles.error;
+  return (
+    <form
+      className="flex flex-col items-start gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (selected && !patch.isPending)
+          patch.mutate({ chatAgent: selected }, { onSuccess: onSaved });
+      }}
+    >
+      <label className="flex w-full flex-col gap-1">
+        Who answers this page?
+        <select
+          className="w-full rounded-md border bg-background p-2"
+          value={selected}
+          onChange={(event) => setSelected(event.target.value)}
+        >
+          <option value="">Choose an agent or role</option>
+          <optgroup label="Roles">
+            {uniqueById(
+              // Auto-name roles mirror a live session (it is listed under
+              // Agents) and outlive it; vacant and away roles cannot answer.
+              roles.data?.roles.filter(
+                (role) => !role.autoName && !role.vacant && !role.awayHolder,
+              ),
+            ).map((role) => (
+              <option key={role.id} value={`role:${role.id}`}>
+                {role.name} ({role.namespace})
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="Agents">
+            {uniqueById(
+              agents.data?.agents.filter(
+                (agent) => agent.linked && agent.state === "live",
+              ),
+            ).map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} ({agent.namespace})
+              </option>
+            ))}
+          </optgroup>
+        </select>
+      </label>
+      {Boolean(error) && (
+        <p role="alert">
+          {error instanceof Error
+            ? error.message
+            : "Could not load or save the agent."}
+        </p>
+      )}
+      <Button size="sm" disabled={!selected || patch.isPending}>
+        Save agent
+      </Button>
+    </form>
+  );
+}
+
+export function ChatPanel({ comments }: { comments: CommentsApi }) {
+  const id = comments.artifactId;
+  const chat = useChat(id, "open");
+  const qc = useQueryClient();
+  const [picking, setPicking] = useState(false);
+  const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
+  const say = useMutation({
+    mutationFn: (input: ChatSendInput) =>
+      api.send(
+        "POST",
+        R.chat(id),
+        {
+          text: input.text,
+          ...(input.pictures.length ? { pictures: input.pictures } : {}),
+        },
+        ChatMessageSchema,
+      ),
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
+    onSuccess: (_message, { draftId }) => {
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
+      return refresh();
+    },
+  });
+  const conversation = chat.data;
+  if (!conversation || chat.error)
+    return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
+  return (
+    <div
+      id="oa-panel-chat"
+      role="tabpanel"
+      aria-label="Chat"
+      className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4"
+    >
+      {!conversation.answering && (
+        <div className="flex flex-col items-start gap-2">
+          <p>No agent is answering.</p>
+          {comments.chatOwner &&
+            !comments.capped &&
+            (picking ? (
+              <AgentPicker
+                id={id}
+                onSaved={() => {
+                  setPicking(false);
+                  void refresh();
+                }}
+              />
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setPicking(true)}
+              >
+                Pick an agent
+              </Button>
+            ))}
+        </div>
+      )}
+      <ChatMessages
+        artifactId={id}
+        messages={conversation.messages}
+        viewerId={comments.viewerId}
+        ownerId={comments.chatOwnerId}
+        ownerName={comments.chatOwnerName}
+      />
+      {!comments.chatCanWrite && (
+        <ChatReadOnly
+          who={
+            comments.guest
+              ? "signed-out"
+              : comments.outsider
+                ? "guest"
+                : "member"
+          }
+          agent={conversation.agent}
+        />
+      )}
+      {comments.chatCanWrite && (
+        <ChatComposer
+          artifactId={id}
+          agent={conversation.agent}
+          say={say}
+          text={comments.chatText}
+          setText={comments.setChatText}
+          draftId={comments.chatDraftId}
+          sending={comments.chatSending}
+        />
+      )}
+    </div>
+  );
+}

@@ -373,6 +373,43 @@ describe("a plan-capped member's agent", () => {
     }
   });
 
+  it("#3593: a must-link agent's unproven visibility-only publish gets the retryable link refusal, not a publish denial", async () => {
+    const label = `agent ${uniq()}`;
+    const { token } = await createPat(env, member.userId, label);
+    const tok = await env.DB.prepare("select id from tokens where label = ?")
+      .bind(label)
+      .first<{ id: string }>();
+    // This PAT has linked before: the hub holds it as must-link.
+    const ns = env.BUS_HUB as unknown as DurableObjectNamespace;
+    const hub = ns.get(ns.idFromName(`bus:${member.userId}`)) as unknown as {
+      linkVerdict: (a: object) => Promise<{ mustLink: boolean }>;
+    };
+    expect(
+      await hub.linkVerdict({
+        cred: `token:${tok?.id}`,
+        linked: true,
+        ref: "r",
+        call: false,
+      }),
+    ).toEqual({ mustLink: true });
+    // The bus on (a hosted install provisioned with it).
+    const busEnv = {
+      ...H,
+      FEATURES: "spaces,content_revocation,bus",
+    } as unknown as typeof H;
+    const client = await connect(token, { env: busEnv, props });
+    try {
+      const r = await tool(client, "publish_artifact", {
+        id: pool.mine[2] as string,
+        visibility: "team",
+      });
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/^not_linked: /);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("publish_artifact with only visibility goes through the same exception", async () => {
     const client = await agent(member);
     try {

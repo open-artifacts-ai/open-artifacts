@@ -235,11 +235,29 @@ export const execCodex =
   (timeoutMs = CODEX_QUEUE_TIMEOUT_MS): CodexRun =>
   (bin, args, env) =>
     new Promise((resolve, reject) => {
-      execFile(
+      // The timeout is our own timer (not execFile's) so a test can drive it
+      // with fake timers instead of waiting it out.
+      let timedOut = false;
+      // execFile validates its own timeout before spawning (an integer in
+      // 0..MAX_SAFE_INTEGER, else ERR_OUT_OF_RANGE); our timer keeps that.
+      if (
+        !Number.isInteger(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > Number.MAX_SAFE_INTEGER
+      ) {
+        throw Object.assign(
+          new RangeError(
+            `The value of "timeout" is out of range. It must be ${Number.isInteger(timeoutMs) ? ">= 0 && <= 9007199254740991" : "an integer"}. Received ${timeoutMs}`,
+          ),
+          { code: "ERR_OUT_OF_RANGE" },
+        );
+      }
+      const child = execFile(
         bin,
         args,
-        { timeout: timeoutMs, maxBuffer: 64 * 1024, env },
+        { maxBuffer: 64 * 1024, env },
         (err, _stdout, stderr) => {
+          clearTimeout(timer);
           if (!err) return resolve({ code: 0, stderr });
           const e = err as NodeJS.ErrnoException & {
             code?: number | string;
@@ -249,29 +267,42 @@ export const execCodex =
           if (typeof e.code === "string" && START_ERRORS.has(e.code))
             return reject(err);
           resolve({
-            // A maxBuffer kill is SIGTERM too, but carries its own string code.
-            code:
-              e.killed && e.signal === "SIGTERM" && typeof e.code !== "string"
-                ? null
-                : typeof e.code === "number"
-                  ? e.code
-                  : -1,
+            // Only our timer yields null: a maxBuffer kill is -1.
+            code: timedOut ? null : typeof e.code === "number" ? e.code : -1,
             stderr: String(stderr ?? ""),
           });
         },
       );
+      // Like execFile's own timeout: armed only for a positive value (0 is
+      // "no timeout"), and the stdio pipes are destroyed before the kill, so
+      // a grandchild holding them open cannot keep the callback from firing.
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              timedOut = true;
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+              child.kill("SIGTERM");
+            }, timeoutMs)
+          : undefined;
     });
 
 /**
  * A message as the Codex thread reads it: the same notice as Pi and omp, with
  * the bus msg_id on the header line so a retry is recognisable.
  */
-export function codexText(agent: AgentRecord, mail: Mail): string {
+export function codexText(
+  agent: AgentRecord,
+  mail: Mail,
+  now?: number,
+): string {
   const header = `${messageHeader({
     from: mail.from_name,
     to: agent.busName,
     namespace: mail.namespace,
     global: agent.global,
+    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
+    ...(now !== undefined ? { now } : {}),
   })} (msg_id ${mail.msg_id})`;
   // the bus's own oversized notice is not peer text: it is never escaped.
   const text = mail.notice
@@ -299,10 +330,12 @@ export type CodexTransportOptions = {
    */
   taken: Pick<
     TakenWatch,
-    "state" | "maybe" | "attempt" | "queued" | "drop" | "reconcile"
+    "state" | "maybe" | "attempt" | "queued" | "take" | "drop" | "reconcile"
   >;
   /** Codex's own queue store, read only; default reads `queue_1.sqlite` in `home`. Undefined: cannot tell. */
   queueStore?: (thread: string, head: string) => QueueRead | undefined;
+  /** Clock seam for tests; default `Date.now`. */
+  now?: () => number;
   log?: (msg: string) => void;
   /** The always-on event log: a key and ids, never the message. */
   event?: (
@@ -312,7 +345,7 @@ export type CodexTransportOptions = {
 };
 
 type Queue =
-  | { ok: true; how: "spawned" | "known" | "taken" }
+  | { ok: true; how: "spawned" | "steered" | "known" | "taken" }
   | { ok: false; taken: "maybe" | "no" | "nobin" };
 
 /**
@@ -322,9 +355,14 @@ type Queue =
  * wake) gets nothing and its mail stays pending, as for an offline agent; a
  * closed thread is refused by createDeliver like any other kind.
  */
+const RESUME_UNSUPPORTED_RE =
+  /unexpected argument ['"]?--resume['"]?|unknown (?:option|flag) ['"]?--resume['"]?|unrecognized (?:option|flag) ['"]?--resume['"]?/i;
+
 export class CodexTransport {
   #bin: CodexBin | undefined;
   #missingLogged = false;
+  /** Binary path that rejected `--resume` on `codex queue`; skipped on subsequent runs. */
+  #noResumeBin: string | undefined;
   /** Ids whose `codex queue` runs now: never run twice at once. */
   #flight = new Set<string>();
 
@@ -347,7 +385,7 @@ export class CodexTransport {
     const r = await this.#queue(
       agent.ref,
       mail.msg_id,
-      codexText(agent, mail),
+      codexText(agent, mail, this.opts.now?.()),
       {
         // A hub notice (the instance's own sender) is kept 6 h by the hub.
         ...(mail.from_name === INSTANCE_SENDER_NAME
@@ -355,9 +393,15 @@ export class CodexTransport {
           : {}),
       },
     );
-    // Just queued: a turn taking it acks it late. Found taken on reconcile: acked now.
-    if (r.ok)
-      return r.how === "taken" ? { ok: true } : { ok: false, reason: "queued" };
+    // Just queued: a turn taking it acks it late. Steered into an active turn:
+    // mark busy so createDeliver notifies the sender immediately. Found taken
+    // on reconcile or started idle via turn/start: acked now.
+    if (r.ok) {
+      if (r.how === "taken") return { ok: true };
+      if (r.how === "steered")
+        return { ok: false, reason: "queued", busy: true };
+      return { ok: false, reason: "queued" };
+    }
     return { ok: false, reason: r.taken === "no" ? "timeout" : "queued" };
   }
 
@@ -444,26 +488,11 @@ export class CodexTransport {
     // taken, present in Codex's queue is queued; anything else stays pending
     // until it is taken or expires (and the hub tells the sender).
     if (st === "attempt") return this.#resolve(id, ref, head, !!watch);
-    this.#bin ??= this.opts.resolve();
-    const bin = this.#bin;
-    if (!bin) {
-      // Stays pending at the hub, as for an offline agent; doctor says why.
-      if (!this.#missingLogged)
-        this.opts.log?.(
-          "no codex binary found (config, PATH or the Codex app); Codex messages stay queued",
-        );
-      this.#missingLogged = true;
-      return { ok: false, taken: "nobin" };
-    }
-    this.#missingLogged = false;
-    // `=` keeps a value that starts with `-` from reading as an option.
-    const args = ["queue", `--thread=${ref}`, `--message=${text}`];
-    let res: Awaited<ReturnType<CodexRun>>;
-    // The attempt is durable BEFORE the queue runs (a check may read the new
-    // user item before `codex queue` exits, and a crash must not forget it); it
-    // also captures the rollout boundary, before the queue peek and the spawn,
+    // The attempt is durable BEFORE any socket or CLI delivery (a check may read
+    // the new user item before delivery finishes, and a crash must not forget it);
+    // it also captures the rollout boundary, before the queue peek and the call,
     // so a take that lands between them is still found. Without a written
-    // record nothing is spawned: a retryable failure.
+    // record nothing is sent: a retryable failure.
     if (
       !this.opts.taken.attempt(
         id,
@@ -488,25 +517,57 @@ export class CodexTransport {
     }
     this.#flight.add(id);
     try {
-      if (watch) {
-        const result = await (this.opts.steer ?? steerCodex)(
-          this.opts.home,
-          ref,
-          text,
-        );
-        if (result !== "fallback") {
-          this.opts.taken.queued(id, result === "uncertain");
-          return result === "accepted"
-            ? { ok: true, how: "spawned" }
-            : { ok: false, taken: "maybe" };
-        }
+      // #2956 / #3539: prefer app-server-control.sock (turn/steer for active
+      // turns, thread/resume + turn/start for idle/unloaded threads) before
+      // falling back to the `codex queue --resume` CLI subprocess.
+      const result = await (this.opts.steer ?? steerCodex)(
+        this.opts.home,
+        ref,
+        text,
+      );
+      if (result === "started") {
+        if (this.opts.taken.take(id)) return { ok: true, how: "taken" };
+        this.opts.taken.queued(id);
+        return { ok: true, how: "spawned" };
       }
+      if (result === "steered") {
+        this.opts.taken.queued(id);
+        return { ok: true, how: "steered" };
+      }
+      if (result === "uncertain") {
+        this.opts.taken.queued(id, true);
+        return { ok: false, taken: "maybe" };
+      }
+      this.#bin ??= this.opts.resolve();
+      const bin = this.#bin;
+      if (!bin) {
+        this.opts.taken.drop(id);
+        // Stays pending at the hub, as for an offline agent; doctor says why.
+        if (!this.#missingLogged)
+          this.opts.log?.(
+            "no codex binary found (config, PATH or the Codex app); Codex messages stay queued",
+          );
+        this.#missingLogged = true;
+        return { ok: false, taken: "nobin" };
+      }
+      this.#missingLogged = false;
+      // `=` keeps a value that starts with `-` from reading as an option.
+      const baseArgs = ["queue", `--thread=${ref}`, `--message=${text}`];
+      const useResume = this.#noResumeBin !== bin.path;
+      const args = useResume ? [...baseArgs, "--resume"] : baseArgs;
       let res: Awaited<ReturnType<CodexRun>>;
+      const runEnv = { ...process.env, CODEX_HOME: this.opts.home };
       try {
-        res = await this.opts.run(bin.path, args, {
-          ...process.env,
-          CODEX_HOME: this.opts.home,
-        });
+        res = await this.opts.run(bin.path, args, runEnv);
+        if (
+          useResume &&
+          res.code !== 0 &&
+          res.code !== null &&
+          RESUME_UNSUPPORTED_RE.test(res.stderr)
+        ) {
+          this.#noResumeBin = bin.path;
+          res = await this.opts.run(bin.path, baseArgs, runEnv);
+        }
       } catch (e) {
         this.opts.taken.drop(id);
         this.#bin = undefined;

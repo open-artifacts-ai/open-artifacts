@@ -57,8 +57,8 @@ const savePrefs = (
   quiet: { start: string; end: string } | null,
 ) =>
   e.DB.prepare(
-    `insert into notification_prefs (user_id, needs_you_browser, updates_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
-     values (?1, 0, 0, 0, ?2, ?3, 'UTC', 0, 0)
+    `insert into notification_prefs (user_id, needs_you_browser, browser_all_asks, quiet_start, quiet_end, time_zone, lock_detail, updated_at)
+     values (?1, 0, 0, ?2, ?3, 'UTC', 0, 0)
      on conflict (user_id) do update set quiet_start = excluded.quiet_start, quiet_end = excluded.quiet_end`,
   )
     .bind(userId, quiet?.start ?? null, quiet?.end ?? null)

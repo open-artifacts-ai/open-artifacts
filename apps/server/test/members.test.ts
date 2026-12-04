@@ -103,6 +103,33 @@ describe("members API", () => {
     }
   });
 
+  it("GET /members includes each person's handle and reflects updates (#3375)", async () => {
+    const firstHandle = `ana-${tag}`;
+    const nextHandle = `ana-ruiz-${tag}`;
+    const set1 = await call(R.me, member.cookie, {
+      method: "PATCH",
+      body: { handle: firstHandle },
+    });
+    expect(set1.status).toBe(200);
+
+    const r1 = await call(R.members, owner.cookie);
+    expect(r1.status).toBe(200);
+    const list1 = MemberSchema.array().parse(await r1.json());
+    expect(list1.find((m) => m.id === member.userId)?.handle).toBe(firstHandle);
+    expect(list1.find((m) => m.id === guest.userId)?.handle).toBeNull();
+
+    const set2 = await call(R.me, member.cookie, {
+      method: "PATCH",
+      body: { handle: nextHandle },
+    });
+    expect(set2.status).toBe(200);
+
+    const r2 = await call(R.members, owner.cookie);
+    expect(r2.status).toBe(200);
+    const list2 = MemberSchema.array().parse(await r2.json());
+    expect(list2.find((m) => m.id === member.userId)?.handle).toBe(nextHandle);
+  });
+
   it("re-invite: only the owner refreshes an admin's invite; an admin gets the 409", async () => {
     const email = `adm-re-${tag}@x.com`;
     const first = await call(R.members, owner.cookie, {
@@ -227,7 +254,8 @@ describe("members API", () => {
       method: "PATCH",
       body: { role: "owner" },
     });
-    expect(promote.status).toBe(400);
+    expect(promote.status).toBe(403);
+    expect(await errCode(promote)).toBe("owner_only");
     const missing = await call(R.member(newId()), admin.cookie, {
       method: "PATCH",
       body: { role: "member" },

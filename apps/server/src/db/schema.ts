@@ -1,4 +1,7 @@
 import {
+  GITHUB_EVENT_KINDS,
+  GITHUB_FOLLOW_KINDS,
+  GITHUB_REPO_VISIBILITIES,
   RoleSchema,
   SpaceKindSchema,
   SpaceRoleSchema,
@@ -8,6 +11,7 @@ import {
 import { sql } from "drizzle-orm";
 import {
   check,
+  foreignKey,
   index,
   integer,
   primaryKey,
@@ -38,6 +42,7 @@ export const users = sqliteTable(
     name: text("name").notNull(),
     /** The name the user chose (PATCH /me); never touched by sign-in. */
     displayName: text("display_name"),
+    handle: text("handle"),
     role: text("role").notNull(),
     createdAt: integer("created_at").notNull(),
     lastSeenAt: integer("last_seen_at"),
@@ -100,7 +105,12 @@ export const users = sqliteTable(
      */
     commentEmail: integer("comment_email").notNull().default(1),
   },
-  () => [check("users_role_check", inList("role", RoleSchema.options))],
+  (t) => [
+    check("users_role_check", inList("role", RoleSchema.options)),
+    uniqueIndex("users_handle_unique")
+      .on(t.handle)
+      .where(sql`${t.handle} is not null`),
+  ],
 );
 
 // P3: every artifact lives in a space. A personal space's id is its owner's
@@ -258,6 +268,8 @@ export const directoryGroups = sqliteTable(
   {
     groupId: text("group_id").primaryKey(),
     email: text("email").notNull(),
+    /** Display name from Google Directory (never an email); null until synced/looked up (#2458). */
+    name: text("name"),
     parentIds: text("parent_ids").notNull().default("[]"),
     gen: integer("gen").notNull().default(0),
   },
@@ -305,7 +317,20 @@ export const auditEvents = sqliteTable(
     actorCredKind: text("actor_cred_kind"),
     actorCredId: text("actor_cred_id"),
   },
-  (t) => [index("audit_events_at_idx").on(t.at)],
+  (t) => [
+    index("audit_events_at_idx").on(t.at),
+    index("audit_events_actor_at_idx")
+      .on(t.actorId, t.at)
+      .where(sql`${t.actorId} is not null`),
+    index("audit_events_action_at_idx").on(t.action, t.at),
+    index("audit_events_target_at_idx").on(t.targetType, t.targetId, t.at),
+    index("audit_events_cred_at_idx")
+      .on(t.actorCredKind, t.at)
+      .where(sql`${t.actorCredKind} in ('oauth_grant', 'pat')`),
+    index("audit_events_space_at_idx")
+      .on(t.spaceId, t.at)
+      .where(sql`${t.spaceId} is not null`),
+  ],
 );
 
 export const artifacts = sqliteTable(
@@ -325,6 +350,8 @@ export const artifacts = sqliteTable(
     spaceId: text("space_id").references(() => spaces.id),
     title: text("title").notNull(),
     description: text("description"),
+    /** #3461: source artifact id when created via Make a copy; used to build description only for viewers who can read the original. */
+    copiedFromId: text("copied_from_id"),
     format: text("format").notNull(),
     visibility: text("visibility").notNull().default("private"),
     currentVersion: integer("current_version").notNull().default(0),
@@ -353,6 +380,13 @@ export const artifacts = sqliteTable(
      */
     commentAccess: text("comment_access").notNull().default("everyone"),
     /**
+     * #3624: whether the page has a chat with its agent. Null follows the
+     * comments setting (so an app page can have chat without comments).
+     */
+    chat: integer("chat"),
+    /** #3624: the agent behind the page: a bus identity id, or a role's id. */
+    chatAgent: text("chat_agent"),
+    /**
      * #1100: 1 when the artifact is a collaborative doc. Its `format` column
      * stays "markdown" (the stored text, rendered as markdown until the doc
      * editor lands) and the API reports format "doc". Set on create only:
@@ -371,6 +405,7 @@ export const artifacts = sqliteTable(
     /** Failed purge runs so far; each failure defers the next try (cron backoff). */
     purgeAttempts: integer("purge_attempts").notNull().default(0),
     /** Not retried by the purge cron before this time (ms); null = due. */
+    archived: integer("archived").notNull().default(0),
     purgeAfter: integer("purge_after"),
   },
   (t) => [
@@ -509,11 +544,31 @@ export const shares = sqliteTable(
       .notNull()
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
+    /** Opaque per-share id (#2458) so deleted-share rowid reuse never misattributes audit rows. */
+    shareId: text("share_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.email] }),
     index("shares_email_idx").on(t.email),
     check("shares_role_check", inList("role", ["viewer", "editor"])),
+  ],
+);
+
+/** Compatibility grants for pre-3269 shares. See migration 0054 for the legacy writer triggers. */
+export const legacyViewerComments = sqliteTable(
+  "legacy_viewer_comments",
+  {
+    id: integer("id").primaryKey(),
+    artifactId: text("artifact_id").notNull(),
+    email: text("email").notNull(),
+    canComment: integer("can_comment").notNull(),
+  },
+  (t) => [
+    index("legacy_viewer_by_share").on(t.artifactId, t.email, t.id),
+    foreignKey({
+      columns: [t.artifactId, t.email],
+      foreignColumns: [shares.artifactId, shares.email],
+    }).onDelete("cascade"),
   ],
 );
 
@@ -801,7 +856,17 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
   needsYouBrowser: integer("needs_you_browser").notNull().default(0),
-  updatesBrowser: integer("updates_browser").notNull().default(0),
+  // #3024 step 3: what interrupts this account. "mentions" (asks and
+  // @-mentions, the default), "everything" (adds replies in my threads and
+  // shares) or "none". needs_you_browser is kept for older reads; it is 0 only
+  // when interrupt is "none".
+  // Nullable on purpose: a row written before this column reads as "none" when
+  // its old browser switch was off, else "mentions" (services/notification-prefs.ts).
+  interrupt: text("interrupt", {
+    enum: ["mentions", "everything", "none"],
+  }),
+  // Pause: nothing interrupts until this time (null: not paused).
+  pausedUntil: integer("paused_until"),
   browserAllAsks: integer("browser_all_asks").notNull().default(0),
   quietStart: text("quiet_start"),
   quietEnd: text("quiet_end"),
@@ -809,10 +874,36 @@ export const notificationPrefs = sqliteTable("notification_prefs", {
   lockDetail: integer("lock_detail").notNull().default(0),
   // #2577 S2: 1 = the member's agents hear nobody outside (no holds, mentions refused).
   agentRequestsOff: integer("agent_requests_off").notNull().default(0),
-  // #2577: 1 = a request held for the member also sends a browser push (default: inbox only).
-  phonePush: integer("phone_push").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// #3624: a page's chat with its agent, kept with the page. One conversation
+// per page, shared by everyone who can open it; each row names its sender.
+export const chatMessages = sqliteTable(
+  "chat_messages",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    authorKind: text("author_kind", {
+      enum: ["user", "agent", "page"],
+    }).notNull(),
+    authorRef: text("author_ref"),
+    authorName: text("author_name").notNull(),
+    text: text("text").notNull(),
+    data: text("data"),
+    inReplyTo: text("in_reply_to"),
+    done: integer("done").notNull().default(0),
+    suggestedByPage: integer("suggested_by_page").notNull().default(0),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("chat_messages_page_seq_idx").on(t.artifactId, t.seq),
+    index("chat_messages_page_at_idx").on(t.artifactId, t.createdAt),
+  ],
+);
 
 // #2512 S4: what a member muted from browser notifications. A mute stops push
 // only; the items stay in the list. kind "agent": target_id is the agent's bus
@@ -850,13 +941,19 @@ export const pushSubscriptions = sqliteTable(
     p256dh: text("p256dh").notNull(),
     auth: text("auth").notNull(),
     label: text("label"),
-    // This browser's own switches (design v10): Needs-you and Updates on it.
-    needsYou: integer("needs_you").notNull().default(1),
-    updates: integer("updates").notNull().default(0),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
+    installationId: text("installation_id"),
+    lastProviderStatus: integer("last_provider_status"),
+    lastProviderReason: text("last_provider_reason"),
   },
-  (t) => [index("push_subscriptions_user_idx").on(t.userId)],
+  (t) => [
+    index("push_subscriptions_user_idx").on(t.userId),
+    uniqueIndex("push_subscriptions_installation_idx").on(
+      t.userId,
+      t.installationId,
+    ),
+  ],
 );
 
 // #2512 S5: Needs-you items waiting to be pushed. One row per (member, key);
@@ -917,6 +1014,8 @@ export const tokens = sqliteTable("tokens", {
   revokedAt: integer("revoked_at"),
   // Versions published with this token (+1 in the publish batch).
   versionsPublished: integer("versions_published").notNull().default(0),
+  // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
+  githubReads: integer("github_reads").notNull().default(0),
 });
 
 // #1291 the bus: one row per machine a member approved through the device
@@ -932,11 +1031,20 @@ export const busMachines = sqliteTable(
       .references(() => users.id),
     label: text("label").notNull(),
     tokenHash: text("token_hash").notNull().unique(),
+    busVersion: text("bus_version"),
+    lagSince: integer("lag_since"),
+    failureVersion: text("failure_version"),
+    failureAt: integer("failure_at"),
     createdAt: integer("created_at").notNull(),
     lastUsedAt: integer("last_used_at"),
     revokedAt: integer("revoked_at"),
   },
-  (t) => [index("bus_machines_user_idx").on(t.userId, t.revokedAt)],
+  (t) => [
+    index("bus_machines_user_idx").on(t.userId, t.revokedAt),
+    index("bus_machines_version_idx")
+      .on(t.busVersion)
+      .where(sql`${t.revokedAt} is null`),
+  ],
 );
 
 // #2552 the latest update report of each machine (BUS_CAPS.runVersion): one
@@ -1008,6 +1116,8 @@ export const agentGrants = sqliteTable(
     lastUsedAt: integer("last_used_at"),
     clientVersion: text("client_version"),
     versionsPublished: integer("versions_published").notNull().default(0),
+    // #2619 Step 2: per-grant opt-in for shared GitHub repo reads (default off).
+    githubReads: integer("github_reads").notNull().default(0),
   },
   // Member removal deletes by user_id.
   (t) => [index("agent_grants_user_idx").on(t.userId)],
@@ -1269,5 +1379,252 @@ export const commentPictures = sqliteTable(
     index("comment_pictures_artifact_idx").on(t.artifactId, t.commentId),
     index("comment_pictures_user_idx").on(t.userId, t.createdAt),
     index("comment_pictures_thread_idx").on(t.threadId),
+  ],
+);
+
+export const chatPictures = sqliteTable(
+  "chat_pictures",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    /** The type the reservation asked for, then the checked one. */
+    type: text("type").notNull(),
+    r2Key: text("r2_key").notNull(),
+    /** Declared at reserve; the stored size after the PUT. */
+    bytes: integer("bytes").notNull(),
+    w: integer("w").notNull().default(0),
+    h: integer("h").notNull().default(0),
+    expectedSha256: text("expected_sha256"),
+    alt: text("alt"),
+    messageId: text("message_id"),
+    position: integer("position"),
+    createdAt: integer("created_at").notNull(),
+    /** Null until the PUT stored the bytes; -1 while one is in flight. */
+    receivedAt: integer("received_at"),
+  },
+  (t) => [
+    index("chat_pictures_artifact_idx").on(t.artifactId, t.messageId),
+    index("chat_pictures_user_idx").on(t.userId, t.createdAt),
+  ],
+);
+
+/**
+ * Connected GitHub repositories (#2619 Step 1). Managed exclusively by org
+ * owners/admins. `suspendedAt` marks installations or repos suspended/removed
+ * by GitHub webhook (`installation` / `installation_repositories`).
+ */
+export const githubRepos = sqliteTable(
+  "github_repos",
+  {
+    repo: text("repo").primaryKey(),
+    visibility: text("visibility").notNull(),
+    installationId: integer("installation_id"),
+    insiderLogins: text("insider_logins").notNull().default("[]"),
+    addedBy: text("added_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    suspendedAt: integer("suspended_at"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("github_repos_installation_idx").on(t.installationId),
+    check(
+      "github_repos_visibility_check",
+      inList("visibility", GITHUB_REPO_VISIBILITIES),
+    ),
+  ],
+);
+
+/**
+ * Explicit allowlist of instance members who may follow/view events for a
+ * private connected repository (#2619 OA Axe: instance membership alone is not
+ * enough; guests never).
+ */
+export const githubRepoAccess = sqliteTable(
+  "github_repo_access",
+  {
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    grantedBy: text("granted_by"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.userId] }),
+    index("github_repo_access_user_idx").on(t.userId),
+  ],
+);
+
+/**
+ * Agent bus subscriptions to connected GitHub pull requests (`targetKind='pr'`,
+ * `prNumber>=1`) or repository releases (`targetKind='releases'`, `prNumber=0`).
+ * Counts toward `FOLLOW_LIMIT` alongside `follows`.
+ */
+export const githubFollows = sqliteTable(
+  "github_follows",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    targetKind: text("target_kind").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    targetId: text("target_id").notNull(),
+    namespace: text("namespace").notNull(),
+    agentName: text("agent_name").notNull(),
+    createdAt: integer("created_at").notNull(),
+    lastNoticeAt: integer("last_notice_at"),
+  },
+  (t) => [
+    primaryKey({
+      columns: [
+        t.userId,
+        t.repo,
+        t.targetKind,
+        t.prNumber,
+        t.namespace,
+        t.agentName,
+      ],
+    }),
+    index("github_follows_target_idx").on(t.repo, t.targetKind, t.prNumber),
+    index("github_follows_address_idx").on(t.userId, t.namespace, t.agentName),
+    index("github_follows_tid_idx").on(t.userId, t.targetId),
+    check(
+      "github_follows_kind_check",
+      inList("target_kind", GITHUB_FOLLOW_KINDS),
+    ),
+  ],
+);
+
+/**
+ * Verified latest head SHA per pull request (#2619 OA Axe): check results count
+ * only for a repo's own branch head or a PR head SHA followed by an insider.
+ */
+export const githubPrs = sqliteTable(
+  "github_prs",
+  {
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    prNumber: integer("pr_number").notNull(),
+    headSha: text("head_sha").notNull(),
+    isSameRepo: integer("is_same_repo").notNull().default(0),
+    closed: integer("closed").notNull().default(0),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.prNumber] }),
+    index("github_prs_sha_idx").on(t.repo, t.headSha),
+  ],
+);
+
+/**
+ * Verified head SHAs of the repository's own branches (via verified `push`
+ * events); `refHash` is SHA-256 of ref so branch names never persist or leak.
+ */
+export const githubBranchHeads = sqliteTable(
+  "github_branch_heads",
+  {
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    refHash: text("ref_hash").notNull(),
+    headSha: text("head_sha").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.repo, t.refHash] }),
+    index("github_branch_heads_sha_idx").on(t.repo, t.headSha),
+  ],
+);
+
+/**
+ * Seen `X-GitHub-Delivery` IDs for replay rejection, swept after retention window.
+ */
+export const githubDeliveries = sqliteTable(
+  "github_deliveries",
+  {
+    deliveryId: text("delivery_id").primaryKey(),
+    bodySha256: text("body_sha256").notNull(),
+    receivedAt: integer("received_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("github_deliveries_body_idx").on(t.bodySha256),
+    index("github_deliveries_received_idx").on(t.receivedAt),
+  ],
+);
+
+/**
+ * Fixed-field log of verified GitHub events (including outsider events that woke
+ * nobody, so agents with repo access can list them without untrusted push).
+ */
+export const githubEvents = sqliteTable(
+  "github_events",
+  {
+    id: text("id").primaryKey(),
+    deliveryId: text("delivery_id").notNull(),
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    prNumber: integer("pr_number").notNull().default(0),
+    commitSha: text("commit_sha"),
+    result: text("result"),
+    insider: integer("insider").notNull(),
+    pushed: integer("pushed").notNull().default(0),
+    receivedAt: integer("received_at").notNull(),
+  },
+  (t) => [
+    index("github_events_repo_idx").on(t.repo, t.receivedAt),
+    check("github_events_kind_check", inList("kind", GITHUB_EVENT_KINDS)),
+  ],
+);
+
+/**
+ * Self-hosted GitHub App metadata (#2619 Step 2). Private keys and tokens NEVER
+ * live in D1; only non-secret App ID, slug, and verified read-only status.
+ */
+export const githubAppConfig = sqliteTable("github_app_config", {
+  id: text("id").primaryKey(),
+  appId: text("app_id").notNull(),
+  appSlug: text("app_slug").notNull(),
+  permissionsOk: integer("permissions_ok").notNull().default(0),
+  permissionsError: text("permissions_error"),
+  permissionsCheckedAt: integer("permissions_checked_at"),
+  connectedBy: text("connected_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+/**
+ * ETag-backed shared GitHub API read cache (#2619 Step 2). Cascades on repo disconnect.
+ */
+export const githubReadCache = sqliteTable(
+  "github_read_cache",
+  {
+    cacheKey: text("cache_key").primaryKey(),
+    repo: text("repo")
+      .notNull()
+      .references(() => githubRepos.repo, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    etag: text("etag"),
+    payloadJson: text("payload_json").notNull(),
+    fetchedAt: integer("fetched_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("github_read_cache_repo_idx").on(t.repo),
+    index("github_read_cache_expires_idx").on(t.expiresAt),
   ],
 );

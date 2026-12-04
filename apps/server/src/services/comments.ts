@@ -1,12 +1,14 @@
+import { Buffer } from "node:buffer";
 import {
+  type AccessLevel,
   type Anchor,
-  type AnchorInput,
   type ArtifactAgent,
+  ASK_PASSES_MAX,
   ASK_TO_MAX,
   type AskInput,
   AskInputSchema,
   type AskOption,
-  anchorInputSchema,
+  askPictureSummary,
   type BusAddress,
   BusAddressSchema,
   type Comment,
@@ -17,11 +19,15 @@ import {
   type CompactAnswer,
   type CompactCommentList,
   type CompactMention,
+  commentToolAnchorSchema,
   HELD_LAPSE_MS,
   isId,
   type KeyRef,
   MENTIONS_MAX,
+  type Member,
   type MentionDelivery,
+  type PageAgent,
+  type PassAskBody,
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
@@ -32,15 +38,20 @@ import {
   accessLevel,
   type Caller,
   callerOf,
+  capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
+import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
+  askMembers,
   bodyOk,
   type HeldAgent,
+  type LatestActivity,
+  mayExtendAnswer,
   type NewExtras,
   type ParticipantRow,
   type StoredActor,
@@ -53,6 +64,7 @@ import {
   type StoredPick,
   type StoredTarget,
   type StoredThread,
+  signoffState,
 } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import {
@@ -60,13 +72,23 @@ import {
   agentOwnedBy,
   type FaceViewer,
   forLine,
+  linkedFields,
   type NameClashes,
   nameClashes,
   partyIdentityFace,
   plainAgentName,
+  productOf,
   shownName,
 } from "./agent-display.js";
 import {
+  currentAgentFaces,
+  currentRoleFacesFor,
+  NAMES_OWNERS_MAX,
+  NAMES_TTL_MS,
+  resetAgentFaceCache,
+} from "./agent-faces.js";
+import {
+  agentRequestsOn,
   decide,
   heldAfterEdit,
   onlyAnswers,
@@ -75,6 +97,11 @@ import {
 } from "./agent-requests.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
+import {
+  assertSlotAvailable,
+  insertOwnAskSlot,
+  invalidateAskSlotsCache,
+} from "./ask-slots-cache.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
 import {
   addresseeOf,
@@ -91,7 +118,18 @@ import {
   reconcileAsks,
 } from "./asks.js";
 import { askApproveAudit, audit, userActor } from "./audit.js";
-import { agentIdentityOf, agentNamesOf, busHub } from "./bus.js";
+import {
+  type AgentFaceRow,
+  agentFacesOf,
+  agentIdentityOf,
+  agentsBusyOn,
+  type BusyLookupResult,
+  busHub,
+  busView,
+  type RoleFaceRow,
+  roleFacesOf,
+  roleHolderFor,
+} from "./bus.js";
 import {
   type AskerAddress,
   agentKey,
@@ -99,9 +137,13 @@ import {
   type CommentNoticeKind,
   type DeliveryState,
   notifyAgent,
-  notifyAnswered,
+  notifyAskPassed,
+  notifyAskPick,
   observedAway,
   type RosterAgent,
+  roleIdFromKey,
+  roleKey,
+  shortMachine,
   storedAgent,
   viewerRosterAgents,
 } from "./comment-agents.js";
@@ -110,6 +152,7 @@ import {
   versionEntryHash,
   versionFormat,
 } from "./comment-anchor.js";
+import { resolveElement } from "./comment-element.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import {
   bindPictures,
@@ -118,22 +161,30 @@ import {
   picturesOf,
   releasePictures,
 } from "./comment-pictures.js";
-import { type CommentStatus, cleanGuestName } from "./comment-rules.js";
 import {
-  addressKey,
-  follow,
-  inBackground,
-  notifyCommented,
-} from "./follows.js";
+  isTyped,
+  maskBody,
+  matchesAsker,
+  personalPick,
+} from "./comment-provenance.js";
+import {
+  COMMENTS_MAX_REPLIES,
+  type CommentStatus,
+  cleanGuestName,
+  GUEST_EDIT_MS,
+} from "./comment-rules.js";
+import { addressKey, inBackground, notifyCommented } from "./follows.js";
 import {
   forgetCommentItems,
   recordCommentItems,
   recordDecisionItems,
   refreshCommentItems,
 } from "./inbox-items.js";
+import { mutedSet } from "./inbox-mutes.js";
 import {
   isGuestMember,
   isOutsideMember,
+  isOutsideUser,
   MentionGate,
   OWN_AGENTS_ONLY,
   TOO_MANY_MENTIONS,
@@ -215,18 +266,13 @@ export type CommentViewer = {
   interactive?: boolean;
 };
 
+export { maskBody } from "./comment-provenance.js";
+
 /** #2224: the viewer may take an answer on this ask as its yes: not an agent, or the agent that posted it. */
 const askedByViewer = (c: StoredComment, viewer: CommentViewer): boolean => {
   if (viewer.agent === undefined) return true;
   const mine = c.author.kind === "user" ? c.author.agent : undefined;
-  if (!mine || !viewer.agent) return false;
-  if (mine.identity)
-    return mine.identity.identityId === viewer.agent.identity?.identityId;
-  return (
-    !viewer.agent.identity &&
-    mine.name === viewer.agent.name &&
-    mine.via === (viewer.agent.via ? viaKey(viewer.agent.via) : null)
-  );
+  return matchesAsker(mine, viewer.agent);
 };
 
 /** Anonymous, guest-role, or capped to guest or restricted: never wakes an agent without an @. */
@@ -326,13 +372,29 @@ export async function checkAnchor(
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
 ): Promise<CheckedAnchor> {
-  const p = anchorInputSchema.safeParse(raw);
+  const p = commentToolAnchorSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
-  const input: AnchorInput = p.data;
+  const input = p.data;
   const current = Math.max(1, a.currentVersion);
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
+  if (input.kind === "element") {
+    const format = await versionFormat(env, a.id, a.format, version);
+    if (!format)
+      throw new ApiError(
+        "anchor_not_in_version",
+        "That version does not exist",
+      );
+    if (format !== "html")
+      throw new ApiError("invalid_anchor", "Element anchors require HTML");
+    await beforeVerify?.();
+    const anchor =
+      "path" in input
+        ? { ...input, version }
+        : await resolveElement(env, a.id, version, input);
+    return { anchor, version };
+  }
   if (input.kind === "pin") {
     const format = await versionFormat(env, a.id, a.format, version);
     if (format === null)
@@ -377,7 +439,14 @@ export async function checkAnchor(
 
 // ------------------------------------------------------------------- views
 
-type UserLite = { id: string; name: string | null; email: string };
+type UserLite = {
+  invited?: boolean;
+  unnamedInvite?: boolean;
+  handle?: string;
+  id: string;
+  name: string | null;
+  email: string;
+};
 
 export async function usersById(
   env: Env,
@@ -389,7 +458,7 @@ export async function usersById(
   for (let i = 0; i < list.length; i += 50) {
     const part = list.slice(i, i + 50);
     const { results } = await env.DB.prepare(
-      `select id, email, name, display_name as displayName from users where id in (${part.map(() => "?").join(",")})`,
+      `select id, email, name, handle, display_name as displayName, (invited_at is not null and last_seen_at is null) as invited from users where id in (${part.map(() => "?").join(",")})`,
     )
       .bind(...part)
       .all<{
@@ -397,13 +466,21 @@ export async function usersById(
         email: string;
         name: string;
         displayName: string | null;
+        handle: string | null;
+        invited: number;
       }>();
-    for (const r of results)
+    for (const r of results) {
+      const invited = !!r.invited;
+      const name = shownEffectiveName(r);
       out.set(r.id, {
         id: r.id,
         email: r.email,
-        name: shownEffectiveName(r),
+        name,
+        ...(invited ? { invited: true } : {}),
+        unnamedInvite: invited && name === r.email,
+        ...(r.handle ? { handle: r.handle } : {}),
       });
+    }
   }
   return out;
 }
@@ -414,19 +491,90 @@ type Ctx = {
   clash: NameClashes;
   /** #1889: identity id to the agent's current bus name, from its owner's hub; a miss keeps the stored name. */
   names: Map<string, string>;
+  /** #3132: holding intervals by identity, with the current holder of each moved role. */
+  roles: Map<string, NonNullable<AgentFaceRow["intervals"]>>;
+  /** #3335: `${owner}\n${roleId}` to the role's current name and holder, from its owner's hub. */
+  roleFaces: Map<string, RoleFaceRow>;
 };
 
-/** A party's name today: its linked agent's current bus name, else the one stored with it. */
+const intervalAt = (
+  identityId: string | undefined,
+  at: string | null | undefined,
+  ctx: Pick<Ctx, "roles">,
+) => {
+  if (!identityId) return undefined;
+  const parsed = at ? Date.parse(at) : Number.NaN;
+  const time = Number.isFinite(parsed) ? parsed : Date.now();
+  return ctx.roles
+    .get(identityId)
+    ?.find((r) => r.since <= time && (r.until === null || time < r.until));
+};
+
+const roleFaceOf = (
+  p: { key?: string; owner?: string },
+  ctx: Pick<Ctx, "roleFaces">,
+): RoleFaceRow | undefined => {
+  const roleId = p.key ? roleIdFromKey(p.key) : undefined;
+  if (!roleId || !p.owner) return undefined;
+  return ctx.roleFaces.get(`${p.owner}\n${roleId}`);
+};
+
+/**
+ * #3132: an agent shown as its role on a page: `name` is the role, and
+ * `session` the session's own name for the small print. Only for a viewer
+ * who may see who the agent is (never a guest other than its owner, never
+ * an outsider); otherwise the author as it was.
+ */
+const withRole = (
+  author: CommentAuthor,
+  identityId: string | undefined,
+  owner: string | undefined,
+  viewer: CommentViewer,
+  ctx: Ctx,
+  at?: string | null,
+): CommentAuthor => {
+  if (!identityId || outsider(viewer) || viewer.userId === null) return author;
+  if (faceViewer(viewer).guest && viewer.userId !== owner) return author;
+  const interval = intervalAt(identityId, at, ctx);
+  if (!interval) return author;
+  const role = {
+    name: interval.role,
+    ...(viewer.userId === owner &&
+      interval.machine && {
+        machine: shortMachine(interval.machine) ?? undefined,
+      }),
+    ...(viewer.userId === owner &&
+      interval.holder &&
+      interval.holderMachine && {
+        holderMachine: shortMachine(interval.holderMachine) ?? undefined,
+      }),
+    ...(interval.holder &&
+      interval.holderKind && { holderProduct: productOf(interval.holderKind) }),
+    ...(interval.holder && { holder: interval.holder }),
+  };
+  return { ...author, name: role.name, session: author.name, role };
+};
+
+/** A party's name today: its role's current name, its linked agent's current bus name, else the one stored with it. */
 const currentName = (
-  p: { name: string; identity?: { identityId: string } },
-  { names }: Ctx,
-): string =>
-  p.identity ? (names.get(p.identity.identityId) ?? p.name) : p.name;
+  p: {
+    key?: string;
+    owner?: string;
+    name: string;
+    identity?: { identityId: string };
+  },
+  ctx: Pick<Ctx, "names" | "roleFaces">,
+): string => {
+  const rf = roleFaceOf(p, ctx);
+  if (rf) return rf.name;
+  return p.identity ? (ctx.names.get(p.identity.identityId) ?? p.name) : p.name;
+};
 
 const authorView = (
   a: StoredActor,
   viewer: CommentViewer,
   ctx: Ctx,
+  at?: string | null,
 ): CommentAuthor => {
   const { users, clash } = ctx;
   if (a.kind === "guest")
@@ -440,27 +588,43 @@ const authorView = (
   // before #1789) reads as the agent at read time; no row is migrated. A
   // linked one shows its current name (#1889), renamed before any masking.
   if (a.agent)
-    return agentFace(
-      {
-        ref: a.ref,
-        agent: a.agent.identity
-          ? {
-              ...a.agent,
-              identity: {
-                ...a.agent.identity,
-                name:
-                  ctx.names.get(a.agent.identity.identityId) ??
-                  a.agent.identity.name,
-              },
-            }
-          : a.agent,
-      },
-      faceViewer(viewer),
-      u,
-      clash,
+    return withRole(
+      agentFace(
+        {
+          ref: a.ref,
+          agent: a.agent.identity
+            ? {
+                ...a.agent,
+                identity: {
+                  ...a.agent.identity,
+                  name:
+                    ctx.names.get(a.agent.identity.identityId) ??
+                    a.agent.identity.name,
+                },
+              }
+            : a.agent,
+        },
+        faceViewer(viewer),
+        u,
+        clash,
+      ),
+      a.agent.identity?.identityId,
+      a.ref,
+      viewer,
+      ctx,
+      at,
     );
   const me = viewer.userId !== null && viewer.userId === a.ref;
-  return { kind: "user", id: a.ref, name: u ? shownName(u) : "Member", me };
+  const isOutsider = faceViewer(viewer).outsider;
+  return {
+    kind: "user",
+    id: a.ref,
+    ...(u?.handle ? { handle: u.handle } : {}),
+    ...(!isOutsider && u?.invited ? { invited: true } : {}),
+    name:
+      u?.unnamedInvite && !isOutsider ? u.email : u ? shownName(u) : "Member",
+    me,
+  };
 };
 
 /** #2577: the asker's public name (the one an author shows: never an email); nothing when the member is gone. */
@@ -478,15 +642,10 @@ let clashCache: { at: number; map: NameClashes } | null = null;
 /** For tests: forget the cached name map and the cached current agent names. */
 export const resetNameClashCache = (): void => {
   clashCache = null;
-  namesCache.clear();
+  resetAgentFaceCache();
 };
 
-/** #1889: most distinct owners one view reads current names for; the rest keep stored names. */
-export const NAMES_OWNERS_MAX = 25;
-/** #1889: current names are kept per isolate for this long (keyed by owner and identity), at most NAMES_CACHE_MAX of them. */
-export const NAMES_TTL_MS = 30_000;
-const NAMES_CACHE_MAX = 2000;
-const namesCache = new Map<string, { name: string; at: number }>();
+export { NAMES_OWNERS_MAX, NAMES_TTL_MS };
 
 /** Every member's name, removed ones too (their names stay reserved), cached. */
 export async function allClashes(env: Env): Promise<NameClashes> {
@@ -526,19 +685,58 @@ async function ctxFor(
   shown: {
     comments: StoredComment[];
     actors?: (StoredActor | null)[];
-    agents?: { owner: string; identity?: StoredIdentity }[];
+    agents?: { key?: string; owner: string; identity?: StoredIdentity }[];
   } = {
     comments: [],
   },
 ): Promise<Ctx> {
-  const [users, clash, names] = await Promise.all([
+  const [users, clash, faces, roleFaces] = await Promise.all([
     usersById(env, ids),
     agents ? allClashes(env) : Promise.resolve(new Map() as NameClashes),
     agents
       ? currentNames(env, shown)
-      : Promise.resolve(new Map<string, string>()),
+      : Promise.resolve(new Map<string, AgentFaceRow>()),
+    agents
+      ? currentRoleFaces(env, shown)
+      : Promise.resolve(new Map<string, RoleFaceRow>()),
   ]);
-  return { users, clash, names };
+  const names = new Map<string, string>();
+  const roles: Ctx["roles"] = new Map();
+  for (const [id, f] of faces) {
+    if (f.name) names.set(id, f.name);
+    if (f.intervals) roles.set(id, f.intervals);
+  }
+  return { users, clash, names, roles, roleFaces };
+}
+
+/**
+ * #3335: the current name and holder of each role-keyed party in a view
+ * (participants, mentions, notified, ask addressees), batched per owner with
+ * the same cache and cap as `currentNames`.
+ */
+async function currentRoleFaces(
+  env: Env,
+  s: {
+    comments: StoredComment[];
+    agents?: { key?: string; owner: string }[];
+  },
+): Promise<Map<string, RoleFaceRow>> {
+  const byOwner = new Map<string, Set<string>>();
+  const add = (owner: string | undefined, key: string | undefined) => {
+    const roleId = key ? roleIdFromKey(key) : undefined;
+    if (!owner || !roleId) return;
+    const set = byOwner.get(owner) ?? new Set<string>();
+    set.add(roleId);
+    byOwner.set(owner, set);
+  };
+  for (const a of s.agents ?? []) add(a.owner, a.key);
+  for (const c of s.comments) {
+    for (const m of c.mentions ?? []) add(m.owner, m.key);
+    for (const m of c.notified ?? []) add(m.owner, m.key);
+    for (const p of c.ask?.to ?? [])
+      if (p.kind === "agent") add(p.owner, p.key);
+  }
+  return currentRoleFacesFor(env, byOwner);
 }
 
 /**
@@ -554,7 +752,7 @@ export async function currentNames(
     actors?: (StoredActor | null)[];
     agents?: { owner: string; identity?: StoredIdentity }[];
   },
-): Promise<Map<string, string>> {
+): Promise<Map<string, AgentFaceRow>> {
   const byOwner = new Map<string, Set<string>>();
   const add = (owner: string | undefined, id: string | undefined) => {
     if (!owner || !id) return;
@@ -575,26 +773,81 @@ export async function currentNames(
     for (const p of c.ask?.to ?? [])
       if (p.kind === "agent") add(p.owner, p.identity?.identityId);
   }
-  const out = new Map<string, string>();
-  const now = Date.now();
-  const need = new Map<string, string[]>();
-  for (const [owner, ids] of byOwner)
-    for (const id of ids) {
-      const hit = namesCache.get(`${owner}\n${id}`);
-      if (hit && now - hit.at < NAMES_TTL_MS) out.set(id, hit.name);
-      else need.set(owner, [...(need.get(owner) ?? []), id]);
-    }
-  // Owners beyond the cap keep their stored names.
-  await Promise.all(
-    [...need].slice(0, NAMES_OWNERS_MAX).map(async ([owner, ids]) => {
-      for (const [id, name] of await agentNamesOf(env, owner, ids)) {
-        out.set(id, name);
-        if (namesCache.size >= NAMES_CACHE_MAX) namesCache.clear();
-        namesCache.set(`${owner}\n${id}`, { name, at: now });
-      }
-    }),
-  );
+  const scoped = await currentAgentFaces(env, byOwner);
+  const out = new Map<string, AgentFaceRow>();
+  for (const [k, face] of scoped) {
+    const nl = k.indexOf("\n");
+    out.set(nl >= 0 ? k.slice(nl + 1) : k, face);
+  }
   return out;
+}
+
+/**
+ * #3335: a stored session-keyed participant that belongs to a role-keyed
+ * participant of the same owner in the same thread (either a pre-fix row
+ * written while that session held the role, or a session currently holding
+ * that role). Never shown or notified as a second agent alongside the role.
+ */
+function shadowedByRole<T extends StoredParticipant>(
+  p: T,
+  all: readonly T[],
+  ctx: Pick<Ctx, "roles" | "roleFaces">,
+): T | undefined {
+  if (roleIdFromKey(p.key) || !p.identity) return undefined;
+  const iv = intervalAt(p.identity.identityId, p.joinedAt, ctx);
+  return all.find((r) => {
+    if (r.owner !== p.owner) return false;
+    const roleId = roleIdFromKey(r.key);
+    if (!roleId) return false;
+    if (iv?.roleId === roleId) return true;
+    return (
+      ctx.roleFaces.get(`${r.owner}\n${roleId}`)?.holderIdentityId ===
+      p.identity?.identityId
+    );
+  });
+}
+
+/**
+ * #3335: fresh role context for deduplicating legacy session+role rows in a
+ * thread. Runs hub lookups only when the same owner has both a role participant
+ * and a session participant in `ps` (zero RPCs in the normal case).
+ */
+async function legacyRoleCtx(
+  env: Env,
+  ps: readonly StoredParticipant[],
+): Promise<Pick<Ctx, "roles" | "roleFaces">> {
+  const roles: Ctx["roles"] = new Map();
+  const roleFaces: Ctx["roleFaces"] = new Map();
+  const roleOwners = new Map<string, Set<string>>();
+  for (const p of ps) {
+    const rid = roleIdFromKey(p.key);
+    if (!rid) continue;
+    const set = roleOwners.get(p.owner) ?? new Set<string>();
+    set.add(rid);
+    roleOwners.set(p.owner, set);
+  }
+  if (roleOwners.size === 0) return { roles, roleFaces };
+  const idOwners = new Map<string, Set<string>>();
+  for (const p of ps) {
+    if (roleIdFromKey(p.key) || !p.identity || !roleOwners.has(p.owner))
+      continue;
+    const set = idOwners.get(p.owner) ?? new Set<string>();
+    set.add(p.identity.identityId);
+    idOwners.set(p.owner, set);
+  }
+  if (idOwners.size === 0) return { roles, roleFaces };
+  await Promise.all([
+    ...[...idOwners].map(async ([owner, ids]) => {
+      for (const [id, f] of await agentFacesOf(env, owner, [...ids]))
+        if (f.intervals) roles.set(id, f.intervals);
+    }),
+    ...[...idOwners.keys()].map(async (owner) => {
+      const rids = [...(roleOwners.get(owner) ?? [])];
+      for (const [rid, f] of await roleFacesOf(env, owner, rids))
+        roleFaces.set(`${owner}\n${rid}`, f);
+    }),
+  ]);
+  return { roles, roleFaces };
 }
 
 /** #2035: an agent a thread's replies reach, as a member sees it. */
@@ -602,19 +855,62 @@ const threadAgentView = (
   p: ParticipantRow,
   viewer: CommentViewer,
   users: Ctx,
-): ThreadAgent => ({
-  key: p.key,
-  name: agentName(
-    currentName(p, users),
-    users.users.get(p.owner),
-    viewer,
-    users.clash,
-  ),
-  for: forLine(users.users.get(p.owner), faceViewer(viewer), users.clash),
-  ...identityFace({ ...p, name: currentName(p, users) }, viewer, users),
-  canRemove: viewer.owner === true || viewer.userId === p.owner,
-  ...(p.removed ? { removed: true } : {}),
-});
+  /** #2921: the identities the viewer muted, read only when one of their own agents is listed. */
+  muted: ReadonlySet<string>,
+): ThreadAgent => {
+  const isOwner = viewer.userId !== null && viewer.userId === p.owner;
+  const masked = faceViewer(viewer).outsider;
+  const rf = roleFaceOf(p, users);
+  const iv = !roleIdFromKey(p.key)
+    ? intervalAt(p.identity?.identityId, p.joinedAt, users)
+    : undefined;
+  const rawName = rf?.name ?? iv?.role ?? currentName(p, users);
+  const holder = rf
+    ? rf.holder
+    : iv
+      ? iv.privateHolder === 1
+        ? undefined
+        : (iv.holder ?? currentName(p, users))
+      : undefined;
+  const holderKind = rf
+    ? rf.holderKind
+    : iv
+      ? (iv.holderKind ?? p.identity?.kind)
+      : undefined;
+  const holderMachine = rf
+    ? rf.holderMachine
+    : iv
+      ? iv.holder
+        ? iv.holderMachine
+        : iv.machine
+      : undefined;
+  const session =
+    holder && !masked && holder.toLowerCase() !== rawName.toLowerCase()
+      ? plainAgentName(holder, holderKind ? productOf(holderKind) : undefined)
+      : undefined;
+  const machine =
+    holderMachine && isOwner && !masked
+      ? (shortMachine(holderMachine) ?? undefined)
+      : undefined;
+  return {
+    key: p.key,
+    name: agentName(rawName, users.users.get(p.owner), viewer, users.clash),
+    for: forLine(users.users.get(p.owner), faceViewer(viewer), users.clash),
+    ...identityFace({ ...p, name: rawName }, viewer, users),
+    ...(session ? { session } : {}),
+    ...(machine ? { machine } : {}),
+    canRemove: viewer.owner === true || viewer.userId === p.owner,
+    // #2921: the viewer's own agent, by the identity stored when it joined (a
+    // role's holder changes: none). Never the identity id itself.
+    ...(isOwner && !masked && !roleIdFromKey(p.key) && p.identity
+      ? {
+          canMute: true as const,
+          ...(muted.has(p.identity.identityId) ? { muted: true as const } : {}),
+        }
+      : {}),
+    ...(p.removed ? { removed: true } : {}),
+  };
+};
 
 async function threadViews(
   env: Env,
@@ -655,17 +951,30 @@ async function threadViews(
       agents: threads.flatMap(rows),
     },
   );
+  // #2921: the viewer's agent mutes, only when one of their own agents is in a thread.
+  const viewerId = viewer.userId;
+  const muted =
+    viewerId !== null &&
+    threads.some((t) => rows(t).some((p) => p.owner === viewerId && p.identity))
+      ? (await mutedSet(env, viewerId)).agents
+      : new Set<string>();
   const out: Thread[] = threads.map((t) => ({
     id: t.id,
     anchor: t.anchor,
     version: t.version,
     status: t.status,
-    resolvedBy: t.resolvedBy ? authorView(t.resolvedBy, viewer, users) : null,
+    resolvedBy: t.resolvedBy
+      ? authorView(t.resolvedBy, viewer, users, t.resolvedAt)
+      : null,
     resolvedAt: t.resolvedAt,
     createdAt: t.createdAt,
     comments: t.comments.map((c) => commentOf(c, viewer, users)),
     ...(rows(t).length
-      ? { agents: rows(t).map((p) => threadAgentView(p, viewer, users)) }
+      ? {
+          agents: rows(t)
+            .filter((p) => !shadowedByRole(p, rows(t), users))
+            .map((p) => threadAgentView(p, viewer, users, muted)),
+        }
       : {}),
   }));
   await fillReplacedTitles(
@@ -678,11 +987,19 @@ async function threadViews(
     out.flatMap((t) => t.comments),
     new Set(
       threads.flatMap((t) =>
-        t.comments.filter((c) => maskedFor(c, viewer)).map((c) => c.id),
+        t.comments
+          .filter((c) => c.deleted || maskedFor(c, viewer))
+          .map((c) => c.id),
       ),
     ),
   );
   await withWaiting(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
+  await withBusy(
     env,
     viewer,
     threads.flatMap((t) => t.comments),
@@ -741,6 +1058,114 @@ async function withWaiting(
     const ask = views[i]?.ask;
     if (since !== undefined && ask)
       ask.waitingSince = new Date(since).toISOString();
+  }
+}
+
+/**
+ * #3425: marks queued mention/notified targets whose agent is currently live on
+ * a connected machine (busy in its current step, not away/offline), plus
+ * `busySince` when the bus reports `status = 'working'`. One hub call per
+ * distinct owner of queued targets, none when no target is queued. Outsiders
+ * and unauthenticated viewers learn nothing of an agent's state (#2004).
+ */
+async function withBusy(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+): Promise<void> {
+  if (outsider(viewer) || viewer.userId === null) return;
+  const byOwner = new Map<
+    string,
+    { identities: Set<string>; roles: Set<string>; names: Set<string> }
+  >();
+  const pending: {
+    commentId: string;
+    field: "mentions" | "notified";
+    key: string;
+    owner: string;
+    roleId?: string;
+    identityId?: string;
+    lname?: string;
+  }[] = [];
+
+  for (const c of stored) {
+    const held = new Set(
+      (c.held ?? []).filter((h) => h.state === "held").map((h) => h.key),
+    );
+    const collect = (
+      list: StoredTarget[] | undefined,
+      field: "mentions" | "notified",
+    ) => {
+      for (const m of list ?? []) {
+        if (m.state !== "queued" || !m.owner || held.has(m.key)) continue;
+        let q = byOwner.get(m.owner);
+        if (!q) {
+          q = { identities: new Set(), roles: new Set(), names: new Set() };
+          byOwner.set(m.owner, q);
+        }
+        const roleId = roleIdFromKey(m.key);
+        const identityId = !roleId ? m.identity?.identityId : undefined;
+        const lname = !roleId && !identityId ? m.name.toLowerCase() : undefined;
+        if (roleId) q.roles.add(roleId);
+        else if (identityId) q.identities.add(identityId);
+        else if (lname) q.names.add(lname);
+        else continue;
+        pending.push({
+          commentId: c.id,
+          field,
+          key: m.key,
+          owner: m.owner,
+          ...(roleId ? { roleId } : {}),
+          ...(identityId ? { identityId } : {}),
+          ...(lname ? { lname } : {}),
+        });
+      }
+    };
+    collect(c.mentions, "mentions");
+    collect(c.notified, "notified");
+  }
+
+  if (pending.length === 0) return;
+
+  const results = new Map<string, BusyLookupResult>();
+  await Promise.all(
+    [...byOwner].map(async ([owner, q]) => {
+      results.set(
+        owner,
+        await agentsBusyOn(env, owner, {
+          identities: [...q.identities],
+          roles: [...q.roles],
+          names: [...q.names],
+        }),
+      );
+    }),
+  );
+
+  const viewOf = new Map(views.map((v) => [v.id, v] as const));
+  for (const p of pending) {
+    const res = results.get(p.owner);
+    if (!res) continue;
+    let isBusy = false;
+    let since: number | undefined;
+    if (p.roleId && res.roles.has(p.roleId)) {
+      isBusy = true;
+      since = res.roles.get(p.roleId);
+    } else if (p.identityId && res.identities.has(p.identityId)) {
+      isBusy = true;
+      since = res.identities.get(p.identityId);
+    } else if (p.lname && res.names.has(p.lname)) {
+      isBusy = true;
+      since = res.names.get(p.lname);
+    }
+    if (!isBusy) continue;
+    const list = viewOf.get(p.commentId)?.[p.field];
+    const target = list?.find((t) => t.key === p.key);
+    if (target?.delivery !== "queued") continue;
+    target.busy = true;
+    if (since !== undefined && Number.isFinite(since)) {
+      target.busySince = new Date(since).toISOString();
+    }
   }
 }
 
@@ -868,7 +1293,10 @@ async function withPictures(
   );
   for (const c of comments) {
     const p: CommentPicture[] | undefined = by.get(c.id);
-    if (p?.length) c.pictures = p;
+    if (!p?.length) continue;
+    const optionIds = new Set(c.ask?.options.map((o) => o.picture?.pictureId));
+    const commentPictures = p.filter((pic) => !optionIds.has(pic.id));
+    if (commentPictures.length) c.pictures = commentPictures;
   }
 }
 
@@ -883,6 +1311,10 @@ function userIds(c: StoredComment, into: Set<string>): void {
   for (const p of c.ask.to) into.add(p.kind === "user" ? p.key : p.owner);
   if (c.ask.answer?.by.kind === "user") into.add(c.ask.answer.by.ref);
   if (c.ask.decider) into.add(c.ask.decider);
+  for (const move of c.ask.handoffs ?? []) {
+    into.add(move.from);
+    into.add(move.to);
+  }
   for (const p of c.ask.history ?? [])
     if (p.by.kind === "user") into.add(p.by.ref);
 }
@@ -904,6 +1336,7 @@ const roleOf = (
   viewer: CommentViewer,
 ): "decide" | "weigh" | undefined => {
   if (viewer.userId === null || viewer.agent !== undefined) return undefined;
+  if (ask.shape === "signoff") return undefined;
   if ((ask.decider ?? c.author.ref) === viewer.userId) return "decide";
   const risky = ask.options.some((o) => o.action);
   const asked = ask.to.some(
@@ -917,39 +1350,59 @@ const partyView = (
   p: StoredParty,
   viewer: CommentViewer,
   users: Ctx,
+  at: string,
 ): CommentAuthor =>
   p.kind === "user"
     ? authorView({ kind: "user", ref: p.key }, viewer, users)
-    : {
-        // A stored identity adds linked, product and animal (#1890); a party
-        // without one keeps this shape, with no `linked`.
-        ...identityFace({ ...p, name: currentName(p, users) }, viewer, users),
-        kind: "agent",
-        id: p.key,
-        name: agentName(
-          currentName(p, users),
-          users.users.get(p.owner),
-          viewer,
-          users.clash,
-        ),
-        for: forLine(users.users.get(p.owner), faceViewer(viewer), users.clash),
-        me: viewer.userId !== null && viewer.userId === p.owner,
-      };
+    : withRole(
+        {
+          // A stored identity adds linked, product and animal (#1890); a party
+          // without one keeps this shape, with no `linked`.
+          ...identityFace({ ...p, name: currentName(p, users) }, viewer, users),
+          kind: "agent",
+          id: p.key,
+          name: agentName(
+            currentName(p, users),
+            users.users.get(p.owner),
+            viewer,
+            users.clash,
+          ),
+          for: forLine(
+            users.users.get(p.owner),
+            faceViewer(viewer),
+            users.clash,
+          ),
+          me: viewer.userId !== null && viewer.userId === p.owner,
+        },
+        p.identity?.identityId,
+        p.owner,
+        viewer,
+        users,
+        at,
+      );
 
-/** The identity fields of a named agent, from its stored identity; none without one. */
+/** The identity fields of a named agent, from its stored identity (or role's current holder); none without one. */
 const identityFace = (
   p: {
+    key?: string;
     name: string;
     owner?: string;
     identity?: StoredIdentity;
   },
   viewer: CommentViewer,
   users: Ctx,
-): Pick<CommentAuthor, "linked" | "product" | "animal"> => {
-  if (!p.identity || !p.owner || outsider(viewer) || viewer.userId === null)
-    return {};
+): Pick<CommentAuthor, "linked" | "product" | "appKind" | "animal"> => {
+  if (!p.owner || outsider(viewer) || viewer.userId === null) return {};
+  const rf = roleFaceOf(p, users);
+  const id =
+    p.key && roleIdFromKey(p.key)
+      ? rf?.holderIdentityId && rf.holderKind
+        ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
+        : undefined
+      : p.identity;
+  if (!id) return {};
   const f = partyIdentityFace(
-    { name: p.name, owner: p.owner, identity: p.identity },
+    { name: p.name, owner: p.owner, identity: id },
     faceViewer(viewer),
     users.users.get(p.owner),
     users.clash,
@@ -957,6 +1410,7 @@ const identityFace = (
   return {
     linked: f.linked,
     ...(f.product ? { product: f.product } : {}),
+    ...(f.appKind ? { appKind: f.appKind } : {}),
     ...(f.animal ? { animal: f.animal } : {}),
   };
 };
@@ -972,36 +1426,23 @@ const agentName = (
     ? agentOwnedBy(owner, clash)
     : plainAgentName(bus);
 
-const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * A body with each "@<stored name>" of a mention swapped for the
- * name shown (one pass), whatever the case. An "@" inside a word, an email or
- * a URL is not a mention, and a longer name wins over its prefix. A name
- * with more letters after it is masked too, so no bus name stays visible.
- */
-export const maskBody = (body: string, pairs: [string, string][]): string => {
-  const changed = pairs.filter(([from, to]) => from !== to);
-  if (changed.length === 0) return body;
-  const re = new RegExp(
-    `(?<![\\p{L}\\p{N}_.+\\-/])(?:${changed
-      .map(([f]) => `@${escRe(f)}`)
-      .sort((x, y) => y.length - x.length)
-      .join("|")})`,
-    "giu",
+/** A named teammate settled a work choice. The reading agent is checked separately. */
+export function teammateWorkChoice(ask: StoredAsk, askerId: string): boolean {
+  const answer = ask.answer;
+  return !!(
+    ask.decider &&
+    ask.decider !== askerId &&
+    answer &&
+    answer.by.ref === ask.decider &&
+    isTyped(answer.by) &&
+    answer.ownWords === undefined &&
+    !ask.replacedBy &&
+    !ask.withdrawn &&
+    !ask.confirm &&
+    !ask.options.some((option) => option.action) &&
+    ask.options.some((option) => option.id === answer.optionId)
   );
-  const exact = new Map(changed.map(([f, t]) => [`@${f}`.toLowerCase(), t]));
-  return body.replace(re, (m) => {
-    const t =
-      exact.get(m.toLowerCase()) ??
-      changed.find(([f]) => new RegExp(`^@${escRe(f)}$`, "iu").test(m))?.[1];
-    return t === undefined ? m : `@${t}`;
-  });
-};
-
-/** A stored actor a person typed in the web app (#1797); an agent row or an old row is not. */
-const isTyped = (a: StoredActor): boolean =>
-  a.kind === "user" && a.typed === true && !a.agent;
+}
 
 /**
  * #2381: the decision this one changed: the decider's latest pick that is
@@ -1016,7 +1457,7 @@ const wasOf = (ask: StoredAsk): { was?: { optionId: string; at: string } } => {
   );
   for (let i = mine.length - 1; i >= 0; i--) {
     const p = mine[i] as StoredPick;
-    if (p.optionId !== ask.answer.optionId)
+    if (p.optionId !== (ask.answer.startedFromOptionId ?? ask.answer.optionId))
       return { was: { optionId: p.optionId, at: p.at } };
   }
   return {};
@@ -1032,10 +1473,78 @@ const deciderFields = (
 ) => {
   const who = ask.decider ?? c.author.ref;
   const role = roleOf(c, ask, viewer);
+  const moves = ask.handoffs ?? [];
+  const canPass =
+    role === "decide" &&
+    !viewer.readOnly &&
+    viewer.moderator &&
+    !outsider(viewer) &&
+    !ask.answer &&
+    !ask.closed &&
+    !ask.withdrawn &&
+    !ask.replacedBy &&
+    !ask.confirm &&
+    !ask.options.some((o) => o.action) &&
+    moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
+  const state = ask.shape ? signoffState(ask) : undefined;
+  const members = askMembers(ask, c.author.ref);
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
-    decider: authorView({ kind: "user", ref: who }, viewer, users),
-    ...(named ? { chosenBy: authorView(c.author, viewer, users) } : {}),
+    ...(ask.shape
+      ? {
+          shape: ask.shape,
+          signoffState: state,
+          canReask:
+            state === "split" &&
+            !ask.closed &&
+            !ask.replacedBy &&
+            !ask.withdrawn &&
+            viewer.interactive === true &&
+            viewer.moderator === true &&
+            !outsider(viewer) &&
+            c.author.ref === viewer.userId,
+          canSignOff:
+            !ask.closed &&
+            !ask.replacedBy &&
+            !ask.withdrawn &&
+            !viewer.readOnly &&
+            !outsider(viewer) &&
+            viewer.interactive === true &&
+            viewer.agent === undefined &&
+            ask.to.some((p) => p.key === viewer.userId),
+        }
+      : { decider: authorView({ kind: "user", ref: who }, viewer, users) }),
+    ...(role === "decide" &&
+    viewer.moderator &&
+    !viewer.readOnly &&
+    !outsider(viewer) &&
+    !ask.closed &&
+    !ask.replacedBy &&
+    !ask.withdrawn &&
+    ask.answer?.by.ref === who &&
+    mayExtendAnswer(ask)
+      ? { canAddToAnswer: true }
+      : {}),
+    ...(canPass
+      ? {
+          canPass: true,
+          ...(members.size >= ASK_TO_MAX ? { passWithin: [...members] } : {}),
+        }
+      : {}),
+    ...(moves.length
+      ? {
+          handoffs: moves.map((m) => ({
+            from: authorView({ kind: "user", ref: m.from }, viewer, users),
+            to: authorView({ kind: "user", ref: m.to }, viewer, users),
+            at: m.at,
+            ...(m.reason ? { reason: maskBody(m.reason, pairs) } : {}),
+            ...(m.takeBack ? { takeBack: true as const } : {}),
+          })),
+        }
+      : {}),
+    ...(named && !moves.length
+      ? { chosenBy: authorView(c.author, viewer, users, c.createdAt) }
+      : {}),
     ...(role ? { role } : {}),
     ...(named &&
     !ask.answer &&
@@ -1045,7 +1554,8 @@ const deciderFields = (
       ? { canTakeBack: true }
       : {}),
     picks: latestPicks(ask.history ?? []).map((p) => ({
-      by: authorView(p.by, viewer, users),
+      by: authorView(p.by, viewer, users, p.at),
+      ...(p.reason ? { reason: maskBody(p.reason, pairs) } : {}),
       ...(p.ownWords !== undefined
         ? { ownWords: { text: maskBody(p.ownWords, pairs) } }
         : { optionId: p.optionId }),
@@ -1073,6 +1583,7 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
+    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1085,6 +1596,14 @@ const maskHeld = (v: Comment): Comment => {
             })),
             recommended: undefined,
             picks: [],
+            handoffs: undefined,
+            passWithin: undefined,
+            canReask: undefined,
+            canSignOff: undefined,
+            shape: undefined,
+            signoffState: undefined,
+            canPass: undefined,
+            canAddToAnswer: undefined,
             answer: undefined,
           },
         }
@@ -1106,7 +1625,7 @@ const commentOfRaw = (
   viewer: CommentViewer,
   users: Ctx,
 ): Comment => {
-  const author = authorView(c.author, viewer, users);
+  const author = authorView(c.author, viewer, users, c.createdAt);
   const shown = (c.mentions ?? []).map((m) =>
     agentName(
       currentName(m, users),
@@ -1143,10 +1662,18 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
-    typed: isTyped(c.author),
+    ...(!c.deleted && c.recordedAt ? { recordedAt: c.recordedAt } : {}),
+    typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
-      : { edit: author.me, delete: author.me || viewer.moderator === true },
+      : {
+          edit:
+            !c.deleted &&
+            author.me &&
+            (!(viewer.userId && viewer.guest) ||
+              Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
+          delete: (!c.deleted && author.me) || viewer.moderator === true,
+        },
     ...(c.ask
       ? {
           ask: {
@@ -1166,7 +1693,7 @@ const commentOfRaw = (
                   },
                 }
               : {}),
-            to: c.ask.to.map((p) => partyView(p, viewer, users)),
+            to: c.ask.to.map((p) => partyView(p, viewer, users, c.createdAt)),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
             ...(c.ask.replaces ? { replaces: c.ask.replaces } : {}),
             ...(c.ask.replacedBy ? { replacedBy: c.ask.replacedBy } : {}),
@@ -1191,24 +1718,34 @@ const commentOfRaw = (
                           },
                         }
                       : { optionId: c.ask.answer.optionId }),
-                    by: authorView(c.ask.answer.by, viewer, users),
+                    by: authorView(
+                      c.ask.answer.by,
+                      viewer,
+                      users,
+                      c.ask.answer.at,
+                    ),
                     at: c.ask.answer.at,
                     typed: isTyped(c.ask.answer.by),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
+                        }
+                      : {}),
                     ...wasOf(c.ask),
                     ...(c.ask.answer.verified
                       ? { verified: c.ask.answer.verified }
                       : {}),
+                    ...(viewer.agent &&
+                    c.author.kind === "user" &&
+                    c.author.ref === viewer.userId &&
+                    askedByViewer(c, viewer) &&
+                    teammateWorkChoice(c.ask, c.author.ref)
+                      ? { workChoice: true as const }
+                      : {}),
                     // A replaced ask is never a yes: the newer ask is the question now (#2323).
                     // #2895: own words are never a yes, on any ask.
                     yes:
-                      c.ask.answer.ownWords === undefined &&
-                      !c.ask.replacedBy &&
-                      !c.ask.withdrawn &&
-                      viewer.userId !== null &&
-                      isTyped(c.ask.answer.by) &&
-                      c.ask.answer.by.ref === viewer.userId &&
-                      c.author.kind === "user" &&
-                      c.author.ref === viewer.userId &&
+                      personalPick(c, viewer.userId) &&
                       askedByViewer(c, viewer),
                   },
                 }
@@ -1247,9 +1784,12 @@ const commentOfRaw = (
       : {}),
     ...(c.people?.length
       ? {
-          people: c.people.map((id) =>
-            authorView({ kind: "user", ref: id }, viewer, users),
-          ),
+          people: c.people.map((id) => ({
+            ...authorView({ kind: "user", ref: id }, viewer, users),
+            ...(c.personLabels?.[id]
+              ? { mentionedAs: c.personLabels[id] }
+              : {}),
+          })),
         }
       : {}),
     // #2577: members only, by the same public name an author shows (never an email).
@@ -1298,8 +1838,13 @@ async function commentView(
     await ctxFor(env, ids, hasAgent(c), { comments: [c] }),
   );
   await fillReplacedTitles(env, [out], viewer);
-  await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
+  await withPictures(
+    env,
+    [out],
+    new Set(c.deleted || maskedFor(c, viewer) ? [c.id] : []),
+  );
   await withWaiting(env, viewer, [c], [out]);
+  await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
   return out;
 }
@@ -1311,7 +1856,54 @@ export type CommentsSince = {
   answeredSince?: string;
   mentionedSince?: string;
   compact?: boolean;
+  /** #3168: opaque cursor from an earlier list_comments; only threads changed after it. */
+  since?: string;
+  /** #3168: include the opaque cursor in the result (used by MCP list_comments). */
+  withCursor?: boolean;
 };
+
+const CURSOR_PREFIX = "c1.";
+const CURSOR_B64 = /^[A-Za-z0-9_-]{1,48}$/;
+const CURSOR_BODY = /^(0|[1-9][0-9]{0,14})\.(0|[1-9][0-9]{0,8})$/;
+const MAX_CURSOR_MS = 253_402_300_799_999; // 9999-12-31T23:59:59.999Z
+const BAD_CURSOR =
+  "That cursor is not one list_comments gave. Read without since to get a fresh one.";
+
+/**
+ * #3168: the opaque list_comments cursor: the artifact's newest change instant
+ * (epoch ms, 0 when there is none) and how many changes carry that instant.
+ * A `since` read returns threads changed after the instant, and the instant
+ * itself again only when more changes carry it than the cursor counted.
+ */
+export function encodeCommentCursor(latest: LatestActivity): string {
+  const parsed = latest.at ? Date.parse(latest.at) : 0;
+  const ms =
+    Number.isFinite(parsed) && parsed > 0
+      ? Math.min(Math.trunc(parsed), MAX_CURSOR_MS)
+      : 0;
+  const n = ms === 0 ? 0 : Math.max(0, Math.trunc(latest.n));
+  return (
+    CURSOR_PREFIX + Buffer.from(`${ms}.${n}`, "utf8").toString("base64url")
+  );
+}
+
+/** #3168: validates and decodes a list_comments cursor. */
+export function decodeCommentCursor(cursor: string): LatestActivity {
+  if (!cursor.startsWith(CURSOR_PREFIX))
+    throw new ApiError("bad_request", BAD_CURSOR);
+  const body = cursor.slice(CURSOR_PREFIX.length);
+  if (!CURSOR_B64.test(body)) throw new ApiError("bad_request", BAD_CURSOR);
+  const m = CURSOR_BODY.exec(Buffer.from(body, "base64url").toString("utf8"));
+  if (!m) throw new ApiError("bad_request", BAD_CURSOR);
+  const ms = Number(m[1]);
+  const n = Number(m[2]);
+  if (!Number.isSafeInteger(ms) || ms > MAX_CURSOR_MS)
+    throw new ApiError("bad_request", BAD_CURSOR);
+  const latest = { at: ms === 0 ? null : new Date(ms).toISOString(), n };
+  if (encodeCommentCursor(latest) !== cursor)
+    throw new ApiError("bad_request", BAD_CURSOR);
+  return latest;
+}
 
 const EXCERPT_MAX = 200;
 const after = (at: string, since: string): boolean =>
@@ -1332,13 +1924,19 @@ const askedByCaller = (c: StoredComment, viewer: CommentViewer): boolean => {
   return askedByViewer(c, viewer);
 };
 
-/** #2688: this comment @mentions the viewer: their agent (same identity; the same name when either has none), or them. */
-const mentionsCaller = (c: StoredComment, viewer: CommentViewer): boolean => {
+/** #2688: this comment @mentions the viewer: their agent (same identity, held role, or name when unlinked), or them. */
+const mentionsCaller = (
+  c: StoredComment,
+  viewer: CommentViewer,
+  callerRoleIds?: ReadonlySet<string>,
+): boolean => {
   if (viewer.userId === null) return false;
   const a = viewer.agent;
   if (!a) return c.people?.includes(viewer.userId) === true;
   return (c.mentions ?? []).some((m) => {
     if (m.owner !== viewer.userId) return false;
+    const roleId = roleIdFromKey(m.key);
+    if (roleId && callerRoleIds?.has(roleId)) return true;
     if (m.identity && a.identity)
       return m.identity.identityId === a.identity.identityId;
     // A mention stored before its agent was linked has no identity: same owner and name.
@@ -1359,7 +1957,71 @@ const mentionHit = (
   c: StoredComment,
   viewer: CommentViewer,
   since: string,
-): boolean => after(c.createdAt, since) && mentionsCaller(c, viewer);
+  callerRoleIds?: ReadonlySet<string>,
+): boolean =>
+  after(c.createdAt, since) && mentionsCaller(c, viewer, callerRoleIds);
+
+/**
+ * #3139: one thread, the one a comment notice names, so an agent never reads
+ * every thread on a busy page to answer one comment. With `commentId`, only
+ * that comment, the comment just before it and the thread's first comment
+ * (which holds an ask, if any). Masked for the viewer exactly like the full
+ * read (threadViews). `not_found` for an unknown thread or comment.
+ */
+export async function listThread(
+  env: Env,
+  artifactId: string,
+  viewer: CommentViewer,
+  threadId: string,
+  commentId?: string,
+  opts?: { withCursor?: boolean },
+): Promise<CommentList> {
+  // The one thread straight from the store, not the page's capped list, so a
+  // thread past the list's 500-thread or size budget is still found. The store
+  // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
+  // refuses more), so every stored comment is returned; truncated only if a
+  // row beyond that ever appears.
+  let full: StoredThread;
+  let latest: LatestActivity = { at: null, n: 0 };
+  try {
+    if (opts?.withCursor) {
+      const got = await call(() =>
+        stub(env, artifactId).commentsGetWithLatest(threadId),
+      );
+      full = got.thread;
+      latest = got.latest;
+    } else {
+      full = await call(() => stub(env, artifactId).commentsGet(threadId));
+    }
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "not_found")
+      throw new ApiError(
+        "not_found",
+        "No such thread on this artifact. Get threadId from list_comments.",
+      );
+    throw e;
+  }
+  const cap = COMMENTS_MAX_REPLIES + 1;
+  const truncated = full.comments.length > cap;
+  const t = truncated
+    ? { ...full, comments: full.comments.slice(0, cap) }
+    : full;
+  let kept = t;
+  if (commentId !== undefined) {
+    const at = t.comments.findIndex((c) => c.id === commentId);
+    if (at === -1)
+      throw new ApiError("not_found", "No such comment in this thread.");
+    const keep = new Set([0, Math.max(0, at - 1), at]);
+    kept = { ...t, comments: t.comments.filter((_, n) => keep.has(n)) };
+  }
+  const threads = await threadViews(env, artifactId, [kept], viewer);
+  return {
+    threads,
+    open: t.status === "open" ? 1 : 0,
+    truncated,
+    ...(opts?.withCursor ? { cursor: encodeCommentCursor(latest) } : {}),
+  };
+}
 
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
@@ -1367,6 +2029,13 @@ export async function listComments(
   artifactId: string,
   status: CommentStatus | "all",
   viewer: CommentViewer,
+  since?: {
+    since?: string;
+    withCursor?: boolean;
+    answeredSince?: never;
+    mentionedSince?: never;
+    compact?: never;
+  },
 ): Promise<CommentList>;
 /** #2688: with `compact`, a small list of the answers and mentions since. Without it, the threads that hold one. */
 export async function listComments(
@@ -1383,27 +2052,48 @@ export async function listComments(
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
+  const sinceIso =
+    since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
+  const withCursor = since?.withCursor === true || sinceIso !== undefined;
   // A full read repairs the asks index (#1623); never fails the read. The rows
   // are read first, so the threads are never older than the rows they are
-  // compared with.
-  const rows = status === "all" ? await askRows(env, artifactId) : null;
-  const r = await call(() => stub(env, artifactId).commentsList(status));
+  // compared with. Skip on a `since` delta read: partial threads are not the full set.
+  const fullRead = status === "all" && sinceIso === undefined;
+  const rows = fullRead ? await askRows(env, artifactId) : null;
+  const r = await call(() =>
+    stub(env, artifactId).commentsList(status, sinceIso),
+  );
   if (rows) await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
+  const cursor = withCursor ? { cursor: encodeCommentCursor(r.latest) } : {};
   const a = since?.answeredSince;
   const m = since?.mentionedSince;
   if (a === undefined && m === undefined)
     return {
-      threads: await threadViews(env, artifactId, r.threads, viewer),
+      threads:
+        r.threads.length === 0
+          ? []
+          : await threadViews(env, artifactId, r.threads, viewer),
       open: r.open,
       truncated: r.truncated,
+      ...cursor,
     };
+  let callerRoleIds: Set<string> | undefined;
+  if (m !== undefined && viewer.userId && viewer.agent?.identity) {
+    const face = (
+      await agentFacesOf(env, viewer.userId, [viewer.agent.identity.identityId])
+    ).get(viewer.agent.identity.identityId);
+    const held = (face?.intervals ?? [])
+      .filter((iv) => iv.until === null)
+      .map((iv) => iv.roleId);
+    if (held.length > 0) callerRoleIds = new Set(held);
+  }
   const hit = (c: StoredComment): boolean =>
     (a !== undefined && answeredHit(c, viewer, a)) ||
-    (m !== undefined && mentionHit(c, viewer, m));
+    (m !== undefined && mentionHit(c, viewer, m, callerRoleIds));
   const threads = r.threads.filter((t) => t.comments.some(hit));
   const views = await threadViews(env, artifactId, threads, viewer);
   if (!since?.compact)
-    return { threads: views, open: r.open, truncated: r.truncated };
+    return { threads: views, open: r.open, truncated: r.truncated, ...cursor };
   const answers: CompactAnswer[] = [];
   const mentions: CompactMention[] = [];
   // Every field comes from the view `v`, which is already masked for this
@@ -1419,6 +2109,10 @@ export async function listComments(
           threadId: t.id,
           commentId: c.id,
           question: v.ask.question,
+          ...(v.ask.shape ? { shape: v.ask.shape } : {}),
+          ...(ans.startedFromOptionId
+            ? { startedFromOptionId: ans.startedFromOptionId }
+            : {}),
           ...(ans.ownWords !== undefined
             ? { ownWords: ans.ownWords.text }
             : ans.optionId !== undefined
@@ -1432,8 +2126,9 @@ export async function listComments(
           at: ans.at,
           by: ans.by.name,
           yes: ans.yes === true,
+          ...(ans.workChoice ? { workChoice: true } : {}),
         });
-      if (m !== undefined && mentionHit(c, viewer, m))
+      if (m !== undefined && mentionHit(c, viewer, m, callerRoleIds))
         mentions.push({
           threadId: t.id,
           commentId: c.id,
@@ -1449,6 +2144,7 @@ export async function listComments(
     ...(a !== undefined ? { answers: answers.sort(byAt) } : {}),
     ...(m !== undefined ? { mentions: mentions.sort(byAt) } : {}),
     truncated: r.truncated,
+    ...cursor,
   };
 }
 
@@ -1487,6 +2183,8 @@ export async function askerFaces(
   env: Env,
   viewer: CommentViewer,
   actors: StoredActor[],
+  /** #3544: per-actor timestamps (ISO strings) so moved roles resolve to the role held when written. */
+  at?: ReadonlyArray<string | null | undefined>,
 ): Promise<CommentAuthor[]> {
   const ids = new Set<string>();
   for (const a of actors) if (a.kind === "user") ids.add(a.ref);
@@ -1496,7 +2194,7 @@ export async function askerFaces(
     actors.some((a) => a.agent),
     { comments: [], actors },
   );
-  return actors.map((a) => authorView(a, viewer, ctx));
+  return actors.map((a, i) => authorView(a, viewer, ctx, at?.[i]));
 }
 
 // ------------------------------------------------------------------- writes
@@ -1506,6 +2204,8 @@ export type Announce = {
   /** The artifact's current version, named in the notice. */
   version: number;
   ctx?: Pick<ExecutionContext, "waitUntil">;
+  /** #3565: user ids newly granted access by composer `sharePeople` in this write. */
+  shared?: ReadonlyMap<string, "commenter" | "viewer">;
 };
 
 /** Followers hear of a new comment (once, never the author's own agents); never throws. */
@@ -1555,16 +2255,24 @@ const emailPeople = (
         Promise.all([
           // #2512 S2: the same people, in their inbox (no email setting needed).
           recordCommentItems(env, { artifactId, threadId, comment, reply }),
-          emailCommentRecipients(env, { artifactId, threadId, comment, reply }),
+          emailCommentRecipients(env, {
+            artifactId,
+            threadId,
+            comment,
+            reply,
+            ...(after.shared ? { shared: after.shared } : {}),
+          }),
         ]),
       )
     : undefined;
 
-/** What a comment may carry besides its body (#1535). `ask` is for the MCP tool: no REST body takes it. */
+/** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
+  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
+  personLabels?: Record<string, string>;
   ask?: AskInput;
   /** #2508: pictures to attach (reserved with R.commentPictures): the caller's own, uploaded, unattached, on this artifact. */
   pictures?: CommentPictureRef[];
@@ -1575,6 +2283,11 @@ export type CommentExtras = {
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
   moderator?: boolean;
+  /** #3376 part 2: caller has "share" permission on the artifact. */
+  canShare?: boolean;
+  reaskSplit?: boolean;
+  /** #3376 part 2: interactive browser session may mention inside members who can't read the page yet (unnotified). */
+  allowUnsharedPeople?: boolean;
   /** Followers hear of the new comment (#682); absent: nobody is told. */
   after?: Announce;
   /** #2478: called with the comment as stored (its mention rows included), before the view is built. */
@@ -1587,8 +2300,6 @@ type Resolved = {
   extras: NewExtras | undefined;
   /** Every agent the comment reaches, once, with why (ask beats mention). */
   agents: { agent: RosterAgent; kind: CommentNoticeKind }[];
-  /** The agents to make follow: mentioned, resolved from the viewer's own running agents. */
-  follow: RosterAgent[];
   mentions: string[];
   /** #2770: the people @mentioned, resolved (each can read the artifact). */
   people?: string[];
@@ -1603,6 +2314,8 @@ type Resolved = {
   gate?: MentionGate;
   /** #2511: an ask on another artifact this comment's ask replaces; it is withdrawn once this one is posted. */
   crossReplace?: ReplacesRef;
+  /** #2536: optional same-page `[data-oa-ask="<key>"]` slot key requested on `ask.slot`. */
+  slot?: string;
 };
 
 /** The people whose agent an ask is held for: their rows in the asks index open only when they allow it. */
@@ -1644,11 +2357,30 @@ const participantOf = (a: RosterAgent): StoredParticipant => ({
  * member's other agents, so it does not join by commenting.
  */
 async function authorParticipant(
+  env: Env,
   artifactId: string,
   who: CommentWho,
 ): Promise<StoredParticipant[]> {
   const id = who.kind === "user" ? who.agent?.identity : undefined;
   if (who.kind !== "user" || !id) return [];
+  const face = (await agentFacesOf(env, who.id, [id.identityId])).get(
+    id.identityId,
+  );
+  const held = face?.intervals?.filter((r) => r.until === null) ?? [];
+  const role = held.find((r) => r.namespace === id.namespace) ?? held[0];
+  if (role) {
+    const address = { namespace: role.namespace, name: role.role };
+    if (!BusAddressSchema.safeParse(address).success) return [];
+    return [
+      {
+        kind: "agent",
+        key: await roleKey(artifactId, who.id, role.namespace, role.roleId),
+        name: role.role,
+        owner: who.id,
+        namespace: role.namespace,
+      },
+    ];
+  }
   const address = { namespace: id.namespace, name: id.name };
   if (!BusAddressSchema.safeParse(address).success) return [];
   return [
@@ -1678,12 +2410,17 @@ async function pagePublisher(
 ): Promise<RosterAgent | null> {
   const row = await stmt(
     env.DB,
-    "select agent_identity as identity, created_by as userId from versions where artifact_id = ? and version = ?",
+    "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
   )
     .bind(a.id, a.currentVersion)
-    .first<{ identity: string | null; userId: string }>();
+    .first<{ identity: string | null; userId: string; createdAt: number }>();
   if (!row?.identity) return null;
-  let id: { identityId?: unknown; namespace?: unknown; name?: unknown };
+  let id: {
+    identityId?: unknown;
+    namespace?: unknown;
+    name?: unknown;
+    kind?: unknown;
+  };
   try {
     id = JSON.parse(row.identity);
   } catch {
@@ -1703,13 +2440,141 @@ async function pagePublisher(
     !(await accessLevel(env, callerOf(user), a.id))
   )
     return null;
-  return {
-    key: await agentKey(a.id, row.userId, address.data),
-    name: address.data.name,
-    online: false,
-    userId: row.userId,
-    address: address.data,
-  };
+  const read = () =>
+    Promise.all([
+      busView(env, row.userId, { roles: true }),
+      typeof id.identityId === "string"
+        ? agentFacesOf(env, row.userId, [id.identityId])
+        : Promise.resolve(new Map<string, AgentFaceRow>()),
+    ]);
+  let [view, faces] = await read();
+  // #3610: a sleeping hub can miss the lookup's bound on its first read (that
+  // read wakes it). A miss is asked once more, so a cold hub never drops the
+  // page agent from the composer's chip or from the first note's notice. A
+  // gone agent misses twice and stays none.
+  if (
+    !view.read ||
+    (typeof id.identityId === "string" && !faces.has(id.identityId))
+  )
+    [view, faces] = await read();
+  if (!view.read) return null;
+  const face =
+    typeof id.identityId === "string" ? faces.get(id.identityId) : undefined;
+  const role = face?.intervals?.find(
+    (r) =>
+      r.since <= row.createdAt && (r.until === null || row.createdAt < r.until),
+  );
+  if (role && (!view.roles || view.roles.some((r) => r.id === role.roleId))) {
+    if (
+      who.kind === "user" &&
+      who.id === row.userId &&
+      who.agent?.identity &&
+      (await agentFacesOf(env, who.id, [who.agent.identity.identityId]))
+        .get(who.agent.identity.identityId)
+        ?.intervals?.some((r) => r.until === null && r.roleId === role.roleId)
+    )
+      return null;
+    const rf = (await roleFacesOf(env, row.userId, [role.roleId])).get(
+      role.roleId,
+    );
+    const roleName = rf?.name ?? role.role;
+    const holderId = rf
+      ? rf.holderIdentityId && rf.holderKind
+        ? { identityId: rf.holderIdentityId, kind: rf.holderKind }
+        : null
+      : role.until === null &&
+          typeof id.identityId === "string" &&
+          typeof id.kind === "string"
+        ? { identityId: id.identityId, kind: id.kind }
+        : null;
+    const roleAddr = { namespace: role.namespace, name: roleName };
+    if (BusAddressSchema.safeParse(roleAddr).success)
+      return {
+        key: await roleKey(a.id, row.userId, role.namespace, role.roleId),
+        name: roleName,
+        online: false,
+        userId: row.userId,
+        address: roleAddr,
+        ...(holderId ? linkedFields(holderId, false) : { linked: false }),
+      };
+  }
+  // #2610 / #3372: only offer or notify a publishing agent that still exists
+  // on its owner's bus (open on a connected or temporarily offline unrevoked
+  // machine). A closed, revoked, or absent session would drop immediately as
+  // "gone", and a different session that later took the same name must never
+  // inherit the publisher's threads.
+  if (typeof id.identityId === "string" && !face?.name) return null;
+  const targetName = (face?.name ?? address.data.name).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    let resolved: { identityId: string; kind: string } | null = null;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, row.userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+      resolved = at;
+    }
+    return {
+      key: await agentKey(a.id, row.userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId: row.userId,
+      address: liveAddr,
+      ...(resolved ? linkedFields(resolved, false) : { linked: false }),
+    };
+  }
+  return null;
+}
+
+/**
+ * #2610: the agent that published the page's current version, as GET
+ * R.artifact shows it to a member: its roster key and name, the person it
+ * acts for by public name, and whether it is the viewer's own. Null for a page
+ * a person published, an agent that is gone (see pagePublisher), or a viewer
+ * who may not wake it (outside member or owner's outside requests turned off).
+ * Never throws.
+ */
+export async function pageAgentFor(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  viewerId: string,
+): Promise<PageAgent | null> {
+  try {
+    const p = await pagePublisher(env, a, {
+      kind: "user",
+      id: viewerId,
+      typed: true,
+    });
+    if (!p) return null;
+    if (p.userId !== viewerId) {
+      if (await isOutsideMember(env, viewerId)) return null;
+      if (!(await agentRequestsOn(env, p.userId))) return null;
+    }
+    const owner = await getUser(env, p.userId);
+    return {
+      key: p.key,
+      name: p.name,
+      for: (owner && shownName(owner)) || "Member",
+      me: p.userId === viewerId,
+      ...(p.linked !== undefined ? { linked: p.linked } : {}),
+      ...(p.product ? { product: p.product } : {}),
+      ...(p.appKind ? { appKind: p.appKind } : {}),
+      ...(p.animal ? { animal: p.animal } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** The key of a roster agent (comment-agents.ts agentKey). */
@@ -1732,9 +2597,8 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: undefined,
+    extras: x.recordDecision ? { recordDecision: true } : undefined,
     agents: [],
-    follow: [],
     mentions: [],
     mentionKind: "mention",
     participants: [],
@@ -1748,11 +2612,26 @@ async function resolveExtras(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
     );
-  // An ask notifies agents too: the same rule as mentions.
-  if ((wantsTargets || x.ask) && !opts.moderator)
+  // Asks stay owner/editor only; mentions are open to signed-in members who can comment (#3376).
+  if (x.ask && !opts.moderator)
     throw new ApiError(
       "forbidden",
-      "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
+      "Only the owner and editors can ask. Drop it, or post a plain comment.",
+    );
+  if (wantsTargets && who.kind !== "user")
+    throw new ApiError(
+      "forbidden",
+      "Only signed-in members can mention. Drop it, or post a plain comment.",
+    );
+  if (
+    wantsTargets &&
+    !opts.moderator &&
+    who.kind === "user" &&
+    ((await isGuestMember(env, who.id)) || (await isOutsideMember(env, who.id)))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only team members can mention here. Drop it, or post a plain comment.",
     );
   if (x.ask && who.kind !== "user")
     throw new ApiError("forbidden", "Log in to ask a question");
@@ -1760,6 +2639,7 @@ async function resolveExtras(
   if (parsed && !parsed.success)
     throw new ApiError("bad_request", "Invalid ask", parsed.error.issues);
   const askIn = parsed?.success ? parsed.data : undefined;
+  if (askIn?.slot) await assertSlotAvailable(env, artifactId, askIn.slot);
   const viewerId = who.kind === "user" ? who.id : null;
   const roster = await agentRoster(env, artifactId, viewerId, false);
   // The viewer's own running agents (#1535) are keyed by a hash of their
@@ -1774,15 +2654,17 @@ async function resolveExtras(
   // sits in the DO write, so moving it ahead of this read is not a small change.
   // Only the viewer's own agents, never another member's.
   let own: Promise<RosterAgent[]> | undefined;
-  /** Keys resolved from the viewer's own running agents: not in the follows. */
-  const viaOwn = new Set<string>();
+  let roles: Promise<RosterAgent[]> | undefined;
   const find = async (key: string): Promise<RosterAgent | undefined> => {
     const a = roster.find((r) => r.key === key);
-    if (a || !viewerId || !AGENT_KEY.test(key)) return a;
+    if (a || !viewerId) return a;
+    if (roleIdFromKey(key)) {
+      roles ??= agentRoster(env, artifactId, viewerId, true, true);
+      return (await roles).find((r) => r.key === key);
+    }
+    if (!AGENT_KEY.test(key)) return;
     own ??= viewerRosterAgents(env, artifactId, viewerId);
-    const found = (await own).find((r) => r.key === key);
-    if (found) viaOwn.add(key);
-    return found;
+    return (await own).find((r) => r.key === key);
   };
   const agentOf = async (key: string): Promise<RosterAgent> => {
     const a = await find(key);
@@ -1797,6 +2679,8 @@ async function resolveExtras(
   // anyone else (unknown, removed, no access) is the same refusal, so the
   // answer never says whether they exist.
   const people: string[] = [];
+  const unsharedPeople: string[] = [];
+  let personLabels = x.personLabels;
   if (wantsPeople) {
     if (
       viewerId &&
@@ -1809,13 +2693,27 @@ async function resolveExtras(
       );
     for (const id of new Set(x.people)) {
       const user = isId(id) ? await getUser(env, id) : null;
-      if (
-        !user ||
-        (user.status ?? "active") !== "active" ||
-        !(await accessLevel(env, callerOf(user), artifactId))
-      )
-        throw unknownKey(id);
+      if (!user || (user.status ?? "active") !== "active") throw unknownKey(id);
+      const canRead = Boolean(
+        await accessLevel(env, callerOf(user), artifactId),
+      );
+      if (!canRead) {
+        if (!opts.allowUnsharedPeople || isOutsideUser(env, user))
+          throw unknownKey(id);
+        unsharedPeople.push(user.id);
+      }
       people.push(user.id);
+    }
+    if (!personLabels) {
+      const { results } = await stmt(
+        env.DB,
+        "select id, handle from users where id in (select value from json_each(?)) and handle is not null",
+      )
+        .bind(JSON.stringify(people))
+        .all<{ id: string; handle: string }>();
+      personLabels = Object.fromEntries(
+        results.map((row) => [row.id, row.handle]),
+      );
     }
   }
   let ask: NewExtras["ask"];
@@ -1827,6 +2725,8 @@ async function resolveExtras(
       if (to.some((p) => p.key === key)) continue;
       const a = await find(key);
       if (a) {
+        if (askIn.shape)
+          throw new ApiError("bad_request", "Name people for a sign-off");
         to.push(storedAgent(a));
         asked.push(a);
         continue;
@@ -1838,6 +2738,11 @@ async function resolveExtras(
       if (!user || !(await accessLevel(env, callerOf(user), artifactId)))
         throw unknownKey(key);
       if (to.some((p) => p.key === user.id)) continue;
+      if (
+        askIn.shape &&
+        (isGuestRole(user.role) || capsReads(capOfCaller(callerOf(user))))
+      )
+        throw new ApiError("bad_request", "Guests cannot sign off");
       to.push({ kind: "user", key: user.id });
     }
     // #2381: who decides. Default: the asker's own user (nothing stored). Naming
@@ -1856,7 +2761,7 @@ async function resolveExtras(
       const dk = deciderKey ?? "";
       const du = isId(dk) ? await getUser(env, dk) : null;
       const dl = du ? await accessLevel(env, callerOf(du), artifactId) : null;
-      if (!du || !dl || !meetsLevel(dl.level, "editor"))
+      if (!du || !eligibleDecider(du, dl?.level))
         throw new ApiError(
           "bad_request",
           "A decider must be a member who can edit this page",
@@ -1883,8 +2788,11 @@ async function resolveExtras(
       );
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
+      ...(askIn.shape ? { shape: askIn.shape } : {}),
       question: askIn.question,
-      options: askIn.options,
+      options: askIn.options.sort(
+        (a, b) => Number(!!b.picture) - Number(!!a.picture),
+      ),
       ...(askIn.recommended ? { recommended: askIn.recommended } : {}),
       to,
       ...(decider ? { decider } : {}),
@@ -1921,6 +2829,12 @@ async function resolveExtras(
       "Only the owner and editors can mention or ask. Drop it, or post a plain comment.",
     );
   if (others.length > 0) {
+    // #3376: other people's agents stay owner and editor only.
+    if (!opts.moderator)
+      throw new ApiError(
+        "forbidden",
+        "Only the owner and editors can mention other people's agents.",
+      );
     // 1: an outside member names only their own agents.
     if (viewerId && (await isOutsideMember(env, viewerId)))
       throw new ApiError("forbidden", OWN_AGENTS_ONLY);
@@ -1959,13 +2873,22 @@ async function resolveExtras(
       if (!wake) agents.delete(e.agent.key);
     }
   }
-  // A mention makes an agent follow (#1535); an ask alone does
-  // not. Only one the follows did not hold: another member's unfollow is never undone.
-  const toFollow = mentioned.filter((x) => viaOwn.has(x.key));
+  if (!notice && unsharedPeople.length > 0 && !opts.canShare) {
+    const faces = await askerFaces(
+      env,
+      { userId: viewerId, short: null, guest: false },
+      unsharedPeople.map((ref) => ({ kind: "user", ref })),
+    );
+    const names = faces.map((f) => f.name).join(", ");
+    notice = `${names} can't see this page. Ask the owner to share it.`;
+  }
+  // #3164: a mention no longer creates a page follow; later replies reach the
+  // mentioned agent through thread_reply participants (#1900).
   return {
-    follow: [...new Map(toFollow.map((x) => [x.key, x])).values()],
     extras: {
+      ...none.extras,
       ...(ask ? { ask } : {}),
+      ...(opts.reaskSplit ? { reaskSplit: true } : {}),
       ...(mentioned.length
         ? { mentions: mentioned.map((m) => storedAgent(m)) }
         : {}),
@@ -1977,7 +2900,7 @@ async function resolveExtras(
               .map((a) => storedAgent(a)),
           }
         : {}),
-      ...(people.length ? { people } : {}),
+      ...(people.length ? { people, personLabels, unsharedPeople } : {}),
       ...(held.length ? { held } : {}),
     },
     held,
@@ -1993,6 +2916,7 @@ async function resolveExtras(
     ...(notice ? { notice } : {}),
     ...(gate ? { gate } : {}),
     ...(crossReplace ? { crossReplace } : {}),
+    ...(askIn?.slot ? { slot: askIn.slot } : {}),
   };
 }
 
@@ -2005,22 +2929,6 @@ const stateOf = (out: DeliveryState): "delivered" | "queued" | "gone" =>
 
 /** The most a comment POST waits, in total, for its notices to reach their hubs. */
 export const NOTICE_BUDGET_MS = 2500;
-
-/** The mentioned agent follows the artifact; never throws (a follow_limit or a lapsed member is logged). */
-async function followMentioned(
-  env: Env,
-  artifactId: string,
-  agent: RosterAgent,
-): Promise<void> {
-  try {
-    await follow(env, agent.userId, agent.address, artifactId);
-  } catch (e) {
-    logInfo("comment_mention_follow_failed", {
-      artifactId,
-      code: e instanceof ApiError ? e.code : "error",
-    });
-  }
-}
 
 /** #2577: a person's typed comment going to another person's agent from their list is remembered for "Who asked what". Best effort. */
 const listedFrom = (
@@ -2053,37 +2961,32 @@ async function deliver(
     timer = setTimeout(() => res("dropped"), NOTICE_BUDGET_MS);
   });
   try {
-    // A mentioned agent of the viewer's that did not follow now
-    // follows (#1535), beside the notice and under the same budget. Best
-    // effort: a failure is logged and changes neither the notice nor the comment.
-    const follows = r.follow.map((agent) =>
-      Promise.race([followMentioned(env, a.id, agent), late]),
-    );
-    const [outs] = await Promise.all([
-      Promise.all(
-        r.agents.map(({ agent, kind }) =>
-          Promise.all([
-            Promise.race([
-              notifyAgent(
-                env,
-                a.id,
-                version,
-                threadId,
-                c.id,
-                kind,
-                agent,
-                // Only a comment a person typed, to an agent of that same person.
-                isTyped(c.author) && c.author.ref === agent.userId,
-              ),
-              late,
-            ]),
-            // Never delays delivery: the record is raced against `late` (best effort).
-            Promise.race([listedFrom(env, a.id, c, agent), late]),
-          ]).then(([o]) => o),
-        ),
+    const outs = await Promise.all(
+      r.agents.map(({ agent, kind }) =>
+        Promise.all([
+          Promise.race([
+            notifyAgent(
+              env,
+              a.id,
+              version,
+              threadId,
+              c.id,
+              kind,
+              agent,
+              // Only a comment a person typed, to an agent of that same person.
+              !c.recordedAt &&
+                isTyped(c.author) &&
+                c.author.ref === agent.userId,
+              c.body,
+              askPictureSummary(c.ask),
+            ),
+            late,
+          ]),
+          // Never delays delivery: the record is raced against `late` (best effort).
+          Promise.race([listedFrom(env, a.id, c, agent), late]),
+        ]).then(([o]) => o),
       ),
-      Promise.all(follows),
-    ]);
+    );
     r.agents.forEach(({ agent }, i) => {
       outcome.set(agent.key, outs[i] ?? "dropped");
     });
@@ -2167,7 +3070,9 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   const found = await Promise.all(
     keys.map((k) => {
       const a = byKey.get(k) as { userId: string; address: BusAddress };
-      return agentIdentityOf(env, a.userId, a.address);
+      return roleIdFromKey(k)
+        ? null
+        : agentIdentityOf(env, a.userId, a.address);
     }),
   );
   const ids = new Map(keys.map((k, i) => [k, found[i]]));
@@ -2204,13 +3109,38 @@ async function withIdentities(env: Env, r: Resolved): Promise<Resolved> {
   };
 }
 
+function claimCommentPictures(
+  env: Env,
+  artifactId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  pictures: CommentPictureRef[],
+  ask?: { options: AskOption[]; confirm?: "passkey" },
+) {
+  const options =
+    ask?.options.flatMap((o) => (o.picture ? [o.picture] : [])) ?? [];
+  if (!pictures.length && !options.length) return null;
+  if (who.kind !== "user" || viewer.guest)
+    throw new ApiError("forbidden", "Log in as a member to add pictures");
+  if (options.length && ask?.confirm)
+    throw new ApiError(
+      "bad_request",
+      "A passkey ask cannot carry option pictures",
+    );
+  return claimPictures(env, artifactId, who.id, pictures, options);
+}
+
 /** A new thread: `raw` is the anchor as posted, `body` the first comment. 201 Thread. */
 async function addThreadInner(
   env: Env,
   a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
   who: CommentWho,
   viewer: CommentViewer,
-  raw: { anchor: unknown; body: unknown } & CommentExtras,
+  raw: {
+    anchor: unknown;
+    body: unknown;
+    notifyPageAgent?: boolean;
+  } & CommentExtras,
   opts: ExtrasOpts = {},
 ): Promise<Thread> {
   const pics = raw.pictures ?? [];
@@ -2237,7 +3167,8 @@ async function addThreadInner(
   if (!taken) await take();
   const page0 =
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.
-    anchor.kind === "note" &&
+    // #2610: a note, a comment on selected text and a pin alike, unless the chip was removed.
+    raw.notifyPageAgent !== false &&
     body !== "" &&
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
@@ -2296,14 +3227,18 @@ async function addThreadInner(
           },
         ]
       : []),
-    ...(await authorParticipant(a.id, who)),
+    ...(await authorParticipant(env, a.id, who)),
   ];
   // #2508: the pictures are claimed (yours, uploaded, unused, this page)
   // before the comment is written, and given back if it never is.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, a.id, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    a.id,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
     t = await call(() =>
@@ -2324,6 +3259,34 @@ async function addThreadInner(
     throw e;
   }
   const root = t.comments[0];
+  if (root?.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId: a.id,
+        key: r.slot,
+        threadId: t.id,
+        commentId: root.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, a.id)
+        .commentsDelete({
+          threadId: t.id,
+          commentId: root.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId: a.id,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
+  }
   if (claim) {
     if (root) await bindPictures(env, claim.holder, t.id, root.id);
     else await releasePictures(env, claim.holder);
@@ -2338,13 +3301,15 @@ async function addThreadInner(
       t.id,
       root.id,
       root.ask.to,
-      root.ask.decider ?? root.author.ref,
+      root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
       askInfo(root),
       heldAskOwners(r.held),
     );
   // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
-  if (root?.ask?.replaces)
+  if (root?.ask?.replaces) {
     await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
+    invalidateAskSlotsCache(a.id);
+  }
   let crossNotice: string | undefined;
   if (root?.ask && r.crossReplace)
     crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
@@ -2379,34 +3344,70 @@ export async function askingAddress(
   artifactId: string,
   threadId: string,
   author: StoredActor,
+  /** #3132: when the ask was posted (ISO): a moved role takes only asks posted while it was held. */
+  askedAt?: string,
 ): Promise<AskerAddress | null> {
   const id = author.kind === "user" ? author.agent?.identity : undefined;
   if (author.kind !== "user" || !id) return null;
   const rows = await call(() =>
     stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
   );
-  const row = rows
-    .flatMap(([, ps]) => ps)
-    .find(
-      (p) => p.owner === author.ref && p.identity?.identityId === id.identityId,
-    );
-  if (!row) return null;
+  const participants = rows.flatMap(([, ps]) => ps);
+  const direct = participants.find(
+    (p) => p.owner === author.ref && p.identity?.identityId === id.identityId,
+  );
   // Fail closed: a fresh, uncached read of the owner's own hub must give the
-  // identity's current name, and that name must still be this identity's. A
-  // miss, a timeout, an error or another agent holding the name sends nothing.
+  // identity's current name (or the role it held when posting this ask), and a
+  // miss, timeout, error or another agent holding the name sends nothing.
   const none = (reason: string): null => {
     logInfo("ask_asker_unresolved", { artifactId, threadId, reason });
     return null;
   };
-  const current = (await agentNamesOf(env, row.owner, [id.identityId])).get(
+  const origin = askedAt ? Date.parse(askedAt) : Number.NaN;
+  const originAt = Number.isFinite(origin) ? { originAt: origin } : {};
+  const face = (await agentFacesOf(env, author.ref, [id.identityId])).get(
     id.identityId,
   );
-  if (!current) return none("no_current_name");
-  const address = { namespace: row.namespace, name: current };
+  if (!direct) {
+    const time = Number.isFinite(origin) ? origin : Date.now();
+    const interval = face?.intervals?.find(
+      (r) => r.since <= time && (r.until === null || time < r.until),
+    );
+    if (!interval) return null;
+    const rKey = await roleKey(
+      artifactId,
+      author.ref,
+      interval.namespace,
+      interval.roleId,
+    );
+    const roleRow = participants.find(
+      (p) => p.owner === author.ref && p.key === rKey,
+    );
+    if (!roleRow) return null;
+    const address = { namespace: roleRow.namespace, name: interval.role };
+    if (!BusAddressSchema.safeParse(address).success)
+      return none("bad_address");
+    return { ...address, roleId: interval.roleId, ...originAt };
+  }
+  const current = face?.name;
+  if (!current) {
+    // #3132: the session is gone from its hub. If it handed its role on and
+    // posted this ask while it held it, the role's live holder is the asker
+    // now, as the hub answers it (roleForward); otherwise nothing is sent.
+    const holder = await roleHolderFor(
+      env,
+      direct.owner,
+      id.identityId,
+      Number.isFinite(origin) ? origin : Date.now(),
+    );
+    if (!holder) return none("no_current_name");
+    return { ...holder, ...originAt };
+  }
+  const address = { namespace: direct.namespace, name: current };
   if (!BusAddressSchema.safeParse(address).success) return none("bad_address");
-  const at = await agentIdentityOf(env, row.owner, address);
+  const at = await agentIdentityOf(env, direct.owner, address);
   if (at?.identityId !== id.identityId) return none("name_not_theirs");
-  return { ...address, identityId: id.identityId };
+  return { ...address, identityId: id.identityId, ...originAt };
 }
 
 /** #2733: lets go of the holds a reply took up front; retried once. False when it failed (they stay held: masked, undelivered). Logs a fixed event, no content. Never throws. */
@@ -2470,6 +3471,14 @@ async function threadReply(
       }),
     );
     if (due.length === 0) return c;
+    // Include explicitly mentioned/held roles (excluded from `due` above) so a
+    // legacy session row for the same role does not send a duplicate reply notice.
+    const roleScope: StoredParticipant[] = [
+      ...due,
+      ...r.agents.map((x) => participantOf(x.agent)),
+      ...(r.held ?? []).map((h) => ({ kind: "agent" as const, ...h.agent })),
+    ];
+    const lctx = await legacyRoleCtx(env, roleScope);
     const reached: RosterAgent[] = [];
     const heldNow: { agent: HeldAgent; way: string }[] = [];
     const users = new Map<string, boolean>();
@@ -2478,6 +3487,7 @@ async function threadReply(
     let senderGate: MentionGate | undefined;
     let outside: boolean | undefined;
     for (const p of due) {
+      if (shadowedByRole(p, roleScope, lctx)) continue;
       if (p.owner !== c.author.ref) {
         if (!typed) continue;
         // Another person's agent: not for an outside member, and under the mention limits.
@@ -2528,6 +3538,10 @@ async function threadReply(
           online: false,
           userId: p.owner,
           address: { namespace: p.namespace, name: p.name },
+          // #3132: a moved role takes only threads joined while it was held.
+          ...(p.joinedAt && Number.isFinite(Date.parse(p.joinedAt))
+            ? { originAt: Date.parse(p.joinedAt) }
+            : {}),
         });
     }
     heldHere = heldNow;
@@ -2582,7 +3596,11 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                isTyped(c.author) && c.author.ref === agent.userId,
+                !c.recordedAt &&
+                  isTyped(c.author) &&
+                  c.author.ref === agent.userId,
+                c.body,
+                askPictureSummary(c.ask),
               ),
               late,
             ]),
@@ -2673,13 +3691,32 @@ async function addReplyInner(
       "bad_request",
       "A comment that mentions an agent needs text",
     );
-  const [me] = await authorParticipant(artifactId, who);
+  const [me] = await authorParticipant(env, artifactId, who);
   const participants = [...r.participants, ...(me ? [me] : [])];
+  // #3335: when a role holder answers an earlier session-keyed request (#2577),
+  // carry its session roster key so askedByOf still verifies the original target.
+  let sessionKey: string | undefined;
+  if (
+    me &&
+    extras.requestCommentId &&
+    roleIdFromKey(me.key) &&
+    who.kind === "user" &&
+    who.agent?.identity
+  ) {
+    const id = who.agent.identity;
+    const addr = { namespace: id.namespace, name: id.name };
+    if (BusAddressSchema.safeParse(addr).success)
+      sessionKey = await agentKey(artifactId, who.id, addr);
+  }
   // #2508: claimed before the write, given back if it never happens.
-  const claim =
-    pics.length > 0 && who.kind === "user"
-      ? await claimPictures(env, artifactId, who.id, pics)
-      : null;
+  const claim = await claimCommentPictures(
+    env,
+    artifactId,
+    who,
+    viewer,
+    pics,
+    r.extras?.ask,
+  );
   let c: StoredComment;
   try {
     c = await call(() =>
@@ -2693,13 +3730,47 @@ async function addReplyInner(
         ...(participants.length ? { participants } : {}),
         // #2577: proved in the DO write (askedByOf); a reply with no verified agent carries none.
         ...(me && extras.requestCommentId
-          ? { request: { commentId: extras.requestCommentId, key: me.key } }
+          ? {
+              request: {
+                commentId: extras.requestCommentId,
+                key: me.key,
+                ...(sessionKey ? { sessionKey } : {}),
+              },
+            }
           : {}),
       }),
     );
   } catch (e) {
     if (claim) await releasePictures(env, claim.holder);
     throw e;
+  }
+  if (c.ask && r.slot && who.kind === "user") {
+    try {
+      await insertOwnAskSlot(env, {
+        artifactId,
+        key: r.slot,
+        threadId,
+        commentId: c.id,
+        placedBy: who.id,
+        placedAgent: who.agent?.name ?? null,
+      });
+    } catch (e) {
+      if (claim) await releasePictures(env, claim.holder);
+      await stub(env, artifactId)
+        .commentsDelete({
+          threadId,
+          commentId: c.id,
+          by: null,
+          moderator: true,
+        })
+        .catch((err) =>
+          logWarn("ask_slot_rollback_failed", err, {
+            artifactId,
+            slot: r.slot,
+          }),
+        );
+      throw e;
+    }
   }
   if (claim) await bindPictures(env, claim.holder, threadId, c.id);
   opts.written?.(c);
@@ -2712,12 +3783,14 @@ async function addReplyInner(
       threadId,
       c.id,
       c.ask.to,
-      c.ask.decider ?? c.author.ref,
+      c.ask.shape ? undefined : (c.ask.decider ?? c.author.ref),
       askInfo(c),
       heldAskOwners(r.held),
     );
-  if (c.ask?.replaces)
+  if (c.ask?.replaces) {
     await indexDeleted(env, artifactId, threadId, c.ask.replaces, false);
+    invalidateAskSlotsCache(artifactId);
+  }
   if (c.ask && r.crossReplace) {
     const n = await finishCrossReplace(env, who, viewer, r.crossReplace, {
       artifactId,
@@ -2806,12 +3879,13 @@ export async function answerAsk(
   who: CommentWho,
   viewer: CommentViewer,
   /** An option id, or `{ ownWords }` (#2895: "Something else", already trimmed and length-checked). */
-  pick: string | { ownWords: string },
+  pick: string | { ownWords: string; addToAnswer?: string },
   /** The artifact's current version and the request's ctx: the asker's agents hear of the answer (#1535), after the response. */
   after: Announce | undefined,
   _pick: PickAuth,
   /** #2381: the caller may edit the page (the decider must), and is a guest-role member. */
   caps: { canDecide: boolean; guest: boolean },
+  reason?: string,
 ): Promise<Comment> {
   const ownWords = typeof pick === "string" ? undefined : pick.ownWords;
   const optionId = typeof pick === "string" ? pick : "";
@@ -2851,8 +3925,12 @@ export async function answerAsk(
       commentId,
       by: actorOf(who),
       optionId,
+      ...(typeof pick !== "string" && pick.addToAnswer
+        ? { addToAnswer: pick.addToAnswer }
+        : {}),
       ...(ownWords !== undefined ? { ownWords } : {}),
       rate: rateKeyOf(who),
+      ...(reason ? { reason } : {}),
       canDecide: caps.canDecide,
       guest: caps.guest,
     }),
@@ -2924,6 +4002,7 @@ export async function answerAsk(
   if (decided) await indexAnswered(env, artifactId, commentId);
   else if (who.kind === "user")
     await indexWeighed(env, artifactId, commentId, who.id);
+  invalidateAskSlotsCache(artifactId);
   // #2478: the owner's own typed answer on an ask one of their own agents posted.
   if (
     !unchanged &&
@@ -2939,22 +4018,26 @@ export async function answerAsk(
       await noteMemberFirst(env, who.id, "first_ask_answered", after?.ctx);
   // The answer is stored: the asker's following agents hear of it, in the
   // background, and a failure never fails the answer (inBackground catches).
-  if (after && !unchanged && c.author.kind === "user")
+  if (
+    after &&
+    !unchanged &&
+    c.author.kind === "user" &&
+    (decided || (!ask.shape && !stored))
+  )
     await inBackground(
       after.ctx,
-      notifyAnswered(
+      notifyAskPick(
         env,
         artifactId,
         Math.max(1, after.version),
         threadId,
         commentId,
         c.author.ref,
-        await askingAddress(env, artifactId, threadId, c.author),
-        // Only an answer the asker picked themselves in the web app.
-        decided &&
-          c.ask?.answer !== undefined &&
-          isTyped(c.ask.answer.by) &&
-          c.ask.answer.by.ref === c.author.ref,
+        await askingAddress(env, artifactId, threadId, c.author, c.createdAt),
+        !ask.shape &&
+          who.kind === "user" &&
+          who.id === c.author.ref &&
+          isTyped(actorOf(who)),
         undefined,
         // #2895: their own words ride along, only when they are their own user's.
         decided &&
@@ -2962,10 +4045,181 @@ export async function answerAsk(
           c.ask?.answer !== undefined &&
           isTyped(c.ask.answer.by) &&
           c.ask.answer.by.ref === c.author.ref
-          ? ownWords
+          ? c.ask.answer.ownWords
           : undefined,
+        decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
+        askPictureSummary(c.ask),
+        !decided
+          ? "weighed_in"
+          : ask.shape === "signoff"
+            ? "signed_off"
+            : "answered",
       ),
     );
+  return commentView(env, c, viewer);
+}
+
+async function tellAskerOfPass(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  c: StoredComment,
+  version: number,
+  decider: string,
+) {
+  const agent = await askingAddress(
+    env,
+    artifactId,
+    threadId,
+    c.author,
+    c.createdAt,
+  );
+  await notifyAskPassed(
+    env,
+    artifactId,
+    version,
+    threadId,
+    c.id,
+    c.author.ref,
+    agent,
+    decider,
+    c.ask?.handoffs?.length ?? 0,
+  );
+}
+
+export function eligibleDecider(
+  person: Member,
+  level: AccessLevel | undefined,
+): boolean {
+  return (
+    !isGuestRole(person.role) &&
+    !capsReads(capOfCaller(callerOf(person))) &&
+    !!level &&
+    meetsLevel(level, "editor")
+  );
+}
+
+export async function reaskSplit(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  decider: string,
+  after: Announce,
+) {
+  const { ask, author } = await storedAsk(env, artifactId, threadId, commentId);
+  if (
+    !viewer.interactive ||
+    !viewer.moderator ||
+    outsider(viewer) ||
+    who.kind !== "user" ||
+    who.id !== author ||
+    who.agent
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only the person who asked can close this sign-off",
+    );
+  if (
+    ask.shape !== "signoff" ||
+    ask.closed ||
+    ask.withdrawn ||
+    ask.replacedBy ||
+    signoffState(ask) !== "split"
+  )
+    throw new ApiError("conflict", "Only an open split can be re-asked");
+  const member = await getUser(env, decider);
+  const targetLevel =
+    member && (await accessLevel(env, callerOf(member), artifactId));
+  if (!member || !eligibleDecider(member, targetLevel?.level))
+    throw new ApiError("bad_request", "Choose a member who can edit this page");
+  return addReply(
+    env,
+    artifactId,
+    threadId,
+    who,
+    viewer,
+    ask.question,
+    {
+      ask: {
+        question: ask.question,
+        options: ask.options,
+        to: [{ key: decider }],
+        decider: { key: decider },
+        replaces: commentId,
+      },
+    },
+    { moderator: true, reaskSplit: true, after },
+  );
+}
+
+export async function passAsk(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  body: PassAskBody,
+  after: Announce,
+) {
+  if (
+    who.kind !== "user" ||
+    who.agent ||
+    !who.typed ||
+    !viewer.moderator ||
+    outsider(viewer) ||
+    (await guestWho(env, who))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Only the decider can pass this ask in the web app",
+    );
+  const before = await storedAsk(env, artifactId, threadId, commentId);
+  if (deciderOf(before.ask, before.author) !== who.id)
+    throw new ApiError(
+      "forbidden",
+      "Only the current decider can pass this ask",
+    );
+  const target = await getUser(env, body.passTo);
+  const level =
+    target && (await accessLevel(env, callerOf(target), artifactId));
+  if (!target || !eligibleDecider(target, level?.level))
+    throw new ApiError(
+      "bad_request",
+      "Choose a team member who can edit this page",
+    );
+  const c = await call(() =>
+    stub(env, artifactId).commentsPass({
+      ...body,
+      threadId,
+      commentId,
+      by: actorOf(who),
+      rate: rateKeyOf(who),
+    }),
+  );
+  if (c.ask) {
+    const held = new Set(
+      (c.held ?? []).filter((h) => h.state === "held").map((h) => h.owner),
+    );
+    await indexAsk(
+      env,
+      artifactId,
+      threadId,
+      commentId,
+      [],
+      target.id,
+      askInfo(c),
+      held,
+    );
+    await inBackground(
+      after.ctx,
+      tellAskerOfPass(env, artifactId, threadId, c, after.version, target.id),
+    );
+  }
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
 }
 
@@ -2981,6 +4235,7 @@ export async function takeBackAsk(
   commentId: string,
   who: CommentWho,
   viewer: CommentViewer,
+  after?: Announce,
 ): Promise<Comment> {
   // The person's own browser session: never an agent or a token.
   if (who.kind !== "user" || who.agent || who.typed !== true)
@@ -3008,7 +4263,37 @@ export async function takeBackAsk(
       deciderOf(before.ask, before.author),
       askInfo(c),
     );
+  if (after && before.ask.handoffs?.length)
+    await inBackground(
+      after.ctx,
+      tellAskerOfPass(env, artifactId, threadId, c, after.version, who.id),
+    );
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
+}
+
+/**
+ * #2921: the identity of one of `userId`'s own agents in a thread's agents
+ * list, by its key, as stored when it joined; null for another member's agent,
+ * a role (its holder changes), one with no proven identity, or no such key.
+ * The caller checked that `userId` can read the artifact.
+ */
+export async function ownThreadAgentIdentity(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  key: string,
+  userId: string,
+): Promise<{ identityId: string; name: string } | null> {
+  if (roleIdFromKey(key)) return null;
+  const rows = new Map(
+    await call(() =>
+      stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
+    ),
+  );
+  const p = (rows.get(threadId) ?? []).find((x) => x.key === key);
+  if (!p || p.owner !== userId || !p.identity) return null;
+  return { identityId: p.identity.identityId, name: p.name };
 }
 
 /**
@@ -3021,12 +4306,15 @@ export async function artifactAgents(
   artifactId: string,
   viewerId: string | null,
   guest = false,
+  opts?: { ownOnly?: boolean },
 ): Promise<ArtifactAgent[]> {
   const masked = guest || viewerId === null;
   // #2559: an outside member's @ list holds only their own agents.
-  // A guest's holds none.
+  // A guest's holds none. #3376: a non-editor commenter sees only their own
+  // agents, and outside members keep no mentions when not editor.
   if (viewerId !== null && (await isGuestMember(env, viewerId))) return [];
   const outside = viewerId !== null && (await isOutsideMember(env, viewerId));
+  if (opts?.ownOnly && (viewerId === null || outside)) return [];
   // #2577: what asking each agent does for this viewer, once per owner.
   const verdicts = new Map<string, "listening" | "held" | "off">();
   const askState = async (ownerId: string) => {
@@ -3042,15 +4330,22 @@ export async function artifactAgents(
   };
   const out: ArtifactAgent[] = [];
   for (const a of await agentRoster(env, artifactId, viewerId, true, true)) {
-    if (outside && a.userId !== viewerId) continue;
+    if ((outside || opts?.ownOnly) && a.userId !== viewerId) continue;
     const st = await askState(a.userId);
     out.push({
       key: a.key,
       name: a.name,
+      ...(a.session && !masked ? { session: a.session } : {}),
       online: a.online,
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,
       machine: masked ? null : a.machine,
+      ...(a.linked && !masked ? { linked: a.linked } : {}),
+      ...(a.product && !masked ? { product: a.product } : {}),
+      ...(a.appKind && !masked ? { appKind: a.appKind } : {}),
+      ...(a.animal && !masked ? { animal: a.animal } : {}),
+      folder: masked ? null : (a.folder ?? null),
+      startedAt: masked ? null : (a.startedAt ?? null),
       owner: a.owner,
       ...(st ? { askState: st } : {}),
     });
@@ -3167,6 +4462,7 @@ export async function withdrawAsk(
   );
   if (out.changed) {
     await indexDeleted(env, artifactId, threadId, commentId, false);
+    invalidateAskSlotsCache(artifactId);
     try {
       await env.DB.batch([
         audit(
@@ -3269,6 +4565,7 @@ export async function setStatus(
     }),
   );
   await indexStatus(env, artifactId, threadId, status);
+  invalidateAskSlotsCache(artifactId);
   return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
 }
 
@@ -3295,18 +4592,32 @@ export async function setThreadAgent(
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
     ),
   );
-  const p = rows.get(threadId)?.find((x) => x.key === key);
+  const threadRows = rows.get(threadId) ?? [];
+  const p = threadRows.find((x) => x.key === key);
   if (!p) throw new ApiError("not_found", "Not found");
   if (!(viewer.owner === true || viewer.userId === p.owner))
     throw new ApiError(
       "forbidden",
       "Only the person whose agent it is, or the artifact's owner, can change this",
     );
-  await call(() =>
-    stub(env, artifactId).commentsParticipantSet({ threadId, key, removed }),
-  );
+  const targets = [p];
+  if (removed && roleIdFromKey(p.key)) {
+    const lctx = await legacyRoleCtx(env, threadRows);
+    for (const s of threadRows)
+      if (s.key !== p.key && shadowedByRole(s, [p], lctx)) targets.push(s);
+  }
+  for (const t of targets)
+    await call(() =>
+      stub(env, artifactId).commentsParticipantSet({
+        threadId,
+        key: t.key,
+        removed,
+      }),
+    );
   if (!removed) return;
-  const w = withdrawHeldFor(env, artifactId, threadId, p);
+  const w = Promise.all(
+    targets.map((t) => withdrawHeldFor(env, artifactId, threadId, t)),
+  ).then(() => undefined);
   if (ctx) ctx.waitUntil(w);
   else await w;
 }
@@ -3357,12 +4668,43 @@ async function withdrawHeldFor(
     );
     // #2240: asks the removed agent authored, so the hub also drops their held ask_answered notices.
     // A failed read costs only the ask ids: the held targets still go.
+    const roleId = roleIdFromKey(p.key);
     const own = await call(() =>
       stub(env, artifactId).commentsAskAuthors({ threadId }),
     )
-      .then((asks) =>
-        asks.filter((a) => isAuthoredBy(a.author, p)).map((a) => a.commentId),
-      )
+      .then(async (asks) => {
+        if (!roleId)
+          return asks
+            .filter((a) => isAuthoredBy(a.author, p))
+            .map((a) => a.commentId);
+        const ids = asks
+          .map((a) =>
+            a.author.kind === "user" && a.author.ref === p.owner
+              ? a.author.agent?.identity?.identityId
+              : undefined,
+          )
+          .filter((x): x is string => Boolean(x));
+        const faces = ids.length
+          ? await agentFacesOf(env, p.owner, ids)
+          : new Map();
+        return asks
+          .filter((a) => {
+            if (isAuthoredBy(a.author, p)) return true;
+            const id =
+              a.author.kind === "user" && a.author.ref === p.owner
+                ? a.author.agent?.identity?.identityId
+                : undefined;
+            return (
+              !!id &&
+              faces
+                .get(id)
+                ?.intervals?.some(
+                  (iv: { roleId: string }) => iv.roleId === roleId,
+                ) === true
+            );
+          })
+          .map((a) => a.commentId);
+      })
       .catch((e) => {
         logError("comment_withdraw_asks_read_failed", e);
         return [] as string[];
@@ -3372,6 +4714,7 @@ async function withdrawHeldFor(
     const req = {
       namespace: p.namespace,
       name: p.name,
+      ...(roleIdFromKey(p.key) && { roleId: roleIdFromKey(p.key) }),
       ...(p.identity ? { identityId: p.identity.identityId } : {}),
       artifactId,
       threadId,
@@ -3403,6 +4746,20 @@ async function withdrawHeldFor(
   } catch (e) {
     logError("comment_withdraw_held_failed", e);
   }
+}
+
+export async function recordComment(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  userId: string,
+  viewer: CommentViewer,
+): Promise<Comment> {
+  const comment = await call(() =>
+    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
+  );
+  return commentView(env, comment, viewer);
 }
 
 /** Edits a comment's body: its author only (403 forbidden). */
@@ -3441,6 +4798,7 @@ export async function editComment(
       commentId,
       by: { kind: a.kind, ref: a.ref },
       body: text,
+      guestShare: !!(viewer.userId && viewer.guest),
       typed: a.kind === "user" && a.typed === true,
       rate: rateKeyOf(who),
     }),
@@ -3452,13 +4810,14 @@ export async function editComment(
     body: c.body,
     held: c.held,
   });
+  invalidateAskSlotsCache(artifactId);
   return commentView(env, c, viewer);
 }
 
 /**
  * Deletes a comment. `who` is the caller as an author (null: a guest with no
  * id); `moderator`: the caller's level may delete anyone's (editor and up).
- * The root takes the whole thread with it, permanently.
+ * A shared guest leaves the root as a placeholder when it has replies.
  */
 export async function deleteComment(
   env: Env,
@@ -3467,6 +4826,7 @@ export async function deleteComment(
   commentId: string,
   who: CommentWho | null,
   moderator: boolean,
+  guestShare = false,
 ): Promise<void> {
   const a = who ? actorOf(who) : null;
   // `r` is undefined from an older DO mid-deploy: the delete stands, the index heals on read.
@@ -3476,10 +4836,12 @@ export async function deleteComment(
       commentId,
       by: a ? { kind: a.kind, ref: a.ref } : null,
       moderator,
+      guestShare,
       ...(who ? { rate: rateKeyOf(who) } : {}),
     }),
   );
   await indexDeleted(env, artifactId, threadId, commentId, r?.root === true);
+  invalidateAskSlotsCache(artifactId);
   // #2508: the comment's pictures go with it (the whole thread's with a root).
   await deleteCommentPictures(env, threadId, commentId, r?.root === true).catch(
     (e) => logWarn("comment_pictures_delete_failed", e, { artifactId }),
@@ -3627,13 +4989,25 @@ async function noteMentionActivity(
       const { comments } = await call(() =>
         stub(env, artifactId).commentsGet(threadId),
       );
+      const face = (await agentFacesOf(env, who.id, [me])).get(me);
+      const roleIds = new Set(
+        (face?.intervals ?? [])
+          .filter((iv) => iv.until === null)
+          .map((iv) => iv.roleId),
+      );
       const asked = comments
         .slice(0, -1)
         .some(
           (c) =>
             isTyped(c.author) &&
             c.author.ref === who.id &&
-            c.mentions?.some((m) => own(m) && m.identity?.identityId === me),
+            c.mentions?.some(
+              (m) =>
+                own(m) &&
+                (m.identity?.identityId === me ||
+                  (roleIdFromKey(m.key) !== undefined &&
+                    roleIds.has(roleIdFromKey(m.key) as string))),
+            ),
         );
       if (asked && (await noteMentionReplied(env, who.id)))
         await noteMemberFirst(

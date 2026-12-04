@@ -8,18 +8,19 @@ import type { AppEnv } from "../http/middleware.js";
 import { mountOAuth } from "../mcp/oauth.js";
 import { mountRuntime } from "../runtime/routes.js";
 import { busMachine, busView, revokeBusMachine } from "../services/bus.js";
-import { getShareNotices, setShareNotices } from "../services/follows.js";
 import { mountAdmin } from "./admin.js";
 import { mountAgentRequests } from "./agent-requests.js";
 import { mountArtifacts } from "./artifacts.js";
 import { mountAudit } from "./audit.js";
 import { mountAuth } from "./auth.js";
 import { mountBilling } from "./billing.js";
+import { mountChat } from "./chat.js";
 import { mountCodes } from "./codes.js";
 import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
 import { mountComments } from "./comments.js";
 import { mountDirectory } from "./directory.js";
+import { mountGithub } from "./github.js";
 import { mountMe } from "./me.js";
 import { mountMembers } from "./members.js";
 import { mountOnboarding } from "./onboarding.js";
@@ -28,10 +29,10 @@ import { mountPush } from "./push.js";
 import { mountSearch } from "./search.js";
 import { mountSettings } from "./settings.js";
 import { mountRemindOff } from "./setup-reminder-off.js";
-import { mountShareNotices } from "./share-notices.js";
 import { mountShareOptout } from "./share-optout.js";
 import { mountShares } from "./shares.js";
 import { mountShell } from "./shell.js";
+import { mountSites } from "./sites.js";
 import { mountSpaces } from "./spaces.js";
 import { mountTokens } from "./tokens.js";
 import { mountUploads } from "./uploads.js";
@@ -48,19 +49,21 @@ export function mountRoutes(app: AppType): void {
   mountRemindOff(app);
   mountShareOptout(app);
   mountMe(app);
-  mountShareNotices(app);
   mountPush(app);
   mountMembers(app);
   mountSettings(app);
+  mountSites(app);
   mountOnboarding(app);
   mountSpaces(app);
   mountDirectory(app);
+  mountGithub(app);
   mountArtifacts(app);
   mountUploads(app);
   mountShares(app);
   mountSearch(app);
   mountRuntime(app);
   mountComments(app);
+  mountChat(app);
   mountCommentPictures(app);
   mountPasskeys(app);
   mountAgentRequests(app);
@@ -78,8 +81,6 @@ export function mountRoutes(app: AppType): void {
     busView,
     busMachine,
     revokeBusMachine,
-    getShareNotices,
-    setShareNotices,
   });
   // /a/:id(/v/:v) OG shells; other /a/* paths fall to the SPA fallback.
   mountShell(app);

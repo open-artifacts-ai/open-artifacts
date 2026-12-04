@@ -954,9 +954,9 @@ export function hostedContract(d: ContractDriver): ContractCases {
         .array()
         .parse(await json(await d.call("GET", R.shares(id))));
       const of = (e: string) => rows.find((r) => r.email === e);
-      // An outsider is never stored as editor (#2590).
+      // The guest cap affects effective access; the stored Editor grant survives joining.
       expect(of("outside@elsewhere.test")).toMatchObject({
-        role: "commenter",
+        role: "editor",
         guest: true,
       });
       for (const e of ["newhire@example.com", "bob@example.com"]) {
@@ -2314,7 +2314,7 @@ export function hostedContract(d: ContractDriver): ContractCases {
     });
 
     t(
-      "the owner changes an admin's role and removes them; the owner on themselves stays 400",
+      "the owner can demote and remove an admin, but the billing contact cannot leave",
       async () => {
         await d.fresh({ hosted: true });
         const erin = await byEmail("erin@example.com");
@@ -2342,7 +2342,7 @@ export function hostedContract(d: ContractDriver): ContractCases {
         ).toBe(400);
         expect(
           (await d.call("DELETE", R.member(ada?.id as string))).status,
-        ).toBe(400);
+        ).toBe(409);
       },
     );
   });

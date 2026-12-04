@@ -9,6 +9,8 @@ from oa_bus import copy, sockpath, tools, wrap  # noqa: E402
 
 CALLS = {
     "receiptText": copy.receipt_text,
+    "suggestNames": copy.suggest_names,
+    "formatAgeStamp": copy.format_age_stamp,
     "movedName": copy.moved_name,
     "linkedLiveNamespace": copy.linked_live_namespace,
     "stripTerminalControls": copy.strip_terminal_controls,

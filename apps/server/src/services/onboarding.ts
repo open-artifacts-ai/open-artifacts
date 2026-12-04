@@ -58,9 +58,6 @@ export const teamStepKey = (userId: string) => `onboarding:teamstep:${userId}`;
 /** The id of whoever added the person (invite); absent for seeded and pre-existing members. */
 export const invitedByKey = (userId: string) =>
   `onboarding:invited-by:${userId}`;
-/** The inbox line for `memberId` being set up, held by `recipientId`. */
-export const setUpNoticeKey = (recipientId: string, memberId: string) =>
-  `inbox:member_set_up:${recipientId}:${memberId}`;
 /**
  * The provisioner's create self-test page (a private markdown artifact
  * the owner holds, #2422). It is not the user's work: it never makes an
@@ -471,7 +468,8 @@ export async function ensureWelcome(
 }
 
 /**
- * Turns on the flags in `patch`, for `user` only. When their `completed` is
+ * Sets the flags in `patch`, for `user` only (`dismissed: false` clears the
+ * hide, the owner's install-wide row from before included). When their `completed` is
  * written for the first time, whoever added them (else the owner) gets one
  * inbox line, "{name} is set up".
  */
@@ -483,7 +481,15 @@ export async function setOnboarding(
   const userId = user.id;
   const now = String(Date.now());
   const writes = [
-    patch.dismissed ? stmt(env.DB, SET).bind(dismissedKey(userId), now) : null,
+    patch.dismissed === true
+      ? stmt(env.DB, SET).bind(dismissedKey(userId), now)
+      : null,
+    patch.dismissed === false
+      ? stmt(env.DB, "delete from settings where key in (?1, ?2)").bind(
+          dismissedKey(userId),
+          isInstanceOwner(user) ? DISMISSED_KEY : "",
+        )
+      : null,
     // Only for the user Welcome was seeded for; anyone else's is a no-op.
     patch.welcomeOpened
       ? stmt(
@@ -522,29 +528,9 @@ async function markCompleted(
       return;
     }
   }
-  const r = await stmt(env.DB, SET).bind(completedKey(user.id), now).run();
-  if (!r.meta.changes) return;
-  try {
-    // To whoever added them while they are still an active member, else the owner.
-    await stmt(
-      env.DB,
-      `insert into settings (key, value)
-       select 'inbox:member_set_up:' || r.id || ':' || ?1, ?2
-       from (select coalesce(
-               (select u.id from settings s join users u on u.id = s.value
-                  where s.key = ?3 and u.status = 'active' and u.role <> 'guest'),
-               (select id from users where role = 'owner' and status = 'active'
-                  order by created_at, id limit 1)) as id) r
-       where r.id is not null and r.id <> ?1
-       on conflict (key) do nothing`,
-    )
-      .bind(user.id, now, invitedByKey(user.id))
-      .run();
-  } catch (e) {
-    logWarn("member_set_up_notice_failed", {
-      code: e instanceof Error ? e.name : "error",
-    });
-  }
+  // #3024 step 5: no inbox line is written for it. The For you list shows
+  // activity on pages, not a member's own set-up.
+  await stmt(env.DB, SET).bind(completedKey(user.id), now).run();
 }
 
 /**
