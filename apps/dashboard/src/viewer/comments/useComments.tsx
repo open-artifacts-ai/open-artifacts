@@ -55,6 +55,8 @@ export type CommentsApi = {
   chatEnabled?: boolean;
   chatOwner?: boolean;
   chatOwnerName?: string;
+  /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
+  viewerId?: string | null;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -228,6 +230,7 @@ export function useCommentsController({
   openSurface,
   besideOk = false,
   viewerName = null,
+  viewerId = null,
   outsider = false,
 }: {
   /** #2590: the viewer is a signed-in guest (outside the team). */
@@ -236,6 +239,8 @@ export function useCommentsController({
   besideOk?: boolean;
   /** The signed-in viewer's name, for the initials on the flag being placed. */
   viewerName?: string | null;
+  /** The signed-in viewer's user id, for telling their own chat messages. */
+  viewerId?: string | null;
   pinFormat?: PinFormat | null;
   contentHash?: string | null;
   /** The address names this version (not following Current). */
@@ -628,6 +633,7 @@ export function useCommentsController({
       chatEnabled,
       chatOwner: authed && !outsider && artifact.access === "owner",
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
+      viewerId,
       canComment: mayComment,
       // #3376: any signed-in non-guest member who can comment may @-mention
       // people and their own agents.
@@ -718,6 +724,7 @@ export function useCommentsController({
     [
       enabled,
       chatEnabled,
+      viewerId,
       artifact.owner,
       mayComment,
       readOnly,

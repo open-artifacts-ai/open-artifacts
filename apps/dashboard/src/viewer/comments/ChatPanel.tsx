@@ -14,6 +14,7 @@ import {
   usePictureDrawer,
 } from "./pictures/drawer";
 import "./chat/chat.css";
+import { ChatMessages } from "./chat/ChatMessages";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
@@ -103,7 +104,6 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
-  const messages = new Map(conversation.messages.map((m) => [m.id, m]));
   return (
     <div
       id="oa-panel-chat"
@@ -135,45 +135,12 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
             ))}
         </div>
       )}
-      <div role="log" aria-label="Messages" className="flex flex-col gap-3">
-        {conversation.messages.map((m) => (
-          <article key={m.id} className="min-w-0 [overflow-wrap:anywhere]">
-            <strong>
-              {m.author.kind === "page"
-                ? `Page, for ${comments.chatOwnerName}`
-                : m.author.name}
-            </strong>
-            {m.inReplyTo && messages.get(m.inReplyTo)?.text && (
-              <blockquote className="border-l-2 pl-2 text-muted-foreground">
-                {messages.get(m.inReplyTo)?.text}
-              </blockquote>
-            )}
-            {m.inReplyTo &&
-              messages.get(m.inReplyTo)?.pictures?.map((p, index) => (
-                <a
-                  className="block underline"
-                  key={p.id}
-                  href={R.chatPicture(id, p.id)}
-                >
-                  View referenced photo {index + 1}
-                </a>
-              ))}
-            {m.pictures?.map((p, index) => (
-              <a key={p.id} href={R.chatPicture(id, p.id)}>
-                <img
-                  className="max-h-40 max-w-full rounded"
-                  src={R.chatPicture(id, p.id)}
-                  alt={p.alt ?? `Photo ${index + 1}`}
-                />
-              </a>
-            ))}
-            <p className="whitespace-pre-wrap">
-              {m.text || (m.done ? "Handled without a reply." : "")}
-            </p>
-            {m.suggestedByPage && <small>suggested by the page</small>}
-          </article>
-        ))}
-      </div>
+      <ChatMessages
+        artifactId={id}
+        messages={conversation.messages}
+        viewerId={comments.viewerId}
+        ownerName={comments.chatOwnerName}
+      />
       {!comments.guest && !comments.outsider && !comments.capped && (
         <form
           className="flex flex-col items-start gap-2"
