@@ -403,9 +403,12 @@ const CODE_HTML = `<!doctype html>
 </body></html>
 `;
 
-/** The line that tells a login code from a Google link what it does (#2590 G2; OA Product owns the wording). */
-export const GOOGLE_LINK_CODE_LINE = (email: string): string =>
-  `Enter this code to finish logging in with Google as ${email}.`;
+const LINK_PROVIDER_NAMES = {
+  google: "Google",
+  github: "GitHub",
+  microsoft: "Microsoft",
+  apple: "Apple",
+} as const;
 const PLAIN_CODE_LINE = "Enter it on the login page.";
 
 /**
@@ -417,8 +420,7 @@ export function loginCodeEmail(p: {
   instance: string;
   appHost: string;
   minutes: number;
-  /** The address of the Google account this code finishes logging in (a link code). */
-  linkEmail?: string;
+  link?: { provider: keyof typeof LINK_PROVIDER_NAMES; email: string };
 }): EmailContent {
   if (!/^\d{8}$/.test(p.code)) throw new Error("invalid code");
   const url = new URL(`https://${p.appHost}/`);
@@ -428,8 +430,8 @@ export function loginCodeEmail(p: {
     code: `${p.code.slice(0, 4)} ${p.code.slice(4)}`,
     minutes: String(p.minutes),
     appHost: url.host,
-    enterLine: p.linkEmail
-      ? GOOGLE_LINK_CODE_LINE(oneLine(p.linkEmail, 320))
+    enterLine: p.link
+      ? `Enter this code to add ${LINK_PROVIDER_NAMES[p.link.provider]} as a sign-in method for ${oneLine(p.link.email, 320)}.`
       : PLAIN_CODE_LINE,
   };
   return render(
@@ -585,9 +587,12 @@ export type DirectoryAlert =
   | "scope_missing"
   | "break_glass"
   | "disconnected"
-  | "lifts_paused";
+  | "lifts_paused"
+  | "owner_offboarded";
 
 const DIRECTORY_ALERT_LINE: Record<DirectoryAlert, string> = {
+  owner_offboarded:
+    "Google Workspace offboarded an instance owner. Their owner role was removed. Check the audit log for the account and its new status.",
   unhealthy:
     "Google directory sync has been failing for 24 hours. People keep the access they had at the last successful sync until it recovers.",
   customer_mismatch:

@@ -1,20 +1,25 @@
 import { ChatMessageSchema, R } from "@oa/shared";
-import { Button, Textarea } from "@oa/ui/shadcn";
+import { Button } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
-import {
-  AttachButton,
-  AttachedThumbs,
-  filesOf,
-  hasFiles,
-  PictureNotes,
-  UploadStatus,
-  usePictureDrawer,
-} from "./pictures/drawer";
+import { ChatReadOnly } from "./chat/ChatReadOnly";
+import "./chat/chat.css";
+import { ChatComposer, type ChatSendInput } from "./chat/ChatComposer";
+import { ChatMessages } from "./chat/ChatMessages";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
+
+/** First entry per id, so one agent or role is never offered twice. */
+function uniqueById<T extends { id: string }>(items: T[] | undefined): T[] {
+  const seen = new Set<string>();
+  return (items ?? []).filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
 
 function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
   const agents = useBusAgents();
@@ -40,20 +45,28 @@ function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
         >
           <option value="">Choose an agent or role</option>
           <optgroup label="Roles">
-            {roles.data?.roles.map((role) => (
+            {uniqueById(
+              // Auto-name roles mirror a live session (it is listed under
+              // Agents) and outlive it; vacant and away roles cannot answer.
+              roles.data?.roles.filter(
+                (role) => !role.autoName && !role.vacant && !role.awayHolder,
+              ),
+            ).map((role) => (
               <option key={role.id} value={`role:${role.id}`}>
                 {role.name} ({role.namespace})
               </option>
             ))}
           </optgroup>
           <optgroup label="Agents">
-            {agents.data?.agents
-              .filter((agent) => agent.linked)
-              .map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.namespace})
-                </option>
-              ))}
+            {uniqueById(
+              agents.data?.agents.filter(
+                (agent) => agent.linked && agent.state === "live",
+              ),
+            ).map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} ({agent.namespace})
+              </option>
+            ))}
           </optgroup>
         </select>
       </label>
@@ -75,40 +88,37 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const id = comments.artifactId;
   const chat = useChat(id, "open");
   const qc = useQueryClient();
-  const [text, setText] = useState("");
   const [picking, setPicking] = useState(false);
-  const drawer = usePictureDrawer(id, "chat");
-  const camera = useRef<HTMLInputElement>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
-    mutationFn: (words: string) =>
+    mutationFn: (input: ChatSendInput) =>
       api.send(
         "POST",
         R.chat(id),
         {
-          text: words,
-          ...(drawer.refs.length ? { pictures: drawer.refs } : {}),
+          text: input.text,
+          ...(input.pictures.length ? { pictures: input.pictures } : {}),
         },
         ChatMessageSchema,
       ),
-    onSuccess: () => {
-      for (const item of drawer.take()) URL.revokeObjectURL(item.preview);
-      setText("");
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
+    onSuccess: (_message, { draftId }) => {
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
       return refresh();
     },
   });
-  const canSend =
-    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
   const conversation = chat.data;
   if (!conversation || chat.error)
     return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
-  const messages = new Map(conversation.messages.map((m) => [m.id, m]));
   return (
     <div
       id="oa-panel-chat"
       role="tabpanel"
       aria-label="Chat"
-      className="flex min-w-0 flex-col gap-4 text-sm"
+      className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4"
     >
       {!conversation.answering && (
         <div className="flex flex-col items-start gap-2">
@@ -134,123 +144,35 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
             ))}
         </div>
       )}
-      <div role="log" aria-label="Messages" className="flex flex-col gap-3">
-        {conversation.messages.map((m) => (
-          <article key={m.id} className="min-w-0 [overflow-wrap:anywhere]">
-            <strong>
-              {m.author.kind === "page"
-                ? `Page, for ${comments.chatOwnerName}`
-                : m.author.name}
-            </strong>
-            {m.inReplyTo && messages.get(m.inReplyTo)?.text && (
-              <blockquote className="border-l-2 pl-2 text-muted-foreground">
-                {messages.get(m.inReplyTo)?.text}
-              </blockquote>
-            )}
-            {m.inReplyTo &&
-              messages.get(m.inReplyTo)?.pictures?.map((p, index) => (
-                <a
-                  className="block underline"
-                  key={p.id}
-                  href={R.chatPicture(id, p.id)}
-                >
-                  View referenced photo {index + 1}
-                </a>
-              ))}
-            {m.pictures?.map((p, index) => (
-              <a key={p.id} href={R.chatPicture(id, p.id)}>
-                <img
-                  className="max-h-40 max-w-full rounded"
-                  src={R.chatPicture(id, p.id)}
-                  alt={p.alt ?? `Photo ${index + 1}`}
-                />
-              </a>
-            ))}
-            <p className="whitespace-pre-wrap">
-              {m.text || (m.done ? "Handled without a reply." : "")}
-            </p>
-            {m.suggestedByPage && <small>suggested by the page</small>}
-          </article>
-        ))}
-      </div>
-      {!comments.guest && !comments.outsider && !comments.capped && (
-        <form
-          className="flex flex-col items-start gap-2"
-          onPaste={(e) => {
-            if (!say.isPending && hasFiles(e.clipboardData)) {
-              e.preventDefault();
-              void drawer.add(filesOf(e.clipboardData));
-            }
-          }}
-          onDragOver={(e) => {
-            if (hasFiles(e.dataTransfer)) e.preventDefault();
-          }}
-          onDrop={(e) => {
-            if (hasFiles(e.dataTransfer)) {
-              e.preventDefault();
-              if (!say.isPending) void drawer.add(filesOf(e.dataTransfer));
-            }
-          }}
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canSend) say.mutate(text);
-          }}
-        >
-          <Textarea
-            aria-label="Message"
-            value={text}
-            placeholder={
-              conversation.answering
-                ? `Say something to ${conversation.agent}.`
-                : "Write a message…"
-            }
-            disabled={say.isPending}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <fieldset
-            disabled={say.isPending}
-            className="flex items-center gap-2"
-          >
-            <AttachButton d={drawer} />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => camera.current?.click()}
-            >
-              Take photo
-            </Button>
-            <input
-              ref={camera}
-              hidden
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => {
-                const files = Array.from(e.currentTarget.files ?? []);
-                e.currentTarget.value = "";
-                void drawer.add(files);
-              }}
-            />
-          </fieldset>
-          <AttachedThumbs d={drawer} />
-          <UploadStatus d={drawer} />
-          <PictureNotes d={drawer} needWords={false} />
-          <Button size="sm" disabled={!canSend}>
-            Send
-          </Button>
-          {say.error && <p role="alert">{say.error.message}</p>}
-        </form>
+      <ChatMessages
+        artifactId={id}
+        messages={conversation.messages}
+        viewerId={comments.viewerId}
+        ownerId={comments.chatOwnerId}
+        ownerName={comments.chatOwnerName}
+      />
+      {!comments.chatCanWrite && (
+        <ChatReadOnly
+          who={
+            comments.guest
+              ? "signed-out"
+              : comments.outsider
+                ? "guest"
+                : "member"
+          }
+          agent={conversation.agent}
+        />
+      )}
+      {comments.chatCanWrite && (
+        <ChatComposer
+          artifactId={id}
+          agent={conversation.agent}
+          say={say}
+          text={comments.chatText}
+          setText={comments.setChatText}
+          draftId={comments.chatDraftId}
+          sending={comments.chatSending}
+        />
       )}
     </div>
   );

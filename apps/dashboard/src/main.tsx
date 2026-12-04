@@ -30,6 +30,23 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
+  // #3825: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows). ?mock=chat-private-viewer makes it private (a viewer grant alone: read-only line); ?mock=chat-commenter-share makes the share a commenter one.
+  const guideMock = params.get("mock");
+  const guide = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
+  if (guide && guideMock === "chat-private-viewer")
+    guide.visibility = "private";
+  if (guide && guideMock === "chat-commenter-share")
+    guide.shareRole = "commenter";
+  // ?mock=chat-space-viewer (with ?hosted=1): private, in the Exec space where the caller has a role, with the explicit viewer share: inherited space access (spaceRank > 0), so the box shows.
+  if (guide && guideMock === "chat-space-viewer") {
+    guide.visibility = "private";
+    guide.space = {
+      id: "SpExcNpQrSt3uVwX",
+      kind: "shared",
+      name: "Exec",
+      publicLinks: false,
+    };
+  }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
   // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
   const docMock = params.get("mock");
@@ -535,6 +552,50 @@ async function startMocks() {
         ),
       ),
     );
+  // ?mock=chat-revoked (#3825): the box is offered, but the page's access was
+  // taken away meanwhile, so a Send is refused as the route policy does (404).
+  if (params.get("mock") === "chat-revoked")
+    extra.push(
+      http.post("*/api/v1/artifacts/:id/chat", () =>
+        HttpResponse.json(
+          { error: { code: "not_found", message: "Not found" } },
+          { status: 404 },
+        ),
+      ),
+    );
+  // ?mock=chat-seeded and chat-private-viewer (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
+  if (
+    params.getAll("mock").includes("chat-seeded") ||
+    params.getAll("mock").includes("chat-private-viewer")
+  )
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/chat", () =>
+        HttpResponse.json({
+          agent: "Onboarding Coach",
+          answering: true,
+          messages: [
+            {
+              id: "m1",
+              author: { kind: "user", id: "u-bob", name: "Bob" },
+              text: "Where do I start?",
+              inReplyTo: null,
+              done: false,
+              suggestedByPage: false,
+              createdAt: "2026-12-03T12:00:00.000Z",
+            },
+            {
+              id: "m2",
+              author: { kind: "agent", id: "a1", name: "Onboarding Coach" },
+              text: "Start with the first section, then ask me anything.",
+              inReplyTo: "m1",
+              done: true,
+              suggestedByPage: false,
+              createdAt: "2026-12-03T12:00:05.000Z",
+            },
+          ],
+        }),
+      ),
+    );
   // ?mock=name: no display name yet (suggested "Ada Lovelace"); after a PATCH the shared mock answers.
   if (params.get("mock") === "name") {
     let named = false;
@@ -890,6 +951,9 @@ async function startMocks() {
     // ?mock=asks (#1535): the "Landing page" artifact carries two asks.
     // &asks=1: the same asks with another mock (e.g. ?mock=doc, #1100).
     optionPicture: params.get("optionPicture") === "1",
+    // ?mock=asks&pictured=1 (#3804): the pictured ask cards of the Pictures in Comments mock.
+    picturedAsks: params.get("pictured") === "1",
+    picturedViewer: params.get("pv") ?? undefined,
     commentAsks:
       params.get("mock") === "asks" ||
       params.get("mock") === "own-words" ||
@@ -898,7 +962,12 @@ async function startMocks() {
     // ?mock=askslots (#2426 B): asks in the page's data-oa-ask slots (the page is dev/mock-askslots.html).
     askSlots: params.get("mock") === "askslots",
     // ?mock=deciders (#2381): asks in each decider state.
-    commentDeciders: params.get("mock") === "deciders",
+    commentDeciders:
+      params.get("mock") === "deciders" ||
+      params.get("matrix") === "1" ||
+      params.get("deciders") === "1",
+    commentMatrix: params.get("matrix") === "1",
+    commentBarsAs: params.get("barsas") ?? undefined,
     // &signoff=waiting (#3798): also the "everyone signs off: waiting" card.
     commentSignoffWaiting:
       params.get("signoff") === "waiting" ||
@@ -926,6 +995,8 @@ async function startMocks() {
     // ?mock=bus (#1293): the bus is on, with machines and agents.
     bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
     awayName: params.get("mock") === "bus" && params.has("awayName"),
+    // &chatPicker (#3829): gone sessions and auto-name roles, for the chat's agent picker.
+    chatPicker: params.get("mock") === "bus" && params.has("chatPicker"),
     handoverAfter:
       params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's
@@ -1130,6 +1201,14 @@ async function startMocks() {
   if (params.get("mock") === "own-words" || params.get("ownwords") === "1")
     extra.unshift(
       ...(await import("./mockOwnWords")).ownWordsHandlers([
+        ...pics,
+        ...mainHandlers,
+      ]),
+    );
+  // ?viewers=1 (#3796 viewer matrix): one ask per viewer and state, read-only.
+  if (params.get("viewers") === "1")
+    extra.unshift(
+      ...(await import("./mockViewers")).viewersHandlers([
         ...pics,
         ...mainHandlers,
       ]),

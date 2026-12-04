@@ -616,9 +616,7 @@ describe("an ask opened in the panel", () => {
       "Which pricing table goes on the landing page?",
     );
     expect(card).toHaveTextContent("Maya Chen decides");
-    fireEvent.click(
-      within(card).getByRole("button", { name: /B: two columns/ }),
-    );
+    fireEvent.click(within(card).getByRole("button", { name: /two columns/ }));
     // Weighed in: it no longer waits for you, so the card closes and the row goes.
     await waitFor(() =>
       expect(panel.querySelector("[data-for-you-ask]")).toBeNull(),
@@ -658,7 +656,7 @@ describe("an ask opened in the panel", () => {
   it("a closed ask shows its decision", async () => {
     const { panel } = await openAsk("Which plan card is shown first?");
     expect(
-      panel.querySelector("[data-for-you-ask] [data-ask-decided]"),
+      panel.querySelector("[data-for-you-ask] [data-ask-decided-foot]"),
     ).not.toBeNull();
   });
 
