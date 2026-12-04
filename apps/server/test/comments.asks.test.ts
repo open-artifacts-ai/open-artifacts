@@ -41,7 +41,7 @@ import {
 import {
   ANSWER_WINDOW_MS,
   commentNoticeText,
-  notifyAnswered,
+  notifyAskPick,
   OWN_WORDS_TAIL,
 } from "../src/services/comment-agents.js";
 import {
@@ -1653,7 +1653,7 @@ describe("ask_answered notice (#1535)", () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
-    expect((await answer(s.id, t.id, cid, viewer, "wide")).status).toBe(200);
+    expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
     const sent = answered();
     // The owner's Claude; the editor's Codex (another member's) hears nothing.
     expect(sent).toHaveLength(1);
@@ -1768,11 +1768,11 @@ describe("ask_answered notice (#1535)", () => {
     const a = await askFrom(owner, s.id);
     const b = await askFrom(owner, s.id);
     bus.clear();
-    await answer(s.id, a.t.id, a.cid, viewer, "wide");
+    await answer(s.id, a.t.id, a.cid, owner, "wide");
     // A retry or double click: the same option, nothing new to tell.
-    await answer(s.id, a.t.id, a.cid, viewer, "wide");
-    await answer(s.id, a.t.id, a.cid, viewer, "compact");
-    await answer(s.id, b.t.id, b.cid, viewer, "wide");
+    await answer(s.id, a.t.id, a.cid, owner, "wide");
+    await answer(s.id, a.t.id, a.cid, owner, "compact");
+    await answer(s.id, b.t.id, b.cid, owner, "wide");
     const keys = answered().map((x) => x.notice.coalesceKey);
     expect(keys).toEqual([
       `${s.id}:${a.cid}:answered`,
@@ -1786,7 +1786,7 @@ describe("ask_answered notice (#1535)", () => {
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
     const before = Date.now();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     const n = answered()[0]?.notice;
     expect(n?.notBefore).toBeGreaterThanOrEqual(before + ANSWER_WINDOW_MS);
     expect(n?.notBefore).toBeLessThanOrEqual(Date.now() + ANSWER_WINDOW_MS);
@@ -1796,28 +1796,18 @@ describe("ask_answered notice (#1535)", () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
-    await notifyAnswered(E, s.id, 1, t.id, cid, owner.userId, ASKER, false, -1);
+    await notifyAskPick(E, s.id, 1, t.id, cid, owner.userId, ASKER, false, -1);
     expect(answered()).toHaveLength(0);
     // Exactly at the boundary (clock frozen, budget 0) is still in time.
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     try {
-      await notifyAnswered(
-        E,
-        s.id,
-        1,
-        t.id,
-        cid,
-        owner.userId,
-        ASKER,
-        false,
-        0,
-      );
+      await notifyAskPick(E, s.id, 1, t.id, cid, owner.userId, ASKER, false, 0);
     } finally {
       now.mockRestore();
     }
     expect(answered()).toHaveLength(1);
     bus.clear();
-    await notifyAnswered(E, s.id, 1, t.id, cid, owner.userId, ASKER);
+    await notifyAskPick(E, s.id, 1, t.id, cid, owner.userId, ASKER);
     expect(answered()).toHaveLength(1);
   });
 
@@ -1825,7 +1815,7 @@ describe("ask_answered notice (#1535)", () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id, {}, {}, who(owner));
     bus.clear();
-    expect((await answer(s.id, t.id, cid, viewer, "wide")).status).toBe(200);
+    expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
     expect(answered()).toHaveLength(0);
   });
 
@@ -1840,7 +1830,7 @@ describe("ask_answered notice (#1535)", () => {
     );
     const { t, cid } = await askFrom(owner, s.id);
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     expect(answered().map((x) => x.notice.to)).toEqual([
       { namespace: "ns-owner", name: "Claude" },
     ]);
@@ -1860,11 +1850,11 @@ describe("ask_answered notice (#1535)", () => {
       },
     );
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     expect(answered()).toHaveLength(0);
   });
 
-  /** An ask by the owner's Runner (ns-rn), then answered by the viewer; returns the notices. */
+  /** An ask by the owner's Runner (ns-rn), then answered by its decider; returns the notices. */
   async function runnerAnswered(
     between: (runner: { identityId: string }) => void = () => {},
   ) {
@@ -1873,7 +1863,7 @@ describe("ask_answered notice (#1535)", () => {
     const { t, cid } = await askFrom(owner, s.id, {}, {}, runner);
     between({ identityId: "id-ns-rn-Runner" });
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "wide");
+    await answer(s.id, t.id, cid, owner, "wide");
     return answered().map((x) => x.notice.to);
   }
 
@@ -2029,8 +2019,20 @@ describe("ask_answered notice (#1535)", () => {
       },
     );
     expect(response.status).toBe(200);
+    const next = await api(
+      app,
+      R.commentAskDecider(s.id, t.id, cid),
+      editor.cookie,
+      {
+        method: "POST",
+        body: { passTo: owner.userId, expectedMoves: 1 },
+      },
+    );
+    expect(next.status).toBe(200);
     const notices = bus.sent.filter((n) => n.notice.kind === "ask_passed");
-    expect(notices).toHaveLength(1);
+    expect(notices.map((n) => n.notice.to)).toEqual([ASKER, ASKER]);
+    expect(new Set(notices.map((n) => n.notice.text)).size).toBe(2);
+    expect(new Set(notices.map((n) => n.notice.coalesceKey)).size).toBe(2);
     expect(notices[0]?.notice).toMatchObject({
       to: ASKER,
       userId: editor.userId,
@@ -2043,6 +2045,7 @@ describe("ask_answered notice (#1535)", () => {
   it("delivers the teammate’s typed work choice to the posting agent only", async () => {
     const s = await setup();
     const { t, cid } = await askFrom(owner, s.id, {
+      to: [{ key: viewer.userId }, { key: owner.userId }],
       decider: { key: editor.userId },
     });
     const reader = (name: string): CommentViewer => {
@@ -2056,8 +2059,19 @@ describe("ask_answered notice (#1535)", () => {
         ?.comments[0]?.ask?.answer;
     expect((await answer(s.id, t.id, cid, viewer, "compact")).status).toBe(200);
     expect(await result(posting)).toBeUndefined();
+    expect(bus.sent.at(-1)?.notice.text).toMatch(
+      /weighed in.*still needs a decision/i,
+    );
+    expect(bus.sent.at(-1)?.notice).toMatchObject({
+      kind: "ask_weighed_in",
+      to: ASKER,
+    });
+    expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
+    expect(bus.sent.at(-1)?.notice.text).toContain("your user weighed in");
+    expect(await result(posting)).toBeUndefined();
     bus.clear();
     expect((await answer(s.id, t.id, cid, editor, "wide")).status).toBe(200);
+    expect(answered()[0]?.notice.text).toContain("has an answer");
     expect(answered()[0]?.notice.text).toContain("answer.workChoice");
     const choice = { optionId: "wide", workChoice: true, yes: false };
     expect(await result(posting)).toMatchObject(choice);
@@ -2160,7 +2174,7 @@ describe("ask_answered notice (#1535)", () => {
       },
     );
     bus.clear();
-    await answer(s.id, t.id, cid, viewer, "x");
+    await answer(s.id, t.id, cid, owner, "x");
     const n = answered()[0]?.notice;
     expect(n).toBeDefined();
     const all = JSON.stringify(n);
@@ -2211,7 +2225,7 @@ describe("ask_answered notice (#1535)", () => {
       { canDecide: true, guest: false },
     );
     expect(out.ask?.picks?.[0]?.optionId).toBe("wide");
-    expect(answered()).toHaveLength(0);
+    expect(bus.sent).toHaveLength(0);
   });
 
   it("a follower whose member can no longer hold a bus hears nothing, and keeps the follow", async () => {
@@ -2229,7 +2243,7 @@ describe("ask_answered notice (#1535)", () => {
       .run();
     bus.clear();
     expect((await answer(s.id, t.id, cid, viewer, "wide")).status).toBe(200);
-    expect(answered()).toHaveLength(0);
+    expect(bus.sent).toHaveLength(0);
     const n = await E.DB.prepare(
       "select count(*) as n from follows where user_id = ? and artifact_id = ?",
     )
@@ -2282,12 +2296,12 @@ describe("ask_answered notice (#1535)", () => {
       { moderator: true },
     );
     bus.clear();
-    await answer(s.id, root.id, r.id, viewer, "wide");
+    await answer(s.id, root.id, r.id, owner, "wide");
     await answer(
       s.id,
       viaAgent.id,
       (viaAgent.comments[0] as Comment).id,
-      viewer,
+      owner,
       "wide",
     );
     expect(answered().map((x) => x.notice.coalesceKey)).toEqual([

@@ -272,6 +272,63 @@ describe("daemon restore_state and launch handovers across restart (#3530)", () 
       caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
     });
 
+  it.each(["opencode", "pi"] as const)(
+    "keeps a %s start name on the wire and after daemon restart",
+    async (kind) => {
+      const dir = mkdtempSync(join(tmpdir(), "ob-start-name-"));
+      const opts = {
+        restoreFile: join(dir, RESTORE_SESSIONS_FILE),
+        attest: () => ({ ok: true as const, cwd: dir, pid: 1234 }),
+      };
+      const h = await daemonHarness(opts);
+      sendHelloOk(h);
+      const roleName = "OA Docs";
+      const hello = {
+        kind,
+        pid: 1234,
+        cwd: dir,
+        proposed_name: kind === "pi" ? roleName : "First message title",
+        ...(kind === "pi"
+          ? { name_chosen: true as const }
+          : { attest: { proc_start: "t0" }, caps: ["rename", "mailbox"] }),
+      };
+      expect(
+        await daemonRegisterLaunch({
+          path: h.socketPath,
+          mode: "start",
+          kind,
+          roleName,
+          cwd: dir,
+        }),
+      ).toEqual({ ok: true });
+      await h.adapter("ses_docs", hello);
+      expect(await h.next("agent_up")).toMatchObject({
+        proposed_name: roleName,
+        name_chosen: true,
+      });
+      if (kind === "opencode") {
+        // v1 pushes later automatic titles on the socket's rename route.
+        await h.adapter("ses_docs", {
+          ...hello,
+          proposed_name: "Updated title",
+        });
+        expect(h.daemon.agents.byRef("ses_docs")?.proposedName).toBe(roleName);
+      }
+      await h.quiet();
+      expect(readRestoreSessions(opts.restoreFile)).toContainEqual(
+        expect.objectContaining({ name: roleName, nameChosen: true }),
+      );
+      await h.daemon.stop();
+      const restarted = await daemonHarness(opts);
+      sendHelloOk(restarted);
+      await restarted.adapter("ses_docs", hello);
+      expect(await restarted.next("agent_up")).toMatchObject({
+        proposed_name: roleName,
+        name_chosen: true,
+      });
+    },
+  );
+
   it.each(["claude-code-ab12", "Product"])(
     "restarts with the hub's %s despite the unchanged Claude title (#3755)",
     async (expected) => {
