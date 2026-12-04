@@ -78,21 +78,6 @@ function keywordScore(query: string, guest: boolean) {
   );
 }
 
-function keywordFilter(query: string, guest: boolean) {
-  const terms = keywords(query).slice(0, 16);
-  if (!terms.length) throw new ApiError("bad_request", "q needs a keyword.");
-  return sql.join(
-    terms.map((term, index) => {
-      const match =
-        index === terms.length - 1
-          ? sql`k.term glob ${term + "*"}`
-          : sql`k.term=${term}`;
-      return sql`exists (select 1 from user_words_search k where k.entry_id=w.id and k.guest=${Number(guest)} and ${match})`;
-    }),
-    sql` and `,
-  );
-}
-
 type Hit = {
   kind: Word["kind"];
   artifactId: string;
@@ -171,7 +156,6 @@ async function recentKeywordHits(
   const scope = wordScope(caller, i);
   const limit = i.limit ?? 25;
   const filters = scope.filters;
-  if (i.q) filters.push(keywordFilter(i.q, scope.guest));
   if (i.cursor) {
     const [at, page, comment, kind, ...rest] = i.cursor.split("|");
     if (!at || !page || !comment || !kind || rest.length)

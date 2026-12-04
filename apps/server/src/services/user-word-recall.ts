@@ -38,6 +38,12 @@ export const RECALL_PAUSE_KEY = "user_words_embed_paused_until";
 /** The meaning list gets about this long before the keyword list stands alone. */
 export const RECALL_BUDGET_MS = 1500;
 export const RECALL_TOP_K = 100;
+/**
+ * Meaning hits scoring below this cosine are dropped, so an unrelated query
+ * returns no meaning hits. Starting value: tune on staging with synthetic
+ * records before the issue closes.
+ */
+export const RECALL_MIN_SCORE = 0.45;
 // The model's 8,192-token window may be shared by a whole batch, so keep each
 // batch well under it (16 x 1,600 chars is about 6,400 tokens).
 const BATCH = 16;
@@ -347,7 +353,8 @@ export async function embedUserWords(
 }
 
 /**
- * Vector ids nearest to q for this user, best first. Rejects on any AI or
+ * Vector ids nearest to q for this user, best first, scoring at least
+ * RECALL_MIN_SCORE. Rejects on any AI or
  * index error, or when the budget runs out; the caller falls back to keywords.
  * The index filter narrows the search, but access is decided in D1.
  */
@@ -374,7 +381,9 @@ export async function meaningIds(
       returnMetadata: "none",
       filter: filter as VectorizeVectorMetadataFilter,
     });
-    return found.matches.map((m) => m.id);
+    return found.matches
+      .filter((m) => m.score >= RECALL_MIN_SCORE)
+      .map((m) => m.id);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<never>((_, reject) => {

@@ -187,6 +187,21 @@ describe("recall by meaning", () => {
     });
   });
 
+  it("1b: an unrelated query gets no meaning hits, but keyword hits still come through", async () => {
+    const id = await pub();
+    await say(owner, id, "bandaids on top of bandaids");
+    await say(owner, id, "saffron for the paella");
+    await drain();
+    const c = await client(owner);
+    const none = await find(c, { artifactId: id, q: "launch" });
+    expect(none.recall).toBe("hybrid");
+    expect(none.entries).toEqual([]);
+    const kw = await find(c, { artifactId: id, q: "paella" });
+    expect(kw.entries.map((e: { text: string }) => e.text)).toEqual([
+      "saffron for the paella",
+    ]);
+  });
+
   it("2: another user's words never come back, even when the index ignores its filter", async () => {
     const id = await pub();
     await putShare(E, owner.member, id, {
