@@ -10,6 +10,10 @@ import {
 } from "../auth/authz.js";
 import type { AuthConfig, IdentityProvider } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
+import {
+  isLinkOnlyProvider,
+  providerGeneration,
+} from "../auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../auth/providers/types.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -17,6 +21,7 @@ import { ApiError } from "../http/errors.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
+import { directoryAllowsLinkedSignIn } from "./directory.js";
 import { moveUserEmail } from "./email-move.js";
 import { outsiderLoginOff } from "./outside.js";
 import {
@@ -316,18 +321,20 @@ export async function admit(
   return admitted(await touch(env, row, id, now));
 }
 
-/**
- * admit() for a link-only provider (#3087): no tenant rule (the hd rule is
- * Google's), no drift. Linked: that user, as admit does. Unlinked: an
- * existing ACTIVE row is required (else no_access); a lapsed invite is
- * invite_expired; otherwise needs_code, always, whatever the provider says
- * about the address: the emailed code makes the first link (verifyLink).
+/** Returning subjects use their stored directory identity. All first attempts
+ * get the same response. Only verified provider email can create a link
+ * cookie, and mailbox eligibility is evaluated by the code delivery path.
  */
 async function admitLinkOnly(
   env: Env,
   id: VerifiedIdentity,
   now: number,
 ): Promise<AdmitResult> {
+  if (
+    !isLinkOnlyProvider(id.provider) ||
+    !(await providerGeneration(env, id.provider))
+  )
+    return { ok: false, reason: "no_access" };
   const blocked = async (r: UserRow) =>
     (await unsharedGuest(env, r)) ||
     (isGuestRole(r.role as Role) &&
@@ -337,21 +344,13 @@ async function admitLinkOnly(
     .first<UserRow>();
   if (linked) {
     if (linked.status !== "active") return { ok: false, reason: "removed" };
-    if (await blocked(linked)) return { ok: false, reason: "no_access" };
-    return admitted(await touch(env, linked, id, now));
+    if (
+      !(await directoryAllowsLinkedSignIn(env, member(linked))) ||
+      (await blocked(linked))
+    )
+      return { ok: false, reason: "no_access" };
+    return admitted(await touch(env, linked, { ...id, name: null }, now));
   }
-  // The address matters only for a first link: a linked subject signs in by
-  // its stable id alone, whatever email the provider sends this time.
-  const email = normalizeEmail(id.email);
-  if (!email) return { ok: false, reason: "no_access" };
-  const existing = await stmt(env.DB, BY_EMAIL)
-    .bind(email, id.provider)
-    .first<UserRow & { subject: string | null; invitedAt: number | null }>();
-  if (existing?.status !== "active") return { ok: false, reason: "no_access" };
-  if (existing.subject) return { ok: false, reason: "identity_conflict" };
-  if (await blocked(existing)) return { ok: false, reason: "no_access" };
-  if (inviteLapsed(existing, now))
-    return { ok: false, reason: "invite_expired" };
   return { ok: false, reason: "needs_code" };
 }
 
