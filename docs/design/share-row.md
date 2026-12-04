@@ -650,10 +650,11 @@ holds the first table to the `PolicyAction` type.
 | `revoke_outbox`, audit rows | all | Read by no access rule. |
 | `confirm_effects`, `confirm_effect_members` | preview writes, commit reads and deletes | Confirmation bookkeeping: the stored effect that the commit's first statement compares. Read by no access rule. |
 
-**Out of this inventory: transfers.** `transferArtifact` and
-`transferPersonal` write `owner_id` and `space_id`, give the former owner an
-Editor share and remove the successor's redundant one, and clear
-`folder_id` and `deleted_via` (invariant 6). They are not widening writes
+**Out of this inventory: transfers.** `transferArtifact` writes `owner_id`
+and `space_id`, gives the former owner an Editor share and removes the
+successor's redundant one. `transferPersonal` rewrites ownership and
+location in bulk and can rewrite visibility. Both clear `folder_id` and
+`deleted_via` (invariant 6). They are not widening writes
 here: they keep today's authorization and confirmation, and their revoke
 capture is under Revocation.
 
@@ -1174,8 +1175,10 @@ shared, and no folder stops inheritance from its parent.
     `CanCtx`;
   - the page vector's action list equals the `PolicyAction` type;
   - a public page with no thumbnail, moved to a space with public links
-    off, becomes team: the preview lists exactly the uncapped members with
-    no share or space role who gain the first-thumbnail write, by id;
+    off, becomes team: the server-side effect lists exactly the uncapped
+    members with no share or space role who gain the first-thumbnail
+    write, by id, and the preview response carries only the count (no
+    member ids and no delivery pairs);
   - `effectSql` equals `authorize()` for `share`, `unshare` and
     `visibility` for a plan-capped Manager and under suspension;
   - a private page with an eligible sender and a destination-space listen
