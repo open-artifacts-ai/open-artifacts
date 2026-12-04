@@ -1,6 +1,7 @@
 // #1218: the memory guard's classification (not wired; the runtime check comes
 // with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
+import { PlaceAskBodySchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { ROUTE_POLICY, TOOL_POLICY } from "../src/auth/route-policy.js";
 import {
@@ -157,6 +158,7 @@ describe("memory guard tool classification (#1218)", () => {
 /** The body schema of each body-targeted route; a body target with no entry fails. */
 const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/uploads": schemaOf("create_upload"),
+  "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
 };
 
 describe("memory guard route classification (#1218)", () => {
@@ -292,6 +294,19 @@ describe("memoryTargets (#1218)", () => {
       memoryTargets("route", "POST /api/v1/uploads", { body: {} }),
     ).toEqual([]);
     expect(memoryTargets("route", "POST /api/v1/uploads", {})).toEqual([]);
+  });
+  it("MCP place_ask and REST ask-slots PUT name the same two distinct ids", () => {
+    const viaTool = memoryTargets("tool", "place_ask", {
+      input: { id: "A1", homeArtifactId: "H1", key: "k" },
+    });
+    const viaRoute = memoryTargets(
+      "route",
+      "PUT /api/v1/artifacts/:id/ask-slots/:key",
+      { params: { id: "A1", key: "k" }, body: { homeArtifactId: "H1" } },
+    );
+    expect(new Set(viaTool)).toEqual(new Set(["A1", "H1"]));
+    expect(new Set(viaRoute)).toEqual(new Set(viaTool));
+    expect(viaRoute).toHaveLength(2);
   });
   it("ignores non-string values", () => {
     expect(
