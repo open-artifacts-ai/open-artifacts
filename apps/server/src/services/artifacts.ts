@@ -104,7 +104,11 @@ import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, userActor } from "./audit.js";
-import { deliverUnanswered, resolveChatBinding } from "./chat.js";
+import {
+  chatAgentName,
+  deliverUnanswered,
+  resolveChatBinding,
+} from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -2562,11 +2566,15 @@ export async function patch(
   else if (cs.comments === false && a.chat === null) sets.push(PIN_CHAT_SQL);
   if (p.chatAgent !== undefined) {
     if (!canSelectChatAgent(user, a)) throw notFound();
-    set(
-      "chat_agent = ?",
+    const binding =
       p.chatAgent === null
         ? null
-        : await resolveChatBinding(env, user.id, p.chatAgent),
+        : await resolveChatBinding(env, user.id, p.chatAgent);
+    set("chat_agent = ?", binding);
+    // #3823: keep the agent's name so a stopped agent can still be named.
+    set(
+      "chat_agent_name = ?",
+      binding ? await chatAgentName(env, user.id, binding) : null,
     );
   }
   if (dataWriters !== undefined) {

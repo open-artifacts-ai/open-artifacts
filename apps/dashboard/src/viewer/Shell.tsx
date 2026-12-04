@@ -338,6 +338,7 @@ function Viewer({
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: (pinFmt === "html" && !phone) || surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
+    viewerId: meId ?? null,
     outsider: authed && role === "guest",
     viewState,
     chatTextState,
