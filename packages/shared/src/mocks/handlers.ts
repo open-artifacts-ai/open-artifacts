@@ -433,12 +433,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
-  /** #3825: the caller may write in the page's chat: not signed out, not a guest, not capped, not a viewer share. */
+  /** #3825: the caller may write in the page's chat: not signed out, not a guest, not capped, not a viewer share (the server's comments.write: at the viewer level only a "viewer" share role is refused; a commenter share has the same access level). */
   const mayChat = (a: ArtifactSummary, req: Request) =>
     !isAnon(req) &&
     me.user.role !== "guest" &&
     !me.auth?.readOnly &&
-    a.access !== "viewer";
+    !(a.access === "viewer" && a.shareRole === "viewer");
 
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)

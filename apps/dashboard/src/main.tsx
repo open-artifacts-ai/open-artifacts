@@ -30,6 +30,11 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
+  // ?mock=chat-commenter-share (#3825): the Onboarding guide's share is a commenter one (same access level as a viewer share, told apart by shareRole), so the chat box is offered.
+  if (params.get("mock") === "chat-commenter-share") {
+    const g = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
+    if (g) g.shareRole = "commenter";
+  }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
   // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
   const docMock = params.get("mock");

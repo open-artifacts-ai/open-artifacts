@@ -34,6 +34,26 @@ for (const theme of ["light", "dark"] as const) {
         0,
       );
       await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
+      // The line wears the mock's system caption: .oa-chat .sys from chat.css (TUC).
+      const sys = page.locator(".oa-chat .sys", { hasText: LINE });
+      await expect(sys).toHaveText(LINE);
+      const st = await sys.evaluate((el) => {
+        const c = getComputedStyle(el);
+        return {
+          fontSize: c.fontSize,
+          padding: c.padding,
+          radius: c.borderTopLeftRadius,
+          borderStyle: c.borderTopStyle,
+          bg: c.backgroundColor,
+        };
+      });
+      expect(st).toMatchObject({
+        fontSize: "12px",
+        padding: "4px 9px",
+        radius: "8px",
+        borderStyle: "dashed",
+      });
+      expect(st.bg).not.toMatch(/^rgba\(0, 0, 0, 0\)$|^transparent$/);
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await page
@@ -62,7 +82,9 @@ test("a refused Send reads as a sentence, not a bare Not found", async ({
   );
 });
 
-test("the mock refuses a Send from a viewer-share member", async ({ page }) => {
+test("the mock refuses a Send from a viewer-share member (404)", async ({
+  page,
+}) => {
   await openChat(page, GUIDE, "?mock=chat-seeded");
   const status = await page.evaluate(async (id) => {
     const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
@@ -73,4 +95,28 @@ test("the mock refuses a Send from a viewer-share member", async ({ page }) => {
     return res.status;
   }, GUIDE);
   expect(status).toBe(404);
+});
+
+test("a commenter-share member (same access level as a viewer share) gets the box and sends", async ({
+  page,
+}) => {
+  await openChat(page, GUIDE, "?mock=chat-commenter-share");
+  await expect(page.getByText(LINE, { exact: true })).toHaveCount(0);
+  const box = page.getByRole("textbox", { name: "Message" });
+  await expect(box).toBeVisible();
+  await box.fill("hello from a commenter");
+  await box.press("Enter");
+  await expect(
+    page.getByRole("log").getByText("hello from a commenter").first(),
+  ).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const status = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "again" }),
+    });
+    return res.status;
+  }, GUIDE);
+  expect(status).toBe(201);
 });
