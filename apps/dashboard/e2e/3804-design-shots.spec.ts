@@ -79,6 +79,7 @@ for (const width of [1280, 390]) {
       await expect(kept).toHaveCount(1);
       await expect(kept.locator("button[data-picture]")).toHaveCount(1);
       await expect(kept).toContainText("✓ Your pick");
+      await expect(done).not.toContainText("You weighed in");
       await expect(done).not.toContainText("You decided");
       await expect(done.locator("[data-ask-not-picked]")).toHaveText(
         "Not picked: B Centred · C Picture first · D None of these, changes first Show",

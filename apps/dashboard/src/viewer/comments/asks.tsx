@@ -1859,7 +1859,18 @@ export function AskBlock({
                       views.some((p) => optionIdOf(p) === o.id) ||
                       optionIdOf(ask.answer) === o.id) && (
                       <OptionViews
-                        views={views.filter((p) => optionIdOf(p) === o.id)}
+                        views={views.filter(
+                          (p) =>
+                            optionIdOf(p) === o.id &&
+                            // The pick's tag already says who decided: no "weighed in" beside it.
+                            !(
+                              optBox &&
+                              isDecision &&
+                              ask.answer &&
+                              (p.by.id ?? p.by.name) ===
+                                (ask.answer.by.id ?? ask.answer.by.name)
+                            ),
+                        )}
                         total={views.length}
                         bars={bars}
                         decided={
