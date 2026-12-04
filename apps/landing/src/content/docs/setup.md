@@ -130,7 +130,7 @@ Setup takes each value from its flag first, then from `.openartifacts/state.json
 | `--analytics-token-file` | Read the optional analytics token (`ANALYTICS_TOKEN`) from this file, else `~/.open-artifacts/<name>-analytics-token`. Same rules as `--token-file`. |
 | `--help` | Print usage and exit (`-h` also works). |
 
-Page chat (the chat tab on a page) is off on every install unless the Worker var `PAGE_CHAT` is `on`; setup leaves it unset, and stored chat settings and messages are kept for when it is turned on.
+Page chat (the chat tab on a page) is off on every install unless `FEATURES` includes `page_chat`; setup leaves `FEATURES` unset, and stored chat settings and messages are kept for when it is turned on.
 
 | Environment variable | Meaning |
 |---|---|

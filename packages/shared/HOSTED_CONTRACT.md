@@ -63,6 +63,7 @@ Directory): sign-in and user-status checks keep running, nothing syncs. Hosted a
 | `guests_read_only` | **reported only** | Guests capped at viewer, no data writes. One source: `authConfig.guestsReadOnly`, true on every install, Access-only ones included (parity 2; not configurable; no `GUEST_ACCESS` var). Share rows keep their role; the cap lowers it at read time. FEATURES can't set it |
 | `content_revocation` | FEATURES | Accepted, no longer needed (parity 1): every install binds `/c/` content tokens minted for a signed-in user (REST content-url, MCP download URLs) to the user and their `session_epoch`, and the content host re-checks their status. A space's `publicLinks` is never part of the `/p/` check: off only refuses new public links |
 | `usage_off` | FEATURES | Hosted: the Usage page and `R.usage` are 404 |
+| `page_chat` | FEATURES | Page chat on for the install (off everywhere by default; #3910). Read from `parseFeatures(env.FEATURES)`, never from `TIER_FEATURES` |
 
 ## Shared building blocks (`hosted/core.ts`)
 

@@ -62,7 +62,7 @@
     "CONTENT_HOST": "content.localhost",
     "ENVIRONMENT": "dev",
     // Server tests exercise chat; the install default is off (#3910).
-    "PAGE_CHAT": "on",
+    "FEATURES": "page_chat",
     "OWNER_EMAIL": "owner@example.com",
     "ACCESS_TEAM_DOMAIN": "test.cloudflareaccess.com",
     "ACCESS_CLIENT_ID": "test-client-id",

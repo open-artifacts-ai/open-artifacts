@@ -5,14 +5,21 @@ import { BUS_CAPS, type ClientFrame } from "@oa/bus-protocol";
 import { type BusNotice, newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { withBrokerProps } from "../../src/auth/broker-transport.js";
 import { createPat } from "../../src/auth/pat.js";
+import {
+  featuresOf,
+  planNow,
+  withPlanScope,
+} from "../../src/billing/features.js";
 import { listBusAgents } from "../../src/services/bus.js";
 import {
   installDelivery,
   type NoticeDelivery,
 } from "../../src/services/bus-delivery.js";
-import { listChat } from "../../src/services/chat.js";
+import { listChat, pageChatOn } from "../../src/services/chat.js";
 import { sha256Hex } from "../../src/util/crypto.js";
+import { clearBilling, fakeBilling } from "../billing-helpers.js";
 import { api } from "../helpers.js";
 import { close, connect, E, textOf, tool } from "../mcp-helpers.js";
 import {
@@ -316,10 +323,10 @@ describe("owner messages sent before an agent was picked (#3824)", () => {
   });
 });
 
-// #3910: the install-wide switch. The pool's env has PAGE_CHAT "on"; `off` is
-// the same env with it unset, as an install that never set it.
-describe("page chat is off unless the install sets PAGE_CHAT (#3910)", () => {
-  const off = E({ PAGE_CHAT: undefined });
+// #3910: the install-wide switch. The pool's env has FEATURES "page_chat";
+// `off` is the same env with it unset, as an install that never set it.
+describe("page chat is off unless FEATURES includes page_chat (#3910)", () => {
+  const off = E({ FEATURES: undefined });
   const PLAIN = "Page chat is not available on this instance yet.";
 
   it("refuses every chat route and MCP chat tool, sends no notice, keeps what is stored, and works again when on", async () => {
@@ -450,32 +457,57 @@ describe("page chat is off unless the install sets PAGE_CHAT (#3910)", () => {
     }
   });
 
-  it("an unset or other value is off; only on is on", async () => {
+  it("an unset or other FEATURES value is off; only page_chat is on", async () => {
     const s = await scene();
     try {
-      for (const v of [undefined, "", "off", "ON", "1", "true"]) {
+      for (const v of [
+        undefined,
+        "",
+        "spaces",
+        "bus",
+        "PAGE_CHAT",
+        "page-chat",
+        "on",
+        "true",
+      ]) {
         const r = await api(
           app,
           R.chat(s.id),
           s.owner.cookie,
           {},
-          E({ PAGE_CHAT: v }),
+          E({ FEATURES: v }),
         );
         expect(r.status, String(v)).toBe(403);
       }
-      expect(
-        (
-          await api(
-            app,
-            R.chat(s.id),
-            s.owner.cookie,
-            {},
-            E({ PAGE_CHAT: "on" }),
-          )
-        ).status,
-      ).toBe(200);
+      for (const v of ["page_chat", "spaces, page_chat, bus"]) {
+        expect(
+          (await api(app, R.chat(s.id), s.owner.cookie, {}, E({ FEATURES: v })))
+            .status,
+          v,
+        ).toBe(200);
+      }
     } finally {
       await close(s.client);
+    }
+  });
+
+  it("stays on with FEATURES=page_chat even when hosted billing is active, and off when absent", async () => {
+    const { props } = fakeBilling();
+    const hostedOn = E({ HOSTED: "1", FEATURES: "spaces,page_chat" });
+    const hostedOff = E({ HOSTED: "1", FEATURES: "spaces" });
+    try {
+      await withBrokerProps({ props }, () =>
+        withPlanScope(hostedOn, async () => {
+          const plan = await planNow(hostedOn);
+          expect(plan).not.toBeNull();
+          // Hosted billing replaces ENV_FEATURE_FLAGS with TIER_FEATURES[tier].
+          expect(featuresOf(hostedOn)).not.toContain("page_chat");
+          expect(pageChatOn(hostedOn)).toBe(true);
+          expect(pageChatOn(hostedOff)).toBe(false);
+        }),
+      );
+    } finally {
+      await clearBilling();
     }
   });
 });

@@ -8,6 +8,7 @@ import {
   isId,
   NOTICE_SENDER,
   newId,
+  parseFeatures,
   viewerPath,
 } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
@@ -71,9 +72,13 @@ type ChatRow = {
 /** How many messages one page keeps listed in one read. */
 export const CHAT_LIST_MAX = 500;
 
-/** #3910: page chat runs only when the install sets PAGE_CHAT "on". */
-export const pageChatOn = (env: Pick<Env, "PAGE_CHAT">): boolean =>
-  env.PAGE_CHAT === "on";
+/**
+ * #3910: page chat runs only when the install's FEATURES carry "page_chat".
+ * Read directly from parseFeatures(env.FEATURES) (like busOn), never from
+ * featuresOf(env), so hosted billing tier flags do not strip a staging-only flag.
+ */
+export const pageChatOn = (env: Pick<Env, "FEATURES">): boolean =>
+  parseFeatures(env.FEATURES).includes("page_chat");
 
 /** The plain line an agent gets from a chat tool when the install has chat off. */
 export const PAGE_CHAT_OFF_LINE =
