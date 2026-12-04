@@ -951,7 +951,7 @@ describe("comments: actions", () => {
     expect(within(c).getAllByText("Whole page").length).toBeGreaterThan(0);
   });
 
-  it("#2118: the composer card shows its hint and Comment button before focus", async () => {
+  it("#2118: the person composer shows Record and Comment on the same row before focus", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     expect(
@@ -959,8 +959,9 @@ describe("comments: actions", () => {
     ).toBeInTheDocument();
     const btn = within(c).getByRole("button", { name: "Comment" });
     expect(btn).toBeDisabled();
-    expect(c.querySelector("[data-send-hint]")?.textContent).toMatch(
-      /(⌘|Ctrl) Enter to send/,
+    expect(c.querySelector("[data-send-hint]")).toBeNull();
+    expect(btn.parentElement).toContainElement(
+      within(c).getByRole("checkbox", { name: "Record as a decision" }),
     );
   });
 
@@ -1382,8 +1383,10 @@ describe("comments: actions", () => {
     const row = screen.getByRole("button", { name: "Comment" })
       .parentElement as HTMLElement;
     const names = [...row.querySelectorAll("button")].map((b) => b.textContent);
-    expect(names).toEqual(["Cancel", "Comment"]);
-    expect(row.className).toContain("ml-auto");
+    expect(names.slice(-2)).toEqual(["Cancel", "Comment"]);
+    expect(
+      within(row).getByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Comment" }).className).toContain(
       "--oa-accent",
     );
