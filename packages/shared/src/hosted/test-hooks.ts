@@ -282,5 +282,11 @@ export const HealthzSchema = z.object({
    * proof of routing only - never an authorization signal.
    */
   installId: z.string().optional(),
+  /**
+   * How list_user_decisions answers a q search: "hybrid" when meaning matching
+   * is available, "keyword" when only keywords are. Optional so older servers
+   * parse.
+   */
+  recall: z.enum(["hybrid", "keyword"]).optional(),
 });
 export type Healthz = z.infer<typeof HealthzSchema>;
