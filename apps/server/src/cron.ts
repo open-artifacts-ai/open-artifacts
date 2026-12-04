@@ -1,3 +1,4 @@
+import { planOf } from "@oa/shared";
 import { withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { usageTick } from "./billing/creators.js";
@@ -349,6 +350,38 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
   }
 }
 
+/**
+ * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
+ * paid) among all its tasks, counted per statement (oauth-store.test.ts
+ * "the nightly cron" pins the whole run). Slots:
+ *  - NIGHTLY_OTHER_QUERIES: every task before #1499, 34 on an idle night with
+ *    the OAuth sweep at its OAUTH_SWEEP_QUERIES.
+ *  - CONFIRM_SWEEP_QUERIES (2): the confirm-effects sweep (two deletes, one batch).
+ *  - NIGHTLY_FOLDER_QUERIES: the folder purge, then the outbox backstop, which
+ *    takes what the purge left. Idle: 1 + 1. Busiest on Free: one purge pass
+ *    (10) then the backstop's empty check and closing count (2), no drain run
+ *    (the alarm the purge's writes armed drains). A night with nothing to purge
+ *    leaves the backstop 13: one drain run of 8 inside its slot of 10.
+ * Whatever a task cannot start stays queued and resumes the next night.
+ * Free: 34 + 2 + 14 = 50.
+ */
+export const NIGHTLY_OTHER_QUERIES = 34;
+export const NIGHTLY_FOLDER_QUERIES = { free: 14, paid: 900 } as const;
+export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
+
+async function folderWork(env: Env, now: number): Promise<number> {
+  const slot = NIGHTLY_FOLDER_QUERIES[planOf(env.PLAN)];
+  const spent = { n: 0 };
+  let purged = 0;
+  try {
+    purged = await purgeFolders(env, now, { queries: slot, spent });
+  } finally {
+    // The backstop runs even when the purge failed, with what is left.
+    await revokeOutboxBackstop(env, now, slot - spent.n);
+  }
+  return purged;
+}
+
 function daily(
   env: Env,
   ctx: ExecutionContext,
@@ -361,9 +394,7 @@ function daily(
   ctx.waitUntil(
     Promise.allSettled([
       // Trashed folders go after their pages (#1499).
-      purgeDeleted(env, now).then(() => purgeFolders(env, now)),
-      // #1499: drains what the request and the alarms left; alerts on an entry past the socket lifetime.
-      revokeOutboxBackstop(env, now),
+      purgeDeleted(env, now).then(() => folderWork(env, now)),
       sweepConfirmEffects(env, now),
       sweepUploads(env, now),
       sweepPictures(env, now),
