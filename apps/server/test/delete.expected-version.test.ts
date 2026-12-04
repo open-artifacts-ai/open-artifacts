@@ -157,3 +157,74 @@ describe("softDelete expectedVersion", () => {
     expect(await deletedAt(id)).not.toBeNull();
   });
 });
+
+describe("softDelete re-checks delete authority in the same write (#1218)", () => {
+  it("a transfer between the authorization and the batch: the successor's artifact, search row and follows survive, not_found, no delete audit", async () => {
+    const id = await make();
+    const successor = await login(
+      `succ-${newId().slice(0, 6).toLowerCase()}@x.com`,
+    );
+    await env.DB.prepare(
+      "insert into follows (user_id, artifact_id, namespace, agent_name, created_at) values (?, ?, 'ns-x', 'a', ?)",
+    )
+      .bind(successor.userId, id, Date.now())
+      .run();
+    const arrived = deferred<void>();
+    const release = deferred<void>();
+    // Signal-controlled: the first batch (the delete's) waits until the test
+    // has transferred the artifact.
+    const db = new Proxy(env.DB, {
+      get(t, k) {
+        if (k === "batch")
+          return async (stmts: D1PreparedStatement[]) => {
+            arrived.resolve();
+            await release.promise;
+            return t.batch(stmts);
+          };
+        const v = Reflect.get(t, k);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const racing = softDelete(
+      { ...env, DB: db } as typeof env,
+      await user(),
+      id,
+      undefined,
+      { expectedVersion: 1 },
+    ).then(
+      () => null,
+      (e: unknown) => e as ApiError,
+    );
+    await arrived.promise;
+    // Transfer needs the spaces feature on.
+    const t = await api(
+      app,
+      R.transferArtifact(id),
+      owner.cookie,
+      { method: "POST", body: { userId: successor.userId } },
+      { ...(env as object), PLAN: "paid", FEATURES: "spaces" },
+    );
+    expect(t.status).toBe(200);
+    release.resolve();
+    const e = await racing;
+    expect(e?.code).toBe("not_found");
+    expect(e?.details).toBeUndefined();
+    expect(await deletedAt(id)).toBeNull();
+    expect(await searchRows(id)).toBe(1);
+    expect(await auditRows(id)).toEqual([]);
+    const f = await env.DB.prepare(
+      "select count(*) n from follows where artifact_id = ?",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(f?.n).toBe(1);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (v: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}

@@ -117,7 +117,7 @@ import {
 } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
-import { deleteFollowsStmt, notifyChanged } from "./follows.js";
+import { notifyChanged } from "./follows.js";
 import {
   type ManifestEntry,
   materialize,
@@ -2665,18 +2665,24 @@ export async function softDelete(
     );
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
   const cas = ev !== undefined;
+  const now = Date.now();
+  // The authority the check above relied on: who owns it and which space it
+  // is in. A transfer or move changes these without bumping current_version,
+  // so every write below pins them (a lost race is a no-op, then not_found).
+  const held = "owner_id is ? and space_id is ?";
+  const heldArgs = [a.ownerId, a.spaceId];
+  // After the UPDATE, only for the row this call just trashed: deleted_at is
+  // this call's stamp and the authority still matches.
+  const mine = `id = ? and deleted_at = ? and ${held}`;
+  const mineArgs = [id, now, ...heldArgs];
   const res = await env.DB.batch([
     env.DB.prepare(
-      `delete from artifact_search where rowid = (select rowid from artifacts where id = ?${
-        cas ? " and deleted_at is null and current_version = ?" : ""
-      })`,
-    ).bind(...(cas ? [id, ev] : [id])),
-    env.DB.prepare(
-      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null${
+      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${
         cas ? " and current_version = ?" : ""
       }`,
-    ).bind(...(cas ? [Date.now(), id, ev] : [Date.now(), id])),
-    // Only when this call moved it to the trash (#824).
+    ).bind(now, id, ...heldArgs, ...(cas ? [ev] : [])),
+    // Only when this call moved it to the trash (#824). Right after the
+    // UPDATE: it reads changes().
     audit(
       env,
       "artifact.delete",
@@ -2688,21 +2694,32 @@ export async function softDelete(
         when: { sql: "changes() > 0", args: [] },
       },
     ),
+    env.DB.prepare(
+      `delete from artifact_search where rowid = (select rowid from artifacts where ${mine})`,
+    ).bind(...mineArgs),
     // #1292: deleting an artifact deletes its follows; an undelete doesn't
-    // bring them back. After the audit row, which reads changes().
-    cas
-      ? env.DB.prepare(
-          "delete from follows where artifact_id = ? and exists (select 1 from artifacts where id = ? and deleted_at is not null and current_version = ?)",
-        ).bind(id, id, ev)
-      : deleteFollowsStmt(env, id),
+    // bring them back.
+    env.DB.prepare(
+      `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
+    ).bind(id, ...mineArgs),
   ]);
-  if (cas && !res[1]?.meta.changes) {
+  if (!res[0]?.meta.changes) {
+    // Nothing changed. Read it back with the same authority pin so a caller
+    // who lost authority learns nothing (no currentVersion).
     const row = await env.DB.prepare(
-      "select current_version as v from artifacts where id = ? and deleted_at is null",
+      `select current_version as v from artifacts where id = ? and deleted_at is null and ${held}`,
+    )
+      .bind(id, ...heldArgs)
+      .first<{ v: number }>();
+    if (cas) throw row ? versionConflict(row.v) : notFound();
+    // Plain delete: already trashed is a quiet no-op as before; a live row
+    // we no longer hold is not_found.
+    const live = await env.DB.prepare(
+      "select 1 from artifacts where id = ? and deleted_at is null",
     )
       .bind(id)
-      .first<{ v: number }>();
-    throw row ? versionConflict(row.v) : notFound();
+      .first();
+    if (live) throw notFound();
   }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id);
