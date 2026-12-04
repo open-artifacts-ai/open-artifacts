@@ -83,6 +83,24 @@ const BULK_MEMBER =
 const READ_SHAPED = "read-shaped POST; writes nothing";
 
 /**
+ * Preference routes that can name a page but only for a person in a browser: a
+ * token or an OAuth grant is refused (404 or 403) before the body is read, so
+ * the memory guard, which covers the MCP endpoint and token REST, never sees
+ * them. Each is pinned by test/memory-guard.session-only.1218.test.ts, which
+ * sends a PAT; if one becomes token-reachable that test fails and the route
+ * must become a target instead. [route key, where the refusal is].
+ */
+export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
+  ["POST /api/v1/me/inbox/mutes", "routes/me.ts, interactiveSession, 404"],
+  ["DELETE /api/v1/me/inbox/mutes", "routes/me.ts, interactiveSession, 404"],
+  [
+    "DELETE /api/v1/me/inbox/mutes/:kind/:id",
+    "routes/me.ts, interactiveSession, 404",
+  ],
+  ["POST /api/v1/me/agent-listens", "routes/agent-requests.ts member(), 403"],
+];
+
+/**
  * REST write routes (not GET or HEAD) that can touch an artifact. Targets read
  * `param.<name>` from the route path and `body.<field>` from the JSON body.
  */
@@ -187,12 +205,14 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/sites/:host": {
     exempt: "unbinds a host; writes nothing to any artifact",
   },
-  // The caller's own notification settings that name a page (scope "page" /
-  // kind "agent"). The mute body's `{ kind, id }` form can also name a page by
-  // `id`; that form depends on `kind` and is not statically a target.
-  "POST /api/v1/me/agent-listens": { targets: ["body.artifactId"] },
-  "POST /api/v1/me/inbox/mutes": { targets: ["body.artifactId"] },
-  "DELETE /api/v1/me/inbox/mutes": { targets: ["body.artifactId"] },
+  ...Object.fromEntries(
+    SESSION_ONLY_ROUTES.map(([key, ref]) => [
+      key,
+      {
+        exempt: `interactive session only; token and grant requests are refused (${ref})`,
+      },
+    ]),
+  ),
 };
 
 /** Walk a dotted path through plain objects; undefined when it breaks. */

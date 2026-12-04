@@ -2,8 +2,6 @@
 // with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
 import {
-  InboxMuteBodySchema,
-  ListenAddBodySchema,
   PlaceAskBodySchema,
   SitePutSchema,
   WithdrawBodySchema,
@@ -14,6 +12,7 @@ import {
   MEMORY_GUARD_ROUTES,
   MEMORY_GUARD_TOOLS,
   memoryTargets,
+  SESSION_ONLY_ROUTES,
 } from "../src/mcp/memory-guard.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
@@ -76,9 +75,6 @@ const BULK_MEMBER_ROUTES = [
 const BODY_TARGET_ROUTES = [
   "PUT /api/v1/sites/:host",
   "DELETE /api/v1/sites/:host",
-  "POST /api/v1/me/agent-listens",
-  "POST /api/v1/me/inbox/mutes",
-  "DELETE /api/v1/me/inbox/mutes",
 ];
 
 const touchesArtifact = (key: string): boolean => {
@@ -86,6 +82,7 @@ const touchesArtifact = (key: string): boolean => {
   if (method === "GET" || method === "HEAD") return false;
   if (BULK_MEMBER_ROUTES.includes(key)) return true;
   if (BODY_TARGET_ROUTES.includes(key)) return true;
+  if (SESSION_ONLY_ROUTES.some(([k]) => k === key)) return true;
   return (
     path === "/api/v1/artifacts" ||
     path.startsWith("/api/v1/artifacts/:id") ||
@@ -174,9 +171,6 @@ const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
   "PUT /api/v1/sites/:host": SitePutSchema,
-  "POST /api/v1/me/agent-listens": ListenAddBodySchema,
-  "POST /api/v1/me/inbox/mutes": InboxMuteBodySchema,
-  "DELETE /api/v1/me/inbox/mutes": InboxMuteBodySchema,
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
     WithdrawBodySchema,
 };
