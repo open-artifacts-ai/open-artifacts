@@ -814,6 +814,33 @@ describe("held on every path, and read nowhere (#2577)", () => {
     expect(viaSession).toContain("rest secret");
   });
 
+  it("a held ask carries no decider reason to the receiver's agent (#3801)", async () => {
+    const s = await setup();
+    await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "ask",
+        ask: {
+          question: "q?",
+          options: [
+            { id: "a", label: "yes" },
+            { id: "b", label: "no" },
+          ],
+          to: [{ key: s.claude }],
+          decider: { key: owner.userId, reason: "secret reason words" },
+        },
+      },
+      { moderator: true },
+    );
+    const seen = (await listAs(s.id, asAgent(owner)))[0]?.comments[0];
+    expect(seen?.ask?.chosenReason).toBeUndefined();
+    expect(JSON.stringify(seen)).not.toContain("secret reason words");
+  });
+
   it("an ask held for the receiver is masked in its question and options, and out of the asks index until allowed", async () => {
     const s = await setup();
     const t = await addThread(
