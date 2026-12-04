@@ -2,6 +2,7 @@
 // teammate". Shots only when DESIGN_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { openAsks } from "./3801-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
@@ -28,20 +29,14 @@ const STATES = [
   },
 ];
 
-for (const w of [1280, 390]) {
+for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`${w} ${theme}: who chose the decider`, async ({ page }) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
       await page.goto(`/a/${ID}?mock=deciders`);
-      // A cold dev server can reload once after dependency optimizing, so
-      // retry the click until the button is there (no sleep).
-      await expect(async () => {
-        await page.getByRole("button", { name: /^Comments/ }).click({
-          timeout: 5000,
-        });
-      }).toPass({ timeout: 60000 });
+      await openAsks(page);
       for (const s of STATES) {
         const card = page
           .locator("[data-comment]")

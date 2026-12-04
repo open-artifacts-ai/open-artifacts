@@ -2,6 +2,7 @@
 // Shots and facts only when DESIGN_SHOTS_DIR is set.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { openAsks } from "./3801-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
@@ -46,7 +47,7 @@ const CASES = [
   ],
 ] as const;
 
-for (const w of [1280, 390]) {
+for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`${w} ${theme}: viewer matrix`, async ({ page }) => {
       test.setTimeout(180000);
@@ -57,21 +58,7 @@ for (const w of [1280, 390]) {
       for (const [viewer, state, q, query] of CASES) {
         if (last !== query) {
           await page.goto(`/a/${ID}?${query}`);
-          await test.step("open comments", async () => {
-            for (let i = 0; i < 30; i++) {
-              try {
-                await page
-                  .getByRole("button", { name: /^Comments|asks? for you/ })
-                  .first()
-                  .click({ timeout: 3000 });
-                await page
-                  .locator("[data-comment]")
-                  .first()
-                  .waitFor({ timeout: 3000 });
-                break;
-              } catch {}
-            }
-          });
+          await openAsks(page);
           last = query;
         }
         const card = page.locator("[data-comment]").filter({ hasText: q });
@@ -125,16 +112,7 @@ test("viewer interactions and a Codex asker", async ({ page }) => {
   test.setTimeout(120000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`/a/${ID}?${D}`);
-  for (let i = 0; i < 30; i++) {
-    try {
-      await page
-        .getByRole("button", { name: /^Comments|asks? for you/ })
-        .first()
-        .click({ timeout: 3000 });
-      await page.locator("[data-comment]").first().waitFor({ timeout: 3000 });
-      break;
-    } catch {}
-  }
+  await openAsks(page);
   const rec: Record<string, unknown> = {};
   const card = (q: string) =>
     page.locator("[data-comment]").filter({ hasText: q }).first();
@@ -160,7 +138,7 @@ test("viewer interactions and a Codex asker", async ({ page }) => {
   // Asker: take it back.
   const asker = card("Monthly or yearly shown first?");
   await asker.getByRole("button", { name: "I'll decide this" }).click();
-  await page.waitForLoadState("networkidle");
+  await expect(asker.locator("[data-ask-chosen]")).toHaveCount(0);
   rec.askerAfterTakeBack = await asker.evaluate((el) => ({
     who: (el.querySelector("[data-ask-decider]") as HTMLElement | null)
       ?.innerText,
@@ -176,4 +154,18 @@ test("viewer interactions and a Codex asker", async ({ page }) => {
     );
   }
   expect(rec.codexAsker).toMatch(/Your Codex asked\s+Sam/);
+  // Take it back: the card now says you decide, with no who-chose line.
+  await expect(asker.locator("[data-ask-decider]")).not.toContainText(/asked/);
+  await expect(
+    asker.getByRole("button", { name: "I'll decide this" }),
+  ).toHaveCount(0);
+  // An unlinked Codex (no product) and an unknown agent, each named from its own identity.
+  await expect(
+    card("Monthly or yearly on the settings page?").locator(
+      "[data-ask-chosen]",
+    ),
+  ).toContainText(/Your Codex asked\s+Sam/);
+  await expect(
+    card("Monthly or yearly on the status page?").locator("[data-ask-chosen]"),
+  ).toContainText(/Your agent asked\s+Sam/);
 });

@@ -556,6 +556,44 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [],
       });
+      // #3801: the server's owner-facing shape for an unlinked Codex: no product, no appKind.
+      const myUnlinkedCodex: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Codex",
+        product: undefined,
+        appKind: undefined,
+        linked: false,
+        me: true,
+      };
+      add("Monthly or yearly on the settings page?", myUnlinkedCodex, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myUnlinkedCodex,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: an agent the server could not name (neutral "Agent").
+      const myUnknownAgent: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Agent",
+        product: undefined,
+        appKind: undefined,
+        linked: false,
+        me: true,
+      };
+      add("Monthly or yearly on the status page?", myUnknownAgent, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myUnknownAgent,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
       // #3801: someone else's agent chose Sam, and you weigh in.
       add("Monthly or yearly on the annual plan page?", agentOf("Maya"), {
         options: yearlyOpts,
