@@ -26,6 +26,11 @@ export {
   type SqlAction,
 } from "./caps.js";
 export {
+  markChatMessagesRead,
+  recordChatNoticeOutcome,
+  unreadChatMessage,
+} from "./chat.js";
+export {
   ancestorLevelsQuery,
   type FolderAccess,
   type FolderLevelInput,

@@ -173,7 +173,8 @@ export function createServer(ctx: McpContext): McpServer {
   );
   const server = new McpServer(
     { name: "open-artifacts", version: VERSION },
-    { instructions },
+    // Stateless: no stream to push tools/list_changed on, so do not advertise it.
+    { instructions, capabilities: { tools: { listChanged: false } } },
   );
   const agentNow = (): AgentAttr | null => {
     if (!ctx.agent || !ctx.clientVersion) return ctx.agent;

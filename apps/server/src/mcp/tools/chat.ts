@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
-import { authorize } from "../../auth/authz.js";
 import { ApiError } from "../../http/errors.js";
+import { authorizePage } from "../../page-reads/index.js";
 import {
   chatOn,
   getChatPicture,
@@ -21,17 +21,23 @@ const chatOffResult = (): CallToolResult => ({
 });
 
 export function registerChatTools(server: McpServer, t: ToolEnv): void {
-  async function open(id: string, action: "comments.read" | "comments.write") {
-    const { artifact } = await authorize(t.env, t.caller, id, action);
-    if (!chatOn(artifact))
+  async function open<A extends "comments.read" | "comments.write">(
+    id: string,
+    action: A,
+  ) {
+    const proof = await authorizePage(t.env, t.caller, id, action);
+    if (!chatOn(proof.artifact))
       throw new ApiError("chat_off", "Chat is off for this page");
-    return artifact;
+    return proof;
   }
   server.registerTool("list_chat", toolConfig("list_chat"), (i) =>
     guard(async () => {
       if (!pageChatOn(t.env)) return chatOffResult();
-      const artifact = await open(i.id, "comments.read");
-      const chat = await listChat(t.env, artifact, i.messageId);
+      const proof = await open(i.id, "comments.read");
+      const chat = await listChat(t.env, proof, i.messageId, undefined, {
+        userId: t.user.id,
+        identityId: t.agentNow()?.identity?.identityId,
+      });
       return ok(`Read ${chat.messages.length} chat messages.`, chat);
     }),
   );

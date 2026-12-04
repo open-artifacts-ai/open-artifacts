@@ -39,6 +39,7 @@ import {
   CHAT_MAX_BYTES,
   type ChatMessage,
   ChatPostBodySchema,
+  UNREAD_AFTER_MS,
 } from "../chat.js";
 import { CommentPictureTypeSchema } from "../comments.js";
 import {
@@ -1589,10 +1590,38 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const target = busAgents.find(
           (agent) => agent.id === (role?.agentId ?? ref),
         );
+        const messages = chatMessages.get(a.id) ?? [];
+        const answering = target?.state === "live";
+        // As the server does (unreadOf): the newest owner message, older than
+        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
+        // it, or replies to nothing in particular after it; a reply to another
+        // message (a page event) or another member's message does not clear it.
+        const answered = (m: ChatMessage, i: number) =>
+          messages.some(
+            (r, j) =>
+              r.author.kind === "agent" &&
+              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
+          );
+        let last: ChatMessage | undefined;
+        messages.forEach((m, i) => {
+          if (
+            m.author.kind === "user" &&
+            m.author.id === a.owner.id &&
+            !answered(m, i)
+          )
+            last = m;
+        });
+        const unread =
+          answering &&
+          last &&
+          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
+            ? { messageId: last.id, since: last.createdAt }
+            : null;
         return HttpResponse.json({
-          messages: chatMessages.get(a.id) ?? [],
+          messages,
           agent: role?.name ?? target?.name ?? null,
-          answering: target?.state === "live",
+          answering,
+          unread,
         });
       }),
     ),

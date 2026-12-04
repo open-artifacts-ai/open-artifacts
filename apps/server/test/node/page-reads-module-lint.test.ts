@@ -81,6 +81,7 @@ const API = [
   "listInheritedShares",
   "listensFor",
   "loadAuditAskThreads",
+  "markChatMessagesRead",
   "mergeShares",
   "mergedLevelRankSql",
   "mergedRankSql",
@@ -100,6 +101,7 @@ const API = [
   "purgeSealed",
   "readCommentThreads",
   "readableTitles",
+  "recordChatNoticeOutcome",
   "sealedArtifactIds",
   "sealedOkRaw",
   "sealedOkSql",
@@ -110,6 +112,7 @@ const API = [
   "shareWordOf",
   "sharedByName",
   "storeCall",
+  "unreadChatMessage",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */
