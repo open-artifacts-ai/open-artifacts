@@ -1028,7 +1028,7 @@ describe("#2381 deciders on the card", () => {
       }),
     );
   });
-  it("#3801: a decided card keeps who asked whom, per viewer, with no take back", async () => {
+  const decidedCardLines = async (pick: RegExp) => {
     const mayaClaude = {
       kind: "agent" as const,
       id: "maya-claude",
@@ -1053,7 +1053,7 @@ describe("#2381 deciders on the card", () => {
       },
       picks: [{ by, optionId: "a", at: "2026-11-05T11:00:00Z", typed: true }],
     });
-    const cases: [string, object, string][] = [
+    const all: [string, object, string][] = [
       [
         "decider",
         {
@@ -1147,6 +1147,8 @@ describe("#2381 deciders on the card", () => {
         "Your agent asked Sam to decide",
       ],
     ];
+    const cases = all.filter(([who]) => pick.test(who));
+    expect(cases.length).toBeGreaterThan(0);
     for (const [who, over, line] of cases) {
       serveThreads(() => [askThread({}, over)]);
       mount(viewerPath(OWNED));
@@ -1182,7 +1184,17 @@ describe("#2381 deciders on the card", () => {
       ).toBeNull();
       cleanup();
     }
-  });
+  };
+  it("#3801: a decided card keeps who asked whom, per viewer, with no take back", () =>
+    decidedCardLines(/^(decider|weigher|reader|asker's own user)$/));
+  it("#3801: a linked Codex is named Codex on the line", () =>
+    decidedCardLines(/^asker's own user, linked Codex$/));
+  it("#3801: an unlinked Codex with no product is named from its own name, not Claude", () =>
+    decidedCardLines(/unlinked Codex/));
+  it("#3801: an unknown agent gets the neutral label, not Claude", () =>
+    decidedCardLines(/unknown agent/));
+  it("#3801: a product on the agent wins over its own name", () =>
+    decidedCardLines(/whose agent is Codex/));
 
   it("'I'll decide this' shows only with canTakeBack and posts the take back", async () => {
     let body: unknown = null;
