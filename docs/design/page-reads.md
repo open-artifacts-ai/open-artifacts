@@ -232,7 +232,8 @@ string-id overloads are dropped; routes, MCP, and tests pass a minted proof).
 ## 3. The lint, exactly
 
 `apps/server/test/node/page-reads-module-lint.test.ts`, scanner in
-`page-reads-scan.ts`. Every `.ts` file under `apps/server/src/` outside
+`page-reads-scan.ts`. Every JS/TS source file (`.ts`, `.tsx`, `.mts`, `.cts`,
+`.js`, `.jsx`, `.mjs`, `.cjs`) under `apps/server/src/` outside
 `src/page-reads/` is scanned (including `db/schema.ts` and `db/client.ts`). Each
 of these is a **hit**:
 1. **table:** an import, re-export or dynamic import (`import()`, `require()`)
@@ -279,8 +280,14 @@ A file passes only with zero hits, or with an exact entry in
   statement** (unit + SHA-256 of the collapsed statement text), and may hold no
   table import (except `db/client.ts`), no `query`/`meta` hit, no SQL-shaped
   string, and no store call.
-- Against the merge base, the allowlist may **only shrink**: no new file, no tag
-  change, no new unit or statement, and no higher count.
+- Against the merge base, the allowlist may **only shrink** for temporary
+  entries: no new allowlisted file, no tag change (in either direction,
+  including `prose`/`declaration` -> `not yet moved`), and no new unit or higher
+  count in `not yet moved` files. Existing `prose` and `declaration` files may
+  edit prose statements (for example `skill-template.ts`) without freezing copy,
+  because the independent content check already forbids table imports,
+  `query`/`meta` hits, SQL-shaped strings, and store calls in every
+  `prose`/`declaration` statement.
 - `src/page-reads/index.ts` exports exactly the reviewed API list, and only
   functions and types; using AST `moduleSpecifiers` (static imports, re-exports,
   `import()`, `require()`, `import("...")` types), no file outside may import
@@ -475,13 +482,18 @@ place, with tests, and leaves the lint a question it can answer.
 3. **Add a run-time backstop for names built at run time?** In the test
    environment only, wrap `env.DB` so a statement that names a page-linked
    table fails unless the call comes from `src/page-reads/` or a listed file.
-   Recommendation: yes, as the last step of the migration; cheap and it
-   catches the one class the lint cannot.
-4. **Allowlist granularity (resolved in spike).** Temporary `not yet moved`
-   entries are keyed per function/unit (so a file cannot add a read in another
-   function or silently add references), permanent entries (`prose`,
-   `declaration`, and later writers/system) are keyed per statement text hash,
-   and the lint checks against the merge base that the allowlist only shrinks.
+   Recommendation: yes, tracked (SHOULD #2) to land before the migration
+   completes; cheap and it catches the one class the lint cannot.
+4. **Allowlist granularity and schema closure (resolved in spike).** Temporary
+   `not yet moved` entries are keyed per function/unit (so a file cannot add a
+   read in another function or silently add references), permanent entries
+   (`prose`, `declaration`, and later writers/system) are keyed per statement
+   text hash, and `checkOnlyShrinks` against the merge base forbids new files,
+   tag changes, and any growth in `not yet moved` units while letting existing
+   `prose`/`declaration` files edit prose statements under the independent
+   content check. Foreign-key closure of `outsideSchema` (Q1) was verified safe:
+   no allowed table can reach a page-linked table through Drizzle metadata
+   outside `src/page-reads/`.
 5. **Park the three folder PRs (#3875, #3883, #3896) and close #3898 in favor of
    the module PR?** Recommendation: yes. Land the module and lint first, then
    the comments family, then rebase folders onto the module.

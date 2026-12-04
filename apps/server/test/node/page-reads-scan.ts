@@ -636,7 +636,7 @@ function scanOne(sf: ts.SourceFile, checker: ts.TypeChecker): Hit[] {
         .slice(before)
         .some((h) => h.kind === "sql" || h.kind === "store");
       const f = partHit ? null : fold(n as ts.Expression);
-      if (f !== null && sqlWord(f) && stringHit(n, f)) staticHit.add(n);
+      if (f !== null && stringHit(n, f)) staticHit.add(n);
       return;
     }
     ts.forEachChild(n, visit);
