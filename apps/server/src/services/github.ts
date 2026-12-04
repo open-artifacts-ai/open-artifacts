@@ -660,7 +660,6 @@ export async function listGithubEvents(
 
 // ------------------------------------------------------------ bus follows
 
-// page-read-ok: writer GitHub follow writer (not a page)
 const INSERT_GITHUB_FOLLOW = `insert into github_follows
     (user_id, repo, target_kind, pr_number, target_id, namespace, agent_name, created_at)
   select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8

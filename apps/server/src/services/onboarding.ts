@@ -35,7 +35,6 @@ import {
   namedKey,
   parseFirstComment,
 } from "./onboarding-firsts.js";
-import { readableTitles } from "./page-reads.js";
 import { getUser, idpName } from "./users.js";
 
 // #2632: every flag is per person, `onboarding:<flag>:<userId>`. The owner's
@@ -126,7 +125,7 @@ export async function getOnboarding(
     ).bind(userId),
     stmt(
       env.DB,
-      `select id from artifacts where owner_id = ?1 and deleted_at is null
+      `select id, title from artifacts where owner_id = ?1 and deleted_at is null
        and not ${SELF_TEST}
        and ${NOT_A_WELCOME}
        order by created_at, id limit 1`,
@@ -163,24 +162,7 @@ export async function getOnboarding(
       .first();
     welcomeId = live ? w.artifactId : null;
   }
-  const firstRow = first.results[0] as { id: string } | undefined;
-  // The title is read only while the person can still read the page (one they
-  // made in a shared space they have since left stays unnamed), in the same
-  // statement that checks it.
-  const firstTitle = firstRow
-    ? await (async () => {
-        const full = await getUser(env, userId);
-        return full
-          ? (await readableTitles(env, callerOf(full), [firstRow.id])).get(
-              firstRow.id,
-            )
-          : undefined;
-      })()
-    : undefined;
-  const f =
-    firstRow && firstTitle !== undefined
-      ? { id: firstRow.id, title: firstTitle }
-      : undefined;
+  const f = first.results[0] as { id: string; title: string } | undefined;
   const at = new Map(
     (firsts.results as { key: string; value: string }[]).map((r) => [
       r.key,

@@ -2202,9 +2202,9 @@ export async function transferPersonal(
     `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2
-        and ${notSealedSql("artifacts")}
         and exists (select 1 from spaces where id = ?3 and deleted_at is null
           and (kind = 'personal' or public_links = ?5))
+        and ${notSealedSql()}
         and (?6 = 0 or ${SUCCESSOR(4)})
         and exists (select 1 from users where id = ?2
           and (status <> 'active' or role = 'guest')

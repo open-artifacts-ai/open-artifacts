@@ -23,8 +23,7 @@ import {
   resetNameClashCache,
 } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
-import { login } from "./helpers.js";
-import { readerOf } from "./page-access.js";
+import { login, ownerProof } from "./helpers.js";
 
 // #1890: a mentioned or asked agent shows its own face, from the
 // identity the server resolved at write time on the OWNER's hub.
@@ -139,7 +138,12 @@ async function scene(ident: Ident, n = 1) {
       { moderator: true },
     ) as Promise<Thread>;
   const list = async (v: CommentViewer) =>
-    (await listComments(e2, await readerOf(id), "all", v)) as CommentList;
+    (await listComments(
+      e2,
+      await ownerProof(id, "comments.read"),
+      "all",
+      v,
+    )) as CommentList;
   return { owner, other, id, key, keys, asked, post, list };
 }
 

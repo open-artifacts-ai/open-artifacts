@@ -14,14 +14,7 @@ const SRC = join(import.meta.dirname, "../../src");
 const LITERAL = /'sealed'|"sealed"/;
 
 type Site = { file: string; contains: string; reason: string };
-const ALLOWED: readonly Site[] = [
-  {
-    file: "services/members.ts",
-    contains: "kind = 'sealed'",
-    reason:
-      "purgeSealed deletes the sealed folders themselves (they hold no page and are not a page read): the writer side of the sealed folder, run only by member erase after its claim",
-  },
-];
+const ALLOWED: readonly Site[] = [];
 
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -38,7 +31,12 @@ function hits(): { file: string; line: string }[] {
   const out: { file: string; line: string }[] = [];
   for (const path of files(SRC)) {
     const file = relative(SRC, path);
-    if (file.startsWith("auth/") || file.startsWith("db/migrations")) continue;
+    if (
+      file.startsWith("auth/") ||
+      file.startsWith("page-reads/") ||
+      file.startsWith("db/migrations")
+    )
+      continue;
     for (const raw of readFileSync(path, "utf8").split("\n")) {
       const line = raw.trim();
       if (/^(\*|\/\/|\/\*)/.test(line)) continue;

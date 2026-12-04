@@ -34,7 +34,6 @@ import {
   useCreateThread,
   useDeleteComment,
   useEditComment,
-  useRecordComment,
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
@@ -86,7 +85,7 @@ import {
   useLostPost,
 } from "./lostPosts";
 import { MentionMirror } from "./MentionMirror";
-import { htmlPinNumbers, pinChanged } from "./model";
+import { pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { NotifyChip, usePageAgentChip } from "./notifyChip";
 import { PersonAskForm } from "./PersonAskForm";
@@ -173,56 +172,6 @@ function Tools({ api }: { api: CommentsApi }) {
         </p>
       )}
     </div>
-  );
-}
-
-/** Start pin mode from the viewer, with or without focus inside the frame. */
-export function HtmlCommentButton() {
-  const api = useCommentsApi();
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const shortcut = (e: KeyboardEvent) => {
-      if (
-        e.key.toLowerCase() !== "c" ||
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey ||
-        e.shiftKey ||
-        e.repeat ||
-        e.isComposing ||
-        e.defaultPrevented
-      )
-        return;
-      if (
-        e
-          .composedPath()
-          .some(
-            (t) =>
-              t instanceof HTMLElement &&
-              (t.isContentEditable || t.closest(MODAL_OR_FIELD)),
-          )
-      )
-        return;
-      if (document.querySelector('[aria-modal="true"], [role="alertdialog"]'))
-        return;
-      e.preventDefault();
-      button.current?.click();
-    };
-    document.addEventListener("keydown", shortcut);
-    return () => document.removeEventListener("keydown", shortcut);
-  }, []);
-  return (
-    <Button
-      ref={button}
-      type="button"
-      aria-label="Comment on an element"
-      aria-keyshortcuts="C"
-      title="Comment (C)"
-      className="absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 rounded-full shadow-md"
-      onClick={() => api.setMode("pin")}
-    >
-      Comment
-    </Button>
   );
 }
 
@@ -530,10 +479,11 @@ function threadHasOtherPeople(t: CommentThread): boolean {
 function Composer(props: React.ComponentProps<typeof CommentComposer>) {
   const api = useCommentsApi();
   const [ask, setAsk] = useState(false);
-  const [record, setRecord] = useState(false);
   if (
     !props.pictures ||
     !api.canComment ||
+    !api.canAsk ||
+    api.pinFormat ||
     api.outsider ||
     api.guest ||
     api.capped
@@ -541,21 +491,19 @@ function Composer(props: React.ComponentProps<typeof CommentComposer>) {
     return <CommentComposer {...props} />;
   return (
     <div className="person-composer">
-      {api.canAsk && !api.pinFormat && (
-        <fieldset aria-label="Post type" className="composer-modes">
-          <button
-            type="button"
-            aria-label="Comment mode"
-            aria-pressed={!ask}
-            onClick={() => setAsk(false)}
-          >
-            Comment
-          </button>
-          <button type="button" aria-pressed={ask} onClick={() => setAsk(true)}>
-            Ask
-          </button>
-        </fieldset>
-      )}
+      <fieldset aria-label="Post type" className="composer-modes">
+        <button
+          type="button"
+          aria-label="Comment mode"
+          aria-pressed={!ask}
+          onClick={() => setAsk(false)}
+        >
+          Comment
+        </button>
+        <button type="button" aria-pressed={ask} onClick={() => setAsk(true)}>
+          Ask
+        </button>
+      </fieldset>
       {ask && (
         <PersonAskForm
           id={api.artifactId}
@@ -570,29 +518,8 @@ function Composer(props: React.ComponentProps<typeof CommentComposer>) {
         <CommentComposer
           {...props}
           float={props.float && !ask}
-          instant={props.instant && !record}
           personal
-          requireText={record}
-          extra={
-            <>
-              {props.extra}
-              <label className="record-control flex items-center gap-1 text-xs">
-                <input
-                  type="checkbox"
-                  checked={record}
-                  onChange={(e) => setRecord(e.target.checked)}
-                />
-                Record as a decision
-              </label>
-            </>
-          }
-          onSubmit={async (body, extras) => {
-            await props.onSubmit(body, {
-              ...extras,
-              ...(record ? { recordDecision: true as const } : {}),
-            });
-            setRecord(false);
-          }}
+          onSubmit={props.onSubmit}
         />
       </div>
     </div>
@@ -630,7 +557,6 @@ function CommentComposer({
   collapse = false,
   pictures = false,
   personal = false,
-  requireText = false,
   mentionThreadId,
 }: {
   /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
@@ -638,7 +564,6 @@ function CommentComposer({
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
   personal?: boolean;
-  requireText?: boolean;
   /**
    * #2486: an empty box is one line (the field alone) until it is focused,
    * and goes back to one line when focus leaves it still empty.
@@ -998,9 +923,7 @@ function CommentComposer({
   const needWords =
     withPictures && mentionedKeys(body, pool).length > 0 && words.trim() === "";
   const canSend = withPictures
-    ? (body !== "" || (!requireText && pics.refs.length > 0)) &&
-      pics.ready &&
-      !needWords
+    ? (body !== "" || pics.refs.length > 0) && pics.ready && !needWords
     : body !== "";
   // Words in the box, or an edit in progress: a live swap must not drop them.
   const composing = body !== "" || initial !== "";
@@ -1705,7 +1628,6 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
-  const record = useRecordComment(api.artifactId);
   const guestShare = api.outsider && !api.guest;
   const del = useDeleteComment(api.artifactId, api.guest, guestShare);
   const [menu, setMenu] = useState(false);
@@ -1729,7 +1651,6 @@ function CommentRow({
   return (
     <li
       className={`flex flex-col gap-1 transition-opacity${isSending(c.id) ? " opacity-60" : ""}`}
-      data-recorded={c.recordedAt ? "" : undefined}
       data-comment={c.id}
       data-sending={isSending(c.id) ? "" : undefined}
       aria-busy={isSending(c.id) || undefined}
@@ -1776,7 +1697,7 @@ function CommentRow({
       </div>
       {/* #2118: the face hangs in its own column; the text lines up with the name. */}
       <div
-        className={`flex flex-col gap-1 ${askHead || c.recordedAt ? "" : "pl-8"}`}
+        className={`flex flex-col gap-1 ${askHead ? "" : "pl-8"}`}
         data-comment-body=""
       >
         {menu && mode === "view" && (
@@ -1792,35 +1713,6 @@ function CommentRow({
               >
                 Edit
               </Button>
-            )}
-            {c.can.edit &&
-              c.author.me &&
-              c.author.kind === "user" &&
-              c.typed &&
-              c.body &&
-              !c.ask &&
-              !c.recordedAt &&
-              !api.guest &&
-              !api.capped &&
-              !api.outsider && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={record.isPending}
-                  onClick={() =>
-                    record.mutate(
-                      { thread: thread.id, comment: c.id },
-                      { onSuccess: () => setMenu(false) },
-                    )
-                  }
-                >
-                  Record as a decision
-                </Button>
-              )}
-            {record.error && (
-              <span role="alert">
-                {commentError(record.error, api.capped, errCtx)}
-              </span>
             )}
             {c.can.delete && (
               <Button
@@ -1933,10 +1825,7 @@ function CommentRow({
         ) : (
           <>
             {c.body !== "" && (
-              <div
-                className={`break-words ${CTXT} ${c.recordedAt ? "recorded-body" : ""}`}
-                {...roving}
-              >
+              <div className={`break-words ${CTXT}`} {...roving}>
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
@@ -1945,15 +1834,6 @@ function CommentRow({
                   marks={marks}
                   createdAt={c.createdAt}
                 />
-              </div>
-            )}
-            {c.recordedAt && (
-              <div className="recorded-by">
-                <span>
-                  <AuthorFace a={c.author} small />
-                  <b>{c.author.me ? "You" : c.author.name}</b> decided
-                </span>
-                <span>Recorded</span>
               </div>
             )}
             <CommentPictures
@@ -2043,15 +1923,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({
-  t,
-  api,
-  number,
-}: {
-  t: CommentThread;
-  api: CommentsApi;
-  number?: number;
-}) {
+function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
@@ -2162,8 +2034,6 @@ function ThreadCard({
       : t.anchor.kind === "element"
         ? t.anchor.label
         : "comment";
-  const showLabel =
-    number === undefined ? "Show in page" : `Show pin ${number} in page`;
   const toggle = () => {
     setStatusErr(null);
     status.mutate(
@@ -2187,21 +2057,12 @@ function ThreadCard({
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `${showLabel}: ${anchorLabel}`
+                : `Show in page: ${anchorLabel}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
           >
             <div className="flex items-start gap-2">
-              {number !== undefined && (
-                <span
-                  aria-hidden="true"
-                  data-pin-number={number}
-                  className="inline-flex min-w-5 h-5 shrink-0 items-center justify-center rounded-full bg-[#1f5fbf] px-1 text-xs font-semibold text-white"
-                >
-                  {number}
-                </span>
-              )}
               <div className="min-w-0 flex-1">
                 <Quote t={t} api={api} />
               </div>
@@ -2487,7 +2348,7 @@ function NewThread({
           // The thread shows at once, so the draft closes now. Keep the quote
           // painted until the list carries the thread (#1834), so the draft
           // highlight becomes the thread's, no gap.
-          if (x.personAsk || x.recordDecision)
+          if (x.personAsk)
             return done.then((t) => {
               api.cancelDraft(true);
               return t;
@@ -2647,13 +2508,6 @@ export function CommentsBody({
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
-  const numbers = useMemo(
-    () =>
-      api.pinFormat === "html"
-        ? htmlPinNumbers(api.threads, api.version)
-        : undefined,
-    [api.pinFormat, api.threads, api.version],
-  );
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved",
   ).length;
@@ -2791,14 +2645,7 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => (
-              <ThreadCard
-                key={t.id}
-                t={t}
-                api={api}
-                number={numbers?.get(t.id)}
-              />
-            )}
+            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -2812,12 +2659,7 @@ export function CommentsBody({
           <>
             <ul className="m-0 flex list-none flex-col gap-3 p-0">
               {ordered.map((t) => (
-                <ThreadCard
-                  key={t.id}
-                  t={t}
-                  api={api}
-                  number={numbers?.get(t.id)}
-                />
+                <ThreadCard key={t.id} t={t} api={api} />
               ))}
             </ul>
             {orphans.length > 0 && (
@@ -2830,12 +2672,7 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard
-                      key={t.id}
-                      t={t}
-                      api={api}
-                      number={numbers?.get(t.id)}
-                    />
+                    <ThreadCard key={t.id} t={t} api={api} />
                   ))}
                 </ul>
               </section>

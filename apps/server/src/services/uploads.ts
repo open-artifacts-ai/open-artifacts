@@ -112,8 +112,8 @@ export async function createUpload(
     );
   } else {
     // A missing id and an unreadable page answer alike (rule 11), whoever
-    // asks: only this user's own reservation, which they already know,
-    // takes the create branch. Everything else is authorize()'s 404.
+    // asks: only this user's own reservation, which they already know, takes
+    // the create branch. Everything else is authorize()'s 404 (#3890).
     const reserved = await db
       .prepare("select 1 from reserved_artifacts where id = ? and user_id = ?")
       .bind(artifactId, user.id)
@@ -295,7 +295,6 @@ export async function putUpload(
   let digest: string | null = row.expected_sha256;
   if (!digest && planOf(env.PLAN) === "paid") {
     try {
-      // page-read-ok: writer signed PUT of an upload this user reserved (signature, not a page grant)
       const stored = await env.FILES.get(row.r2_key);
       if (!stored) throw new Error("upload not readable after put");
       const sink = sha256Sink();

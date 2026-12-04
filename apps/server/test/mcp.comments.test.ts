@@ -228,48 +228,16 @@ describe("comment tools over MCP", () => {
     expect(await find()).toEqual([]);
   });
 
-  it("pins a heading and element text in the stored HTML and reads both anchors over MCP", async () => {
+  it("rejects element anchors in add_comment over MCP", async () => {
     const id = await pub({
-      content:
-        "<h2 hidden>Plans &amp; costs</h2><h2>Plans <em>&amp; costs</em></h2><table><tr><td>Monthly total</table>",
+      content: "<h2>Plans &amp; costs</h2><p>Monthly total</p>",
     });
-    const labels: string[] = [];
-    for (const [anchor, expected] of [
-      [
-        { kind: "element", heading: "Plans & costs" },
-        {
-          label: "heading: Plans & costs",
-          path: "html > body:nth-of-type(1) > h2:nth-of-type(2)",
-        },
-      ],
-      [
-        { kind: "element", text: "Monthly total" },
-        {
-          label: "td: Monthly total",
-          path: "html > body:nth-of-type(1) > table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(1) > td:nth-of-type(1)",
-        },
-      ],
-    ] as const) {
-      const { threadId } = sc<{ threadId: string }>(
-        await tool(owner.client, "add_comment", {
-          id,
-          body: "Please review",
-          anchor,
-        }),
-      );
-      const result = await tool(owner.client, "list_comments", { id });
-      const list = sc<CommentList>(result);
-      labels.push(`${threadId}: "${expected.label}"`);
-      for (const label of labels) expect(textOf(result)).toContain(label);
-      expect(list.threads.find((t) => t.id === threadId)?.anchor).toEqual({
-        kind: "element",
-        version: 1,
-        x: 0.5,
-        y: 0.5,
-        heading: "Plans & costs",
-        ...expected,
-      });
-    }
+    const res = await tool(owner.client, "add_comment", {
+      id,
+      body: "Please review",
+      anchor: { kind: "element", heading: "Plans & costs" },
+    });
+    expect(res.isError).toBe(true);
   });
   it("notifies the readable person by handle and keeps their id across a rename", async () => {
     const id = await pub();
@@ -852,6 +820,39 @@ describe("add_comment with an ask (#1535)", () => {
       { method: "POST", body: { optionId: "wide" } },
     );
     expect(answered.status).toBe(200);
+  });
+
+  it("signoffAction round-trips on a sign-off and is refused as invalid input elsewhere (#3798)", async () => {
+    const id = await pub();
+    const signoff = {
+      shape: "signoff",
+      question: "Open?",
+      to: [{ key: "me" }],
+      options: [
+        { id: "ready", label: "Ready" },
+        { id: "not_yet", label: "Not yet" },
+      ],
+    };
+    const ok = sc<{ thread: Thread }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Sign off",
+        ask: { ...signoff, signoffAction: " open the waitlist " },
+        verbose: true,
+      }),
+    );
+    expect(ok.thread.comments[0]?.ask?.signoffAction).toBe("open the waitlist");
+    const listed = sc<{ threads: Thread[] }>(
+      await tool(owner.client, "list_comments", { id, threadId: ok.thread.id }),
+    );
+    expect(JSON.stringify(listed)).toContain("open the waitlist");
+    const plain = await tool(owner.client, "add_comment", {
+      id,
+      body: "q",
+      ask: { ...ASK(["me"]), signoffAction: "open the waitlist" },
+    });
+    expect(plain.isError).toBe(true);
+    expect(textOf(plain)).toMatch(/signoffAction only applies to a sign-off/);
   });
 
   it("`me` addresses the caller's own person, stored as the user id (#3066)", async () => {

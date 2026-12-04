@@ -775,7 +775,7 @@ describe("comments (#682)", () => {
     );
   });
 
-  it("withholds element threads and the draft path until the frame announces protocol 9", () => {
+  it("omits legacy element threads and element draft paths from frame messages", () => {
     const b = mk();
     const anchor = {
       kind: "element",
@@ -787,35 +787,10 @@ describe("comments (#682)", () => {
     } as const;
     const threads = [{ id: "p", anchor, n: 1 }];
     const ghost = { path: anchor.path, x: anchor.x, y: anchor.y };
-    send({ oa: 1, type: "hello", protocol: 8, kind: "html" });
-    expect(b.supportsElementPins()).toBe(false);
+    send({ oa: 1, type: "hello", protocol: 10, kind: "html" });
     b.setComments(threads, ghost);
     expect(post).toHaveBeenLastCalledWith(
       { oa: 1, type: "comments.set", threads: [] },
-      "*",
-    );
-    send({ oa: 1, type: "hello", protocol: 9, kind: "html" });
-    expect(b.supportsElementPins()).toBe(true);
-    const earlier = {
-      id: "older",
-      anchor,
-      n: 2,
-      earlierVersion: true as const,
-    };
-    b.setComments([...threads, earlier]);
-    expect(post).toHaveBeenLastCalledWith(
-      { oa: 1, type: "comments.set", threads },
-      "*",
-    );
-    send({ oa: 1, type: "hello", protocol: 10, kind: "html" });
-    b.setComments([earlier]);
-    expect(post).toHaveBeenLastCalledWith(
-      { oa: 1, type: "comments.set", threads: [earlier] },
-      "*",
-    );
-    b.setComments(threads, ghost);
-    expect(post).toHaveBeenLastCalledWith(
-      { oa: 1, type: "comments.set", threads, ghost },
       "*",
     );
   });
@@ -1591,7 +1566,6 @@ describe("the frame can't change the bridge's artifact", () => {
         "setArtifact",
         "setComments",
         "setCommentsMode",
-        "supportsElementPins",
         "setTheme",
       ].sort(),
     );

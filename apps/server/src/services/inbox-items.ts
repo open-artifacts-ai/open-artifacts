@@ -229,7 +229,6 @@ export async function deliverSharedMentions(
 ) {
   let after = 0;
   for (;;) {
-    // page-read-ok: per-recipient accessLevels per recipient before an item is written
     const rows = await runtimeStub(env, artifactId).commentsOpenMentions(
       userId,
       after,
@@ -248,7 +247,6 @@ export async function deliverSharedMentions(
       )
         continue;
       const key = `person:${c.id}`;
-      // page-read-ok: per-recipient accessLevels per recipient before an item is written
       const exists = await stmt(
         env.DB,
         "select 1 from inbox_items where user_id = ? and key = ?",
@@ -350,7 +348,6 @@ export async function recordCommentItems(
           if (!agentOf.has(m.owner)) agentOf.set(m.owner, m.name);
         }
     if (j.reply) {
-      // page-read-ok: per-recipient accessLevels per recipient before an item is written
       const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
       for (const x of t.comments)
         if (x.author.kind === "user" && !x.author.agent)
@@ -437,7 +434,6 @@ export async function forgetCommentItems(
   j: { artifactId: string; threadId: string; commentId: string; root: boolean },
 ): Promise<void> {
   try {
-    // page-read-ok: writer deletes inbox items
     if (j.root)
       await env.DB.batch([
         // #2770: a person's Later row for a mention goes with the item.
@@ -572,7 +568,6 @@ export async function recordDecisionItems(
   },
 ): Promise<void> {
   try {
-    // page-read-ok: per-recipient accessLevels per recipient before an item is written
     const rows = await stmt(
       env.DB,
       "select addressee from artifact_asks where artifact_id = ? and comment_id = ? and open = 0 and answered = 1",

@@ -111,7 +111,6 @@ export async function writeThumbnail(
   contentType: ThumbnailType = "image/webp",
 ): Promise<"stored" | "stale"> {
   for (let i = 0; i < 3; i++) {
-    // page-read-ok: system thumbnail writer
     const prev = await env.FILES.head(thumbKey(id));
     if (prev && Number(prev.customMetadata?.v ?? 0) > version) return "stale";
     const put = await env.FILES.put(thumbKey(id), bytes, {
@@ -188,7 +187,6 @@ export async function imageThumbnail(
   };
   if (!kind || kind === "svg" || entry.size > IMAGE_THUMB.bytes)
     return placeholder();
-  // page-read-ok: system thumbnail capture of an image the page owns
   const obj = await env.FILES.get(entry.key);
   if (!obj) return placeholder();
   const bytes = new Uint8Array(await obj.arrayBuffer());
@@ -235,7 +233,6 @@ export async function captureThumbnail(
   const binding = env.BROWSER;
   if (!binding || !serverThumbnails(env)) return "skipped";
   const now = o.now ?? Date.now();
-  // page-read-ok: system thumbnail capture, behind a MAC'd capture token
   const row = await env.DB.prepare(
     "select current_version v, thumbnail_version t, format f from artifacts where id = ? and deleted_at is null",
   )

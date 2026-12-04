@@ -194,7 +194,6 @@ async function claimMemberFirst(
     // provisioner's self-test, not the seeded Welcome (by id once recorded; by
     // its title while the seed is still being written).
     if (event === "first_page_published") {
-      // page-read-ok: not-page-data activation events to PostHog: names an event, never a title
       const mine = await stmt(
         env.DB,
         `select 1 as x from artifacts where owner_id = ?1 and deleted_at is null

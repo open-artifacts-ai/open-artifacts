@@ -54,7 +54,6 @@ export function creatorStmt(
   now: number,
 ): D1PreparedStatement | null {
   if (!billingActive(env)) return null;
-  // page-read-ok: not-page-data creator counts for billing
   return env.DB.prepare(
     `insert or ignore into creator_months (month, user_id, source, first_at)
      select ?1, ?2, 'version', ?3

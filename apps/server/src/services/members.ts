@@ -31,7 +31,6 @@ import {
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isInstanceOwner, isOrgAdmin } from "../auth/policy.js";
-import { notSealedSql, sealedRaw } from "../auth/sealed.js";
 import {
   billingContactId,
   canOffboardOwnerSql,
@@ -58,6 +57,13 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
+import {
+  checkNothingLeft,
+  notSealedSql,
+  purgeSealed as purgeSealedImpl,
+  SEALED_PURGE_LIMITS,
+  type SealedPurgeLimits,
+} from "../page-reads/index.js";
 import {
   closeRuntimeSockets,
   MAX_CLOSE,
@@ -1145,58 +1151,54 @@ const ERASE_UNCLAIM = `update users set erase_claimed_at = null
 // holds are those on their current address, read before it changes.
 // page-read-ok: writer member erase deletes held requests; emits nothing
 const ERASE_WIPES = [
-  `delete from shares where email = (select email from users where id = ?1)
-    and ${ERASABLE}`,
+  `delete from shares where email = (select email from users where id = ?1)`,
   // #1499: and the email grants on folders, in the same batch.
   `delete from share_rows where grantee_kind = 'email'
-    and grantee_id = (select lower(trim(email)) from users where id = ?1)
-    and ${ERASABLE}`,
-  `delete from space_members where user_id = ?1 and ${ERASABLE}`,
-  `delete from frozen_edits where user_id = ?1 and ${ERASABLE}`,
-  `delete from directory_members where user_id = ?1 and ${ERASABLE}`,
+    and grantee_id = (select lower(trim(email)) from users where id = ?1)`,
+  `delete from space_members where user_id = ?1`,
+  `delete from frozen_edits where user_id = ?1`,
+  `delete from directory_members where user_id = ?1`,
   // The Google identity stays: it blocks that Google account on sync
   // (CREATE_USERS skips a known subject) and on Google sign-in until an admin
   // resets the Google link; then it comes back as a new, empty person.
-  `delete from identities where user_id = ?1 and provider <> 'google'
-    and ${ERASABLE}`,
-  `delete from tokens where user_id = ?1 and ${ERASABLE}`,
+  `delete from identities where user_id = ?1 and provider <> 'google'`,
+  `delete from tokens where user_id = ?1`,
   // #2263: their passkeys, pending challenges and switches (the row stays, so
   // the users cascade never fires).
-  `delete from passkeys where user_id = ?1 and ${ERASABLE}`,
-  `delete from pick_assertions where user_id = ?1 and ${ERASABLE}`,
-  `delete from passkey_settings where user_id = ?1 and ${ERASABLE}`,
-  `delete from notification_prefs where user_id = ?1 and ${ERASABLE}`,
-  `delete from inbox_mutes where user_id = ?1 and ${ERASABLE}`,
-  `delete from settings where key = 'inbox:away_read:' || ?1 and ${ERASABLE}`,
-  `delete from agent_grants where user_id = ?1 and ${ERASABLE}`,
+  `delete from passkeys where user_id = ?1`,
+  `delete from pick_assertions where user_id = ?1`,
+  `delete from passkey_settings where user_id = ?1`,
+  `delete from notification_prefs where user_id = ?1`,
+  `delete from inbox_mutes where user_id = ?1`,
+  `delete from settings where key = 'inbox:away_read:' || ?1`,
+  `delete from agent_grants where user_id = ?1`,
   // #2577: requests held for or from them, and what went straight to their
   // agents: ids and times, but they name the person (the users row stays, so
   // no cascade fires).
   `delete from held_request_items where request_id in
-    (select id from held_requests where (receiver_id = ?1 or sender_id = ?1)) and ${ERASABLE}`,
-  `delete from held_requests where (receiver_id = ?1 or sender_id = ?1) and ${ERASABLE}`,
-  `delete from listed_deliveries where (receiver_id = ?1 or sender_id = ?1) and ${ERASABLE}`,
+    (select id from held_requests where (receiver_id = ?1 or sender_id = ?1))`,
+  `delete from held_requests where (receiver_id = ?1 or sender_id = ?1)`,
+  `delete from listed_deliveries where (receiver_id = ?1 or sender_id = ?1)`,
   // #1291: their bus machines are revoked and emptied (labels are
   // client-chosen hostnames; the token hash goes too), not deleted: the row
   // (id, last_used_at) is how revokeUserLive below finds their BusHub to
   // close its sockets. Any device code they decided goes.
   `update bus_machines set label = '', token_hash = 'erased:' || id,
     revoked_at = coalesce(revoked_at, cast(strftime('%s', 'now') as integer) * 1000)
-    where user_id = ?1 and ${ERASABLE}`,
-  `delete from bus_device_codes where user_id = ?1 and ${ERASABLE}`,
-  `delete from reserved_artifacts where user_id = ?1 and ${ERASABLE}`,
+    where user_id = ?1`,
+  `delete from bus_device_codes where user_id = ?1`,
+  `delete from reserved_artifacts where user_id = ?1`,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
-  `delete from follows where user_id = ?1 and ${ERASABLE}`,
-  `delete from github_follows where user_id = ?1 and ${ERASABLE}`,
-  `delete from github_repo_access where user_id = ?1 and ${ERASABLE}`,
-  `delete from share_notice_agents where user_id = ?1 and ${ERASABLE}`,
+  `delete from follows where user_id = ?1`,
+  `delete from github_follows where user_id = ?1`,
+  `delete from github_repo_access where user_id = ?1`,
+  `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
-  `delete from artifact_ask_slots where placed_by = ?1 and ${ERASABLE}`,
+  `delete from artifact_ask_slots where placed_by = ?1`,
   // The users_personal_space trigger copied their name or address into it.
-  `update spaces set name = '' where id = ?1 and kind = 'personal'
-    and ${ERASABLE}`,
-];
+  `update spaces set name = '' where id = ?1 and kind = 'personal'`,
+].map((w) => `${w} and ${ERASABLE}`);
 // Last: it makes ERASABLE false (erased_at). Clearing removed_by_sync,
 // guest_lapsed and google_relink means no revive, share or relink can take
 // the row back; restricted_manual has nothing left to cap.
@@ -1206,121 +1208,15 @@ const ERASE_USER = `update users set email = ?4, name = '', display_name = null,
   status_changed_at = ?5, erased_at = ?5
   where id = ?1 and ${ERASABLE_ROW} and erase_claimed_at is not null
   and ${NOTHING_LEFT}`;
-const ERASE_COUNTS = `select
-    (select count(*) from artifacts where space_id = ?1 and deleted_at is null) as live,
-    (select count(*) from artifacts where space_id = ?1 and deleted_at is not null) as deleted`;
-// The same counts without the sealed folder's pages (memory, #1218): the ones
-// a transfer can move. Erase refuses on these before it purges anything.
-const ERASE_COUNTS_TRANSFERABLE = `select
-    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and ${notSealedSql("a")}) as live,
-    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is not null and ${notSealedSql("a")}) as deleted`;
 
-/**
- * 409 member_owns_artifacts while their personal space holds anything
- * (`transferableOnly`: anything a transfer could move, the sealed folder's
- * pages left out).
- */
-async function checkNothingLeft(
-  env: Env,
-  id: string,
-  transferableOnly = false,
-): Promise<void> {
-  const c = await stmt(
-    env.DB,
-    transferableOnly ? ERASE_COUNTS_TRANSFERABLE : ERASE_COUNTS,
-  )
-    .bind(id)
-    .first<MemberOwnsArtifactsDetails>();
-  const details: MemberOwnsArtifactsDetails = {
-    live: c?.live ?? 0,
-    deleted: c?.deleted ?? 0,
-  };
-  if (details.live + details.deleted > 0)
-    throw new ApiError(
-      "member_owns_artifacts",
-      "Transfer their artifacts first",
-      details,
-    );
-}
+export { SEALED_PURGE_LIMITS, type SealedPurgeLimits };
 
-/** The most work one erase call does; a person with more finishes on a retry. */
-export type SealedPurgeLimits = { pages: number; folders: number };
-export const SEALED_PURGE_LIMITS: SealedPurgeLimits = {
-  pages: 200,
-  // Three statements per folder in one D1 batch.
-  folders: 50,
-};
-
-/**
- * Erasing a removed person takes their sealed folders with them (memory,
- * #1218): no transfer ever moves those pages (transferPersonal skips them), so
- * without this a person holding only Memory could never be erased. Their
- * sealed pages, live or trashed, are purged as the seeded Welcome is (files,
- * runtime, search row), then the sealed folders and their rows, one bounded
- * batch of each per call (`limits`). Call it only with the erase claimed
- * (users.erase_claimed_at) and after checkNothingLeft(transferableOnly):
- * nothing here is recoverable. Resolves true when nothing sealed is left;
- * false when a bound or the R2 budget stopped it, and the retry resumes.
- */
-export async function purgeSealed(
+export function purgeSealed(
   env: Env,
   userId: string,
   limits: SealedPurgeLimits = SEALED_PURGE_LIMITS,
 ): Promise<boolean> {
-  const { results } = await stmt(
-    env.DB,
-    `select a.id from artifacts a where a.space_id = ?1
-      and ${sealedRaw("a")}
-      limit ?2`,
-  )
-    .bind(userId, limits.pages)
-    .all<{ id: string }>();
-  // purgeNow leaves no audit row of a sealed page, and drops its earlier ones.
-  for (const r of results) if (!(await purgeNow(env, r.id))) return false;
-  // A full batch may have left pages behind: folders wait for them.
-  if (results.length >= limits.pages) return false;
-  // Deepest first: a folder's children sort before it, so a bounded batch
-  // never takes a parent without its children in this or an earlier call.
-  // page-read-ok: writer member erase, after the erase claim: finds the erased person's sealed folders; emits nothing
-  const { results: fs } = await stmt(
-    env.DB,
-    `select id from folders where space_id = ?1 and kind = 'sealed'
-      order by depth desc limit ?2`,
-  )
-    .bind(userId, limits.folders)
-    .all<{ id: string }>();
-  if (!fs.length) return true;
-  // page-read-ok: writer member erase, after the erase claim: deletes the erased person's emptied sealed folders, rows and paths; emits nothing
-  await env.DB.batch(
-    fs.flatMap(({ id }) => [
-      stmt(
-        env.DB,
-        `delete from share_rows where resource_kind = 'folder' and resource_id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)
-          and not exists (select 1 from folders where parent_id = ?1)`,
-      ).bind(id),
-      stmt(
-        env.DB,
-        `delete from folder_paths where folder_id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)
-          and not exists (select 1 from folders where parent_id = ?1)`,
-      ).bind(id),
-      stmt(
-        env.DB,
-        `delete from folders where id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)
-          and not exists (select 1 from folders where parent_id = ?1)`,
-      ).bind(id),
-    ]),
-  );
-  // page-read-ok: writer member erase, after the erase claim: a boolean, whether sealed folders remain; emits nothing
-  const left = await stmt(
-    env.DB,
-    "select 1 as x from folders where space_id = ?1 and kind = 'sealed' limit 1",
-  )
-    .bind(userId)
-    .first();
-  return !left;
+  return purgeSealedImpl(env, userId, purgeNow, limits);
 }
 
 /**

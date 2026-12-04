@@ -523,7 +523,6 @@ export const useReply = (id: string, guest = false) =>
         R.commentReplies(id, v.thread),
         {
           body: v.body,
-          ...(v.recordDecision ? { recordDecision: true } : {}),
           ...(v.personAsk ? { personAsk: v.personAsk } : {}),
           ...(v.guestName ? { guestName: v.guestName } : {}),
           ...(v.mentions?.length ? { mentions: v.mentions } : {}),
@@ -673,18 +672,6 @@ export const useAnswerAsk = (id: string) =>
         }));
       },
     },
-  );
-
-export const useRecordComment = (id: string) =>
-  useRefetching(id, false, false, (v: { thread: string; comment: string }, x) =>
-    api.send(
-      "PATCH",
-      R.comment(id, v.thread, v.comment),
-      { recordDecision: true },
-      CommentSchema,
-      undefined,
-      x,
-    ),
   );
 
 /** #2381: the asker's own user takes the decision back ("I'll decide this"). */

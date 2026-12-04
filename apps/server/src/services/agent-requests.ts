@@ -16,7 +16,6 @@ import {
   type ListenAddBody,
   type ListenAddResult,
   type ListenEntry,
-  type ListensList,
   newId,
 } from "@oa/shared";
 import {
@@ -25,16 +24,20 @@ import {
   callerOf,
   capOfCaller,
   meetsLevel,
-  pageCanQuery,
   roleRankQuery,
 } from "../auth/authz.js";
-import { pageGranteesRaw } from "../auth/grants.js";
 import { isGuestRole } from "../auth/policy.js";
-import { notSealedSql, sealedOkSql } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import {
+  listensFor,
+  pageGranteeIsGuestRaw,
+  type RequestCaller,
+  SPACE_COVER_COUNT_SQL,
+  sealedOkSql,
+} from "../page-reads/index.js";
 import type { HeldAgent } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import { sha256Hex } from "../util/crypto.js";
@@ -49,7 +52,6 @@ import {
   takeReceiverSlot,
 } from "./mention-guards.js";
 import { getPrefs } from "./notification-prefs.js";
-import { readableTitles } from "./page-reads.js";
 import { listenChallenge } from "./passkeys.js";
 import { deliverPushEvent, HELD_PUSH_PREFIX } from "./push.js";
 import { getUser, personName } from "./users.js";
@@ -66,24 +68,7 @@ export const HELD_PER_PAIR_MAX = 50;
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 const call = runtimeCall;
 
-/**
- * A guest among a page's grantees (`artifactId` is a SQL expression for the
- * page): the grantees come first and each looks its user up by the unique email
- * index (`users.email` is NOCASE and stays the indexed operand), never a scan
- * of users per page.
- */
-export const pageGranteeIsGuestRaw = (artifactId: string): string =>
-  `exists (select 1 from (${pageGranteesRaw(artifactId)}) g
-            join users u on u.email = g.email where u.role = 'guest')`;
-
-/** The pages in space ?1 that a list entry covers for receiver ?2 (count). */
-// page-read-ok: fragment the cover count of a list entry, run after spaceNamed's role check; counts only, and sealed pages are excluded
-export const SPACE_COVER_COUNT_SQL = `select count(*) as n from artifacts a
-      where a.space_id = ?1 and a.deleted_at is null and a.visibility != 'public'
-        and exists (select 1 from versions v where v.artifact_id = a.id and v.created_by = ?2
-                    and (v.agent_name is not null or v.agent_via is not null))
-        and not ${pageGranteeIsGuestRaw("a.id")}
-        and ${notSealedSql("a")}`;
+export { pageGranteeIsGuestRaw, SPACE_COVER_COUNT_SQL };
 
 /** The page is open to guests or to anyone with the link: a "listens to" entry never applies there. */
 export async function pageIsOpen(
@@ -312,87 +297,6 @@ type ListenRow = {
   created_at: number;
 };
 
-/** The member's live "listens to" entries (not removed, not ended), newest first, with who and where by name. */
-export async function listListens(
-  env: Env,
-  ownerId: string,
-  now = Date.now(),
-): Promise<ListensList> {
-  // page-read-ok: own-rows the owner's own entries; the page title and space name are guarded (readableTitles, spaceNamed) #3892
-  const { results } = await stmt(
-    env.DB,
-    `select id, member_id, scope, artifact_id, space_id, until, created_at from agent_listens
-      where owner_id = ?1 and removed_at is null and until > ?2
-      order by created_at desc, id limit 500`,
-  )
-    .bind(ownerId, now)
-    .all<ListenRow>();
-  const entries: ListenEntry[] = [];
-  const ownerUser = await getUser(env, ownerId);
-  const owner: Caller | null = ownerUser ? callerOf(ownerUser) : null;
-  const titles = owner
-    ? await readableTitles(
-        env,
-        owner,
-        results.flatMap((r) => (r.artifact_id ? [r.artifact_id] : [])),
-      )
-    : new Map<string, string>();
-  for (const r of results) {
-    // The held list's form: the name, else the email's local part, else "Someone".
-    const m = await stmt(
-      env.DB,
-      "select id, name, display_name as displayName, email from users where id = ?1",
-    )
-      .bind(r.member_id)
-      .first<{
-        id: string;
-        name: string | null;
-        displayName: string | null;
-        email: string;
-      }>();
-    if (!m) continue;
-    // The page and the space show their current names only while the entry's
-    // owner can read the page, and holds a role in the space, right now (#3892);
-    // otherwise null, and the entry stays.
-    const title = r.artifact_id ? titles.get(r.artifact_id) : undefined;
-    const art =
-      r.artifact_id && title !== undefined
-        ? { id: r.artifact_id, title }
-        : null;
-    const sp = r.space_id ? await spaceNamed(env, owner, r.space_id) : null;
-    entries.push({
-      id: r.id,
-      member: {
-        id: m.id,
-        name: personName(m),
-      },
-      scope: r.scope,
-      artifact: art ?? null,
-      space: sp ?? null,
-      until: r.until,
-      createdAt: r.created_at,
-    });
-  }
-  return { entries };
-}
-
-/** A shared space's name, for a caller who holds a role in it now (else null). */
-async function spaceNamed(
-  env: Env,
-  who: Caller | null,
-  spaceId: string,
-): Promise<{ id: string; name: string } | null> {
-  if (!who) return null;
-  const rank = roleRankQuery(env, who, spaceId);
-  return stmt(
-    env.DB,
-    `select s.id as id, s.name as name from spaces s
-      where s.id = ? and s.kind = 'shared' and ${rank.sql} > 0`,
-  )
-    .bind(spaceId, ...rank.params)
-    .first<{ id: string; name: string }>();
-}
-
 const NO_LISTEN = "No such entry";
 
 async function ownEntry(
@@ -453,11 +357,13 @@ export async function removeListen(
  */
 export async function shortenListen(
   env: Env,
-  ownerId: string,
+  who: RequestCaller,
   id: string,
   until: number,
   now = Date.now(),
 ): Promise<ListenEntry> {
+  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
+  const ownerId = who.user.id;
   const r = await ownEntry(env, ownerId, id, now);
   if (until <= now || until >= r.until)
     throw new ApiError(
@@ -485,9 +391,8 @@ export async function shortenListen(
       },
     ),
   ]);
-  const e = (await listListens(env, ownerId, now)).entries.find(
-    (x) => x.id === id,
-  );
+  // The entry as the list shows it: through the page-reads module.
+  const e = (await listensFor(env, who, now)).entries.find((x) => x.id === id);
   if (!e) throw new ApiError("not_found", NO_LISTEN);
   return e;
 }
@@ -938,26 +843,19 @@ export async function listHeld(
   /** `?details=1`: items also carry `editedAt` (absent otherwise, so the old strict shape holds). */
   details = false,
 ): Promise<HeldList> {
-  const me = await getUser(env, receiverId);
-  const caller = me ? callerOf(me) : null;
-  if (!caller) return { requests: [] };
-  // A page the receiver can no longer open is not theirs to answer: the guard
-  // is in the statement that reads the title (positional `?`s come last).
-  const guard = pageCanQuery(env, caller, "a.id", "view");
   const { results: reqs } = await stmt(
     env.DB,
     `select r.id, r.sender_id, r.artifact_id, r.created_at, r.last_at, r.quiet_until,
             a.title as title, u.name as sender_name, u.display_name as sender_display, u.email as sender_email
        from held_requests r
        join artifacts a on a.id = r.artifact_id and a.deleted_at is null
-           and ${sealedOkSql("a", "r.receiver_id")}
        join users u on u.id = r.sender_id
       where r.receiver_id = ?1
         and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
-        and ${guard.sql}
+        and ${sealedOkSql("a", "r.receiver_id")}
       order by r.last_at desc limit 100`,
   )
-    .bind(receiverId, now, ...guard.params)
+    .bind(receiverId, now)
     .all<{
       id: string;
       sender_id: string;
@@ -971,21 +869,18 @@ export async function listHeld(
       sender_email: string;
     }>();
   const out: HeldRequest[] = [];
+  const me = await getUser(env, receiverId);
+  const caller = me ? callerOf(me) : null;
   for (const r of reqs) {
-    // The items are selected under the same guard as their request (the page
-    // is joined and checked in this statement), so a revoke after the request
-    // statement releases no item.
+    // A page the receiver can no longer open is not theirs to answer.
+    if (!caller || !(await receiverCanOpen(env, caller, r.artifact_id)))
+      continue;
     const { results: rows } = await stmt(
       env.DB,
-      `select i.id, i.request_id, i.thread_id, i.comment_id, i.agent_key, i.way, i.created_at
-         from held_request_items i
-         join held_requests r on r.id = i.request_id
-         join artifacts a on a.id = r.artifact_id and a.deleted_at is null
-        where i.request_id = ? and i.state = 'held' and i.expires_at > ?
-          and ${guard.sql}
-        order by i.created_at`,
+      `select id, request_id, thread_id, comment_id, agent_key, way, created_at from held_request_items
+        where request_id = ?1 and state = 'held' and expires_at > ?2 order by created_at`,
     )
-      .bind(r.id, now, ...guard.params)
+      .bind(r.id, now)
       .all<Omit<ItemRow, "artifact_id">>();
     const items: HeldItem[] = [];
     for (const row of rows) {
@@ -1025,24 +920,7 @@ export async function listHeld(
       space: await spaceWithCover(env, receiverId, r.artifact_id),
     });
   }
-  // The words and options above came from the Durable Object after the guard
-  // read: they can be newer than the access that was checked. Recheck access
-  // now, in one D1 guard read after every fetch, and release a request only
-  // for a page the receiver can still open; otherwise omit it whole. The title
-  // is the one this read returns.
-  const open = await readableTitles(
-    env,
-    caller,
-    out.map((r) => r.artifact.id),
-  );
-  return {
-    requests: out.flatMap((r) => {
-      const title = open.get(r.artifact.id);
-      return title === undefined
-        ? []
-        : [{ ...r, artifact: { id: r.artifact.id, title } }];
-    }),
-  };
+  return { requests: out };
 }
 
 const KIND: Record<string, CommentNoticeKind> = {
@@ -1651,27 +1529,19 @@ export async function askHistory(
   receiverId: string,
   now = Date.now(),
 ): Promise<AskHistory> {
-  const me = await getUser(env, receiverId);
-  // A page's title is selected only while the receiver can open it, in the
-  // statement that reads it (`case when <guard> then a.title end`): no title
-  // comes back for a page they cannot open, and a null title means "not open".
-  // Positional `?`s throughout: the guard's come first, in the select list.
-  const guard = me
-    ? pageCanQuery(env, callerOf(me), "a.id", "view")
-    : { sql: "0", params: [] as unknown[] };
   const { results } = await stmt(
     env.DB,
     `select i.agent_key, i.state, i.created_at, i.expires_at, r.artifact_id, r.sender_id, r.quiet_until,
             u.name as sender_name, u.display_name as sender_display, u.email as sender_email,
-            case when ${guard.sql} then a.title end as title
+            a.title as title, a.deleted_at as deleted_at
        from held_request_items i
        join held_requests r on r.id = i.request_id
        join users u on u.id = r.sender_id
        left join artifacts a on a.id = r.artifact_id
-      where r.receiver_id = ? and i.created_at >= ? and i.state != 'withdrawn'
+      where r.receiver_id = ?1 and i.created_at >= ?2 and i.state != 'withdrawn'
       order by i.created_at desc, i.id limit 500`,
   )
-    .bind(...guard.params, receiverId, now - ASK_HISTORY_MS)
+    .bind(receiverId, now - ASK_HISTORY_MS)
     .all<{
       agent_key: string;
       state: string;
@@ -1684,6 +1554,7 @@ export async function askHistory(
       sender_display: string | null;
       sender_email: string;
       title: string | null;
+      deleted_at: number | null;
     }>();
   // Dynamic: comments.ts imports this file.
   const { artifactAgents } = await import("./comments.js");
@@ -1691,14 +1562,14 @@ export async function askHistory(
     env.DB,
     `select d.agent_key, d.created_at, d.artifact_id, d.sender_id,
             u.name as sender_name, u.display_name as sender_display, u.email as sender_email,
-            case when ${guard.sql} then a.title end as title
+            a.title as title, a.deleted_at as deleted_at
        from listed_deliveries d
        join users u on u.id = d.sender_id
        left join artifacts a on a.id = d.artifact_id
-      where d.receiver_id = ? and d.created_at >= ?
+      where d.receiver_id = ?1 and d.created_at >= ?2
       order by d.created_at desc, d.id limit 500`,
   )
-    .bind(...guard.params, receiverId, now - ASK_HISTORY_MS)
+    .bind(receiverId, now - ASK_HISTORY_MS)
     .all<{
       agent_key: string;
       created_at: number;
@@ -1708,6 +1579,7 @@ export async function askHistory(
       sender_display: string | null;
       sender_email: string;
       title: string | null;
+      deleted_at: number | null;
     }>();
   const all = [
     ...results.map((r) => ({ ...r, listed: false })),
@@ -1721,11 +1593,19 @@ export async function askHistory(
   ]
     .sort((x, y) => y.created_at - x.created_at)
     .slice(0, 500);
+  const me = await getUser(env, receiverId);
   const open = new Map<string, boolean>();
   const names = new Map<string, Map<string, string>>();
   const rows: AskHistoryRow[] = [];
   for (const r of all) {
-    if (!open.has(r.artifact_id)) open.set(r.artifact_id, r.title !== null);
+    if (!open.has(r.artifact_id))
+      open.set(
+        r.artifact_id,
+        !!me &&
+          r.title !== null &&
+          r.deleted_at === null &&
+          (await receiverCanOpen(env, callerOf(me), r.artifact_id)),
+      );
     // Names only on a page the receiver can open (#2905): no roster lookup
     // for the rest; their agents read "An agent" there.
     if (!names.has(r.artifact_id))

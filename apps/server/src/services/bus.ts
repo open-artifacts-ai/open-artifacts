@@ -35,7 +35,6 @@ import {
   type RoleCard,
   type RoleTransferCounts,
 } from "@oa/shared";
-import { callerOf, pageCanQuery } from "../auth/authz.js";
 import type { Cred } from "../auth/cred.js";
 import type { LinkReport, LinkVerdictArgs } from "../bus/link-creds.js";
 import type {
@@ -100,7 +99,6 @@ import type {
   DeliveryScope,
   NoticeDelivery,
 } from "./bus-delivery.js";
-import { getUser } from "./users.js";
 
 // The bus's D1 side and the dashboard's reads of a member's BusHub (#1291).
 // A BusHub exists only for a member with a machine that has connected at
@@ -2762,15 +2760,8 @@ async function transferCountsFor(
     .map((p) => [p.id, contexts[p.id]] as const)
     .filter((x): x is readonly [string, RoleTransferContext] => Boolean(x[1]));
   if (entries.length === 0) return out;
-  // The pages count is of pages the member can read now (what a handover
-  // moves), checked in the statement that counts them.
-  const me = await getUser(env, userId);
-  const pagesGuard = me
-    ? pageCanQuery(env, callerOf(me), "a.id", "view")
-    : null;
 
   // Read open, non-held asks on live artifacts once for all pending cards.
-  // page-read-ok: own-rows counts of the member's own agents' asks; the pages count passes pageCanQuery
   const { results: askRows } = await stmt(
     env.DB,
     `select distinct k.artifact_id, k.comment_id, k.asker, k.asked_at
@@ -2852,8 +2843,7 @@ async function transferCountsFor(
                  and f.namespace = ?2 and f.agent_name = ?3
                  and f.created_at >= ?4
             )
-          )
-          and ${pagesGuard?.sql ?? "0"}`,
+          )`,
     )
       .bind(
         userId,
@@ -2861,7 +2851,6 @@ async function transferCountsFor(
         ctx.priorName,
         ctx.heldFrom,
         JSON.stringify(ctx.carriedPages),
-        ...(pagesGuard?.params ?? []),
       )
       .all<{ id: string }>();
 

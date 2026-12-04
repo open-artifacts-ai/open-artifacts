@@ -87,7 +87,6 @@ export function planLimitError(limit: PlanLimit, max: number): ApiError {
  * still holds. One statement, bounded by the cap itself (it runs only while
  * the cap is on).
  */
-// page-read-ok: not-page-data byte sums for the storage cap
 const STORED_BYTES = `select coalesce(sum(size), 0)
   + (select coalesce(sum(bytes), 0) from chat_pictures where received_at > 0)
   + (select coalesce(sum(bytes), 0) from comment_pictures where received_at > 0) as n from (

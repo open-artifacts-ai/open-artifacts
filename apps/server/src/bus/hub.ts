@@ -4387,7 +4387,7 @@ function promotedText(old: string, artifactId: string): string {
 type AckTarget = {
   a: string;
   c: string;
-  k: "mention" | "asker" | "reply";
+  k: "mention" | "asker" | "reply" | "answer";
   key: string;
 };
 
@@ -4436,7 +4436,10 @@ function noticeAckOf(n: BusNotice): string | null {
   const t = n.target;
   if (
     !t ||
-    (t.kind !== "mention" && t.kind !== "asker" && t.kind !== "reply") ||
+    (t.kind !== "mention" &&
+      t.kind !== "asker" &&
+      t.kind !== "reply" &&
+      t.kind !== "answer") ||
     typeof t.key !== "string" ||
     t.key.length === 0 ||
     t.key.length > 256 ||
@@ -5729,10 +5732,29 @@ export class BusHub extends DurableObject<Env> {
               );
             const reply = ownReply(r.ckey);
             const answered = answeredOf(r.ckey);
+            // #3797: the decision notice carries its own `answer` target (the
+            // ask's, not an agent's roster key): it goes with the removed
+            // agent's row. Its ask row stays queued, which the view never shows.
+            const ownAnswerTarget = (x: string | null) => {
+              const t = parse(x);
+              return (
+                t !== null &&
+                t.k === "answer" &&
+                t.a === a.artifactId &&
+                t.c === answered
+              );
+            };
+            // A re-decision folds the older decision's ack into fold_acks, so
+            // the ack and every fold must be answer targets of this ask.
+            const ownAnswer =
+              answered !== null &&
+              ownAnswerTarget(r.ack) &&
+              parseAcks(r.foldAcks).every(ownAnswerTarget);
             if (
-              (reply || answered !== null) &&
-              r.ack === null &&
-              r.foldAcks === null
+              ((reply || answered !== null) &&
+                r.ack === null &&
+                r.foldAcks === null) ||
+              ownAnswer
             ) {
               // A thread reply queued before #2059, or an answered notice
               // (none carries a target today): nothing to return or refund.
@@ -7607,7 +7629,6 @@ export class BusHub extends DurableObject<Env> {
       );
       const prior = agentMeta.get(p.priorAgentId);
       if (!role || !prior) continue;
-      // page-read-ok: own-rows the member's own role follows in their own hub
       const carriedPages = sql
         .exec<{ a: string }>(
           "select artifact_id as a from role_follows where role_id = ?",
@@ -9333,7 +9354,6 @@ export class BusHub extends DurableObject<Env> {
           );
         });
         const sql = this.ctx.storage.sql;
-        // page-read-ok: own-rows the member's own role follows in their own hub
         const carried =
           roleId === undefined
             ? []
