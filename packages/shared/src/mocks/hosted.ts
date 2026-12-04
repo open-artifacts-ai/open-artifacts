@@ -1207,7 +1207,10 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         findSpace(a.space?.id) ??
         findSpace(a.owner.id) ??
         (spaces[0] as SpaceRow);
-      a.space = ref(s);
+      // As the server (#1499 rule 11): a personal space is named only to its
+      // owner (a former owner who is an Editor now gets no space reference).
+      a.space =
+        s.kind === "personal" && s.id !== me.user.id ? undefined : ref(s);
       // A shared space's live artifact: the caller's level, decide()'s order
       // (never a stale access); none hides it (404, unlisted).
       if (s.kind === "shared" && a.deletedAt === null) {

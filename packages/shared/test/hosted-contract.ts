@@ -637,12 +637,13 @@ export function hostedContract(d: ContractDriver): ContractCases {
           await d.call("POST", R.transferArtifact(id), { userId: bob }),
         ),
       );
-      // `space` is not asserted: the former owner is an editor now, and the
-      // server names a personal space only to its owner (#1499 rule 11).
       expect(t).toMatchObject({
         access: "editor",
         owner: { id: bob },
       });
+      // The former owner is an Editor now: a personal space is named only to
+      // its owner (#1499 rule 11).
+      expect(t.space).toBeUndefined();
       expect(
         z
           .array(Strict.Member)
