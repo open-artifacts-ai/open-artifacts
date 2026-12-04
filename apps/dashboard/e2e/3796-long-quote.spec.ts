@@ -91,3 +91,128 @@ for (const w of [390, 1280]) {
     }
   }
 }
+
+// #3796 review: a long display name wraps inside the card too. The author's
+// right edge sits inside the card beside the quote's, the full name and the
+// "weighed in" label are there, and a short name stays on one line with its face.
+const NAME = "Maria Fernanda Alexandra Valentina de la Cruz Santiago";
+const nameCases = [
+  {
+    name: "decided, own words",
+    q: "Long name, weigher decided in own words: which pricing table?",
+    decided: true,
+    typed: true,
+  },
+  {
+    name: "open, own words",
+    q: "Long name, open: which pricing table?",
+    decided: false,
+    typed: true,
+  },
+  {
+    name: "decided, option pick",
+    q: "Long name, picked an option, decided: which pricing table?",
+    decided: true,
+    typed: false,
+  },
+  {
+    name: "open, option pick",
+    q: "Long name, picked an option, open: which pricing table?",
+    decided: false,
+    typed: false,
+  },
+];
+
+for (const w of [390, 1280]) {
+  for (const theme of ["light", "dark"] as const) {
+    for (const c of nameCases) {
+      test(`a long author name stays inside the ${c.name} card at ${w}px in ${theme}`, async ({
+        page,
+      }) => {
+        await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+        await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
+        const panel = page.getByRole("complementary", { name: "Comments" });
+        if (w < 600)
+          await page.getByRole("button", { name: /asks? for you$/ }).click();
+        else if (!(await panel.isVisible()))
+          await page.getByRole("button", { name: /^Comments/ }).click();
+        const folded = page.getByRole("button", {
+          name: new RegExp(
+            `^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
+          ),
+        });
+        if (await folded.count()) await folded.first().click();
+        const card = page
+          .locator("[data-comment]")
+          .filter({ has: page.getByText(c.q, { exact: true }) })
+          .first();
+        await expect(card).toBeVisible();
+        const author = card.locator("[data-weigh-names]").first();
+        await expect(author).toBeVisible();
+        await expect(author).toContainText(NAME);
+        if (c.decided) await expect(author).toContainText("weighed in");
+        if (c.typed) {
+          await expect(
+            card.locator("[data-own-words-text]").first(),
+          ).toContainText("Two columns");
+        }
+        const cb = await card.boundingBox();
+        const ab = await author.boundingBox();
+        if (!cb || !ab) throw new Error("no boxes");
+        expect(ab.x + ab.width).toBeLessThanOrEqual(cb.x + cb.width + 0.5);
+        expect(ab.x).toBeGreaterThanOrEqual(cb.x - 0.5);
+        if (c.typed) {
+          const qb = await card
+            .locator("[data-own-words-text]")
+            .first()
+            .boundingBox();
+          if (!qb) throw new Error("no quote box");
+          expect(qb.x + qb.width).toBeLessThanOrEqual(cb.x + cb.width + 0.5);
+        }
+        expect(
+          await page.evaluate(
+            () =>
+              document.documentElement.scrollWidth <=
+              document.documentElement.clientWidth,
+          ),
+        ).toBe(true);
+        if (
+          OUT &&
+          ((w === 390 && theme === "dark") || (w === 1280 && theme === "light"))
+        ) {
+          await page.screenshot({
+            path: `${OUT}/long-name-${c.name.replace(/\W+/g, "-")}-${w}-${theme}.png`,
+          });
+        }
+      });
+    }
+  }
+}
+
+test("a short author name sits on one line with its face", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
+  await page.getByRole("button", { name: /asks? for you$/ }).click();
+  const card = page
+    .locator("[data-comment]")
+    .filter({
+      has: page.getByText("Long link, open: which pricing table?", {
+        exact: true,
+      }),
+    })
+    .first();
+  const row = card.locator("[data-own-words-row]");
+  const face = row
+    .locator("[data-weigh-names]")
+    .locator("xpath=preceding-sibling::*[1]");
+  const name = row.locator("[data-weigh-names]");
+  await expect(name).toHaveText("Priya Nair");
+  const fb = await face.boundingBox();
+  const nb = await name.boundingBox();
+  if (!fb || !nb) throw new Error("no boxes");
+  expect(nb.x).toBeGreaterThanOrEqual(fb.x + fb.width - 0.5);
+  expect(nb.height).toBeLessThan(24);
+});

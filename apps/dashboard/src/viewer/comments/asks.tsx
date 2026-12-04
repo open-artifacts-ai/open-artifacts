@@ -958,7 +958,10 @@ function OptionWeighIns({
               <WeighFace a={p.by} />
             </span>
           ))}
-          <span data-weigh-names="">
+          <span
+            data-weigh-names=""
+            className="min-w-0 max-w-full [overflow-wrap:anywhere]"
+          >
             {plain.map(name).join(", ")}
             {decided ? " weighed in" : ""}
           </span>
@@ -975,7 +978,10 @@ function OptionWeighIns({
           className={`mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-[12.5px] font-normal ${MUTED}`}
         >
           <WeighFace a={p.by} />
-          <span data-weigh-names="" className="shrink-0">
+          <span
+            data-weigh-names=""
+            className="max-w-full min-w-0 [overflow-wrap:anywhere]"
+          >
             {name(p)}
             {decided ? " weighed in" : ""}
           </span>

@@ -222,6 +222,8 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
   // ?longquote=1 (#3796): two more asks whose written weigh-in is one unbroken
   // 250-character link, to prove the quote wraps inside the card.
   const LONG = `https://example.org/${"a".repeat(250)}`;
+  const LONG_NAME = "Maria Fernanda Alexandra Valentina de la Cruz Santiago";
+  const maria = user("maria", LONG_NAME);
   const longThreads = (): CommentThread[] => [
     build(
       11,
@@ -244,6 +246,63 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       role: "weigh",
       picks: [{ by: priya, at: at(30), typed: true, ownWords: { text: LONG } }],
     }),
+    build(
+      13,
+      "Long name, weigher decided in own words: which pricing table?",
+      agent("Maya"),
+      {
+        to: [maya, maria, me],
+        decider: maya,
+        role: "weigh",
+        closed: true,
+        answer: wordsAnswer(maya),
+        picks: [
+          {
+            by: maria,
+            at: at(30),
+            typed: true,
+            ownWords: { text: "Two columns, and keep Business as a line." },
+          },
+        ],
+      },
+    ),
+    build(14, "Long name, open: which pricing table?", agent("Maya"), {
+      to: [maya, maria, me],
+      decider: maya,
+      role: "weigh",
+      picks: [
+        {
+          by: maria,
+          at: at(30),
+          typed: true,
+          ownWords: { text: "Two columns, and keep Business as a line." },
+        },
+      ],
+    }),
+    build(
+      15,
+      "Long name, picked an option, open: which pricing table?",
+      agent("Maya"),
+      {
+        to: [maya, maria, me],
+        decider: maya,
+        role: "weigh",
+        picks: [{ by: maria, optionId: "a", at: at(30), typed: true }],
+      },
+    ),
+    build(
+      16,
+      "Long name, picked an option, decided: which pricing table?",
+      agent("Maya"),
+      {
+        to: [maya, maria, me],
+        decider: maya,
+        role: "weigh",
+        closed: true,
+        answer: optionAnswer(maya),
+        picks: [{ by: maria, optionId: "a", at: at(30), typed: true }],
+      },
+    ),
   ];
   return [
     http.get(A, async ({ request }) => {

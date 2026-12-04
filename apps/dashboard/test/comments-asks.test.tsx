@@ -4290,6 +4290,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     ).toContain("[overflow-wrap:anywhere]");
     const fold = c.querySelector("[data-unpicked]") as HTMLElement;
     expect(fold.querySelectorAll("li")).toHaveLength(2);
+    // A long display name wraps too: the author may shrink and breaks anywhere.
+    const author = c.querySelector(
+      "[data-own-words-row] [data-weigh-names]",
+    ) as HTMLElement;
+    for (const cls of ["min-w-0", "max-w-full", "[overflow-wrap:anywhere]"])
+      expect(author.className).toContain(cls);
+    expect(author.className).not.toContain("shrink-0");
   });
 
   it("others see it with the person's name", async () => {
