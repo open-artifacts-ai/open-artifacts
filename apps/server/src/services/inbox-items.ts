@@ -437,9 +437,9 @@ export async function forgetCommentItems(
   j: { artifactId: string; threadId: string; commentId: string; root: boolean },
 ): Promise<void> {
   try {
-    // page-read-ok: writer deletes inbox items
     if (j.root)
       await env.DB.batch([
+        // page-read-ok: writer deletes inbox items (reads item ids only, to remove the Later rows that point at them)
         // #2770: a person's Later row for a mention goes with the item.
         stmt(
           env.DB,
@@ -458,6 +458,7 @@ export async function forgetCommentItems(
       ]);
     else
       await env.DB.batch([
+        // page-read-ok: writer deletes inbox items (reads item ids only, to remove the Later rows that point at them)
         stmt(
           env.DB,
           `delete from inbox_later where item_id in

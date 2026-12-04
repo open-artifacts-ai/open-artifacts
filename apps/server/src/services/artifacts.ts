@@ -2225,7 +2225,7 @@ export async function readVersionFile(
   path: string,
 ): Promise<{ body: R2ObjectBody; contentType: string }> {
   const access = await authorize(env, caller, id, "version.file");
-  return await versionFileFor(env, caller, access, v, path);
+  return await versionFileFor(env, access, v, path);
 }
 
 /** Viewer+. The thumbnail object, or 404. */

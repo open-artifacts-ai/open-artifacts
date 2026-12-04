@@ -3,6 +3,7 @@ import {
   authorizedCaller,
   authorizedPage,
   type Caller,
+  callerOf,
   type PageReadAction,
   pageCanQuery,
 } from "../auth/authz.js";
@@ -15,6 +16,7 @@ import {
 } from "../runtime/do.js";
 import type { CommentStatus } from "./comment-rules.js";
 import type { ManifestEntry } from "./manifest.js";
+import { getUser } from "./users.js";
 
 // The one place that reads page-linked data for a caller outside a statement of
 // its own: the batch readers over D1 (a page's title, for a caller who may read
@@ -54,6 +56,19 @@ export async function readableTitles(
 const notFound = () => new ApiError("not_found", "Not found");
 
 /**
+ * A signed-in caller reloaded from the users table (a cap the request came
+ * with, such as an agent token's, is kept; one the user row now carries is
+ * added); null when the member is gone. Anyone else is as they were.
+ */
+async function callerNow(env: Env, who: Caller): Promise<Caller | null> {
+  if (who.kind !== "user") return who;
+  const fresh = await getUser(env, who.user.id);
+  if (!fresh) return null;
+  const now = callerOf(fresh);
+  return now.kind === "user" ? { ...now, cap: who.cap ?? now.cap } : now;
+}
+
+/**
  * The recheck every release of mutable content ends with: ONE D1 read of the
  * guard (pageCanQuery for the proof's caller, page and action), made AFTER the
  * content was fetched from its store (a Durable Object, an R2 key that can be
@@ -69,12 +84,16 @@ export async function recheckAccess<A extends PageReadAction>(
   drop?: R2ObjectBody | null,
 ): Promise<void> {
   const page = authorizedPage(proof, action);
-  const guard = pageCanQuery(
-    env,
-    authorizedCaller(proof, action),
-    "a.id",
-    action,
-  );
+  // The caller as they are NOW: a demotion, a restriction, a removal from the
+  // org (users.role, the restricted flags, the member row) made since the
+  // proof was minted is seen, not only a change of the page (shares, space
+  // roles, visibility, trash).
+  const who = await callerNow(env, authorizedCaller(proof, action));
+  if (!who) {
+    await drop?.body.cancel().catch(() => {});
+    throw notFound();
+  }
+  const guard = pageCanQuery(env, who, "a.id", action);
   const row = await env.DB.prepare(
     `select 1 as ok from artifacts a where a.id = ? and ${guard.sql}`,
   )
@@ -138,6 +157,92 @@ export async function threadWithLatestFor(
   return out;
 }
 
+// -- The page's data store (the runtime stub): documents the page's own code
+// and its writers put there. Mutable content, like comments: a read takes the
+// proof that authorize(..., "data.read") returned, targets the page that proof
+// names, and releases what the store held only after a recheck.
+
+/** One document of the page's data store. */
+export async function dataGetFor(
+  env: Env,
+  access: Authorized<"data.read">,
+  collection: string,
+  id: string,
+) {
+  const out = await runtimeCall(() =>
+    runtimeStub(env, authorizedPage(access, "data.read")).get(collection, id),
+  );
+  await recheckAccess(env, access, "data.read");
+  return out;
+}
+
+/** A page of documents of one collection. */
+export async function dataListFor(
+  env: Env,
+  access: Authorized<"data.read">,
+  collection: string,
+  cursor?: string,
+  limit?: number,
+) {
+  const out = await runtimeCall(() =>
+    runtimeStub(env, authorizedPage(access, "data.read")).list(
+      collection,
+      cursor,
+      limit,
+    ),
+  );
+  await recheckAccess(env, access, "data.read");
+  return out;
+}
+
+/** A page of documents of one collection, within a size budget (the MCP list). */
+export async function dataListBudgetedFor(
+  env: Env,
+  access: Authorized<"data.read">,
+  collection: string,
+  cursor: string | undefined,
+  limit: number,
+  maxBytes: number,
+) {
+  const out = await runtimeCall(() =>
+    runtimeStub(env, authorizedPage(access, "data.read")).listBudgeted(
+      collection,
+      cursor,
+      limit,
+      maxBytes,
+    ),
+  );
+  await recheckAccess(env, access, "data.read");
+  return out;
+}
+
+/** The documents of one collection that match a query. */
+export async function dataQueryFor(
+  env: Env,
+  access: Authorized<"data.read">,
+  collection: string,
+  q: Parameters<ArtifactRuntime["query"]>[1],
+) {
+  const out = await runtimeCall(() =>
+    runtimeStub(env, authorizedPage(access, "data.read")).query(collection, q),
+  );
+  await recheckAccess(env, access, "data.read");
+  return out;
+}
+
+/** How many documents a collection holds. */
+export async function dataCountFor(
+  env: Env,
+  access: Authorized<"data.read">,
+  collection: string,
+) {
+  const out = await runtimeCall(() =>
+    runtimeStub(env, authorizedPage(access, "data.read")).count(collection),
+  );
+  await recheckAccess(env, access, "data.read");
+  return out;
+}
+
 // -- The doc room (a Durable Object): unsaved edits newer than the last version.
 
 /** The doc as Markdown right now, unsaved edits included; `fallback` when the room is unavailable. */
@@ -161,18 +266,23 @@ export async function docMarkdownFor(
 
 /**
  * One file of one version, with the manifest's content type. The statement
- * that selects the manifest carries the guard (pageCanQuery for `who`) and
+ * that selects the manifest carries the guard (pageCanQuery for the caller the
+ * proof was minted for, never a separate one) and
  * binds the page id the proof names, so a caller whose access has ended since
  * authorize() reads nothing, and a version committed after that is not served.
  */
 export async function versionFileFor(
   env: Env,
-  who: Caller,
   access: Authorized<"version.file">,
   v: number,
   path: string,
 ): Promise<{ body: R2ObjectBody; contentType: string }> {
-  const guard = pageCanQuery(env, who, "v.artifact_id", "version.file");
+  const guard = pageCanQuery(
+    env,
+    authorizedCaller(access, "version.file"),
+    "v.artifact_id",
+    "version.file",
+  );
   const row = await env.DB.prepare(
     `select v.manifest from versions v
       where v.artifact_id = ? and v.version = ? and ${guard.sql}`,

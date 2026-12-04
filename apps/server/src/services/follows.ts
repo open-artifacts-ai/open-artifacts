@@ -628,18 +628,19 @@ async function fanOut(
   self: { userId: string; address: BusAddress } | null = null,
   allow?: (receiverId: string) => Promise<boolean>,
 ): Promise<void> {
-  // page-read-ok: per-recipient fan-out: accessLevel per follower at send
   const { results } = await stmt(
     env.DB,
     // Least recently notified first, so past FANOUT_MAX the rows left out
     // this time come first next time. `commented` notices keep their own clock
     // (COMMENT_CLAIM's counters row), so they never move `changed`'s.
     kind === "commented"
-      ? `select f.user_id as userId, f.namespace, f.agent_name as name, f.created_at as since from follows f
+      ? // page-read-ok: per-recipient fan-out: accessLevel per follower at send
+        `select f.user_id as userId, f.namespace, f.agent_name as name, f.created_at as since from follows f
          left join counters c on c.key = 'notice:comment:' || f.user_id || ':' || f.artifact_id || ':' || f.namespace || ':' || f.agent_name
          where f.artifact_id = ?
          order by c.n is not null, c.n, f.user_id limit ?`
-      : `select user_id as userId, namespace, agent_name as name, created_at as since from follows
+      : // page-read-ok: per-recipient fan-out: accessLevel per follower at send
+        `select user_id as userId, namespace, agent_name as name, created_at as since from follows
          where artifact_id = ?
          order by last_notice_at is not null, last_notice_at, user_id limit ?`,
   )

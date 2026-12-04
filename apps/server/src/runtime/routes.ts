@@ -17,6 +17,7 @@ import {
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
+  type Authorized,
   accessLevel,
   authorize,
   type Caller,
@@ -51,6 +52,12 @@ import type { AppType } from "../routes/index.js";
 import { docsNeedPaid, docsUnavailable } from "../services/doc-format.js";
 import { docCreationOpen } from "../services/doc-switch.js";
 import { docsAvailable } from "../services/docs-available.js";
+import {
+  dataCountFor,
+  dataGetFor,
+  dataListFor,
+  dataQueryFor,
+} from "../services/page-reads.js";
 import { type AnonId, resolveAnonId } from "./anon-id.js";
 import {
   ACTOR_HEADER,
@@ -103,6 +110,14 @@ type Gate = {
   outsider?: boolean;
   /** A signed-in writer at editor level or above: counted as a creator (billing/creators.ts). */
   creator?: string;
+  /** Set for a data read: the proof that authorize(data.read) returned, which the read wrappers take. */
+  proof?: Authorized<"data.read">;
+};
+
+/** The proof of a data read's gate. */
+const readProof = (g: Gate): Authorized<"data.read"> => {
+  if (!g.proof) throw new Error("the gate did not authorize data.read");
+  return g.proof;
 };
 
 /** After a successful data write: the writer counts as this month's creator (hosted). */
@@ -241,7 +256,13 @@ async function gate(
   const who: Caller =
     c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
   const authzAt = authzAtOf(c);
-  const r = await accessLevel(c.env, who, artifactId);
+  // A data read is authorized as a proof: the read wrappers take it, recheck
+  // it after the store answers, and read the page it names.
+  const proof =
+    kind === "read"
+      ? await authorize(c.env, who, artifactId, "data.read")
+      : null;
+  const r = proof ?? (await accessLevel(c.env, who, artifactId));
   if (!r) throw new ApiError("not_found", "Not found");
   const a = r.artifact;
   // Hosted billing: an anonymous write reads the instance's plan here (a
@@ -284,13 +305,21 @@ async function gate(
       outsider: isGuestRole(who.user.role),
       anon: null,
       authzAt,
+      ...(proof ? { proof } : {}),
       // CREATOR: a data write at editor level or above (a viewer's is free).
       ...(kind === "write" && dataWriteCreates(r.level)
         ? { creator: who.user.id }
         : {}),
     };
   }
-  if (kind === "read") return { artifactId, actor: "", anon: null, authzAt };
+  if (kind === "read")
+    return {
+      artifactId,
+      actor: "",
+      anon: null,
+      authzAt,
+      ...(proof ? { proof } : {}),
+    };
   if (kind === "storage")
     throw new ApiError("unauthorized", "Log in to save changes");
   if (kind === "anonId" && ctx.dataWriters !== "viewers")
@@ -409,7 +438,7 @@ export function mountRuntime(app: AppType): void {
     if (!p.success) throw new ApiError("bad_request", "Invalid list request");
     const { collection, cursor, limit: n } = p.data;
     return c.json(
-      await runtimeCall(() => stub(c, g).list(collection, cursor, n)),
+      await dataListFor(c.env, readProof(g), collection, cursor, n),
     );
   });
 
@@ -418,7 +447,7 @@ export function mountRuntime(app: AppType): void {
   app.get(COUNT, async (c) => {
     const g = await gate(c, "db.list", "read");
     const col = name(c.req.param("col"), "collection");
-    return c.json(await runtimeCall(() => stub(c, g).count(col)));
+    return c.json(await dataCountFor(c.env, readProof(g), col));
   });
 
   // A read, but POST: the query is a JSON body.
@@ -426,14 +455,14 @@ export function mountRuntime(app: AppType): void {
     const g = await gate(c, "db.query", "read");
     const col = name(c.req.param("col"), "collection");
     const q = await cappedJson(c, DataQuerySchema, MAX_QUERY_BODY);
-    return c.json(await runtimeCall(() => stub(c, g).query(col, q)));
+    return c.json(await dataQueryFor(c.env, readProof(g), col, q));
   });
 
   app.get(DOC, async (c) => {
     const g = await gate(c, "db.get", "read");
     const col = name(c.req.param("col"), "collection");
     const id = name(c.req.param("doc"), "document id");
-    const d = await runtimeCall(() => stub(c, g).get(col, id));
+    const d = await dataGetFor(c.env, readProof(g), col, id);
     if (!d) throw new ApiError("not_found", "Not found");
     return c.json(d);
   });
@@ -676,6 +705,7 @@ export function mountRuntime(app: AppType): void {
     });
     if (!p.success) throw new ApiError("bad_request", "Invalid list request");
     const { cursor, limit: n } = p.data;
+    // page-read-ok: own-rows the caller's own storage keys (actor u:<id>) under their own actor; no one else's keys are read
     return c.json(
       await runtimeCall(() => stub(c, g).storageList(g.actor, cursor, n)),
     );
@@ -684,6 +714,7 @@ export function mountRuntime(app: AppType): void {
   app.get(KEY, async (c) => {
     const g = await gate(c, "storage.get", "storage");
     const key = storageKeyOf(c);
+    // page-read-ok: own-rows the caller's own storage key (actor u:<id>) under their own actor; no one else's key is read
     const e = await runtimeCall(() => stub(c, g).storageEntry(g.actor, key));
     if (!e) throw new ApiError("not_found", "Not found");
     return c.json(e);

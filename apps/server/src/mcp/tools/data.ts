@@ -1,5 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { authorize, canCtx } from "../../auth/authz.js";
+import {
+  type Authorized,
+  authorize,
+  authorizedPage,
+  canCtx,
+} from "../../auth/authz.js";
 import { can, dataWriteCreates, isGuestRole } from "../../auth/policy.js";
 import { requireFreeData } from "../../billing/caps.js";
 import { recordDataCreator } from "../../billing/creators.js";
@@ -10,6 +15,12 @@ import {
   runtimeStub,
 } from "../../runtime/do.js";
 import { capsOf } from "../../runtime/routes.js";
+import {
+  dataGetFor,
+  dataListBudgetedFor,
+  dataListFor,
+  dataQueryFor,
+} from "../../services/page-reads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   MCP_DEFAULT_DATA_LIST_LIMIT,
@@ -30,7 +41,41 @@ export async function store(
   id: string,
   action: "data.read" | "data.write",
 ): Promise<RuntimeStub> {
+  if (action === "data.read") {
+    const access = await readAccess(t, id);
+    // page-read-ok: after-authorize the stub of the page the data.read proof names; the tools read through the page-reads wrappers, this is the seam the tests use
+    return runtimeStub(t.env, authorizedPage(access, "data.read"));
+  }
   return (await storeOf(t, id, action)).s;
+}
+
+/** The db capability, or the seed right of the uncapped personal owner (B14, narrowed). */
+function requireDb(
+  t: Pick<ToolEnv, "caller">,
+  level: Parameters<typeof can>[0],
+  a: Parameters<typeof canCtx>[1],
+): void {
+  if (
+    !capsOf(a.capabilities).db &&
+    !can(level, "data.seed", canCtx(t.caller, a))
+  )
+    throw new ApiError(
+      "capability_denied",
+      "This artifact does not declare the db capability",
+    );
+}
+
+/**
+ * authorize(data.read) and the db capability: the proof the read wrappers of
+ * page-reads.ts take (they read the page it names and recheck after the fetch).
+ */
+export async function readAccess(
+  t: Pick<ToolEnv, "env" | "caller">,
+  id: string,
+): Promise<Authorized<"data.read">> {
+  const access = await authorize(t.env, t.caller, id, "data.read");
+  requireDb(t, access.level, access.artifact);
+  return access;
 }
 
 /** Hosted billing's free-tier data caps (billing/caps.ts), before a write. */
@@ -56,15 +101,8 @@ async function storeOf(
   action: "data.read" | "data.write",
 ): Promise<{ s: RuntimeStub; creator: boolean }> {
   const { level, artifact: a } = await authorize(t.env, t.caller, id, action);
-  if (
-    !capsOf(a.capabilities).db &&
-    !can(level, "data.seed", canCtx(t.caller, a))
-  )
-    throw new ApiError(
-      "capability_denied",
-      "This artifact does not declare the db capability",
-    );
-  // page-read-ok: after-authorize the page data store, after authorize(data.read or data.write) for this tool call
+  requireDb(t, level, a);
+  // page-read-ok: after-authorize the page data store for a WRITE tool, after authorize(data.write); reads take readAccess and the wrappers of page-reads.ts
   return {
     s: runtimeStub(t.env, id),
     creator:
@@ -88,8 +126,8 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_get"),
     (i) =>
       guard(async () => {
-        const s = await store(t, i.id, "data.read");
-        const doc = await runtimeCall(() => s.get(i.collection, i.docId));
+        const access = await readAccess(t, i.id);
+        const doc = await dataGetFor(t.env, access, i.collection, i.docId);
         return ok(
           `${doc ? "Found" : "No"} document "${i.docId}" in ${where(i.id, i.collection)}`,
           { doc },
@@ -102,17 +140,18 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_list"),
     (i) =>
       guard(async () => {
-        const s = await store(t, i.id, "data.read");
-        const page = await runtimeCall(() =>
+        const access = await readAccess(t, i.id);
+        const page =
           i.limit !== undefined
-            ? s.list(i.collection, i.cursor, i.limit)
-            : s.listBudgeted(
+            ? await dataListFor(t.env, access, i.collection, i.cursor, i.limit)
+            : await dataListBudgetedFor(
+                t.env,
+                access,
                 i.collection,
                 i.cursor,
                 MCP_DEFAULT_DATA_LIST_LIMIT,
                 MCP_DEFAULT_JSON_BUDGET_BYTES,
-              ),
-        );
+              );
         const hasOversized = page.items.some(
           (d) => "truncated" in d && d.truncated === true,
         );
@@ -132,8 +171,8 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     toolConfig("artifact_data_query"),
     (i) =>
       guard(async () => {
-        const s = await store(t, i.id, "data.read");
-        const page = await runtimeCall(() => s.query(i.collection, i.query));
+        const access = await readAccess(t, i.id);
+        const page = await dataQueryFor(t.env, access, i.collection, i.query);
         return ok(
           `${page.items.length} matching documents in ${where(i.id, i.collection)}${page.nextCursor ? " (more: pass cursor)" : ""}`,
           page,

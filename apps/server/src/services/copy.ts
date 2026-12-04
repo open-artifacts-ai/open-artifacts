@@ -12,10 +12,13 @@ import {
 } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import {
-  accessLevel,
+  type Authorized,
+  authorize,
+  type Caller,
   callerOf,
   canCtx,
   inheritedCommentAccess,
+  pageCanQuery,
   planOfMember,
   planRefusal,
   publishTarget,
@@ -51,6 +54,12 @@ import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
 import type { ManifestEntry } from "./manifest.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
+import {
+  docMarkdownFor,
+  recheckAccess,
+  threadsFor,
+  thumbnailFor,
+} from "./page-reads.js";
 import { seedSearchStmt } from "./search.js";
 import { MAX_SHARES } from "./shares.js";
 import { requireSpaces } from "./spaces.js";
@@ -114,8 +123,10 @@ export async function copyArtifact(
 ): Promise<ArtifactSummary> {
   refuseViewOnly(planOfMember(user));
   const who = callerOf(user);
-  const access = await accessLevel(env, who, id);
-  if (!access) throw notFound();
+  // The proof of the whole copy: whoever may view the source may copy it, and
+  // every read of the source below is rechecked against it before the copy is
+  // committed (a revoke in the middle copies nothing).
+  const access = await authorize(env, who, id, "view");
   const orig = access.artifact;
   const origCtx = {
     ...canCtx(who, orig),
@@ -145,13 +156,13 @@ export async function copyArtifact(
 
   // Resolve requested version (default: currentVersion); missing -> 404.
   const srcVersionNum = input.version ?? orig.currentVersion;
-  // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
+  const versionGuard = pageCanQuery(env, who, "v.artifact_id", "view");
   const srcVersion = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
-     where v.artifact_id = ? and v.version = ?`,
+     where v.artifact_id = ? and v.version = ? and ${versionGuard.sql}`,
   )
-    .bind(orig.id, srcVersionNum)
+    .bind(orig.id, srcVersionNum, ...versionGuard.params)
     .first<SrcVersionRow>();
   if (!srcVersion) throw notFound();
 
@@ -198,14 +209,12 @@ export async function copyArtifact(
         const mdEntry = srcManifest.find((f) => f.path === DOC_ENTRY);
         let fallbackMd = "";
         if (mdEntry) {
-          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
+          // page-read-ok: after-guard the key is from the manifest selected under the guard above; a version's files are immutable
           const obj = await env.FILES.get(mdEntry.key);
           if (obj) fallbackMd = await obj.text();
         }
-        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
-        const liveMd = await env.DOC_ROOM.get(env.DOC_ROOM.idFromName(orig.id))
-          .markdown()
-          .catch(() => fallbackMd);
+        // The unsaved edits in the room, released only after a recheck made after the read.
+        const liveMd = await docMarkdownFor(env, access, fallbackMd);
         const bytes = utf8Encoder.encode(liveMd);
         totalBytes = bytes.byteLength;
         await requireFreeStorage(env, Math.max(1, totalBytes));
@@ -232,7 +241,7 @@ export async function copyArtifact(
         totalBytes = list.reduce((s, f) => s + f.size, 0);
         await requireFreeStorage(env, Math.max(1, totalBytes));
         for (const f of list) {
-          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
+          // page-read-ok: after-guard the key is from the manifest selected under the guard above; a version's files are immutable
           const obj = await env.FILES.get(f.key);
           if (!obj) throw notFound();
           const data = new Uint8Array(await obj.arrayBuffer());
@@ -254,7 +263,7 @@ export async function copyArtifact(
       totalBytes = srcManifest.reduce((s, f) => s + f.size, 0);
       await requireFreeStorage(env, Math.max(1, totalBytes));
       for (const f of srcManifest) {
-        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
+        // page-read-ok: after-guard the key is from the manifest selected under the guard above; a version's files are immutable
         const obj = await env.FILES.get(f.key);
         if (!obj) throw notFound();
         const data = new Uint8Array(await obj.arrayBuffer());
@@ -276,10 +285,13 @@ export async function copyArtifact(
     // Best-effort thumbnail copy when copying the current version.
     let copiedThumb = false;
     if (srcVersionNum === orig.currentVersion && orig.hasThumbnail === 1) {
-      // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
-      const thumbObj = await env.FILES.get(`thumbs/${orig.id}.webp`).catch(
-        () => null,
-      );
+      // The key is replaced when the page gets a new thumbnail: read through
+      // the wrapper that rechecks after the fetch (a refusal copies none, and
+      // the recheck before the commit below stops the copy).
+      const thumbObj = await thumbnailFor(
+        env,
+        await authorize(env, who, orig.id, "thumbnail.read"),
+      ).catch(() => null);
       if (thumbObj) {
         const thumbBytes = new Uint8Array(await thumbObj.arrayBuffer());
         const thumbKey = `thumbs/${newArtifactId}.webp`;
@@ -452,6 +464,15 @@ export async function copyArtifact(
     const creator = creatorStmt(env, user.id, newArtifactId, now);
     if (creator) stmts.push(creator);
 
+    // Everything of the source is read by now (its comments too): the last
+    // recheck, made after the last read and before anything of the copy is
+    // committed. A reader whose access ended in the middle copies nothing.
+    const fromComments =
+      input.copyComments === true && orig.comments === 1
+        ? await readSourceComments(env, who, orig.id, now)
+        : null;
+    await recheckAccess(env, access, "view");
+
     const res = await env.DB.batch<{ current_version: number }>(stmts);
     const createdVersion = res[bump]?.results[0]?.current_version;
     if (createdVersion === undefined) {
@@ -463,9 +484,8 @@ export async function copyArtifact(
     }
 
     // Copy comments if requested AND comments are on for the original artifact.
-    if (input.copyComments === true && orig.comments === 1) {
-      await copyComments(env, orig.id, newArtifactId, now);
-    }
+    if (fromComments)
+      await writeCopiedComments(env, fromComments, newArtifactId, now);
 
     await later(
       ctx,
@@ -488,21 +508,36 @@ export async function copyArtifact(
   }
 }
 
+type SourceComments = {
+  toImport: ImportThread[];
+  /** old comment id -> its copy */
+  commentMap: Map<string, { threadId: string; commentId: string }>;
+  picRows: PictureRow[];
+  /** The clock after the last timestamp handed out. */
+  tick: number;
+};
+
 /**
- * Copies open and resolved comment threads (and attached pictures) from
- * `fromId` into `toId` with fresh ids and fresh timestamps, keeping authors
- * and open/resolved status, and emitting zero notifications or asks.
+ * Reads the open and resolved comment threads (and the rows of attached
+ * pictures) of `fromId`, with fresh ids and fresh timestamps, keeping authors
+ * and open/resolved status. Only reads: the threads through the wrapper that
+ * rechecks after the fetch, the picture rows under the guard.
  */
-async function copyComments(
+async function readSourceComments(
   env: Env,
+  who: Caller,
   fromId: string,
-  toId: string,
   now: number,
-): Promise<void> {
-  // page-read-ok: after-authorize copies threads after authorize(copy)
-  const listed = await runtimeStub(env, fromId).commentsList("all");
+): Promise<SourceComments | null> {
+  const commentsProof: Authorized<"comments.read"> = await authorize(
+    env,
+    who,
+    fromId,
+    "comments.read",
+  );
+  const listed = await threadsFor(env, commentsProof, "all");
   const srcThreads = listed.threads.filter((t) => t.comments.length > 0);
-  if (srcThreads.length === 0) return;
+  if (srcThreads.length === 0) return null;
 
   // Preserve chronological order with fresh monotonically increasing timestamps.
   const ordered = [...srcThreads].reverse();
@@ -544,30 +579,41 @@ async function copyComments(
     });
   }
 
-  // Copy attached comment pictures into independent R2 keys under the new artifact.
+  // The rows of the attached comment pictures, selected under the guard.
   const oldCommentIds = [...commentMap.keys()];
   const picRows: PictureRow[] = [];
   for (let i = 0; i < oldCommentIds.length; i += 50) {
     const chunk = oldCommentIds.slice(i, i + 50);
-    // page-read-ok: after-authorize copies threads after authorize(copy)
+    const guard = pageCanQuery(env, who, "cp.artifact_id", "comments.read");
     const { results } = await stmt(
       env.DB,
-      `select id, user_id, type, r2_key, bytes, w, h, alt, comment_id
-         from comment_pictures
-        where artifact_id = ?1 and received_at > 0
-          and comment_id in (select value from json_each(?2))
-        order by rowid`,
+      `select cp.id, cp.user_id, cp.type, cp.r2_key, cp.bytes, cp.w, cp.h, cp.alt, cp.comment_id
+         from comment_pictures cp
+        where cp.artifact_id = ? and cp.received_at > 0
+          and cp.comment_id in (select value from json_each(?))
+          and ${guard.sql}
+        order by cp.rowid`,
     )
-      .bind(fromId, JSON.stringify(chunk))
+      .bind(fromId, JSON.stringify(chunk), ...guard.params)
       .all<PictureRow>();
     picRows.push(...results);
   }
+  return { toImport, commentMap, picRows, tick };
+}
 
+/** Writes what readSourceComments read into the new page: the pictures into independent R2 keys under it, the threads into its store. */
+async function writeCopiedComments(
+  env: Env,
+  from: SourceComments,
+  toId: string,
+  now: number,
+): Promise<void> {
+  const { toImport, commentMap, picRows, tick } = from;
   const picStmts: D1PreparedStatement[] = [];
   for (const p of picRows) {
     const mapped = commentMap.get(p.comment_id);
     if (!mapped) continue;
-    // page-read-ok: after-authorize copies threads after authorize(copy)
+    // page-read-ok: after-guard the picture row was selected under the guard just before the commit; the bytes behind a row's key are immutable
     const obj = await env.FILES.get(p.r2_key).catch(() => null);
     if (!obj) continue;
     const data = new Uint8Array(await obj.arrayBuffer());
@@ -598,7 +644,7 @@ async function copyComments(
     );
   }
 
-  // page-read-ok: writer imports the copied threads into the new page after authorize(copy); releases nothing
+  // page-read-ok: writer imports the copied threads into the new page; releases nothing
   await runtimeStub(env, toId).commentsImport(toImport);
   picStmts.push(
     stmt(

@@ -433,6 +433,7 @@ export async function queuePush(
       isInboxUpdate(item),
     )) {
       try {
+        // page-read-ok: not-page-data the person's own push queue (push:<user>) lives in the runtime namespace and holds no page data
         await env.ARTIFACT_RUNTIME.getByName(`push:${member.id}`).pushEvent(
           member.id,
           item,
@@ -746,6 +747,7 @@ async function stillWanted(
   const heldRows = kept.filter(isHeldPush);
   if (heldRows.length > 0) {
     const g = pageCanQuery(env, caller, "r.artifact_id", "view");
+    // page-read-ok: after-guard releases only r.id of requests on a page the guard in this statement checks; item i joins by request_id to test that one is still held
     const { results } = await stmt(
       env.DB,
       `select distinct r.id as id from held_requests r join held_request_items i on i.request_id = r.id
@@ -1083,14 +1085,15 @@ async function returningItem(
 ): Promise<PushItem | null> {
   const mention = row.item_id.startsWith("mention:");
   if (!mention && !row.item_id.startsWith("ask:")) return null;
-  // page-read-ok: writer queues a Later return; stillWanted guards the words at send
   const source = await stmt(
     env.DB,
     mention
-      ? `select artifact_id, thread_id, excerpt, actor from inbox_items
+      ? // page-read-ok: writer queues a Later return; stillWanted guards the words at send
+        `select artifact_id, thread_id, excerpt, actor from inbox_items
         where id = ?1 and user_id = ?2 and kind = 'mention' and level = 'needs_you'
           and key like 'person:%' and read_at is null`
-      : `select artifact_id, thread_id, question as excerpt, asker as actor from artifact_asks
+      : // page-read-ok: writer queues a Later return; stillWanted guards the words at send
+        `select artifact_id, thread_id, question as excerpt, asker as actor from artifact_asks
         where comment_id = ?1 and addressee = ?2 and open = 1 limit 1`,
   )
     .bind(

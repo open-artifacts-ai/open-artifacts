@@ -954,6 +954,7 @@ export async function listHeld(
     // The items are selected under the same guard as their request (the page
     // is joined and checked in this statement), so a revoke after the request
     // statement releases no item.
+    // page-read-ok: after-guard the items hang off request r (i.request_id = r.id), and r joins the page a that the guard in this statement checks
     const { results: rows } = await stmt(
       env.DB,
       `select i.id, i.request_id, i.thread_id, i.comment_id, i.agent_key, i.way, i.created_at
@@ -1594,6 +1595,7 @@ export async function listedDeliveries(
   since: number,
   limit = 500,
 ): Promise<ListedDelivery[]> {
+  // page-read-ok: own-rows ids of the receiver's own deliveries (no title, text or other page words); the caller shows them only through readers that check the page
   const { results } = await stmt(
     env.DB,
     `select agent_key, sender_id, artifact_id, comment_id, created_at from listed_deliveries

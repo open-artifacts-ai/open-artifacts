@@ -69,6 +69,7 @@ export async function recordLater(
   )
     .bind(userId, itemId, until, now)
     .run();
+  // page-read-ok: not-page-data the person's own push queue (push:<user>) lives in the runtime namespace and holds no page data
   if (pushOn(env) && r.meta.changes)
     await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
       userId,

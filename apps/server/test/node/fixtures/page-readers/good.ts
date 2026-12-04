@@ -5,7 +5,10 @@ declare const env: {
   FILES: { get(k: string): unknown };
 };
 declare const db: any;
-declare const artifactAsks: unknown, artifacts: any;
+declare const artifactAsks: any, artifacts: any;
+declare const eq: (...a: unknown[]) => unknown;
+declare const and: (...a: unknown[]) => unknown;
+declare const or: (...a: unknown[]) => unknown;
 declare const sql: (s: TemplateStringsArray, ...a: unknown[]) => unknown;
 declare function pageCanQuery(...a: unknown[]): {
   sql: string;
@@ -39,12 +42,13 @@ export function guardedDrizzle(c: unknown) {
   return db
     .select()
     .from(artifactAsks)
-    .where(pageCanSql(c, "k.artifact_id", "view"));
+    .where(pageCanSql(c, sql`${artifactAsks.artifactId}`, "view"));
 }
 export function guardedLevel(c: unknown) {
   return db
     .select({ lv: levelSql(c) })
     .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
     .where(sql`${levelSql(c)} is not null`);
 }
 export function guardedWildcard(id: string) {
@@ -57,7 +61,13 @@ export function guardedJoin(c: unknown) {
   return db
     .select()
     .from(artifacts)
-    .innerJoin(artifactAsks, pageCanSql(c, "k.artifact_id", "view"));
+    .innerJoin(
+      artifactAsks,
+      and(
+        eq(artifactAsks.artifactId, artifacts.id),
+        pageCanSql(c, sql`${artifactAsks.artifactId}`, "view"),
+      ),
+    );
 }
 export function redacted(id: string) {
   const g = pageCanQuery(env, null, "a.id", "view");
@@ -105,4 +115,29 @@ export function wrapperDerived(
 ) {
   const page = authorizedPage(access, "comments.read");
   return runtimeStub(env2, page).commentsList("all");
+}
+
+// A helper whose returned expression is `and(<guard>, ...)` carries the guard
+// to where it is called; the read joins the page it checks.
+const forMe = (c: unknown) => and(levelSql(c), eq(artifactAsks, 1));
+export function guardedHelper(c: unknown) {
+  return db
+    .select()
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .where(and(forMe(c), eq(artifactAsks, 2)));
+}
+// The guard checks the page the row joins (a.id = m.artifact_id).
+export function guardedOtherAlias(c: unknown) {
+  const g = pageCanQuery(env, c, "a.id", "view");
+  return env.DB.prepare(
+    `select m.text from chat_messages m join artifacts a on a.id = m.artifact_id where m.id = ? and ${g.sql}`,
+  ).bind("x", ...g.params);
+}
+// An IN subquery tied to the row's page column.
+export function guardedInSubquery(c: unknown) {
+  const g = pageCanQuery(env, c, "x.id", "view");
+  return env.DB.prepare(
+    `select i.excerpt from inbox_items i where i.artifact_id in (select x.id from artifacts x where ${g.sql})`,
+  ).bind(...g.params);
 }

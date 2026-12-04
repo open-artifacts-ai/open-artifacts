@@ -316,6 +316,7 @@ export async function putPicture(
     ))
   )
     throw notFound();
+  // page-read-ok: signed the row of a reservation, read to take the bytes the signed upload url (HMAC over id, expiry and table) names; it holds no page words
   const row = await stmt(
     env.DB,
     `select * from ${table} where id = ?1 and artifact_id = ?2`,
@@ -690,6 +691,7 @@ export async function sweepPictures(
   now: number,
   table: PictureTable = "comment_pictures",
 ): Promise<number> {
+  // page-read-ok: system the daily sweep of reservations nobody used; it reads ids and storage keys, never words
   const { results } = await stmt(
     env.DB,
     `select id, r2_key from ${table}

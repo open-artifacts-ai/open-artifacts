@@ -15,7 +15,13 @@ import {
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller, callerOf, requireUser } from "../auth/authz.js";
+import {
+  authorize,
+  caller,
+  callerOf,
+  pageCanQuery,
+  requireUser,
+} from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import {
   contentViewer,
@@ -262,20 +268,20 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
-    const { artifact: a } = await authorize(
-      c.env,
-      caller(c),
-      id,
-      "content.mint",
-    );
+    const who = caller(c);
+    const { artifact: a } = await authorize(c.env, who, id, "content.mint");
     const q = c.req.query("v");
     if (q !== undefined && !VERSION_NUM.test(q)) throw notFound();
     const v = q === undefined ? a.currentVersion : Number(q);
-    // page-read-ok: after-authorize content mint: authorize(content.mint) runs first; the versions row is immutable
+    // Whether a version exists is itself what this page's reader may learn:
+    // the statement carries the guard, so a version published after the
+    // reader's access ended is not confirmed, and no URL is signed for it.
+    const guard = pageCanQuery(c.env, who, "v.artifact_id", "content.mint");
     const exists = await c.env.DB.prepare(
-      "select 1 as ok from versions where artifact_id = ? and version = ?",
+      `select 1 as ok from versions v
+        where v.artifact_id = ? and v.version = ? and ${guard.sql}`,
     )
-      .bind(id, v)
+      .bind(id, v, ...guard.params)
       .first();
     if (!exists) throw notFound();
     const origin = contentOrigin(c.env);

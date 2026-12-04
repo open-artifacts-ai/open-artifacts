@@ -127,13 +127,7 @@ describe("versionFileFor: the manifest is selected under the guard", () => {
       role: "viewer",
     });
     const proof = await as(id);
-    const got = await versionFileFor(
-      E,
-      callerOf(reader.member),
-      proof,
-      1,
-      "index.html",
-    );
+    const got = await versionFileFor(E, proof, 1, "index.html");
     expect(await text(got)).toBe("<p>v1</p>");
   });
 
@@ -155,13 +149,9 @@ describe("versionFileFor: the manifest is selected under the guard", () => {
         "any",
       );
     });
-    const err = await versionFileFor(
-      e2,
-      callerOf(reader.member),
-      proof,
-      2,
-      "index.html",
-    ).catch((e: unknown) => e);
+    const err = await versionFileFor(e2, proof, 2, "index.html").catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe("not_found");
     // The version exists: the owner reads it, so the refusal is the guard's.
@@ -172,15 +162,7 @@ describe("versionFileFor: the manifest is selected under the guard", () => {
       "version.file",
     );
     expect(
-      await text(
-        await versionFileFor(
-          E,
-          callerOf(owner.member),
-          ownerProof,
-          2,
-          "index.html",
-        ),
-      ),
+      await text(await versionFileFor(E, ownerProof, 2, "index.html")),
     ).toBe("<p>v2 secret</p>");
   });
 });

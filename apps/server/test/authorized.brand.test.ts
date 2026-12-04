@@ -45,7 +45,7 @@ function negativeChecks() {
   // @ts-expect-error a "comments.read" proof cannot read the doc
   docMarkdownFor(env, commentsProof, "");
   // @ts-expect-error a "comments.read" proof cannot read a version file
-  versionFileFor(env, callerOf(null), commentsProof, 1, "index.html");
+  versionFileFor(env, commentsProof, 1, "index.html");
   // A proof for page X reading page Y: there is no page id parameter to pass.
   // @ts-expect-error the reader takes no page id
   threadFor(env, commentsProof, "t", "another-page");

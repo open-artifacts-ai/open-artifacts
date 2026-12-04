@@ -5021,7 +5021,6 @@ async function noteMentionActivity(
   }
   const me = who.agent.identity?.identityId;
   if (!reply || !me) return;
-  // page-read-ok: writer mention bookkeeping after a write
   await inBackground(
     after?.ctx,
     (async () => {
