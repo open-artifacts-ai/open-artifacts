@@ -177,6 +177,12 @@ export type MockOptions = {
    */
   bus?: boolean;
   awayName?: boolean;
+  /**
+   * #3829, with `bus`: every agent is linked, a live session also has its
+   * auto-name role, one session has exited (away, its auto-name role vacant),
+   * so the page chat's agent picker has gone sessions to leave out.
+   */
+  chatPicker?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -554,6 +560,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : {}),
       }))
     : [];
+  if (opts.bus && opts.chatPicker) {
+    const base = busAgents[0];
+    if (base) {
+      const session = (id: string, name: string, state: BusAgent["state"]) => ({
+        ...base,
+        id,
+        name,
+        state,
+        status: undefined,
+        statusLabel: undefined,
+        statusAt: undefined,
+      });
+      busAgents = [
+        ...busAgents,
+        session("BaP1nPqRsTu4vWxY", "M2PW Chat 3810", "live"),
+        session("BaP2nPqRsTu4vWxY", "M2PW Old 3810", "away"),
+      ].map((a) => ({ ...a, linked: true }));
+      const auto = (agent: BusAgent, gone: boolean): BusRole => ({
+        id: `Br${agent.id.slice(2)}`,
+        namespace: agent.namespace,
+        name: agent.name,
+        agentId: agent.id,
+        holderName: agent.name,
+        autoName: true,
+        vacant: gone,
+        ...(gone ? { awayHolder: true as const } : {}),
+        setAt: agent.updatedAt,
+      });
+      busRoles = [
+        ...busRoles,
+        ...busAgents
+          .filter((a) => a.id.startsWith("BaP"))
+          .map((a) => auto(a, a.state === "away")),
+      ];
+    }
+  }
   if (opts.awayName && busRoles[0]) {
     const role = busRoles[0];
     busRoles[0] = {

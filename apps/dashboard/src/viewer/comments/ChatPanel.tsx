@@ -17,6 +17,16 @@ import "./chat/chat.css";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
+/** First entry per id, so one agent or role is never offered twice. */
+function uniqueById<T extends { id: string }>(items: T[] | undefined): T[] {
+  const seen = new Set<string>();
+  return (items ?? []).filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
 function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
   const agents = useBusAgents();
   const roles = useBusRoles();
@@ -41,20 +51,28 @@ function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
         >
           <option value="">Choose an agent or role</option>
           <optgroup label="Roles">
-            {roles.data?.roles.map((role) => (
+            {uniqueById(
+              // Auto-name roles mirror a live session (it is listed under
+              // Agents) and outlive it; vacant and away roles cannot answer.
+              roles.data?.roles.filter(
+                (role) => !role.autoName && !role.vacant && !role.awayHolder,
+              ),
+            ).map((role) => (
               <option key={role.id} value={`role:${role.id}`}>
                 {role.name} ({role.namespace})
               </option>
             ))}
           </optgroup>
           <optgroup label="Agents">
-            {agents.data?.agents
-              .filter((agent) => agent.linked)
-              .map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.namespace})
-                </option>
-              ))}
+            {uniqueById(
+              agents.data?.agents.filter(
+                (agent) => agent.linked && agent.state === "live",
+              ),
+            ).map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} ({agent.namespace})
+              </option>
+            ))}
           </optgroup>
         </select>
       </label>
