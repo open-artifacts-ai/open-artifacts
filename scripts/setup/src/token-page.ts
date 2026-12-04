@@ -82,21 +82,17 @@ export function renderTokenPage(list: LinkedToken[], template: string): string {
       name: t.name,
       purpose: t.purpose,
       url: t.url,
-      chips: t.permissions.map((p) => `<code>${esc(p.label)}</code>`).join(""),
+      chips: t.permissions
+        .filter((p) => !p.manual)
+        .map((p) => `<code>${esc(p.label)}</code>`)
+        .join(""),
       store: storeLine(t.storeAs),
       storeLead: STORE_LEAD[t.storeAs.kind],
       optional: t.required ? "" : " · optional",
       optionalTag: t.required ? "" : " <span>optional</span>",
-      zoneStep:
-        manualSteps(t)
-          .map(
-            (m) =>
-              `<li><div><span class="st">Add a permission by hand</span><p>${esc(m)}</p></div></li>`,
-          )
-          .join("") +
-        (t.zoneScope
-          ? `<li><div><span class="st">Limit it to your ${t.zoneScope.zones.length > 1 ? "zones" : "zone"}</span><p>Under Zone Resources, change All zones to Specific zone → ${names(t.zoneScope.zones)}. The link can't preselect ${t.zoneScope.zones.length > 1 ? "them" : "it"}.</p></div></li>`
-          : ""),
+      zoneStep: t.zoneScope
+        ? `<li><div><span class="st">Limit it to your ${t.zoneScope.zones.length > 1 ? "zones" : "zone"}</span><p>Under Zone Resources, change All zones to Specific zone → ${names(t.zoneScope.zones)}. The link can't preselect ${t.zoneScope.zones.length > 1 ? "them" : "it"}.</p></div></li>`
+        : "",
     };
   };
   for (const name of ["progress", "token"]) {

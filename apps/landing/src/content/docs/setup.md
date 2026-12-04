@@ -162,6 +162,10 @@ The `prereqs` line's `data.warnings` holds one `{ code, plan, message }` per not
 
 On Workers Paid (`data.plan` `paid`), `data.warnings` is empty and the `prereqs` line says so in `data.notes` ("Workers Paid detected"). When `prereqs` stops because a hostname isn't in a zone, its `action_required` line carries only `data.missing`: no plan, no warnings, and no "Workers Paid detected".
 
+## Recall needs Vectorize Write on the deploy token
+
+Recall by meaning needs one permission that the deploy token link does not select for you: Vectorize Write. Add it by hand. Open the token form from the link, go to Account permissions, pick Vectorize, and set it to Write. If you already made the token, edit it in the Cloudflare dashboard under My Profile, API Tokens and add the same permission. Without it, setup cannot create the recall index. Recall stays off, search stays keyword-only (it still finds pages by their words), one line says why, and setup goes on. Add the permission and run setup again (or `--upgrade`) to turn recall on. Details are in [Recall by meaning](/docs/self-hosting-costs/#recall-by-meaning).
+
 ## Cloudflare Access permissions
 
 The token from `wrangler login` may not be able to manage Zero Trust (Access). If it can't, the `access` step asks for an API token with Access: Apps and Policies Edit and Access: Organizations Read, and links to a pre-filled form for creating one. Save it with the line from `--token-links` (setup reads `~/.open-artifacts/<name>-access-token`); in an interactive run, you can paste it at the prompt instead. Setup doesn't keep it. Later runs skip re-checking Access without it, unless the app host or account changes. If the account has no Zero Trust organization yet, setup links to the Zero Trust dashboard to turn it on. Zero Trust's free plan is enough.
