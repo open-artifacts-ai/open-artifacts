@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.342.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.2...v0.342.0) (2026-12-04)
+
+
+### Features
+
+* **authz:** single page-reads module and names-only lint ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3921](https://github.com/open-artifacts-ai/open-artifacts/issues/3921)) ([60c5af1](https://github.com/open-artifacts-ai/open-artifacts/commit/60c5af1df1595f3f27e5d86cebbfbf50709b38ba))
+
 ## [0.341.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.1...v0.341.2) (2026-12-04)
 
 
