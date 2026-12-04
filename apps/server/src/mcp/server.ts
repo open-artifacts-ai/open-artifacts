@@ -14,6 +14,7 @@ import {
   planOfMember,
   withAccessCache,
 } from "../auth/authz.js";
+import { refuseMemoryWrite } from "../auth/memory-guard-check.js";
 import { enforce, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
 import {
@@ -35,6 +36,7 @@ import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
+import { MEMORY_GUARD_TOOLS, memoryTargets } from "./memory-guard.js";
 import {
   IMPORT_DOC_URI,
   renderSkill,
@@ -482,6 +484,14 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
         await enforce(p, t.caller, t.env, () =>
           typeof id === "string" ? id : "",
         );
+        // #1218: no general tool writes a memory item. After enforce, so an
+        // inaccessible id has already got the uniform 404.
+        if (name !== undefined && Object.hasOwn(MEMORY_GUARD_TOOLS, name)) {
+          const ids = memoryTargets("tool", name, {
+            input: (args ?? {}) as Record<string, unknown>,
+          });
+          if (ids.length) await refuseMemoryWrite(t.env, t.user.id, ids);
+        }
       } catch (e) {
         return guard(() => Promise.reject(e));
       }

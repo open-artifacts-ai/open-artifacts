@@ -35,6 +35,35 @@ function declaredLength(c: Context, max: number): number | null {
 const tooLargeError = (max: number, message?: string) =>
   new ApiError("too_large", message ?? `Request body exceeds ${max} bytes`);
 
+/** A body read ahead of the handler: its bytes, or null when over the cap. */
+const guardRead = new WeakMap<Request, { buf: Uint8Array | null }>();
+
+/**
+ * The cap on a small JSON request body (comments, uploads, sites, the guard).
+ * Every handler of a route whose body names a memory target (#1218) must read
+ * with this cap through readCapped or cappedJson: the guard reads that body
+ * once with this cap, so a handler with a larger cap would answer 413 for a
+ * body it should accept.
+ */
+export const JSON_BODY_MAX = 32 * 1024;
+
+/**
+ * Reads the body once, with `max`, for a gate that runs before the handler
+ * (the memory guard). Never throws: the bytes, or null when over the cap
+ * (the handler's own readCapped then answers 413 from this same read).
+ */
+export async function readCappedAhead(
+  c: Context,
+  max: number,
+): Promise<Uint8Array | null> {
+  const buf = await readCapped(c, max).catch((e) => {
+    if (e instanceof ApiError && e.code === "too_large") return null;
+    throw e;
+  });
+  guardRead.set(c.req.raw, { buf });
+  return buf;
+}
+
 /**
  * Reads the body with a running cap: 413 as soon as `max` is exceeded.
  * With a Content-Length ≤ max (the HTTP framing bounds the body to it) the
@@ -47,6 +76,14 @@ export async function readCapped(
   max: number,
   message?: string,
 ): Promise<Uint8Array> {
+  // #1218: the memory guard may have read this request's body already (with
+  // the same cap); the stream is spent, so answer from that read.
+  const early = guardRead.get(c.req.raw);
+  if (early) {
+    if (!early.buf || early.buf.byteLength > max)
+      throw tooLargeError(max, message);
+    return early.buf;
+  }
   if (Number(c.req.header("content-length") ?? 0) > max)
     throw tooLargeError(max, message);
   if (!c.req.raw.body) return new Uint8Array(0);

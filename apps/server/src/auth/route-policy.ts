@@ -3,18 +3,23 @@ import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
+import { JSON_BODY_MAX, readCappedAhead } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, resolveSession } from "../http/middleware.js";
+import { MEMORY_GUARD_ROUTES, memoryTargets } from "../mcp/memory-guard.js";
+import { utf8Decoder } from "../util/text.js";
 import {
   accessLevel,
   authorize,
   type Caller,
   caller,
   capOfCaller,
+  interactiveSession,
   planOfMember,
   suspendedMember,
   withAccessCache,
 } from "./authz.js";
+import { refuseMemoryWrite } from "./memory-guard-check.js";
 import { orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
@@ -249,6 +254,48 @@ export const enforcePolicy = (
         () => paramAt(c, t.index, "id"),
         t.method !== "GET" && t.method !== "HEAD",
       );
+      // #1218: no token route writes a memory item. A person in the dashboard
+      // (interactive session) keeps every session write: new versions,
+      // comments, data, storage, ask-slots, doc ops, thumbnails, delete,
+      // undelete and restore version (open question 5).
+      const key = `${t.method} ${t.path}`;
+      const entry = Object.hasOwn(MEMORY_GUARD_ROUTES, key)
+        ? MEMORY_GUARD_ROUTES[key]
+        : undefined;
+      if (
+        t.method !== "GET" &&
+        t.method !== "HEAD" &&
+        entry &&
+        "targets" in entry &&
+        !interactiveSession(c)
+      ) {
+        const params = Object.fromEntries(
+          entry.targets
+            .filter((x) => x.startsWith("param."))
+            .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
+        );
+        // One bounded read with the handlers' own cap, shared with them
+        // (readCapped answers from it); over the cap or not JSON: no body
+        // targets, and the handler gives its own 413 or 400.
+        let body: Record<string, unknown> | null = null;
+        if (entry.targets.some((x) => x.startsWith("body."))) {
+          const buf = await readCappedAhead(c, JSON_BODY_MAX);
+          if (buf) {
+            try {
+              const j: unknown = JSON.parse(utf8Decoder.decode(buf));
+              body =
+                j && typeof j === "object"
+                  ? (j as Record<string, unknown>)
+                  : null;
+            } catch {
+              // Not JSON: the handler answers its own 400.
+            }
+          }
+        }
+        const ids = memoryTargets("route", key, { params, body });
+        if (ids.length)
+          await refuseMemoryWrite(c.env, c.var.user?.id ?? null, ids);
+      }
       await next();
     });
   });

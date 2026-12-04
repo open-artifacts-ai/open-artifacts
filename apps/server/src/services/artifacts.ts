@@ -67,7 +67,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
+import { notSealedRaw, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -145,6 +145,51 @@ import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 const CAPS = { db: false, viewer: false, storage: false };
+
+/** The one file of a memory page (#1218): its only file, its entry. */
+export const MEMORY_FILE = "memory.md";
+
+const memoryShapeRefusal = () =>
+  new ApiError(
+    "memory_folder",
+    "A memory page is one memory.md file, markdown only, with no live data, viewer or storage. Write one markdown memory.md file and leave capabilities off.",
+  );
+
+/** A write to a sealed page: exactly one memory.md, markdown, entry memory.md. */
+function refuseMemoryShape(v: {
+  format: string;
+  entry: string;
+  paths: readonly string[];
+}): void {
+  if (
+    v.format !== "markdown" ||
+    v.entry !== MEMORY_FILE ||
+    v.paths.length !== 1 ||
+    v.paths[0] !== MEMORY_FILE
+  )
+    throw memoryShapeRefusal();
+}
+
+/** A sealed page's capabilities stay off: any of db, viewer, storage turned on is refused. */
+function refuseMemoryCaps(caps: Record<string, unknown> | undefined): void {
+  if (
+    caps &&
+    (caps.db === true || caps.viewer === true || caps.storage === true)
+  )
+    throw memoryShapeRefusal();
+}
+
+/**
+ * The same rule inside the version statements (opt-in, `Alloc.memoryShape`):
+ * a sealed page's row takes a version only when it is one markdown memory.md
+ * with capabilities off at write time, so a racing change writes nothing. One
+ * file is held by the pre-batch check (the manifest is bound text here).
+ */
+const MEMORY_SHAPE_SQL = ` and (${notSealedRaw("artifacts")}
+  or (? = 'markdown' and ? = '${MEMORY_FILE}'
+    and coalesce(json_extract(capabilities, '$.db'), 0) = 0
+    and coalesce(json_extract(capabilities, '$.viewer'), 0) = 0
+    and coalesce(json_extract(capabilities, '$.storage'), 0) = 0))`;
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
 const changedNotices = (
@@ -317,6 +362,8 @@ export async function publish(
   let seen = 0;
   /** `cas` guards the visibility; it may also carry the version (#1216). */
   let visCas = false;
+  /** An existing page in a sealed folder: its versions stay one markdown memory.md (#1218). */
+  let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
   if (input.id === undefined) {
@@ -338,6 +385,7 @@ export async function publish(
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
+      sealedPage = access.sealed;
       if (input.spaceId !== undefined)
         throw new ApiError(
           "use_move",
@@ -441,6 +489,14 @@ export async function publish(
   // A new doc: its Markdown as one file (an existing id never gets here).
   if (!plan && asDoc) plan = planFiles(docPlanInput(input));
   if (!plan) throw notFound();
+  if (sealedPage) {
+    refuseMemoryShape({
+      format: plan.format,
+      entry: plan.entry,
+      paths: plan.files.map((f) => f.path),
+    });
+    refuseMemoryCaps({ ...capabilities, ...input.capabilities });
+  }
   if (expected !== undefined)
     cas = {
       before: [
@@ -623,6 +679,7 @@ export async function publish(
       guard,
       guardArgs,
       cas,
+      memoryShape: sealedPage,
     }),
   );
   // Title/description searchable now (a new row, or the existing row synced
@@ -696,6 +753,8 @@ export async function publish(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    // The row's own memory guard stopped it: a capability turned on meanwhile.
+    if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
       throw visCas
         ? changed()
@@ -844,6 +903,8 @@ type Alloc = {
   guardArgs?: unknown[];
   /** Compare-and-set: `before` on the bump, `after` on the version insert. */
   cas?: { before: Guard; after: Guard } | null;
+  /** An existing page's write: on a sealed page the version must stay one markdown memory.md (#1218). */
+  memoryShape?: boolean;
 };
 
 /**
@@ -858,8 +919,11 @@ export function allocateVersion(
   db: D1Database,
   a: Alloc,
 ): [D1PreparedStatement, D1PreparedStatement, ...D1PreparedStatement[]] {
-  const guard = a.guard ?? "";
-  const guardArgs = a.guardArgs ?? [];
+  const guard = (a.guard ?? "") + (a.memoryShape ? MEMORY_SHAPE_SQL : "");
+  const guardArgs = [
+    ...(a.guardArgs ?? []),
+    ...(a.memoryShape ? [a.format, a.entry] : []),
+  ];
   const [before, beforeArgs] = a.cas?.before ?? ["", []];
   const [after, afterArgs] = a.cas?.after ?? ["", []];
   const sets = [
@@ -2436,10 +2500,17 @@ export async function restoreVersion(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ): Promise<PublishResult> {
-  const { artifact } = await authorize(env, asUser(user), id, "restore");
+  const { artifact, sealed } = await authorize(
+    env,
+    asUser(user),
+    id,
+    "restore",
+  );
   // #2140: a doc restores through its room (unsaved edits saved, one live
   // edit, "Restored v{v}"), never as a whole-content rewrite.
   if (artifact.doc === 1) {
+    // A memory page is never a doc (#1218).
+    if (sealed) throw memoryShapeRefusal();
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
@@ -2457,6 +2528,18 @@ export async function restoreVersion(
       format: Format;
     }>();
   if (!src) throw notFound();
+  if (sealed) {
+    refuseMemoryShape({
+      format: src.format,
+      entry: src.entry,
+      paths: (JSON.parse(src.manifest) as { path: string }[]).map(
+        (e) => e.path,
+      ),
+    });
+    refuseMemoryCaps(
+      JSON.parse(artifact.capabilities) as Record<string, unknown>,
+    );
+  }
   const now = Date.now();
   const res = await env.DB.batch<{ current_version: number }>([
     ...allocateVersion(env.DB, {
@@ -2469,11 +2552,12 @@ export async function restoreVersion(
       manifest: src.manifest,
       language: src.language,
       message: `Restored v${v}`,
+      memoryShape: sealed,
     }),
     seedSearchStmt(env.DB, id),
   ]);
   const version = res[0]?.results[0]?.current_version;
-  if (version === undefined) throw notFound();
+  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,
@@ -2595,6 +2679,8 @@ export async function patch(
   const { level, artifact: a } = access;
   // A sealed folder's page stays private (memory, #1218).
   refuseSealedVisibility(access, p.visibility);
+  // ... and keeps its runtime capabilities off, whatever route sends them.
+  if (access.sealed) refuseMemoryCaps(p.capabilities);
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
   refuseSuspendedPublic(user, p.visibility);
