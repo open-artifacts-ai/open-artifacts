@@ -261,6 +261,8 @@ async function meaningHits(
     {
       text: i.q,
       artifactId: i.artifactId,
+      agent: i.agent,
+      guest: scope.guest,
       sinceMs: i.since ? new Date(i.since).getTime() : undefined,
       beforeMs: i.before ? new Date(i.before).getTime() : undefined,
     },

@@ -17,6 +17,7 @@ import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import {
+  agentKey,
   embedUserWords,
   RECALL_DIMENSIONS,
   RECALL_METADATA_INDEXES,
@@ -29,7 +30,12 @@ import { fuseRanks } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
-import { fakeAi, fakeVectorize, withRecall } from "./recall-fakes.js";
+import {
+  embedText,
+  fakeAi,
+  fakeVectorize,
+  withRecall,
+} from "./recall-fakes.js";
 
 // Part C of #2324: recall by meaning over a user's recorded words. Workers AI
 // and Vectorize cannot run locally, so fakes (recall-fakes.ts) are injected
@@ -80,6 +86,7 @@ afterEach(async () => {
   ai.failWith = null;
   ai.failWhen = null;
   ai.hang = false;
+  ai.holdNext = null;
   vi.useRealTimers();
   await env.DB.prepare("delete from settings where key=?")
     .bind(RECALL_PAUSE_KEY)
@@ -130,6 +137,15 @@ const find = async (c: Client, args: Record<string, unknown>) => {
   return r.structuredContent as Found;
 };
 const drain = () => embedUserWords(bound());
+/** The vector id the drain recorded for a comment (one row per entry). */
+const currentVector = async (commentId: string) =>
+  (
+    await env.DB.prepare(
+      "select vector_id as v from user_word_vectors where comment_id=?",
+    )
+      .bind(commentId)
+      .first<{ v: string }>()
+  )?.v as string;
 const queued = async () =>
   (
     await env.DB.prepare(
@@ -587,12 +603,7 @@ describe("the drain", () => {
     const id = await pub();
     const commentId = await say(owner, id, "bandaids on top of bandaids");
     await drain();
-    const vid = await vectorId(
-      id,
-      commentId as string,
-      owner.userId,
-      "typed_comment",
-    );
+    const vid = await currentVector(commentId as string);
     expect(index.store.has(vid)).toBe(true);
     const meta = index.store.get(vid)?.metadata;
     expect(meta).toMatchObject({ u: owner.userId, a: id, s: "word" });
@@ -628,12 +639,7 @@ describe("the drain", () => {
     const id = await pub();
     const commentId = await say(owner, id, "bandaids on top of bandaids");
     await drain();
-    const vid = await vectorId(
-      id,
-      commentId as string,
-      owner.userId,
-      "typed_comment",
-    );
+    const vid = await currentVector(commentId as string);
     expect(index.store.has(vid)).toBe(true);
     await env.DB.prepare("delete from artifacts where id=?").bind(id).run();
     expect(
@@ -800,6 +806,113 @@ describe("the drain", () => {
   });
 });
 
+describe("agent filter and overlapping drains", () => {
+  it("17: the asking-agent filter applies before the nearest 100 are cut", async () => {
+    const id = await pub();
+    const c = await client(owner);
+    const r = (
+      await tool(c, "add_comment", { id, body: "Question", ask: ask(["me"]) })
+    ).structuredContent as { threadId: string; commentId: string };
+    await decide(id, r, { optionId: "wide" });
+    await env.DB.prepare(
+      "update user_words set filter_agent='claude-code', guest_agent='claude-code' where artifact_id=?",
+    )
+      .bind(id)
+      .run();
+    // 100 vectors that sit nearer to the query than the real entry, all from other agents.
+    const near = embedText("design hero layout");
+    const other = await agentKey("some-other-agent");
+    for (let n = 0; n < 100; n++)
+      index.store.set(`decoy-${tag}-${n}`, {
+        values: near,
+        metadata: {
+          u: owner.userId,
+          a: id,
+          t: Date.now(),
+          s: "word",
+          fa: other,
+          ga: other,
+        },
+        visible: true,
+      });
+    await drain();
+    const want = await find(c, {
+      artifactId: id,
+      q: "design",
+      agent: "claude-code",
+    });
+    expect(want.recall).toBe("hybrid");
+    expect(want.entries).toHaveLength(1);
+    expect(want.entries[0]?.kind).toBe("decision");
+    const asked = index.queries.at(-1)?.filter as Record<string, unknown>;
+    expect(asked.fa).toBe(await agentKey("claude-code"));
+    // The exact D1 filter still decides: another agent name returns nothing.
+    const none = await find(c, {
+      artifactId: id,
+      q: "design",
+      agent: "some-other-agent",
+    });
+    expect(none.entries).toEqual([]);
+    for (const k of [...index.store.keys()])
+      if (k.startsWith("decoy-")) index.store.delete(k);
+  });
+
+  it("18: a slow old drain that loses to a newer one cleans up after itself and the new text stays recallable", async () => {
+    const id = await pub();
+    const c = await client(owner);
+    const commentId = await say(owner, id, "saffron for the paella");
+    const row = async () =>
+      (await env.DB.prepare(
+        "select thread_id as t, at from user_words where artifact_id=? and comment_id=?",
+      )
+        .bind(id, commentId)
+        .first<{ t: string; at: string }>()) as { t: string; at: string };
+    const idAt = (at: string) =>
+      vectorId(id, commentId, owner.userId, "typed_comment", at);
+    const v1 = await idAt((await row()).at);
+    // The old drain embeds v1 and parks before any write.
+    let entered = () => {};
+    const parked = new Promise<void>((res) => {
+      entered = res;
+    });
+    let release = () => {};
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    ai.holdNext = { entered, release: gate };
+    const old = drain();
+    await parked;
+    // The text changes and a newer drain finishes first.
+    const edit = await api(
+      app,
+      R.comment(id, (await row()).t, commentId),
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { body: "bandaids on top of bandaids" },
+      },
+    );
+    expect(edit.status).toBe(200);
+    const v2 = await idAt((await row()).at);
+    expect(v2).not.toBe(v1);
+    await drain();
+    expect(await currentVector(commentId)).toBe(v2);
+    expect(await queued()).toBe(0);
+    // The old drain resumes, writes v1, finds it lost and removes it.
+    release();
+    await old;
+    expect(await currentVector(commentId)).toBe(v2);
+    expect(index.store.has(v2)).toBe(true);
+    expect(index.store.has(v1)).toBe(false);
+    expect(index.deletes.flat()).toContain(v1);
+    // No further edit and no further drain: meaning still finds the new text.
+    const found = await find(c, { artifactId: id, q: "patching things" });
+    expect(found.entries[0]).toMatchObject({
+      text: "bandaids on top of bandaids",
+    });
+  });
+});
+
 describe("fuseRanks", () => {
   const h = (n: string, at: string) => ({
     at,
@@ -835,7 +948,14 @@ describe("shape", () => {
   it("names the metadata indexes setup creates", () => {
     expect(
       RECALL_METADATA_INDEXES.map((m) => `${m.propertyName}:${m.type}`),
-    ).toEqual(["u:string", "a:string", "t:number", "s:string"]);
+    ).toEqual([
+      "u:string",
+      "a:string",
+      "t:number",
+      "s:string",
+      "fa:string",
+      "ga:string",
+    ]);
   });
   it("a vector id fits 64 bytes", async () => {
     expect(
@@ -845,6 +965,7 @@ describe("shape", () => {
           "c".repeat(40),
           "u".repeat(40),
           "typed_comment",
+          new Date().toISOString(),
         )
       ).length,
     ).toBeLessThanOrEqual(64);
@@ -871,10 +992,9 @@ describe("cron wiring", () => {
     it(`16: ${cron} drains the embed queue`, async () => {
       const id = await pub();
       const commentId = await say(owner, id, "wired into the tick");
-      const vid = await vectorId(id, commentId, owner.userId, "typed_comment");
-      expect(index.store.has(vid)).toBe(false);
+      expect(await currentVector(commentId)).toBeUndefined();
       await tickOf(cron);
-      expect(index.store.has(vid)).toBe(true);
+      expect(index.store.has(await currentVector(commentId))).toBe(true);
     });
   }
 });

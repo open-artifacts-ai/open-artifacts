@@ -24,14 +24,34 @@ export const RECALL_DOCUMENT_PREFIX = "title: none | text: ";
  * The filterable metadata of every vector. The index needs these created
  * before the first vector is written; setup reads this list.
  *   u: the user id, a: the artifact id, t: the entry time in epoch ms,
- *   s: the source, "word" now ("page" is reserved for memory pages).
+ *   s: the source, "word" now ("page" is reserved for memory pages),
+ *   fa: the asking agent as members see it (user_words.filter_agent),
+ *   ga: the asking agent as guests see it (user_words.guest_agent).
+ * An indexed string filters on its first 64 bytes only and an agent name can
+ * be longer, so fa and ga hold agentKey(name), a fixed-length hash.
  */
 export const RECALL_METADATA_INDEXES = [
   { propertyName: "u", type: "string" },
   { propertyName: "a", type: "string" },
   { propertyName: "t", type: "number" },
   { propertyName: "s", type: "string" },
+  { propertyName: "fa", type: "string" },
+  { propertyName: "ga", type: "string" },
 ] as const;
+
+/** What fa and ga hold for a row with no asking agent. Never a hash value. */
+export const RECALL_NO_AGENT = "none";
+
+/** A fixed-length key for an agent name: the first 32 hex of its SHA-256. */
+export async function agentKey(name: string | null): Promise<string> {
+  if (!name) return RECALL_NO_AGENT;
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(name)),
+  );
+  return Array.from(digest.slice(0, 16), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
 
 /** Settings row: epoch ms until which embedding and recall queries are paused. */
 export const RECALL_PAUSE_KEY = "user_words_embed_paused_until";
@@ -141,15 +161,20 @@ export function documentText(
   return RECALL_DOCUMENT_PREFIX + body.slice(0, MAX_CHARS);
 }
 
-/** A vector id is at most 64 bytes: "w:" plus 43 base64url characters. */
+/**
+ * A vector id is at most 64 bytes: "w:" plus 43 base64url characters. It
+ * depends on the content version (at), so two drains of different versions
+ * of one entry write different vectors and cannot overwrite each other.
+ */
 export async function vectorId(
   artifactId: string,
   commentId: string,
   userId: string,
   kind: string,
+  at: string,
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
-    JSON.stringify([artifactId, commentId, userId, kind]),
+    JSON.stringify([artifactId, commentId, userId, kind, at]),
   );
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   let bin = "";
@@ -167,6 +192,8 @@ type QueueRow = {
   guest_question: string | null;
   guest_option_label: string | null;
   guest_text: string | null;
+  filter_agent: string | null;
+  guest_agent: string | null;
   vector_id: string | null;
   vat: string | null;
 };
@@ -236,7 +263,7 @@ export async function embedUserWords(
     for (let n = 0; n < BATCHES_PER_TICK; n++) {
       const { results } = await env.DB.prepare(
         `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at,
-          w.guest_question, w.guest_option_label, w.guest_text, v.vector_id, v.at as vat
+          w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.at as vat
          from user_words_embed_queue q
          left join user_words w on ${KEY_JOIN("w")}
          left join user_word_vectors v on ${KEY_JOIN("v")}
@@ -278,9 +305,19 @@ export async function embedUserWords(
         if (ok.length) {
           const ids = await Promise.all(
             ok.map((r) =>
-              vectorId(r.artifact_id, r.comment_id, r.user_id, r.kind),
+              vectorId(
+                r.artifact_id,
+                r.comment_id,
+                r.user_id,
+                r.kind,
+                r.at as string,
+              ),
             ),
           );
+          const [fa, ga] = await Promise.all([
+            Promise.all(ok.map((r) => agentKey(r.filter_agent))),
+            Promise.all(ok.map((r) => agentKey(r.guest_agent))),
+          ]);
           try {
             await index.upsert(
               ok.map((r, i) => ({
@@ -291,6 +328,8 @@ export async function embedUserWords(
                   a: r.artifact_id,
                   t: Date.parse(r.at as string),
                   s: "word",
+                  fa: fa[i] as string,
+                  ga: ga[i] as string,
                 },
               })),
             );
@@ -299,23 +338,47 @@ export async function embedUserWords(
             logWarn("user_words_embed_paused", e, { why: "index_write" });
             return;
           }
-          await env.DB.batch(
-            ok.map((r, i) =>
+          // One row per key holds the current vector id. A drain of an older
+          // version never replaces a newer one. In one batch: read the row,
+          // compare-and-set it, read it again, so a lost race is detected and
+          // the vector it replaced is known.
+          const keyOf = (r: QueueRow) =>
+            [r.artifact_id, r.comment_id, r.user_id, r.kind] as const;
+          const readRow = (r: QueueRow) =>
+            env.DB.prepare(
+              "select vector_id from user_word_vectors where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4",
+            ).bind(...keyOf(r));
+          const done = await env.DB.batch<{ vector_id: string }>(
+            ok.flatMap((r, i) => [
+              readRow(r),
               env.DB.prepare(
                 `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model)
                  values(?1,?2,?3,?4,?5,?6,?7)
-                 on conflict(vector_id) do update set at=excluded.at, model=excluded.model`,
-              ).bind(
-                ids[i],
-                r.artifact_id,
-                r.comment_id,
-                r.user_id,
-                r.kind,
-                r.at,
-                RECALL_MODEL,
-              ),
-            ),
+                 on conflict(artifact_id,comment_id,user_id,kind) do update
+                 set vector_id=excluded.vector_id, at=excluded.at, model=excluded.model
+                 where excluded.at >= user_word_vectors.at`,
+              ).bind(ids[i], ...keyOf(r), r.at, RECALL_MODEL),
+              readRow(r),
+            ]),
           );
+          const orphans = new Set<string>();
+          ok.forEach((r, i) => {
+            const before = done[i * 3]?.results[0]?.vector_id;
+            const after = done[i * 3 + 2]?.results[0]?.vector_id;
+            // Lost to a newer version: delete the vector just written.
+            if (after !== ids[i]) orphans.add(ids[i] as string);
+            // Won: delete the older vector it replaced.
+            else if (before && before !== ids[i]) orphans.add(before);
+          });
+          if (orphans.size) {
+            try {
+              await index.deleteByIds([...orphans]);
+            } catch (e) {
+              await pauseRecall(env, now);
+              logWarn("user_words_embed_paused", e, { why: "index_write" });
+              return;
+            }
+          }
         }
       }
       const park = failed.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS);
@@ -361,12 +424,21 @@ export async function embedUserWords(
 export async function meaningIds(
   env: Env,
   userId: string,
-  q: { text: string; artifactId?: string; sinceMs?: number; beforeMs?: number },
+  q: {
+    text: string;
+    artifactId?: string;
+    sinceMs?: number;
+    beforeMs?: number;
+    /** The agent filter, applied before the nearest-100 cut. */
+    agent?: string;
+    guest?: boolean;
+  },
 ): Promise<string[]> {
   const index = env.RECALL_INDEX;
   if (!index) throw new Error("recall_unbound");
   const filter: Record<string, unknown> = { u: userId, s: "word" };
   if (q.artifactId) filter.a = q.artifactId;
+  if (q.agent) filter[q.guest ? "ga" : "fa"] = await agentKey(q.agent);
   if (q.sinceMs !== undefined || q.beforeMs !== undefined)
     filter.t = {
       ...(q.sinceMs !== undefined ? { $gte: q.sinceMs } : {}),

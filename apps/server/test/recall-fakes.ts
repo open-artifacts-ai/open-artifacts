@@ -72,8 +72,16 @@ export function fakeAi() {
     failWhen: null as ((text: string) => boolean) | null,
     /** A call that never settles, for the time budget. */
     hang: false,
+    /** The next call parks after recording itself: entered() fires, then it waits for release. */
+    holdNext: null as { entered: () => void; release: Promise<void> } | null,
     async run(model: string, body: { input: string[]; dimensions: number }) {
       calls.push({ model, input: body.input, dimensions: body.dimensions });
+      const hold = ai.holdNext;
+      if (hold) {
+        ai.holdNext = null;
+        hold.entered();
+        await hold.release;
+      }
       if (ai.failWith) throw ai.failWith;
       if (ai.failWhen && body.input.some(ai.failWhen))
         throw new Error("input rejected");
