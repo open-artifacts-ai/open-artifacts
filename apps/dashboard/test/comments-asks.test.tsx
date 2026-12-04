@@ -369,9 +369,15 @@ describe("asks on the comments column", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
-      "Review the email",
-    );
+    const samRow = (
+      await within(c).findByText("Review the email", { exact: false })
+    ).closest("[data-signoff-row]") as HTMLElement;
+    expect(samRow).toHaveTextContent("Sam");
+    expect(samRow).toHaveTextContent('"Review the email"');
+    expect(samRow).toHaveTextContent("Not yet");
+    expect(
+      within(c).getByText(/It's decided when Sam changes to Ready\./),
+    ).toBeInTheDocument();
     fireEvent.click(within(c).getByRole("button", { name: "Not yet" }));
     expect(
       within(c).getByRole("button", { name: "Send reason" }),

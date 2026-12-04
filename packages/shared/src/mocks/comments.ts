@@ -130,6 +130,8 @@ type Deps = {
   seedOptionPicture?: boolean;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
+  /** #3798: with `seedDeciders`, also seed the "everyone signs off: waiting" card (two of three Ready), as design 72J9 draws it. Off by default so the ask counts of the other mock pages stay as they were. */
+  seedSignoffWaiting?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
   seedDecisions?: boolean;
   /** #2511: also seed asks in each withdrawn state on "Landing page" (open, withdrawn, replaced below, replaced on another page). */
@@ -172,6 +174,7 @@ export function createCommentMock({
   seedAsk,
   seedOptionPicture,
   seedDeciders,
+  seedSignoffWaiting,
   seedDecisions,
   seedWithdrawn,
   seedAgents,
@@ -454,6 +457,24 @@ export function createCommentMock({
           },
         ],
       });
+      // #3798: two of three Ready and you have not picked yet (design 72J9, "Everyone signs off: waiting").
+      if (seedSignoffWaiting)
+        add("Is the waitlist ready to open?", agentOf("Maya"), {
+          shape: "signoff",
+          canSignOff: true,
+          signoffState: "waiting",
+          recommended: undefined,
+          decider: undefined,
+          to: [maya, other, mine()],
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          picks: [
+            { by: maya, optionId: "ready", at: at(12), typed: true },
+            { by: other, optionId: "ready", at: at(8), typed: true },
+          ],
+        });
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],

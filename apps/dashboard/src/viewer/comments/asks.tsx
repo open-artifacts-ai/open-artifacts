@@ -113,6 +113,126 @@ export function SignoffSummary({ ask }: { ask: AskT }) {
   );
 }
 
+const COUNT_WORD = [
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+];
+
+/** Design 72J9, "2 Shapes": the small mono tag at the right of a header or a person's row. */
+function SignoffTag({
+  tone,
+  children,
+}: {
+  tone: "ok" | "warn" | "quiet";
+  children: ReactNode;
+}) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] leading-normal font-medium ${
+        tone === "ok"
+          ? "bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]"
+          : tone === "warn"
+            ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
+            : "bg-[var(--oa-chrome)] text-muted-foreground"
+      }`}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** Design 72J9, "2 Shapes", "Everyone signs off": the header, one row per person, and a split's "Not decided" line. */
+export function SignoffRows({
+  ask,
+  reask,
+}: {
+  ask: AskT;
+  /** The asker's way out of a split: "Close and ask one person". */
+  reask?: ReactNode;
+}) {
+  const picks = ask.picks ?? [];
+  const n = ask.to.length;
+  const ready = picks.filter((p) => p.optionId === "ready").length;
+  const split = ask.signoffState === "split";
+  const word = n === 2 ? "Both" : `All ${COUNT_WORD[n] ?? n}`;
+  const names = ask.to
+    .filter(
+      (person) =>
+        picks.find((p) => p.by.id === person.id)?.optionId === "not_yet",
+    )
+    .map((person) => person.name);
+  const who =
+    names.length > 1
+      ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} change`
+      : `${names[0]} changes`;
+  return (
+    <div className="flex flex-col" data-signoff="">
+      <div
+        data-signoff-head=""
+        className={`mb-[10px] flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
+      >
+        <span className="inline-flex items-center gap-[5px]">
+          <b className="font-semibold text-foreground">{word}</b> sign off
+        </span>
+        <SignoffTag tone={split ? "warn" : "quiet"}>
+          {split ? "Split" : `${ready} of ${n}`}
+        </SignoffTag>
+      </div>
+      <ul className="m-0 list-none p-0">
+        {ask.to.map((person) => {
+          const pick = picks.find((p) => p.by.id === person.id);
+          return (
+            <li
+              key={person.id}
+              data-signoff-row=""
+              className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
+            >
+              <AuthorFace a={person} />
+              <span className="min-w-0 flex-1 break-words">
+                {person.name}
+                {person.me ? " (you)" : ""}
+                {pick?.optionId === "not_yet" && pick.reason && (
+                  <small
+                    data-signoff-reason=""
+                    className="block text-[12.5px] text-muted-foreground"
+                  >
+                    "{pick.reason}"
+                  </small>
+                )}
+              </span>
+              {pick?.optionId === "ready" ? (
+                <SignoffTag tone="ok">✓ Ready</SignoffTag>
+              ) : pick?.optionId === "not_yet" ? (
+                <SignoffTag tone="warn">Not yet</SignoffTag>
+              ) : (
+                <SignoffTag tone="quiet">Waiting</SignoffTag>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {split && names.length > 0 && (
+        <div
+          data-signoff-undecided=""
+          className={`mt-[10px] flex flex-wrap items-center gap-2 ${TXT} text-[var(--oa-text-2)]`}
+        >
+          <span>Not decided. It's decided when {who} to Ready.</span>
+          {reask}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** An ask that still waits for the viewer: their decision, or (weighing in) their view. */
 export const needsMe = (ask: AskT): boolean => {
   // A withdrawn or replaced card waits for no one (#2511).
@@ -967,13 +1087,17 @@ function ReaskSplit({
   );
   if (!open)
     return (
-      <Button size="xs" variant="link" onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[length:var(--oa-text-sm)] text-[var(--oa-accent-fg)] underline"
+        onClick={() => setOpen(true)}
+      >
         Close and ask one person
-      </Button>
+      </button>
     );
   return (
     <form
-      className="grid gap-1"
+      className="grid w-full gap-1"
       onSubmit={(e) => {
         e.preventDefault();
         if (decider) reask.mutate({ thread, comment, decider });
@@ -1308,12 +1432,20 @@ export function AskBlock({
           <Markdown body={ask.question} />
         </div>
         {body && <AskContext c={c} body={body} />}
-        <SignoffSummary ask={ask} />
-        {ask.canReask && (
-          <ReaskSplit
-            artifactId={artifactId}
-            thread={thread.id}
-            comment={c.id}
+        {ask.signoffState === "ready" ? (
+          <SignoffSummary ask={ask} />
+        ) : (
+          <SignoffRows
+            ask={ask}
+            reask={
+              ask.canReask && (
+                <ReaskSplit
+                  artifactId={artifactId}
+                  thread={thread.id}
+                  comment={c.id}
+                />
+              )
+            }
           />
         )}
         {ask.canSignOff && (
