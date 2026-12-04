@@ -6,6 +6,7 @@ CREATE TABLE user_words (
   thread_id TEXT NOT NULL, comment_id TEXT NOT NULL, kind TEXT NOT NULL,
   user_id TEXT NOT NULL, at TEXT NOT NULL, question TEXT, text TEXT NOT NULL,
   guest_question TEXT, guest_text TEXT NOT NULL, filter_agent TEXT, guest_agent TEXT, option_id TEXT, asker TEXT, eligible INTEGER NOT NULL, signoff TEXT,
+  option_label TEXT, guest_option_label TEXT,
   keywords TEXT NOT NULL, guest_keywords TEXT NOT NULL,
   UNIQUE (artifact_id, comment_id, user_id, kind)
 );

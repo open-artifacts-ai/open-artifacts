@@ -21,6 +21,7 @@ export type Word = {
   at: string;
   question: string | null;
   text: string;
+  optionLabel: string | null;
   optionId: string | null;
   eligible: boolean;
   signoff: {
@@ -42,6 +43,7 @@ export function projectWords(c: StoredComment): Word[] {
       at: c.editedAt ?? c.createdAt,
       question: null,
       text: c.body,
+      optionLabel: null,
       optionId: null,
       eligible: false,
       signoff: null,
@@ -74,7 +76,8 @@ export function projectWords(c: StoredComment): Word[] {
       question: a.question,
       text:
         p.ownWords ??
-        ("reason" in p && p.reason ? `${label}: ${p.reason}` : label),
+        ("reason" in p && typeof p.reason === "string" ? p.reason : ""),
+      optionLabel: p.optionId ? label : null,
       optionId: p.optionId || null,
       eligible: personalPick(c, p.by.ref),
       signoff,
@@ -95,6 +98,8 @@ export function guestWords(c: StoredComment, row: Word) {
   return {
     question: row.question === null ? null : maskBody(row.question, pairs),
     text: maskBody(row.text, pairs),
+    optionLabel:
+      row.optionLabel === null ? null : maskBody(row.optionLabel, pairs),
   };
 }
 

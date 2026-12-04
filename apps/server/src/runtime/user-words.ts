@@ -1,3 +1,4 @@
+import { COMMENTS_MAX_TOTAL } from "../services/comment-rules.js";
 import { indexedKeywords } from "../services/user-word-keywords.js";
 import {
   askingAgent,
@@ -53,11 +54,27 @@ export async function flushWords(
         const guest = guestWords(c, word);
         return {
           ...word,
+          // Old copies assigned successive milliseconds starting at page creation.
+          // Their author JSON is indistinguishable from a browser write. The source
+          // link can be cleared, so it cannot establish provenance here.
+          ambiguousAt:
+            word.kind === "typed_comment" &&
+            !c.author.typedHere &&
+            !c.editedAt &&
+            !c.ask
+              ? Date.parse(c.createdAt)
+              : null,
           threadId: thread_id,
           commentId: comment_id,
           guest,
-          keywords: indexedKeywords(word.question, word.text),
-          guestKeywords: indexedKeywords(guest.question, guest.text),
+          keywords: indexedKeywords(
+            word.question,
+            [word.optionLabel, word.text].join(" "),
+          ),
+          guestKeywords: indexedKeywords(
+            guest.question,
+            [guest.optionLabel, guest.text].join(" "),
+          ),
           filterAgent: askingAgent(c.author, word.userId, false),
           guestAgent: askingAgent(c.author, word.userId, true),
           asker: c.author.agent ?? null,
@@ -75,12 +92,13 @@ export async function flushWords(
       statements.push(
         db
           .prepare(`insert into user_words
-      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords)
+      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
       select ?1, value->>'threadId', value->>'commentId', value->>'kind', value->>'userId',
         value->>'at', value->>'question', value->>'text', value->>'$.guest.question', value->>'$.guest.text',
-        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords'
-      from json_each(?2) where exists(select 1 from artifacts where id=?1)`)
-          .bind(artifactId, JSON.stringify(rows)),
+        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel'
+      from json_each(?2) join artifacts a on a.id=?1
+      where value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and a.created_at + ?3 - 1`)
+          .bind(artifactId, JSON.stringify(rows), COMMENTS_MAX_TOTAL),
       );
     await db.batch(statements);
     for (const { seq } of dirty)

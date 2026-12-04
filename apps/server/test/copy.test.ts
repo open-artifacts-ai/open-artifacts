@@ -2,6 +2,7 @@
 // Decision (Leo, 2026-11-29): "Let's add the ability to duplicate an artifact
 // when I don't have the permission to edit it (or even when I do). Let's match
 // Google Docs"
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type ArtifactSummary,
@@ -15,6 +16,7 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { purgeNow } from "../src/services/artifacts.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
 import { api, errOf, login, PAID_ENV, runIndex } from "./helpers.js";
@@ -522,6 +524,14 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     expect(openThread?.comments[0]?.id).not.toBe(c1Id);
     expect(openThread?.comments[0]?.body).toBe("Edited initial note");
     expect(openThread?.comments[0]?.editedAt).toBeNull();
+    expect(openThread?.comments[0]?.typed).toBe(false);
+    expect(openThread?.comments[1]?.typed).toBe(false);
+    const indexed = await env.DB.prepare(
+      "select count(*) as n from user_words where artifact_id=?",
+    )
+      .bind(withCommentsCopy.id)
+      .first<number>("n");
+    expect(indexed).toBe(0);
     // Authors kept
     expect(openThread?.comments[0]?.author.kind).toBe("user");
     expect(
@@ -533,6 +543,44 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
         openThread.comments[1].author.id,
     ).toBe(viewer.userId);
     expect(openThread?.comments[1]?.body).toBe("Viewer reply");
+
+    // Before #2324 the importer kept typed=true and a description edit could clear
+    // the source link. Backfill must still exclude those words on the copy.
+    const stub = runtimeStub(env, withCommentsCopy.id);
+    await runInDurableObject(
+      stub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comments set author=json_set(author,'$.typed',json('true'))",
+        );
+      },
+    );
+    await env.DB.prepare("update artifacts set copied_from_id=null where id=?")
+      .bind(withCommentsCopy.id)
+      .run();
+    await stub.backfillWords(0);
+    expect(
+      await env.DB.prepare(
+        "select count(*) as n from user_words where artifact_id=?",
+      )
+        .bind(withCommentsCopy.id)
+        .first<number>("n"),
+    ).toBe(0);
+    const local = await api(
+      app as never,
+      R.comments(withCommentsCopy.id),
+      viewer.cookie,
+      {
+        method: "POST",
+        body: { body: "New words on this copy", anchor: { kind: "note" } },
+      },
+    );
+    expect(local.status).toBe(201);
+    expect(
+      await env.DB.prepare("select text from user_words where artifact_id=?")
+        .bind(withCommentsCopy.id)
+        .first<string>("text"),
+    ).toBe("New words on this copy");
 
     // Picture copied with fresh id and readable on the copy
     const copiedPic = openThread?.comments[0]?.pictures?.[0];

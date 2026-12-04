@@ -93,6 +93,8 @@ export type StoredActor = {
    * Only a user can carry it.
    */
   typed?: true;
+  /** Set only on a directly inserted browser comment; old imports preserved typed. */
+  typedHere?: true;
 };
 
 /**
@@ -1919,18 +1921,22 @@ export function insertComment(
   body: string,
 ): StoredComment {
   const id = newId();
+  const author =
+    actor.typed && actor.kind === "user" && !actor.agent
+      ? { ...actor, typedHere: true as const }
+      : actor;
   sql.exec(
     "insert into comments (id, thread_id, body, author, created_at) values (?, ?, ?, ?, ?)",
     id,
     threadId,
     body.trim(),
-    JSON.stringify(actor),
+    JSON.stringify(author),
     now,
   );
   return {
     id,
     body: body.trim(),
-    author: actor,
+    author,
     createdAt: now,
     editedAt: null,
   };
@@ -2018,13 +2024,14 @@ export function importThreads(
       t.activityAt,
     );
     for (const c of t.comments) {
+      const { typed: _typed, typedHere: _typedHere, ...attribution } = c.author;
       sql.exec(
         `insert into comments (id, thread_id, body, author, created_at, edited_at)
          values (?, ?, ?, ?, ?, null)`,
         c.id,
         t.id,
         c.body,
-        JSON.stringify(c.author),
+        JSON.stringify(attribution),
         c.createdAt,
       );
     }

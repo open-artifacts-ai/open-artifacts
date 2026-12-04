@@ -29,6 +29,7 @@ import {
   notifyCommented,
 } from "../src/services/follows.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
+import { projectWords } from "../src/services/user-word-projection.js";
 import { backfillUserWords } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { listenEachOther } from "./held-listens.js";
@@ -179,6 +180,52 @@ describe("comment tools over MCP", () => {
       body: { comments: false },
     });
     expect(await find(owner.client)).toEqual([]);
+  });
+
+  it("hides typed words after trashing a page or leaving its shared space", async () => {
+    const id = await pub({ visibility: "private" });
+    const text = "Saffron scope";
+    expect(
+      (
+        await api(app, comments(id), owner.cookie, {
+          method: "POST",
+          body: { body: text, anchor: { kind: "note" } },
+        })
+      ).status,
+    ).toBe(201);
+    const find = async () =>
+      sc<{ entries: unknown[] }>(
+        await tool(owner.client, "list_user_decisions", { artifactId: id }),
+      ).entries;
+    expect(await find()).toHaveLength(1);
+    const space = newId();
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into spaces(id,name,kind,created_at) values (?,'Search test','shared',0)",
+      ).bind(space),
+      env.DB.prepare(
+        "insert into space_members(space_id,user_id,role,source,created_at) values (?,?,'manager','manual',0)",
+      ).bind(space, owner.userId),
+      env.DB.prepare("update artifacts set space_id=? where id=?").bind(
+        space,
+        id,
+      ),
+    ]);
+    expect(await find()).toHaveLength(1);
+    await env.DB.prepare(
+      "delete from space_members where space_id=? and user_id=?",
+    )
+      .bind(space, owner.userId)
+      .run();
+    expect(await find()).toEqual([]);
+    await env.DB.prepare("update artifacts set space_id=? where id=?")
+      .bind(owner.userId, id)
+      .run();
+    expect(await find()).toHaveLength(1);
+    expect(
+      (await api(app, R.artifact(id), owner.cookie, { method: "DELETE" })).ok,
+    ).toBe(true);
+    expect(await find()).toEqual([]);
   });
 
   it("pins a heading and element text in the stored HTML and reads both anchors over MCP", async () => {
@@ -652,6 +699,25 @@ describe("add_comment with an ask (#1535)", () => {
           ...filters,
         }),
       );
+    const withdrawn = await postAsk({
+      ...ASK(["me"]),
+      question: "Abandoned release?",
+    });
+    sc(
+      await tool(owner.client, "withdraw_ask", {
+        id,
+        threadId: withdrawn.threadId,
+        commentId: withdrawn.commentId,
+      }),
+    );
+    const late = await api(
+      app,
+      R.commentAnswer(id, withdrawn.threadId, withdrawn.commentId),
+      owner.cookie,
+      { method: "POST", body: { optionId: "wide" } },
+    );
+    expect(late.status).toBe(409);
+    expect((await find({ q: "Abandoned release" })).entries).toEqual([]);
     const first = await postAsk(ASK(["me"]));
     await decide(first, { optionId: "wide" });
     const found = (await find({ q: "layout hero" })).entries;
@@ -661,11 +727,24 @@ describe("add_comment with an ask (#1535)", () => {
         threadId: first.threadId,
         kind: "decision",
         optionId: "wide",
-        text: "Wide hero",
+        optionLabel: "Wide hero",
+        text: null,
         userId: owner.userId,
         yes: true,
       }),
     ]);
+    // Backfill may encounter a stale answer on a retired card. Never project it as a yes.
+    const raw = (await runtimeStub(E, id).commentsGet(first.threadId))
+      .comments[0];
+    if (!raw?.ask?.answer) throw new Error("Missing stored pick");
+    const { at, by } = raw.ask.answer;
+    for (const retired of [
+      { withdrawn: { at, by } },
+      { replacedBy: "new-card" },
+    ]) {
+      const entries = projectWords({ ...raw, ask: { ...raw.ask, ...retired } });
+      expect(entries.find((e) => e.kind === "decision")?.eligible).toBe(false);
+    }
     const other = await connect(
       (await createPat(env, owner.userId, "another agent")).token,
     );
@@ -703,6 +782,8 @@ describe("add_comment with an ask (#1535)", () => {
         threadId: group.threadId,
         kind: "signoff_vote",
         optionId: "ready",
+        optionLabel: "Ready",
+        text: null,
         yes: false,
         signoff: { count: 1, total: 1, outcome: "ready" },
       }),

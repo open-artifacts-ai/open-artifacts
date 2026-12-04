@@ -71,7 +71,8 @@ type Hit = {
   commentId: string;
   userId: string;
   question: string | null;
-  text: string;
+  text: string | null;
+  optionLabel: string | null;
   optionId: string | null;
   at: string;
   asker: string | null;
@@ -127,7 +128,8 @@ async function recentKeywordHits(
   ).all<Hit>(sql`select w.kind, w.artifact_id as artifactId,
     w.thread_id as threadId, w.comment_id as commentId, w.user_id as userId,
     ${guest ? sql`w.guest_question` : sql`w.question`} as question,
-    ${guest ? sql`w.guest_text` : sql`w.text`} as text, w.option_id as optionId, w.at, w.asker, w.eligible, w.signoff
+    ${guest ? sql`w.guest_option_label` : sql`w.option_label`} as optionLabel,
+    nullif(${guest ? sql`w.guest_text` : sql`w.text`}, '') as text, w.option_id as optionId, w.at, w.asker, w.eligible, w.signoff
     from user_words w join artifacts on artifacts.id=w.artifact_id
     left join spaces on spaces.id=artifacts.space_id
     left join shares on shares.artifact_id=artifacts.id and shares.email=${normalizeEmail(caller.user.email)}
