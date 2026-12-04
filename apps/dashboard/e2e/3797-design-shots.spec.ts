@@ -42,6 +42,7 @@ for (const w of [1280, 390]) {
       await expect(b.locator("[data-decided-tag]")).toHaveText(
         "✓ Maya Chen decided",
       );
+      await expect(card.getByText("Recommended")).toHaveCount(0);
       await expect(
         card.locator('[data-option="a"] [data-decided-tag]'),
       ).toHaveCount(0);
@@ -52,7 +53,7 @@ for (const w of [1280, 390]) {
       await expect(
         card.getByText("Solo, Team and Business side by side."),
       ).toHaveCount(0);
-      await shot(card, `product-decided-${w}-${theme}`);
+      await shot(page.locator("[data-thread]").filter({ has: card }), `product-decided-${w}-${theme}`);
 
       // Own words: the decision card, then the foot line.
       const mine = page
@@ -79,7 +80,7 @@ for (const w of [1280, 390]) {
       await expect(mine.getByRole("button", { name: "Change" })).toBeVisible();
       await expect(mine.getByText("2 options not picked")).toBeVisible();
       await expect(mine.getByText("Reply to ask for a change")).toHaveCount(0);
-      await shot(mine, `product-ownwords-decided-${w}-${theme}`);
+      await shot(page.locator("[data-thread]").filter({ has: mine }), `product-ownwords-decided-${w}-${theme}`);
     });
   }
 }

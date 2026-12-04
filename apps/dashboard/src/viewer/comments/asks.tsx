@@ -1702,7 +1702,7 @@ export function AskBlock({
                       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                         <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <b>{isOwn ? `${o.label}…` : o.label}</b>
-                          {rec && (
+                          {rec && !decided && (
                             <span
                               className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
                             >
