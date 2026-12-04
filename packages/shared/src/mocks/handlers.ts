@@ -39,6 +39,7 @@ import {
   CHAT_MAX_BYTES,
   type ChatMessage,
   ChatPostBodySchema,
+  UNREAD_AFTER_MS,
 } from "../chat.js";
 import { CommentPictureTypeSchema } from "../comments.js";
 import {
@@ -188,6 +189,12 @@ export type MockOptions = {
    * so the page chat's agent picker has gone sessions to leave out.
    */
   chatPicker?: boolean;
+  /**
+   * #3910: false answers like a server whose install has page chat off (the
+   * default is on): every artifact reports chat false and can.chat false, and
+   * the chat routes refuse as chat_off.
+   */
+  pageChat?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -456,6 +463,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
    * page for a team member (guests are refused above).
    */
   const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (opts.pageChat === false) return false;
     if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
       return false;
     if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
@@ -466,7 +474,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     );
   };
 
-  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
+  const chatOn = (a: ArtifactSummary) =>
+    opts.pageChat !== false && (a.chat ?? a.comments === true);
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -651,6 +660,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             }
           : a,
       );
+    // #3823: a page shared with the signed-in person, and the first page they
+    // own, are already bound to the away role, so Chat shows the stopped line
+    // (an away role is no longer offered by the picker, and only the owner can
+    // bind a page, so neither state is reachable by clicking).
+    const shared = artifacts.find((x) => x.access !== "owner");
+    if (shared) chatBindings.set(shared.id, `role:${role.id}`);
+    const owned = artifacts.find((x) => x.access === "owner");
+    if (owned) chatBindings.set(owned.id, `role:${role.id}`);
   }
 
   if (opts.handoverAfter && busRoleProposals[0]) {
@@ -805,6 +822,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const publishTo = (
     a: ArtifactSummary,
     input: z.infer<typeof PublishInputSchema>,
+    creating = false,
   ): Response => {
     const bodies = new Map<string, string>();
     let entry: string;
@@ -823,6 +841,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
+    // #3828: comments and the page's own chat switch, as the server does.
+    const cs = commentsSettingOf(input.comments);
+    // The pin is for turning comments off on an existing page; a new page
+    // with chat unset follows its comments setting.
+    // Only on an on-to-off change: an off-to-off update keeps following.
+    if (
+      !creating &&
+      cs.comments === false &&
+      input.chat === undefined &&
+      a.comments !== false
+    )
+      a.chat ??= true;
+    if (cs.comments !== undefined) a.comments = cs.comments;
+    if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -1410,7 +1442,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
       versions[a.id] = [];
-      return publishTo(a, r.data);
+      return publishTo(a, r.data, true);
     }),
     http.get(
       A,
@@ -1558,10 +1590,38 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const target = busAgents.find(
           (agent) => agent.id === (role?.agentId ?? ref),
         );
+        const messages = chatMessages.get(a.id) ?? [];
+        const answering = target?.state === "live";
+        // As the server does (unreadOf): the newest owner message, older than
+        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
+        // it, or replies to nothing in particular after it; a reply to another
+        // message (a page event) or another member's message does not clear it.
+        const answered = (m: ChatMessage, i: number) =>
+          messages.some(
+            (r, j) =>
+              r.author.kind === "agent" &&
+              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
+          );
+        let last: ChatMessage | undefined;
+        messages.forEach((m, i) => {
+          if (
+            m.author.kind === "user" &&
+            m.author.id === a.owner.id &&
+            !answered(m, i)
+          )
+            last = m;
+        });
+        const unread =
+          answering &&
+          last &&
+          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
+            ? { messageId: last.id, since: last.createdAt }
+            : null;
         return HttpResponse.json({
-          messages: chatMessages.get(a.id) ?? [],
+          messages,
           agent: role?.name ?? target?.name ?? null,
-          answering: target?.state === "live",
+          answering,
+          unread,
         });
       }),
     ),
@@ -1669,6 +1729,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           }
         }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
+        // #3828: turning comments off keeps a following chat (and its history) on.
+        // Only on an on-to-off change: an off-to-off update keeps following.
+        if (
+          rest.comments === false &&
+          rest.chat === undefined &&
+          a.comments !== false
+        )
+          rest.chat = a.chat ?? true;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;
@@ -1680,7 +1748,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (dataWriters) a.dataWriters = dataWriters;
         if (capabilities) Object.assign(a.capabilities, capabilities);
         if (gone) opts.events?.emitGone(a.id, "changed");
-        return HttpResponse.json(a);
+        return HttpResponse.json({ ...a, chat: chatOn(a) });
       }, "write")(ctx);
     }),
     http.delete(

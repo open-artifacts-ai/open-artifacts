@@ -684,6 +684,29 @@ it("keeps one picture on a described work option and rejects pictures on action 
     expect(AskInputSchema.safeParse({ ...ask, options }).success).toBe(false);
 });
 
+describe("ask.decider reason (#3801)", () => {
+  const base = {
+    question: "Which?",
+    options: [
+      { id: "a", label: "A" },
+      { id: "b", label: "B" },
+    ],
+    to: [{ key: "me" }],
+  };
+  const parse = (decider: unknown) =>
+    AskInputSchema.safeParse({ ...base, decider });
+  it("trims a one-line reason of 1 to 280 characters", () => {
+    const r = parse({ key: "sam", reason: "  Sam owns pricing.  " });
+    expect(r.success && r.data.decider?.reason).toBe("Sam owns pricing.");
+    expect(parse({ key: "sam" }).success).toBe(true);
+    expect(parse({ key: "sam", reason: "x".repeat(280) }).success).toBe(true);
+  });
+  it("refuses empty, long and multi-line reasons", () => {
+    for (const reason of ["", "  ", "x".repeat(281), "a\nb", "a\rb", 3])
+      expect(parse({ key: "sam", reason }).success).toBe(false);
+  });
+});
+
 it("accepts two to four plain person-ask options and a separate signer list", () => {
   const body = "Which plan?";
   const options = ["First", "Second", "Third", "Fourth"];

@@ -27,8 +27,7 @@ import { follow } from "../src/services/follows.js";
 import { getUser } from "../src/services/users.js";
 import { FakeHubs } from "./comment-hub.js";
 import { listenEachOther } from "./held-listens.js";
-import { api as baseApi, errOf, login } from "./helpers.js";
-import { readerOf } from "./page-access.js";
+import { api as baseApi, errOf, login, viewerProof } from "./helpers.js";
 
 // #2688: list_comments answeredSince, mentionedSince and compact. The caller
 // reads what it missed on one artifact, only its own asks and mentions of it.
@@ -172,10 +171,10 @@ const compact = async (
   v: CommentViewer,
   since: { answeredSince?: string; mentionedSince?: string },
 ) =>
-  (await listComments(E, await readerOf(id), "all", v, {
+  listComments(E, await viewerProof(E, v, id, "comments.read"), "all", v, {
     ...since,
     compact: true,
-  })) as CompactCommentList;
+  }) as Promise<CompactCommentList>;
 
 describe("answeredSince (#2688)", () => {
   it("lists answers to the caller's own asks after T; T equal to answer.at is excluded; another member's agent never appears", async () => {
@@ -207,7 +206,7 @@ describe("answeredSince (#2688)", () => {
     ).toBe(200);
     const all = (await listComments(
       E,
-      await readerOf(id),
+      await viewerProof(E, viewerOf(owner, mine), id, "comments.read"),
       "all",
       viewerOf(owner, mine),
     )) as CommentList;
@@ -302,7 +301,7 @@ describe("answeredSince (#2688)", () => {
     await answerIt(id, a);
     const out = (await listComments(
       E,
-      await readerOf(id),
+      await viewerProof(E, viewerOf(owner, mine), id, "comments.read"),
       "all",
       viewerOf(owner, mine),
       {

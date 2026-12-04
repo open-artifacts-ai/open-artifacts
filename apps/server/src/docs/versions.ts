@@ -90,7 +90,6 @@ export async function writeDocVersion(
   env: Env,
   o: SaveInput,
 ): Promise<{ version: number }> {
-  // page-read-ok: system the doc room's version save, after the socket check
   const art = await env.DB.prepare(
     "select owner_id, title from artifacts where id = ? and doc = 1 and deleted_at is null",
   )

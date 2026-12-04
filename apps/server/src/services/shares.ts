@@ -1,7 +1,5 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
-  type InheritedShare,
-  type InheritedShares,
   type Member,
   newId,
   type Role,
@@ -11,32 +9,20 @@ import {
   type ShareRole,
   viewerPath,
 } from "@oa/shared";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import {
-  accessOf,
-  accessQuery,
-  assertAction,
   authorize,
   callerOf,
   planOfMember,
-  sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
-import { ancestorLevelsQuery, openedAncestors } from "../auth/folders.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isCommenterRole } from "../auth/policy.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { requireTeamPlan } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
-import {
-  artifacts,
-  folderPaths,
-  folders,
-  shareRows,
-  shares,
-  users,
-} from "../db/schema.js";
+import { shares, users } from "../db/schema.js";
 import {
   LEGACY_COMMENT,
   SHARE_ROLE_CASE,
@@ -60,6 +46,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
+import { inheritedShares, listInheritedShares } from "../page-reads/index.js";
 import { closeRuntimeSockets, revokeUserLive } from "../runtime/revoke.js";
 import { audit, userActor } from "./audit.js";
 import { apiFormat } from "./doc-format.js";
@@ -109,159 +96,7 @@ const ownerOnly = (
   action: "share" | "unshare" = "share",
 ) => authorize(env, callerOf(user), id, action).then((r) => r.artifact);
 
-/** The longest address a share row holds, and a share row id (email-move.ts mints 32 hex). */
-const CURSOR_MAX_ADDRESS = 254;
-const CURSOR_MAX_ID = 32;
-// The largest valid tuple, `{"e":"<address>","i":"<id>"}`, is 15 bytes of JSON
-// plus the two fields at up to 4 UTF-8 bytes a character (a quote or backslash
-// in an address escapes to two more); base64url takes 4 characters for 3 bytes.
-const CURSOR_MAX_LENGTH = Math.ceil(
-  ((CURSOR_MAX_ADDRESS * 6 + CURSOR_MAX_ID + 15) * 4) / 3,
-);
-
-/** The cursor of the inherited list: the last row's address and share row id. */
-const encodeInhCursor = (c: { e: string; i: string }): string => {
-  let bin = "";
-  for (const b of new TextEncoder().encode(JSON.stringify(c)))
-    bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-};
-function decodeInhCursor(s: string): { e: string; i: string } {
-  const bad = () =>
-    new ApiError("bad_request", "Invalid cursor", {
-      path: "cursor",
-      reason: "invalid",
-    });
-  if (!/^[A-Za-z0-9_-]+$/.test(s) || s.length > CURSOR_MAX_LENGTH) throw bad();
-  try {
-    const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-    const c = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(
-        Uint8Array.from(bin, (ch) => ch.charCodeAt(0)),
-      ),
-    ) as { e?: unknown; i?: unknown } | null;
-    if (
-      c &&
-      typeof c === "object" &&
-      typeof c.e === "string" &&
-      c.e.length > 0 &&
-      c.e.length <= CURSOR_MAX_ADDRESS &&
-      typeof c.i === "string" &&
-      /^[A-Za-z0-9_-]{1,32}$/.test(c.i)
-    )
-      return { e: c.e, i: c.i };
-  } catch {
-    // fall through
-  }
-  throw bad();
-}
-
-/**
- * Every email grant a page inherits from the live folders above it in its own
- * space (#1499), read-only: ONE ENTRY PER SHARE ROW (address, role, source
- * folder), never merged with a direct share or with another folder's row, so
- * removing a direct share can never hide a path that still grants access.
- * They are listed apart from the page's own shares (listShares), which the
- * dashboard's role selector and Remove act on.
- *
- * ONE D1 batch (one snapshot, nothing commits inside it) reads the page and
- * the caller's current share authority over it, the grants of the folders
- * above its CURRENT location, and the caller's level on each source folder. A
- * revoked Manager, a move or a new grant between those reads cannot leave
- * rows read for authority the caller no longer holds, or for another place.
- * 404 when the caller may not share the page.
- *
- * Each folder holds at most MAX_SHARES rows (the writers' bound), so the whole
- * set is bounded by depth times that; it is paged with a keyset cursor
- * (address, row id), MAX_SHARES a page, with no cut before any dedup. The
- * source folder is named only when the viewer can open it (rule 10): any
- * other grant carries no `from`, whatever the hidden folder is.
- */
-export async function inheritedShares(
-  env: Env,
-  user: Member,
-  artifactId: string,
-  cursor?: string,
-): Promise<InheritedShares> {
-  const after = cursor === undefined ? null : decodeInhCursor(cursor);
-  const caller = sharingCaller(callerOf(user), "share");
-  const db = getDb(env);
-  // page-read-ok: after-authorize one D1 batch: accessQuery (the sharing caller's Access, 404 unless the owner or manager can share), then the ancestors' grants and levels, all single-snapshot; the source folder is named only when the viewer can open it
-  const [access, grants, ancestors] = await db.batch([
-    accessQuery(env, caller, artifactId),
-    db
-      .select({
-        rowId: shareRows.id,
-        email: shareRows.granteeId,
-        role: shareRows.role,
-        createdAt: shareRows.createdAt,
-        folderId: shareRows.resourceId,
-        folderName: folders.name,
-      })
-      .from(artifacts)
-      .innerJoin(folderPaths, eq(folderPaths.folderId, artifacts.folderId))
-      .innerJoin(
-        folders,
-        and(
-          eq(folders.id, folderPaths.ancestorId),
-          isNull(folders.deletedAt),
-          eq(folders.spaceId, artifacts.spaceId),
-        ),
-      )
-      .innerJoin(
-        shareRows,
-        and(
-          eq(shareRows.resourceKind, "folder"),
-          eq(shareRows.resourceId, folderPaths.ancestorId),
-          eq(shareRows.granteeKind, "email"),
-        ),
-      )
-      .where(
-        and(
-          eq(artifacts.id, artifactId),
-          // The page's own folder must be live and in its space.
-          sql`exists (select 1 from folders pf where pf.id = ${artifacts.folderId}
-            and pf.deleted_at is null and pf.space_id = ${artifacts.spaceId})`,
-          after
-            ? sql`(${shareRows.granteeId}, ${shareRows.id}) > (${after.e}, ${after.i})`
-            : undefined,
-        ),
-      )
-      .orderBy(asc(shareRows.granteeId), asc(shareRows.id))
-      .limit(MAX_SHARES + 1),
-    ancestorLevelsQuery(env, caller, artifactId),
-  ]);
-  const r = accessOf(caller, access, {});
-  if (!r) throw new ApiError("not_found", "Not found");
-  assertAction(caller, r, "share");
-  const opened = openedAncestors(caller, ancestors);
-  const rows = grants.slice(0, MAX_SHARES);
-  const last = rows[rows.length - 1];
-  return {
-    inherited: rows.map((g) => ({
-      email: g.email,
-      role: g.role as ShareRole,
-      createdAt: new Date(g.createdAt).toISOString(),
-      ...(opened.has(g.folderId)
-        ? { from: { id: g.folderId, name: g.folderName } }
-        : {}),
-    })),
-    nextCursor:
-      grants.length > MAX_SHARES && last
-        ? encodeInhCursor({ e: last.email, i: last.rowId })
-        : null,
-  };
-}
-
-/** GET R.shares?inherited=1 (the share authority only, as the direct list). */
-export function listInheritedShares(
-  env: Env,
-  user: Member,
-  id: string,
-  cursor?: string,
-): Promise<InheritedShares> {
-  return inheritedShares(env, user, id, cursor);
-}
+export { inheritedShares, listInheritedShares };
 
 export async function listShares(
   env: Env,

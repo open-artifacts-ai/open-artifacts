@@ -34,7 +34,7 @@ function findAdHocChecks(root: string): string[] {
   const out: string[] = [];
   for (const file of files(root)) {
     const rel = relative(root, file);
-    if (rel.startsWith("auth/")) continue;
+    if (rel.startsWith("auth/") || rel.startsWith("page-reads/")) continue;
     const src = ts.createSourceFile(
       file,
       readFileSync(file, "utf8"),

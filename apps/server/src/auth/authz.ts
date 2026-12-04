@@ -11,27 +11,14 @@ import {
   type Visibility,
   VisibilitySchema,
 } from "@oa/shared";
-import {
-  type AnyColumn,
-  and,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  or,
-  type SQL,
-  sql,
-} from "drizzle-orm";
-import { alias, SQLiteAsyncDialect } from "drizzle-orm/sqlite-core";
+import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import {
-  artifacts,
+  type artifacts,
   directoryMembers,
   orgGroupMappings,
-  shares,
   spaceMembers,
   spaces,
 } from "../db/schema.js";
@@ -39,11 +26,20 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
 import {
-  commenterPathSql,
-  folderSharedIdsSql,
-  mergedLevelRankSql,
-  mergedShareRoleSql,
-} from "./grants.js";
+  accessQuery,
+  inheritedCommentAccessSql,
+  levelSql,
+  listFilterSql,
+  notSealedPageSql,
+  notSealedRaw,
+  notSealedSql,
+  publicServableRaw,
+  publicServableSql,
+  sealedOkRaw,
+  sealedOkSql,
+  sealedRaw,
+  sealedSql,
+} from "../page-reads/index.js";
 import {
   type CanCtx,
   can,
@@ -60,21 +56,25 @@ import {
   sealedRefuses,
   TEAM_ROLES,
 } from "./policy.js";
-import { notSealedPageSql, notSealedRaw, sealedSql } from "./sealed.js";
 
-/** The sealed rule's SQL lives in sealed.ts; re-exported for the importers of authz. */
+/** Re-exported from src/page-reads/ for existing importers of authz. */
+/** Roles that see `team` artifacts (defined in policy.ts). */
 export {
+  accessQuery,
+  inheritedCommentAccessSql,
+  levelSql,
+  listFilterSql,
   notSealedPageSql,
   notSealedRaw,
   notSealedSql,
+  publicServableRaw,
+  publicServableSql,
   sealedOkRaw,
   sealedOkSql,
   sealedRaw,
   sealedSql,
-} from "./sealed.js";
-
-/** Roles that see `team` artifacts (defined in policy.ts). */
-export { TEAM_ROLES };
+  TEAM_ROLES,
+};
 
 export type Caller =
   | {
@@ -253,43 +253,6 @@ async function loadAccess(
   return accessOf(c, await accessQuery(env, c, artifactId), opts);
 }
 
-/** The one statement that reads an artifact, its space, the caller's share and space rank. */
-export function accessQuery(env: Env, c: Caller, artifactId: string) {
-  const db = getDb(env);
-  const user = c.kind === "user" ? c.user : null;
-  const email = user ? callerEmail(user) : null;
-  // page-read-ok: system the access check itself: reads the row, the caller's share and space rank that decide() turns into a level; it is how every other guard is built
-  return db
-    .select({
-      a: artifacts,
-      // The merged grant: the page's share row and the caller's rows on the
-      // live folders above it (auth/grants.ts).
-      shareRole: mergedShareRoleSql(email),
-      commenterPath: commenterPathSql(email),
-      // One column read: "P is sealed" is "P's folder has kind = 'sealed'".
-      // Not tied to the folder being live: a sealed page stays sealed.
-      sealed: sealedSql(),
-      kind: spaces.kind,
-      publicLinks: spaces.publicLinks,
-      // Effective rank includes the space's all-members grant when eligible.
-      spaceRank: user
-        ? sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c)} else 0 end`
-        : sql<number>`0`,
-    })
-    .from(artifacts)
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(
-      shares,
-      and(
-        eq(shares.artifactId, artifacts.id),
-        // No email → never matches a share.
-        email ? eq(shares.email, email) : sql`0`,
-      ),
-    )
-    .where(eq(artifacts.id, artifactId))
-    .limit(1);
-}
-
 export type AccessRows = Awaited<ReturnType<typeof accessQuery>>;
 
 export function accessOf(
@@ -435,40 +398,12 @@ const everyRankSql = (userId: string) =>
  */
 function spaceRankSql(
   userId: string,
-  spaceId: SQL = sql`${artifacts.spaceId}`,
+  spaceId: SQL = sql`artifacts.space_id`,
 ): SQL<number> {
   return sql<number>`max(
     coalesce((select max(${rankSql(sql`sm.role`)}) from ${spaceMembers} sm
       where sm.space_id = ${spaceId} and sm.user_id = ${userId}), 0),
     ${everyRankSql(userId)})`;
-}
-
-/** The tables levelOver reads: `artifacts`, its `spaces` row and the caller's `shares` row. */
-type LevelTables = {
-  a: Record<
-    "id" | "spaceId" | "folderId" | "visibility" | "deletedAt",
-    AnyColumn
-  >;
-  s: Record<"id" | "kind" | "allMembersRole", AnyColumn>;
-  sh: Record<"artifactId" | "email" | "role", AnyColumn>;
-};
-const OUTER_TABLES: LevelTables = { a: artifacts, s: spaces, sh: shares };
-/** The guard's page columns for the folder-row walk: only its private `pc_a`. */
-const guardPageRef = {
-  space: sql.raw('"pc_a"."space_id"'),
-  folder: sql.raw('"pc_a"."folder_id"'),
-};
-
-/** roleRankSql over a given `spaces.all_members_role` column. */
-function roleRankOver(
-  c: Caller,
-  spaceId: SQL,
-  allMembersRole: SQL,
-): SQL<number> {
-  if (c.kind !== "user" || !c.user.id) return sql<number>`0`;
-  return isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
-    ? sql<number>`max(${spaceRankSql(c.user.id, spaceId)}, ${rankSql(allMembersRole)})`
-    : spaceRankSql(c.user.id, spaceId);
 }
 
 /**
@@ -479,190 +414,12 @@ function roleRankOver(
  */
 export function roleRankSql(
   c: Caller,
-  spaceId: SQL = sql`${artifacts.spaceId}`,
+  spaceId: SQL = sql`artifacts.space_id`,
 ): SQL<number> {
-  return roleRankOver(c, spaceId, sql`${spaces.allMembersRole}`);
-}
-
-/**
- * The caller's level per row, as a CASE over `artifacts`, `spaces` (joined on
- * space_id) and `shares` (the caller's share, joined): decide() in SQL, so a
- * list or search reads its levels in the same statement. Null = no access.
- * `CASE x WHEN` evaluates the correlated role once per row.
- */
-export function levelSql(
-  c: Caller,
-  opts: { allowDeleted?: boolean } = {},
-): SQL<AccessLevel | null> {
-  return levelOver(c, OUTER_TABLES, opts);
-}
-
-/**
- * levelSql over the given tables: the statement's own `artifacts`, `spaces`
- * and `shares` (levelSql), or private aliases of them (pageCanSql), so the
- * level never binds a name of an enclosing statement.
- */
-function levelOver(
-  c: Caller,
-  t: LevelTables,
-  opts: { allowDeleted?: boolean } = {},
-): SQL<AccessLevel | null> {
-  const user = c.kind === "user" && c.user.id ? c.user : null;
-  const capped = capOfCaller(c) != null;
-  const member = user !== null && isTeamRole(user.role);
-  // The cap lowers every level to viewer (decide).
-  const lv = (l: AccessLevel) => sql.raw(`'${capped ? "viewer" : l}'`);
-  const shared = sql`${t.s.kind} = 'shared'`;
-  const role = roleRankOver(c, sql`${t.a.spaceId}`, sql`${t.s.allMembersRole}`);
-  // The merged grant (page row and folder rows), never the two-value CASE on
-  // `shares.role` alone: a folder row's `commenter` would rank 0 under it.
-  // Over the guard's private aliases the page row is `pc_sh.role` and the
-  // folder rows hang off `pc_a` alone (no name of the enclosing statement).
-  const share = mergedLevelRankSql(
-    user ? callerEmail(user) || null : null,
-    t === OUTER_TABLES ? undefined : guardPageRef,
-    sql`${t.sh.role}`,
-  );
-  // No space role: a share, then team (uncapped members), then a public link.
-  const rest = sql`case ${share} when 2 then ${lv("editor")} when 1 then ${lv("viewer")} else case
-    ${member && !capsReads(capOfCaller(c)) ? sql`when ${t.a.visibility} = 'team' then 'viewer'` : sql``}
-    when ${t.a.visibility} = 'public' then 'viewer'
-    end end`;
-  // Trash: the personal owner, or a shared space's manager; never capped.
-  const trash =
-    opts.allowDeleted && user && !capped
-      ? sql`case when ${shared} then (case when ${role} = 3 then 'manager' end)
-          when ${t.a.spaceId} = ${user.id} then 'owner' end`
-      : sql`null`;
-  // A sealed page is its personal owner's alone (see accessOf): any other
-  // caller reads nothing, whatever rows, roles or visibility say.
-  const notOwner = user ? sql`${t.a.spaceId} is not ${user.id}` : sql`1`;
-  return sql<AccessLevel | null>`(case
-    when ${sealedSql(t === OUTER_TABLES ? undefined : guardPageRef.folder)} and ${notOwner} then null
-    when ${t.a.deletedAt} is not null then ${trash}
-    when ${shared} then (case ${role} when 3 then ${lv("manager")} when 2 then ${lv("editor")}
-      when 1 then (case when ${share} = 2 then ${lv("editor")} else ${lv("viewer")} end)
-      else ${rest} end)
-    ${user ? sql`when ${t.a.spaceId} = ${user.id} then ${lv("owner")}` : sql``}
-    else ${rest} end)`;
-}
-
-/**
- * What a signed-out visitor may be served (rule 12: public surfaces read
- * visibility directly, and this is how): public, live and not sealed (a
- * sealed page is never public, whatever a stray row says). It is exactly
- * `levelSql({ kind: "anonymous" }) is not null` and policy's
- * isPubliclyServable (page-can.parity.test.ts holds the three together).
- * `alias` is the table's alias in the statement.
- */
-export const publicServableRaw = (alias = "artifacts"): string =>
-  `${alias}.visibility = 'public' and ${alias}.deleted_at is null and ${notSealedRaw(alias)}`;
-/** publicServableRaw for a drizzle statement over `artifacts`. */
-export const publicServableSql = (): SQL =>
-  sql`${artifacts.visibility} = 'public' and ${artifacts.deletedAt} is null and not ${sealedSql()}`;
-
-/**
- * The actions pageCanSql can decide: the read-type ones. can() allows every
- * one of them whenever the caller has any level (a plan lock and a cap never
- * refuse a read), so each is "levelSql is not null". Write actions are
- * deliberately not here: they do not compile.
- */
-const READ_ACTIONS = [
-  "view",
-  "versions",
-  "version.file",
-  "thumbnail.read",
-  "content.mint",
-  "data.read",
-  "events",
-  "subscribe",
-  "comments.read",
-] as const satisfies readonly PolicyAction[];
-export type PageReadAction = (typeof READ_ACTIONS)[number];
-
-/** The inner query's own table names: the guard never binds a name of its enclosing statement. */
-const GUARD_ALIASES = { a: "pc_a", s: "pc_s", sh: "pc_sh" } as const;
-const GUARD_TABLES: LevelTables = {
-  a: alias(artifacts, GUARD_ALIASES.a),
-  s: alias(spaces, GUARD_ALIASES.s),
-  sh: alias(shares, GUARD_ALIASES.sh),
-};
-/** One qualified column (`alias.col`, either part optionally quoted), nothing else. */
-const OUTER_COLUMN =
-  /^(?:"([^"]+)"|([a-z_][a-z0-9_]*))\.(?:"([^"]+)"|([a-z_][a-z0-9_]*))$/i;
-
-/**
- * The outer page id as SQL text: one qualified column of the enclosing
- * statement, no parameter, and neither part a private alias of the guard
- * (`pc_*`). Anything else could resolve inside the guard's own query.
- */
-function outerPageId(who: string, q: { sql: string; params: unknown[] }) {
-  const m = OUTER_COLUMN.exec(q.sql.trim());
-  const [table, column] = [m?.[1] ?? m?.[2], m?.[3] ?? m?.[4]];
-  if (!m || q.params.length > 0 || !table || !column)
-    throw new Error(`${who}: the page id must be one qualified column`);
-  if (/^pc_/i.test(table) || /^pc_/i.test(column))
-    throw new Error(`${who}: the page id names a private alias of the guard`);
-  return q.sql.trim();
-}
-
-/**
- * 1 when caller `c` may take read-type `action` on the page whose id is the
- * SQL expression `pageId`, exactly as authorize() decides (levelOver is
- * decide() in SQL; can() allows every read at any level). A correlated
- * predicate for statements keyed by another table (asks, inbox, follows,
- * listens, versions): the guard and the words it releases then come from one
- * statement. The guard's own query reads only private aliases (`pc_a`,
- * `pc_s`, `pc_sh`), so `pageId` is one qualified column of the OUTER
- * statement under any of its names (`a.id`, `shares.artifact_id`,
- * `artifacts.id`) and cannot resolve to the guard's own rows; an expression
- * that is not a single column, or that names a private alias, is refused.
- * Lists over `artifacts` itself use listFilterSql + levelSql.
- */
-export function pageCanSql(
-  c: Caller,
-  pageId: SQL,
-  action: PageReadAction,
-): SQL<number> {
-  if (!READ_ACTIONS.includes(action))
-    throw new Error(`pageCanSql does not decide "${action}"`);
-  const outer = outerPageId(
-    "pageCanSql",
-    new SQLiteAsyncDialect().sqlToQuery(pageId),
-  );
-  const { a, s, sh } = GUARD_TABLES;
-  const user = c.kind === "user" && c.user.id ? c.user : null;
-  const email = user ? callerEmail(user) : null;
-  // Wrapped once more: drizzle un-qualifies the columns it finds at the top
-  // level of a single-table select field, and these must stay qualified.
-  // page-read-ok: system the guard's own existence query: it reads only its private aliases (pc_a, pc_s, pc_sh) and the folder rows to decide a level, and releases no words
-  const exists = sql`exists (select 1 from artifacts ${sql.raw(GUARD_ALIASES.a)}
-    left join spaces ${sql.raw(GUARD_ALIASES.s)} on ${s.id} = ${a.spaceId}
-    left join shares ${sql.raw(GUARD_ALIASES.sh)} on ${sh.artifactId} = ${a.id}
-      and ${email ? sql`${sh.email} = ${email}` : sql`0`}
-    where ${a.id} = ${sql.raw(outer)} and ${levelOver(c, GUARD_TABLES)} is not null)`;
-  return sql<number>`${exists}`;
-}
-
-/**
- * pageCanSql for env.DB.prepare statements: the predicate and its positional
- * (`?`) parameters. `pageIdSql` is trusted SQL text for one qualified column
- * of the enclosing statement (`k.artifact_id`, `shares.artifact_id`), never
- * user input. Statements that number their own parameters (`?1`) must switch
- * to positional ones: SQLite numbers a bare `?` after the highest `?N` it has
- * seen.
- */
-export function pageCanQuery(
-  _env: Env,
-  c: Caller,
-  pageIdSql: string,
-  action: PageReadAction,
-): { sql: string; params: unknown[] } {
-  const outer = outerPageId("pageCanQuery", { sql: pageIdSql, params: [] });
-  const q = new SQLiteAsyncDialect().sqlToQuery(
-    pageCanSql(c, sql.raw(outer), action),
-  );
-  return { sql: q.sql, params: q.params };
+  if (c.kind !== "user" || !c.user.id) return sql<number>`0`;
+  return isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
+    ? sql<number>`max(${spaceRankSql(c.user.id, spaceId)}, ${rankSql(sql`${spaces.allMembersRole}`)})`
+    : spaceRankSql(c.user.id, spaceId);
 }
 
 /** Comment access independent of a direct share. The policy applies caller caps separately. */
@@ -693,20 +450,6 @@ export function refuseSealedVisibility(
       "sealed_folder",
       "This page is in a sealed folder and stays private",
     );
-}
-
-/**
- * `inheritedCommentAccess` per row, over `artifacts` and `spaces` (joined): the
- * SQL form of the function above (1 or 0). Held to it by the caps parity test.
- */
-export function inheritedCommentAccessSql(c: Caller): SQL<number> {
-  const member = c.kind === "user" && isTeamRole(c.user.role);
-  const rank =
-    c.kind === "user" && c.user.id
-      ? sql`(case when ${spaces.kind} = 'shared' then ${roleRankSql(c)} else 0 end)`
-      : sql`0`;
-  return sql<number>`(case when ${rank} > 0 or ${artifacts.visibility} = 'public'
-    ${member ? sql`or ${artifacts.visibility} = 'team'` : sql``} then 1 else 0 end)`;
 }
 
 /** The levels that may read an artifact's share list (GET R.shares). */
@@ -871,18 +614,18 @@ export function actionCtx(
  * 404 (never 403). The one check for owner-or-manager actions: never compare
  * levels for those, ask `can` (a manager fails requireAccess("owner")).
  */
-export async function authorize<A extends PolicyAction>(
+export async function authorize(
   env: Env,
   who: Caller,
   artifactId: string,
-  action: A,
+  action: PolicyAction,
   opts: {
     allowDeleted?: boolean;
     prefetch?: boolean;
     /** The policy gate's floor for viewer thumbnails (never widens anything else). */
     ctx?: { firstThumbnail?: boolean };
   } = {},
-): Promise<Authorized<A>> {
+): Promise<Access> {
   // Sharing is free on every plan: the billing plan cap never lowers the
   // level for it (guest and restricted caps still do).
   const c = sharingCaller(who, action);
@@ -893,10 +636,7 @@ export async function authorize<A extends PolicyAction>(
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
   assertAction(c, r, action, opts.ctx);
-  return {
-    ...r,
-    [authorizedFor]: Object.freeze({ action, pageId: r.artifact.id }),
-  };
+  return r;
 }
 
 /**
@@ -926,34 +666,6 @@ export function assertAction(
         : null);
     throw e ?? new ApiError("not_found", "Not found");
   }
-}
-
-const authorizedFor: unique symbol = Symbol("oa.authorized");
-/**
- * The proof that authorize() passed `action` on one page: the Access plus a
- * required, frozen brand that names the action and the page id. Only
- * authorize() mints it (a plain Access, a proof for another action, or an
- * object literal does not compile, and authorizedPage refuses one that was
- * cast). Readers of data outside D1 (comment threads, doc text, version
- * files, pictures) take the proof and read the page the proof names: there is
- * no separate page id to pass, so a proof for page X cannot read page Y.
- */
-export type Authorized<A extends PolicyAction = PolicyAction> = Access & {
-  readonly [authorizedFor]: {
-    readonly action: A;
-    readonly pageId: string;
-  };
-};
-
-/** The page id of a proof, after checking it was minted for `action` (a cast fails here). */
-export function authorizedPage<A extends PolicyAction>(
-  proof: Authorized<A>,
-  action: A,
-): string {
-  const b = (proof as Partial<Authorized<A>>)[authorizedFor];
-  if (!b || b.action !== action)
-    throw new Error(`access was not authorized for "${action}"`);
-  return b.pageId;
 }
 
 /**
@@ -995,88 +707,6 @@ export async function requireAccess(
  * Deleted rows are excluded, unless `includeDeleted`, and then only the
  * caller's own personal ones.
  */
-export function listFilterSql(
-  c: Caller,
-  scope: ListQuery["scope"],
-  includeDeleted = false,
-  spaceId?: string,
-): SQL {
-  if (c.kind !== "user") return sql`0`;
-  const { user } = c;
-  const capped = capOfCaller(c) != null;
-  const email = callerEmail(user);
-  // owner_id too: a personal space's artifacts are its owner's (create,
-  // transfer and member removal move both). The unary + keeps SQLite off
-  // artifacts_space_live_idx, so mine walks the ordered
-  // owner_updated_live_idx and a page stops at its limit with no sort.
-  const mine = and(
-    eq(artifacts.ownerId, user.id),
-    sql`+${artifacts.spaceId} = ${user.id}`,
-  ) as SQL;
-  // Pages shared with a row of their own, or reached through a row on a live
-  // folder above them: two uncorrelated branches, so each plans on its index.
-  const sharedWithMe = email
-    ? and(ne(artifacts.spaceId, user.id), sharedIds(email))
-    : undefined;
-  const folderShared = email
-    ? and(ne(artifacts.spaceId, user.id), folderSharedIdsSql(email))
-    : undefined;
-  // Capped callers see team artifacts only through a share or a space role
-  // (decide()).
-  const team =
-    TEAM_ROLES.includes(user.role) && !capsReads(capOfCaller(c))
-      ? inArray(artifacts.visibility, ["team", "public"])
-      : undefined;
-  // Two branches, so each plans on artifacts_space_live_idx.
-  const inSpaces = [
-    sql`${artifacts.spaceId} in (select sm.space_id from ${spaceMembers} sm
-      join ${spaces} sp on sp.id = sm.space_id and sp.kind = 'shared'
-      where sm.user_id = ${user.id})`,
-    // Every shared space, when the caller has an Every-space mapping or the
-    // space has an allMembersRole: one walk over spaces.
-    sql`${artifacts.spaceId} in (select sp.id from ${spaces} sp where sp.kind = 'shared'
-      and (${TEAM_ROLES.includes(user.role) && !capsReads(capOfCaller(c)) ? sql`sp.all_members_role is not null or ` : sql``}${everyRankSql(user.id)} > 0))`,
-  ];
-  const parts =
-    scope === "mine"
-      ? [mine]
-      : scope === "shared"
-        ? [sharedWithMe, folderShared]
-        : scope === "team"
-          ? [team]
-          : scope === "spaces"
-            ? inSpaces
-            : [mine, sharedWithMe, folderShared, team, ...inSpaces];
-  // A page in a sealed folder (memory, #1218) lists only for the owner of its
-  // personal space (`mine`): an inconsistent share, role or visibility on it
-  // grants nothing, so every other branch refuses it. UNCORRELATED (one pass
-  // over folders_sealed, an ephemeral set); coalesce keeps a null folder_id in.
-  const notSealed = notSealedPageSql();
-  const present = parts
-    .filter((p): p is SQL => p !== undefined)
-    .map((p) => (p === mine ? p : (and(p, notSealed) as SQL)));
-  if (!present.length) return sql`0`;
-  // `deleted_at is null` inside every branch: only then does SQLite plan each
-  // branch on its partial index (MULTI-INDEX OR) rather than walking all live
-  // rows; there are no non-partial owner/visibility indexes (#248).
-  const branches = present.map((p) => and(isNull(artifacts.deletedAt), p));
-  // Trash is for callers who can undelete: never capped ones. Personal only:
-  // owner_id puts it on the trash index (a personal space's artifacts are
-  // its owner's); a shared space's trash waits for its own index.
-  if (includeDeleted && !capped)
-    branches.push(
-      and(
-        isNotNull(artifacts.deletedAt),
-        mine,
-        ...(present.includes(mine) ? [] : [or(...present)]),
-      ),
-    );
-  const filter = or(...branches) ?? sql`0`;
-  return spaceId === undefined
-    ? filter
-    : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
-}
-
 /**
  * A list or search narrowed to `spaceId`, in one statement: 400
  * space_personal for another user's personal space (the caller's own is
@@ -1179,15 +809,6 @@ export async function publishTarget(
   if (!orgCan(c.user, "space.publish", { spaceRole: role, cap }))
     throw forbidden();
   return { id: spaceId, kind: "shared", publicLinks: row.publicLinks === 1 };
-}
-
-/**
- * `artifacts.id IN (SELECT artifact_id FROM shares WHERE email = ?)`: evaluated
- * once (uncorrelated) via shares_email_idx, not probed per artifact row.
- */
-function sharedIds(email: string): SQL {
-  // page-read-ok: fragment the page-row half of listFilterSql, inside the guarded list statement
-  return sql`${artifacts.id} in (select ${shares.artifactId} from ${shares} where ${shares.email} = ${email})`;
 }
 
 /** Days an unused invite lives by role: the owner never lapses (null), an admin 7, anyone else 30. */

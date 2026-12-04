@@ -28,7 +28,6 @@ import {
 import { sql } from "drizzle-orm";
 import { type Cred, currentCred } from "../auth/cred.js";
 import { deriveKey } from "../auth/keys.js";
-import { notSealedSql, sealedRaw } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { auditEvents } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -36,7 +35,13 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
-import { runtimeStub } from "../runtime/do.js";
+import {
+  ABOUT_SEALED_AUDIT_SQL,
+  AUDIT_ARTIFACT_DETAIL_ACTIONS,
+  dropAuditOfPage,
+  loadAuditAskThreads,
+  notSealedSql,
+} from "../page-reads/index.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
 import { memberTag, publicName } from "./agent-display.js";
 
@@ -366,54 +371,16 @@ const TARGETS = new Set([
 const sqlEnumList = (vals: Iterable<string>) =>
   `(${[...vals].map((v) => `'${v}'`).join(", ")})`;
 
-/** Actions whose row names its page in `detail.artifactId`, not as its target. */
-const ARTIFACT_DETAIL_ACTIONS = sqlEnumList([
-  "ask.approve",
-  "ask.withdraw",
-  "ask.replace",
-  "agent_ask.held",
-  "agent_ask.allow",
-  "agent_ask.not_now",
-  "agent_listens.add",
-  "agent_listens.remove",
-  "agent_listens.shorten",
-]);
-
-/**
- * The audit log shows nothing about Memory (a sealed folder's pages, #1218):
- * no row for any event on a sealed page, so no title, label, count or action
- * about it reaches an audit reader (Leo's pick: the stricter side). The row is
- * hidden by the page it is about: its own target, or the page an ask or
- * listen row names in its detail. Applied in VALID_EVENT_SQL, so pages,
- * counts, exports and the "has any" probe agree. A purged sealed page's rows
- * go with it (purgeSealed), since a page that no longer exists cannot say it
- * was sealed.
- */
-const ABOUT_SEALED_SQL = `(e.target_type = 'artifact' and exists (select 1 from artifacts sa where sa.id = e.target_id and ${sealedRaw("sa")}))
-  or (e.action in ${ARTIFACT_DETAIL_ACTIONS} and exists (select 1 from artifacts sd where sd.id = json_extract(e.detail, '$.artifactId') and ${sealedRaw("sd")}))`;
-
 /**
  * Only contract rows (matches toEvent() exactly): P2's test-hook rows
  * (actor_kind 'test_hook'), unknown actions/targets, and null target_id rows
  * stay out of pages, counts, and exports alike so counts never diverge from
- * what is written.
+ * what is written. Rows about sealed pages (Memory) are excluded too.
  */
-const VALID_EVENT_SQL = `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null and not (${ABOUT_SEALED_SQL})`;
+const validEventSql = () =>
+  `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null and not (${ABOUT_SEALED_AUDIT_SQL})`;
 
-/**
- * Deletes every audit row about the page (its own, and the asks and listens
- * that name it): what a sealed page's purge does, so Memory leaves no trace
- * once it is gone. Idempotent; for the purge's own batch.
- */
-export const dropAuditOfPage = (
-  env: Env,
-  artifactId: string,
-): D1PreparedStatement =>
-  stmt(
-    env.DB,
-    `delete from audit_events where (target_type = 'artifact' and target_id = ?1)
-      or (action in ${ARTIFACT_DETAIL_ACTIONS} and json_extract(detail, '$.artifactId') = ?1)`,
-  ).bind(artifactId);
+export { dropAuditOfPage };
 
 /** Validated server-side audit log filters (#2458). */
 export type AuditFilterQuery = {
@@ -523,7 +490,7 @@ function buildFilterWhere(
   since: number,
   extra?: { cursor?: { k: Cursor; op: "<" | "<=" } | null; excludeId?: string },
 ): { sql: string; args: unknown[] } {
-  const parts: string[] = [VALID_EVENT_SQL];
+  const parts: string[] = [validEventSql()];
   const args: unknown[] = [];
 
   if (extra?.cursor) {
@@ -580,7 +547,7 @@ function buildFilterWhere(
   if (query.target) {
     if (query.target.kind === "artifact") {
       parts.push(
-        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
+        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${AUDIT_ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
       );
       args.push(query.target.id, query.target.id);
     } else if (query.target.kind === "space") {
@@ -953,7 +920,7 @@ async function enrichEvents(
         env.DB,
         // A sealed page's title (memory, #1218) is its owner's alone: the audit
         // reader, an admin's, names it like a purged page.
-        `select id, title from artifacts where id in (${placeholders(ids.length)}) and ${notSealedSql("artifacts")}`,
+        `select id, title from artifacts where id in (${placeholders(ids.length)}) and ${notSealedSql()}`,
       ).bind(...ids),
     );
     tags.push({ kind: "artifacts", ids });
@@ -1131,45 +1098,7 @@ async function enrichEvents(
 
   // A sealed page's words (memory, #1218) are its owner's alone, as its title
   // is: its thread is never fetched, so no option label can be emitted.
-  if (askThreads.size > 0) {
-    const ids = [...new Set([...askThreads.values()].map((t) => t.artifactId))];
-    const sealed = new Set<string>();
-    for (const chunk of chunked(ids)) {
-      const { results } = await stmt(
-        env.DB,
-        `select a.id from artifacts a where a.id in (${placeholders(chunk.length)}) and not ${notSealedSql("a")}`,
-      )
-        .bind(...chunk)
-        .all<{ id: string }>();
-      for (const r of results) sealed.add(r.id);
-    }
-    for (const [key, { artifactId }] of [...askThreads])
-      if (sealed.has(artifactId)) {
-        askThreads.delete(key);
-        cache.askThreads.set(key, null);
-      }
-  }
-  // Best-effort ask option label lookup from the artifact's DO (never stored in D1).
-  if (askThreads.size > 0 && env.ARTIFACT_RUNTIME) {
-    await Promise.all(
-      [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
-        try {
-          // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
-          const t = await runtimeStub(env, artifactId).commentsGet(threadId);
-          const map = new Map<string, string>();
-          for (const c of t?.comments ?? []) {
-            for (const o of c.ask?.options ?? []) {
-              const lbl = stripNameControls(o.label ?? "").trim();
-              if (lbl) map.set(`${c.id}:${o.id}`, lbl);
-            }
-          }
-          cache.askThreads.set(key, map);
-        } catch {
-          cache.askThreads.set(key, null);
-        }
-      }),
-    );
-  }
+  await loadAuditAskThreads(env, askThreads, cache.askThreads);
 
   // Best-effort bus role name & holder lookup from each owner's BusHub DO.
   if (env.BUS_HUB && roleOwners.size > 0) {
@@ -1572,7 +1501,7 @@ export async function listAudit(
       ? true
       : (await stmt(
           env.DB,
-          `select 1 as x from audit_events e where ${VALID_EVENT_SQL} and e.at >= ? limit 1`,
+          `select 1 as x from audit_events e where ${validEventSql()} and e.at >= ? limit 1`,
         )
           .bind(since)
           .first<{ x: number }>()) !== null;

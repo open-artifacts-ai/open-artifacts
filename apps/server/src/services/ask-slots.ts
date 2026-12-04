@@ -9,6 +9,7 @@ import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import type { RequestCaller } from "../page-reads/index.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { type CommentViewer, listThread } from "./comments.js";
 import { personName } from "./users.js";
@@ -58,7 +59,6 @@ export async function slotsOfPage(
   env: Env,
   artifactId: string,
 ): Promise<StoredSlot[]> {
-  // page-read-ok: after-authorize the route authorizes the page first; the 5 s slot cache is the contract's bound
   const { results } = await stmt(
     env.DB,
     `select slot_key, home_artifact_id, thread_id, comment_id, note, placed_by, placed_agent
@@ -79,6 +79,24 @@ export async function slotsOfPage(
       placedBy: r.placed_by,
       placedAgent: r.placed_agent,
     }));
+}
+
+/** Titles by artifact id; an id with no row (deleted, gone) is absent. */
+export async function pageTitles(
+  env: Env,
+  ids: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!ids.length) return out;
+  const marks = ids.map(() => "?").join(", ");
+  const { results } = await stmt(
+    env.DB,
+    `select id, title from artifacts where id in (${marks})`,
+  )
+    .bind(...ids)
+    .all<{ id: string; title: string }>();
+  for (const r of results) out.set(r.id, r.title);
+  return out;
 }
 
 /** Public display names by user id (via personName: display name, else IdP name, never email/local part, else "Someone"). */
@@ -121,7 +139,7 @@ export async function userDisplayNames(
  */
 export async function placeAskSlot(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   input: PlaceAskInput,
   placer: { userId: string; agent?: string | null },
 ): Promise<{
@@ -161,7 +179,9 @@ export async function placeAskSlot(
   };
   let thread: CommentThread | undefined;
   try {
-    thread = (await listThread(env, home, viewer, input.threadId)).threads[0];
+    thread = (
+      await listThread(env, input.homeArtifactId, viewer, input.threadId)
+    ).threads[0];
   } catch (e) {
     if (e instanceof ApiError && e.code === "not_found")
       throw new ApiError("not_found", "No such thread on the home artifact.");
@@ -178,7 +198,6 @@ export async function placeAskSlot(
   if (comment.ask.replacedBy)
     throw new ApiError("already_replaced", "Cannot place a replaced ask.");
 
-  // page-read-ok: writer slot write after authorize on both pages
   const existing = await stmt(
     env.DB,
     "select slot_key from artifact_ask_slots where artifact_id = ?",

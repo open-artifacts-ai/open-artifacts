@@ -15,7 +15,7 @@ import {
   type CommentViewer,
   type CommentWho,
 } from "../src/services/comments.js";
-import { putShare } from "../src/services/shares.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { insertFolder, strayOnSealed } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
@@ -37,6 +37,7 @@ const mk = async (prefix: string): Promise<U> => {
 let owner: U;
 let both: U;
 let onlyOld: U;
+let commenter: U;
 let oldPage: string;
 let newPage: string;
 let oldThread: string;
@@ -67,6 +68,7 @@ beforeAll(async () => {
   owner = await mk("rr-owner");
   both = await mk("rr-both");
   onlyOld = await mk("rr-old");
+  commenter = await mk("rr-cmt");
   bot.id = owner.userId;
   const page = async (title: string, visibility: "public" | "private") =>
     (
@@ -98,6 +100,10 @@ beforeAll(async () => {
   await putShare(E, owner.member, newPage, {
     email: both.email,
     role: "viewer",
+  });
+  await putShare(E, owner.member, newPage, {
+    email: commenter.email,
+    role: "commenter",
   });
   const v: CommentViewer = {
     userId: owner.userId,
@@ -268,5 +274,30 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
     expect(text).not.toContain(memory);
     expect(text).not.toContain("Memory page");
     expect((await refOf(owner.cookie))?.replacedBy?.artifactId).toBe(memory);
+  });
+});
+
+describe("a commenter-only destination keeps the ref until the share is revoked", () => {
+  const mcpSees = async (u: U) => {
+    const c = await connect((await createPat(E, u.userId, "m")).token);
+    try {
+      return JSON.stringify(
+        await tool(c, "list_comments", { id: oldPage }),
+      ).includes(newPage);
+    } finally {
+      await close(c);
+    }
+  };
+  it("REST and MCP show the id and title to the commenter, then drop them", async () => {
+    expect(ref(await rest(commenter.cookie))?.replacedBy).toMatchObject({
+      artifactId: newPage,
+      title: "Private new page",
+    });
+    expect(await mcpSees(commenter)).toBe(true);
+    await deleteShare(E, owner.member, newPage, commenter.email);
+    const gone = ref(await rest(commenter.cookie));
+    expect(gone?.at).toBeTruthy();
+    expect(gone?.replacedBy).toBeUndefined();
+    expect(await mcpSees(commenter)).toBe(false);
   });
 });

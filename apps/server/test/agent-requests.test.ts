@@ -61,9 +61,8 @@ import {
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { api, fetchAndWait, login, viewerProof } from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
-import { readerOf } from "./page-access.js";
 import { png } from "./picture-fixtures.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the
@@ -190,7 +189,14 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, await readerOf(id), "all", v)).threads;
+  (
+    await listComments(
+      E,
+      await viewerProof(E, v, id, "comments.read"),
+      "all",
+      v,
+    )
+  ).threads;
 
 describe("holding", () => {
   it("a mention of someone else's agent posts, sends nothing, and reads waiting to the asker", async () => {
@@ -813,6 +819,33 @@ describe("held on every path, and read nowhere (#2577)", () => {
       await api(app, R.comments(s.id), owner.cookie)
     ).text();
     expect(viaSession).toContain("rest secret");
+  });
+
+  it("a held ask carries no decider reason to the receiver's agent (#3801)", async () => {
+    const s = await setup();
+    await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "ask",
+        ask: {
+          question: "q?",
+          options: [
+            { id: "a", label: "yes" },
+            { id: "b", label: "no" },
+          ],
+          to: [{ key: s.claude }],
+          decider: { key: owner.userId, reason: "secret reason words" },
+        },
+      },
+      { moderator: true },
+    );
+    const seen = (await listAs(s.id, asAgent(owner)))[0]?.comments[0];
+    expect(seen?.ask?.chosenReason).toBeUndefined();
+    expect(JSON.stringify(seen)).not.toContain("secret reason words");
   });
 
   it("an ask held for the receiver is masked in its question and options, and out of the asks index until allowed", async () => {
@@ -1449,6 +1482,54 @@ describe("review fixes (#2577, OA Axe W)", () => {
     ).rejects.toMatchObject({ code: "forbidden" });
   });
 
+  it("a decided ask held for the receiver's agent shows no answer and no delivery", async () => {
+    const s = await setup();
+    const t = await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "Which?",
+        ask: {
+          question: "Which export?",
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+          to: [{ key: s.claude }],
+        },
+      },
+      { moderator: true },
+    );
+    const cid = t.comments[0]?.id as string;
+    await answerAsk(
+      E,
+      s.id,
+      t.id,
+      cid,
+      typed(owner),
+      view(owner),
+      "a",
+      undefined,
+      { interactive: true },
+      { canDecide: true, guest: false },
+    );
+    const key = "answer@2026-12-04T00:00:00.000Z";
+    const stub = runtimeStub(E, s.id);
+    await stub.commentsAnswerNotice({ commentId: cid, threadId: t.id, key });
+    await stub.commentsTargetSettle({
+      commentId: cid,
+      kind: "answer",
+      key,
+      state: "delivered",
+    });
+    const masked = (await listAs(s.id, asAgent(owner)))[0]?.comments[0]?.ask;
+    expect(masked?.answer).toBeUndefined();
+    expect(masked?.answerDelivery).toBeUndefined();
+  });
+
   it("a receiver slot taken for an allow that delivered nothing is given back", async () => {
     const hour = new Date().toISOString().slice(0, 13);
     const n = async () =>
@@ -1887,7 +1968,7 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     expect((await held(s.id))[0]?.items).toHaveLength(1);
     const small = await listComments(
       E,
-      await readerOf(s.id),
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
       "all",
       asAgent(owner),
       {
@@ -1899,7 +1980,7 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     expect(small).toEqual({ mentions: [], truncated: false });
     const full = await listComments(
       E,
-      await readerOf(s.id),
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
       "all",
       asAgent(owner),
       since,
@@ -1927,14 +2008,25 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     await post(s.id, agent, editor, "hi guest", { people: [g.userId] });
     const gv: CommentViewer = { userId: g.userId, short: null, guest: true };
     const plain = (
-      await listComments(E, await readerOf(s.id), "all", gv)
+      await listComments(
+        E,
+        await viewerProof(E, gv, s.id, "comments.read"),
+        "all",
+        gv,
+      )
     ).threads
       .flatMap((t) => t.comments)
       .find((c) => c.body === "hi guest");
-    const small = (await listComments(E, await readerOf(s.id), "all", gv, {
-      ...since,
-      compact: true,
-    })) as { mentions?: { by: string; excerpt: string }[] };
+    const small = (await listComments(
+      E,
+      await viewerProof(E, gv, s.id, "comments.read"),
+      "all",
+      gv,
+      {
+        ...since,
+        compact: true,
+      },
+    )) as { mentions?: { by: string; excerpt: string }[] };
     expect(small.mentions).toHaveLength(1);
     expect(small.mentions?.[0]?.by).toBe(plain?.author.name);
     expect(small.mentions?.[0]?.by).not.toBe("Codex");

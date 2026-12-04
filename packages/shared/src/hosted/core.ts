@@ -92,6 +92,8 @@ export type DirectoryMode = z.infer<typeof DirectoryModeSchema>;
  * bus: the agent bus answers on a hosted install (HOSTED=1 turns it off
  * otherwise; #1299's interim switch, dropped at the gate lift). Read from the
  * env (parseFeatures), never from the plan's tier flags.
+ * page_chat: page chat is on for the install (off everywhere by default;
+ * #3910). Read from the env (parseFeatures), never from the plan's tier flags.
  *
  * All but guests_read_only come from the FEATURES env (comma list, set per
  * tier by provisioning; self-hosted default empty = today's behaviour).
@@ -107,6 +109,7 @@ export const FEATURE_FLAGS = [
   "content_revocation",
   "usage_off",
   "bus",
+  "page_chat",
 ] as const;
 export const FeatureFlagSchema = z.enum(FEATURE_FLAGS);
 export type FeatureFlag = z.infer<typeof FeatureFlagSchema>;

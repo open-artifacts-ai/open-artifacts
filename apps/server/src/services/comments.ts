@@ -8,6 +8,7 @@ import {
   type AskInput,
   AskInputSchema,
   type AskOption,
+  anchorInputSchema,
   askPictureSummary,
   type BusAddress,
   BusAddressSchema,
@@ -19,7 +20,6 @@ import {
   type CompactAnswer,
   type CompactCommentList,
   type CompactMention,
-  commentToolAnchorSchema,
   HELD_LAPSE_MS,
   isId,
   type KeyRef,
@@ -35,9 +35,7 @@ import {
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
-  type Authorized,
   accessLevel,
-  authorizedPage,
   type Caller,
   callerOf,
   capOfCaller,
@@ -48,6 +46,15 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import {
+  type PageProof,
+  pageOf,
+  type RequestCaller,
+  readableTitles,
+  readCommentThreads,
+  setThreadStatus,
+  storeCall,
+} from "../page-reads/index.js";
 import {
   askMembers,
   bodyOk,
@@ -61,6 +68,7 @@ import {
   type StoredAsk,
   type StoredComment,
   type StoredIdentity,
+  type StoredList,
   type StoredParticipant,
   type StoredParty,
   type StoredPick,
@@ -68,7 +76,7 @@ import {
   type StoredThread,
   signoffState,
 } from "../runtime/comments-store.js";
-import { runtimeCall, runtimeStub } from "../runtime/do.js";
+import { runtimeStub } from "../runtime/do.js";
 import {
   agentFace,
   agentOwnedBy,
@@ -154,7 +162,6 @@ import {
   versionEntryHash,
   versionFormat,
 } from "./comment-anchor.js";
-import { resolveElement } from "./comment-element.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import {
   bindPictures,
@@ -201,12 +208,6 @@ import {
   noteMentionReplied,
   pendingFirst,
 } from "./onboarding-firsts.js";
-import {
-  readableTitles,
-  threadFor,
-  threadsFor,
-  threadWithLatestFor,
-} from "./page-reads.js";
 import { getUser, shownEffectiveName } from "./users.js";
 
 // Comments on any artifact (#682): the service the REST routes call, and the
@@ -262,9 +263,11 @@ export type CommentViewer = {
   agent?: AgentAttr | null;
   /**
    * #2511: the request's own caller (its cap included), for the checks that
-   * reach another artifact. Absent (a test, a job): the user's own, as loaded.
+   * reach another artifact. Absent (a test, a job): the user's own, as loaded,
+   * for those checks; a replaced card's title is then never shown (page-reads:
+   * a title needs the request's caller).
    */
-  caller?: Caller;
+  caller?: RequestCaller;
   /**
    * #2577: the request is a person's own interactive browser session
    * (routes: `interactiveSession(c)`; never a PAT, a grant or MCP, whoever
@@ -323,27 +326,8 @@ const actorOf = (w: CommentWho): StoredActor =>
       }
     : { kind: "guest", ref: w.short, name: cleanGuestName(w.name) };
 
-/** Seconds in a "[retry:N]" the DO put on a rate_limited message. */
-const RETRY = /\s*\[retry:(\d+)\]$/;
-
 /** A DO call, its errors as ApiError; a 429 carries Retry-After. */
-async function call<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await runtimeCall(fn);
-  } catch (e) {
-    if (e instanceof ApiError && e.code === "rate_limited") {
-      const m = RETRY.exec(e.message);
-      if (m)
-        throw new ApiError(
-          "rate_limited",
-          e.message.replace(RETRY, ""),
-          e.details,
-          { "retry-after": m[1] as string },
-        );
-    }
-    throw e;
-  }
-}
+const call = storeCall;
 
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 
@@ -380,29 +364,13 @@ export async function checkAnchor(
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
 ): Promise<CheckedAnchor> {
-  const p = commentToolAnchorSchema.safeParse(raw);
+  const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
   const current = Math.max(1, a.currentVersion);
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
-  if (input.kind === "element") {
-    const format = await versionFormat(env, a.id, a.format, version);
-    if (!format)
-      throw new ApiError(
-        "anchor_not_in_version",
-        "That version does not exist",
-      );
-    if (format !== "html")
-      throw new ApiError("invalid_anchor", "Element anchors require HTML");
-    await beforeVerify?.();
-    const anchor =
-      "path" in input
-        ? { ...input, version }
-        : await resolveElement(env, a.id, version, input);
-    return { anchor, version };
-  }
   if (input.kind === "pin") {
     const format = await versionFormat(env, a.id, a.format, version);
     if (format === null)
@@ -934,7 +902,6 @@ async function threadViews(
   // #2035: members see the agents replies reach; guests, anonymous and
   // restricted members see none, as they are never told.
   const members = !outsider(viewer) && viewer.userId !== null;
-  // page-read-ok: after-authorize called by listComments/listThread/addThread after authorize; reads thread participants for masking
   const roster = members
     ? new Map(
         await call(() =>
@@ -1221,7 +1188,6 @@ async function withRequestFacts(
     new Map();
   if (heldIds.length > 0) {
     try {
-      // page-read-ok: after-authorize held-request facts for a thread the viewer was authorized on
       const { results } = await stmt(
         env.DB,
         `select i.comment_id, i.agent_key, i.state, i.expires_at
@@ -1504,6 +1470,9 @@ const deciderFields = (
       ? {
           shape: ask.shape,
           signoffState: state,
+          ...(ask.signoffAction
+            ? { signoffAction: maskBody(ask.signoffAction, pairs) }
+            : {}),
           canReask:
             state === "split" &&
             !ask.closed &&
@@ -1555,6 +1524,9 @@ const deciderFields = (
     ...(named && !moves.length
       ? { chosenBy: authorView(c.author, viewer, users, c.createdAt) }
       : {}),
+    ...(named && !moves.length && ask.chosenReason
+      ? { chosenReason: maskBody(ask.chosenReason, pairs) }
+      : {}),
     ...(role ? { role } : {}),
     ...(named &&
     !ask.answer &&
@@ -1593,7 +1565,6 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
-    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1607,14 +1578,17 @@ const maskHeld = (v: Comment): Comment => {
             recommended: undefined,
             picks: [],
             handoffs: undefined,
+            chosenReason: undefined,
             passWithin: undefined,
             canReask: undefined,
             canSignOff: undefined,
             shape: undefined,
             signoffState: undefined,
+            signoffAction: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
+            answerDelivery: undefined,
           },
         }
       : {}),
@@ -1672,7 +1646,6 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
-    ...(!c.deleted && c.recordedAt ? { recordedAt: c.recordedAt } : {}),
     typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
@@ -1718,6 +1691,20 @@ const commentOfRaw = (
                 }
               : {}),
             ...deciderFields(c, c.ask, viewer, users, pairs),
+            // #3797: members only; only for the current decision, and only once the hub recorded the ack.
+            ...(c.answerNotice?.state === "delivered" &&
+            c.answerNotice.at &&
+            c.ask.answer &&
+            c.answerNotice.key === `answer@${c.ask.answer.at}` &&
+            !outsider(viewer) &&
+            viewer.userId !== null
+              ? {
+                  answerDelivery: {
+                    state: "delivered" as const,
+                    at: c.answerNotice.at,
+                  },
+                }
+              : {}),
             ...(c.ask.answer
               ? {
                   answer: {
@@ -1980,13 +1967,12 @@ const mentionHit = (
  */
 export async function listThread(
   env: Env,
-  access: Authorized<"comments.read">,
+  artifactId: string,
   viewer: CommentViewer,
   threadId: string,
   commentId?: string,
   opts?: { withCursor?: boolean },
 ): Promise<CommentList> {
-  const artifactId = authorizedPage(access, "comments.read");
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
   // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
@@ -1996,11 +1982,13 @@ export async function listThread(
   let latest: LatestActivity = { at: null, n: 0 };
   try {
     if (opts?.withCursor) {
-      const got = await threadWithLatestFor(env, access, threadId);
+      const got = await call(() =>
+        stub(env, artifactId).commentsGetWithLatest(threadId),
+      );
       full = got.thread;
       latest = got.latest;
     } else {
-      full = await threadFor(env, access, threadId);
+      full = await call(() => stub(env, artifactId).commentsGet(threadId));
     }
   } catch (e) {
     if (e instanceof ApiError && e.code === "not_found")
@@ -2035,7 +2023,7 @@ export async function listThread(
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
-  access: Authorized<"comments.read">,
+  proof: PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: {
@@ -2049,19 +2037,21 @@ export async function listComments(
 /** #2688: with `compact`, a small list of the answers and mentions since. Without it, the threads that hold one. */
 export async function listComments(
   env: Env,
-  access: Authorized<"comments.read">,
+  proof: PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since: CommentsSince,
 ): Promise<CommentList | CompactCommentList>;
 export async function listComments(
   env: Env,
-  access: Authorized<"comments.read">,
+  proof: PageProof<"comments.read">,
   status: CommentStatus | "all",
   viewer: CommentViewer,
   since?: CommentsSince,
 ): Promise<CommentList | CompactCommentList> {
-  const artifactId = authorizedPage(access, "comments.read");
+  // The page comes from the proof the route or the MCP tool minted for the
+  // request's caller; there is no page-id form (attack round 3, S2).
+  const artifactId = pageOf(proof, "comments.read");
   const sinceIso =
     since?.since !== undefined ? decodeCommentCursor(since.since) : undefined;
   const withCursor = since?.withCursor === true || sinceIso !== undefined;
@@ -2070,8 +2060,29 @@ export async function listComments(
   // compared with. Skip on a `since` delta read: partial threads are not the full set.
   const fullRead = status === "all" && sinceIso === undefined;
   const rows = fullRead ? await askRows(env, artifactId) : null;
-  const r = await threadsFor(env, access, status, sinceIso);
-  if (rows) await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
+  // The threads come from the page-reads module: what this returns is
+  // released only after its recheck of the caller as they are now.
+  return readCommentThreads(
+    env,
+    proof,
+    { status, ...(sinceIso !== undefined ? { since: sinceIso } : {}) },
+    async (r) => {
+      if (rows)
+        await reconcileAsks(env, artifactId, r.threads, r.truncated, rows);
+      return presentList(env, artifactId, viewer, since, withCursor, r);
+    },
+  );
+}
+
+/** listComments' response from the stored list, masked for the viewer. */
+async function presentList(
+  env: Env,
+  artifactId: string,
+  viewer: CommentViewer,
+  since: CommentsSince | undefined,
+  withCursor: boolean,
+  r: StoredList,
+): Promise<CommentList | CompactCommentList> {
   const cursor = withCursor ? { cursor: encodeCommentCursor(r.latest) } : {};
   const a = since?.answeredSince;
   const m = since?.mentionedSince;
@@ -2170,7 +2181,6 @@ export async function repairAsks(
   if (!rows) return false;
   let r: Awaited<ReturnType<ReturnType<typeof stub>["commentsList"]>>;
   try {
-    // page-read-ok: writer asks index repair
     r = await call(() => stub(env, artifactId).commentsList("all"));
   } catch (e) {
     logWarn("asks_repair_read_failed", e, { artifactId });
@@ -2277,7 +2287,6 @@ const emailPeople = (
 
 /** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
-  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
@@ -2417,7 +2426,6 @@ async function pagePublisher(
   a: Pick<ArtifactRow, "id" | "currentVersion">,
   who: CommentWho,
 ): Promise<RosterAgent | null> {
-  // page-read-ok: after-authorize the publisher's roster entry, shown only after accessLevel of the publisher
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
@@ -2607,7 +2615,7 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: x.recordDecision ? { recordDecision: true } : undefined,
+    extras: undefined,
     agents: [],
     mentions: [],
     mentionKind: "mention",
@@ -2762,6 +2770,12 @@ async function resolveExtras(
     const askerId = who.kind === "user" ? who.id : "";
     const deciderKey =
       askIn.decider?.key === "me" ? askerId : askIn.decider?.key;
+    // #3801: a reason says why someone else decides: refuse it for the default.
+    if (askIn.decider?.reason !== undefined && deciderKey === askerId)
+      throw new ApiError(
+        "bad_request",
+        "A decider reason needs a decider other than you: drop `reason`",
+      );
     if (askIn.decider && deciderKey !== askerId) {
       if (askIn.options.some((o) => o.action))
         throw new ApiError(
@@ -2799,6 +2813,7 @@ async function resolveExtras(
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
+      ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),
@@ -2806,6 +2821,9 @@ async function resolveExtras(
       ...(askIn.recommended ? { recommended: askIn.recommended } : {}),
       to,
       ...(decider ? { decider } : {}),
+      ...(decider && askIn.decider?.reason
+        ? { chosenReason: askIn.decider.reason }
+        : {}),
       ...(typeof askIn.replaces === "string"
         ? { replaces: askIn.replaces }
         : askIn.replaces && askIn.replaces.artifactId === artifactId
@@ -2984,9 +3002,7 @@ async function deliver(
               kind,
               agent,
               // Only a comment a person typed, to an agent of that same person.
-              !c.recordedAt &&
-                isTyped(c.author) &&
-                c.author.ref === agent.userId,
+              isTyped(c.author) && c.author.ref === agent.userId,
               c.body,
               askPictureSummary(c.ask),
             ),
@@ -3039,7 +3055,6 @@ async function deliver(
     }));
   if (states.length === 0) return c;
   try {
-    // page-read-ok: writer comment delivery to agents (per-recipient accessLevel)
     return await call(() =>
       stub(env, a.id).commentsTargetStates({
         threadId,
@@ -3360,7 +3375,6 @@ export async function askingAddress(
 ): Promise<AskerAddress | null> {
   const id = author.kind === "user" ? author.agent?.identity : undefined;
   if (author.kind !== "user" || !id) return null;
-  // page-read-ok: writer who asked, for delivery
   const rows = await call(() =>
     stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
   );
@@ -3579,7 +3593,6 @@ async function threadReply(
       await recordHolds(env, c.author.ref, a.id, threadId, c.id, heldNow);
     // The rows exist (queued) before any notice goes out, as a mention's do, so
     // a daemon's ack that beats the write below still finds its row to settle.
-    // page-read-ok: writer reply delivery after authorize(comments.write)
     await call(() =>
       stub(env, a.id).commentsReplyTargets({
         threadId,
@@ -3609,9 +3622,7 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                !c.recordedAt &&
-                  isTyped(c.author) &&
-                  c.author.ref === agent.userId,
+                isTyped(c.author) && c.author.ref === agent.userId,
                 c.body,
                 askPictureSummary(c.ask),
               ),
@@ -3625,7 +3636,6 @@ async function threadReply(
     } finally {
       clearTimeout(timer);
     }
-    // page-read-ok: writer reply delivery after authorize(comments.write)
     out = await call(() =>
       stub(env, a.id).commentsTargetStates({
         threadId,
@@ -3847,7 +3857,6 @@ async function storedAsk(
   threadId: string,
   commentId: string,
 ) {
-  // page-read-ok: writer an ask write path after authorize
   const t = await call(() => stub(env, artifactId).commentsGet(threadId));
   const c = t.comments.find((x) => x.id === commentId);
   const ask = c?.ask;
@@ -4069,6 +4078,7 @@ export async function answerAsk(
           : ask.shape === "signoff"
             ? "signed_off"
             : "answered",
+        decided ? c.ask?.answer?.at : undefined,
       ),
     );
   return commentView(env, c, viewer);
@@ -4301,7 +4311,6 @@ export async function ownThreadAgentIdentity(
   userId: string,
 ): Promise<{ identityId: string; name: string } | null> {
   if (roleIdFromKey(key)) return null;
-  // page-read-ok: after-authorize the member's own agent in a thread they can read (accessLevel just before)
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
@@ -4394,7 +4403,6 @@ async function askComment(
   threadId: string,
   commentId: string,
 ): Promise<StoredComment> {
-  // page-read-ok: writer an ask write path after authorize
   const t = await call(() => stub(env, artifactId).commentsGet(threadId));
   const c = t.comments.find((x) => x.id === commentId);
   if (!c?.ask) throw new ApiError("not_found", "Not found");
@@ -4537,12 +4545,10 @@ async function finishCrossReplace(
 }
 
 /**
- * The cross-page refs of a withdrawn card point at a page the viewer may not be
- * able to open: its ids and its title are theirs to see only when the viewer
- * can read that page now (the shared guard, one statement for every ref), for
- * every viewer, signed out included. Otherwise the ref is dropped and
- * `withdrawn.at` stays. (`ask.replaces` and `ask.replacedBy` are comment keys
- * on this same page; there is no other page's id in them.)
+ * The ref of a withdrawn card points at a page the viewer may not be able to
+ * open: its ids and title are theirs only when they can read that page now
+ * (one statement for every ref, signed-out viewers included). Otherwise the
+ * ref is dropped and `withdrawn.at` stays (#3891).
  */
 async function fillReplacedTitles(
   env: Env,
@@ -4553,16 +4559,17 @@ async function fillReplacedTitles(
     c.ask?.withdrawn?.replacedBy ? [c.ask.withdrawn] : [],
   );
   if (withdrawn.length === 0) return;
-  // The request's own caller (its cap included), never a fresh uncapped one.
-  const user =
-    viewer.userId === null ? null : await getUser(env, viewer.userId);
-  const caller: Caller =
-    viewer.caller ?? (user ? callerOf(user) : { kind: "anonymous" });
-  const titles = await readableTitles(
-    env,
-    caller,
-    withdrawn.flatMap((w) => (w.replacedBy ? [w.replacedBy.artifactId] : [])),
-  );
+  // The request's own caller (its cap included), never a fresh uncapped one;
+  // none (a test, a job): no page is readable, so every ref is dropped (#3891).
+  const titles = viewer.caller
+    ? await readableTitles(
+        env,
+        viewer.caller,
+        withdrawn.flatMap((w) =>
+          w.replacedBy ? [w.replacedBy.artifactId] : [],
+        ),
+      )
+    : new Map<string, string>();
   for (const w of withdrawn) {
     const ref = w.replacedBy;
     if (!ref) continue;
@@ -4572,27 +4579,30 @@ async function fillReplacedTitles(
   }
 }
 
-/** Resolve or reopen. */
+/**
+ * Resolve or reopen. The thread it returns comes through the page-reads
+ * module: released only after a recheck of the caller as they are now. The
+ * page comes from the write proof; there is no page-id form.
+ */
 export async function setStatus(
   env: Env,
-  artifactId: string,
+  proof: PageProof<"comments.write">,
   threadId: string,
   who: CommentWho,
   viewer: CommentViewer,
   status: CommentStatus,
 ): Promise<Thread> {
-  // page-read-ok: writer resolve and reopen, after authorize(comments.write)
-  const t = await call(() =>
-    stub(env, artifactId).commentsStatus({
-      threadId,
-      status,
-      actor: actorOf(who),
-      rate: rateKeyOf(who),
-    }),
+  const artifactId = pageOf(proof, "comments.write");
+  return setThreadStatus(
+    env,
+    proof,
+    { threadId, status, actor: actorOf(who), rate: rateKeyOf(who) },
+    async (t) => {
+      await indexStatus(env, artifactId, threadId, status);
+      invalidateAskSlotsCache(artifactId);
+      return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
+    },
   );
-  await indexStatus(env, artifactId, threadId, status);
-  invalidateAskSlotsCache(artifactId);
-  return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
 }
 
 /**
@@ -4613,7 +4623,6 @@ export async function setThreadAgent(
 ): Promise<void> {
   if (outsider(viewer) || viewer.userId === null)
     throw new ApiError("forbidden", "Only members can change who is notified");
-  // page-read-ok: writer agent removal, after the owner check
   const rows = new Map(
     await call(() =>
       stub(env, artifactId).commentsParticipants({ threadIds: [threadId] }),
@@ -4690,14 +4699,12 @@ async function withdrawHeldFor(
   try {
     const hub = busHub(env, p.owner);
     if (!hub) return;
-    // page-read-ok: writer withdraws held notices
     const held = await call(() =>
       stub(env, artifactId).commentsHeldTargets({ threadId, key: p.key }),
     );
     // #2240: asks the removed agent authored, so the hub also drops their held ask_answered notices.
     // A failed read costs only the ask ids: the held targets still go.
     const roleId = roleIdFromKey(p.key);
-    // page-read-ok: writer withdraws held notices
     const own = await call(() =>
       stub(env, artifactId).commentsAskAuthors({ threadId }),
     )
@@ -4777,20 +4784,6 @@ async function withdrawHeldFor(
   }
 }
 
-export async function recordComment(
-  env: Env,
-  artifactId: string,
-  threadId: string,
-  commentId: string,
-  userId: string,
-  viewer: CommentViewer,
-): Promise<Comment> {
-  const comment = await call(() =>
-    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
-  );
-  return commentView(env, comment, viewer);
-}
-
 /** Edits a comment's body: its author only (403 forbidden). */
 export async function editComment(
   env: Env,
@@ -4809,7 +4802,6 @@ export async function editComment(
   // and falls back to the DO's own rule: only the comment's author (the same
   // person) edits it.
   if (ownOnly && viewer.agent) {
-    // page-read-ok: writer edit, after authorize(comments.write)
     const t = await call(() => stub(env, artifactId).commentsGet(threadId));
     const own = t.comments.find((x) => x.id === commentId);
     if (
@@ -5012,12 +5004,10 @@ async function noteMentionActivity(
   }
   const me = who.agent.identity?.identityId;
   if (!reply || !me) return;
-  // page-read-ok: writer mention bookkeeping after a write
   await inBackground(
     after?.ctx,
     (async () => {
       if (!(await pendingFirst(env, who.id, mentionRepliedKey(who.id)))) return;
-      // page-read-ok: writer mention bookkeeping after a write
       const { comments } = await call(() =>
         stub(env, artifactId).commentsGet(threadId),
       );

@@ -202,7 +202,6 @@ export async function verifyQuote(
   version: number,
   q: Quote,
 ): Promise<{ prefix: string; suffix: string } | null> {
-  // page-read-ok: writer checks a quote inside an authorized comment write
   const row = await env.DB.prepare(
     "select format, manifest, entry from versions where artifact_id = ? and version = ?",
   )
@@ -215,7 +214,6 @@ export async function verifyQuote(
     JSON.parse(row.manifest) as { path: string; key: string; size?: number }[]
   ).find((e) => e.path === row.entry);
   if (entry && (entry.size ?? 0) > MAX_VERIFY_BYTES) return unchecked;
-  // page-read-ok: writer checks a quote inside an authorized comment write
   const body = entry ? await env.FILES.get(entry.key) : null;
   if (body && body.size > MAX_VERIFY_BYTES) return unchecked;
   if (!body) throw notIn();
@@ -230,7 +228,6 @@ export async function versionFormat(
   artifactFormat: string,
   version: number,
 ): Promise<string | null> {
-  // page-read-ok: writer inside an authorized comment write
   const row = await env.DB.prepare(
     "select format from versions where artifact_id = ? and version = ?",
   )
@@ -256,7 +253,6 @@ export async function versionEntryHash(
   artifactId: string,
   version: number,
 ): Promise<EntryHash> {
-  // page-read-ok: writer inside an authorized comment write
   const row = await env.DB.prepare(
     "select entry, manifest from versions where artifact_id = ? and version = ?",
   )
@@ -272,7 +268,6 @@ export async function versionEntryHash(
   if (!e) return null;
   if (e.digest) return { hash: e.digest };
   if (planOf(env.PLAN) !== "paid") return { hash: null };
-  // page-read-ok: writer inside an authorized comment write
   const obj = await env.FILES.get(e.key);
   if (!obj) return null;
   const sink = sha256Sink();

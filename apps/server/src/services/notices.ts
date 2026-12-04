@@ -21,14 +21,17 @@ import {
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { readsSharesSql } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
-import { ABOVE_VIEWER_GRANTS } from "../auth/grants.js";
 import { orgCan } from "../auth/policy.js";
-import { notSealedSql } from "../auth/sealed.js";
 import { signInMode } from "../auth/sign-in.js";
 import { getDb } from "../db/client.js";
 import { artifacts, settings, shares, spaces, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import {
+  ABOVE_VIEWER_GRANTS,
+  GUEST_OWNERS_SQL,
+  ownerGrantsSql,
+} from "../page-reads/index.js";
 import { statusOf } from "./members.js";
 
 /** The settings row that marks guest_summary dismissed for this install. */
@@ -71,33 +74,6 @@ const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
     and (u.id is null or (u.role = 'guest' and u.status = 'active'))`;
 
 /**
- * ABOVE_VIEWER_GRANTS for one owner's pages, as a derived table
- * `guest_share(artifact_id, email, created_at)` that starts from the owner's
- * live artifacts (the owner index) and walks to the rows by key (CROSS JOIN pins that order): the page's
- * own `shares` rows above viewer, and the Editor `email` rows on the live
- * folders above each page (the closure by primary key, the rows by the unique
- * key). It never reads another owner's pages. A pair can come twice (page and
- * folder, or two folders): the caller groups it.
- */
-// page-read-ok: fragment the owner's guest-share list, embedded in myGuestShares and GUEST_SHARE statements that carry readsSharesSql; sealed pages excluded
-const ownerGrants = (ownerId: string) => sql`(
-  select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
-    from artifacts a
-    join shares s on s.artifact_id = a.id and s.role <> 'viewer'
-    where a.owner_id = ${ownerId} and a.deleted_at is null and ${sql.raw(notSealedSql("a"))}
-  union all
-  select a.id, sr.grantee_id, sr.created_at
-    from artifacts a
-    cross join folder_paths fp on fp.folder_id = a.folder_id
-    cross join folders f on f.id = fp.ancestor_id and f.deleted_at is null and f.space_id = a.space_id
-    cross join folders pf on pf.id = fp.folder_id and pf.deleted_at is null and pf.space_id = f.space_id
-    cross join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = f.id
-      and sr.grantee_kind = 'email' and sr.role = 'editor'
-    where a.owner_id = ${ownerId} and a.deleted_at is null and a.folder_id is not null
-      and ${sql.raw(notSealedSql("a"))}
-  ) as guest_share`;
-
-/**
  * The caller's own artifacts, where they can still read the share list: a
  * row names a guest, so it follows GET R.shares, not owner_id alone (someone
  * removed from or demoted in a shared space keeps owner_id). readsSharesSql
@@ -119,7 +95,7 @@ export function myGuestShares(env: Env, user: Member, limit: number) {
         title: artifacts.title,
         guestEmail: sql<string>`${guest.email}`,
       })
-      .from(ownerGrants(user.id))
+      .from(ownerGrantsSql(user.id))
       .innerJoin(artifacts, sql`${artifacts.id} = ${guest.artifactId}`)
       .innerJoin(spaces, eq(spaces.id, artifacts.spaceId))
       .leftJoin(
@@ -153,13 +129,7 @@ export function myGuestShares(env: Env, user: Member, limit: number) {
 const SUMMARY_COUNTS = `select count(*) as shares, count(distinct a.owner_id) as owners
   ${GUEST_SHARE}`;
 
-/** Guests (any status) with live artifacts in their personal space. */
-const GUEST_OWNERS = `select u.id as userId, u.email as email, u.status as status, count(*) as artifacts
-  from users u join artifacts a on a.space_id = u.id and a.owner_id = u.id
-  where u.role = 'guest' and a.deleted_at is null and ${notSealedSql("a")}
-  group by u.id
-  order by artifacts desc, u.email
-  limit ?1`;
+const GUEST_OWNERS = GUEST_OWNERS_SQL;
 
 type ShareRow = { artifactId: string; title: string; guestEmail: string };
 type OwnerRow = {

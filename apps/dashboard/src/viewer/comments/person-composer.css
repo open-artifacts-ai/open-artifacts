@@ -105,34 +105,9 @@
 }
 .personal-actions {
   width: 100%;
-  flex-wrap: nowrap;
-  gap: 5px;
-}
-.personal-actions .record-control {
-  margin-right: auto;
-  gap: 7px;
-  white-space: nowrap;
-  font-size: 13px;
-}
-.recorded-body {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.recorded-by {
-  display: flex;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  align-items: center;
-  margin: 0 0 10px;
-  font-size: 13px;
-  padding: 7px 9px;
-  background: var(--oa-chrome);
-  border-radius: 8px;
-}
-.recorded-by > span:last-child {
-  font: 500 11px monospace;
-  color: var(--muted-foreground);
+  justify-content: flex-end;
+  gap: 6px;
 }
 .decision-filters {
   display: flex;
@@ -186,7 +161,6 @@
 }
 
 .person-composer,
-[data-recorded],
 .decision-row,
 .decision-filters {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -219,14 +193,6 @@
 .person-composer [data-oa-composing] [data-oa-field] {
   min-height: 58px;
 }
-[data-recorded] {
-  border: 1px solid var(--oa-border);
-  border-radius: 12px;
-  background: var(--oa-surface);
-  padding: 14px;
-  gap: 8px;
-}
-.recorded-by > span:first-child,
 .decision-row [data-decision-meta] > span {
   display: inline-flex;
   align-items: center;
@@ -234,10 +200,4 @@
 }
 .decision-row [data-decision-meta] {
   gap: 4px 8px;
-}
-.record-control input {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  accent-color: var(--oa-accent);
 }

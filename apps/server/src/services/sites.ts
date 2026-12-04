@@ -79,7 +79,7 @@ export async function upsertSite(
     env.DB,
     `select visibility, format, deleted_at as deletedAt, capabilities,
        data_writers as dataWriters,
-       ${sealedRaw("artifacts")} as sealed
+       ${sealedRaw()} as sealed
        from artifacts where id = ?1`,
   )
     .bind(input.artifactId)

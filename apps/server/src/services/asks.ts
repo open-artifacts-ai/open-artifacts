@@ -257,7 +257,6 @@ export async function askRows(
   artifactId: string,
 ): Promise<Row[] | null> {
   try {
-    // page-read-ok: writer the asks index reconcile, run inside an authorized comments.read
     const { results } = await stmt(
       env.DB,
       "select thread_id, comment_id, addressee, open, answered, question, asker, asked_at, confirm from artifact_asks where artifact_id = ?",

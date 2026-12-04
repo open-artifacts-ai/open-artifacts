@@ -393,6 +393,8 @@ export const artifacts = sqliteTable(
     chat: integer("chat"),
     /** #3624: the agent behind the page: a bus identity id, or a role's id. */
     chatAgent: text("chat_agent"),
+    /** #3823: the chat agent's name, saved so a stopped agent keeps its name. */
+    chatAgentName: text("chat_agent_name"),
     /**
      * #1100: 1 when the artifact is a collaborative doc. Its `format` column
      * stays "markdown" (the stored text, rendered as markdown until the doc
@@ -918,6 +920,11 @@ export const chatMessages = sqliteTable(
     inReplyTo: text("in_reply_to"),
     done: integer("done").notNull().default(0),
     suggestedByPage: integer("suggested_by_page").notNull().default(0),
+    // #3822: what became of the chat notice, and when it was delivered, and when the page's
+    // agent read it.
+    noticeOutcome: text("notice_outcome"),
+    deliveredAt: integer("delivered_at"),
+    readAt: integer("read_at"),
     createdAt: integer("created_at").notNull(),
   },
   (t) => [

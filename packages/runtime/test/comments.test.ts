@@ -1,7 +1,6 @@
 import { type ArtifactToShell, parseArtifactMessage } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEPT_MS, SELECTION_MS } from "../src/comments.js";
-import { elementPin, resolveEarlierElement } from "../src/element-pin.js";
 import { createRuntime } from "../src/index.js";
 import * as schemas from "../src/schemas.js";
 
@@ -1032,26 +1031,23 @@ describe("the body can change under the frame (N3)", () => {
   });
 });
 
-describe("HTML element pins", () => {
-  it("requests pin mode for plain C in a writable HTML frame, leaving fields and modifiers alone", async () => {
+describe("HTML comments", () => {
+  it("does not enter pin mode on plain C or pin HTML elements on click", async () => {
+    document.body.innerHTML =
+      '<section id="report"><h2>First</h2><h2>Q4 revenue</h2></section>';
     await start("select");
-    await send({ type: "shell.protocol", protocol: 10 });
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
-    await flush();
-    expect(last("comment.pinMode")).toBeUndefined();
     await send({ type: "shell.protocol", protocol: 11 });
-    const input = document.createElement("input");
-    document.body.append(input);
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "c", bubbles: true }),
-    );
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "c", ctrlKey: true }),
-    );
-    expect(last("comment.pinMode")).toBeUndefined();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
     await flush();
-    expect(last("comment.pinMode")).toBeDefined();
+    expect(last("comment.pinMode")).toBeUndefined();
+    await send({ type: "comments.mode", mode: "pin" });
+    document
+      .querySelector("h2")
+      ?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 35, clientY: 110 }),
+      );
+    await flush();
+    expect(last("comment.pin")).toBeUndefined();
   });
   it("highlights an HTML quote even when an older shell sends it a pin number", async () => {
     await start("view");
@@ -1064,100 +1060,6 @@ describe("HTML element pins", () => {
     expect(
       highlights.get("oa-comment")?.ranges.map((r) => r.toString()),
     ).toEqual(["quick brown"]);
-  });
-
-  it("keeps a moved element solid, even when hidden, before falling back to its saved heading", () => {
-    document.body.innerHTML =
-      '<section id="report"><h2>Revenue</h2><p>Margin</p></section>';
-    const el = document.querySelector("p");
-    if (!el) throw new Error("Missing paragraph fixture");
-    const pin = elementPin(el, 0.2, 0.4);
-    if (!pin) throw new Error("Missing anchor");
-    expect(pin.heading).toBe("Revenue");
-    const anchor = { ...pin, version: 1 };
-    el.before(document.createElement("p"));
-    el.hidden = true;
-    expect(resolveEarlierElement(anchor)).toEqual({
-      target: el,
-      fallback: false,
-    });
-    el.remove();
-    expect(resolveEarlierElement(anchor)).toEqual({
-      target: document.querySelector("h2"),
-      fallback: true,
-    });
-    expect(resolveEarlierElement({ ...anchor, heading: undefined })).toEqual({
-      target: document.querySelector("h2"),
-      fallback: true,
-    });
-    document.querySelector("h2")?.remove();
-    expect(resolveEarlierElement(anchor)).toBeUndefined();
-  });
-
-  it("keeps an ID anchor on the same element after a copy edit", () => {
-    document.body.innerHTML = '<p id="sales">Updated figures</p>';
-    const anchor = {
-      kind: "element" as const,
-      path: "#sales",
-      label: "p: Old figures",
-      version: 1,
-      x: 0.5,
-      y: 0.5,
-    };
-    expect(resolveEarlierElement(anchor)).toEqual({
-      target: document.querySelector("p"),
-      fallback: false,
-    });
-  });
-
-  it("uses a unique bounded path for a heading in a deeply nested page", () => {
-    document.body.innerHTML =
-      "<div>".repeat(25) + "<h2>Deep heading</h2>" + "</div>".repeat(25);
-    const heading = document.querySelector("h2");
-    if (!heading) throw new Error("Missing heading fixture");
-    const pin = elementPin(heading, 0.5, 0.5);
-    expect(pin?.path).toBe("h2:nth-of-type(1)");
-  });
-  it("builds an anchor on click only after protocol 9 and measures the saved element", async () => {
-    document.body.innerHTML =
-      '<section id="report"><h2>First</h2><h2>Q4 revenue</h2></section>';
-    const heading = document.querySelectorAll("h2")[1];
-    if (!heading) throw new Error("Missing heading fixture");
-    vi.spyOn(heading, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
-    await start("pin");
-    const click = () =>
-      heading.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, clientX: 35, clientY: 110 }),
-      );
-    await send({ type: "shell.protocol", protocol: 8 });
-    click();
-    await flush();
-    expect(last("comment.pin")).toBeUndefined();
-    await send({ type: "shell.protocol", protocol: 9 });
-    heading.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
-    expect(roots.at(-1)?.querySelector('[style*="outline"]')).toBeTruthy();
-    click();
-    await flush();
-    const pin = {
-      kind: "element",
-      path: "#report > h2:nth-of-type(2)",
-      label: "heading: Q4 revenue",
-      heading: "First",
-      x: 0.25,
-      y: 0.5,
-    };
-    expect(last("comment.pin")).toMatchObject({ pin, at: { x: 35, y: 110 } });
-    const threads = [{ id: "p", n: 1, anchor: { ...pin, version: 1 } }];
-    await send({ type: "comments.set", threads });
-    expect(last("comment.positions")).toMatchObject({
-      positions: [{ id: "p", x: 35, y: 110, top: 110 }],
-    });
-    heading.hidden = true;
-    await send({ type: "comments.set", threads });
-    expect(last("comment.positions")).toMatchObject({
-      positions: [{ id: "p", top: null }],
-    });
-    expect(roots.at(-1)?.querySelector(".pin")).toBeNull();
   });
 });
 

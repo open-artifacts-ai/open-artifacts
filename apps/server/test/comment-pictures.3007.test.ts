@@ -28,7 +28,6 @@ import { readPicture } from "../src/services/picture-image.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, fetchAndWait, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
-import { readerOf } from "./page-access.js";
 import { greyPng } from "./pixel-png.js";
 
 const app = createApp();
@@ -320,13 +319,7 @@ describe("the read path after the resize (#3007)", () => {
     const id = await pub();
     const pic = await upload(id, big());
     await thread(id, [{ pictureId: pic.id }]);
-    const hit = await getPicture(
-      env,
-      await readerOf(id),
-      pic.id,
-      owner.userId,
-      "agent",
-    );
+    const hit = await getPicture(env, id, pic.id, owner.userId, "agent");
     expect({ w: hit.w, h: hit.h, bytes: hit.bytes, type: hit.type }).toEqual({
       w: pic.w,
       h: pic.h,
@@ -344,13 +337,7 @@ describe("the read path after the resize (#3007)", () => {
     const original = small();
     const pic = await upload(id, original);
     await thread(id, [{ pictureId: pic.id }]);
-    const hit = await getPicture(
-      env,
-      await readerOf(id),
-      pic.id,
-      owner.userId,
-      "agent",
-    );
+    const hit = await getPicture(env, id, pic.id, owner.userId, "agent");
     const preview = await previewForAgent(env, hit);
     expect(preview.mimeType).toBe("image/png");
     expect(preview.data).toEqual(original);
@@ -368,13 +355,7 @@ describe("the read path after the resize (#3007)", () => {
       },
     } as never);
     await thread(id, [{ pictureId: pic.id }]);
-    const hit = await getPicture(
-      env,
-      await readerOf(id),
-      pic.id,
-      owner.userId,
-      "agent",
-    );
+    const hit = await getPicture(env, id, pic.id, owner.userId, "agent");
     const preview = await previewForAgent(env, hit);
     // The old read path's own downscale, unchanged: a valid image within the budget.
     expect(preview.mimeType).toBe("image/webp");

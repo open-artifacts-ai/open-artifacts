@@ -984,6 +984,8 @@ async function startMocks() {
     awayName: params.get("mock") === "bus" && params.has("awayName"),
     // &chatPicker (#3829): gone sessions and auto-name roles, for the chat's agent picker.
     chatPicker: params.get("mock") === "bus" && params.has("chatPicker"),
+    // ?mock=chat-off (#3910): an install with page chat off (the server reports chat false).
+    pageChat: !params.getAll("mock").includes("chat-off"),
     handoverAfter:
       params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's
@@ -1188,6 +1190,14 @@ async function startMocks() {
   if (params.get("mock") === "own-words" || params.get("ownwords") === "1")
     extra.unshift(
       ...(await import("./mockOwnWords")).ownWordsHandlers([
+        ...pics,
+        ...mainHandlers,
+      ]),
+    );
+  // ?viewers=1 (#3796 viewer matrix): one ask per viewer and state, read-only.
+  if (params.get("viewers") === "1")
+    extra.unshift(
+      ...(await import("./mockViewers")).viewersHandlers([
         ...pics,
         ...mainHandlers,
       ]),

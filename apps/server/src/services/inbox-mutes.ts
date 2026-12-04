@@ -12,13 +12,7 @@ import type {
   Member,
 } from "@oa/shared";
 import { and, inArray, isNull } from "drizzle-orm";
-import {
-  accessLevel,
-  type Caller,
-  callerOf,
-  listFilterSql,
-  pageCanQuery,
-} from "../auth/authz.js";
+import { accessLevel, callerOf, listFilterSql } from "../auth/authz.js";
 import { getDb } from "../db/client.js";
 import { artifacts } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -37,7 +31,6 @@ export const MUTE_WRITES_PER_DAY = 200;
  * item they received.
  */
 export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
-  // page-read-ok: own-rows the caller's own mutes; titles are read under listFilterSql
   const { results } = await stmt(
     env.DB,
     `select kind, target_id, name from inbox_mutes
@@ -73,35 +66,24 @@ export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
   };
 }
 
-/** The agent's name from an item the member has had on a page they can read now, or null when none names it. */
+/** The agent's name from an item the member has had, or null when none names it. */
 async function agentNameOn(
   env: Env,
-  who: Caller,
+  userId: string,
   identityId: string,
 ): Promise<string | null> {
-  if (who.kind !== "user") return null;
   const path = "$.agent.identity.identityId";
-  // One guard over the union, in the statement that reads the name.
-  const guard = pageCanQuery(env, who, "x.artifact_id", "view");
   const row = await stmt(
     env.DB,
-    `select x.name from (
-       select json_extract(asker, '$.agent.name') as name, artifact_id from artifact_asks
-        where addressee = ? and json_extract(asker, ?) = ?
+    `select name from (
+       select json_extract(asker, '$.agent.name') as name from artifact_asks
+        where addressee = ?1 and json_extract(asker, ?3) = ?2
        union all
-       select json_extract(actor, '$.agent.name') as name, artifact_id from inbox_items
-        where user_id = ? and json_extract(actor, ?) = ?
-     ) x where ${guard.sql} limit 1`,
+       select json_extract(actor, '$.agent.name') as name from inbox_items
+        where user_id = ?1 and json_extract(actor, ?3) = ?2
+     ) limit 1`,
   )
-    .bind(
-      who.user.id,
-      path,
-      identityId,
-      who.user.id,
-      path,
-      identityId,
-      ...guard.params,
-    )
+    .bind(userId, identityId, path)
     .first<{ name: string | null }>();
   return row ? (row.name ?? "") : null;
 }
@@ -143,7 +125,7 @@ async function muteTarget(
       throw new ApiError("not_found", "Not found");
     return { kind: "page", id: body.id, name: null };
   }
-  const name = await agentNameOn(env, callerOf(user), body.id);
+  const name = await agentNameOn(env, user.id, body.id);
   if (name === null) throw new ApiError("not_found", "Not found");
   return { kind: "agent", id: body.id, name };
 }
@@ -169,7 +151,6 @@ export async function addMute(
       "Too many changes today. Try again tomorrow.",
     );
   // One statement: the cap and the insert can't be split by a second request.
-  // page-read-ok: writer mute writer, after access checks
   const r = await stmt(
     env.DB,
     `insert into inbox_mutes (user_id, kind, target_id, name, created_at)
@@ -181,7 +162,6 @@ export async function addMute(
     .bind(user.id, t.kind, t.id, t.name, Date.now(), MUTES_MAX)
     .run();
   if ((r.meta.changes ?? 0) === 0) {
-    // page-read-ok: writer mute writer, after access checks
     const had = await stmt(
       env.DB,
       "select 1 as x from inbox_mutes where user_id = ?1 and kind = ?2 and target_id = ?3",
@@ -229,7 +209,6 @@ export async function mutedSet(
   env: Env,
   userId: string,
 ): Promise<{ agents: Set<string>; pages: Set<string> }> {
-  // page-read-ok: own-rows the caller's own mute ids
   const { results } = await stmt(
     env.DB,
     "select kind, target_id from inbox_mutes where user_id = ?1",

@@ -19,12 +19,7 @@ import {
   stripNameControls,
   viewerPath,
 } from "@oa/shared";
-import {
-  accessLevels,
-  callerOf,
-  capOfCaller,
-  pageCanQuery,
-} from "../auth/authz.js";
+import { accessLevels, callerOf, capOfCaller } from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { orgName } from "../email/templates.js";
@@ -325,7 +320,6 @@ async function recipients(
   everything = false,
 ): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
-  // page-read-ok: writer push queue read of who to notify; payload is read and guarded at send (stillWanted)
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
@@ -359,7 +353,6 @@ async function pendingInsert(
     : paused.paused
       ? Math.max(next, paused.until)
       : next;
-  // page-read-ok: writer push queue writer
   return stmt(
     env.DB,
     `insert into push_pending
@@ -656,7 +649,6 @@ export async function deliverMemberPush(env: Env, userId: string, now: number) {
     .bind(userId, now - STALE_MS)
     .run();
   if (stale.meta.changes) logDrops(userId, { stale: stale.meta.changes });
-  // page-read-ok: writer claims queued rows; stillWanted guards the words at send
   const { results } = await stmt(
     env.DB,
     `select id, user_id, key, kind, artifact_id, thread_id, asker_name, excerpt, asker_ref, agent_key, created_at
@@ -675,7 +667,6 @@ export async function deliverMemberPush(env: Env, userId: string, now: number) {
       now,
     );
   }
-  // page-read-ok: writer claims queued rows; stillWanted guards the words at send
   const next = await stmt(
     env.DB,
     `select min(due) as due from (
@@ -745,12 +736,11 @@ async function stillWanted(
   const stillHeld = new Set<string>();
   const heldRows = kept.filter(isHeldPush);
   if (heldRows.length > 0) {
-    const g = pageCanQuery(env, caller, "r.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
       `select distinct r.id as id from held_requests r join held_request_items i on i.request_id = r.id
         where r.receiver_id = ?1 and i.state = 'held' and i.expires_at > ?3
-          and r.id in (select value from json_each(?2)) and ${g.sql}`,
+          and r.id in (select value from json_each(?2))`,
     )
       .bind(
         userId,
@@ -758,21 +748,18 @@ async function stillWanted(
           heldRows.map((r) => r.key.slice(HELD_PUSH_PREFIX.length)),
         ),
         now,
-        ...g.params,
       )
       .all<{ id: string }>();
     for (const r of results) stillHeld.add(r.id);
   }
   const open = new Map<string, { question: string; approval: boolean }>();
   if (asks.length > 0) {
-    const g = pageCanQuery(env, caller, "k.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
-      `select k.comment_id, k.question, k.confirm from artifact_asks k
-        where k.addressee = ?1 and k.open = 1 and k.comment_id in (select value from json_each(?2))
-          and ${g.sql}`,
+      `select comment_id, question, confirm from artifact_asks
+        where addressee = ?1 and open = 1 and comment_id in (select value from json_each(?2))`,
     )
-      .bind(userId, JSON.stringify(asks.map(cid)), ...g.params)
+      .bind(userId, JSON.stringify(asks.map(cid)))
       .all<{
         comment_id: string;
         question: string | null;
@@ -792,21 +779,18 @@ async function stillWanted(
   const byId = new Map<string, MentionItem>();
   const mentionRows = kept.filter(isMention);
   if (mentionRows.length > 0) {
-    const g = pageCanQuery(env, caller, "i.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
       `select i.id as id, i.key as key, i.excerpt as excerpt, i.artifact_id as artifact_id, i.thread_id as thread_id,
               exists (select 1 from inbox_later l where l.user_id = i.user_id and l.item_id = 'mention:' || i.id) as deferred
          from inbox_items i
         where i.user_id = ?1 and i.kind = 'mention' and i.level = 'needs_you' and i.key like 'person:%' and i.read_at is null
-          and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))
-          and ${g.sql}`,
+          and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))`,
     )
       .bind(
         userId,
         JSON.stringify(mentionRows.filter(isPersonMention).map((r) => r.key)),
         JSON.stringify(mentionRows.filter(isLaterMention).map(laterMentionId)),
-        ...g.params,
       )
       .all<MentionItem>();
     for (const r of results) {
@@ -820,14 +804,13 @@ async function stillWanted(
   const updateRows = kept.filter(isInboxUpdate);
   const liveUpdates = new Set<string>();
   if (updateRows.length > 0) {
-    const g = pageCanQuery(env, caller, "i.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
-      `select i.key, i.artifact_id, i.thread_id from inbox_items i
-        where i.user_id = ?1 and i.read_at is null and i.kind in ('reply', 'share')
-          and i.key in (select value from json_each(?2)) and ${g.sql}`,
+      `select key, artifact_id, thread_id from inbox_items
+        where user_id = ?1 and read_at is null and kind in ('reply', 'share')
+          and key in (select value from json_each(?2))`,
     )
-      .bind(userId, JSON.stringify(updateRows.map((r) => r.key)), ...g.params)
+      .bind(userId, JSON.stringify(updateRows.map((r) => r.key)))
       .all<{ key: string; artifact_id: string; thread_id: string | null }>();
     for (const r of results)
       liveUpdates.add(
@@ -1083,7 +1066,6 @@ async function returningItem(
 ): Promise<PushItem | null> {
   const mention = row.item_id.startsWith("mention:");
   if (!mention && !row.item_id.startsWith("ask:")) return null;
-  // page-read-ok: writer queues a Later return; stillWanted guards the words at send
   const source = await stmt(
     env.DB,
     mention
@@ -1131,7 +1113,6 @@ export async function queueLaterReturns(
   member?: string,
 ): Promise<void> {
   try {
-    // page-read-ok: writer queues Later returns; stillWanted guards the words at send
     const { results } = await stmt(
       env.DB,
       `select user_id, item_id, until from inbox_later

@@ -22,30 +22,6 @@ const READ =
 type Site = { file: string; contains: string; reason: string };
 const ALLOWED: readonly Site[] = [
   {
-    file: "auth/grants.ts",
-    contains: "",
-    reason:
-      "the shared fragments' own home: each reads shares beside the folder rows",
-  },
-  {
-    file: "auth/authz.ts",
-    contains: ".leftJoin(",
-    reason:
-      "accessQuery joins the caller's own page row; folder rows come in through mergedShareRoleSql",
-  },
-  {
-    file: "auth/authz.ts",
-    contains: "from ${shares}",
-    reason:
-      "sharedIds: the page-row half of the list filter; folderSharedIdsSql sits beside it for the folder rows",
-  },
-  {
-    file: "services/artifacts.ts",
-    contains: "select s.created_by from shares s",
-    reason:
-      "sharedByName: the page's own row first, folderSharerSql as its fallback",
-  },
-  {
     file: "services/artifacts.ts",
     contains: "not exists (select 1 from shares sc",
     reason:
@@ -64,28 +40,10 @@ const ALLOWED: readonly Site[] = [
       "the list row's own page share for the caller; folder rows come through the merged level SQL",
   },
   {
-    file: "auth/authz.ts",
-    contains: "left join shares ${sql.raw(GUARD_ALIASES.sh)}",
-    reason:
-      "pageCanSql feeds levelSql the way accessQuery does, over its private alias pc_sh: the caller's own page row; folder rows come through the merged level SQL (mergedLevelRankSql), hung off pc_a alone",
-  },
-  {
-    file: "services/trash.ts",
-    contains: ".leftJoin(",
-    reason:
-      "listTrash feeds levelSql the caller's own page row (unused by decide()'s trash branch); folder rows come through the merged level SQL",
-  },
-  {
     file: "services/notices.ts",
     contains: ".leftJoin(",
     reason:
       "the guest's own page shares; folder rows come through ABOVE_VIEWER_GRANTS",
-  },
-  {
-    file: "services/notices.ts",
-    contains: "join shares s on s.artifact_id = a.id and s.role <> 'viewer'",
-    reason:
-      "ownerGrants: the page-row half of the owner's guest-share list; its union branch reads the folder rows",
   },
   {
     file: "services/search.ts",
@@ -202,7 +160,12 @@ function reads(): { file: string; line: string }[] {
   const out: { file: string; line: string }[] = [];
   for (const path of files(SRC)) {
     const file = relative(SRC, path);
-    if (file.startsWith("db/migrations") || file === "db/schema.ts") continue;
+    if (
+      file.startsWith("db/migrations") ||
+      file === "db/schema.ts" ||
+      file.startsWith("page-reads/")
+    )
+      continue;
     const text = readFileSync(path, "utf8");
     const lines = text.split("\n");
     for (const m of text.matchAll(READ)) {

@@ -2,16 +2,17 @@ import { planOf } from "@oa/shared";
 import { logAuth } from "../auth/audit.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
-import { type GoneReason, runtimeStub } from "./do.js";
+import {
+  closeRuntimeTargets,
+  MAX_CLOSE,
+  type TargetResult,
+} from "../page-reads/index.js";
+import type { GoneReason } from "./do.js";
 import { presenceStub } from "./presence.js";
 
+export { closeRuntimeTargets, MAX_CLOSE, type TargetResult };
+
 type Ctx = Pick<ExecutionContext, "waitUntil">;
-
-/** At most this many artifact DOs are signalled per call (best effort). */
-export const MAX_CLOSE = 50;
-
-/** One close target and whether its close was acknowledged. */
-export type TargetResult = { id: string; ok: boolean };
 
 /**
  * Revokes every OAuth grant (KV, outside D1) one user holds, as outbox work
@@ -33,44 +34,6 @@ export async function revokeGrantsResult(
 }
 
 /**
- * Closes the live-data sockets (4403) of each artifact's runtime DO after an
- * access change (share revoked, visibility changed, deleted, member removed).
- * Subscribers reconnect through the shell, which re-checks access. Returns a
- * result per target, in the order of the unique ids; a target past MAX_CLOSE
- * is not signalled and not listed (an alert-level `close_sockets_truncated`
- * is logged). Never throws. `gone` is the R.events frame's reason: "deleted"
- * for a soft delete, "changed" otherwise.
- */
-export async function closeRuntimeTargets(
-  env: Pick<Env, "ARTIFACT_RUNTIME" | "DOC_ROOM" | "DB">,
-  ids: readonly string[],
-  reason: string,
-  gone: GoneReason = "changed",
-): Promise<TargetResult[]> {
-  const all = [...new Set(ids)];
-  if (all.length > MAX_CLOSE)
-    logAuth({
-      evt: "close_sockets_truncated",
-      total: all.length,
-      cap: MAX_CLOSE,
-    });
-  const targets = all.slice(0, MAX_CLOSE);
-  const [runtime, rooms] = await Promise.all([
-    Promise.allSettled(
-      targets.map((id) => runtimeStub(env, id).closeSockets(reason, gone)),
-    ),
-    closeDocRooms(env, targets, reason, gone),
-  ]);
-  return targets.map((id, i) => {
-    const r = runtime[i] as PromiseSettledResult<unknown>;
-    if (r.status === "rejected") logError("close_sockets_failed", r.reason);
-    const room = rooms.get(id);
-    if (room) logError("close_sockets_failed", room.error);
-    return { id, ok: r.status === "fulfilled" && !room };
-  });
-}
-
-/**
  * Fire-and-forget form of closeRuntimeTargets: runs in waitUntil when a
  * context is given, so the response never waits on it. Never throws.
  */
@@ -87,45 +50,6 @@ export async function closeRuntimeSockets(
   );
   if (ctx) ctx.waitUntil(all);
   else await all;
-}
-
-/**
- * The doc rooms (#1100) among `ids` close too: 4403, or 4404 for a deleted
- * doc. One D1 read picks the docs, so no room is created for a plain artifact.
- * Unbound DOC_ROOM: nothing to close. The result holds one entry per room
- * whose close failed (or every id, when the read itself failed).
- */
-async function closeDocRooms(
-  env: Pick<Env, "DOC_ROOM" | "DB">,
-  ids: readonly string[],
-  reason: string,
-  gone: GoneReason,
-): Promise<Map<string, { error: unknown }>> {
-  const failed = new Map<string, { error: unknown }>();
-  const rooms = env.DOC_ROOM;
-  if (!rooms || ids.length === 0) return failed;
-  try {
-    const marks = ids.map(() => "?").join(",");
-    const { results } = await env.DB.prepare(
-      `SELECT id FROM artifacts WHERE doc = 1 AND id IN (${marks})`,
-    )
-      .bind(...ids)
-      .all<{ id: string }>();
-    const rs = await Promise.allSettled(
-      results.map((r) =>
-        rooms
-          .get(rooms.idFromName(r.id))
-          .closeSockets(reason, gone === "deleted" ? "deleted" : "changed"),
-      ),
-    );
-    rs.forEach((r, i) => {
-      if (r.status === "rejected")
-        failed.set((results[i] as { id: string }).id, { error: r.reason });
-    });
-  } catch (error) {
-    for (const id of ids) failed.set(id, { error });
-  }
-  return failed;
 }
 
 /** Retries of a failed UserPresence.closeAll call inside revokeUserLive. */

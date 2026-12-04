@@ -65,6 +65,11 @@ import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
+  moveArtifactGate,
+  TRANSFER_PERSONAL_REASON,
+  transferPersonalGate,
+} from "../page-reads/index.js";
+import {
   closeRuntimeSockets,
   MAX_CLOSE,
   revokeFanoutCap,
@@ -1939,24 +1944,16 @@ export async function moveArtifact(
   const source = roleRankQuery(env, who, a.spaceId ?? "");
   const own = a.spaceId === user.id ? 1 : 0;
   // The compare-and-set, once: the update's WHERE, and the gate on the capture.
-  const gate = {
-    sql: `id = ? and deleted_at is null and space_id is ? and visibility = ?
-          and folder_id is null
-          and exists (select 1 from spaces where id = ? and kind = 'shared'
-            and deleted_at is null and public_links = ?)
-          and ${target.sql} >= 2
-          and (? = 1 or ${source.sql} = 3)`,
-    params: [
-      id,
-      a.spaceId,
-      a.visibility,
-      to.id,
-      to.publicLinks ? 1 : 0,
-      ...target.params,
-      own,
-      ...source.params,
-    ],
-  };
+  const gate = moveArtifactGate({
+    id,
+    spaceId: a.spaceId,
+    visibility: a.visibility,
+    toId: to.id,
+    publicLinks: to.publicLinks,
+    target,
+    own,
+    source,
+  });
   const out = await withRevokeDrain(env, ctx, () =>
     env.DB.batch([
       // #1499: who and what to close, captured before the page leaves its
@@ -2234,35 +2231,27 @@ export async function transferPersonal(
   // target changed since the read captures, and so closes, nobody.
   const capture = captureMovedPages(
     env,
-    "artifacts transferred",
+    TRANSFER_PERSONAL_REASON,
     results.map((r) => r.id),
     Date.now(),
-    {
-      sql: `space_id = ?4 and owner_id = ?4 and ${notSealedSql("artifacts")}
-        and exists (select 1 from spaces where id = ?5 and deleted_at is null
-          and (kind = 'personal' or public_links = ?6))
-        and (?7 = 0 or ${SUCCESSOR(8)})
-        and exists (select 1 from users where id = ?4
-          and (status <> 'active' or role = 'guest')
-          and (?9 = 1 or role not in ('owner', 'admin')))`,
-      params: [
-        fromUserId,
-        spaceId,
-        publicLinks ? 1 : 0,
-        input.to.kind === "user" ? 1 : 0,
-        ownerId,
-        admins ? 1 : 0,
-      ],
-    },
+    transferPersonalGate({
+      fromUserId,
+      spaceId,
+      publicLinks,
+      toUser: input.to.kind === "user",
+      ownerId,
+      admins,
+      successorSql: SUCCESSOR(8),
+    }),
   );
   const move = stmt(
     env.DB,
     `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2
-        and ${notSealedSql("artifacts")}
         and exists (select 1 from spaces where id = ?3 and deleted_at is null
           and (kind = 'personal' or public_links = ?5))
+        and ${notSealedSql()}
         and (?6 = 0 or ${SUCCESSOR(4)})
         and exists (select 1 from users where id = ?2
           and (status <> 'active' or role = 'guest')
@@ -2321,7 +2310,7 @@ export async function transferPersonal(
     );
   }
   if (moved) {
-    await revokeUserLive(env, fromUserId, "artifacts transferred", ctx);
+    await revokeUserLive(env, fromUserId, TRANSFER_PERSONAL_REASON, ctx);
     // Public links off: every moved row may have been public (a page is at
     // most MAX_CLOSE), so all of them close.
     if (!publicLinks) {

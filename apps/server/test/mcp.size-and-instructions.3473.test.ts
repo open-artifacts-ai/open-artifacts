@@ -234,7 +234,7 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
     for (let i = 0; i < 20; i++) {
       const res = await tool(client, "add_comment", {
         id: commentsArtifactId,
-        anchor: { kind: "element", heading },
+        anchor: { kind: "text", exact: heading, prefix: "", suffix: "" },
         body: `Thread ${String(i).padStart(2, "0")}: ${bodyPad}`,
       });
       expect(res.isError, textOf(res)).toBeFalsy();
