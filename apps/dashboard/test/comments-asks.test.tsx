@@ -384,9 +384,9 @@ describe("asks on the comments column", () => {
       expect(sent).toEqual({ optionId: "not_yet", reason: "Check on mobile" }),
     );
     fireEvent.click(within(c).getByRole("tab", { name: /Decisions/ }));
-    expect(
-      await within(c).findByText(/Split · 1 of 2 Ready/),
-    ).toBeInTheDocument();
+    fireEvent.click(await within(c).findByRole("button", { name: "Split 1" }));
+    expect(within(c).getByText("Not decided")).toBeInTheDocument();
+    expect(within(c).getByText("Not yet")).toBeInTheDocument();
   });
 
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
@@ -1307,7 +1307,7 @@ describe("#2381 S2 the Decisions tab", () => {
     expect(await within(c).findByText("Recorded")).toBeInTheDocument();
   });
 
-  it("two tabs with counts; Decisions lists decided asks newest first and hides the composer", async () => {
+  it("two tabs with counts; Decisions lists waiting asks then decisions newest first and hides the composer", async () => {
     serveThreads(() => [
       askThread({}, {}),
       decided("old", "Older question?", "2026-11-05T09:00:00Z"),
@@ -1317,12 +1317,13 @@ describe("#2381 S2 the Decisions tab", () => {
     const c = await col();
     const tabs = await within(c).findAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual(
-      expect.arrayContaining([expect.stringMatching(/Comments/), "Decisions2"]),
+      expect.arrayContaining([expect.stringMatching(/Comments/), "Decisions3"]),
     );
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     fireEvent.click(within(c).getByRole("tab", { name: /Decisions/ }));
     const rows = c.querySelectorAll("[data-decision]");
     expect([...rows].map((r) => r.getAttribute("data-decision"))).toEqual([
+      "c-ask",
       "c-new",
       "c-old",
     ]);
@@ -1462,7 +1463,7 @@ describe("#2381 S2 the Decisions tab", () => {
     await waitFor(() => expect(d.getAttribute("data-state")).toBe("active"));
   });
 
-  it("a row reads 'Maya decided', the weigh-ins without names, the time and the asker", async () => {
+  it("a row reads 'Maya decided', the weigh-ins without names, the time and no asker line", async () => {
     serveThreads(() => [
       decided(
         "a",
@@ -1494,7 +1495,7 @@ describe("#2381 S2 the Decisions tab", () => {
         ?.textContent ?? "";
     expect(meta("a")).toContain("Maya decided");
     expect(meta("a")).toContain("2 weighed in · 1 differed");
-    expect(meta("a")).toContain("Asked by Leo");
+    expect(meta("a")).not.toContain("Asked by Leo");
     expect(meta("a")).not.toMatch(/Sam|Priya/);
     expect(meta("b")).toContain("1 weighed in");
     expect(meta("b")).not.toContain("differed");
@@ -1622,9 +1623,7 @@ describe("#2381 S2 the Decisions tab", () => {
     const meta =
       c.querySelector('[data-decision="c-a"] [data-decision-meta]')
         ?.textContent ?? "";
-    expect(meta).toMatch(
-      /Maya decided · 2 weighed in · 1 differed · .+ · Asked by Leo$/,
-    );
+    expect(meta).toMatch(/Maya decided · 2 weighed in · 1 differed · .+$/);
   });
 
   it("copes with replaces/replacedBy ids that point at nothing (the other ask was deleted)", async () => {
@@ -1659,8 +1658,26 @@ describe("#2381 S2 the Decisions tab", () => {
     expect(fresh.querySelector(".line-through")).toBeNull();
   });
 
-  it("says 'No decisions yet' when no ask is answered, and still shows the tab", async () => {
-    serveThreads(() => [askThread({}, {})]);
+  it("Waiting on me opens the original thread and keeps the selected filter on return", async () => {
+    serveThreads(() => [
+      askThread({}, {}),
+      decided("other", "Already decided?", "2026-11-05T12:00:00Z"),
+    ]);
+    const c = await open();
+    fireEvent.click(within(c).getByRole("button", { name: "Waiting on me 1" }));
+    expect(within(c).queryByText("Already decided?")).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: /Waiting on you/ }));
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Decisions" }),
+    );
+    expect(
+      within(c).getByRole("button", { name: "Waiting on me 1" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(c).getByRole("button", { name: "Split 0" }));
+    expect(c.querySelector("[data-decision]")).toBeNull();
+  });
+  it("says 'No decisions yet' when there are no decisions or asks waiting on me", async () => {
+    serveThreads(() => []);
     const c = await open();
     expect(within(c).getByText("No decisions yet")).toBeInTheDocument();
     expect(

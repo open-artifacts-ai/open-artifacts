@@ -762,8 +762,67 @@ export function createCommentMock({
         >),
         was: { optionId: "c", at: ago(40) },
       };
+      const recorded = comment(
+        "We launch the beta with the waitlist capped at 20 a day.",
+        maya,
+      );
+      recorded.recordedAt = ago(5);
+      const own = decide(
+        "Which team case should we design first?",
+        [
+          { id: "a", label: "A teammate's answer counts" },
+          { id: "b", label: "Sign-off" },
+        ],
+        "a",
+        3,
+      );
+      if (own.ask?.answer) {
+        delete own.ask.answer.optionId;
+        own.ask.answer.ownWords = { text: "Ideas 1 + 3 + 5" };
+        own.ask.answer.startedFromOptionId = "a";
+      }
+      const waiting = comment("Monthly or yearly shown first?", agent);
+      waiting.ask = {
+        question: waiting.body,
+        options: [
+          { id: "m", label: "Monthly" },
+          { id: "y", label: "Yearly" },
+        ],
+        to: [mine(), maya],
+        decider: mine(),
+        role: "decide",
+        closed: false,
+        handoffs: [{ from: maya, to: mine(), at: ago(1) }],
+      };
+      const split = comment("Is the waitlist ready to open?", maya);
+      split.ask = {
+        question: split.body,
+        shape: "signoff",
+        signoffState: "split",
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        to: [maya, sam, priya],
+        closed: false,
+        picks: [
+          { by: maya, optionId: "ready", at: ago(2), typed: true },
+          { by: sam, optionId: "ready", at: ago(2), typed: true },
+          {
+            by: priya,
+            optionId: "not_yet",
+            reason: "Review the email",
+            at: ago(2),
+            typed: true,
+          },
+        ],
+      };
       decided.push(
+        thread(waiting),
+        thread(split),
         thread(price),
+        thread(recorded),
+        thread(own),
         thread(email, "resolved"),
         thread(hero),
         thread(oldPlan),

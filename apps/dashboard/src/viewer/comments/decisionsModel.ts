@@ -1,7 +1,8 @@
 import type { Comment, CommentThread } from "@oa/shared";
+import { needsMe } from "./askState";
 import { optionIdOf } from "./ownWords";
 
-/** #2381 S2: one decided ask on the page, as the Decisions tab lists it. */
+/** A row in the page’s Decisions tab. */
 type DecisionBase = {
   /** The ask's comment id. */
   id: string;
@@ -20,10 +21,11 @@ export type Decision =
             answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
           }
         | { kind: "signoff" }
+        | { kind: "waiting" }
       ));
 
 /**
- * Every decided ask of the threads, newest decision first. A decision still on
+ * Waiting and split rows first, then recorded decisions and settled asks. A decision still on
  * its way (the optimistic pick) is not one yet, and a thread that is resolved
  * keeps its decisions.
  */
@@ -42,6 +44,23 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
             comment,
             at: comment.recordedAt,
           });
+        continue;
+      }
+      if (
+        thread.status === "open" &&
+        !ask.closed &&
+        !answer &&
+        needsMe(ask) &&
+        (!ask.shape || ask.signoffState === "waiting")
+      ) {
+        out.push({
+          kind: "waiting",
+          id: comment.id,
+          thread,
+          comment,
+          ask,
+          at: ask.handoffs?.at(-1)?.at ?? comment.createdAt,
+        });
         continue;
       }
       if (ask.shape === "signoff") {
@@ -68,7 +87,12 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
         at: answer.at,
       });
     }
-  return out.sort((a, b) => b.at.localeCompare(a.at));
+  const open = (d: Decision) =>
+    d.kind === "waiting" ||
+    (d.kind === "signoff" && d.ask.signoffState === "split" && !d.ask.closed);
+  return out.sort(
+    (a, b) => Number(open(b)) - Number(open(a)) || b.at.localeCompare(a.at),
+  );
 }
 
 /** Weigh-ins on a decision: everyone's latest pick but the decider's own, and how many differed. */

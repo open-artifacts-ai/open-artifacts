@@ -541,26 +541,20 @@ function Composer(props: React.ComponentProps<typeof CommentComposer>) {
   )
     return <CommentComposer {...props} />;
   return (
-    <div className="flex flex-col gap-1">
-      {api.canAsk && (
-        <fieldset aria-label="Post type" className="flex gap-1">
-          <Button
-            size="xs"
-            variant={ask ? "ghost" : "outline"}
+    <div className="person-composer">
+      {api.canAsk && !api.pinFormat && (
+        <fieldset aria-label="Post type" className="composer-modes">
+          <button
+            type="button"
             aria-label="Comment mode"
             aria-pressed={!ask}
             onClick={() => setAsk(false)}
           >
             Comment
-          </Button>
-          <Button
-            size="xs"
-            variant={ask ? "outline" : "ghost"}
-            aria-pressed={ask}
-            onClick={() => setAsk(true)}
-          >
+          </button>
+          <button type="button" aria-pressed={ask} onClick={() => setAsk(true)}>
             Ask
-          </Button>
+          </button>
         </fieldset>
       )}
       {ask && (
@@ -578,11 +572,12 @@ function Composer(props: React.ComponentProps<typeof CommentComposer>) {
           {...props}
           float={props.float && !ask}
           instant={props.instant && !record}
+          personal
           requireText={record}
           extra={
             <>
               {props.extra}
-              <label className="flex items-center gap-1 text-xs">
+              <label className="record-control flex items-center gap-1 text-xs">
                 <input
                   type="checkbox"
                   checked={record}
@@ -635,6 +630,7 @@ function CommentComposer({
   onLost,
   collapse = false,
   pictures = false,
+  personal = false,
   requireText = false,
   mentionThreadId,
 }: {
@@ -642,6 +638,7 @@ function CommentComposer({
   mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
+  personal?: boolean;
   requireText?: boolean;
   /**
    * #2486: an empty box is one line (the field alone) until it is focused,
@@ -1140,7 +1137,7 @@ function CommentComposer({
     // biome-ignore lint/a11y/noStaticElementInteractions: #2508 drop target; the picture button is the keyboard way in.
     <div
       className={
-        card && !shut
+        card && !shut && !personal
           ? `flex flex-col gap-2 rounded-lg bg-card p-3${flat ? "" : " border border-input"}`
           : "flex flex-col gap-2"
       }
@@ -1226,7 +1223,9 @@ function CommentComposer({
             setShareConfirm(false);
             setActiveOpt(0);
           }}
-          aria-describedby={card && !coarse && !shut ? hintId : undefined}
+          aria-describedby={
+            card && !personal && !coarse && !shut ? hintId : undefined
+          }
           aria-controls={menuOpen ? menuId : undefined}
           aria-activedescendant={
             menuOpen ? `${menuId}-${activeIdx}` : undefined
@@ -1490,56 +1489,66 @@ function CommentComposer({
           // Portaled into the sheet's outlet, the row keeps its layout and
           // drops its own surface: the outlet is the surface (#1711).
           const surface = slot ? "" : actions;
-          const row = buttonsRight ? (
-            <div
-              data-oa-actions=""
-              className={`flex flex-col gap-2 ${surface}`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                {attach && <AttachButton d={pics} />}
-                {typeof lead === "function"
-                  ? lead({
-                      agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
-                      picturesOnly:
-                        text.trim() === "" && attach && pics.items.length > 0,
-                    })
-                  : lead}
-                {attach && <UploadStatus d={pics} />}
-                {card && !(attach && pics.uploading > 0) && (
-                  <SendHint id={hintId} />
-                )}
-                <div className="ml-auto flex items-center gap-2">
-                  {extra}
-                  {cancelBtn}
-                  <Button
-                    size="xs"
-                    className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy || waitingSubmit}
-                    onClick={() => void go()}
+          const row =
+            buttonsRight || personal ? (
+              <div
+                data-oa-actions=""
+                className={`flex flex-col gap-2 ${surface}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  {attach && !personal && <AttachButton d={pics} />}
+                  {typeof lead === "function"
+                    ? lead({
+                        agentMentioned: mentionedNow.some(
+                          (k) => !isPersonKey(k),
+                        ),
+                        picturesOnly:
+                          text.trim() === "" && attach && pics.items.length > 0,
+                      })
+                    : lead}
+                  {attach && <UploadStatus d={pics} />}
+                  {card && !personal && !(attach && pics.uploading > 0) && (
+                    <SendHint id={hintId} />
+                  )}
+                  <div
+                    className={
+                      personal
+                        ? "personal-actions"
+                        : "ml-auto flex items-center gap-2"
+                    }
                   >
-                    {checking || waitingSubmit ? "Checking names…" : submit}
-                  </Button>
+                    {extra}
+                    {personal && attach && <AttachButton d={pics} />}
+                    {cancelBtn}
+                    <Button
+                      size="xs"
+                      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+                      disabled={!canSend || busy || waitingSubmit}
+                      onClick={() => void go()}
+                    >
+                      {checking || waitingSubmit ? "Checking names…" : submit}
+                    </Button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div
-              data-oa-actions=""
-              className={`flex flex-wrap items-center gap-2 ${surface}`}
-            >
-              {attach && <AttachButton d={pics} />}
-              {attach && <UploadStatus d={pics} />}
-              <Button
-                size="xs"
-                disabled={!canSend || busy || waitingSubmit}
-                onClick={() => void go()}
+            ) : (
+              <div
+                data-oa-actions=""
+                className={`flex flex-wrap items-center gap-2 ${surface}`}
               >
-                {checking || waitingSubmit ? "Checking names…" : submit}
-              </Button>
-              {extra}
-              {cancelBtn}
-            </div>
-          );
+                {attach && <AttachButton d={pics} />}
+                {attach && <UploadStatus d={pics} />}
+                <Button
+                  size="xs"
+                  disabled={!canSend || busy || waitingSubmit}
+                  onClick={() => void go()}
+                >
+                  {checking || waitingSubmit ? "Checking names…" : submit}
+                </Button>
+                {extra}
+                {cancelBtn}
+              </div>
+            );
           return slot ? createPortal(row, slot) : row;
         })()}
     </div>
@@ -1742,9 +1751,6 @@ function CommentRow({
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
-          {c.recordedAt && (
-            <span className="text-xs text-muted-foreground">Recorded</span>
-          )}
           {marks && (mentioned.length > 0 || told.length > 0) ? (
             <DeliveryFaces
               mentions={mentioned}
@@ -1769,7 +1775,7 @@ function CommentRow({
       </div>
       {/* #2118: the face hangs in its own column; the text lines up with the name. */}
       <div
-        className={`flex flex-col gap-1 ${askHead ? "" : "pl-8"}`}
+        className={`flex flex-col gap-1 ${askHead || c.recordedAt ? "" : "pl-8"}`}
         data-comment-body=""
       >
         {menu && mode === "view" && (
@@ -1924,7 +1930,10 @@ function CommentRow({
         ) : (
           <>
             {c.body !== "" && (
-              <div className={`break-words ${CTXT}`} {...roving}>
+              <div
+                className={`break-words ${CTXT} ${c.recordedAt ? "recorded-body" : ""}`}
+                {...roving}
+              >
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
@@ -1933,6 +1942,13 @@ function CommentRow({
                   marks={marks}
                   createdAt={c.createdAt}
                 />
+              </div>
+            )}
+            {c.recordedAt && (
+              <div className="recorded-by">
+                <AuthorFace a={c.author} small />
+                <b>{c.author.me ? "You" : c.author.name}</b> decided{" "}
+                <span>Recorded</span>
               </div>
             )}
             <CommentPictures

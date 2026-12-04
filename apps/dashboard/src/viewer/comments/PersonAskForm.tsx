@@ -6,6 +6,8 @@ import {
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useId, useState } from "react";
+import "./person-composer.css";
+import { AuthorFace } from "./AuthorFace";
 import { useMentionCandidates } from "./people";
 
 type Person = { id: string; name: string };
@@ -55,18 +57,25 @@ function People({
   );
   return (
     <fieldset className="flex flex-col gap-1">
-      <legend>{label}</legend>
-      <div className="flex flex-wrap gap-1">
+      <legend className="composer-label">{label}</legend>
+      <div
+        className={selected.length ? "composer-field people-chips" : undefined}
+      >
         {selected.map((p) => (
           <Button
             type="button"
             key={p.id}
             size="xs"
             variant="outline"
+            className="person-chip"
             aria-label={`Remove ${p.name} from ${label}`}
             onClick={() => onChange(selected.filter((s) => s.id !== p.id))}
           >
-            {p.name} ×
+            <AuthorFace
+              a={{ kind: "user", name: p.name, me: p.id === "me", id: p.id }}
+              small
+            />
+            {p.name}
           </Button>
         ))}
       </div>
@@ -129,10 +138,10 @@ export function PersonAskForm({
       ? signers.length > 0
       : decider.length === 1 &&
         also.length <= alsoLimit &&
-        options.every((s) => s.trim()));
+        options.slice(0, 2).every((s) => s.trim()));
   return (
     <form
-      className="flex flex-col gap-2 rounded-md border p-2 text-sm"
+      className="person-form"
       onSubmit={async (e) => {
         e.preventDefault();
         if (!ready || busy) return;
@@ -144,7 +153,7 @@ export function PersonAskForm({
             signoff
               ? { shape: "signoff", signers: signers.map((p) => p.id) }
               : {
-                  options: options.map((s) => s.trim()),
+                  options: options.map((s) => s.trim()).filter(Boolean),
                   decider: decider[0]?.id ?? "me",
                   alsoAsk: also.map((p) => p.id),
                 },
@@ -156,9 +165,11 @@ export function PersonAskForm({
         }
       }}
     >
-      <label htmlFor={questionId}>
+      <label className="composer-label" htmlFor={questionId}>
         Question
         <Textarea
+          className="composer-field"
+          rows={1}
           id={questionId}
           required
           maxLength={ASK_QUESTION_MAX}
@@ -177,12 +188,14 @@ export function PersonAskForm({
         />
       ) : (
         <>
-          {optionLabels.slice(0, options.length).map((label, i) => (
-            <label key={label} className="flex items-center gap-1">
-              {label}
+          <fieldset>
+            <legend className="composer-label">Options</legend>
+            {optionLabels.slice(0, options.length).map((label, i) => (
               <input
-                required
-                className={field}
+                key={label}
+                aria-label={label}
+                required={i < 2}
+                className="composer-field option-field"
                 value={options[i]}
                 maxLength={ASK_LABEL_MAX}
                 onChange={(e) =>
@@ -191,30 +204,27 @@ export function PersonAskForm({
                   )
                 }
               />
-            </label>
-          ))}
-          <div className="flex gap-2">
+            ))}
             {options.length < 4 && (
-              <Button
+              <button
+                className="composer-field option-add"
                 type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => setOptions([...options, ""])}
+                onClick={(e) => {
+                  const fields = e.currentTarget.parentElement;
+                  setOptions([...options, ""]);
+                  requestAnimationFrame(() =>
+                    fields
+                      ?.querySelector<HTMLInputElement>(
+                        `[aria-label="Option ${options.length + 1}"]`,
+                      )
+                      ?.focus(),
+                  );
+                }}
               >
                 Add an option
-              </Button>
+              </button>
             )}
-            {options.length > 2 && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => setOptions(options.slice(0, -1))}
-              >
-                Remove last option
-              </Button>
-            )}
-          </div>
+          </fieldset>
           <People
             id={id}
             threadId={threadId}
@@ -238,14 +248,6 @@ export function PersonAskForm({
           />
         </>
       )}
-      <label>
-        <input
-          type="checkbox"
-          checked={signoff}
-          onChange={(e) => setSignoff(e.target.checked)}
-        />{" "}
-        Everyone must sign off
-      </label>
       {!signoff && also.length > alsoLimit && (
         <span role="alert">
           An ask can have up to {ASK_TO_MAX} people, including you. Remove one
@@ -253,9 +255,19 @@ export function PersonAskForm({
         </span>
       )}
       {error && <span role="alert">{error}</span>}
-      <Button type="submit" size="sm" disabled={!ready || busy}>
-        Post ask
-      </Button>
+      <div className="composer-foot">
+        <button
+          type="button"
+          className="signoff-link"
+          aria-pressed={signoff}
+          onClick={() => setSignoff(!signoff)}
+        >
+          Everyone must sign off
+        </button>
+        <button className="post-ask" type="submit" disabled={!ready || busy}>
+          Post ask
+        </button>
+      </div>
     </form>
   );
 }

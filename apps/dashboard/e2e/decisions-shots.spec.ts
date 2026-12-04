@@ -29,9 +29,10 @@ for (const w of [1280]) {
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
       const rows = page.locator("[data-decision]");
-      await expect(rows).toHaveCount(7);
+      await expect(rows).toHaveCount(11);
       // Newest decision first; the composer and "Show resolved" are gone.
-      await expect(rows.first()).toContainText("Which pricing table");
+      await expect(rows.first()).toContainText("Waiting on you");
+      await expect(rows.nth(1)).toContainText("Split");
       await expect(page.getByText(/^Show resolved/)).toHaveCount(0);
       await expect(page.locator("[data-send-hint]")).toBeHidden();
       await expect(
@@ -57,7 +58,7 @@ for (const w of [1280]) {
         .locator("[data-decision-thread]")
         .getByRole("button", { name: "Decisions" })
         .click();
-      await expect(rows).toHaveCount(7);
+      await expect(rows).toHaveCount(11);
     });
   }
 }
@@ -65,7 +66,7 @@ for (const w of [1280]) {
 test("S7 person ask, sign-off and recording controls", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=decisions`);
+  await page.goto(`/a/De6gHjKmNp7qRsTu?mock=decisions`);
   await page.getByRole("button", { name: /^Comments/ }).click();
   const field = page.getByRole("textbox", {
     name: "Comment on the whole page",
@@ -91,8 +92,8 @@ test("S7 person ask, sign-off and recording controls", async ({ page }) => {
   ).toBeEnabled();
   await shot(composer, "s7-ask");
   await composer
-    .getByRole("checkbox", { name: "Everyone must sign off" })
-    .check();
+    .getByRole("button", { name: "Everyone must sign off" })
+    .click();
   await expect(
     composer.getByRole("textbox", { name: "Search Signers" }),
   ).toBeVisible();
@@ -100,4 +101,19 @@ test("S7 person ask, sign-off and recording controls", async ({ page }) => {
     composer.getByRole("textbox", { name: "Option 1" }),
   ).toBeHidden();
   await shot(composer, "s7-signoff");
+});
+
+test("the Select/Pin surface keeps the Ask switch off the composer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/a/Fg8jKmNpQr9sTuVw?mock=decisions");
+  await page.getByRole("button", { name: /^Comments/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Pin", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("group", { name: "Post type" })).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Comment on the whole page" }),
+  ).toBeVisible();
 });
