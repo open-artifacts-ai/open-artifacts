@@ -560,7 +560,14 @@ export function createCommentMock({
         c.ask = {
           question: HERO,
           options: heroOptions,
-          ...(answeredByMe ? {} : { recommended: { optionId: "split", why: "It leads with the words." } }),
+          ...(answeredByMe
+            ? {}
+            : {
+                recommended: {
+                  optionId: "split",
+                  why: "It leads with the words.",
+                },
+              }),
           to: [mine()],
           ...(answeredByMe
             ? {
