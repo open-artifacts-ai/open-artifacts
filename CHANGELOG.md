@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.335.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.334.0...v0.335.0) (2026-12-04)
+
+
+### Features
+
+* **decisions:** search the calling user's recorded words across pages ([#3809](https://github.com/open-artifacts-ai/open-artifacts/issues/3809)) ([f8bfedc](https://github.com/open-artifacts-ai/open-artifacts/commit/f8bfedc0d1e350b9c3d5767351557d07fb66dba0))
+
 ## [0.334.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.333.0...v0.334.0) (2026-12-04)
 
 
