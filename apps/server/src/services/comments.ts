@@ -137,8 +137,8 @@ import {
   type CommentNoticeKind,
   type DeliveryState,
   notifyAgent,
-  notifyAnswered,
   notifyAskPassed,
+  notifyAskPick,
   observedAway,
   type RosterAgent,
   roleIdFromKey,
@@ -171,6 +171,7 @@ import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
   cleanGuestName,
+  GUEST_EDIT_MS,
 } from "./comment-rules.js";
 import { addressKey, inBackground, notifyCommented } from "./follows.js";
 import {
@@ -986,7 +987,9 @@ async function threadViews(
     out.flatMap((t) => t.comments),
     new Set(
       threads.flatMap((t) =>
-        t.comments.filter((c) => maskedFor(c, viewer)).map((c) => c.id),
+        t.comments
+          .filter((c) => c.deleted || maskedFor(c, viewer))
+          .map((c) => c.id),
       ),
     ),
   );
@@ -1658,10 +1661,17 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
-    typed: isTyped(c.author),
+    typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
-      : { edit: author.me, delete: author.me || viewer.moderator === true },
+      : {
+          edit:
+            !c.deleted &&
+            author.me &&
+            (!(viewer.userId && viewer.guest) ||
+              Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
+          delete: (!c.deleted && author.me) || viewer.moderator === true,
+        },
     ...(c.ask
       ? {
           ask: {
@@ -1826,7 +1836,11 @@ async function commentView(
     await ctxFor(env, ids, hasAgent(c), { comments: [c] }),
   );
   await fillReplacedTitles(env, [out], viewer);
-  await withPictures(env, [out], new Set(maskedFor(c, viewer) ? [c.id] : []));
+  await withPictures(
+    env,
+    [out],
+    new Set(c.deleted || maskedFor(c, viewer) ? [c.id] : []),
+  );
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
@@ -4000,11 +4014,11 @@ export async function answerAsk(
     after &&
     !unchanged &&
     c.author.kind === "user" &&
-    (!ask.shape || decided)
+    (decided || (!ask.shape && !stored))
   )
     await inBackground(
       after.ctx,
-      notifyAnswered(
+      notifyAskPick(
         env,
         artifactId,
         Math.max(1, after.version),
@@ -4012,12 +4026,10 @@ export async function answerAsk(
         commentId,
         c.author.ref,
         await askingAddress(env, artifactId, threadId, c.author, c.createdAt),
-        // Only an answer the asker picked themselves in the web app.
-        decided &&
-          !ask.shape &&
-          c.ask?.answer !== undefined &&
-          isTyped(c.ask.answer.by) &&
-          c.ask.answer.by.ref === c.author.ref,
+        !ask.shape &&
+          who.kind === "user" &&
+          who.id === c.author.ref &&
+          isTyped(actorOf(who)),
         undefined,
         // #2895: their own words ride along, only when they are their own user's.
         decided &&
@@ -4029,7 +4041,11 @@ export async function answerAsk(
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
         askPictureSummary(c.ask),
-        ask.shape === "signoff",
+        !decided
+          ? "weighed_in"
+          : ask.shape === "signoff"
+            ? "signed_off"
+            : "answered",
       ),
     );
   return commentView(env, c, viewer);
@@ -4059,6 +4075,7 @@ async function tellAskerOfPass(
     c.author.ref,
     agent,
     decider,
+    c.ask?.handoffs?.length ?? 0,
   );
 }
 
@@ -4759,6 +4776,7 @@ export async function editComment(
       commentId,
       by: { kind: a.kind, ref: a.ref },
       body: text,
+      guestShare: !!(viewer.userId && viewer.guest),
       typed: a.kind === "user" && a.typed === true,
       rate: rateKeyOf(who),
     }),
@@ -4777,7 +4795,7 @@ export async function editComment(
 /**
  * Deletes a comment. `who` is the caller as an author (null: a guest with no
  * id); `moderator`: the caller's level may delete anyone's (editor and up).
- * The root takes the whole thread with it, permanently.
+ * A shared guest leaves the root as a placeholder when it has replies.
  */
 export async function deleteComment(
   env: Env,
@@ -4786,6 +4804,7 @@ export async function deleteComment(
   commentId: string,
   who: CommentWho | null,
   moderator: boolean,
+  guestShare = false,
 ): Promise<void> {
   const a = who ? actorOf(who) : null;
   // `r` is undefined from an older DO mid-deploy: the delete stands, the index heals on read.
@@ -4795,6 +4814,7 @@ export async function deleteComment(
       commentId,
       by: a ? { kind: a.kind, ref: a.ref } : null,
       moderator,
+      guestShare,
       ...(who ? { rate: rateKeyOf(who) } : {}),
     }),
   );

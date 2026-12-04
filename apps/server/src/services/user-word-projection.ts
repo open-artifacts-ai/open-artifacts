@@ -32,6 +32,7 @@ export type Word = {
 };
 
 export function projectWords(c: StoredComment): Word[] {
+  if (c.deleted) return [];
   const rows: Word[] = [];
   const visible = (actor: StoredActor) =>
     isTyped(actor) &&
