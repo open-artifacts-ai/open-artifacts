@@ -12,12 +12,14 @@ import {
   ArtifactDataUpdateInputSchema,
   BUS_ROLE_PROPOSAL_TTL_MS,
   BusRoleProposeInputSchema,
+  CreateFolderInputSchema,
   CreateUploadInputSchema,
   DATA_WRITERS_NOTE,
   EditCommentInputSchema,
   EditDocInputSchema,
   GetArtifactInputSchema,
   GetCommentPictureInputSchema,
+  GetFolderInputSchema,
   GithubGetChecksInputSchema,
   GithubGetDiffInputSchema,
   GithubGetFileInputSchema,
@@ -39,6 +41,7 @@ import {
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
   RemoveAskSlotInputSchema,
+  RenameFolderToolInputSchema,
   ResolveCommentInputSchema,
   RestoreVersionInputSchema,
   SetVisibilityInputSchema,
@@ -81,14 +84,49 @@ export const TOOL_DEFS = [
     inputSchema: McpListQueryNoDocSchema,
     example: { scope: "mine", format: "html", limit: 10 },
     description:
-      "Open Artifacts: List artifacts you can see, newest first. Filter by scope, format, visibility, owner, agent, agentVia (one of your own connections, g:<grantId> or t:<tokenId>) or updatedSince; page with cursor.",
+      "Open Artifacts: List artifacts you can see, newest first. Filter by scope, format, visibility, owner, agent, agentVia (one of your own connections, g:<grantId> or t:<tokenId>) or updatedSince; page with cursor. Pass folderId to list one folder instead: its folders first, then its pages.",
   },
   {
     name: "search_artifacts",
     inputSchema: McpSearchQuerySchema,
     example: { q: "roadmap" },
     description:
-      "Open Artifacts: Full-text search artifact titles, descriptions and content. Filter by owner (me or email), format, update dates, scope, folder (spaceId) or agent. Sort by best match or recently updated. Omit q to browse filtered results.",
+      "Open Artifacts: Full-text search artifact titles, descriptions and content. Filter by owner (me or email), format, update dates, scope, space (spaceId), folderId (everything inside it) or agent. Sort by best match or recently updated. Omit q to browse filtered results.",
+  },
+  {
+    name: "create_folder",
+    inputSchema: CreateFolderInputSchema,
+    example: { name: "Speakers" },
+    description:
+      "Open Artifacts: Make a folder in My Artifacts. Pass `parentId` to put it inside another folder (up to 20 levels deep). To make it in a shared space, pass `spaceId` from list_spaces. A name is 1 to 120 characters with no slash, and no two folders in the same place share a name. Then pass its id as `folderId` to publish_artifact to file pages in it. Returns the folder.",
+  },
+  {
+    name: "get_folder",
+    inputSchema: GetFolderInputSchema,
+    example: { id: ID },
+    description:
+      "Open Artifacts: Read a folder: its name, your access to it, the path to it, and what is directly inside (folders first, then pages). Page with cursor.",
+  },
+  {
+    name: "rename_folder",
+    inputSchema: RenameFolderToolInputSchema,
+    example: { id: ID, name: "Keynotes" },
+    description:
+      "Open Artifacts: Rename a folder. Needs the right to make folders where it is.",
+  },
+  {
+    name: "trash_folder",
+    inputSchema: IdInputSchema,
+    example: { id: ID },
+    description:
+      "Open Artifacts: Move a folder and everything in it to the trash. It stays there for restore_folder until the trash is emptied. Owner of My Artifacts, or a manager of the shared space.",
+  },
+  {
+    name: "restore_folder",
+    inputSchema: IdInputSchema,
+    example: { id: ID },
+    description:
+      "Open Artifacts: Bring back a trashed folder with what its trashing took. Refused when its parent folder is in the trash or its name is taken. Owner of My Artifacts, or a manager of the shared space.",
   },
   {
     name: "list_versions",
@@ -405,7 +443,25 @@ export const describeTool = (name: ToolName): string => defOf(name).description;
 export const NO_SPACES_TEXT: Readonly<
   Partial<Record<ToolName, readonly { from: string; to: string }[]>>
 > = {
-  search_artifacts: [{ from: ", folder (spaceId)", to: "" }],
+  search_artifacts: [{ from: ", space (spaceId)", to: "" }],
+  trash_folder: [
+    {
+      from: " Owner of My Artifacts, or a manager of the shared space.",
+      to: "",
+    },
+  ],
+  restore_folder: [
+    {
+      from: " Owner of My Artifacts, or a manager of the shared space.",
+      to: "",
+    },
+  ],
+  create_folder: [
+    {
+      from: " To make it in a shared space, pass `spaceId` from list_spaces.",
+      to: "",
+    },
+  ],
   publish_artifact: [
     {
       from: " To create it in a shared space, pass `spaceId` from list_spaces (new artifacts only).",

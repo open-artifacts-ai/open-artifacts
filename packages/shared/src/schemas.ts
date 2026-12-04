@@ -212,6 +212,12 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     spaceId: z.string().optional(),
     /**
+     * #1499: the folder to create the artifact in (it fixes the space; a
+     * `spaceId` naming another space is 400 folder_space_mismatch). Create
+     * only: with the id of an existing artifact it is 400 use_move.
+     */
+    folderId: z.string().optional(),
+    /**
      * #1216: publish only if this is still the artifact's current version, else
      * 409 version_conflict (the message gives the current version). Needs `id`.
      * A settings-only publish with it is 400 (it creates no version).
@@ -570,6 +576,11 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
         .default("all"),
       /** Narrows any scope to one space. With scope "mine", only the caller's personal space (else 400, path spaceId). */
       spaceId: z.string().optional(),
+      /**
+       * #1499: list one folder's direct children, folders then pages. The
+       * folder level decides access (404 for a folder the caller cannot open).
+       */
+      folderId: z.string().optional(),
       format: format.optional(),
       visibility: VisibilitySchema.optional(),
       /** #3292 S4: "Who can see" audience filter chip. */
@@ -676,6 +687,81 @@ export const InheritedShareSchema = z.object({
   from: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 export type InheritedShare = z.infer<typeof InheritedShareSchema>;
+
+/**
+ * #1499: one folder as an API response carries it. `kind` is "sealed" only
+ * for the Memory folders the server makes (never an input). `deletedAt` is
+ * set for a folder in the trash.
+ */
+export const FolderSchema = z.object({
+  id: z.string(),
+  /** Absent for a caller who reaches the folder only through a share row (rule 10: the space stays private). */
+  spaceId: z.string().optional(),
+  /** Null at the top of a space, and for the highest folder a row-only caller can open. */
+  parentId: z.string().nullable(),
+  name: z.string(),
+  kind: z.enum(["normal", "sealed"]),
+  depth: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable(),
+});
+export type Folder = z.infer<typeof FolderSchema>;
+
+/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
+export const FolderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+});
+export type FolderSummary = z.infer<typeof FolderSummarySchema>;
+
+/** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
+export const FolderDetailSchema = FolderSchema.extend({
+  /** The caller's level on the folder (rule 9). */
+  access: z.enum(["viewer", "editor", "manager", "owner"]),
+  /** From the highest folder the caller can open, down to this one. */
+  breadcrumb: z.array(FolderSummarySchema),
+});
+export type FolderDetail = z.infer<typeof FolderDetailSchema>;
+
+/** POST R.folders: make a folder in My Artifacts or a shared space. */
+export const MakeFolderInputSchema = z.strictObject({
+  name: z.string(),
+  /** The folder it goes in; omit for the top of the space. */
+  parentId: z.string().optional(),
+  /** The space for a top-level folder; defaults to the caller's own My Artifacts. */
+  spaceId: z.string().optional(),
+});
+export type MakeFolderInput = z.infer<typeof MakeFolderInputSchema>;
+
+/** PATCH R.folder(id). */
+export const RenameFolderInputSchema = z.strictObject({ name: z.string() });
+export type RenameFolderInput = z.infer<typeof RenameFolderInputSchema>;
+
+/** GET R.folderChildren(id) and GET R.folders query. */
+export const FolderChildrenQuerySchema = z.strictObject({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type FolderChildrenQuery = z.infer<typeof FolderChildrenQuerySchema>;
+
+/** GET R.folders query: the top-level folders of a space. */
+export const TopFoldersQuerySchema = FolderChildrenQuerySchema.extend({
+  spaceId: z.string().optional(),
+});
+export type TopFoldersQuery = z.infer<typeof TopFoldersQuerySchema>;
+
+/**
+ * A folder's direct children, folders first and then pages, `limit` entries
+ * a page (folders count toward it). Pass `nextCursor` back for the rest.
+ */
+export const FolderChildrenSchema = z.object({
+  folders: z.array(FolderSchema),
+  items: z.array(ArtifactSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+export type FolderChildren = z.infer<typeof FolderChildrenSchema>;
 
 /** GET R.shares?inherited=1: every inherited path, a page of them at a time. */
 export const InheritedSharesSchema = z.object({
@@ -808,6 +894,8 @@ export const CopyArtifactInputSchema = z.strictObject({
   title: z.string().trim().min(1).max(200).optional(),
   /** Target space id; defaults to the caller's personal space. */
   spaceId: z.string().optional(),
+  /** #1499: the folder to put the copy in (it fixes the space). */
+  folderId: z.string().optional(),
   /** Source version to copy as v1; defaults to the source's currentVersion. */
   version: z.number().int().min(1).optional(),
   /** Copy open and resolved comment threads (authors kept, fresh history). Default false. */
@@ -1845,6 +1933,8 @@ const searchInput = z.strictObject({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
+  /** #1499: only pages anywhere under this folder (its whole subtree). */
+  folderId: z.string().optional(),
   owner: z.string().optional(),
   owners: OwnerIdsSchema.optional(),
   format: FormatSchema.optional(),
@@ -1863,6 +1953,7 @@ export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
   return !!(
     q.q?.trim() ||
     q.spaceId ||
+    q.folderId ||
     q.owner ||
     q.owners ||
     q.agent ||
@@ -1889,6 +1980,18 @@ export const McpSearchQuerySchema = searchInput
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
 export const IdInputSchema = z.strictObject({ id: IdSchema });
+
+/** #1499 MCP folder tools. */
+export const CreateFolderInputSchema = MakeFolderInputSchema;
+export const RenameFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  name: z.string(),
+});
+export const GetFolderInputSchema = z.strictObject({
+  id: IdSchema,
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
 
 export const ListChatInputSchema = IdInputSchema.extend({
   messageId: IdSchema.optional(),

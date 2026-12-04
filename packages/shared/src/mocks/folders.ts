@@ -1,0 +1,521 @@
+/**
+ * #1499 slice 1, PR 3: folders in the hosted mock, with the server's rules:
+ * 404 for a folder the caller cannot open (rule 11), the 403 that names the
+ * missing right only for someone who can open it (folder_add_owner_only in My
+ * Artifacts, space_forbidden in a shared space), a trash that takes everything
+ * live under a folder and a restore that brings back what that trash took.
+ * The mock has no share rows on folders (folder sharing is a later slice), so
+ * a caller reaches a folder by owning My Artifacts or by a space role.
+ */
+import { type HttpHandler, HttpResponse, http } from "msw";
+import type { z } from "zod";
+import type { ErrorCode } from "../errors.js";
+import type { CapReason, SpaceRole } from "../hosted/core.js";
+import { newId } from "../ids.js";
+import {
+  type AccessLevel,
+  type ArtifactSummary,
+  type Folder,
+  FolderChildrenQuerySchema,
+  type FolderDetail,
+  MakeFolderInputSchema,
+  RenameFolderInputSchema,
+  stripNameControls,
+  TopFoldersQuerySchema,
+} from "../schemas.js";
+
+type Rec = {
+  id: string;
+  spaceId: string;
+  parentId: string | null;
+  name: string;
+  depth: number;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+  deletedVia: string | null;
+};
+
+type Err = (code: ErrorCode, message: string, details?: unknown) => Response;
+type Body = <T extends z.ZodType>(
+  req: Request,
+  schema: T,
+) => Promise<
+  | { error: Response; data?: undefined }
+  | { data: z.infer<T>; error?: undefined }
+>;
+
+export type FolderMockDeps = {
+  meId: () => string;
+  err: Err;
+  body: Body;
+  isAnon: (req: Request) => boolean;
+  cap: () => CapReason | null;
+  spacesOn: boolean;
+  space: (
+    id: string,
+  ) => { id: string; kind: "personal" | "shared" } | undefined;
+  roleIn: (spaceId: string) => SpaceRole | null;
+  artifacts: ArtifactSummary[];
+  hidden: (id: string) => boolean;
+  withShareCount: (a: ArtifactSummary) => ArtifactSummary;
+};
+
+const DEPTH = 20;
+const RANK = { viewer: 1, editor: 2, manager: 3 } as const;
+const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+export function createFolderMock(d: FolderMockDeps) {
+  const folders: Rec[] = [];
+  /** Page id -> the folder it sits in. */
+  const pageFolder = new Map<string, string>();
+  const notFound = () => d.err("not_found", "Not found");
+  const iso = () => new Date().toISOString();
+  const byId = (id: string) => folders.find((f) => f.id === id);
+  const pagesIn = (id: string) =>
+    d.artifacts.filter((a) => pageFolder.get(a.id) === id);
+  const subtree = (id: string): Rec[] => {
+    const out: Rec[] = [];
+    const walk = (x: string) => {
+      const f = byId(x);
+      if (f) out.push(f);
+      for (const k of folders.filter((y) => y.parentId === x)) walk(k.id);
+    };
+    walk(id);
+    return out;
+  };
+
+  /** The caller's level on a folder (rule 9): none for a trashed one. */
+  const level = (f: Rec): AccessLevel | null => {
+    if (f.deletedAt !== null) return null;
+    const sp = d.space(f.spaceId);
+    if (!sp) return null;
+    const capped = d.cap() !== null;
+    if (sp.kind === "personal") {
+      if (sp.id !== d.meId()) return null;
+      return capped && d.cap() !== "plan" ? "viewer" : "owner";
+    }
+    if (!d.spacesOn) return null;
+    const r = d.roleIn(sp.id);
+    if (!r) return null;
+    return capped ? "viewer" : r;
+  };
+  const rank = (f: Rec) => {
+    const sp = d.space(f.spaceId);
+    if (!sp || sp.kind === "personal") return 0;
+    const r = d.roleIn(sp.id);
+    return r && d.cap() === null ? RANK[r] : 0;
+  };
+  /** The right a write needs, or the refusal that fits (the caller opened the folder). */
+  const need = (f: Rec, n: 2 | 3): Response | null => {
+    const sp = d.space(f.spaceId);
+    if (!sp) return notFound();
+    if (sp.kind === "personal") {
+      const cap = d.cap();
+      return sp.id === d.meId() && (cap === null || cap === "plan")
+        ? null
+        : d.err(
+            "folder_add_owner_only",
+            "Only the owner of My Artifacts can change its folders",
+          );
+    }
+    return rank(f) >= n
+      ? null
+      : d.err("space_forbidden", "You can't do that in this space");
+  };
+  /** Reads a folder the caller can open, or the 404 (also for trash and no feature). */
+  const open = (id: unknown): { f: Rec; lvl: AccessLevel } | Response => {
+    const f = typeof id === "string" ? byId(id) : undefined;
+    const lvl = f ? level(f) : null;
+    return f && lvl ? { f, lvl } : notFound();
+  };
+  /** Trash and restore also read a trashed folder: its personal owner, or a shared space's Manager. */
+  const openOrTrashed = (id: unknown): Rec | Response => {
+    const f = typeof id === "string" ? byId(id) : undefined;
+    if (!f) return notFound();
+    if (f.deletedAt === null)
+      return open(id) instanceof Response ? notFound() : f;
+    const sp = d.space(f.spaceId);
+    if (!sp) return notFound();
+    if (sp.kind === "personal")
+      return sp.id === d.meId() && (d.cap() === null || d.cap() === "plan")
+        ? f
+        : notFound();
+    return d.spacesOn && rank(f) >= 3 ? f : notFound();
+  };
+
+  const view = (f: Rec): Folder => ({
+    id: f.id,
+    spaceId: f.spaceId,
+    parentId: f.parentId,
+    name: f.name,
+    kind: "normal",
+    depth: f.depth,
+    createdAt: f.createdAt,
+    updatedAt: f.updatedAt,
+    deletedAt: f.deletedAt,
+  });
+  const taken = (spaceId: string, parentId: string | null, name: string) =>
+    folders.some(
+      (f) =>
+        f.deletedAt === null &&
+        f.spaceId === spaceId &&
+        f.parentId === parentId &&
+        fold(f.name) === fold(name),
+    );
+  const validName = (raw: string): string | Response => {
+    const n = stripNameControls(raw).trim();
+    return !n || [...n].length > 120 || n.includes("/")
+      ? d.err(
+          "bad_request",
+          "A folder name is 1 to 120 characters and has no slash",
+          { path: "name", reason: "invalid" },
+        )
+      : n;
+  };
+  const nameTaken = () =>
+    d.err(
+      "folder_name_taken",
+      "A folder with that name is already here. Pick another name.",
+      { path: "name", reason: "taken" },
+    );
+  const mismatch = () =>
+    d.err("bad_request", "That folder is in another space", {
+      path: "spaceId",
+      reason: "folder_space_mismatch",
+    });
+
+  /** The children of `f` (live), folders by name then pages newest first, as one list. */
+  const children = (f: Rec) => {
+    const kids = folders
+      .filter((x) => x.parentId === f.id && x.deletedAt === null)
+      .sort(
+        (a, b) =>
+          fold(a.name).localeCompare(fold(b.name)) || a.id.localeCompare(b.id),
+      );
+    const pages = pagesIn(f.id)
+      .filter((a) => a.deletedAt === null && !d.hidden(a.id))
+      .sort(
+        (a, b) =>
+          b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
+      );
+    return { kids, pages };
+  };
+
+  /** A create's folder: 404, mismatch, the add right, trash (the server's folderTarget). */
+  const target = (
+    folderId: string,
+    spaceId: string | undefined,
+  ): { folderId: string; spaceId: string } | Response => {
+    const f = byId(folderId);
+    const sp = f ? d.space(f.spaceId) : undefined;
+    // Trashed folders are read by the personal owner or a shared Manager only.
+    if (!f || !sp) return notFound();
+    const seen =
+      f.deletedAt === null ? level(f) !== null : openOrTrashed(f.id) === f;
+    if (!seen) return notFound();
+    if (spaceId !== undefined && spaceId !== f.spaceId) return mismatch();
+    const refused = need(f, 2);
+    if (refused) return refused;
+    if (f.deletedAt !== null)
+      return d.err(
+        "parent_in_trash",
+        "The folder it belongs in is in the trash. Restore that folder first.",
+      );
+    return { folderId: f.id, spaceId: f.spaceId };
+  };
+
+  const authed =
+    (
+      fn: (ctx: {
+        request: Request;
+        params: Record<string, unknown>;
+      }) => Response | Promise<Response>,
+    ) =>
+    (ctx: { request: Request; params: Record<string, unknown> }) =>
+      d.isAnon(ctx.request)
+        ? d.err("unauthorized", "Authentication required")
+        : fn(ctx);
+  const query = <T extends z.ZodType>(
+    req: Request,
+    schema: T,
+    only?: string[],
+  ) => {
+    const raw: Record<string, string> = {};
+    new URL(req.url).searchParams.forEach((v, k) => {
+      if (!only || only.includes(k)) raw[k] = v;
+    });
+    const r = schema.safeParse(raw);
+    return r.success
+      ? { data: r.data as z.infer<T> }
+      : { error: d.err("bad_request", "Invalid query", r.error.issues) };
+  };
+  /** The page of children after `cursor` (o<N>: entries already served). */
+  const childrenPage = (f: Rec, req: Request) => {
+    // GET R.artifacts?folderId carries the list's other filters too: only the page window counts.
+    const q = query(req, FolderChildrenQuerySchema, ["cursor", "limit"]);
+    if (q.error) return q.error;
+    const start = q.data.cursor ? Number(q.data.cursor.replace(/^o/, "")) : 0;
+    if (!Number.isInteger(start) || start < 0)
+      return d.err("bad_request", "Invalid cursor", { path: "cursor" });
+    const { kids, pages } = children(f);
+    const all: (Folder | ArtifactSummary)[] = [
+      ...kids.map(view),
+      ...pages.map((a) => d.withShareCount(a)),
+    ];
+    const slice = all.slice(start, start + q.data.limit);
+    const end = start + slice.length;
+    return HttpResponse.json({
+      folders: slice.filter((x) => "kind" in x && "depth" in x) as Folder[],
+      items: slice.filter((x) => !("depth" in x)) as ArtifactSummary[],
+      nextCursor: end < all.length ? `o${end}` : null,
+    });
+  };
+
+  const handlers: HttpHandler[] = [
+    http.get(
+      "*/api/v1/folders",
+      authed(({ request }) => {
+        const q = query(request, TopFoldersQuerySchema);
+        if (q.error) return q.error;
+        const space = q.data.spaceId ?? d.meId();
+        const sp = d.space(space);
+        if (!sp) return notFound();
+        if (
+          sp.kind === "personal"
+            ? sp.id !== d.meId()
+            : !d.spacesOn || !d.roleIn(sp.id)
+        )
+          return notFound();
+        const all = folders
+          .filter(
+            (f) =>
+              f.spaceId === space &&
+              f.parentId === null &&
+              f.deletedAt === null,
+          )
+          .sort(
+            (a, b) =>
+              fold(a.name).localeCompare(fold(b.name)) ||
+              a.id.localeCompare(b.id),
+          )
+          .map(view);
+        const start = q.data.cursor
+          ? Number(q.data.cursor.replace(/^o/, ""))
+          : 0;
+        const end = start + q.data.limit;
+        return HttpResponse.json({
+          items: all.slice(start, end),
+          nextCursor: end < all.length ? `o${end}` : null,
+        });
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders",
+      authed(async ({ request }) => {
+        const r = await d.body(request, MakeFolderInputSchema);
+        if (r.error) return r.error;
+        const name = validName(r.data.name);
+        if (name instanceof Response) return name;
+        let parent: Rec | null = null;
+        let spaceId = r.data.spaceId ?? d.meId();
+        if (r.data.parentId) {
+          const p = byId(r.data.parentId);
+          const seen = p
+            ? p.deletedAt === null
+              ? level(p) !== null
+              : openOrTrashed(p.id) === p
+            : false;
+          if (!p || !seen) return notFound();
+          if (r.data.spaceId !== undefined && r.data.spaceId !== p.spaceId)
+            return mismatch();
+          parent = p;
+          spaceId = p.spaceId;
+        } else {
+          const sp = d.space(spaceId);
+          if (!sp) return notFound();
+          if (sp.kind === "shared" && (!d.spacesOn || !d.roleIn(sp.id)))
+            return notFound();
+          if (sp.kind === "personal" && sp.id !== d.meId()) return notFound();
+        }
+        const probe: Rec = parent ?? {
+          id: "",
+          spaceId,
+          parentId: null,
+          name: "",
+          depth: 0,
+          createdAt: "",
+          updatedAt: "",
+          deletedAt: null,
+          deletedVia: null,
+        };
+        const refused = need(probe, 2);
+        if (refused) return refused;
+        if (parent) {
+          if (parent.deletedAt !== null)
+            return d.err(
+              "parent_in_trash",
+              "The folder it belongs in is in the trash. Restore that folder first.",
+            );
+          if (parent.depth >= DEPTH)
+            return d.err(
+              "folder_too_deep",
+              `Folders can go ${DEPTH} levels deep.`,
+            );
+        }
+        if (taken(spaceId, parent?.id ?? null, name)) return nameTaken();
+        const now = iso();
+        const f: Rec = {
+          id: newId(),
+          spaceId,
+          parentId: parent?.id ?? null,
+          name,
+          depth: (parent?.depth ?? 0) + 1,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          deletedVia: null,
+        };
+        folders.push(f);
+        return HttpResponse.json(view(f), { status: 201 });
+      }),
+    ),
+    http.get(
+      "*/api/v1/folders/:id",
+      authed(({ params }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const trail: Rec[] = [];
+        for (
+          let x: Rec | undefined = o.f;
+          x;
+          x = x.parentId ? byId(x.parentId) : undefined
+        )
+          trail.unshift(x);
+        const out: FolderDetail = {
+          ...view(o.f),
+          access: o.lvl,
+          breadcrumb: trail.map((t) => ({
+            id: t.id,
+            name: t.name,
+            parentId: t.parentId,
+          })),
+        };
+        return HttpResponse.json(out);
+      }),
+    ),
+    http.patch(
+      "*/api/v1/folders/:id",
+      authed(async ({ request, params }) => {
+        const r = await d.body(request, RenameFolderInputSchema);
+        if (r.error) return r.error;
+        const name = validName(r.data.name);
+        if (name instanceof Response) return name;
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 2);
+        if (refused) return refused;
+        if (
+          fold(o.f.name) !== fold(name) &&
+          taken(o.f.spaceId, o.f.parentId, name)
+        )
+          return nameTaken();
+        o.f.name = name;
+        o.f.updatedAt = iso();
+        return HttpResponse.json(view(o.f));
+      }),
+    ),
+    http.get(
+      "*/api/v1/folders/:id/children",
+      authed(({ request, params }) => {
+        const o = open(params.id);
+        return o instanceof Response ? o : childrenPage(o.f, request);
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders/:id/trash",
+      authed(({ params }) => {
+        const f = openOrTrashed(params.id);
+        if (f instanceof Response) return f;
+        if (f.deletedAt !== null) return notFound();
+        const refused = need(f, 3);
+        if (refused) return refused;
+        const at = iso();
+        let pages = 0;
+        for (const x of subtree(f.id)) {
+          if (x.deletedAt === null) {
+            x.deletedAt = at;
+            x.deletedVia = f.id;
+          }
+          for (const a of pagesIn(x.id))
+            if (a.deletedAt === null) {
+              a.deletedAt = at;
+              (a as { deletedVia?: string }).deletedVia = f.id;
+              pages++;
+            }
+        }
+        return HttpResponse.json({ pages });
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders/:id/restore",
+      authed(({ params }) => {
+        const f = openOrTrashed(params.id);
+        if (f instanceof Response) return f;
+        const refused = need(f, 3);
+        if (refused) return refused;
+        if (f.deletedAt === null) return HttpResponse.json(view(f));
+        if (f.deletedVia !== f.id)
+          return d.err(
+            "parent_in_trash",
+            "The folder it belongs in is in the trash. Restore that folder first.",
+          );
+        const parent = f.parentId ? byId(f.parentId) : null;
+        if (parent && parent.deletedAt !== null)
+          return d.err(
+            "parent_in_trash",
+            "The folder it belongs in is in the trash. Restore that folder first.",
+          );
+        if (taken(f.spaceId, f.parentId, f.name)) return nameTaken();
+        const at = f.deletedAt;
+        for (const x of subtree(f.id)) {
+          if (x.deletedVia === f.id && x.deletedAt === at) {
+            x.deletedAt = null;
+            x.deletedVia = null;
+          }
+          for (const a of pagesIn(x.id) as (ArtifactSummary & {
+            deletedVia?: string;
+          })[])
+            if (a.deletedVia === f.id && a.deletedAt === at) {
+              a.deletedAt = null;
+              a.deletedVia = undefined;
+            }
+        }
+        return HttpResponse.json(view(f));
+      }),
+    ),
+  ];
+
+  return {
+    handlers,
+    target,
+    /** Files a new page in a folder. */
+    file: (artifactId: string, folderId: string) =>
+      pageFolder.set(artifactId, folderId),
+    /** GET R.artifacts?folderId: that folder's children, or the 404. */
+    list: (folderId: string, req: Request): Response => {
+      const o = open(folderId);
+      return o instanceof Response ? o : childrenPage(o.f, req);
+    },
+    /** Search by folderId: the folder's whole subtree, or the 404. */
+    subtreePages: (folderId: string): Set<string> | Response => {
+      const o = open(folderId);
+      if (o instanceof Response) return o;
+      const ids = new Set<string>();
+      for (const x of subtree(o.f.id))
+        if (x.deletedAt === null) for (const a of pagesIn(x.id)) ids.add(a.id);
+      return ids;
+    },
+    spaceOf: (folderId: string) => byId(folderId)?.spaceId,
+  };
+}

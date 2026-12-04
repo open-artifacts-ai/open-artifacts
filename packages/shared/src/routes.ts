@@ -50,6 +50,16 @@ export const R = {
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
+  /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
+  folders: "/api/v1/folders",
+  /** GET -> FolderDetail (the folder, the caller's level, the visible breadcrumb); PATCH RenameFolderInput -> Folder. 404 when the caller has no level on it. */
+  folder: (id: string) => `/api/v1/folders/${seg(id)}`,
+  /** GET (FolderChildrenQuery) -> FolderChildren: direct children, folders then pages. */
+  folderChildren: (id: string) => `/api/v1/folders/${seg(id)}/children`,
+  /** POST -> 200 { pages }: trashes the folder and everything live in it, in one batch. Manager of a shared space, or the owner of My Artifacts. */
+  trashFolder: (id: string) => `/api/v1/folders/${seg(id)}/trash`,
+  /** POST -> Folder: brings back what that trash took, together. 409 parent_in_trash / folder_name_taken. */
+  restoreFolder: (id: string) => `/api/v1/folders/${seg(id)}/restore`,
   /**
    * GET TrashQuery (?spaceId=&cursor=&limit=) -> Page<TrashItem>, newest
    * deletedAt first. The caller's personal trash plus, with spaces on, the

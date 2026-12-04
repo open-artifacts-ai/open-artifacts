@@ -147,7 +147,20 @@ export async function copyArtifact(
   // Resolve target space (default: caller's personal space).
   let spaceId = user.id;
   let targetPublicLinks = true;
-  if (input.spaceId !== undefined && input.spaceId !== user.id) {
+  /** #1499: the folder the copy goes in; it fixes the space. */
+  let folderIn: string | null = null;
+  if (input.folderId !== undefined) {
+    const { folderTarget } = await import("./folders.js");
+    const f = await folderTarget(env, user, input.folderId, input.spaceId);
+    folderIn = f.id;
+    spaceId = f.spaceId;
+    if (spaceId !== user.id) {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
+      targetPublicLinks = (await publishTarget(env, who, spaceId, "create"))
+        .publicLinks;
+    }
+  } else if (input.spaceId !== undefined && input.spaceId !== user.id) {
     requireSpaces(env);
     requireTeamPlan(planOfMember(user));
     const target = await publishTarget(env, who, input.spaceId, "create");
@@ -327,9 +340,13 @@ export async function copyArtifact(
       env.DB.prepare(
         `insert into artifacts (id, owner_id, space_id, title, description, copied_from_id, format, visibility,
            current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc,
-           has_thumbnail, thumbnail_version, created_at, updated_at)
-         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+           has_thumbnail, thumbnail_version, created_at, updated_at, folder_id)
+         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
            role.sql ? ` and ${role.sql} >= 2` : ""
+         }${
+           folderIn
+             ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'normal')"
+             : ""
          }`,
       ).bind(
         newArtifactId,
@@ -351,8 +368,10 @@ export async function copyArtifact(
         copiedThumb ? 1 : null,
         now,
         now,
+        folderIn,
         ...(links ? [spaceId] : []),
         ...role.params,
+        ...(folderIn ? [folderIn, spaceId] : []),
       ),
     ];
 

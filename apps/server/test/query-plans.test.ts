@@ -244,6 +244,47 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
     ),
     not: /SCAN (users|u)\b/,
   },
+  // #1499: list by folder reads that folder's pages by the folder_live index.
+  "list by folderId reads the folder's pages by its index": {
+    q: () => list({ scope: "all", folderId: newId() }),
+    plan: s(
+      "SEARCH artifacts USING INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
+    ),
+  },
+  // #1499: search by folderId walks the closure by its ancestor key, then the
+  // pages by artifacts_folder_live; never a scan of folder_paths or artifacts.
+  "search by folderId reaches pages through the closure": {
+    q: () =>
+      searchQuery(env, user(), null, 0, 25, undefined, undefined, {
+        folderId: newId(),
+      }).toSQL(),
+    plan: s(
+      "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1 \\(id=\\?\\)",
+      "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+      "SEARCH fa USING INDEX artifacts_folder_live \\(folder_id=\\?",
+    ),
+  },
+  "search by folderId with words reaches pages through the closure": {
+    q: () =>
+      searchQuery(env, user(), '"hello"', 0, 25, undefined, undefined, {
+        folderId: newId(),
+      }).toSQL(),
+    plan: s(
+      "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+      "SEARCH fa USING INDEX artifacts_folder_live \\(folder_id=\\?",
+    ),
+  },
+  // #1499: a folder's child folders ride the live sibling-name index.
+  "folder children ride the sibling-name index": {
+    q: () => ({
+      sql: `select id from folders where space_id = ?1 and coalesce(parent_id, '') = ?2 and deleted_at is null
+        and (?3 is null or name collate nocase > ?3 collate nocase or (name collate nocase = ?3 collate nocase and id > ?4))
+        order by name collate nocase, id limit ?5`,
+      params: ["s", "p", null, "", 26],
+    }),
+    plan: s("SEARCH folders USING (COVERING )?INDEX folders_sibling_name_live"),
+    not: /USE TEMP B-TREE/,
+  },
   "purge cron": {
     q: () => ({
       sql: `select id, rowid as rid, purge_attempts as attempts from artifacts

@@ -19,6 +19,9 @@ import {
   DirectoryGroupSchema,
   type DirectoryMode,
   type FeatureFlag,
+  FolderChildrenSchema,
+  FolderDetailSchema,
+  FolderSchema,
   GroupMappingSchema,
   ManagedByOrgMappingDetailsSchema,
   MemberSchema,
@@ -125,6 +128,9 @@ const Strict = {
   DirectoryGroup: DirectoryGroupSchema.strict(),
   AuditEvent: AuditEventSchema.strict(),
   TrashItem: TrashItemSchema.strict(),
+  Folder: FolderSchema.strict(),
+  FolderDetail: FolderDetailSchema.strict(),
+  FolderChildren: FolderChildrenSchema.strict(),
 };
 
 /** Registers the hosted contract cases against `d`. */
@@ -169,6 +175,189 @@ export function hostedContract(d: ContractDriver): ContractCases {
           expect(list).not.toContain(k);
       },
       "compares bytes with the mock's fixtures",
+    );
+  });
+
+  // #1499 slice 1, PR 3: folders. The mock and the server give the same
+  // statuses, codes and shapes for every case here.
+  describe("folders", () => {
+    const mkFolder = (body: Record<string, unknown>) =>
+      d.call("POST", R.folders, body);
+    const page = (extra: Record<string, unknown> = {}) =>
+      d.call("POST", R.artifacts, {
+        title: "folder page",
+        format: "markdown",
+        content: "# hi",
+        ...extra,
+      });
+
+    t(
+      "make, read, nest, rename, trash and restore in My Artifacts",
+      async () => {
+        await d.fresh({ hosted: true });
+        const mk = await mkFolder({ name: "Speakers" });
+        expect(mk.status).toBe(201);
+        const top = Strict.Folder.parse(await json(mk));
+        expect(top).toMatchObject({
+          name: "Speakers",
+          parentId: null,
+          depth: 1,
+        });
+        const kid = Strict.Folder.parse(
+          await json(await mkFolder({ name: "Keynotes", parentId: top.id })),
+        );
+        expect(kid).toMatchObject({ parentId: top.id, depth: 2 });
+        const got = Strict.FolderDetail.parse(
+          await json(await d.call("GET", R.folder(kid.id))),
+        );
+        expect(got.access).toBe("owner");
+        expect(got.breadcrumb.map((b) => b.name)).toEqual([
+          "Speakers",
+          "Keynotes",
+        ]);
+        const ren = await d.call("PATCH", R.folder(kid.id), { name: "Talks" });
+        expect(ren.status).toBe(200);
+        expect(Strict.Folder.parse(await json(ren)).name).toBe("Talks");
+        const p = await json(await page({ folderId: top.id }));
+        const kids = Strict.FolderChildren.parse(
+          await json(await d.call("GET", R.folderChildren(top.id))),
+        );
+        expect(kids.folders.map((f) => f.id)).toEqual([kid.id]);
+        expect(kids.items.map((a) => a.id)).toEqual([p.id]);
+        const tr = await d.call("POST", R.trashFolder(top.id));
+        expect(tr.status).toBe(200);
+        expect(await json(tr)).toEqual({ pages: 1 });
+        expect((await d.call("GET", R.folder(top.id))).status).toBe(404);
+        expect((await d.call("GET", R.artifact(p.id))).status).toBe(404);
+        const back = await d.call("POST", R.restoreFolder(top.id));
+        expect(back.status).toBe(200);
+        expect(Strict.Folder.parse(await json(back)).deletedAt).toBeNull();
+        expect((await d.call("GET", R.artifact(p.id))).status).toBe(200);
+      },
+    );
+
+    t(
+      "a taken name is 409 folder_name_taken, a bad name 400, a trashed parent refuses",
+      async () => {
+        await d.fresh({ hosted: true });
+        const a = Strict.Folder.parse(
+          await json(await mkFolder({ name: "Dup" })),
+        );
+        const dup = await mkFolder({ name: "dup" });
+        expect(dup.status).toBe(409);
+        expect(await errCode(dup)).toMatchObject({ code: "folder_name_taken" });
+        for (const name of ["", "a/b", "x".repeat(121)])
+          expect((await mkFolder({ name })).status, name).toBe(400);
+        await d.call("POST", R.trashFolder(a.id));
+        const under = await mkFolder({ name: "kid", parentId: a.id });
+        expect(under.status).toBe(409);
+        expect(await errCode(under)).toMatchObject({ code: "parent_in_trash" });
+      },
+    );
+
+    t(
+      "a stranger gets the same 404 for a real and a missing folder",
+      async () => {
+        await d.fresh({ hosted: true });
+        const f = Strict.Folder.parse(
+          await json(await mkFolder({ name: "Mine" })),
+        );
+        await d.signIn("bob@example.com");
+        const real = await d.call("GET", R.folder(f.id));
+        const missing = await d.call("GET", R.folder("Zz9yXw8vUt7sRq6p"));
+        expect(real.status).toBe(404);
+        expect(await real.text()).toBe(await missing.text());
+        expect((await d.call("GET", R.folderChildren(f.id))).status).toBe(404);
+        expect((await mkFolder({ name: "x", parentId: f.id })).status).toBe(
+          404,
+        );
+        expect((await d.call("POST", R.trashFolder(f.id))).status).toBe(404);
+        expect((await page({ folderId: f.id })).status).toBe(404);
+        expect(
+          (await d.call("GET", `${R.artifacts}?folderId=${f.id}`)).status,
+        ).toBe(404);
+      },
+    );
+
+    t(
+      "a shared space: Editor makes, Viewer is refused, only a Manager trashes",
+      async () => {
+        await d.fresh({ hosted: true });
+        const top = Strict.Folder.parse(
+          await json(await mkFolder({ name: "Team", spaceId: ENG })),
+        );
+        expect(top.spaceId).toBe(ENG);
+        await d.signIn("bob@example.com");
+        const bobMakes = await mkFolder({ name: "Bob's", parentId: top.id });
+        expect(bobMakes.status).toBe(201);
+        const inner = Strict.Folder.parse(await json(bobMakes));
+        const bobTrash = await d.call("POST", R.trashFolder(inner.id));
+        expect(bobTrash.status).toBe(403);
+        expect(await errCode(bobTrash)).toMatchObject({
+          code: "space_forbidden",
+        });
+        await d.signIn("erin@example.com");
+        const seen = Strict.FolderDetail.parse(
+          await json(await d.call("GET", R.folder(top.id))),
+        );
+        expect(seen.access).toBe("viewer");
+        const viewer = await mkFolder({ name: "No", parentId: top.id });
+        expect(viewer.status).toBe(403);
+        expect(await errCode(viewer)).toMatchObject({
+          code: "space_forbidden",
+        });
+        expect((await page({ folderId: top.id })).status).toBe(403);
+        await d.signIn("ada@example.com");
+        expect((await d.call("POST", R.trashFolder(inner.id))).status).toBe(
+          200,
+        );
+      },
+    );
+
+    t(
+      "folderId on publish: files the page, fixes the space, and refuses an existing id, another space and a trashed folder",
+      async () => {
+        await d.fresh({ hosted: true });
+        const f = Strict.Folder.parse(
+          await json(await mkFolder({ name: "Filed" })),
+        );
+        const made = await page({ folderId: f.id });
+        expect(made.status).toBe(201);
+        const existing = await json(await page());
+        const move = await page({ id: existing.id, folderId: f.id });
+        expect(move.status).toBe(400);
+        expect(await errCode(move)).toMatchObject({ code: "use_move" });
+        const wrong = await page({ folderId: f.id, spaceId: ENG });
+        expect(wrong.status).toBe(400);
+        expect(await errCode(wrong)).toMatchObject({
+          code: "bad_request",
+          details: { reason: "folder_space_mismatch" },
+        });
+        await d.call("POST", R.trashFolder(f.id));
+        expect((await page({ folderId: f.id })).status).toBe(409);
+        const listed = await d.call("GET", `${R.artifacts}?folderId=${f.id}`);
+        expect(listed.status).toBe(404);
+      },
+    );
+
+    t(
+      "a folder in a shared space: publish fixes the space; list by folder returns its pages",
+      async () => {
+        await d.fresh({ hosted: true });
+        const f = Strict.Folder.parse(
+          await json(await mkFolder({ name: "Eng docs", spaceId: ENG })),
+        );
+        const made = await page({ folderId: f.id });
+        expect(made.status).toBe(201);
+        const { id } = await json(made);
+        expect((await json(await d.call("GET", R.artifact(id)))).space.id).toBe(
+          ENG,
+        );
+        const res = await d.call("GET", `${R.artifacts}?folderId=${f.id}`);
+        expect(res.status, await res.clone().text()).toBe(200);
+        const kids = Strict.FolderChildren.parse(await json(res));
+        expect(kids.items.map((a) => a.id)).toEqual([id]);
+      },
     );
   });
 

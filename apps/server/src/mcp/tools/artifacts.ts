@@ -3,6 +3,7 @@ import {
   type ArtifactSummary,
   DOC_ENTRY,
   type GetArtifactResult,
+  type ListQuery,
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
@@ -26,6 +27,14 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import { toFolder } from "../../services/folder-access.js";
+import { getFolder, listFolderChildren } from "../../services/folder-read.js";
+import {
+  makeFolder,
+  renameFolder,
+  restoreFolder,
+  trashFolder,
+} from "../../services/folders.js";
 import {
   findInText,
   htmlToText,
@@ -271,12 +280,25 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     (input) =>
       guard(async () => {
         const explicit = input.limit !== undefined;
-        const page = await list(
-          env,
-          caller,
-          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
-          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
-        );
+        const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
+        const opts = explicit
+          ? undefined
+          : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES };
+        // #1499: one folder's direct children, folders then pages.
+        if (input.folderId !== undefined) {
+          const kids = await listFolderChildren(
+            env,
+            caller,
+            input.folderId,
+            q as ListQuery,
+            opts,
+          );
+          return ok(
+            `${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}: ${appOrigin(env)}/`,
+            kids,
+          );
+        }
+        const page = await list(env, caller, q as ListQuery, opts);
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
         );
@@ -328,6 +350,68 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           }${more(page.nextCursor)}: ${searchUrl}`,
           page,
         );
+      }),
+  );
+
+  server.registerTool(
+    "create_folder",
+    toolConfig("create_folder", sp),
+    (input) =>
+      guard(async () => {
+        const f = toFolder(await makeFolder(env, user, input));
+        return ok(`Made folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
+    guard(async () => {
+      const detail = await getFolder(env, caller, input.id);
+      const kids = await listFolderChildren(
+        env,
+        caller,
+        input.id,
+        {
+          cursor: input.cursor,
+          limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT,
+        },
+        input.limit === undefined
+          ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
+          : undefined,
+      );
+      return ok(
+        `Folder "${detail.name}": ${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}`,
+        { folder: detail, ...kids },
+      );
+    }),
+  );
+
+  server.registerTool(
+    "rename_folder",
+    toolConfig("rename_folder", sp),
+    (input) =>
+      guard(async () => {
+        const f = toFolder(await renameFolder(env, user, input.id, input.name));
+        return ok(`Renamed folder ${f.id} to "${f.name}"`, f);
+      }),
+  );
+
+  server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
+    guard(async () => {
+      const r = await trashFolder(env, user, input.id, t.exec);
+      return ok(
+        `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "restore_folder",
+    toolConfig("restore_folder", sp),
+    (input) =>
+      guard(async () => {
+        const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
+        return ok(`Restored folder "${f.name}" ${f.id}`, f);
       }),
   );
 

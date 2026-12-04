@@ -24,6 +24,7 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 | `expectedVersion` | Optional, with `id`. Publish only if this is still the artifact's current version; otherwise nothing is published and the call fails with version_conflict, naming the current version. Read the artifact again and re-apply your change. A settings-only publish with it is refused with bad_request, since it creates no version. |
 | `edits` | Optional, with `id` instead of `content` or `files`: 1 to 64 `{ "old": "...", "new": "..." }` changes to the entry file of an html, markdown or code artifact. The server applies them in order to the current version and publishes the next one, reusing every other file. Each `old` must occur exactly once in the text at its step, or nothing is published and the call fails with edit_failed, naming the edit's index. Not with `entry`, `format` or `language`. It checks the version it read, as `expectedVersion` does; a stated `expectedVersion` must match it. |
 | `spaceId` | Optional, new artifacts only. Publishes into a shared space where you're an editor or manager. Leave it out to publish to your personal space. On an existing artifact it fails with use_move; move it instead. |
+| `folderId` | Optional, new artifacts only. Files the new artifact in this folder, in the folder's space. A `spaceId` naming another space fails with folder_space_mismatch. On an existing artifact it fails with use_move. |
 | `visibility` | `private`, `team`, or `public`. A new artifact without it gets the instance's default visibility, which is `private` unless an admin changed it. |
 | `capabilities` | The [runtime API](/docs/runtime-api/) features the page may use: `{ "db": true, "viewer": true, "storage": true }`. Each defaults to `false`. |
 | `dataWriters` | Who can change the page's live data: `viewers` (anyone who can view it) or `editors`. Defaults to `viewers`. |
@@ -66,9 +67,16 @@ Search indexes each publish asynchronously, so a new version becomes searchable 
 ## Reading
 
 - `get_artifact`: metadata plus the content of a version, the latest by default.
-- `list_artifacts`: filter by owner, format, visibility, agent, or updated-since. Paginated.
+- `list_artifacts`: filter by owner, format, visibility, agent, or updated-since. Paginated. Pass `folderId` to list one folder instead: its folders first, then its pages.
 - `search_artifacts`: full-text search over title, description, and extracted text. A PDF is searchable by its text once someone who can edit it has opened it in the dashboard; before that, only by title and description. An image is searchable by its title and description only.
+- `get_folder`: a folder's name, your access to it, the path to it, and what is directly inside it.
 - `list_spaces`: lists the spaces you can publish into: your personal space first, then shared spaces where you're an editor or manager. Takes no input.
+
+## Folders
+
+- `create_folder`: makes a folder in My Artifacts, or inside another folder with `parentId`. Folders nest up to 20 levels. Names are 1 to 120 characters, with no slash, and unique among siblings.
+- `rename_folder`, `trash_folder`, `restore_folder`: rename a folder, or move it and everything in it to the trash and back.
+- `search_artifacts` and `list_artifacts` take `folderId`. A folder you cannot open answers like one that does not exist.
 
 ## Versions
 

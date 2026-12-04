@@ -232,13 +232,37 @@ async function authorizeFolder(
   action: Action,
 ): Promise<Authorized> {
   const who = callerOf(user);
+  const access = await accessFor(env, who, user, folderId);
+  // A trashed folder is the trash's: only restore (and its purge) touch it.
+  if (access.folder.deletedAt !== null && action !== "restore")
+    throw notFound();
+  await requireRight(env, who, user, access.folder.spaceId, NEED[action], true);
+  if (access.folder.kind === "sealed")
+    throw sealedRefusal("cannot be renamed, moved or trashed");
+  return { who, access, folder: access.folder as FolderRow };
+}
+
+/**
+ * The caller's access to a folder, trashed ones included for the owner of a
+ * personal space or a shared space's Manager. A plan lock never narrows the
+ * owner of My Artifacts (requireRight below), but the trash is read for
+ * callers with no cap: their own trashed folder is theirs to restore. Only
+ * their own personal space; a shared space's trash stays with its uncapped
+ * Managers. 404 for no level, and for a shared space with the spaces feature
+ * off.
+ */
+async function accessFor(
+  env: Env,
+  who: Caller,
+  user: Member,
+  folderId: string,
+): Promise<FolderAccess> {
   let access = await folderLevel(env, who, folderId, {
     allowDeleted: true,
   });
-  // A plan lock never narrows the owner of My Artifacts (requireRight below),
-  // but the trash is read for callers with no cap: their own trashed folder
-  // is theirs to restore. Only their own personal space; a shared space's
-  // trash stays with its uncapped Managers.
+  // A capped caller (a guest, a restricted member) reads no trash, but opens a
+  // live folder through a row: they get the refusal that names the right, not a 404.
+  access ??= await folderLevel(env, who, folderId);
   if (!access && who.kind === "user" && who.cap === "plan") {
     const lifted = await folderLevel(env, { ...who, cap: null }, folderId, {
       allowDeleted: true,
@@ -247,13 +271,33 @@ async function authorizeFolder(
   }
   if (!access) throw notFound();
   if (!access.personal && !spacesOn(env)) throw notFound();
-  // A trashed folder is the trash's: only restore (and its purge) touch it.
-  if (access.folder.deletedAt !== null && action !== "restore")
-    throw notFound();
-  await requireRight(env, who, user, access.folder.spaceId, NEED[action], true);
-  if (access.folder.kind === "sealed")
-    throw sealedRefusal("cannot be renamed, moved or trashed");
-  return { who, access, folder: access.folder as FolderRow };
+  return access;
+}
+
+/**
+ * The folder a new page is created in (publish, copy): 404 when the caller
+ * has no level on it, 400 `folder_space_mismatch` when `spaceId` names another
+ * space, then the add right (403 `folder_add_owner_only` in My Artifacts,
+ * `space_forbidden` in a shared space, for someone who can open it), 403
+ * `sealed_folder` and 409 `parent_in_trash`. The insert re-checks all of it.
+ */
+export async function folderTarget(
+  env: Env,
+  user: Member,
+  folderId: string,
+  spaceId?: string,
+): Promise<FolderRow> {
+  const who = callerOf(user);
+  const { folder } = await accessFor(env, who, user, folderId);
+  if (spaceId !== undefined && spaceId !== folder.spaceId)
+    throw new ApiError("bad_request", "That folder is in another space", {
+      path: "spaceId",
+      reason: "folder_space_mismatch",
+    });
+  await requireRight(env, who, user, folder.spaceId, 2, true);
+  if (folder.kind === "sealed") throw sealedRefusal("takes nothing in");
+  if (folder.deletedAt !== null) throw parentInTrash();
+  return folder as FolderRow;
 }
 
 /**
@@ -324,10 +368,7 @@ export async function makeFolder(
   let spaceId = input.spaceId ?? user.id;
   let parent: FolderRow | null = null;
   if (input.parentId) {
-    const access = await folderLevel(env, who, input.parentId, {
-      allowDeleted: true,
-    });
-    if (!access) throw notFound();
+    const access = await accessFor(env, who, user, input.parentId);
     parent = access.folder as FolderRow;
     if (input.spaceId !== undefined && input.spaceId !== parent.spaceId)
       throw new ApiError("bad_request", "That folder is in another space", {

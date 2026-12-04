@@ -41,6 +41,7 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
+import { openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
 import { imageThumbnail } from "./thumbs.js";
 
@@ -646,6 +647,10 @@ export function searchQuery(
         m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
         listFilterSql(caller, filters.scope ?? "all", false, spaceId),
+        // #1499: the whole subtree, by the closure table (one uncorrelated set).
+        filters.folderId === undefined
+          ? undefined
+          : sql`${artifacts.id} in (select fa.id from folder_paths fp cross join artifacts fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${filters.folderId})`,
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
@@ -683,7 +688,18 @@ export async function search(
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
-  if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.folderId !== undefined) {
+    // #1499: the folder level decides (rule 9); 404 for a folder the caller
+    // cannot open. The folder fixes the space, and the search covers its subtree.
+    const { folder } = await openFolder(env, caller, opts.folderId);
+    if (spaceId !== undefined && spaceId !== folder.spaceId)
+      throw new ApiError("bad_request", "That folder is in another space", {
+        path: "spaceId",
+        reason: "folder_space_mismatch",
+      });
+    spaceId = folder.spaceId;
+    opts = { ...opts, scope: "all" };
+  } else if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
   if (opts?.scope === "space" && !spaceId)
     throw bad("space scope requires spaceId", "spaceId");
   if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)

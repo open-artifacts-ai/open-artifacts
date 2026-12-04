@@ -1242,6 +1242,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
+      // #1499: one folder's direct children, folders then pages.
+      if (h && p.data.folderId !== undefined)
+        return h.folders.list(p.data.folderId, request);
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
       return paginate(
@@ -1333,6 +1336,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
+      if (h && placed?.folderId) h.folders.file(a.id, placed.folderId);
       versions[a.id] = [];
       return publishTo(a, r.data);
     }),
@@ -1362,7 +1366,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
         if (!srcVer) return notFound();
         const placed = h?.checkPublish(
-          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          { spaceId: r.data.spaceId, folderId: r.data.folderId } as z.infer<
+            typeof PublishInputSchema
+          >,
           undefined,
         );
         if (placed instanceof Response) return placed;
@@ -1400,6 +1406,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         };
         artifacts.unshift(copy);
         h?.placeNew(copy, placed?.space ?? null);
+        if (h && placed?.folderId) h.folders.file(id, placed.folderId);
         versions[id] = [
           {
             ...srcVer,
@@ -1976,6 +1983,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         ? h?.listScope("space", filters.spaceId)
         : null;
       if (inSpace instanceof Response) return inSpace;
+      // #1499: the folder's whole subtree (404 for a folder the caller cannot open).
+      const inFolder =
+        h && filters.folderId !== undefined
+          ? h.folders.subtreePages(filters.folderId)
+          : null;
+      if (inFolder instanceof Response) return inFolder;
       const scope = filters.scope ?? "all";
       const inScope = h?.listScope(scope, filters.spaceId);
       if (inScope instanceof Response) return inScope;
@@ -1984,6 +1997,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         .filter(
           (a) =>
             !h?.hidden(a.id) &&
+            (!inFolder || inFolder.has(a.id)) &&
             (!inSpace || inSpace(a.space)) &&
             (!inScope || inScope(a.space)) &&
             matches(a, criteria),
