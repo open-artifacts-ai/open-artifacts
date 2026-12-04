@@ -66,11 +66,16 @@ export type CommentsApi = {
   chatEnabled?: boolean;
   chatOwner?: boolean;
   chatOwnerName?: string;
+  /** The page owner's user id: only the owner's own messages are bubbles (#3830). */
+  chatOwnerId?: string;
+  /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
+  viewerId?: string | null;
   /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
   chatCanWrite?: boolean;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
+  canAsk?: boolean;
   /** #3376 part 2: owner or editor with share rights: may share when @-mentioning a non-reader. */
   canShare: boolean;
   /** A guest or restricted member: the server refuses their writes as read-only. */
@@ -252,6 +257,7 @@ export function useCommentsController({
   openSurface,
   besideOk = false,
   viewerName = null,
+  viewerId = null,
   outsider = false,
   viewState,
   chatTextState,
@@ -268,6 +274,8 @@ export function useCommentsController({
   besideOk?: boolean;
   /** The signed-in viewer's name, for the initials on the flag being placed. */
   viewerName?: string | null;
+  /** The signed-in viewer's user id, for telling their own chat messages. */
+  viewerId?: string | null;
   pinFormat?: PinFormat | null;
   contentHash?: string | null;
   /** The address names this version (not following Current). */
@@ -688,9 +696,12 @@ export function useCommentsController({
       chatOwner: authed && !outsider && artifact.access === "owner",
       chatCanWrite: authed && !outsider && (artifact.can?.chat ?? false),
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
+      chatOwnerId: artifact.owner.id,
+      viewerId,
       canComment: mayComment,
       // #3376: any signed-in non-guest member who can comment may @-mention
       // people and their own agents.
+      canAsk: authed && !readOnly && !outsider && artifact.access !== "viewer",
       canMention: authed && !readOnly && !outsider && mayComment,
       canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
       capped: readOnly,
@@ -784,6 +795,7 @@ export function useCommentsController({
     [
       enabled,
       chatEnabled,
+      viewerId,
       artifact.owner,
       mayComment,
       readOnly,
