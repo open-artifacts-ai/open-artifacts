@@ -946,6 +946,71 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/decided/)).toBeNull();
   });
 
+  it("#3796: people weighing in get no Something else row, before or after weighing in", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, priya, me],
+          decider: maya,
+          role: "weigh",
+          picks: [pick(priya, "b")],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Maya decides; you can weigh in");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(c.querySelector("[data-own-words]")).toBeNull();
+  });
+
+  it("#3796: an unaddressed reader (role absent) gets no Something else row", async () => {
+    serveThreads(() => [
+      askThread({}, { to: [maya, priya], decider: maya, picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(c.querySelector("[data-own-words]")).toBeNull();
+  });
+
+  it("#3796: the asker's user who is not the decider gets no Something else row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        { to: [maya], decider: maya, chosenBy: me, role: undefined, picks: [] },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+  });
+
+  it("#3796: the decider, and a personal ask you decide, get the row", async () => {
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    expect(
+      await within(await col()).findByRole("button", {
+        name: /Something else/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("#3796: a personal ask with no decider named gets the row", async () => {
+    serveThreads(() => [askThread({}, { to: [me], picks: [] })]);
+    mount(viewerPath(OWNED));
+    expect(
+      await within(await col()).findByRole("button", {
+        name: /Something else/,
+      }),
+    ).toBeTruthy();
+  });
+
   it("names the other decider and keeps the weighers on your own ask", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
@@ -3768,6 +3833,33 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
   });
 
+  it("#3796: someone weighing in sees the typed words in the green box, not a bare Something else row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          role: "weigh",
+          answer: {
+            by: { kind: "user", id: "maya", name: "Maya", me: false },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Ideas 1 + 3 + 5" },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    const card = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(card).toHaveTextContent("Ideas 1 + 3 + 5");
+    expect(card).toHaveTextContent("✓ Maya decided");
+    expect(card).toHaveTextContent("Maya's own words, not one of the options.");
+  });
+
   it("others see it with the person's name", async () => {
     serveThreads(() => [
       askThread(
@@ -3847,12 +3939,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
   });
 
-  it("an ask whose option names an action still offers it", async () => {
+  it("#3796: a risky ask (an option with an action) offers no Something else, even to the decider", async () => {
     serveThreads(() => [
       askThread(
         {},
         {
           ...OWN,
+          role: "decide",
           options: [
             { id: "a", label: "Merge it", action: "merge" },
             { id: "b", label: "Wait" },
@@ -3861,7 +3954,31 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     ]);
     const c = await open();
-    expect(await something(c)).toBeInTheDocument();
+    await within(c).findByText("Merge it");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+  });
+
+  it("#3796: once an option is decided, the decider sees no Something else row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          ...OWN,
+          role: "decide",
+          answer: {
+            optionId: "a",
+            by: { kind: "user", id: "me", name: "Me", me: true },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: true,
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    await within(c).findByText("Side by side");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(c.querySelector("[data-own-words]")).toBeNull();
   });
 });
 

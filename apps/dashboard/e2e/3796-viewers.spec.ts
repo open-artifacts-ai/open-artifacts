@@ -1,0 +1,207 @@
+// #3796 viewer matrix: "Something else…" is the decider's row only. Shoots every viewer x
+// state at 1280 and 390, light and dark. PNGs only when DESIGN_SHOTS_DIR is set.
+import { mkdirSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+
+const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
+const OUT = process.env.DESIGN_SHOTS_DIR;
+
+type Row = {
+  viewer: string;
+  state: string;
+  q: string;
+  query: string;
+  // Whether the card offers the row: the decider keeps it after a pick (to change it); an own-words decision is not an offer.
+  offer: boolean;
+};
+const DEC = "mock=deciders&viewers=1&ownwords=1";
+const rows: Row[] = [
+  {
+    viewer: "decider",
+    state: "open",
+    q: "Which hero image goes on the launch post?",
+    query: DEC,
+    offer: true,
+  },
+  {
+    viewer: "decider",
+    state: "decided",
+    q: "Decider decided: which hero image?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "decider",
+    state: "decided-ownwords",
+    q: "Decider decided in own words: which hero image?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "weigher",
+    state: "open",
+    q: "Which pricing table goes on the landing page?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "weigher",
+    state: "decided",
+    q: "Which plan card is shown first?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "weigher",
+    state: "decided-ownwords",
+    q: "Weigher decided in own words: which pricing table?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "reader",
+    state: "open",
+    q: "Reader open: which pricing table?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "reader",
+    state: "decided",
+    q: "Reader decided: which pricing table?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "reader",
+    state: "decided-ownwords",
+    q: "Reader decided in own words: which pricing table?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "asker",
+    state: "open",
+    q: "Asker open: monthly or yearly first?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "asker",
+    state: "decided",
+    q: "Asker decided: monthly or yearly first?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "askerdecider",
+    state: "open",
+    q: "Asker-decider open: which hero image?",
+    query: DEC,
+    offer: true,
+  },
+  {
+    viewer: "askerdecider",
+    state: "decided",
+    q: "Decider decided: which hero image?",
+    query: DEC,
+    offer: false,
+  },
+  {
+    viewer: "guest",
+    state: "open",
+    q: "Which pricing table goes on the landing page?",
+    query: `${DEC}&role=guest`,
+    offer: false,
+  },
+  {
+    viewer: "guest",
+    state: "decided",
+    q: "Which plan card is shown first?",
+    query: `${DEC}&role=guest`,
+    offer: false,
+  },
+  {
+    viewer: "guest",
+    state: "reader-open",
+    q: "Reader open: which pricing table?",
+    query: `${DEC}&role=guest`,
+    offer: false,
+  },
+  {
+    viewer: "signedout",
+    state: "open",
+    q: "Reader open: which pricing table?",
+    query: "mock=signed-out&viewers=1",
+    offer: false,
+  },
+  {
+    viewer: "signedout",
+    state: "decided",
+    q: "Reader decided: which pricing table?",
+    query: "mock=signed-out&viewers=1",
+    offer: false,
+  },
+  {
+    viewer: "signedout",
+    state: "decided-ownwords",
+    q: "Reader decided in own words: which pricing table?",
+    query: "mock=signed-out&viewers=1",
+    offer: false,
+  },
+  {
+    viewer: "risky",
+    state: "open",
+    q: "Risky open: deploy v0.171.0 to production?",
+    query: DEC,
+    offer: false,
+  },
+];
+
+for (const w of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    for (const r of rows) {
+      test(`${r.viewer} ${r.state} at ${w}px in ${theme}`, async ({ page }) => {
+        await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+        await page.goto(`/a/${ID}?${r.query}`);
+        // The panel is open on a wide page; on a phone the Comments button opens it.
+        const toggle = page.getByRole("button", { name: /^Comments/ });
+        if (
+          !(await page
+            .getByRole("complementary", { name: "Comments" })
+            .isVisible())
+        )
+          await toggle.click();
+        // A decided ask folds to one row; open it.
+        const folded = page.getByRole("button", {
+          name: new RegExp(
+            `^${r.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
+          ),
+        });
+        if (await folded.count()) await folded.first().click();
+        const card = page
+          .locator("[data-comment]")
+          .filter({ has: page.getByText(r.q, { exact: true }) })
+          .first();
+        await expect(card).toBeVisible();
+        // The row is offered only to the decider; a recorded own-words decision draws it as the answer.
+        const rows = await card.getByText("Something else").count();
+        test
+          .info()
+          .annotations.push({ type: "rows", description: String(rows) });
+        expect.soft(rows).toBe(r.offer || r.state.includes("ownwords") ? 1 : 0);
+        // A recorded own-words decision shows the typed words in the green box to every viewer.
+        if (r.state.includes("ownwords"))
+          await expect(card.locator("[data-own-words-text]")).toBeVisible();
+        if (OUT) {
+          mkdirSync(OUT, { recursive: true });
+          await card.screenshot({
+            path: `${OUT}/product-${r.viewer}-${r.state}-${w}-${theme}.png`,
+          });
+        }
+      });
+    }
+  }
+}
