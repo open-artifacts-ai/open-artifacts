@@ -1,18 +1,77 @@
 // #3800 viewer matrix: the faces under each bar of the 4+ people card, as each viewer in each state.
-// Shots and a facts file only when VIEWER_SHOTS_DIR is set.
-import { appendFileSync, mkdirSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+// Every case asserts the faces on screen, the picker names and whether the option controls are usable.
+// Shots only when VIEWER_SHOTS_DIR is set.
+import { mkdirSync } from "node:fs";
+import { expect, type Locator, test } from "@playwright/test";
 
 const OUT = process.env.VIEWER_SHOTS_DIR;
-const VIEWERS: [string, string, string][] = [
-  ["decider", "decider", ""],
-  ["weigher", "weigher", ""],
-  ["reader", "reader", ""],
-  ["asker", "asker", ""],
-  ["guest", "weigher", "&role=guest"],
+const QUESTION = "What do we call the weekly email?";
+// viewer, mock fixture, extra query, whether the viewer may pick while the card is open
+const VIEWERS: [string, string, string, boolean][] = [
+  ["decider", "decider", "", true],
+  ["weigher", "weigher", "", true],
+  ["reader", "reader", "", false],
+  ["asker", "asker", "", false],
+  ["guest", "weigher", "&role=guest", true],
 ];
 
-for (const [viewer, fixture, extra] of VIEWERS)
+// Who picked what on the seeded card (packages/shared/src/mocks/comments.ts, seedBarsAs).
+const SEEDED = {
+  a: ["Picked by Sam Rivera, Priya Nair, Lee Park", 3],
+  b: ["Picked by Dana Ortiz (guest)", 1],
+} as const;
+
+const row = (card: Locator, id: string) =>
+  card
+    .locator("li")
+    .filter({ has: card.page().locator(`[data-option="${id}"]`) });
+
+/** Exactly `count` faces, each on screen, with the picker names under that option (none when empty). */
+async function expectFaces(
+  card: Locator,
+  id: string,
+  count: number,
+  names?: string,
+) {
+  const faces = row(card, id).locator("[data-option-faces] [data-avatar]");
+  await expect(faces).toHaveCount(count);
+  for (let i = 0; i < count; i++) await expect(faces.nth(i)).toBeVisible();
+  const strip = row(card, id).locator("[data-option-faces]");
+  if (count === 0) return expect(strip).toHaveCount(0);
+  await expect(strip).toBeVisible();
+  await expect(strip.locator(".sr-only")).toHaveText(names ?? "");
+}
+
+/** The mock's geometry: 18px faces, 4px apart, 6px under the painted bar (not the bar-plus-count box). */
+async function expectFaceGeometry(card: Locator, id: string) {
+  const faces = row(card, id).locator("[data-option-faces] [data-avatar]");
+  const b0 = (await faces.nth(0).boundingBox())!;
+  const b1 = (await faces.nth(1).boundingBox())!;
+  expect(Math.round(b0.width)).toBe(18);
+  expect(Math.round(b0.height)).toBe(18);
+  expect(Math.round(b1.x - (b0.x + b0.width))).toBe(4);
+  const bar = (await row(card, id)
+    .locator("[data-option-meter]")
+    .boundingBox())!;
+  expect(Math.round(b0.y - (bar.y + bar.height))).toBe(6);
+}
+
+async function expectSeededFaces(card: Locator) {
+  await expectFaceGeometry(card, "a");
+  await expectFaces(card, "a", SEEDED.a[1], SEEDED.a[0]);
+  await expectFaces(card, "b", SEEDED.b[1], SEEDED.b[0]);
+  await expectFaces(card, "c", 0);
+}
+
+async function expectOptionsUsable(card: Locator, usable: boolean) {
+  for (const id of ["a", "b", "c"]) {
+    const control = card.locator(`[data-option="${id}"]`);
+    if (usable) await expect(control).toBeEnabled();
+    else await expect(control).toBeDisabled();
+  }
+}
+
+for (const [viewer, fixture, extra, mayPick] of VIEWERS)
   for (const state of ["open", "decided"])
     for (const w of [1280, 390])
       for (const theme of ["light", "dark"] as const)
@@ -24,51 +83,37 @@ for (const [viewer, fixture, extra] of VIEWERS)
             `/a/Cd5fGhJkLm6nPqRs?mock=deciders&barsas=${fixture}-${state}${extra}${w >= 600 ? "&panel=open&tab=comments" : ""}`,
           );
           if (w < 600)
-            await page.getByRole("button", { name: /^Comments/ }).click();
+            await page
+              .getByRole("button", { name: /asks? for you$|comments/i })
+              .first()
+              .click();
           const card = page
             .locator("[data-comment]")
-            .filter({ hasText: "What do we call the weekly email?" });
-          await expect(card.first()).toBeVisible();
-          const read = () =>
-            card.first().evaluate((el) => ({
-              faces: [...el.querySelectorAll("li")].map((li) => ({
-                opt: li
-                  .querySelector("[data-option]")
-                  ?.getAttribute("data-option"),
-                faces: li.querySelectorAll("[data-option-faces] [data-avatar]")
-                  .length,
-                bar: !!li.querySelector("[data-option-bar]"),
-              })),
-              buttons: [...el.querySelectorAll("button")].map((b) =>
-                (b.textContent ?? "").trim().slice(0, 40),
-              ),
-              text: (el as HTMLElement).innerText
-                .replace(/\n+/g, " | ")
-                .slice(0, 700),
-            }));
+            .filter({ hasText: QUESTION })
+            .first();
+          await expect(card).toBeVisible();
           const snap = async (key: string) => {
-            const facts = await read();
             if (!OUT) return;
             mkdirSync(OUT, { recursive: true });
-            await card
-              .first()
-              .screenshot({ path: `${OUT}/product-${key}.png` });
-            appendFileSync(
-              `${OUT}/facts.jsonl`,
-              `${JSON.stringify({ key, ...facts })}\n`,
-            );
+            await card.screenshot({ path: `${OUT}/product-${key}.png` });
           };
-          const key = `${viewer}-${state}-${w}-${theme}`;
-          await snap(key);
-          if (state === "decided") {
+          if (state === "open") {
+            await expectSeededFaces(card);
+            await expectOptionsUsable(card, mayPick);
+            await snap(`${viewer}-${state}-${w}-${theme}`);
+          } else {
             // The options sit folded behind "Show" on a decided card: open them to see the faces.
-            await card.first().getByRole("button", { name: /Show/ }).click();
+            await card.getByRole("button", { name: /Show/ }).click();
+            await expectSeededFaces(card);
+            // A decided card takes no more picks, whoever looks.
+            await expectOptionsUsable(card, false);
             await snap(`${viewer}-decidedshown-${w}-${theme}`);
           }
         });
 
-// Interactions: what a click on an option does for each viewer, and whether the faces follow.
-for (const [viewer, fixture, extra] of VIEWERS)
+// Interactions: a viewer who may pick gets their own face under the option they click, and nothing else moves.
+for (const [viewer, fixture, extra, mayPick] of VIEWERS) {
+  if (viewer === "decider") continue; // the decider's click decides the card: it has its own specs
   test(`${viewer} clicks an option`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1800 });
     await page.goto(
@@ -76,28 +121,30 @@ for (const [viewer, fixture, extra] of VIEWERS)
     );
     const card = page
       .locator("[data-comment]")
-      .filter({ hasText: "What do we call the weekly email?" })
+      .filter({ hasText: QUESTION })
       .first();
     await expect(card).toBeVisible();
-    const opt = card.locator('[data-option="c"]');
-    const disabled = await opt.evaluate((el) => {
-      const b = el.closest("button") ?? el.querySelector("button");
-      return b ? (b as HTMLButtonElement).disabled : "no-button";
-    });
-    const faces = (id: string) =>
-      card
-        .locator("li")
-        .filter({ has: page.locator(`[data-option="${id}"]`) })
-        .locator("[data-option-faces] [data-avatar]")
-        .count();
-    const before = await faces("c");
-    await opt.click({ force: true, timeout: 3000 }).catch(() => {});
-    const after = await faces("c");
-    const foot = await card.innerText();
-    if (OUT)
-      appendFileSync(
-        `${OUT}/interactions.jsonl`,
-        `${JSON.stringify({ viewer, disabled, before, after, buttonsAfter: foot.replace(/\n+/g, " | ").slice(-260) })}\n`,
-      );
-    expect(true).toBe(true);
+    await expectSeededFaces(card);
+    const empty = card.locator('[data-option="c"]');
+    if (!mayPick) {
+      await expect(empty).toBeDisabled();
+      // Nothing to click: the faces and names stay as they were.
+      await expectSeededFaces(card);
+      return;
+    }
+    await expect(empty).toBeEnabled();
+    await empty.click();
+    // The empty option gains the viewer's face and name; the other two do not move.
+    await expect(
+      row(card, "c").locator("[data-option-faces] [data-avatar]"),
+    ).toHaveCount(1);
+    await expectFaces(card, "c", 1, `Picked by ${PICKER[viewer]}`);
+    await expectFaces(card, "a", SEEDED.a[1], SEEDED.a[0]);
+    await expectFaces(card, "b", SEEDED.b[1], SEEDED.b[0]);
   });
+}
+
+const PICKER: Record<string, string> = {
+  weigher: "Ada Lovelace",
+  guest: "Ada Lovelace",
+};
