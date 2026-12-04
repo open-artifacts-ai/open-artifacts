@@ -76,6 +76,7 @@ export function SearchBox() {
                 owner: previous.owner,
                 owners: previous.owners,
                 format: previous.format,
+                formats: previous.formats,
                 updatedSince: previous.updatedSince,
                 updatedBefore: previous.updatedBefore,
                 agent: previous.agent,

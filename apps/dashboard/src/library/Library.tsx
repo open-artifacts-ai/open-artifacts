@@ -201,6 +201,7 @@ export function Library({ scope }: { scope: Scope }) {
     updatedBefore: s.updatedBefore,
     madeByAgent: s.madeByAgent,
     format: s.format,
+    formats: s.formats,
     agent,
     agentVia,
     space: space?.id,
@@ -267,6 +268,7 @@ export function Library({ scope }: { scope: Scope }) {
       s.updatedBefore ||
       s.madeByAgent ||
       s.format ||
+      s.formats ||
       agent ||
       agentVia ||
       filter ||
@@ -328,6 +330,29 @@ export function Library({ scope }: { scope: Scope }) {
 
   const results = (
     <>
+      <SearchFilters
+        value={{
+          ...s,
+          scope: scope === "shared" ? scope : undefined,
+          space: space?.id,
+        }}
+        guest={guest}
+        count={items.length}
+        more={q.hasNextPage}
+        extraFilters={!!(audience || filter)}
+        change={(patch) => {
+          const next =
+            "scope" in patch
+              ? patch.scope === "shared"
+                ? "shared"
+                : "all"
+              : scope;
+          go(PATH[next], { ...s, ...patch, scope: undefined });
+        }}
+        clear={() =>
+          go(PATH[scope === "shared" ? "all" : scope], { view: s.view })
+        }
+      />
       {showDocsNote &&
         (docs === "needs_paid" ? (
           <DocsGate gateRef={gate.ref} />
@@ -356,29 +381,6 @@ export function Library({ scope }: { scope: Scope }) {
           onChange={(next) => set({ audience: next })}
         />
       )}
-      <SearchFilters
-        value={{
-          ...s,
-          scope: scope === "shared" ? scope : undefined,
-          space: space?.id,
-        }}
-        guest={guest}
-        count={items.length}
-        more={q.hasNextPage}
-        extraFilters={!!(audience || filter)}
-        change={(patch) => {
-          const next =
-            "scope" in patch
-              ? patch.scope === "shared"
-                ? "shared"
-                : "all"
-              : scope;
-          go(PATH[next], { ...s, ...patch, scope: undefined });
-        }}
-        clear={() =>
-          go(PATH[scope === "shared" ? "all" : scope], { view: s.view })
-        }
-      />
       <Filters
         outsider={guest}
         agent={agent}

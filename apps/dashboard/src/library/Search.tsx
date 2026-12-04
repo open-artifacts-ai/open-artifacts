@@ -55,13 +55,44 @@ export function SearchPage() {
           <Skeleton className="h-10" />
         </div>
       )}
-      {r.isSuccess && items.length === 0 && (
-        <Empty
-          icon={<SearchIcon />}
-          title={q ? `No results for “${q}”` : "No results"}
-          description="Try changing your filters or search words."
-        />
-      )}
+      {r.isSuccess &&
+        items.length === 0 &&
+        (hasSearchCriteria({
+          ...raw,
+          q: "",
+          sort: undefined,
+          spaceId: raw.space,
+        }) ? (
+          <div className="sf-empty">
+            <b>{q ? `No results for “${q}”` : "No results"}</b>Nothing matches
+            with these filters.
+            <div>
+              <button type="button" onClick={() => set({ q, sort: raw.sort })}>
+                Clear filters
+              </button>
+              {(raw.updatedSince || raw.updatedBefore) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    set({
+                      ...raw,
+                      updatedSince: undefined,
+                      updatedBefore: undefined,
+                    })
+                  }
+                >
+                  Search all time
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <Empty
+            icon={<SearchIcon />}
+            title={q ? `No results for “${q}”` : "No results"}
+            description="Try changing your filters or search words."
+          />
+        ))}
       {r.isSuccess && items.length > 0 && (
         <p
           className="text-[length:var(--oa-text-sm)] text-muted-foreground"
