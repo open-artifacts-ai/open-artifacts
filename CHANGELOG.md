@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.342.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.342.0...v0.342.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** tell the person when the agent has not read their message ([#3822](https://github.com/open-artifacts-ai/open-artifacts/issues/3822)) ([#3864](https://github.com/open-artifacts-ai/open-artifacts/issues/3864)) ([7b8cddd](https://github.com/open-artifacts-ai/open-artifacts/commit/7b8cdddf4ae25e53d13e74e1baea71d2353a4810))
+
 ## [0.342.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.2...v0.342.0) (2026-12-04)
 
 
