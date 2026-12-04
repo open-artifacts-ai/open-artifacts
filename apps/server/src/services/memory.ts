@@ -22,6 +22,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import { sealedRaw } from "../auth/sealed.js";
 import { planError, refuseViewOnly } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -128,6 +129,7 @@ export async function projectFolder(
   userId: string,
   key: ProjectKey,
 ): Promise<{ folderId: string; name: string } | null> {
+  // page-read-ok: not-page-data the caller's own project-to-folder map and the folder's name; no page row or words
   return await env.DB.prepare(
     `select mp.folder_id as folderId, f.name as name
        from memory_projects mp join folders f on f.id = mp.folder_id
@@ -221,6 +223,7 @@ async function scopeItems(
   userId: string,
   folderId: string,
 ): Promise<ScopeItem[]> {
+  // page-read-ok: own-rows memory's own scope: the caller's personal space (a.space_id = the user id) and one of their own sealed folders
   const { results } = await env.DB.prepare(
     `select a.id as id, a.current_version as version, a.title as title,
             coalesce(a.description, '') as summary,
@@ -244,8 +247,8 @@ async function memoryItem(
 ): Promise<{ id: string; folderId: string; version: number } | null> {
   return await env.DB.prepare(
     `select a.id as id, a.folder_id as folderId, a.current_version as version
-       from artifacts a join folders f on f.id = a.folder_id
-      where a.id = ?1 and a.space_id = ?2 and f.kind = 'sealed' and a.deleted_at is null`,
+       from artifacts a
+      where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")} and a.deleted_at is null`,
   )
     .bind(id, userId)
     .first<{ id: string; folderId: string; version: number }>();
@@ -261,6 +264,7 @@ async function closeMatches(
 ): Promise<MemoryCloseMatch[]> {
   const q = closeMatchQuery(title, summary);
   if (!q) return [];
+  // page-read-ok: own-rows memory's own scope: the caller's personal space and one of their own sealed folders
   const { results } = await env.DB.prepare(
     `select a.id as id, a.current_version as version, a.title as title,
             coalesce(a.description, '') as summary
@@ -284,6 +288,7 @@ async function readBody(env: Env, manifest: string): Promise<string> {
   // A version without memory.md, or whose file is gone, is damaged storage,
   // not an empty rule: say so rather than invite a merge against "".
   if (!entry) throw integrity(`a saved item has no ${MEMORY_FILE}`);
+  // page-read-ok: own-rows the stored text of an item whose manifest came from the caller's own scope read
   const obj = await env.FILES.get(entry.key);
   if (!obj) throw integrity(`the stored text of a saved item is missing`);
   return await obj.text();
@@ -322,8 +327,8 @@ export async function loadMemory(
       }));
     const last = await env.DB.prepare(
       `select max(max(a.updated_at, coalesce(a.deleted_at, 0))) as n
-         from artifacts a join folders f on f.id = a.folder_id
-        where a.space_id = ?1 and f.kind = 'sealed'`,
+         from artifacts a
+        where a.space_id = ?1 and ${sealedRaw("a")}`,
     )
       .bind(user.id)
       .first<{ n: number | null }>();

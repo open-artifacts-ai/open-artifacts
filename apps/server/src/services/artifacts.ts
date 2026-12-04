@@ -2973,9 +2973,9 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
-    // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
     let r: D1Result | undefined;
     try {
+      // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
       [r] = await env.DB.batch([
         env.DB.prepare(
           `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?

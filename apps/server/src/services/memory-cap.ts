@@ -1,3 +1,4 @@
+import { sealedRaw } from "../auth/sealed.js";
 import { ApiError } from "../http/errors.js";
 
 /**
@@ -28,14 +29,15 @@ export const scopeCapStatements = (
   db: D1Database,
   artifactId: string,
 ): [D1PreparedStatement, D1PreparedStatement] => {
-  const sealedFolder = `(select a.folder_id from artifacts a join folders f on f.id = a.folder_id
-      where a.id = ?1 and f.kind = 'sealed')`;
+  const sealedFolder = `(select a.folder_id from artifacts a
+      where a.id = ?1 and ${sealedRaw("a")})`;
+  // page-read-ok: writer the scope's byte total, recomputed in the writing batch from the folder's own live rows; emits nothing
   return [
     db
       .prepare(
         `insert or ignore into memory_scopes (folder_id, bytes)
-         select a.folder_id, 0 from artifacts a join folders f on f.id = a.folder_id
-          where a.id = ?1 and f.kind = 'sealed'`,
+         select a.folder_id, 0 from artifacts a
+          where a.id = ?1 and ${sealedRaw("a")}`,
       )
       .bind(artifactId),
     db

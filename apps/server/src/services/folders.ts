@@ -974,8 +974,9 @@ export function sealedRoot(
   env: Env,
   spaceId: string,
 ): Promise<FolderRow | null> {
+  // page-read-ok: not-page-data one folder row of the owner's own space (the Memory root); names nothing of a page
   return env.DB.prepare(
-    `select ${COLS} from folders where space_id = ? and kind = 'sealed'
+    `select ${COLS} from folders where space_id = ? and ${sealedKindRaw("folders")}
        and parent_id is null and deleted_at is null`,
   )
     .bind(spaceId)
