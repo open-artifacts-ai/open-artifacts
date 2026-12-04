@@ -70,6 +70,31 @@ const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
     and (u.id is null or (u.role = 'guest' and u.status = 'active'))`;
 
 /**
+ * ABOVE_VIEWER_GRANTS for one owner's pages, as a derived table
+ * `guest_share(artifact_id, email, created_at)` that starts from the owner's
+ * live artifacts (the owner index) and walks to the rows by key (CROSS JOIN pins that order): the page's
+ * own `shares` rows above viewer, and the Editor `email` rows on the live
+ * folders above each page (the closure by primary key, the rows by the unique
+ * key). It never reads another owner's pages. A pair can come twice (page and
+ * folder, or two folders): the caller groups it.
+ */
+const ownerGrants = (ownerId: string) => sql`(
+  select s.artifact_id as artifact_id, s.email as email, s.created_at as created_at
+    from artifacts a
+    join shares s on s.artifact_id = a.id and s.role <> 'viewer'
+    where a.owner_id = ${ownerId} and a.deleted_at is null
+  union all
+  select a.id, sr.grantee_id, sr.created_at
+    from artifacts a
+    cross join folder_paths fp on fp.folder_id = a.folder_id
+    cross join folders f on f.id = fp.ancestor_id and f.deleted_at is null and f.space_id = a.space_id
+    cross join folders pf on pf.id = fp.folder_id and pf.deleted_at is null and pf.space_id = f.space_id
+    cross join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = f.id
+      and sr.grantee_kind = 'email' and sr.role = 'editor'
+    where a.owner_id = ${ownerId} and a.deleted_at is null and a.folder_id is not null
+  ) as guest_share`;
+
+/**
  * The caller's own artifacts, where they can still read the share list: a
  * row names a guest, so it follows GET R.shares, not owner_id alone (someone
  * removed from or demoted in a shared space keeps owner_id). readsSharesSql
@@ -77,43 +102,49 @@ const GUEST_SHARE = `from ${ABOVE_VIEWER_GRANTS} s
  * says more.
  */
 // The conditions must stay GUEST_SHARE's, or the summary and this list differ.
-function myGuestShares(env: Env, user: Member, limit: number) {
+export function myGuestShares(env: Env, user: Member, limit: number) {
   const guest = {
     artifactId: sql`guest_share.artifact_id`,
     email: sql`guest_share.email`,
     createdAt: sql`guest_share.created_at`,
   };
   const email = normalizeEmail(user.email);
-  return getDb(env)
-    .select({
-      artifactId: sql<string>`${guest.artifactId}`,
-      title: artifacts.title,
-      guestEmail: sql<string>`${guest.email}`,
-    })
-    .from(sql`${sql.raw(ABOVE_VIEWER_GRANTS)} as guest_share`)
-    .innerJoin(artifacts, sql`${artifacts.id} = ${guest.artifactId}`)
-    .innerJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(
-      shares,
-      and(
-        eq(shares.artifactId, artifacts.id),
-        email ? eq(shares.email, email) : sql`0`,
-      ),
-    )
-    .leftJoin(users, sql`${users.email} = ${guest.email}`)
-    .where(
-      and(
-        eq(artifacts.ownerId, user.id),
-        isNull(artifacts.deletedAt),
-        or(
-          isNull(users.id),
-          and(eq(users.role, "guest"), eq(users.status, "active")),
+  return (
+    getDb(env)
+      .select({
+        artifactId: sql<string>`${guest.artifactId}`,
+        title: artifacts.title,
+        guestEmail: sql<string>`${guest.email}`,
+      })
+      .from(ownerGrants(user.id))
+      .innerJoin(artifacts, sql`${artifacts.id} = ${guest.artifactId}`)
+      .innerJoin(spaces, eq(spaces.id, artifacts.spaceId))
+      .leftJoin(
+        shares,
+        and(
+          eq(shares.artifactId, artifacts.id),
+          email ? eq(shares.email, email) : sql`0`,
         ),
-        readsSharesSql(user),
-      ),
-    )
-    .orderBy(sql`${guest.createdAt} desc`, guest.artifactId, guest.email)
-    .limit(limit);
+      )
+      .leftJoin(users, sql`${users.email} = ${guest.email}`)
+      .where(
+        and(
+          eq(artifacts.ownerId, user.id),
+          isNull(artifacts.deletedAt),
+          or(
+            isNull(users.id),
+            and(eq(users.role, "guest"), eq(users.status, "active")),
+          ),
+          readsSharesSql(user),
+        ),
+      )
+      // A pair held on the page and on a folder (or on two folders) is one row,
+      // with the newest time: ABOVE_VIEWER_GRANTS' own grouping, over this
+      // owner's few pairs only.
+      .groupBy(guest.artifactId, guest.email)
+      .orderBy(sql`max(${guest.createdAt}) desc`, guest.artifactId, guest.email)
+      .limit(limit)
+  );
 }
 
 const SUMMARY_COUNTS = `select count(*) as shares, count(distinct a.owner_id) as owners

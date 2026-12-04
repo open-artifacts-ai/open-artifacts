@@ -12,9 +12,12 @@ import { describe, expect, it } from "vitest";
 
 const SRC = join(import.meta.dirname, "../../src");
 
-/** `from shares`, `join shares`, drizzle `.from(shares)` and `.leftJoin(shares, ...)`. */
+/**
+ * `from shares`, `join shares`, the drizzle interpolations `from ${shares}` and
+ * `join ${shares}`, `.from(shares)` and `.leftJoin/.innerJoin/.rightJoin/.fullJoin(shares, ...)`.
+ */
 const READ =
-  /(?:\b(?:from|join)\s+shares\b|\.from\(shares\)|\.(?:left|inner)Join\(\s*shares\s*,)/gi;
+  /(?:\b(?:from|join)\s+(?:\$\{\s*)?shares\b|\.from\(shares\)|\.(?:left|inner|right|full)Join\(\s*shares\s*,)/gi;
 
 type Site = { file: string; contains: string; reason: string };
 const ALLOWED: readonly Site[] = [
@@ -29,6 +32,12 @@ const ALLOWED: readonly Site[] = [
     contains: ".leftJoin(",
     reason:
       "accessQuery joins the caller's own page row; folder rows come in through mergedShareRoleSql",
+  },
+  {
+    file: "auth/authz.ts",
+    contains: "from ${shares}",
+    reason:
+      "sharedIds: the page-row half of the list filter; folderSharedIdsSql sits beside it for the folder rows",
   },
   {
     file: "services/artifacts.ts",
@@ -59,6 +68,12 @@ const ALLOWED: readonly Site[] = [
     contains: ".leftJoin(",
     reason:
       "the guest's own page shares; folder rows come through ABOVE_VIEWER_GRANTS",
+  },
+  {
+    file: "services/notices.ts",
+    contains: "join shares s on s.artifact_id = a.id and s.role <> 'viewer'",
+    reason:
+      "ownerGrants: the page-row half of the owner's guest-share list; its union branch reads the folder rows",
   },
   {
     file: "services/search.ts",
@@ -191,6 +206,17 @@ describe("reads of the shares table", () => {
         !ALLOWED.some((a) => a.file === f.file && f.line.includes(a.contains)),
     );
     expect(stray).toEqual([]);
+  });
+
+  it("reports a drizzle interpolation and every join flavor (the pattern itself works)", () => {
+    const hits = (src: string) => [...src.matchAll(READ)].length;
+    expect(hits("sql`x in (select a from ${shares} where b)`")).toBe(1);
+    expect(hits("sql`select 1 from ${ shares } s`")).toBe(1);
+    expect(hits("sql`x join ${shares} s on s.a = a.id`")).toBe(1);
+    for (const j of ["left", "inner", "right", "full"])
+      expect(hits(`db.select().from(t).${j}Join(shares, eq(a, b))`)).toBe(1);
+    expect(hits("select 1 from shares_other")).toBe(0);
+    expect(hits("select 1 from share_rows")).toBe(0);
   });
 
   it("finds the sites it guards (the scan itself works)", () => {
