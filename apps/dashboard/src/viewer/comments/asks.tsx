@@ -1863,11 +1863,15 @@ export function AskBlock({
             />
           )}
           {weighing && myPick && !answer.isPending && (
-            <p className={TXT} data-ask-answer="">
-              Your view is in.
+            <p
+              className={`${TXT} flex flex-wrap items-center gap-2`}
+              data-ask-answer=""
+            >
+              <span>
+                Your view is in.{decider ? ` ${decider.name} decides.` : ""}
+              </span>
               {canAnswer && locked && (
                 <>
-                  {" · "}
                   <Button
                     size="xs"
                     variant="link"
