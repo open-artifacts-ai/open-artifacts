@@ -58,6 +58,8 @@ export type AppVariables = {
   sessionIat?: number | null;
   /** A Google session's forced re-authentication time (ms, P3 T18); null otherwise. */
   sessionAuthAt?: number | null;
+  /** A link-only cookie session's provider generation (SessionPayload.g); null otherwise. */
+  sessionGeneration?: string | null;
   /** A cookie session's verified Google token hd (SessionPayload.h): the proof of a domain, never access; null otherwise (#2520). */
   sessionHd?: string | null;
   /** The user's session_epoch, read with the user row (content-url binds it, P3 T11); null when anonymous. */
@@ -263,6 +265,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   c.set("sessionExp", null);
   c.set("sessionIat", null);
   c.set("sessionAuthAt", null);
+  c.set("sessionGeneration", null);
   c.set("sessionHd", null);
   c.set("sessionEpoch", null);
   // Embed mode: anonymous regardless of cookie or Bearer (a downgrade only).
@@ -327,6 +330,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       c.set("sessionExp", s.exp);
       c.set("sessionIat", s.iat);
       c.set("sessionAuthAt", s.a ?? null);
+      c.set("sessionGeneration", s.g ?? null);
       c.set("sessionHd", s.h ?? null);
       c.set("sessionEpoch", row.sessionEpoch);
     }
@@ -495,6 +499,7 @@ function setCookieUser(c: Context<AppEnv>, s: Session, row: UserWithEpoch) {
   c.set("sessionExp", s.exp);
   c.set("sessionIat", s.iat);
   c.set("sessionAuthAt", s.a ?? null);
+  c.set("sessionGeneration", s.g ?? null);
   c.set("sessionHd", s.h ?? null);
   c.set("sessionEpoch", row.sessionEpoch);
 }
@@ -509,6 +514,8 @@ export const CSRF_HEADER = "X-OA-Request";
  */
 const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/me$/],
+  // #3087 slice 7: removing one's own sign-in method (guests and capped callers keep managing their own account).
+  ["DELETE", /^\/api\/v1\/me\/sign-in-methods\/[^/]+$/],
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/data\/[^/]+\/query$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],

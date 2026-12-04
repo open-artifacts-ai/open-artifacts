@@ -814,6 +814,33 @@ describe("held on every path, and read nowhere (#2577)", () => {
     expect(viaSession).toContain("rest secret");
   });
 
+  it("a held ask carries no decider reason to the receiver's agent (#3801)", async () => {
+    const s = await setup();
+    await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "ask",
+        ask: {
+          question: "q?",
+          options: [
+            { id: "a", label: "yes" },
+            { id: "b", label: "no" },
+          ],
+          to: [{ key: s.claude }],
+          decider: { key: owner.userId, reason: "secret reason words" },
+        },
+      },
+      { moderator: true },
+    );
+    const seen = (await listAs(s.id, asAgent(owner)))[0]?.comments[0];
+    expect(seen?.ask?.chosenReason).toBeUndefined();
+    expect(JSON.stringify(seen)).not.toContain("secret reason words");
+  });
+
   it("an ask held for the receiver is masked in its question and options, and out of the asks index until allowed", async () => {
     const s = await setup();
     const t = await addThread(
@@ -1446,6 +1473,54 @@ describe("review fixes (#2577, OA Axe W)", () => {
         { canDecide: true, guest: false },
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("a decided ask held for the receiver's agent shows no answer and no delivery", async () => {
+    const s = await setup();
+    const t = await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "Which?",
+        ask: {
+          question: "Which export?",
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+          to: [{ key: s.claude }],
+        },
+      },
+      { moderator: true },
+    );
+    const cid = t.comments[0]?.id as string;
+    await answerAsk(
+      E,
+      s.id,
+      t.id,
+      cid,
+      typed(owner),
+      view(owner),
+      "a",
+      undefined,
+      { interactive: true },
+      { canDecide: true, guest: false },
+    );
+    const key = "answer@2026-12-04T00:00:00.000Z";
+    const stub = runtimeStub(E, s.id);
+    await stub.commentsAnswerNotice({ commentId: cid, threadId: t.id, key });
+    await stub.commentsTargetSettle({
+      commentId: cid,
+      kind: "answer",
+      key,
+      state: "delivered",
+    });
+    const masked = (await listAs(s.id, asAgent(owner)))[0]?.comments[0]?.ask;
+    expect(masked?.answer).toBeUndefined();
+    expect(masked?.answerDelivery).toBeUndefined();
   });
 
   it("a receiver slot taken for an allow that delivered nothing is given back", async () => {

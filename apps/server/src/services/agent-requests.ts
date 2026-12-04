@@ -25,6 +25,8 @@ import {
   callerOf,
   capOfCaller,
   meetsLevel,
+  readableTitles,
+  roleRankQuery,
 } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
@@ -296,6 +298,15 @@ export async function listListens(
     .bind(ownerId, now)
     .all<ListenRow>();
   const entries: ListenEntry[] = [];
+  const ownerUser = await getUser(env, ownerId);
+  const owner: Caller | null = ownerUser ? callerOf(ownerUser) : null;
+  const titles = owner
+    ? await readableTitles(
+        env,
+        owner,
+        results.flatMap((r) => (r.artifact_id ? [r.artifact_id] : [])),
+      )
+    : new Map<string, string>();
   for (const r of results) {
     // The held list's form: the name, else the email's local part, else "Someone".
     const m = await stmt(
@@ -310,16 +321,15 @@ export async function listListens(
         email: string;
       }>();
     if (!m) continue;
-    const art = r.artifact_id
-      ? await stmt(env.DB, "select id, title from artifacts where id = ?1")
-          .bind(r.artifact_id)
-          .first<{ id: string; title: string }>()
-      : null;
-    const sp = r.space_id
-      ? await stmt(env.DB, "select id, name from spaces where id = ?1")
-          .bind(r.space_id)
-          .first<{ id: string; name: string }>()
-      : null;
+    // The page and the space show their current names only while the entry's
+    // owner can read the page, and holds a role in the space, right now (#3892);
+    // otherwise null, and the entry stays.
+    const title = r.artifact_id ? titles.get(r.artifact_id) : undefined;
+    const art =
+      r.artifact_id && title !== undefined
+        ? { id: r.artifact_id, title }
+        : null;
+    const sp = r.space_id ? await spaceNamed(env, owner, r.space_id) : null;
     entries.push({
       id: r.id,
       member: {
@@ -334,6 +344,22 @@ export async function listListens(
     });
   }
   return { entries };
+}
+
+/** A shared space's name, for a caller who holds a role in it now (else null). */
+async function spaceNamed(
+  env: Env,
+  who: Caller | null,
+  spaceId: string,
+): Promise<{ id: string; name: string } | null> {
+  if (!who) return null;
+  const rank = roleRankQuery(env, who, spaceId);
+  return stmt(
+    env.DB,
+    `select s.id as id, s.name as name from spaces s where s.id = ? and ${rank.sql} > 0`,
+  )
+    .bind(spaceId, ...rank.params)
+    .first<{ id: string; name: string }>();
 }
 
 const NO_LISTEN = "No such entry";

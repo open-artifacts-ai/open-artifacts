@@ -107,6 +107,7 @@ import { audit, userActor } from "./audit.js";
 import {
   chatAgentName,
   deliverUnanswered,
+  pageChatOn,
   resolveChatBinding,
 } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
@@ -971,7 +972,10 @@ export function toSummary(
     comments: a.comments === 1,
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
     // #3624: the page's own chat setting, else its comments setting.
-    chat: a.chat === null ? a.comments === 1 : a.chat === 1,
+    // #3910: always false while the install has page chat off; the stored
+    // column is untouched.
+    chat:
+      pageChatOn(env) && (a.chat === null ? a.comments === 1 : a.chat === 1),
   };
 }
 
@@ -1348,6 +1352,7 @@ export async function getSummary(
       .where(eq(spaces.id, r.artifact.spaceId ?? ""))
       .limit(1);
     decorated = withSpace(
+      env,
       caller,
       out,
       r.level,
@@ -1439,12 +1444,14 @@ function mayWriteComments(
  * visitor or a guest: guests read the chat but never write in it.
  */
 function canChat(
+  env: Env,
   caller: Caller,
   level: AccessLevel,
   out: Pick<ArtifactSummary, "visibility">,
   shareRole: ShareRole | null,
   spaceRank: number,
 ): boolean {
+  if (!pageChatOn(env)) return false;
   if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
   return mayWriteComments(caller, level, out.visibility, shareRole, spaceRank);
 }
@@ -1487,6 +1494,7 @@ export const decorates = (env: Env, caller: Caller): boolean =>
  * `space`, so its name and id never leak. Call only when `decorates`.
  */
 export function withSpace<T extends ArtifactSummary>(
+  env: Env,
   caller: Caller,
   out: T,
   level: AccessLevel,
@@ -1508,7 +1516,7 @@ export function withSpace<T extends ArtifactSummary>(
     dataWriters: out.dataWriters,
   });
   out.can.comment = canComment(caller, level, out, shareRole, sp?.rank ?? 0);
-  out.can.chat = canChat(caller, level, out, shareRole, sp?.rank ?? 0);
+  out.can.chat = canChat(env, caller, level, out, shareRole, sp?.rank ?? 0);
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0));
 }
@@ -1546,6 +1554,7 @@ function sharingFree<T extends ArtifactSummary>(
  * No `space`.
  */
 export function withCan<T extends ArtifactSummary>(
+  env: Env,
   caller: Caller,
   out: T,
   level: AccessLevel,
@@ -1561,7 +1570,7 @@ export function withCan<T extends ArtifactSummary>(
     move: false,
     transfer: false,
     comment: canComment(caller, level, out, shareRole, spaceRank),
-    chat: canChat(caller, level, out, shareRole, spaceRank),
+    chat: canChat(env, caller, level, out, shareRole, spaceRank),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true));
@@ -1585,12 +1594,12 @@ export function decorate<T extends ArtifactSummary>(
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
     // cannot comment (the viewer gates on can.comment); otherwise no `can`.
     if (out.comments !== false && out.commenters === "signed-in")
-      return withCan(caller, out, level);
+      return withCan(env, caller, out, level);
     return out;
   }
   return decorates(env, caller)
-    ? withSpace(caller, out, level, spaceId, sp, shareRole)
-    : withCan(caller, out, level, shareRole, spaceRank);
+    ? withSpace(env, caller, out, level, spaceId, sp, shareRole)
+    : withCan(env, caller, out, level, shareRole, spaceRank);
 }
 
 // --------------------------------------------------------------------- list

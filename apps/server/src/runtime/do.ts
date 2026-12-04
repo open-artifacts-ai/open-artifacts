@@ -101,6 +101,7 @@ import {
   PICKS_PER_PERSON_MAX,
   participantsOf,
   pickCount,
+  recordAnswerNotice,
   recordReplyTargets,
   refundAskerIfAllGone,
   refundEmail,
@@ -690,6 +691,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "decider")
       )
         sql.exec("alter table comment_asks add column decider text");
+      // #3801: comment_asks.chosen_reason (additive), for DOs created before it.
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_asks')",
+          )
+          .toArray()
+          .some((c) => c.name === "chosen_reason")
+      )
+        sql.exec("alter table comment_asks add column chosen_reason text");
       // #2381 S2: comment_ask_picks.decision (made as the decider), for DOs created before it.
       // Backfill: a pick by the person who decides (the named decider, else the asker) was a decision.
       if (
@@ -761,6 +772,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "withdrawn")
       )
         sql.exec("alter table comment_asks add column withdrawn text");
+      // #3798: comment_asks.signoff_action, for DOs created before it.
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_asks')",
+          )
+          .toArray()
+          .some((c) => c.name === "signoff_action")
+      )
+        sql.exec("alter table comment_asks add column signoff_action text");
       if (!pcols.some((c) => c.name === "removed"))
         sql.exec(
           "alter table comment_participants add column removed integer not null default 0",
@@ -3049,10 +3070,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
     });
   }
 
+  /**
+   * #3797: the decision notice to the asking agent is about to be sent: this
+   * decision's row starts queued and any older decision's row goes, so a new
+   * decision never keeps an earlier one's delivery.
+   */
+  commentsAnswerNotice(a: {
+    commentId: string;
+    threadId: string;
+    key: string;
+  }): boolean {
+    this.ensureSchema();
+    const current = this.ctx.storage.transactionSync(() =>
+      recordAnswerNotice(this.sql, a.commentId, a.threadId, a.key),
+    );
+    this.broadcastComments();
+    return current;
+  }
+
   /** #1752: a daemon acked (delivered) or refused (gone) a notice: moves a still-queued target. */
   commentsTargetSettle(a: {
     commentId: string;
-    kind: "mention" | "asker" | "reply";
+    kind: "mention" | "asker" | "reply" | "answer";
     key: string;
     state: "delivered" | "gone";
   }): boolean {
@@ -3699,6 +3738,7 @@ type RpcMethods =
   | "commentsWithdraw"
   | "commentsTargetStates"
   | "commentsTargetSettle"
+  | "commentsAnswerNotice"
   | "commentsEmailClaim"
   | "commentsEmailRefund"
   | "commentsThreadReplyTake"
