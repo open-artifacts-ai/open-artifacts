@@ -151,7 +151,7 @@ export const SEAT_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/v1/members/:id/restore",
   "POST /api/v1/members/:id/erase",
   "POST /api/v1/members/:id/transfer",
-  "DELETE /api/v1/members/:id/identities/google",
+  "DELETE /api/v1/members/:id/identities/:provider",
   "PUT /api/v1/members/:id/restricted",
   "DELETE /api/v1/members/:id/restricted",
   // Directory: groups mapped to roles, restricted groups, sync, connect.
