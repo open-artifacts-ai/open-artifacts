@@ -588,10 +588,6 @@ export const AskInputSchema = z
         )
         .optional(),
     }).optional(),
-    /** #3801: `reason` belongs inside `decider`; a loose one is refused, not dropped. */
-    reason: z
-      .never({ message: "Put reason inside ask.decider: { key, reason }" })
-      .optional(),
     /**
      * #2323: the id of an earlier ask by the same asker that this one replaces
      * (on this artifact). #2511: or `{ artifactId, threadId, commentId }` for

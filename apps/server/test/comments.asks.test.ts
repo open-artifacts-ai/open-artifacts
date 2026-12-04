@@ -2949,10 +2949,6 @@ describe("why the decider was chosen (#3801)", () => {
       await expect(ask(s.id, [viewer.userId], extra)).rejects.toMatchObject({
         code: "bad_request",
       });
-    // `reason` has no place outside `decider`: refused, not dropped.
-    await expect(
-      ask(s.id, [viewer.userId], { reason: "loose" }),
-    ).rejects.toMatchObject({ code: "bad_request" });
     const ok = await ask(s.id, [viewer.userId], named("x".repeat(280)));
     expect(ok.comments[0]?.ask?.chosenReason).toHaveLength(280);
   });
