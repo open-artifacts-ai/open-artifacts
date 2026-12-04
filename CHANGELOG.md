@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.336.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.1...v0.336.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** a member who cannot write is not offered the message box ([#3825](https://github.com/open-artifacts-ai/open-artifacts/issues/3825)) ([#3860](https://github.com/open-artifacts-ai/open-artifacts/issues/3860)) ([20623e5](https://github.com/open-artifacts-ai/open-artifacts/commit/20623e54e6321556305edfd88ffc0451ddad9bc1))
+
 ## [0.336.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.0...v0.336.1) (2026-12-04)
 
 
