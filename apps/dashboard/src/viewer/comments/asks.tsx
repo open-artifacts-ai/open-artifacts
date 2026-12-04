@@ -214,7 +214,10 @@ export function SignoffRows({
               ) : pick?.optionId === "not_yet" ? (
                 <SignoffTag tone="warn">Not yet</SignoffTag>
               ) : (
-                <SignoffTag tone="quiet">Waiting</SignoffTag>
+                // Only the waiting card draws "Waiting"; the mock draws no pickless person in a split.
+                ask.signoffState === "waiting" && (
+                  <SignoffTag tone="quiet">Waiting</SignoffTag>
+                )
               )}
             </li>
           );
@@ -1527,7 +1530,11 @@ export function AskBlock({
           </div>
         )}
         {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
-        <small>Sign-off records readiness. Actions need a separate ask.</small>
+        {ask.signoffState !== "split" && (
+          <small>
+            Sign-off records readiness. Actions need a separate ask.
+          </small>
+        )}
       </section>
     );
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;

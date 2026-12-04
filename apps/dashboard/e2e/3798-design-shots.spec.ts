@@ -49,6 +49,9 @@ for (const width of [1280, 390]) {
           await expect(rows.nth(2)).toContainText("Waiting");
           await expect(card.locator("[data-signoff-reason]")).toHaveCount(0);
           await expect(card.locator("[data-signoff-undecided]")).toHaveCount(0);
+          await expect(card).toContainText(
+            "Sign-off records readiness. Actions need a separate ask.",
+          );
           await expect(
             card.getByRole("button", { name: "Ready" }),
           ).toBeVisible();
@@ -62,6 +65,8 @@ for (const width of [1280, 390]) {
             '"Check the approval email in Apple Mail."',
           );
           await expect(card).not.toContainText("—");
+          // The mock's split card ends at the "Not decided" line: no footnote.
+          await expect(card).not.toContainText("Sign-off records readiness");
           const undecided = card.locator("[data-signoff-undecided]");
           await expect(undecided).toContainText(
             /^Not decided\. It's decided when .+ changes to Ready\./,
