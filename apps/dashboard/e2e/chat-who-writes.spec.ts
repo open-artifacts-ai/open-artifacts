@@ -61,3 +61,16 @@ test("a refused Send reads as a sentence, not a bare Not found", async ({
     "You can't message this page's agent.",
   );
 });
+
+test("the mock refuses a Send from a viewer-share member", async ({ page }) => {
+  await openChat(page, GUIDE, "?mock=chat-seeded");
+  const status = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+    return res.status;
+  }, GUIDE);
+  expect(status).toBe(404);
+});
