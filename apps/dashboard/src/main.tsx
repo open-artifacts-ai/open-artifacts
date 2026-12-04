@@ -1126,6 +1126,14 @@ async function startMocks() {
         ...mainHandlers,
       ]),
     );
+  // ?viewers=1 (#3796 viewer matrix): one ask per viewer and state, read-only.
+  if (params.get("viewers") === "1")
+    extra.unshift(
+      ...(await import("./mockViewers")).viewersHandlers([
+        ...pics,
+        ...mainHandlers,
+      ]),
+    );
   // #2577 s2 (mock): teammates, memberId on shares, the first-setup question (&asked=1: already answered).
   if (agentAsksOn(params))
     extra.unshift(
