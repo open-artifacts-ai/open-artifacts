@@ -71,6 +71,8 @@ export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
 export const COMMENT_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const ASK_QUESTION_MAX = 1000;
 export const ASK_LABEL_MAX = 120;
+/** #3798: what a sign-off does not do, as a verb phrase ("open the waitlist"). 1 to 80 characters, one line. */
+export const ASK_SIGNOFF_ACTION_MAX = 80;
 export const ASK_DETAIL_MAX = 500;
 export const ASK_WHY_MAX = 500;
 export const ASK_OPTIONS_MIN = 2;
@@ -185,6 +187,8 @@ export const CommentAskSchema = z
     canReask: z.boolean().optional(),
     canSignOff: z.boolean().optional(),
     signoffState: z.enum(["waiting", "split", "ready"]).optional(),
+    /** #3798: on a sign-off only, what a Ready does not do ("open the waitlist"), set by the asker when posting. Absent: the generic sentence. */
+    signoffAction: z.string().optional(),
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
@@ -549,6 +553,14 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 export const AskInputSchema = z
   .object({
     shape: z.literal("signoff").optional(),
+    /** #3798: sign-off only. What a Ready does not do, a verb phrase that follows "It doesn't" ("open the waitlist"). Trimmed, 1 to 80 characters, one line. Set once, when the ask is posted. */
+    signoffAction: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ASK_SIGNOFF_ACTION_MAX)
+      .regex(/^[^\r\n\u2028\u2029]+$/, "signoffAction must be one line")
+      .optional(),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
     options: optionRules(AskInputOptionSchema)
       .refine(
@@ -586,6 +598,10 @@ export const AskInputSchema = z
       .optional(),
   })
   .refine(recommendedIsAnOption, recommendedMsg)
+  .refine((a) => a.signoffAction === undefined || a.shape === "signoff", {
+    message: "signoffAction only applies to a sign-off ask (shape: signoff)",
+    path: ["signoffAction"],
+  })
   .refine(
     (a) =>
       !a.shape ||
