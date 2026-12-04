@@ -11,24 +11,17 @@ export const useChat = (
   mode: "open" | "watch-setting" | "label" | "off",
 ) =>
   useQuery({
-    // "label" reads only the agent (?agent=1) under its own key, below chatKey,
-    // so invalidating chatKey refreshes both and the panel's list stays whole.
-    queryKey: mode === "label" ? [...chatKey(id), "agent"] : chatKey(id),
-    queryFn: ({ signal }) =>
-      api.get(
-        mode === "label" ? `${R.chat(id)}?agent=1` : R.chat(id),
-        ChatSchema,
-        signal,
-      ),
+    queryKey: chatKey(id),
+    queryFn: ({ signal }) => api.get(R.chat(id), ChatSchema, signal),
     // When the summary still advertises chat but GET says it is off, keep
     // checking so turning it back on restores the tab without a page reload.
     // "label" (#3831): the title bar and tabs name who answers before the panel
-    // opens, so who answers is read once (agent only, no messages) and again every 30s; an open panel's
-    // observer polls at 5s and shares this cache.
+    // opens. It reads once on load and again on window focus, with no interval;
+    // it shares the panel's cache key, so an open panel's 5s poll updates it.
     enabled: (query) =>
       mode === "open" ||
       mode === "label" ||
       (mode === "watch-setting" && chatIsOff(query.state.error)),
-    refetchInterval: mode === "label" ? 30_000 : 5000,
+    refetchInterval: mode === "label" ? false : 5000,
     refetchIntervalInBackground: false,
   });

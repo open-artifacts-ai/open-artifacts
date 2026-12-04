@@ -29,11 +29,7 @@ export async function openChat(c: Context<AppEnv>) {
 export function mountChat(app: AppType): void {
   app.get("/api/v1/artifacts/:id/chat", async (c) => {
     const { artifact } = await openChat(c);
-    // #3831: ?agent=1 reads only who answers, for the title bar's label.
-    const agentOnly = c.req.query("agent") === "1";
-    return c.json(
-      ChatSchema.parse(await listChat(c.env, artifact, undefined, agentOnly)),
-    );
+    return c.json(ChatSchema.parse(await listChat(c.env, artifact)));
   });
 
   app.post("/api/v1/artifacts/:id/chat", async (c) => {

@@ -737,11 +737,12 @@ export function TitleBar({
           </ShButton>
         )}
         {comments?.chat && !comments.chatOnly && !comments.selecting && (
-          <>
-            {/* A plain muted dot: the mock's strip is one .oa-chat-bar span; here the two real buttons stand in for its text. */}
-            <span className="text-muted-foreground" aria-hidden="true">
-              ·
-            </span>
+          <span
+            className="oa-chat-bar"
+            style={{ justifyContent: "flex-start", gap: 6 }}
+          >
+            {/* The mock's right part, "Comments · <b>Chat with X</b>": the Comments button stands for the first word; the dot is plain text. */}
+            <span aria-hidden="true"> · </span>
             <ShButton
               variant="outline"
               size="xs"
@@ -754,14 +755,10 @@ export function TitleBar({
               onClick={comments.chat.onClick}
             >
               <span className="truncate">
-                {comments.chat.on ? (
-                  <b>{comments.chat.label}</b>
-                ) : (
-                  comments.chat.label
-                )}
+                <b>{comments.chat.label}</b>
               </span>
             </ShButton>
-          </>
+          </span>
         )}
         {authed && (
           <ShButton

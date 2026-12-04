@@ -100,17 +100,9 @@ export async function listChat(
   env: Env,
   artifact: { id: string; chat: number | null; comments: number },
   messageId?: string,
-  /** #3831: only who answers (the title bar's label), no messages or pictures. */
-  agentOnly = false,
 ): Promise<Chat> {
   if (!chatOn(artifact)) return { messages: [], agent: null, answering: false };
   const agent = await chatAgentOf(env, artifact.id);
-  if (agentOnly)
-    return {
-      messages: [],
-      agent: agent?.name ?? null,
-      answering: agent?.answering ?? false,
-    };
   const { results } = await stmt(
     env.DB,
     `select id, seq, author_kind, author_ref, author_name, text, data, in_reply_to, done, suggested_by_page, created_at
