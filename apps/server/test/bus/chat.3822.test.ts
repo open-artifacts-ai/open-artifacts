@@ -3,11 +3,26 @@ import {
   type ClientFrame,
   LINK_PROOF_HEADER,
 } from "@oa/bus-protocol";
-import { ChatMessageSchema, R, UNREAD_AFTER_MS } from "@oa/shared";
-import { assert, describe, expect, it } from "vitest";
+import {
+  type BusNotice,
+  ChatMessageSchema,
+  R,
+  UNREAD_AFTER_MS,
+} from "@oa/shared";
+import { afterAll, assert, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
-import { chatNoticeText, listChat } from "../../src/services/chat.js";
+import { listBusAgents } from "../../src/services/bus.js";
+import {
+  installDelivery,
+  type NoticeDelivery,
+} from "../../src/services/bus-delivery.js";
+import {
+  chatNoticeText,
+  listChat,
+  NO_LIST_CHAT_FALLBACK,
+  postChat,
+} from "../../src/services/chat.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
 import { close, connect, textOf, tool } from "../mcp-helpers.js";
@@ -238,6 +253,144 @@ describe("#3822: a chat message the agent never reads", () => {
       });
     } finally {
       await close(client);
+    }
+  });
+});
+
+// A recording delivery stands in for the notice transport and reports delivered.
+const sentNotices: BusNotice[] = [];
+const recorder: NoticeDelivery = {
+  async deliver(_env, _user, n) {
+    sentNotices.push(n);
+    return "delivered";
+  },
+};
+let prevDelivery: NoticeDelivery;
+
+describe("#3822: a message sent before the agent was picked", () => {
+  beforeAll(() => {
+    prevDelivery = installDelivery(recorder);
+  });
+  afterAll(() => {
+    installDelivery(prevDelivery);
+  });
+
+  /** An owner with a page, an old message sent with no agent picked, then the pick. */
+  async function delayedPick() {
+    sentNotices.length = 0;
+    const owner = await member();
+    const mach = await machine("Chat 3822 delayed", owner.userId);
+    const d = await daemon(mach.token);
+    d.send({
+      ...hello(),
+      caps: [BUS_CAPS.link, BUS_CAPS.follow, BUS_CAPS.noticeMeta],
+    } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    d.send(up("open", "late", "Late", ns("chat3822late")));
+    const { bus_name: busName } = await waitFor(d, "agent_ok");
+    const proof = `${crypto.randomUUID().replaceAll("-", "")}abcdefghijk`;
+    d.send({
+      v: 1,
+      type: "link_bind",
+      id: "bind",
+      agent_ref: "late",
+      hash: await sha256Hex(proof),
+    });
+    await waitFor(d, "link_bound");
+    const agentId = (await listBusAgents(e, owner.userId)).agents.find(
+      (a) => a.name === busName,
+    )?.id;
+    assert.isDefined(agentId);
+    const plain = await connect(
+      (await createPat(e, owner.userId, "Plain")).token,
+    );
+    const agent = await connect(
+      (await createPat(e, owner.userId, "Agent")).token,
+      { headers: { [LINK_PROOF_HEADER]: proof } },
+    );
+    const pub = await tool(plain, "publish_artifact", {
+      title: "Delayed",
+      format: "markdown",
+      content: "# d",
+      comments: true,
+    });
+    const id = String(pub.structuredContent?.id);
+    const page = { id, chat: 1, comments: 1 };
+    // The message is sent 5 minutes before the pick.
+    const sentAt = Date.now() - 5 * 60_000;
+    const message = await postChat(
+      e,
+      page,
+      { id: owner.userId, name: "Owner", guest: false },
+      { text: "hello" },
+      sentAt,
+    );
+    assert.isTrue("id" in message);
+    const messageId = "id" in message ? message.id : "";
+    const pick = await api(createApp(), R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chatAgent: agentId },
+    });
+    expect(pick.status).toBe(200);
+    expect(sentNotices).toHaveLength(1);
+    const row = await e.DB.prepare(
+      "select notice_outcome, delivered_at from chat_messages where id = ?",
+    )
+      .bind(messageId)
+      .first<{ notice_outcome: string | null; delivered_at: number | null }>();
+    assert.isNotNull(row);
+    const deliveredAt = Number(row.delivered_at);
+    const unreadAt = async (t: number) =>
+      (await listChat(e, page, undefined, t)).unread;
+    return { id, messageId, agent, plain, row, sentAt, deliveredAt, unreadAt };
+  }
+
+  it("counts the grace from the delivery at the pick, not from the old message", async () => {
+    const s = await delayedPick();
+    try {
+      expect(s.row.notice_outcome).toBe("delivered");
+      expect(s.deliveredAt).toBeGreaterThan(s.sentAt + 60_000);
+      expect(await s.unreadAt(s.deliveredAt)).toBeNull();
+      expect(
+        await s.unreadAt(s.deliveredAt + UNREAD_AFTER_MS - 1000),
+      ).toBeNull();
+      expect(
+        await s.unreadAt(s.deliveredAt + UNREAD_AFTER_MS + 1000),
+      ).toMatchObject({ messageId: s.messageId });
+    } finally {
+      await close(s.agent);
+      await close(s.plain);
+    }
+  });
+
+  it("stays quiet when the picked agent reads it with list_chat in time", async () => {
+    const s = await delayedPick();
+    try {
+      const read = await tool(s.agent, "list_chat", {
+        id: s.id,
+        messageId: s.messageId,
+      });
+      expect(read.isError, textOf(read)).toBeFalsy();
+      expect(
+        await s.unreadAt(s.deliveredAt + UNREAD_AFTER_MS + 1000),
+      ).toBeNull();
+    } finally {
+      await close(s.agent);
+      await close(s.plain);
+    }
+  });
+
+  it("gives the bulk notice the same fallback as the single-message notice", async () => {
+    const s = await delayedPick();
+    try {
+      expect(sentNotices[0]?.text).toContain(NO_LIST_CHAT_FALLBACK);
+      expect(chatNoticeText("a", "b")).toContain(NO_LIST_CHAT_FALLBACK);
+      expect(NO_LIST_CHAT_FALLBACK).toContain(
+        "If you have no list_chat tool, your session started before page chat.",
+      );
+    } finally {
+      await close(s.agent);
+      await close(s.plain);
     }
   });
 });
