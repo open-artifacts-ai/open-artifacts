@@ -52,6 +52,7 @@ import {
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
+import { chatLabel } from "./comments/chatLabel";
 import { quoteToNote } from "./comments/noteQuote";
 import {
   CommentsColumn,
@@ -942,6 +943,20 @@ function Viewer({
   const commentsButton = listButton && {
     ...listButton,
     chatOnly: !cmt.enabled,
+    // #3831: "Comments · Chat with <agent>"; bold while Chat is what the open surface shows.
+    chat: cmt.chatEnabled
+      ? {
+          label: chatLabel(cmt, phone),
+          on: listShown && cmt.view === "chat",
+          onClick:
+            listShown && cmt.view === "chat"
+              ? listButton.onClick
+              : () => {
+                  cmt.setView("chat");
+                  openSurface.current();
+                },
+        }
+      : undefined,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };

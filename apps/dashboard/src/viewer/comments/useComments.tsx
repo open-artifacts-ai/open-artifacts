@@ -53,6 +53,10 @@ export type CommentsApi = {
   /** Comments are on for this artifact and this viewer isn't an embed. */
   enabled: boolean;
   chatEnabled?: boolean;
+  /** #3831: the agent behind the page's chat as the page names it; null when none is set or not read yet. */
+  chatAgent?: string | null;
+  /** #3831: that agent is answering now (false once it is gone, so no label names it). */
+  chatLive?: boolean;
   chatOwner?: boolean;
   chatOwnerName?: string;
   canComment: boolean;
@@ -295,8 +299,11 @@ export function useCommentsController({
     "comments",
   );
   const wantsChat = !isEmbed() && artifact.chat === true;
-  const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
+  const chatState = useChat(id, wantsChat ? "label" : "off");
   const chatEnabled = wantsChat && !chatIsOff(chatState.error);
+  const chatAgent = chatEnabled ? (chatState.data?.agent ?? null) : null;
+  const chatLive =
+    chatEnabled && chatAgent !== null && chatState.data?.answering === true;
   const view =
     !enabled && chatEnabled
       ? "chat"
@@ -626,6 +633,8 @@ export function useCommentsController({
     () => ({
       enabled,
       chatEnabled,
+      chatAgent,
+      chatLive,
       chatOwner: authed && !outsider && artifact.access === "owner",
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
       canComment: mayComment,
@@ -718,6 +727,8 @@ export function useCommentsController({
     [
       enabled,
       chatEnabled,
+      chatAgent,
+      chatLive,
       artifact.owner,
       mayComment,
       readOnly,

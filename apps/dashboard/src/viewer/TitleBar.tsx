@@ -44,6 +44,7 @@ import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { CopyDialog } from "./CopyDialog";
+import "./comments/chat/chat.css";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
 import {
@@ -297,6 +298,12 @@ export function TitleBar({
     open: number;
     expanded: boolean;
     onClick: () => void;
+    /**
+     * #3831: the mock's strip, "Comments · Chat with <agent>" (Q4s step 2; "Chat"
+     * on a phone, TUC): a second button that opens the panel straight onto
+     * Chat. `on` bolds it while Chat is the open view. Absent when chat is off.
+     */
+    chat?: { label: string; on: boolean; onClick: () => void };
     /** #1732: text is selected; the button comments on it. */
     selecting?: boolean;
   };
@@ -728,6 +735,32 @@ export function TitleBar({
               </span>
             )}
           </ShButton>
+        )}
+        {comments?.chat && !comments.chatOnly && !comments.selecting && (
+          <>
+            <span className="oa-chat-bar" aria-hidden="true">
+              ·
+            </span>
+            <ShButton
+              variant="outline"
+              size="xs"
+              className={`${BARP} ${PRESSED} max-w-[22ch]`}
+              aria-expanded={comments.chat.on}
+              title={comments.chat.label}
+              disabled={gone}
+              data-oa-keep-selection=""
+              data-chat-bar=""
+              onClick={comments.chat.onClick}
+            >
+              <span className="truncate">
+                {comments.chat.on ? (
+                  <b>{comments.chat.label}</b>
+                ) : (
+                  comments.chat.label
+                )}
+              </span>
+            </ShButton>
+          </>
         )}
         {authed && (
           <ShButton

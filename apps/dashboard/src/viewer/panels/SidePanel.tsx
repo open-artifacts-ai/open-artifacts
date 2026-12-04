@@ -14,6 +14,8 @@ import {
 import { X } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { TabStrip } from "../../layout/TabStrip";
+import { chatLabel } from "../comments/chatLabel";
+import { usePhone } from "../comments/surfaces";
 import { useCommentsApi } from "../comments/useComments";
 import { useWide } from "../comments/useWide";
 import { TXT } from "../ui";
@@ -76,6 +78,7 @@ export function SidePanel({
   // #2590: never for an outsider.
   const withDecisions =
     comments !== undefined && !wide && !cmt.outsider && cmt.enabled !== false;
+  const chat = chatLabel(cmt, usePhone());
   const withChat = comments !== undefined && !wide && cmt.chatEnabled;
   const shown =
     tab === "comments" &&
@@ -188,11 +191,19 @@ export function SidePanel({
                           : undefined
                       }
                     >
-                      {v === "chat"
-                        ? "Chat"
-                        : v === "decisions"
-                          ? "Decisions"
-                          : LABELS[t]}
+                      {v === "chat" ? (
+                        // #3831: "Chat with <agent>", "Chat" on a phone; long names end in an ellipsis.
+                        <span
+                          title={chat}
+                          className="inline-block max-w-[16ch] truncate align-bottom"
+                        >
+                          {chat}
+                        </span>
+                      ) : v === "decisions" ? (
+                        "Decisions"
+                      ) : (
+                        LABELS[t]
+                      )}
                       {/* A space: the visible "Comments 3" is inside the name "Comments, 3 open". */}
                       {v === "comments" && !!commentsCount && " "}
                       {v === "comments" && !!commentsCount && (
