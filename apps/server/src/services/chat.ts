@@ -162,11 +162,16 @@ async function chatAgentLookup(env: Env, artifactId: string) {
       publisher: string | null;
     }>();
   if (!page) return none;
-  const ref = page.ref ?? parseVersionIdentity(page.publisher)?.identityId;
+  const publisher = parseVersionIdentity(page.publisher);
+  const ref = page.ref ?? publisher?.identityId;
   if (!ref) return none;
   // Without the bus no agent can be named; with it, only a bound or publishing one.
   if (!busOn(env)) return none;
-  const storedName = page.storedName;
+  // With no explicit binding the verified publisher is the effective one, so
+  // its recorded name stands in until a lookup has cached one. A page never
+  // bound and with no publisher returned `none` above.
+  const storedName =
+    page.storedName || (page.ref ? null : (publisher?.name ?? null));
   try {
     if (!(await hasConnectedMachine(env, page.owner)))
       return { target: null, storedName };
@@ -176,9 +181,11 @@ async function chatAgentLookup(env: Env, artifactId: string) {
     if (found.name !== storedName)
       await stmt(
         env.DB,
-        "update artifacts set chat_agent_name = ? where id = ?",
+        // Only while the binding is still the one looked up: a slow reply
+        // must not overwrite the name of a newer pick.
+        "update artifacts set chat_agent_name = ? where id = ? and chat_agent is ?",
       )
-        .bind(found.name, artifactId)
+        .bind(found.name, artifactId, page.ref)
         .run();
     return {
       target: { ...found, owner: page.owner, ref },
