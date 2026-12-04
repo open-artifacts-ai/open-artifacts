@@ -384,9 +384,9 @@ describe("asks on the comments column", () => {
       expect(sent).toEqual({ optionId: "not_yet", reason: "Check on mobile" }),
     );
     fireEvent.click(within(c).getByRole("tab", { name: /Decisions/ }));
-    expect(
-      await within(c).findByText(/Split · 1 of 2 Ready/),
-    ).toBeInTheDocument();
+    fireEvent.click(await within(c).findByRole("button", { name: "Split 1" }));
+    expect(within(c).getByText("Not decided")).toBeInTheDocument();
+    expect(within(c).getByText("Not yet")).toBeInTheDocument();
   });
 
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
@@ -1360,7 +1360,30 @@ describe("#2381 S2 the Decisions tab", () => {
     return c;
   };
 
-  it("two tabs with counts; Decisions lists decided asks newest first and hides the composer", async () => {
+  it("lists a recorded comment alongside decisions and opens its thread", async () => {
+    const t = askThread();
+    const recorded = {
+      ...t.comments[0],
+      ask: undefined,
+      author: maya,
+      typed: true,
+      body: "Use the compact layout.",
+      recordedAt: "2026-11-05T12:00:00Z",
+    };
+    serveThreads(() => [
+      { ...t, comments: [recorded] },
+      decided("other", "Next?", "2026-11-05T11:00:00Z"),
+    ]);
+    const c = await open();
+    const row = await within(c).findByRole("button", {
+      name: /Use the compact layout.*Maya decided.*Recorded/,
+    });
+    expect(c.querySelector("[data-decision]")).toContainElement(row);
+    fireEvent.click(row);
+    expect(await within(c).findByText("Recorded")).toBeInTheDocument();
+  });
+
+  it("two tabs with counts; Decisions lists waiting asks then decisions newest first and hides the composer", async () => {
     serveThreads(() => [
       askThread({}, {}),
       decided("old", "Older question?", "2026-11-05T09:00:00Z"),
@@ -1370,12 +1393,13 @@ describe("#2381 S2 the Decisions tab", () => {
     const c = await col();
     const tabs = await within(c).findAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual(
-      expect.arrayContaining([expect.stringMatching(/Comments/), "Decisions2"]),
+      expect.arrayContaining([expect.stringMatching(/Comments/), "Decisions3"]),
     );
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     fireEvent.click(within(c).getByRole("tab", { name: /Decisions/ }));
     const rows = c.querySelectorAll("[data-decision]");
     expect([...rows].map((r) => r.getAttribute("data-decision"))).toEqual([
+      "c-ask",
       "c-new",
       "c-old",
     ]);
@@ -1515,7 +1539,7 @@ describe("#2381 S2 the Decisions tab", () => {
     await waitFor(() => expect(d.getAttribute("data-state")).toBe("active"));
   });
 
-  it("a row reads 'Maya decided', the weigh-ins without names, the time and the asker", async () => {
+  it("a row reads 'Maya decided', the weigh-ins without names, the time and no asker line", async () => {
     serveThreads(() => [
       decided(
         "a",
@@ -1546,8 +1570,8 @@ describe("#2381 S2 the Decisions tab", () => {
       c.querySelector(`[data-decision="c-${k}"] [data-decision-meta]`)
         ?.textContent ?? "";
     expect(meta("a")).toContain("Maya decided");
-    expect(meta("a")).toContain("2 weighed in · 1 differed");
-    expect(meta("a")).toContain("Asked by Leo");
+    expect(meta("a")).toContain("2 weighed in, 1 differed");
+    expect(meta("a")).not.toContain("Asked by Leo");
     expect(meta("a")).not.toMatch(/Sam|Priya/);
     expect(meta("b")).toContain("1 weighed in");
     expect(meta("b")).not.toContain("differed");
@@ -1656,7 +1680,7 @@ describe("#2381 S2 the Decisions tab", () => {
     );
   });
 
-  it("puts ' · ' between every part of the meta line", async () => {
+  it("groups the weigh-in faces and count between the decider and time", async () => {
     serveThreads(() => [
       decided(
         "a",
@@ -1675,9 +1699,8 @@ describe("#2381 S2 the Decisions tab", () => {
     const meta =
       c.querySelector('[data-decision="c-a"] [data-decision-meta]')
         ?.textContent ?? "";
-    expect(meta).toMatch(
-      /Maya decided · 2 weighed in · 1 differed · .+ · Asked by Leo$/,
-    );
+    expect(meta).toMatch(/Maya decided.*2 weighed in, 1 differed.+$/);
+    expect(c.querySelectorAll("[data-weighed] [data-avatar]")).toHaveLength(2);
   });
 
   it("copes with replaces/replacedBy ids that point at nothing (the other ask was deleted)", async () => {
@@ -1712,8 +1735,26 @@ describe("#2381 S2 the Decisions tab", () => {
     expect(fresh.querySelector(".line-through")).toBeNull();
   });
 
-  it("says 'No decisions yet' when no ask is answered, and still shows the tab", async () => {
-    serveThreads(() => [askThread({}, {})]);
+  it("Waiting on me opens the original thread and keeps the selected filter on return", async () => {
+    serveThreads(() => [
+      askThread({}, {}),
+      decided("other", "Already decided?", "2026-11-05T12:00:00Z"),
+    ]);
+    const c = await open();
+    fireEvent.click(within(c).getByRole("button", { name: "Waiting on me 1" }));
+    expect(within(c).queryByText("Already decided?")).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: /Waiting on you/ }));
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Decisions" }),
+    );
+    expect(
+      within(c).getByRole("button", { name: "Waiting on me 1" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(c).getByRole("button", { name: "Split 0" }));
+    expect(c.querySelector("[data-decision]")).toBeNull();
+  });
+  it("says 'No decisions yet' when there are no decisions or asks waiting on me", async () => {
+    serveThreads(() => []);
     const c = await open();
     expect(within(c).getByText("No decisions yet")).toBeInTheDocument();
     expect(
@@ -2108,6 +2149,65 @@ const noteBox = async () => {
   fireEvent.change(box, { target: { value: "" } });
   return { c, box };
 };
+
+describe("the person ask composer", () => {
+  it("submits a checked decision as the person's own comment", async () => {
+    serveThreads(() => []);
+    let body: unknown;
+    server.use(
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json(askThread(), { status: 201 });
+      }),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "We chose compact." } });
+    fireEvent.click(
+      await within(c).findByRole("checkbox", { name: "Record as a decision" }),
+    );
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(body).toMatchObject({
+        body: "We chose compact.",
+        recordDecision: true,
+      }),
+    );
+    expect(body).not.toHaveProperty("personAsk");
+  });
+  it("sends a work choice with two labels and a decider", async () => {
+    serveThreads(() => []);
+    let body: unknown;
+    server.use(
+      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json(askThread(), { status: 201 });
+      }),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(await within(c).findByRole("button", { name: "Ask" }));
+    for (const [name, value] of [
+      ["Question", "Which layout?"],
+      ["Option 1", "Compact"],
+      ["Option 2", "Wide"],
+    ] as const)
+      fireEvent.change(within(c).getByRole("textbox", { name }), {
+        target: { value },
+      });
+    fireEvent.click(within(c).getByRole("button", { name: "Post ask" }));
+    await waitFor(() =>
+      expect(body).toMatchObject({
+        body: "Which layout?",
+        personAsk: { decider: "me", options: ["Compact", "Wide"] },
+      }),
+    );
+  });
+});
 
 describe("the @ menu rows (per-session state, order, machine, selection)", () => {
   const hoursAgo = (h: number) =>
@@ -3909,7 +4009,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
         /\s+/g,
         " ",
       ),
-    ).toMatch(/You decided · Own words · /);
+    ).toMatch(/You decided Own words Started from: /);
     expect(row.querySelector('[data-chip="own-words"]')).toHaveTextContent(
       "Own words",
     );

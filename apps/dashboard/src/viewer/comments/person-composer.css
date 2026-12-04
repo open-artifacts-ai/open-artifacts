@@ -1,0 +1,243 @@
+.person-composer {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.composer-modes {
+  display: flex;
+  gap: 2px;
+  background: var(--oa-chrome);
+  border-radius: 8px;
+  padding: 3px;
+  margin-bottom: 10px;
+}
+.composer-modes button {
+  flex: 1;
+  text-align: center;
+  font-size: 13px;
+  padding: 5px 0;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.composer-modes [aria-pressed="true"] {
+  background: var(--oa-surface);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--oa-border);
+}
+.composer-label {
+  color: var(--oa-text-2);
+  line-height: 22.5px;
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.person-form .composer-field {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-weight: 400;
+  font-size: 14px;
+  color: var(--foreground);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  margin: 4px 0 10px;
+  min-height: 34px;
+}
+.person-form textarea.composer-field {
+  height: 37px;
+  resize: none;
+}
+.person-form .option-field {
+  margin-bottom: 6px;
+}
+.person-form .option-add {
+  color: var(--muted-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.person-form fieldset {
+  min-width: 0;
+}
+.person-form .person-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--oa-border);
+  border-radius: 999px;
+  padding: 2px 9px 2px 3px;
+  font-size: 13px;
+}
+.composer-foot,
+.personal-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.composer-foot {
+  margin-top: 0;
+  font-size: 13px;
+}
+.signoff-link {
+  color: var(--oa-accent-fg);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.personal-actions button:last-child,
+.post-ask {
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--oa-accent);
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+}
+.post-ask:disabled {
+  opacity: 0.55;
+}
+.personal-actions {
+  width: 100%;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.personal-actions .record-control {
+  margin-right: auto;
+  gap: 7px;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.recorded-body {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.recorded-by {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  margin: 0 0 10px;
+  font-size: 13px;
+  padding: 7px 9px;
+  background: var(--oa-chrome);
+  border-radius: 8px;
+}
+.recorded-by > span:last-child {
+  font: 500 11px monospace;
+  color: var(--muted-foreground);
+}
+.decision-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 4px;
+}
+.decision-filters button {
+  font-size: 12.5px;
+  border: 1px solid var(--oa-border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  color: var(--muted-foreground);
+}
+.decision-filters [aria-pressed="true"] {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border-color: transparent;
+  font-weight: 600;
+}
+.decision-row {
+  position: relative;
+  padding: 11px 12px;
+  border-top: 1px solid var(--oa-border);
+  font-size: 14px;
+}
+
+.decision-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  border-radius: 999px;
+  padding: 1px 6px;
+  font: 500 11px var(--oa-font-mono);
+}
+.decision-tag.deciding {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.decision-tag.split {
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+}
+.decision-row strong {
+  font-weight: 600;
+}
+.decision-row [data-decision-meta],
+.decision-row button > span.flex {
+  margin-top: 5px;
+  font-size: 12.5px;
+}
+
+.person-composer,
+[data-recorded],
+.decision-row,
+.decision-filters {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+.person-form .people-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.person-form .person-chip {
+  line-height: 19.5px;
+  margin: 4px 0 6px;
+  background: var(--oa-surface);
+  font-weight: 400;
+  height: auto;
+}
+.people-search {
+  flex: 1 1 4ch;
+  min-width: 4ch;
+  background: transparent;
+}
+.person-composer [data-oa-field] {
+  border-radius: 8px;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 14px;
+}
+.person-composer [data-oa-composing] [data-oa-field] {
+  min-height: 58px;
+}
+[data-recorded] {
+  border: 1px solid var(--oa-border);
+  border-radius: 12px;
+  background: var(--oa-surface);
+  padding: 14px;
+  gap: 8px;
+}
+.recorded-by > span:first-child,
+.decision-row [data-decision-meta] > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.decision-row [data-decision-meta] {
+  gap: 4px 8px;
+}
+.record-control input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: var(--oa-accent);
+}
