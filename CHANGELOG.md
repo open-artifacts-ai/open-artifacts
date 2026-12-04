@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.338.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.3...v0.338.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** no Something else row for people weighing in ([#3836](https://github.com/open-artifacts-ai/open-artifacts/issues/3836)) ([1ac4159](https://github.com/open-artifacts-ai/open-artifacts/commit/1ac415985bb12bbfd20155cb824e5ad0fafd089b))
+
 ## [0.338.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.2...v0.338.3) (2026-12-04)
 
 
