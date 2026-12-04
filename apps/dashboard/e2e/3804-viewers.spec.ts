@@ -112,7 +112,9 @@ test("interactions per viewer", async ({ page }) => {
   test.setTimeout(400_000);
   const log: Record<string, string[]> = {};
   const note = (k: string, s: string) => {
-    (log[k] ??= []).push(s);
+    const list = log[k] ?? [];
+    list.push(s);
+    log[k] = list;
   };
   const shotsOf = async (k: string, card: ReturnType<Page["locator"]>) => {
     note(
