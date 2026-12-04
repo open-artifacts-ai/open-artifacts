@@ -13,7 +13,12 @@ import {
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { MEMORY_GUARD_TOOLS, memoryTargets } from "../src/mcp/memory-guard.js";
-import { publish } from "../src/services/artifacts.js";
+import {
+  allocateVersion,
+  publish,
+  publishSettings,
+} from "../src/services/artifacts.js";
+import { addThread } from "../src/services/comments.js";
 import {
   createSealedFolder,
   createSealedPage,
@@ -323,6 +328,7 @@ describe("REST", () => {
     const own = await createSealedPage(E, owner.member, root, {
       title: "session item",
       format: "markdown",
+      entry: "memory.md",
       content: "v1",
     } as never);
     const v1 = await api(app, R.versions(own.id), owner.cookie);
@@ -470,7 +476,7 @@ describe("REST body targets: one bounded read", () => {
     expect(await slotRows()).toBe(0);
   });
 
-  it("an oversized declared length is 413 for each body-target route", async () => {
+  it("an oversized body is 413 for each body-target route", async () => {
     const big = JSON.stringify({ pad: "x".repeat(CAP + 1) });
     for (const [m, p] of [
       ["PUT", slotPath()],
@@ -479,6 +485,15 @@ describe("REST body targets: one bounded read", () => {
       const r = await raw(p, ownerPat, m, big);
       expect(r.status, p).toBe(413);
     }
+  });
+
+  it("a declared Content-Length over the cap is 413 without reading the body", async () => {
+    const { body, state } = stream(4);
+    const r = await raw(slotPath(), ownerPat, "PUT", body, {
+      "content-length": String(CAP + 1),
+    });
+    expect(r.status).toBe(413);
+    expect(state.pulled).toBeLessThan(4);
   });
 
   it("malformed JSON keeps the route's 400", async () => {
@@ -509,16 +524,110 @@ describe("REST body targets: one bounded read", () => {
     expect(await slotRows()).toBe(0);
   });
 
-  it("a refusal leaves the primary and the secondary target unchanged", async () => {
-    const before = [await versionOf(own2), await versionOf(mem)];
-    const r = await api(app, slotPath(), ownerPat, {
+  it("a refusal writes no slot row; the same PAT request for an ordinary page does", async () => {
+    // A real ask on the memory page and on an ordinary one, posted as the
+    // owner (the comments route drops `ask` from a person's REST post, so the
+    // service call stands in for the owner's own session here).
+    const ask = async (id: string) => {
+      const t = await addThread(
+        E,
+        { id, format: "markdown", currentVersion: 1 } as never,
+        { kind: "user", id: owner.userId, typed: true },
+        { userId: owner.userId, short: "v1", owner: true, moderator: true },
+        {
+          anchor: { kind: "note" },
+          body: "Keep this?",
+          ask: {
+            question: "Keep this?",
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            to: [{ key: owner.userId }],
+          },
+        },
+        { moderator: true },
+      );
+      return {
+        threadId: t.id,
+        commentId: t.comments[t.comments.length - 1]?.id ?? "",
+      };
+    };
+    const { threadId, commentId } = await ask(mem);
+    expect(commentId).not.toBe("");
+    // The control: an ordinary page's ask, the same PAT PUT, writes a row.
+    const o = await ask(own2);
+    const before = await slotRows();
+    const okPut = await api(app, R.askSlot(own2, "control"), ownerPat, {
       method: "PUT",
-      body: slotBody(mem),
+      body: {
+        homeArtifactId: own2,
+        threadId: o.threadId,
+        commentId: o.commentId,
+      },
+    });
+    expect(okPut.status, await okPut.clone().text()).toBe(200);
+    expect(await slotRows()).toBe((before ?? 0) + 1);
+    const withMem = await slotRows();
+    const r = await api(app, R.askSlot(own2, "refused"), ownerPat, {
+      method: "PUT",
+      body: { homeArtifactId: mem, threadId, commentId },
     });
     expect(r.status).toBe(403);
     expect((await errOf(r)).code).toBe("memory_folder");
-    expect([await versionOf(own2), await versionOf(mem)]).toEqual(before);
-    expect(await slotRows()).toBe(0);
+    expect(await slotRows()).toBe(withMem);
+    const row = await E.DB.prepare(
+      "select count(*) n from artifact_ask_slots where slot_key = 'refused'",
+    ).first<{ n: number }>();
+    expect(row?.n).toBe(0);
+  });
+
+  it("withdraw: replacedBy.artifactId on a memory page is memory_folder; an ordinary id gets the handler's answer", async () => {
+    const body = (artifactId: string) => ({
+      replacedBy: { artifactId, threadId: THREAD, commentId: "c" },
+    });
+    const path = R.commentWithdraw(own2, THREAD, "c");
+    const r = await api(app, path, ownerPat, {
+      method: "POST",
+      body: body(mem),
+    });
+    expect(r.status).toBe(403);
+    expect((await errOf(r)).code).toBe("memory_folder");
+    const ctl = await api(app, path, ownerPat, {
+      method: "POST",
+      body: body(own2),
+    });
+    expect((await errOf(ctl)).code).not.toBe("memory_folder");
+  });
+
+  it("sites PUT: body.artifactId on a memory page is memory_folder; an ordinary id gets the handler's answer", async () => {
+    // Binding a site is an org policy (sites.manage): an owner-role member.
+    const boss = await login(`mg-boss-${tag}@x.com`, "owner");
+    const bossPat = (await createPat(E, boss.userId, "mg")).token;
+    const bossMember = (await getUser(E, boss.userId)) as Member;
+    const bossRoot = (await createSealedFolder(E, boss.userId, null, "Memory"))
+      .id;
+    const bossMem = (
+      await createSealedPage(E, bossMember, bossRoot, {
+        title: "boss memory",
+        format: "markdown",
+        entry: "memory.md",
+        content: "x",
+      } as never)
+    ).id;
+    const bossPage = await page({ ...boss, member: bossMember } as never, "p");
+    const path = R.site("memory-guard.example.com");
+    const r = await api(app, path, bossPat, {
+      method: "PUT",
+      body: { artifactId: bossMem, mode: "single" },
+    });
+    expect(r.status).toBe(403);
+    expect((await errOf(r)).code).toBe("memory_folder");
+    const ctl = await api(app, path, bossPat, {
+      method: "PUT",
+      body: { artifactId: bossPage, mode: "single" },
+    });
+    expect((await errOf(ctl)).code).not.toBe("memory_folder");
   });
 
   it("a valid request's body is still read by the handler: an ordinary upload is created", async () => {
@@ -535,5 +644,216 @@ describe("REST body targets: one bounded read", () => {
       body: slotBody(mem),
     });
     expect((await errOf(r)).code).not.toBe("memory_folder");
+  });
+});
+
+// Review of #3888, security item 1: a page in a sealed folder stays one
+// markdown memory.md on every write, whoever writes (the owner's cookie
+// session included).
+describe("a memory page stays one markdown memory.md", () => {
+  let page1: string;
+  const versionsPath = () => R.versions(page1);
+  const edit = (body: object, auth: string = owner.cookie) =>
+    api(app, versionsPath(), auth, { method: "POST", body });
+  const current = async () =>
+    (
+      await E.DB.prepare("select current_version v from artifacts where id = ?")
+        .bind(page1)
+        .first<{ v: number }>()
+    )?.v;
+  const refused = async (r: Response) => {
+    expect(r.status, await r.clone().text()).toBe(403);
+    const e = await errOf(r);
+    expect(e.code).toBe("memory_folder");
+    expect(e.message).toContain("memory.md");
+  };
+
+  beforeAll(async () => {
+    page1 = (
+      await createSealedPage(E, owner.member, root, {
+        title: "shape",
+        format: "markdown",
+        entry: "memory.md",
+        content: "one",
+      } as never)
+    ).id;
+  });
+
+  it("the owner's valid markdown edit through the cookie session succeeds", async () => {
+    const r = await edit({
+      format: "markdown",
+      entry: "memory.md",
+      content: "two",
+    });
+    expect(r.status, await r.clone().text()).toBe(201);
+    expect(await current()).toBe(2);
+    const f = await api(
+      app,
+      R.versionFile(page1, 2, "memory.md"),
+      owner.cookie,
+    );
+    expect(await f.text()).toBe("two");
+  });
+
+  it("an HTML version, a markdown version named otherwise, and a multi-file version are refused", async () => {
+    const v = await current();
+    await refused(
+      await edit({ format: "html", content: "<p>x</p>", entry: "index.html" }),
+    );
+    await refused(
+      await edit({ format: "markdown", entry: "README.md", content: "x" }),
+    );
+    await refused(
+      await edit({
+        entry: "memory.md",
+        files: { "memory.md": "x", "extra.md": "y" },
+      }),
+    );
+    await refused(
+      await edit({
+        entry: "memory.md",
+        files: { "memory.md": "x" },
+        format: "code",
+      }),
+    );
+    expect(await current()).toBe(v);
+  });
+
+  it("an edits publish keeps the one file and is allowed", async () => {
+    const r = await edit({
+      edits: [{ old: "two", new: "three" }],
+    });
+    expect([200, 201], await r.clone().text()).toContain(r.status);
+  });
+
+  it("a version that turns a capability on is refused, with the cookie and with the PAT's service call", async () => {
+    const v = await current();
+    await refused(
+      await edit({
+        format: "markdown",
+        entry: "memory.md",
+        content: "x",
+        capabilities: { db: true },
+      }),
+    );
+    expect(await current()).toBe(v);
+  });
+
+  it("a settings-only publish or PATCH that turns a capability on is refused; a title change passes", async () => {
+    for (const capabilities of [
+      { db: true },
+      { viewer: true },
+      { storage: true },
+    ]) {
+      await expect(
+        publishSettings(E, owner.member, { id: page1, capabilities } as never),
+      ).rejects.toMatchObject({ code: "memory_folder" });
+      await refused(
+        await api(app, R.artifact(page1), owner.cookie, {
+          method: "PATCH",
+          body: { capabilities },
+        }),
+      );
+    }
+    const ok = await api(app, R.artifact(page1), owner.cookie, {
+      method: "PATCH",
+      body: { title: "shape renamed", capabilities: { db: false } },
+    });
+    expect(ok.status, await ok.clone().text()).toBe(200);
+    const row = await E.DB.prepare(
+      "select capabilities c from artifacts where id = ?",
+    )
+      .bind(page1)
+      .first<{ c: string }>();
+    expect(JSON.parse(row?.c ?? "{}")).not.toMatchObject({ db: true });
+  });
+
+  it("the SQL guard alone writes no version for a non-markdown shape or a capability on at write time", async () => {
+    // The statements a race would reach after the service's pre-check passed.
+    const write = async (format: "html" | "markdown", entry: string) => {
+      const res = await E.DB.batch<{ current_version: number }>(
+        allocateVersion(E.DB, {
+          id: page1,
+          now: Date.now(),
+          agent: null,
+          userId: owner.userId,
+          format,
+          entry,
+          manifest: "[]",
+          language: null,
+          message: "race",
+          memoryShape: true,
+        }),
+      );
+      return res[0]?.results[0]?.current_version;
+    };
+    const v = await current();
+    expect(await write("html", "index.html")).toBeUndefined();
+    expect(await write("markdown", "README.md")).toBeUndefined();
+    await E.DB.prepare(
+      "update artifacts set capabilities = json_patch(capabilities, '{\"storage\":true}') where id = ?",
+    )
+      .bind(page1)
+      .run();
+    expect(await write("markdown", "memory.md")).toBeUndefined();
+    await E.DB.prepare(
+      "update artifacts set capabilities = json_patch(capabilities, '{\"storage\":false}') where id = ?",
+    )
+      .bind(page1)
+      .run();
+    expect(await current()).toBe(v);
+    expect(await write("markdown", "memory.md")).toBe((v ?? 0) + 1);
+  });
+
+  it("restore: a valid old memory.md version passes; an artificially inserted HTML or multi-file one is refused", async () => {
+    const ok = await api(app, R.restoreVersion(page1, 1), owner.cookie, {
+      method: "POST",
+    });
+    expect(ok.status, await ok.clone().text()).toBe(201);
+    const entry = (path: string) => ({
+      path,
+      key: `x/${path}`,
+      size: 1,
+      contentType: "text/plain",
+    });
+    const rows: [number, string, string, string[]][] = [
+      [900, "html", "index.html", ["index.html"]],
+      [901, "markdown", "memory.md", ["memory.md", "extra.md"]],
+      [902, "markdown", "README.md", ["README.md"]],
+    ];
+    for (const [v, format, ent, paths] of rows)
+      await E.DB.prepare(
+        "insert into versions (artifact_id, version, entry, manifest, format, created_by, created_at) values (?, ?, ?, ?, ?, ?, ?)",
+      )
+        .bind(
+          page1,
+          v,
+          ent,
+          JSON.stringify(paths.map(entry)),
+          format,
+          owner.userId,
+          Date.now(),
+        )
+        .run();
+    const before = await current();
+    for (const [v] of rows)
+      await refused(
+        await api(app, R.restoreVersion(page1, v), owner.cookie, {
+          method: "POST",
+        }),
+      );
+    expect(await current()).toBe(before);
+  });
+
+  it("an ordinary page is unaffected: HTML versions and capabilities still work", async () => {
+    const r = await api(app, R.versions(own2), owner.cookie, {
+      method: "POST",
+      body: {
+        format: "html",
+        content: "<p>ok</p>",
+        capabilities: { db: true },
+      },
+    });
+    expect(r.status, await r.clone().text()).toBe(201);
   });
 });

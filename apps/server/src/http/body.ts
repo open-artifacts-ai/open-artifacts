@@ -38,7 +38,13 @@ const tooLargeError = (max: number, message?: string) =>
 /** A body read ahead of the handler: its bytes, or null when over the cap. */
 const guardRead = new WeakMap<Request, { buf: Uint8Array | null }>();
 
-/** The cap on a small JSON request body (comments, uploads, sites, the guard). */
+/**
+ * The cap on a small JSON request body (comments, uploads, sites, the guard).
+ * Every handler of a route whose body names a memory target (#1218) must read
+ * with this cap through readCapped or cappedJson: the guard reads that body
+ * once with this cap, so a handler with a larger cap would answer 413 for a
+ * body it should accept.
+ */
 export const JSON_BODY_MAX = 32 * 1024;
 
 /**
