@@ -98,6 +98,18 @@ describe("terminal tab launcher (#3530)", () => {
     ).toEqual(["pi", "--name", "QA", "--", "Check PR #42"]);
   });
 
+  it("starts an OpenCode TUI with the first message as its prompt", () => {
+    expect(
+      buildHarnessArgv({
+        mode: "start",
+        kind: "opencode",
+        roleName: "Docs",
+        cwd: "/repo",
+        firstMessage: "Check docs",
+      }),
+    ).toEqual(["opencode", "--prompt=Check docs"]);
+  });
+
   it("shell-quotes hostile paths, quotes, subshells, and messages safely", () => {
     expect(shellQuote("simple/path-1")).toBe("simple/path-1");
     expect(shellQuote("hello world")).toBe("'hello world'");
