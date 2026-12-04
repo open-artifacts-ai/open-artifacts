@@ -44,6 +44,21 @@ const call = (
   );
 
 const owner = async () => (await login(uniq("own", "x.com"), "owner")).cookie;
+it("an owner's provider toggle invalidates only sessions from the disabled generation", async () => {
+  const { userId } = await login(uniq("toggle-owner"), "owner");
+  const ownerCookie = await fresh(userId, null);
+  const admin = await login(uniq("toggle-admin"), "admin");
+  const toggle = (cookie: string, enabled: boolean) =>
+    call(OWN, R.loginSettings, cookie, "PUT", { provider: "apple", enabled });
+  expect((await toggle(admin.cookie, true)).status).toBe(404);
+  expect((await toggle(ownerCookie, true)).status).toBe(200);
+  const cookie = `${sessionCookieName(OWN)}=${await signSession(OWN, admin.userId, Date.now(), { provider: "apple", epoch: 0 })}`;
+  expect((await call(OWN, R.me, cookie)).status).toBe(200);
+  expect((await toggle(ownerCookie, false)).status).toBe(200);
+  expect((await call(OWN, R.me, cookie)).status).toBe(401);
+  expect((await toggle(ownerCookie, true)).status).toBe(200);
+  expect((await call(OWN, R.me, cookie)).status).toBe(401);
+});
 const reachOf = (e: Env, cookie: string, email: string) =>
   call(e, `${R.memberReach}?email=${encodeURIComponent(email)}`, cookie);
 

@@ -753,6 +753,19 @@ export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
 /** MCP list_comments. Bounded like REST: at most 500 threads, 200 replies each (`truncated`). */
 const SinceIso = z.string().datetime({ offset: true });
 
+export const ListUserDecisionsInputSchema = z.strictObject({
+  artifactId: IdSchema.optional(),
+  agent: z.string().trim().min(1).max(256).optional(),
+  since: SinceIso.optional(),
+  before: SinceIso.optional(),
+  q: z.string().trim().min(1).max(256).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  cursor: z.string().max(512).optional(),
+});
+export type ListUserDecisionsInput = z.infer<
+  typeof ListUserDecisionsInputSchema
+>;
+
 /** #2688: the catch-up read. Timestamps are ISO 8601 with a zone (for example 2026-11-19T10:00:00Z). */
 export const ListCommentsInputSchema = z.strictObject({
   id: IdSchema,
