@@ -3627,9 +3627,13 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       ),
     );
     const c = await open();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: "Add to your answer" }),
-    );
+    const addLink = await within(c).findByRole("button", {
+      name: "Add to your answer",
+    });
+    // A blue underlined link, not plain text (#3797).
+    expect(addLink.className).toMatch(/\bunderline\b/);
+    expect(addLink.className).toContain("text-[var(--oa-accent-fg)]");
+    fireEvent.click(addLink);
     expect(
       within(c).getByRole("button", { name: "Add to my answer" }),
     ).toBeDisabled();

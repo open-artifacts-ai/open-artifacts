@@ -1555,7 +1555,7 @@ export function AskBlock({
           <Button
             size="xs"
             variant="link"
-            className="h-auto w-fit p-0"
+            className="h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
             disabled={sendingPick}
             onClick={() => setAddendum({ at: ask.answer?.at ?? "", text: "" })}
           >
@@ -1868,21 +1868,28 @@ export function AskBlock({
         )}
         {decided && ask.answer && !risky && (
           // The client has no delivery fact for the decision notice to the asking agent, so no "was told" (#3797).
-          <div className="flex flex-wrap items-center gap-x-1">
+          <div className="flex flex-col gap-1">
             <p data-ask-decided-foot="" className={`m-0 ${TXT} ${MUTED}`}>
               Decided {clockTime(ask.answer.at)}.
             </p>
-            {inFoot && !ownDecided && canAnswer && locked && !weighing && (
-              <Button
-                size="xs"
-                variant="link"
-                className="h-auto p-0"
-                onClick={() => setChanging(true)}
+            {inFoot && (
+              <div
+                data-ask-decided-links=""
+                className="flex flex-wrap items-center gap-x-3"
               >
-                Change
-              </Button>
+                {!ownDecided && canAnswer && locked && !weighing && (
+                  <Button
+                    size="xs"
+                    variant="link"
+                    className="h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                    onClick={() => setChanging(true)}
+                  >
+                    Change
+                  </Button>
+                )}
+                {addBlock}
+              </div>
             )}
-            {inFoot && addBlock}
           </div>
         )}
         {ask.handoffs?.map((move) => (
