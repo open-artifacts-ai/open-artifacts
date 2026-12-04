@@ -48,7 +48,7 @@ import {
   optionsWithOwn,
   textOf,
 } from "./ownWords";
-import { handoffLabels, isPersonKey, useMentionCandidates } from "./people";
+import { isPersonKey, useMentionCandidates } from "./people";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -1052,7 +1052,6 @@ function PassAsk({
       p.id !== ask.decider?.id &&
       (!ask.passWithin || ask.passWithin.includes(p.id)),
   );
-  const label = handoffLabels(ask, choices);
   const recipient = choices.find((p) => p.id === passTo);
   return (
     <>
@@ -1107,7 +1106,7 @@ function PassAsk({
             <option value="">Choose an editor</option>
             {choices.map((p) => (
               <option key={p.id} value={p.id}>
-                {label(p)}
+                {p.name}
               </option>
             ))}
           </select>
@@ -1126,7 +1125,7 @@ function PassAsk({
               size="xs"
               disabled={!recipient || pass.isPending}
             >
-              Pass to {recipient ? label(recipient) : "teammate"}
+              Pass to {recipient?.name ?? "teammate"}
             </Button>
             <Button
               type="button"
@@ -1424,7 +1423,6 @@ export function AskBlock({
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
-  const handoffLabel = handoffLabels(ask);
   const deciderLine =
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
@@ -1849,8 +1847,8 @@ export function AskBlock({
               className={TXT}
             >
               {move.takeBack
-                ? `${handoffLabel(move.to)} took the decision back`
-                : `${handoffLabel(move.from)} passed this to ${handoffLabel(move.to)}`}{" "}
+                ? `${move.to.name} took the decision back`
+                : `${move.from.name} passed this to ${move.to.name}`}{" "}
               · {versionDate(move.at)}
               {move.reason && <p>{move.reason}</p>}
             </div>

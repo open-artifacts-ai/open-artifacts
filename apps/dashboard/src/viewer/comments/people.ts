@@ -1,7 +1,6 @@
 // Client helpers for person @mentions; the server shapes are in @oa/shared.
 import {
   type ArtifactAgent,
-  type Comment,
   type CommentAuthor,
   type CommentMention,
   MENTION_CANDIDATES_Q_MAX,
@@ -13,27 +12,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { z } from "zod";
 import { api } from "../../api/client";
-
-/** Labels for the pass picker and its history, including people who have since left the ask. */
-export function handoffLabels(
-  ask: NonNullable<Comment["ask"]>,
-  choices: CommentAuthor[] = [],
-) {
-  const people = [
-    ...ask.to,
-    ...choices,
-    ...(ask.handoffs ?? []).flatMap((m) => [m.from, m.to]),
-  ];
-  return (person: CommentAuthor) => {
-    if (person.handle) return `${person.name} @${person.handle}`;
-    const ambiguous =
-      person.name === "Member" ||
-      people.some((p) => p.name === person.name && p.id !== person.id);
-    return ambiguous && person.id
-      ? `${person.name} · ${person.id}`
-      : person.name;
-  };
-}
 
 /** A comment's mentions as the text chips draw them: its agents, then its people (with their initials). */
 export const mentionsWithPeople = (c: {

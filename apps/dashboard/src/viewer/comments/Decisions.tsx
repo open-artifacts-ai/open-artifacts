@@ -16,7 +16,6 @@ import { type Decision, weighIns } from "./decisionsModel";
 import { FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
 import { optionIdOf, textOf } from "./ownWords";
-import { handoffLabels } from "./people";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
@@ -201,7 +200,6 @@ function Row({
         Changed {versionDate(answer.at)}
       </Pill>,
     );
-  const handoffLabel = handoffLabels(ask);
   const by = answer.by;
   // One " · " between every part of the meta line.
   const parts: { key: string; el: ReactNode }[] = [
@@ -247,8 +245,8 @@ function Row({
       el: (
         <span>
           {move.takeBack
-            ? `${handoffLabel(move.to)} took the decision back`
-            : `Passed from ${handoffLabel(move.from)} to ${handoffLabel(move.to)}`}
+            ? `${move.to.name} took the decision back`
+            : `Passed from ${move.from.name} to ${move.to.name}`}
         </span>
       ),
     })),
