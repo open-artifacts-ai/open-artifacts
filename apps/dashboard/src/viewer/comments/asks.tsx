@@ -996,7 +996,8 @@ function OptionWeighIns({
         </span>
       ))}
     </>
-  );}
+  );
+}
 
 /** The options of a decided own-words card, folded behind "N options not picked". */
 function Fold({
