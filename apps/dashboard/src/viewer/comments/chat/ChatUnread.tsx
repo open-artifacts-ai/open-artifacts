@@ -1,6 +1,6 @@
 import type { Chat } from "@oa/shared";
 import { useState } from "react";
-import { AgentPicker } from "../ChatPanel";
+import { AgentPicker } from "./AgentPicker";
 
 /**
  * #3822: the page's agent got the message but has not read it. Drawn with the

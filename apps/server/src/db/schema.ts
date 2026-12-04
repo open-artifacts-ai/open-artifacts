@@ -897,6 +897,9 @@ export const chatMessages = sqliteTable(
     inReplyTo: text("in_reply_to"),
     done: integer("done").notNull().default(0),
     suggestedByPage: integer("suggested_by_page").notNull().default(0),
+    // #3822: what became of the chat notice, and when the page's agent read it.
+    noticeOutcome: text("notice_outcome"),
+    readAt: integer("read_at"),
     createdAt: integer("created_at").notNull(),
   },
   (t) => [
