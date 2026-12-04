@@ -141,6 +141,9 @@ export type MockOptions = {
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
   optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
+  picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -330,6 +333,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -488,6 +496,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
@@ -1007,6 +1019,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
+    seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
@@ -2126,14 +2140,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
       return noContent();
