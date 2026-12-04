@@ -369,6 +369,8 @@ export const ArtifactCanSchema = z.object({
   dataWrite: z.boolean(),
   /** #682: may comment (absent: the shell derives it from who is viewing). */
   comment: z.boolean().optional(),
+  /** #3825: may write in the page's chat (same access check as comment, but not its comments switch; false for guests). Absent on older servers. */
+  chat: z.boolean().optional(),
 });
 export type ArtifactCan = z.infer<typeof ArtifactCanSchema>;
 

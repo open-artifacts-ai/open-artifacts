@@ -49,6 +49,7 @@ import {
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -431,6 +432,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
+  /** #3825: the caller may write in the page's chat: not signed out, not a guest, not capped, not a viewer share. */
+  const mayChat = (a: ArtifactSummary, req: Request) =>
+    !isAnon(req) &&
+    me.user.role !== "guest" &&
+    !me.auth?.readOnly &&
+    a.access !== "viewer";
+
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)
     opts.events.currentVersion = (id) =>
@@ -1331,9 +1339,23 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }),
     http.get(
       A,
-      withArt((a, { request }) =>
-        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
-      ),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        return HttpResponse.json({
+          ...out,
+          ...(isAnon(request)
+            ? {}
+            : { can: { ...can, chat: mayChat(a, request) } }),
+          chat: chatOn(a),
+        });
+      }),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1424,12 +1446,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat/pictures`,
       withArt((a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const pictureId = newId();
         chatPhotos.set(pictureId, { page: a.id });
         return HttpResponse.json(

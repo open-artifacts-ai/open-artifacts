@@ -55,6 +55,8 @@ export type CommentsApi = {
   chatEnabled?: boolean;
   chatOwner?: boolean;
   chatOwnerName?: string;
+  /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
+  chatCanWrite?: boolean;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -627,6 +629,7 @@ export function useCommentsController({
       enabled,
       chatEnabled,
       chatOwner: authed && !outsider && artifact.access === "owner",
+      chatCanWrite: authed && !outsider && (artifact.can?.chat ?? false),
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
       canComment: mayComment,
       // #3376: any signed-in non-guest member who can comment may @-mention
@@ -724,6 +727,7 @@ export function useCommentsController({
       authed,
       outsider,
       artifact.can?.share,
+      artifact.can?.chat,
       artifact.access,
       id,
       version,

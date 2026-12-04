@@ -535,6 +535,47 @@ async function startMocks() {
         ),
       ),
     );
+  // ?mock=chat-revoked (#3825): the box is offered, but the page's access was
+  // taken away meanwhile, so a Send is refused as the route policy does (404).
+  if (params.get("mock") === "chat-revoked")
+    extra.push(
+      http.post("*/api/v1/artifacts/:id/chat", () =>
+        HttpResponse.json(
+          { error: { code: "not_found", message: "Not found" } },
+          { status: 404 },
+        ),
+      ),
+    );
+  // ?mock=chat-seeded (#3825): a short conversation, for shots of a chat someone may only read.
+  if (params.get("mock") === "chat-seeded")
+    extra.push(
+      http.get("*/api/v1/artifacts/:id/chat", () =>
+        HttpResponse.json({
+          agent: "Onboarding Coach",
+          answering: true,
+          messages: [
+            {
+              id: "m1",
+              author: { kind: "user", id: "u-bob", name: "Bob" },
+              text: "Where do I start?",
+              inReplyTo: null,
+              done: false,
+              suggestedByPage: false,
+              createdAt: "2026-12-03T12:00:00.000Z",
+            },
+            {
+              id: "m2",
+              author: { kind: "agent", id: "a1", name: "Onboarding Coach" },
+              text: "Start with the first section, then ask me anything.",
+              inReplyTo: "m1",
+              done: true,
+              suggestedByPage: false,
+              createdAt: "2026-12-03T12:00:05.000Z",
+            },
+          ],
+        }),
+      ),
+    );
   // ?mock=name: no display name yet (suggested "Ada Lovelace"); after a PATCH the shared mock answers.
   if (params.get("mock") === "name") {
     let named = false;
