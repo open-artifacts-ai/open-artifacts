@@ -560,7 +560,7 @@ export const AskInputSchema = z
       .min(1)
       .max(ASK_SIGNOFF_ACTION_MAX)
       .regex(
-        /^[^\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]+$/u,
+        /^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u,
         "signoffAction must be one line of plain text",
       )
       .optional(),

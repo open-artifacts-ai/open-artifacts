@@ -2497,6 +2497,8 @@ describe("sign-off action line (#3798)", () => {
       "x\ry",
       "a\tb",
       "a\u202Eb",
+      "a\u200Eb",
+      "a\u200Bb",
       5,
     ])
       expect(parse(signoff({ signoffAction: bad })).success).toBe(false);
