@@ -1426,7 +1426,7 @@ export const chatPictures = sqliteTable(
   ],
 );
 
-/** #1499: a folder inside one space. See migration 0070 and the share-row contract. */
+/** #1499: a folder inside one space. See migration NNNN_folders and the share-row contract. */
 export const folders = sqliteTable(
   "folders",
   {
@@ -1794,7 +1794,7 @@ export const revokeOutbox = sqliteTable(
 /**
  * #1499: the effect a widening write's preview computed, stored under its
  * token id; the commit compares its recomputed effect with these rows. See
- * migration 0070 for the principal and resource_id forms.
+ * migration NNNN_folders for the principal and resource_id forms.
  */
 export const confirmEffects = sqliteTable(
   "confirm_effects",

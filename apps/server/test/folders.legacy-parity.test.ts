@@ -30,7 +30,7 @@ import { login } from "./helpers.js";
 // exactly as before folders. The reference is the pure decide() over the
 // page's own share row and space role; the subject is the real merged level
 // SQL (accessLevel) and the list filter (listQuery), for every caller and page.
-// The pre-migration check in test/node/migration-0070.test.ts proves the
+// The pre-migration check in test/node/migration-folders.test.ts proves the
 // migration adds no rows; this proves the new SQL reads none of it.
 
 const tag = newId().slice(0, 6).toLowerCase();
