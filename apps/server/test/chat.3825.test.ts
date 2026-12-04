@@ -90,6 +90,40 @@ describe("can.chat (#3825)", () => {
     ).toBe(201);
   });
 
+  it("a viewer share on a private page in a space where the caller has a role: can.chat and POST agree (inherited space access)", async () => {
+    const owner = await mk("own7");
+    const id = await mkPage(owner);
+    const viewer = await mk("sview");
+    await share(id, owner, `sview-${tag}@x.com`, "viewer");
+    // Denied control first: private page, viewer share, no space role.
+    expect((await can(id, viewer.cookie))?.chat).toBe(false);
+    const spaceId = `sp_${newId().slice(0, 10)}`;
+    await E.DB.prepare(
+      "insert into spaces (id, kind, name, created_at) values (?, 'shared', ?, ?)",
+    )
+      .bind(spaceId, `Chat ${tag}`, Date.now())
+      .run();
+    await E.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'viewer', 'manual', ?)",
+    )
+      .bind(spaceId, viewer.userId, Date.now())
+      .run();
+    await E.DB.prepare("update artifacts set space_id = ? where id = ?")
+      .bind(spaceId, id)
+      .run();
+    const c = await can(id, viewer.cookie);
+    expect(c?.chat).toBe(true);
+    expect(c?.comment).toBe(true);
+    expect(
+      (
+        await api(app, R.chat(id), viewer.cookie, {
+          method: "POST",
+          body: { text: "hello" },
+        })
+      ).status,
+    ).toBe(201);
+  });
+
   it("a commenter share can write in the chat", async () => {
     const owner = await mk("own2");
     const id = await mkPage(owner);
