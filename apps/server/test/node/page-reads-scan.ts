@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { dirname, posix, resolve, sep } from "node:path";
 import ts from "typescript";
 
@@ -144,6 +145,17 @@ export type Hit = {
   /** The innermost statement around the hit, whitespace collapsed. */
   stmt: string;
 };
+
+/**
+ * Deterministic per-statement key for permanent allowlist entries: the unit,
+ * a SHA-256 prefix of the exact collapsed statement text, and a short preview.
+ * Changing any token in the statement changes the key.
+ */
+export function stmtKey(h: Pick<Hit, "unit" | "stmt">): string {
+  const hash = createHash("sha256").update(h.stmt).digest("hex").slice(0, 12);
+  const preview = h.stmt.length <= 56 ? h.stmt : `${h.stmt.slice(0, 53)}...`;
+  return `${h.unit} [${hash}] ${preview}`;
+}
 
 // A table name as a word. Not after a letter, digit, _, $, / or - (a URL
 // path such as /api/artifacts is not SQL) and not the product name "Open
@@ -649,10 +661,14 @@ function scanOne(sf: ts.SourceFile, checker: ts.TypeChecker): Hit[] {
     return !!ts.forEachChild(n, (k) => (holds(k, strong) ? true : undefined));
   };
   /** How an expression hands on access: null for none (or data a read returned). */
-  const access = (
-    e: ts.Expression | undefined,
-  ): "strong" | "weak" | null =>
-    !e || isData(e) ? null : holds(e, true) ? "strong" : holds(e) ? "weak" : null;
+  const access = (e: ts.Expression | undefined): "strong" | "weak" | null =>
+    !e || isData(e)
+      ? null
+      : holds(e, true)
+        ? "strong"
+        : holds(e)
+          ? "weak"
+          : null;
   const localFunction = (
     callee: ts.Expression,
   ): ts.SignatureDeclaration | null => {
@@ -678,10 +694,7 @@ function scanOne(sf: ts.SourceFile, checker: ts.TypeChecker): Hit[] {
   };
   const step = (n: ts.Node): boolean => {
     let changed = false;
-    const mark = (
-      names: ts.Identifier[],
-      how: "strong" | "weak" | null,
-    ) => {
+    const mark = (names: ts.Identifier[], how: "strong" | "weak" | null) => {
       if (how) for (const id of names) changed = taint(id, how) || changed;
     };
     if (ts.isVariableDeclaration(n) && n.initializer) {
@@ -708,7 +721,8 @@ function scanOne(sf: ts.SourceFile, checker: ts.TypeChecker): Hit[] {
       mark([n.name], "strong");
     else if (
       ts.isBinaryExpression(n) &&
-      ts.isAssignmentOperator(n.operatorToken.kind) &&
+      n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      n.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
       access(n.right)
     ) {
       const root = rootOf(n.left);

@@ -107,15 +107,19 @@ get it wrong. The shape is wrong, not the patches. The Manager agreed.
 access to page content in a store:
 - **D1 tables:** `artifacts` (title, description, content columns, and for now
   every column; see "Open questions"), `versions`, `version_contributors`,
-  `legacy_viewer_comments`, `artifact_asks`, `artifact_ask_slots`,
-  `held_requests`, `held_request_items`, `listed_deliveries`,
-  `agent_listens`, `inbox_items`, `inbox_later`, `inbox_mutes`,
-  `push_pending`, `follows`, `chat_messages`, `chat_pictures`,
+  `shares`, `uploads`, `spaces`, `legacy_viewer_comments`, `artifact_asks`,
+  `artifact_ask_slots`, `held_requests`, `held_request_items`,
+  `listed_deliveries`, `agent_listens`, `inbox_items`, `inbox_later`,
+  `inbox_mutes`, `push_pending`, `follows`, `chat_messages`, `chat_pictures`,
   `comment_pictures`, `user_words` and its search and vector tables,
   `artifact_search`.
 - **Stores:** the runtime DO (`ARTIFACT_RUNTIME`, `runtimeStub`: threads, asks,
   data store, storage), the doc room (`DOC_ROOM`: live doc text), R2 (`FILES`:
   version files, thumbnails, pictures).
+- **Split Drizzle client:** `db/client.ts` builds `getDb()` over `outsideSchema`
+  (omitting all 20 page-linked tables), so `db.query`, `db._.schema`, and
+  `db._.fullSchema` reach no page table outside the module at compile time or
+  run time. `src/page-reads/db.ts` (`pageDb`) owns the full-schema instance.
 
 Callers outside the module never write SQL against those tables and never
 touch those stores. They call module functions. Each function takes the
@@ -137,15 +141,20 @@ and the module always joins `shares` as the caller's share (F3).
 
 ### The API, by family
 
-Signatures are TypeScript. `PageProof<A>` is what `authorizePage(env, who, id, A)`
-returns: the `authorize()` result plus the page, the action and the caller,
-frozen and registered in a module-private WeakSet. A cast or a copy is refused
-at run time (`pageOf`), and an object literal does not compile.
+Signatures are TypeScript. Every list and every proof starts from a
+`RequestCaller`, minted only by the request's auth step (`http/middleware.ts`
+for REST, `mcp/server.ts` for MCP), deeply frozen and registered in a
+module-private WeakSet; a `Caller` literal does not compile, and a cast or copy
+fails at run time (`requestCallerOf`). `PageProof<A>` is what
+`authorizePage(env, who, id, A)` returns: the `authorize()` result plus the
+page, the action and the `RequestCaller`, frozen and registered in a
+module-private WeakSet. A cast or a copy is refused at run time (`pageOf`), and
+an object literal does not compile.
 
 **Proofs.** Built in the spike.
-- `authorizePage<A>(env, who: Caller, id, action: A, opts?): Promise<PageProof<A>>`.
+- `authorizePage<A>(env, who: RequestCaller, id, action: A, opts?): Promise<PageProof<A>>`.
   Refuses exactly as `authorize()` does.
-- `pageOf(proof, action): string`, `callerOfProof(proof, action): Caller`.
+- `pageOf(proof, action): string`, `callerOfProof(proof, action): RequestCaller`.
 
 **Lists (one statement each: the rows and the guard together).**
 - `listensFor(env, who, now?): ListensList`. Built. Own rows; the page title
@@ -216,42 +225,70 @@ What each function guarantees:
 | Resolve and reopen (write that returns) | `services/comments.ts` `setStatus` (REST PATCH thread, MCP `resolve_comment`) | `setThreadStatus`; routes and MCP pass their proof |
 | Replaced-ask titles (ref titles) | `services/comments.ts` `fillReplacedTitles` | `readableTitles` |
 
-`listComments` and `setStatus` keep their names and also accept a page id: they
-then mint the proof for the viewer's own caller first (tests and jobs). Four
-test files whose viewer is a display persona with no access of its own (a
-guest mask, another member's faces) now pass the owner's proof
-(`test/helpers.ts` `ownerProof`); before, those reads made no access check.
+`listComments` and `setStatus` keep their names and take `PageProof` only (the
+string-id overloads are dropped; routes, MCP, and tests pass a minted proof).
+`listensFor` and `readableTitles` take `RequestCaller` only.
 
 ## 3. The lint, exactly
 
 `apps/server/test/node/page-reads-module-lint.test.ts`, scanner in
-`page-reads-scan.ts`. For every `.ts` file under `apps/server/src/` outside
-`src/page-reads/` (and outside `db/schema.ts` and `db/client.ts`, which define
-the tables), each of these is a **hit**:
-1. **table:** an import, re-export or dynamic import from the drizzle schema
-   module that names a page-linked table, or any namespace or default import of
-   it, or any `export *` from it. Type-only imports are not hits.
-2. **sql:** a string of any kind (quoted, template, every template part) that
-   contains a page-linked table name as a word, after SQL comments are
-   stripped, in any case. A word is not preceded by a letter, digit, `_`, `$`,
-   `/` or `-`, and not followed by one; a `.` before it still counts
-   (`main.inbox_items`). The product name "Open Artifacts" is not a hit.
-3. **store:** the identifier, property name or string `ARTIFACT_RUNTIME`,
+`page-reads-scan.ts`. Every `.ts` file under `apps/server/src/` outside
+`src/page-reads/` is scanned (including `db/schema.ts` and `db/client.ts`). Each
+of these is a **hit**:
+1. **table:** an import, re-export or dynamic import (`import()`, `require()`)
+   from the drizzle schema module that names a page-linked table (including
+   `shares`, `uploads`, and `spaces`), or any namespace or default import of it,
+   or any `export *` from it. Type-only imports are not hits.
+2. **ref:** every reference to a binding that holds page access (an imported
+   page table, a store, the schema namespace, or any same-file alias propagated
+   through variables, destructuring, assignments, container mutators, function
+   parameters, callbacks, or `for...of`, resolved by the TypeScript checker).
+3. **export:** any export of a table, store, or alias binding (`export const`,
+   `export function`, `export { ... }`, `export default`).
+4. **sql:** a string of any kind (quoted, template, every template part, plus
+   same-file constant/template/`+` folding) that names a page-linked table as a
+   word, checked both raw and with SQL comments stripped, in any case. A word is
+   not preceded by a letter, digit, `_`, `$`, `/` or `-`, and not followed by
+   one; a `.` before it still counts (`main.inbox_items`). The product name
+   "Open Artifacts" is not a hit.
+5. **store:** the identifier, property name or string `ARTIFACT_RUNTIME`,
    `DOC_ROOM`, `FILES` or `runtimeStub`, wherever it appears.
-4. **query:** drizzle's relational API reaching a table: `X.query.<table>`,
-   `X.query[...]`, or `fullSchema`.
+6. **query:** drizzle's relational API reaching a table: `X.query.<table>` or
+   `X.query[...]`.
+7. **meta:** drizzle and JS metadata that walks from an allowed table to a page
+   table or to every table (`getTableConfig`, `InlineForeignKeys`,
+   `ExtraConfigBuilder`, `extractTablesRelationalConfig`, `fullSchema`,
+   `tableNamesMap`, `db._`, `db["_"]`, `Symbol.for`, `"drizzle:..."`,
+   `getOwnPropertySymbols`, `getOwnPropertyDescriptors`, `ownKeys`).
 
-A file passes only with zero hits, or with exactly the count its entry in
-`page-reads-allowlist.ts` gives. Other checks:
-- A stale entry (no hits left) fails, and a lower count must be written down,
-  so the list only shrinks.
-- `prose` and `declaration` entries need a reason and may hold no table
-  import and no SQL-shaped string.
+`db/schema.ts` and `db/client.ts` are scanned with structural checks:
+- `db/schema.ts` allows only `sqliteTable("...", ...)` name arguments, foreign
+  key `.references(() => ...)` / `foreignKey(...)` refs, exported `sqliteTable`
+  definitions, and type positions; any query, store, metadata walk, or helper
+  referencing a page table fails.
+- `db/client.ts` is checked per statement in the allowlist, its `PAGE_LINKED`
+  list must equal `TABLE_EXPORTS`, it may export only `Db` and `getDb`, and it
+  may have no `store`, `query`, or `meta` hits.
+
+A file passes only with zero hits, or with an exact entry in
+`page-reads-allowlist.ts`:
+- Temporary (`not yet moved`) entries are keyed **per top-level unit**
+  (function, const, `<imports>`, `<exports>`, `default`, `<top>`), with exact
+  hit counts.
+- Permanent (`prose`, `declaration`) entries need a reason, are keyed **per
+  statement** (unit + SHA-256 of the collapsed statement text), and may hold no
+  table import (except `db/client.ts`), no `query`/`meta` hit, no SQL-shaped
+  string, and no store call.
+- Against the merge base, the allowlist may **only shrink**: no new file, no tag
+  change, no new unit or statement, and no higher count.
 - `src/page-reads/index.ts` exports exactly the reviewed API list, and only
-  functions and types; no file outside imports a module file other than
-  `index.ts`.
-- The scanner tests itself on each kind of hit and on near misses
-  (`/api/artifacts/x`, `c.req.query("status")`, a type-only import).
+  functions and types; using AST `moduleSpecifiers` (static imports, re-exports,
+  `import()`, `require()`, `import("...")` types), no file outside may import
+  any module file other than `index.ts`, except `http/middleware.ts` and
+  `mcp/server.ts` importing `caller.ts` to mint `RequestCaller`.
+- The scanner tests itself on each kind of hit, on near misses
+  (`/api/artifacts/x`, `c.req.query("status")`, a type-only import), and on
+  regressions for B1, B2, S2, S3, S4, and S5.
 
 **Why it is decidable.** Each hit is a fact about names in the syntax tree: is
 this import from that module, does this string contain that word, is this
@@ -309,10 +346,12 @@ only after a recheck that runs AFTER the fetch:
    lands between step 1 and step 2 is seen too.
 3. Refused: `not_found` (rule 11), and the fetched content is dropped.
 
-`present`, the shaping callback, runs before the recheck, so whatever it reads
-(names, pictures, held facts) is released under the same check. When the
-comments family moves, `threadViews` moves into the module and the callback
-goes.
+`present`, the shaping callback, runs AFTER the first recheck and BEFORE a
+second recheck (`release`: recheck -> present -> recheck), so code outside the
+module never sees raw stored content before the caller is rechecked, and
+whatever `present` reads (names, pictures, held facts) is released under the
+second check. When the comments family moves, `threadViews` moves into the
+module and the callback goes.
 
 Immutable content (a version's files, a picture's bytes) needs no recheck when
 its row is selected under the guard in the same statement.
@@ -348,8 +387,11 @@ Known bounds that stay as decided elsewhere: signed content URLs (600 s,
 ## 7. Size estimate
 
 From the inventory (122 readers) and from the lint's own count at the spike's
-head: 67 files and 504 hits outside the module, plus 15 prose or declaration
-files (58 hits) that stay.
+head (counting every reference, alias, export, and `shares`/`uploads`/`spaces`):
+72 `not yet moved` files (2,464 hits, keyed per unit) plus 18 permanent `prose`
+or `declaration` files (333 hits, keyed per statement), with `db/schema.ts`
+scanned structurally. The per-family breakdown below reflects the original
+inventory and PR count (~17 family PRs plus the module PR):
 
 | Family | Inventory rows | Files | Hits | PRs |
 |---|---|---|---|---|
@@ -435,10 +477,11 @@ place, with tests, and leaves the lint a question it can answer.
    table fails unless the call comes from `src/page-reads/` or a listed file.
    Recommendation: yes, as the last step of the migration; cheap and it
    catches the one class the lint cannot.
-4. **Should the allowlist key "not yet moved" entries by statement, not by
-   count?** A count lets a file swap a safe read for an unsafe one at the same
-   count. Recommendation: keep counts while the list is large (it shrinks every
-   PR), and key the permanent entries (writers, system) by statement text.
+4. **Allowlist granularity (resolved in spike).** Temporary `not yet moved`
+   entries are keyed per function/unit (so a file cannot add a read in another
+   function or silently add references), permanent entries (`prose`,
+   `declaration`, and later writers/system) are keyed per statement text hash,
+   and the lint checks against the merge base that the allowlist only shrinks.
 5. **Park the three folder PRs (#3875, #3883, #3896) and close #3898 in favor of
    the module PR?** Recommendation: yes. Land the module and lint first, then
    the comments family, then rebase folders onto the module.

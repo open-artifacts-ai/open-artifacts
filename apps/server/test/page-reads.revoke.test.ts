@@ -8,6 +8,7 @@ import {
   callerOf,
   withCap,
 } from "../src/auth/authz.js";
+import { getDb } from "../src/db/client.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import {
@@ -176,7 +177,12 @@ describe("DO read: comment threads (readCommentThreads)", () => {
 
   it("a shaping callback never sees stored words before the recheck (attack round 3, S1)", async () => {
     const { id, threadId } = await sharedPage();
-    const proof = await authorizePage(E, rc(reader.member), id, "comments.read");
+    const proof = await authorizePage(
+      E,
+      rc(reader.member),
+      id,
+      "comments.read",
+    );
     await revoke(id);
     await ownerWrites(id, threadId, "SECRET-kept-by-present");
     let raw: unknown;
@@ -191,7 +197,12 @@ describe("DO read: comment threads (readCommentThreads)", () => {
 
   it("revoked while the response is shaped (between the two rechecks): refused", async () => {
     const { id } = await sharedPage();
-    const proof = await authorizePage(E, rc(reader.member), id, "comments.read");
+    const proof = await authorizePage(
+      E,
+      rc(reader.member),
+      id,
+      "comments.read",
+    );
     const r = beforeRecheck(() => revoke(id), 2);
     await notFound(listComments(r, proof, "all", view(reader)));
   });
@@ -288,7 +299,12 @@ describe("write that returns content: resolve and reopen (setThreadStatus)", () 
       setStatus(E, proof, threadId, who(reader), view(reader), "resolved"),
     );
     // The write itself was authorized and stands: the owner sees it resolved.
-    const mine = (await listComments(E, await viewerProof(E, view(owner), id, "comments.read"), "all", view(owner))) as CommentList;
+    const mine = (await listComments(
+      E,
+      await viewerProof(E, view(owner), id, "comments.read"),
+      "all",
+      view(owner),
+    )) as CommentList;
     expect(mine.threads.find((t) => t.id === threadId)?.status).toBe(
       "resolved",
     );
@@ -402,8 +418,7 @@ describe("SQL list: the listens list (listensFor)", () => {
     await entry("page", id, null);
     await entry("space", null, roleSpace.id);
     await entry("space", null, noRole.id);
-    const list = async () =>
-      (await listensFor(E, rc(listener.member))).entries;
+    const list = async () => (await listensFor(E, rc(listener.member))).entries;
     const before = await list();
     expect(before.find((e) => e.scope === "page")?.artifact).toEqual({
       id,
@@ -433,9 +448,9 @@ describe("callers come from the request (attack round 3, S2)", () => {
     await expect(readableTitles(E, forged, [id])).rejects.toThrow(
       "caller not minted",
     );
-    await expect(
-      authorizePage(E, forged, id, "comments.read"),
-    ).rejects.toThrow("caller not minted");
+    await expect(authorizePage(E, forged, id, "comments.read")).rejects.toThrow(
+      "caller not minted",
+    );
     const minted = rc(reader.member);
     const copy = { ...minted } as RequestCaller;
     await expect(listensFor(E, copy)).rejects.toThrow("caller not minted");
@@ -444,5 +459,34 @@ describe("callers come from the request (attack round 3, S2)", () => {
     }).toThrow(TypeError);
     // Control: the minted caller itself reads the page it is shared on.
     expect((await readableTitles(E, minted, [id])).get(id)).toBe("secret plan");
+  });
+});
+
+describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
+  it("outside db exposes no page-linked table on .query, ._.schema, or ._.fullSchema", () => {
+    const db = getDb(E);
+    const query = db.query as Record<string, unknown>;
+    const internal = db._ as {
+      schema?: Record<string, unknown>;
+      fullSchema: Record<string, unknown>;
+    };
+    for (const table of [
+      "artifacts",
+      "versions",
+      "shares",
+      "uploads",
+      "spaces",
+      "inboxItems",
+      "chatMessages",
+      "agentListens",
+    ]) {
+      expect(query[table]).toBeUndefined();
+      expect(internal.schema?.[table]).toBeUndefined();
+      expect(internal.fullSchema[table]).toBeUndefined();
+    }
+    // Control: non-page tables remain present.
+    expect(query.users).toBeDefined();
+    expect(internal.fullSchema.users).toBeDefined();
+    expect(internal.fullSchema.tokens).toBeDefined();
   });
 });
