@@ -96,6 +96,11 @@ describe("normalizeProjectKey", () => {
       "https://github.com/acme/wid gets",
       "ssh://git@github.com/~alice/widgets.git",
       "https://github.com/acme/wid%gets",
+      "https://github.com/o/%2e%2e/r",
+      "https://github.com/o/%2E/r",
+      "https://git\nhub.com/o/r",
+      "https://github.com/o/r\tx",
+      "https://github.com/o/re\u0000po",
     ])
       expect(normalizeProjectKey(u), u).toBeNull();
   });

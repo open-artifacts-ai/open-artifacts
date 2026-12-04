@@ -88,6 +88,9 @@ describe("closeMatchQuery", () => {
   it("drops stop words, controls and unsearchable words", () => {
     expect(closeMatchQuery("the and of", "( % --")).toBeNull();
     expect(closeMatchQuery("", "  ")).toBeNull();
+    expect(closeMatchQuery("Set up the, thing", "of.")).toBe(
+      '"set" OR "up" OR "thing"',
+    );
     expect(closeMatchQuery("a\u0000b c\u0002", "")).toBe('"ab" OR "c"');
   });
   it("doubles inner quotes so operators stay inert", () => {

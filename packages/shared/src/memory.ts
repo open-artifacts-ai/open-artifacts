@@ -60,6 +60,8 @@ export function normalizeProjectKey(remote: string): string | null {
     s.startsWith("~") ||
     s.startsWith("file:") ||
     s.includes("\\") ||
+    s.includes("%") || // percent-encoded dot segments would be resolved silently
+    /[\s\p{Cc}]/u.test(s) || // the URL parser strips these silently
     s.split(/[/:]/).includes("..") // URL parsing would resolve it silently
   )
     return null;
@@ -116,6 +118,9 @@ export type ForgetMemoryInput = z.infer<typeof ForgetMemoryInputSchema>;
 
 // NOTE: there is deliberately no SaveMemoryInputSchema yet. Its `alwaysOn`
 // and `projectFolder` fields are open questions; add it with them.
+
+// PROVISIONAL: the output types below are not yet checked against the design
+// doc; names may change in the tool PR.
 
 /** One remembered item as the tools show it. */
 export interface MemoryItemView {

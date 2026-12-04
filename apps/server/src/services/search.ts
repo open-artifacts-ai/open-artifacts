@@ -112,7 +112,9 @@ export function closeMatchQuery(title: string, summary: string): string | null {
   const seen = new Set<string>();
   for (const raw of `${title} ${summary}`.split(/\s+/)) {
     const t = raw.replace(CONTROLS, "").toLowerCase();
-    if (!t || !WORDY.test(t) || STOP_WORDS.has(t)) continue;
+    if (!t || !WORDY.test(t)) continue;
+    if (STOP_WORDS.has(t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")))
+      continue;
     seen.add(t);
     if (seen.size === MAX_TOKENS) break;
   }
