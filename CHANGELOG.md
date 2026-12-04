@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.338.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.2...v0.338.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** say the agent is stopped, with its name, when it is known but not running ([#3823](https://github.com/open-artifacts-ai/open-artifacts/issues/3823)) ([#3852](https://github.com/open-artifacts-ai/open-artifacts/issues/3852)) ([aba1111](https://github.com/open-artifacts-ai/open-artifacts/commit/aba11114b3ebc85387f0c564e4471a0fe7566885))
+
 ## [0.338.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.1...v0.338.2) (2026-12-04)
 
 
