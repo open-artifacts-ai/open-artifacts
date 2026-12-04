@@ -30,11 +30,11 @@ async function mk(prefix: string, role: Member["role"] = "member"): Promise<U> {
 }
 
 /** Publishes, then fires the DO alarm that indexes it (C3). */
-const pub = async (title: string, visibility: string) => {
+const pub = async (title: string, visibility: string, content = word) => {
   const r = await publish(
     env,
     owner.member,
-    { title, visibility, format: "markdown", content: word } as never,
+    { title, visibility, format: "markdown", content } as never,
     null,
   );
   await runIndex(r.id);
@@ -59,6 +59,41 @@ beforeAll(async () => {
 });
 
 describe("search authz", () => {
+  it("combines selected owners within the caller’s list visibility in Library and Search", async () => {
+    const mine = await publish(
+      env,
+      member.member,
+      { title: "Mine", format: "markdown", content: "owner selection" },
+      null,
+    );
+    const visible = await pub("List-visible", "team", "owner selection");
+    const privatePage = await pub("Private", "private", "owner selection");
+    const third = await publish(
+      env,
+      admin.member,
+      {
+        title: "Third",
+        format: "markdown",
+        visibility: "team",
+        content: "owner selection",
+      },
+      null,
+    );
+    for (const route of [R.search, R.artifacts]) {
+      const response = await api(
+        app,
+        `${route}?owners=${member.userId},${owner.userId}`,
+        member.cookie,
+      );
+      expect(response.status).toBe(200);
+      const ids = (
+        (await response.json()) as { items: { id: string }[] }
+      ).items.map((a) => a.id);
+      expect(ids).toEqual(expect.arrayContaining([mine.id, visible.id]));
+      expect(ids).not.toContain(privatePage.id);
+      expect(ids).not.toContain(third.id);
+    }
+  });
   it("guest sees only what is shared with them, none after unshare; deleted never appear", async () => {
     const priv = await pub("private", "private");
     const team = await pub("team", "team");
@@ -74,6 +109,34 @@ describe("search authz", () => {
         createdAt: Date.now(),
       });
 
+    await publish(
+      env,
+      admin.member,
+      {
+        title: "Private",
+        visibility: "private",
+        format: "markdown",
+        content: "private",
+      },
+      null,
+    );
+    await env.DB.prepare("UPDATE users SET handle=? WHERE id=?")
+      .bind(`owner-${tag}`, owner.userId)
+      .run();
+    const owners = async (q = "") => {
+      const response = await api(
+        app,
+        `${R.searchOwners}?q=${encodeURIComponent(q)}`,
+        guest.cookie,
+      );
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { items: { id: string }[] }).items.map(
+        (person) => person.id,
+      );
+    };
+    expect(await owners()).toContain(owner.userId);
+    expect(await owners()).not.toContain(admin.userId);
+    expect(await owners(`@owner-${tag}`)).toEqual([owner.userId]);
     expect(await ids(guest)).toEqual([shared.id]);
     expect(await ids(member)).toEqual([team.id, pubA.id].sort());
     expect(await ids(owner)).toEqual(
@@ -83,6 +146,7 @@ describe("search authz", () => {
     await getDb(env)
       .delete(shares)
       .where(and(eq(shares.artifactId, shared.id), eq(shares.email, e(guest))));
+    expect(await owners()).not.toContain(owner.userId);
     expect(await ids(guest)).toEqual([]);
 
     await softDelete(env, owner.member, team.id);

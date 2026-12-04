@@ -147,7 +147,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/members/:id/transfer": { org: "transfer.departed" },
   "POST /api/v1/members/:id/transfer": { org: "transfer.departed" },
   // The handler requires a manager and 404s for the owner's own link.
-  "DELETE /api/v1/members/:id/identities/google": { org: "members.manage" },
+  "DELETE /api/v1/members/:id/identities/:provider": { org: "members.manage" },
   "GET /api/v1/settings": { org: "settings.read" },
   // #2520: login for invited people. Reach and login settings: owner or admin;
   // changing them: the owner, and the handler needs a fresh login.
@@ -326,6 +326,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/pictures/:pictureId`]: art("comments.read"),
   "POST /api/v1/uploads": { user: "authorizes the target artifact itself" },
   "PUT /api/v1/uploads/:uploadId": { signed: "upload URL signature" },
+  "GET /api/v1/search/owners": {
+    user: "owners of artifacts visible through listFilterSql",
+  },
   "GET /api/v1/search": { user: "search, filtered by listFilterSql" },
   // Runtime: the floor is read access; gate() applies the write, storage and
   // anonymous rules (401s and capability_denied) on top.
