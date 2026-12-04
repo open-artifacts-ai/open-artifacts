@@ -891,6 +891,7 @@ async function startMocks() {
     optionPicture: params.get("optionPicture") === "1",
     // ?mock=asks&pictured=1 (#3804): the pictured ask cards of the Pictures in Comments mock.
     picturedAsks: params.get("pictured") === "1",
+    picturedViewer: params.get("pv") ?? undefined,
     commentAsks:
       params.get("mock") === "asks" ||
       params.get("mock") === "own-words" ||

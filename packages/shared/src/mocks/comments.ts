@@ -133,6 +133,8 @@ type Deps = {
   seedOptionPicture?: boolean;
   /** #3804: also seed the "Asked" and "Answered" ask cards of the Pictures in Comments mock (a picture on each option). */
   seedPicturedAsks?: boolean;
+  /** #3804 audit: one pictured ask per viewer and state (key = "<viewer>-<state>"), seeded alone. */
+  seedPicturedViewer?: string;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
@@ -178,6 +180,7 @@ export function createCommentMock({
   seedAsk,
   seedOptionPicture,
   seedPicturedAsks,
+  seedPicturedViewer,
   seedDeciders,
   seedDecisions,
   seedWithdrawn,
@@ -597,6 +600,159 @@ export function createCommentMock({
           comments: [c],
         });
       }
+    }
+    // #3804 audit: the pictured card as each viewer sees it.
+    if (seedPicturedViewer) {
+      const person = (id: string, name: string): CommentAuthor => ({
+        kind: "user",
+        id,
+        name,
+        me: false,
+      });
+      const maya = person("maya", "Maya Chen");
+      const priya = person("priya", "Priya Nair");
+      const agent: CommentAuthor = {
+        kind: "agent",
+        name: "OA Design",
+        for: "Leo",
+        linked: true,
+        product: "Claude Code",
+        animal: { id: "fox", color: 2 },
+        me: false,
+      };
+      const myAgent: CommentAuthor = {
+        ...agent,
+        name: "Ada's Claude",
+        for: "Ada",
+        me: true,
+      };
+      const HERO = "Which hero goes on the landing page?";
+      const opts = [
+        {
+          id: "split",
+          label: "Split",
+          detail: "Headline on the left, the artifact on the right.",
+          picture: { pictureId: "HeroPicA11111111" },
+        },
+        {
+          id: "centred",
+          label: "Centred",
+          detail: "Headline on top, the artifact below it.",
+          picture: { pictureId: "HeroPicB11111111" },
+        },
+        {
+          id: "first",
+          label: "Picture first",
+          detail: "The artifact fills the top; words under it.",
+          picture: { pictureId: "HeroPicC11111111" },
+        },
+        { id: "none", label: "None of these, changes first" },
+      ];
+      const [viewer, state] = seedPicturedViewer.split("-");
+      const done = state === "decided" || state === "answered";
+      const mineAt = new Date(Date.now() - 5 * 60_000).toISOString();
+      const base = {
+        question: HERO,
+        options: opts,
+        closed: state === "decided",
+      } as const;
+      let ask: NonNullable<Comment["ask"]>;
+      let by = agent;
+      if (viewer === "decider")
+        ask = {
+          ...base,
+          to: [mine(), maya],
+          decider: mine(),
+          role: "decide",
+          picks: [],
+          recommended: { optionId: "split", why: "It leads with the words." },
+          ...(done
+            ? {
+                answer: {
+                  optionId: "split",
+                  by: mine(),
+                  at: mineAt,
+                  typed: true,
+                  yes: true,
+                },
+              }
+            : {}),
+        };
+      else if (viewer === "weigher" || viewer === "weigherpicked")
+        ask = {
+          ...base,
+          to: [maya, priya, mine()],
+          decider: maya,
+          role: "weigh",
+          recommended: { optionId: "split", why: "It leads with the words." },
+          picks:
+            viewer === "weigherpicked" || done
+              ? [{ by: mine(), optionId: "centred", at: mineAt, typed: true }]
+              : [],
+          ...(done
+            ? {
+                answer: {
+                  optionId: "split",
+                  by: maya,
+                  at: mineAt,
+                  typed: true,
+                  yes: false,
+                },
+              }
+            : {}),
+        };
+      else if (viewer === "asker") {
+        by = myAgent;
+        ask = {
+          ...base,
+          to: [maya, priya],
+          decider: maya,
+          picks: [],
+          recommended: { optionId: "split", why: "It leads with the words." },
+          ...(done
+            ? {
+                answer: {
+                  optionId: "split",
+                  by: maya,
+                  at: mineAt,
+                  typed: true,
+                  yes: false,
+                },
+              }
+            : {}),
+        };
+      } else
+        ask = {
+          ...base,
+          to: [maya, priya],
+          decider: maya,
+          picks: [],
+          recommended: { optionId: "split", why: "It leads with the words." },
+          ...(done
+            ? {
+                answer: {
+                  optionId: "split",
+                  by: maya,
+                  at: mineAt,
+                  typed: true,
+                  yes: false,
+                },
+              }
+            : {}),
+        };
+      const c = comment(HERO, by);
+      c.createdAt = new Date(Date.now() - 10 * 60_000).toISOString();
+      c.ask = ask;
+      picturedAsks.push({
+        id: newId(),
+        anchor: { kind: "note" },
+        version: 1,
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: c.createdAt,
+        comments: [c],
+      });
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];
