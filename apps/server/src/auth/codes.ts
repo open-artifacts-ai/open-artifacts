@@ -396,7 +396,7 @@ export async function deliverCode(
    * A code to link this provider's account, which admit() refused with
    * needs_code (#2590 G2, #3087). Absent: an ordinary sign-in code.
    */
-  link?: IdentityProvider,
+  link?: Exclude<IdentityProvider, "access">,
 ): Promise<{ requestId: string } | null> {
   /** Logs (and, in test builds, records) why nothing was sent. */
   const none = async (
@@ -458,7 +458,7 @@ export async function deliverCode(
         instance: instance ?? "Open Artifacts",
         appHost: env.APP_HOST,
         minutes: CODE_POLICY.ttlSec / 60,
-        ...(link ? { linkEmail: to } : {}),
+        ...(link ? { link: { provider: link, email: to } } : {}),
       }),
     { kind: "code", now, caps: [], instance },
   );
