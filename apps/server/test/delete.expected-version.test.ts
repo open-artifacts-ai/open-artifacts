@@ -325,6 +325,24 @@ describe("softDelete checks the caller's current delete role in SQL (#1218)", ()
     });
   }
 
+  it("a restriction between the check and the batch: not_found, nothing changed", async () => {
+    const { id } = await setup();
+    const e = await racing(
+      id,
+      () =>
+        env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+          .bind(owner.userId)
+          .run(),
+      { expectedVersion: 1 },
+    );
+    expect(e?.code).toBe("not_found");
+    expect(await deletedAt(id)).toBeNull();
+    expect(await auditRows(id)).toEqual([]);
+    await env.DB.prepare("update users set restricted_manual = 0 where id = ?")
+      .bind(owner.userId)
+      .run();
+  });
+
   it("an unchanged manager deletes, with and without expectedVersion", async () => {
     const a = await setup();
     expect(
@@ -338,4 +356,181 @@ describe("softDelete checks the caller's current delete role in SQL (#1218)", ()
     expect(await racing(b.id, async () => {}, {})).toBeNull();
     expect(await deletedAt(b.id)).not.toBeNull();
   });
+});
+
+describe("softDelete mirrors can('delete') case by case (#1218)", () => {
+  type Role = "manager" | "editor" | "viewer" | null;
+  const cases: {
+    name: string;
+    shared: boolean;
+    role: Role;
+    ownRow: boolean;
+    allMembers?: "manager" | "editor";
+    userRole?: "member" | "guest";
+    restricted?: boolean;
+    ok: boolean;
+  }[] = [
+    {
+      name: "personal owner",
+      shared: false,
+      role: null,
+      ownRow: true,
+      ok: true,
+    },
+    {
+      name: "shared manager, not the creator",
+      shared: true,
+      role: "manager",
+      ownRow: false,
+      ok: true,
+    },
+    {
+      name: "shared manager, the creator",
+      shared: true,
+      role: "manager",
+      ownRow: true,
+      ok: true,
+    },
+    {
+      name: "shared editor, the creator",
+      shared: true,
+      role: "editor",
+      ownRow: true,
+      ok: false,
+    },
+    {
+      name: "shared editor, not the creator",
+      shared: true,
+      role: "editor",
+      ownRow: false,
+      ok: false,
+    },
+    {
+      name: "shared viewer, the creator",
+      shared: true,
+      role: "viewer",
+      ownRow: true,
+      ok: false,
+    },
+    {
+      name: "creator with no role left",
+      shared: true,
+      role: null,
+      ownRow: true,
+      ok: false,
+    },
+    {
+      name: "all-members manager, no own role",
+      shared: true,
+      role: null,
+      ownRow: false,
+      allMembers: "manager",
+      ok: true,
+    },
+    {
+      name: "all-members editor, the creator",
+      shared: true,
+      role: null,
+      ownRow: true,
+      allMembers: "editor",
+      ok: false,
+    },
+    {
+      name: "restricted manager",
+      shared: true,
+      role: "manager",
+      ownRow: false,
+      restricted: true,
+      ok: false,
+    },
+    {
+      name: "restricted personal owner",
+      shared: false,
+      role: null,
+      ownRow: true,
+      restricted: true,
+      ok: false,
+    },
+    {
+      name: "guest manager",
+      shared: true,
+      role: "manager",
+      ownRow: false,
+      userRole: "guest",
+      ok: false,
+    },
+  ];
+  for (const c of cases) {
+    it(`${c.name}: ${c.ok ? "deletes" : "not_found"} (matching expectedVersion)`, async () => {
+      const u = await login(`tbl-${newId().slice(0, 6).toLowerCase()}@x.com`);
+      const run = (q: string, ...a: unknown[]) =>
+        env.DB.prepare(q)
+          .bind(...a)
+          .run();
+      // The artifact is made by its creator, so it has a search row.
+      const r = await api(app, R.artifacts, u.cookie, {
+        method: "POST",
+        body: { title: "t", format: "html", content: "<p>a</p>" },
+      });
+      const id = ((await r.json()) as { id: string }).id;
+      if (c.shared) {
+        const sid = newId();
+        await run(
+          "insert into spaces (id, kind, name, all_members_role, created_at) values (?, 'shared', 'S', ?, ?)",
+          sid,
+          c.allMembers ?? null,
+          Date.now(),
+        );
+        if (c.role)
+          await run(
+            "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, ?, 'manual', 1)",
+            sid,
+            u.userId,
+            c.role,
+          );
+        await run("update artifacts set space_id = ? where id = ?", sid, id);
+        if (!c.ownRow) {
+          const other = await login(
+            `oth-${newId().slice(0, 6).toLowerCase()}@x.com`,
+          );
+          await run(
+            "update artifacts set owner_id = ? where id = ?",
+            other.userId,
+            id,
+          );
+        }
+      }
+      if (c.restricted)
+        await run(
+          "update users set restricted_manual = 1 where id = ?",
+          u.userId,
+        );
+      // A guest cannot publish, so the role is set after the artifact exists.
+      if (c.userRole)
+        await run(
+          "update users set role = ? where id = ?",
+          c.userRole,
+          u.userId,
+        );
+      const caller = await getUser(env, u.userId);
+      if (!caller) throw new Error("no user");
+      const e = await softDelete(env, caller, id, undefined, {
+        expectedVersion: 1,
+      }).then(
+        () => null,
+        (x: unknown) => x as ApiError,
+      );
+      if (c.ok) {
+        expect(e).toBeNull();
+        expect(await deletedAt(id)).not.toBeNull();
+        expect(await searchRows(id)).toBe(0);
+      } else {
+        expect(e?.code).toBe("not_found");
+        expect(e?.details).toBeUndefined();
+        expect(await deletedAt(id)).toBeNull();
+        expect(await searchRows(id)).toBe(1);
+        expect(await auditRows(id)).toEqual([]);
+      }
+    });
+  }
 });

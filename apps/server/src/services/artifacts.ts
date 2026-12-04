@@ -2671,16 +2671,24 @@ export async function softDelete(
   // so every write below pins them (a lost race is a no-op, then not_found).
   const held = "owner_id is ? and space_id is ?";
   const heldArgs = [a.ownerId, a.spaceId];
-  // The delete right itself, re-read in SQL (the check above is a snapshot):
-  // the personal owner holds it by space_id (pinned above); in a shared space
-  // it is the manager role (rank 3, authz levelSql's "manager"), so a role
-  // demoted mid-request writes nothing. Same helper as publish's create path.
+  // The delete right itself, re-read in SQL (the check above is a snapshot).
+  // It mirrors can("delete") (policy.ts: level owner or manager, uncapped).
+  // decide() gives owner only to the personal-space owner (space_id = their
+  // id, pinned above) and manager only through a shared-space manager role
+  // (own or Every-space or all-members, rank 3 via roleRankQuery, the helper
+  // publish's create path uses). Ownership of the row grants nothing: an
+  // Editor-role creator cannot delete. No org-admin or instance-admin path
+  // exists. The cap and status come from the users row: active, same role as
+  // at the check (guest and team roles differ), not restricted. The billing
+  // plan lock is not a stored right and stays as read at the check.
   const role =
     a.spaceId && a.spaceId !== user.id
       ? roleRankQuery(env, callerOf(user), a.spaceId)
       : null;
-  const can = role ? ` and ${role.sql} >= 3` : "";
-  const canArgs = role ? role.params : [];
+  const can = `${
+    role ? ` and ${role.sql} >= 3` : ""
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)`;
+  const canArgs = [...(role ? role.params : []), user.id, user.role];
   // After the UPDATE, only for the row this call just trashed: deleted_at is
   // this call's stamp and the authority still matches.
   const mine = `id = ? and deleted_at = ? and ${held}`;
