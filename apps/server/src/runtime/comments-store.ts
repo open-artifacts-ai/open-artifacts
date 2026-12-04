@@ -1554,7 +1554,7 @@ export function refundThreadReplyCount(
 /**
  * #3797: the decision notice to the asking agent, one row per ask comment.
  * `key` names the decision (its time), so a late ack of an older decision's
- * notice finds no row. Older rows go: the fact belongs to the current decision.
+ * notice finds no row. Older rows go (a late older run is ignored): the fact belongs to the current decision.
  */
 export function recordAnswerNotice(
   sql: SqlStorage,
@@ -1563,11 +1563,21 @@ export function recordAnswerNotice(
   key: string,
   state: "queued" | "gone" | "delivered" = "queued",
 ): void {
+  // Keys are ISO times: an older decision's late run never deletes or
+  // replaces a newer decision's row.
   sql.exec(
-    "delete from comment_targets where comment_id = ? and kind = 'answer' and key != ?",
+    "delete from comment_targets where comment_id = ? and kind = 'answer' and key < ?",
     commentId,
     key,
   );
+  const newer = sql
+    .exec(
+      "select 1 from comment_targets where comment_id = ? and kind = 'answer' and key > ? limit 1",
+      commentId,
+      key,
+    )
+    .toArray();
+  if (newer.length > 0) return;
   // The notice may have been acked before this runs: never undo a settled row.
   sql.exec(
     `insert into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)

@@ -533,6 +533,28 @@ describe("withdrawHeld follow-ups (#2211, #2205)", () => {
     expect((await rows(s)).map((r) => r.ckey)).toEqual(["artX:q2:answered"]);
   });
 
+  it("withdraws a decision notice that folded an older decision's ack (#3797)", async () => {
+    const s = await setup();
+    await put(s, {
+      ckey: "artX:q1:answered",
+      ack: s.ack("artX", "q1", "answer@2026-12-04T10:05:00.000Z", "answer"),
+      foldAcks: [
+        s.ack("artX", "q1", "answer@2026-12-04T10:00:00.000Z", "answer"),
+      ],
+      foldN: 1,
+    });
+    await put(s, {
+      ckey: "artX:q2:answered",
+      ack: s.ack("artX", "q2", "answer@2026-12-04T10:05:00.000Z", "answer"),
+      foldAcks: [
+        s.ack("artX", "q2", "answer@2026-12-04T10:00:00.000Z", "answer"),
+      ],
+      foldN: 1,
+    });
+    await call(s, ["q1"]);
+    expect((await rows(s)).map((r) => r.ckey)).toEqual(["artX:q2:answered"]);
+  });
+
   it("the alarm sweeps records past their hour, and keeps fresh ones", async () => {
     const s = await setup();
     await put(s, { ckey: "a", ack: s.ack("artX", "c1") });

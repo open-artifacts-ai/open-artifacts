@@ -5735,18 +5735,21 @@ export class BusHub extends DurableObject<Env> {
             // #3797: the decision notice carries its own `answer` target (the
             // ask's, not an agent's roster key): it goes with the removed
             // agent's row. Its ask row stays queued, which the view never shows.
+            const ownAnswerTarget = (x: string | null) => {
+              const t = parse(x);
+              return (
+                t !== null &&
+                t.k === "answer" &&
+                t.a === a.artifactId &&
+                t.c === answered
+              );
+            };
+            // A re-decision folds the older decision's ack into fold_acks, so
+            // the ack and every fold must be answer targets of this ask.
             const ownAnswer =
               answered !== null &&
-              r.foldAcks === null &&
-              (() => {
-                const t = parse(r.ack);
-                return (
-                  t !== null &&
-                  t.k === "answer" &&
-                  t.a === a.artifactId &&
-                  t.c === answered
-                );
-              })();
+              ownAnswerTarget(r.ack) &&
+              parseAcks(r.foldAcks).every(ownAnswerTarget);
             if (
               ((reply || answered !== null) &&
                 r.ack === null &&

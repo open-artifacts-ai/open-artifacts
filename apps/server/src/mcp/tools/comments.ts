@@ -115,6 +115,9 @@ function summarizeOversizedThread(thread: ToolThread) {
               ? { shape: c.ask.shape, signoffState: c.ask.signoffState }
               : {}),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.answerDelivery
+              ? { answerDelivery: c.ask.answerDelivery }
+              : {}),
             ...(c.ask.withdrawn
               ? { withdrawn: { at: c.ask.withdrawn.at } }
               : {}),

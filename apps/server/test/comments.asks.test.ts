@@ -3001,6 +3001,28 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
     );
   });
 
+  it("a late run for an older decision never wipes the newer decision's row", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const first = sentNotices()[0]?.notice;
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "compact");
+    const second = sentNotices()[0]?.notice;
+    // The older decision's recording lands after the newer one: it is ignored.
+    await runtimeStub(E, s.id).commentsAnswerNotice({
+      commentId: cid,
+      threadId: t.id,
+      key: first?.target?.key ?? "",
+    });
+    expect(await ack(s.id, cid, first?.target)).toBe(false);
+    expect(await ack(s.id, cid, second?.target)).toBe(true);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
   it("guests and outsiders get no delivery state", async () => {
     const s = await setup({ visibility: "public" });
     const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
