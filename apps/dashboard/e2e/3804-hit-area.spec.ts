@@ -1,5 +1,6 @@
 // #3804: the whole bordered row (not the picture) picks the option; the corner mark never does.
 import { expect, type Page, test } from "@playwright/test";
+import { openAsks } from "./3804-open";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const HERO = "Which hero goes on the landing page?";
@@ -8,13 +9,7 @@ async function open(page: Page, w: number, q: string) {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: w, height: 1000 });
   await page.goto(`/a/${ID}?mock=asks&${q}`);
-  const forYou = page.getByRole("button", { name: /asks? for you$/ });
-  if (await forYou.count()) await forYou.first().click();
-  else
-    await page
-      .getByRole("button", { name: /comments/i })
-      .first()
-      .click();
+  await openAsks(page);
   const card = page.locator("[data-comment]").filter({ hasText: HERO }).first();
   await expect(card).toBeVisible();
   await card.scrollIntoViewIfNeeded();

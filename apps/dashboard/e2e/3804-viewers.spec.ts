@@ -1,6 +1,7 @@
 // #3804 audit: the pictured ask card as each viewer, in each state, at both widths and themes.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { openAsks } from "./3804-open";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const OUT = process.env.VIEWER_SHOTS_DIR;
@@ -30,13 +31,7 @@ async function open(page: Page, w: number, theme: string, q: string) {
   await page.setViewportSize({ width: w, height: 1000 });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.goto(`/a/${ID}?${q.includes("mock=") ? q : `mock=asks&${q}`}`);
-  const forYou = page.getByRole("button", { name: /asks? for you$/ });
-  if (await forYou.count()) await forYou.first().click();
-  else
-    await page
-      .getByRole("button", { name: /comments/i })
-      .first()
-      .click();
+  await openAsks(page);
   const card = page.locator("[data-comment]").filter({ hasText: HERO }).first();
   await expect(card).toBeVisible();
   return card;

@@ -2,6 +2,7 @@
 // Not reachable here: For you (its mock, ?mock=foryou, seeds no pictured ask; the card shares
 // the same Ask component, which the other entries exercise).
 import { expect, type Page, test } from "@playwright/test";
+import { openAsks } from "./3804-open";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const HERO = "Which hero goes on the landing page?";
@@ -29,10 +30,7 @@ async function tapPadding(page: Page, c: ReturnType<typeof card>, n: number) {
 for (const w of [1280, 720, 390])
   test(`thread card in the comments panel at ${w}`, async ({ page }) => {
     await go(page, w, "pv=decider-open");
-    await page
-      .getByRole("button", { name: /comments/i })
-      .first()
-      .click();
+    await openAsks(page);
     await expect(card(page)).toBeVisible();
     await tapPadding(page, card(page), 1);
   });
@@ -50,10 +48,7 @@ for (const w of [1280, 720, 390])
     page,
   }) => {
     await go(page, w, "pv=decider-decided");
-    await page
-      .getByRole("button", { name: /comments/i })
-      .first()
-      .click();
+    await openAsks(page);
     await page
       .getByRole("tab", { name: /Decisions/ })
       .first()
@@ -89,10 +84,7 @@ for (const w of [1280, 390])
     page,
   }) => {
     await go(page, w, "pv=decider-open");
-    await page
-      .getByRole("button", { name: /comments/i })
-      .first()
-      .click();
+    await openAsks(page);
     const c = card(page);
     await c.locator("[data-option-box]").first().scrollIntoViewIfNeeded();
     // The mock serves pictures in the page, so a route cannot refuse them. Point the
