@@ -28,7 +28,13 @@ for (const w of [1280, 390]) {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
       await page.goto(`/a/${ID}?mock=deciders`);
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      // A cold dev server can reload once after dependency optimizing, so
+      // retry the click until the button is there (no sleep).
+      await expect(async () => {
+        await page.getByRole("button", { name: /^Comments/ }).click({
+          timeout: 5000,
+        });
+      }).toPass({ timeout: 60000 });
       for (const s of STATES) {
         const card = page
           .locator("[data-comment]")
@@ -41,6 +47,10 @@ for (const w of [1280, 390]) {
         await expect(
           card.locator("[data-ask-chosen] > span").last(),
         ).toHaveText(s.chose);
+        // The decider's name is bold, as the mock draws it.
+        await expect(card.locator("[data-ask-chosen] b")).toHaveText(
+          "Sam Rivera",
+        );
         // Order in the box: decides, who chose, then who weighs in.
         const rows = await card
           .locator("[data-ask-decider] > span")
@@ -58,6 +68,13 @@ for (const w of [1280, 390]) {
         const link = card.getByRole("button", { name: "I'll decide this" });
         if (s.takeBack) {
           await expect(link).toBeVisible();
+          // Mock .link: the accent text color, underlined.
+          await expect(link).toHaveCSS("text-decoration-line", "underline");
+          const [linkColor, bodyColor] = await Promise.all([
+            link.evaluate((e) => getComputedStyle(e).color),
+            card.evaluate((e) => getComputedStyle(e).color),
+          ]);
+          expect(linkColor).not.toBe(bodyColor);
           const [optBottom, linkTop] = await Promise.all([
             card
               .locator("[data-option]")
