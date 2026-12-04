@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
+import { ChatReadOnly } from "./chat/ChatReadOnly";
 import "./chat/chat.css";
 import { ChatComposer, type ChatSendInput } from "./chat/ChatComposer";
 import { chatKey, useChat } from "./useChat";
@@ -182,7 +183,10 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           </article>
         ))}
       </div>
-      {!comments.guest && !comments.outsider && !comments.capped && (
+      {!comments.guest && !comments.outsider && !comments.chatCanWrite && (
+        <ChatReadOnly />
+      )}
+      {comments.chatCanWrite && (
         <ChatComposer
           artifactId={id}
           agent={conversation.agent}

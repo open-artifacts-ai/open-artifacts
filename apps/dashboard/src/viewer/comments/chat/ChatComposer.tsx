@@ -5,6 +5,7 @@
 import type { ChatMessage } from "@oa/shared";
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
+import { ApiClientError } from "../../../api/client";
 import {
   AttachedThumbs,
   filesOf,
@@ -25,6 +26,12 @@ export type ChatSend = UseMutationResult<ChatMessage, Error, ChatSendInput>;
 const PICTURE_TYPES =
   "image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,.heic,.heif";
 const FIELD_MAX_PX = 120;
+
+/** A refused Send reads as what it means, never a bare "Not found" (#3825). */
+const sayError = (e: Error) =>
+  e instanceof ApiClientError && e.status === 404
+    ? "You can't message this page's agent."
+    : e.message;
 
 export function ChatComposer({
   artifactId,
@@ -112,7 +119,7 @@ export function ChatComposer({
       <PictureNotes d={drawer} needWords={false} />
       {say.error && (
         <p role="alert" className="m-0 text-destructive">
-          {say.error.message}
+          {sayError(say.error)}
         </p>
       )}
       <div className="inp">
