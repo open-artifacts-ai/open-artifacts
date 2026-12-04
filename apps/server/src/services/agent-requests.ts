@@ -937,12 +937,20 @@ export async function listHeld(
     }>();
   const out: HeldRequest[] = [];
   for (const r of reqs) {
+    // The items are selected under the same guard as their request (the page
+    // is joined and checked in this statement), so a revoke after the request
+    // statement releases no item.
     const { results: rows } = await stmt(
       env.DB,
-      `select id, request_id, thread_id, comment_id, agent_key, way, created_at from held_request_items
-        where request_id = ?1 and state = 'held' and expires_at > ?2 order by created_at`,
+      `select i.id, i.request_id, i.thread_id, i.comment_id, i.agent_key, i.way, i.created_at
+         from held_request_items i
+         join held_requests r on r.id = i.request_id
+         join artifacts a on a.id = r.artifact_id and a.deleted_at is null
+        where i.request_id = ? and i.state = 'held' and i.expires_at > ?
+          and ${guard.sql}
+        order by i.created_at`,
     )
-      .bind(r.id, now)
+      .bind(r.id, now, ...guard.params)
       .all<Omit<ItemRow, "artifact_id">>();
     const items: HeldItem[] = [];
     for (const row of rows) {
@@ -982,7 +990,24 @@ export async function listHeld(
       space: await spaceWithCover(env, receiverId, r.artifact_id, caller),
     });
   }
-  return { requests: out };
+  // The words and options above came from the Durable Object after the guard
+  // read: they can be newer than the access that was checked. Recheck access
+  // now, in one D1 guard read after every fetch, and release a request only
+  // for a page the receiver can still open; otherwise omit it whole. The title
+  // is the one this read returns.
+  const open = await readableTitles(
+    env,
+    caller,
+    out.map((r) => r.artifact.id),
+  );
+  return {
+    requests: out.flatMap((r) => {
+      const title = open.get(r.artifact.id);
+      return title === undefined
+        ? []
+        : [{ ...r, artifact: { id: r.artifact.id, title } }];
+    }),
+  };
 }
 
 const KIND: Record<string, CommentNoticeKind> = {
