@@ -3,14 +3,18 @@ import { type Member, newId, TransferInputSchema } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { getDb } from "../src/db/client.js";
-import { artifacts, folders, spaces } from "../src/db/schema.js";
+import { artifacts, folders, shareRows, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import { publish, softDelete, undelete } from "../src/services/artifacts.js";
-import { listMembers } from "../src/services/members.js";
+import {
+  eraseMember,
+  listMembers,
+  SYSTEM_ACTOR,
+} from "../src/services/members.js";
 import { transferPersonal, transferSummary } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
-import { insertFolder } from "./folder-fixtures.js";
+import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 
 // #1499 slice 1: the existing bulk paths honour the sealed folder (memory,
@@ -200,5 +204,92 @@ describe("restoring a page refuses a trashed folder (parent_in_trash)", () => {
       .from(artifacts)
       .where(eq(artifacts.id, p));
     expect(back?.d).toBeNull();
+  });
+});
+
+describe("erasing a removed member takes their sealed folder with them", () => {
+  const remove = (id: string) =>
+    env.DB.prepare("update users set status = 'removed' where id = ?")
+      .bind(id)
+      .run();
+  const gone = async (id: string) =>
+    (await db().select().from(artifacts).where(eq(artifacts.id, id))).length ===
+    0;
+  const erased = async (id: string) =>
+    (
+      await env.DB.prepare("select erased_at as e from users where id = ?")
+        .bind(id)
+        .first<{ e: number | null }>()
+    )?.e != null;
+
+  it("a member holding only sealed pages, live and trashed, is erasable: pages, folders and rows are purged", async () => {
+    const m = await member("er-only");
+    const root = await insertFolder({
+      spaceId: m.id,
+      createdBy: m.id,
+      kind: "sealed",
+    });
+    const child = await insertFolder({
+      spaceId: m.id,
+      parentId: root,
+      createdBy: m.id,
+      kind: "sealed",
+    });
+    const live = await page(m, root);
+    const inner = await page(m, child);
+    const trashed = await page(m, root);
+    await db()
+      .update(artifacts)
+      .set({ deletedAt: Date.now() })
+      .where(eq(artifacts.id, trashed));
+    // A stray row on the sealed folder goes with it.
+    await insertShareRow({
+      resourceId: root,
+      granteeId: `er-stray-${tag}@x.com`,
+      role: "viewer",
+      createdBy: m.id,
+    });
+    await remove(m.id);
+    await eraseMember(env, m.id, SYSTEM_ACTOR);
+    for (const id of [live, inner, trashed]) expect(await gone(id)).toBe(true);
+    expect(
+      await db().select().from(folders).where(eq(folders.spaceId, m.id)),
+    ).toEqual([]);
+    expect(
+      await db().select().from(shareRows).where(eq(shareRows.resourceId, root)),
+    ).toEqual([]);
+    expect(await erased(m.id)).toBe(true);
+  });
+
+  it("sealed plus transferable pages: erase refuses first and purges nothing; after the transfer it succeeds", async () => {
+    const admin = await member("er-adm", "admin");
+    const succ = await member("er-succ");
+    const m = await member("er-both");
+    const root = await insertFolder({
+      spaceId: m.id,
+      createdBy: m.id,
+      kind: "sealed",
+    });
+    const mem = await page(m, root);
+    const plain = await page(m);
+    await remove(m.id);
+    expect(await code(eraseMember(env, m.id, SYSTEM_ACTOR))).toBe(
+      "member_owns_artifacts",
+    );
+    // The refusal destroyed nothing: Memory is still there.
+    expect(await gone(mem)).toBe(false);
+    expect(await erased(m.id)).toBe(false);
+    await transferPersonal(
+      env,
+      admin,
+      m.id,
+      TransferInputSchema.parse({ to: { kind: "user", userId: succ.id } }),
+    );
+    expect((await spaceOf(plain))?.s).toBe(succ.id);
+    await eraseMember(env, m.id, SYSTEM_ACTOR);
+    expect(await gone(mem)).toBe(true);
+    expect(await erased(m.id)).toBe(true);
+    // The transferred page is the successor's, untouched.
+    expect(await gone(plain)).toBe(false);
   });
 });

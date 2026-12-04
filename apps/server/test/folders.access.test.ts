@@ -59,6 +59,7 @@ import {
   closureProblems,
   insertFolder,
   insertShareRow,
+  strayOnSealed,
 } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 
@@ -579,13 +580,14 @@ describe("sealed folders refuse their pages' ways out (code sealed_folder)", () 
     const p = await mkPage(sealed);
     // No writer makes these states (a sealed folder takes no row, a sealed page
     // no share or visibility); a stray one still must not open Memory.
-    await row(sealed, "ed", "editor");
-    await row(sealed, "vw", "viewer");
-    await pageShare(p, "cm", "editor");
-    await db()
-      .update(artifacts)
-      .set({ visibility: "public" })
-      .where(eq(artifacts.id, p));
+    await strayOnSealed({
+      sealedId: sealed,
+      pageId: p,
+      ownerId: who.own.id,
+      folderEditor: who.ed.email,
+      folderViewer: who.vw.email,
+      pageEditor: who.cm.email,
+    });
     for (const w of ["ed", "vw", "cm", "other"] as const) {
       expect(await level(w, p)).toBeNull();
       expect(await code(authorize(env, who[w].caller, p, "view"))).toBe(

@@ -291,7 +291,7 @@ const viewCols = (c: Caller) => ({
         and not exists (select 1 from org_group_mappings ogm join directory_members dm
           on dm.group_id = ogm.group_id and dm.user_id = sm.user_id))
       + ${EVERY_MEMBER_COUNT} else 1 end`,
-  artifactCount: sql<number>`(select count(*) from artifacts a where a.space_id = ${spaces.id} and a.deleted_at is null)`,
+  artifactCount: sql<number>`(select count(*) from artifacts a where a.space_id = ${spaces.id} and a.deleted_at is null and ${sql.raw(notSealedSql("a"))})`,
   smm: sql<string | null>`(select value from settings where key = ${SMM_KEY})`,
 });
 type ViewRow = {
@@ -1914,7 +1914,8 @@ const isLive = async (env: Env, id: string): Promise<boolean> =>
  * the compare-and-set move (#484: the space and visibility it was checked
  * against, and the target's public-links value it read, else 409) and its
  * artifact.move row. A public artifact moved into a space with public links
- * off becomes team in the same write. Then the artifact's sockets close
+ * off becomes team in the same write. A page in a folder is refused (409
+ * in_folder; the write itself requires folder_id null). Then the artifact's sockets close
  * (anonymous data and events included): the source space's members and any
  * public viewers may have lost it. owner_id and updated_at are kept.
  */
@@ -1943,6 +1944,7 @@ export async function moveArtifact(
       env.DB.prepare(
         `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
         where id = ? and deleted_at is null and space_id is ? and visibility = ?
+          and folder_id is null
           and exists (select 1 from spaces where id = ? and kind = 'shared'
             and deleted_at is null and public_links = ?)
           and ${target.sql} >= 2
@@ -1976,8 +1978,23 @@ export async function moveArtifact(
       ),
     ]),
   );
-  if (!out[2]?.meta.changes)
-    throw (await isLive(env, id)) ? conflict() : notFound();
+  if (!out[2]?.meta.changes) {
+    // #1499: a page in a folder leaves it only through the folder move (the
+    // destination's sharing authority and a confirmation), so the write is
+    // gated on folder_id is null and this route refuses it.
+    const now = await stmt(
+      env.DB,
+      "select folder_id as f from artifacts where id = ? and deleted_at is null",
+    )
+      .bind(id)
+      .first<{ f: string | null }>();
+    if (now?.f)
+      throw new ApiError(
+        "in_folder",
+        "This page is in a folder. Move it out of the folder first.",
+      );
+    throw now ? conflict() : notFound();
+  }
   await closeRuntimeSockets(env, [id], "artifact moved", ctx);
   await inBackground(ctx, deliverSharedMentions(env, id, null));
   return getSummary(env, who, id);

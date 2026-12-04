@@ -12,13 +12,12 @@ import {
   createSealedPage,
   makeFolder,
   purgeFolders,
-  purgeSealedOf,
   renameFolder,
   restoreFolder,
   trashFolder,
 } from "../src/services/folders.js";
 import { seedSearchStmt } from "../src/services/search.js";
-import { putShare } from "../src/services/shares.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import {
   closureProblems,
@@ -732,19 +731,23 @@ describe("sealed folders", () => {
     expect(n).toEqual({ n: 0, v: "private" });
   });
 
-  it("purgeSealedOf removes a person's sealed folders and pages, trash included", async () => {
-    const u = await person("mem5");
+  it("the unshare writer refuses a sealed page, and a publish asking for team or public refuses too", async () => {
+    const u = await person("mem7");
     const root = await createSealedFolder(OFF, u.id, null, "Memory");
-    const proj = await createSealedFolder(OFF, u.id, root.id, "p");
-    const p1 = await mkPage(proj.id, { ownerId: u.id });
-    const p2 = await mkPage(root.id, { ownerId: u.id, deletedAt: Date.now() });
-    const keep = await mkPage(null, { ownerId: u.id });
-    expect(await purgeSealedOf(OFF, u.id)).toBe(2);
-    for (const id of [p1, p2]) expect(await pageOf(id)).toBeNull();
-    expect(await pageOf(keep)).not.toBeNull();
-    expect(await folderOf(root.id)).toBeNull();
-    expect(await folderOf(proj.id)).toBeNull();
-    await noProblems();
+    const r = await createSealedPage(OFF, u.m, root.id, {
+      title: "note",
+      format: "html",
+      content: "<p>x</p>",
+    } as never);
+    expect(await code(deleteShare(OFF, u.m, r.id, other.email))).toBe(
+      "sealed_folder",
+    );
+    const v = await env.DB.prepare(
+      "select visibility v from artifacts where id = ?",
+    )
+      .bind(r.id)
+      .first<{ v: string }>();
+    expect(v?.v).toBe("private");
   });
 });
 

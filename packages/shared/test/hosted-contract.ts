@@ -639,9 +639,11 @@ export function hostedContract(d: ContractDriver): ContractCases {
       );
       expect(t).toMatchObject({
         access: "editor",
-        space: { id: bob },
         owner: { id: bob },
       });
+      // The former owner is an Editor now: a personal space is named only to
+      // its owner (#1499 rule 11).
+      expect(t.space).toBeUndefined();
       expect(
         z
           .array(Strict.Member)

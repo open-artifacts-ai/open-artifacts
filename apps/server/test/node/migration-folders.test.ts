@@ -264,7 +264,7 @@ function capabilities(db: DatabaseSync, pages: string[]): Out {
   return out;
 }
 
-describe("0070 folders migration", () => {
+describe("folders migration", () => {
   it("leaves every comment and live-data capability unchanged, preserved Viewer and capped guest included", () => {
     const db = preMigration();
     const pages = seed(db);

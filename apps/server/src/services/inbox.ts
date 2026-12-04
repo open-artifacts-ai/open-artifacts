@@ -35,6 +35,7 @@ import {
   laterWhen,
   recordLater,
 } from "./inbox-later.js";
+import { sealedOkSql } from "./sealed-sql.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -368,6 +369,7 @@ const heldRequestRows = async (env: Env, caller: Me, now = Date.now()) => {
     await env.DB.prepare(
       `select r.id, r.sender_id, r.artifact_id, r.created_at, a.title as title
          from held_requests r join artifacts a on a.id = r.artifact_id and a.deleted_at is null
+            and ${sealedOkSql("a", "r.receiver_id")}
         where r.receiver_id = ?1 and (r.quiet_until is null or r.quiet_until <= ?2)
           and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
         order by r.last_at limit ?3`,

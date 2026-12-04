@@ -22,7 +22,12 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import { type Caller, capOfCaller, roleRankSql } from "../auth/authz.js";
+import {
+  type Caller,
+  capOfCaller,
+  notSealedPageSql,
+  roleRankSql,
+} from "../auth/authz.js";
 import { getDb } from "../db/client.js";
 import { artifacts, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -105,7 +110,12 @@ export async function listTrash(
         sql`+${artifacts.spaceId} = ${user.id}`,
       ) as SQL,
     );
-  if (shared) branches.push(sql`${artifacts.spaceId} in ${shared}`);
+  // A sealed page (memory) is its personal owner's alone: a shared space's
+  // trash never lists one, whatever its rows say.
+  if (shared)
+    branches.push(
+      and(sql`${artifacts.spaceId} in ${shared}`, notSealedPageSql()) as SQL,
+    );
   const conds: (SQL | undefined)[] = [
     isNotNull(artifacts.deletedAt),
     // Past the window it can't be restored; the purge cron removes it.

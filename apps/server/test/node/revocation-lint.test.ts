@@ -119,8 +119,6 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   // The purge of trashed folders removes their share rows and closure; it
   // captures the row grantees first and drains.
   "services/folders.ts:purgeFolderIds": "outbox",
-  // Member erase removes the person's sealed folders (and any row on them).
-  "services/folders.ts:purgeSealedOf": "outbox",
 };
 
 /**
@@ -148,6 +146,9 @@ const WIDENS: Readonly<Record<string, string>> = {
   // P2.5 #17: a deleted space's groups that nothing else targets lose their
   // directory_members rows (its own rows and mappings go by cascade).
   "services/spaces.ts:deleteSpace": "rows nothing reads for access",
+  // #1499: member erase deletes a person's sealed folders. A sealed folder
+  // takes no share row (the writers refuse it), so the delete closes no one.
+  "services/members.ts:purgeSealed": "sealed folders hold no share rows",
   // P3 T10: the transfer successor predicate reads restricted_* (no write).
   "services/spaces.ts:SUCCESSOR": "a read: the successor predicate",
   // #1291: an agent's self-reported bus status (working, idle...), a column
@@ -640,7 +641,6 @@ describe("revocation lint (P3 T7)", () => {
     const units = [
       "services/folders.ts:trashFolder",
       "services/folders.ts:purgeFolderIds",
-      "services/folders.ts:purgeSealedOf",
       "services/spaces.ts:moveArtifact",
       "services/spaces.ts:transferArtifact",
       "services/spaces.ts:transferPersonal",

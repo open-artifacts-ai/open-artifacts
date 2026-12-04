@@ -764,6 +764,15 @@ export async function requireAccess(
 }
 
 /**
+ * A page that is not in a sealed folder (memory, #1218): the predicate every
+ * list that is not the owner's own personal space carries. UNCORRELATED (one
+ * pass over folders_sealed, an ephemeral set), so it plans without a
+ * correlated subquery per row; coalesce keeps a null folder_id in.
+ */
+export const notSealedPageSql = (): SQL =>
+  sql`coalesce(${artifacts.folderId}, '') not in (select sf.id from folders sf where sf.kind = 'sealed')`;
+
+/**
  * WHERE fragment over `artifacts` for list/search, consistent with authorize
  * (levelSql gives each row's level):
  * - mine: in the caller's personal space (and theirs by owner_id).
@@ -832,7 +841,14 @@ export function listFilterSql(
           : scope === "spaces"
             ? inSpaces
             : [mine, sharedWithMe, folderShared, team, ...inSpaces];
-  const present = parts.filter((p): p is SQL => p !== undefined);
+  // A page in a sealed folder (memory, #1218) lists only for the owner of its
+  // personal space (`mine`): an inconsistent share, role or visibility on it
+  // grants nothing, so every other branch refuses it. UNCORRELATED (one pass
+  // over folders_sealed, an ephemeral set); coalesce keeps a null folder_id in.
+  const notSealed = notSealedPageSql();
+  const present = parts
+    .filter((p): p is SQL => p !== undefined)
+    .map((p) => (p === mine ? p : (and(p, notSealed) as SQL)));
   if (!present.length) return sql`0`;
   // `deleted_at is null` inside every branch: only then does SQLite plan each
   // branch on its partial index (MULTI-INDEX OR) rather than walking all live

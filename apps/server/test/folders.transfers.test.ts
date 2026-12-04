@@ -126,7 +126,7 @@ beforeAll(async () => {
 });
 
 describe("a page that leaves a space leaves its folder", () => {
-  it("moveArtifact clears folder_id and deleted_via, captures the page and the folder grantees before it moves", async () => {
+  it("moveArtifact refuses a page in a folder (in_folder) and changes nothing; a page outside one moves, captured and drained", async () => {
     const f = await makeFolder(ON, own.m, { name: "Mv" });
     await insertShareRow({
       resourceId: f.id,
@@ -135,21 +135,26 @@ describe("a page that leaves a space leaves its folder", () => {
       createdBy: own.id,
     });
     const p = await mkPage(own.id, f.id);
+    const sp = await shared([own]);
+    const h = held();
+    await expect(moveArtifact(ON, own.m, p, sp, h.ctx)).rejects.toMatchObject({
+      code: "in_folder",
+    });
+    expect(await pageOf(p)).toMatchObject({ f: f.id, s: own.id });
+    // The capture is a safe superset (a reconnect checks access again); the
+    // refused move changed no row.
+    // A page outside a folder (and a stale deleted_via) moves; the page is captured, then drained.
+    const q = await mkPage(own.id, null);
     await env.DB.prepare(
       "update artifacts set deleted_via = 'stale' where id = ?",
     )
-      .bind(p)
+      .bind(q)
       .run();
-    const sp = await shared([own]);
-    const h = held();
-    await moveArtifact(ON, own.m, p, sp, h.ctx);
-    expect(await pageOf(p)).toMatchObject({ f: null, v: null, s: sp });
-    // Captured in the batch, drained by the request after the commit.
-    expect(await outbox("artifact", p)).toBe(1);
-    expect(await outbox("user", grantee.id)).toBe(1);
+    await moveArtifact(ON, own.m, q, sp, h.ctx);
+    expect(await pageOf(q)).toMatchObject({ f: null, v: null, s: sp });
+    expect(await outbox("artifact", q)).toBe(1);
     await h.run();
-    expect(await outbox("artifact", p)).toBe(0);
-    expect(await outbox("user", grantee.id)).toBe(0);
+    expect(await outbox("artifact", q)).toBe(0);
     expect(await closureProblems()).toEqual([]);
   });
 

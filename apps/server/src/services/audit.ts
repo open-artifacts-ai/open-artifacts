@@ -38,6 +38,7 @@ import { oauthEnv } from "../mcp/oauth-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
 import { memberTag, publicName } from "./agent-display.js";
+import { notSealedSql } from "./sealed-sql.js";
 
 // The audit log (P3 T8). audit() is a statement, never a write: callers put it
 // in the same D1 batch as the change it records, so both commit or neither
@@ -919,7 +920,9 @@ async function enrichEvents(
     stmts.push(
       stmt(
         env.DB,
-        `select id, title from artifacts where id in (${placeholders(ids.length)})`,
+        // A sealed page's title (memory, #1218) is its owner's alone: the audit
+        // reader, an admin's, names it like a purged page.
+        `select id, title from artifacts where id in (${placeholders(ids.length)}) and ${notSealedSql("artifacts")}`,
       ).bind(...ids),
     );
     tags.push({ kind: "artifacts", ids });

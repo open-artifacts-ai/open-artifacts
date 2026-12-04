@@ -695,55 +695,6 @@ async function purgeFolderIds(
   return out[out.length - 1]?.meta.changes ?? 0;
 }
 
-/**
- * Member erase (#1204, contract "The sealed folder"): deletes the person's
- * sealed folders and every page in them, trash included, by the purge that
- * empties the trash, before erase's nothing-left check. Returns the number
- * of pages purged. A page that cannot be purged stays, and the check refuses.
- */
-export async function purgeSealedOf(env: Env, userId: string): Promise<number> {
-  const { results: pages } = await env.DB.prepare(
-    `select a.id from artifacts a join folders f on f.id = a.folder_id
-      where f.kind = 'sealed' and f.space_id = ?1 limit 5000`,
-  )
-    .bind(userId)
-    .all<{ id: string }>();
-  let n = 0;
-  for (const p of pages) if (await purgeNow(env, p.id)) n++;
-  // Folders, deepest first, so no child outlives its parent.
-  const { results: fs } = await env.DB.prepare(
-    `select id from folders where kind = 'sealed' and space_id = ?1 order by depth desc`,
-  )
-    .bind(userId)
-    .all<{ id: string }>();
-  for (const f of fs)
-    await withRevokeDrain(env, undefined, () =>
-      env.DB.batch([
-        env.DB.prepare(
-          `insert into revoke_outbox (id, kind, target_id, reason, created_at)
-         select lower(hex(randomblob(16))), 'user', u.id, 'folder_purge', ?2
-         from share_rows sr join users u on u.email = sr.grantee_id
-         where sr.resource_kind = 'folder' and sr.resource_id = ?1 and sr.grantee_kind = 'email'`,
-        ).bind(f.id, Date.now()),
-        env.DB.prepare(
-          `delete from share_rows where resource_kind = 'folder' and resource_id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)`,
-        ).bind(f.id),
-        env.DB.prepare(
-          `delete from folder_paths where folder_id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)
-          and not exists (select 1 from folders where parent_id = ?1)`,
-        ).bind(f.id),
-        env.DB.prepare(
-          `delete from folders where id = ?1
-          and not exists (select 1 from artifacts where folder_id = ?1)
-          and not exists (select 1 from folders where parent_id = ?1)`,
-        ).bind(f.id),
-      ]),
-    );
-  return n;
-}
-
 // ----------------------------------------------------------------- sealed
 
 /**
