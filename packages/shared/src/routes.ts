@@ -135,6 +135,7 @@ export const R = {
    * document's entry file is indexed: text past that never matches.
    */
   search: "/api/v1/search",
+  searchOwners: "/api/v1/search/owners",
   /** GET -> Member[]; POST MemberInvite -> Member. Uncapped org owner or admin only (anyone else 404); space managers use spaceCandidates. */
   members: "/api/v1/members",
   /** GET ?email= -> InviteReach (#2520): the ways in for one address, for the invite box. Owner or admin. */

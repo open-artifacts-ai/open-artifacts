@@ -328,6 +328,15 @@ ${sec("publishing")}
 
 ${sec("largeFiles")}
 
+## HEIC pictures
+
+For a comment or work ask option, convert a HEIC or HEIF photo locally before reserving the picture upload. Substitute the source path and choose a new output path.
+
+- macOS with sips: \`sips -s format jpeg "./photo.heic" --out "./photo.jpg"\`
+- Linux with libheif: \`heif-convert "./photo.heic" "./photo.jpg"\`
+
+If the converter is unavailable or fails, ask for a JPEG copy. After conversion, reserve the picture with \`image/jpeg\` and the byte count and SHA-256 of the resulting JPEG. PUT that same JPEG to the returned URL. For an ask option, pass \`picture: { pictureId }\` and a descriptive \`detail\` to \`add_comment\`.
+
 ${sec("reading")}
 
 ${sec("sharing")}

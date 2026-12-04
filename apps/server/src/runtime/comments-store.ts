@@ -27,7 +27,7 @@ create index if not exists comment_threads_activity on comment_threads (activity
 create index if not exists comment_threads_status on comment_threads (status, activity_at);
 create table if not exists comments (
   id text primary key, thread_id text not null, body text not null,
-  author text not null, created_at text not null, edited_at text, recorded_at text
+  author text not null, created_at text not null, edited_at text, recorded_at text, deleted_at text
 );
 create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
@@ -197,6 +197,7 @@ export type StoredComment = {
   createdAt: string;
   editedAt: string | null;
   recordedAt?: string;
+  deleted?: true;
   ask?: StoredAsk;
   mentions?: StoredTarget[];
   /** #2577: agents a direct ask (`ask.to`) was sent to, with their delivery state (comment_targets kind "asked"). Internal bookkeeping: never in `mentions`, never on the wire. */
@@ -298,6 +299,7 @@ type CommentRow = {
   created_at: string;
   edited_at: string | null;
   recorded_at: string | null;
+  deleted_at: string | null;
 };
 
 const toComment = (r: CommentRow): StoredComment => ({
@@ -307,6 +309,7 @@ const toComment = (r: CommentRow): StoredComment => ({
   createdAt: r.created_at,
   editedAt: r.edited_at,
   ...(r.recorded_at ? { recordedAt: r.recorded_at } : {}),
+  ...(r.deleted_at ? { deleted: true as const } : {}),
 });
 const toThread = (r: ThreadRow, comments: StoredComment[]): StoredThread => ({
   id: r.id,
@@ -443,7 +446,7 @@ export function listThreads(
     // One statement: a DO binds at most 100 parameters, so ids go as JSON.
     const cs = sql
       .exec<CommentRow>(
-        `select id, thread_id, body, author, created_at, edited_at, recorded_at from (
+        `select id, thread_id, body, author, created_at, edited_at, recorded_at, deleted_at from (
            select c.*, row_number() over (partition by c.thread_id order by c.created_at, c.rowid) as rn
            from comments c
            where c.thread_id in (select value from json_each(?))
@@ -1858,7 +1861,7 @@ export function getComment(
 ): StoredComment | null {
   const r = sql
     .exec<CommentRow>(
-      `select id, thread_id, body, author, created_at, edited_at, recorded_at from comments
+      `select id, thread_id, body, author, created_at, edited_at, recorded_at, deleted_at from comments
        where id = ? and thread_id = ?`,
       commentId,
       threadId,
@@ -1878,7 +1881,7 @@ export function getThread(sql: SqlStorage, id: string): StoredThread | null {
   if (!row) return null;
   const cs = sql
     .exec<CommentRow>(
-      `select id, thread_id, body, author, created_at, edited_at, recorded_at from comments
+      `select id, thread_id, body, author, created_at, edited_at, recorded_at, deleted_at from comments
        where thread_id = ? order by created_at, rowid limit ${COMMENTS_MAX_REPLIES + 1}`,
       id,
     )
@@ -1998,6 +2001,7 @@ export type ImportThread = {
     body: string;
     author: StoredActor;
     createdAt: string;
+    deleted?: true;
   }[];
 };
 
@@ -2028,13 +2032,14 @@ export function importThreads(
     );
     for (const c of t.comments) {
       sql.exec(
-        `insert into comments (id, thread_id, body, author, created_at, edited_at)
-         values (?, ?, ?, ?, ?, null)`,
+        `insert into comments (id, thread_id, body, author, created_at, edited_at, deleted_at)
+         values (?, ?, ?, ?, ?, null, ?)`,
         c.id,
         t.id,
         c.body,
         JSON.stringify(c.author),
         c.createdAt,
+        c.deleted ? c.createdAt : null,
       );
     }
   }

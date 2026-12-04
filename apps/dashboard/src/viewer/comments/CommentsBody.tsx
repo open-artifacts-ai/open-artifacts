@@ -1707,7 +1707,8 @@ function CommentRow({
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
   const record = useRecordComment(api.artifactId);
-  const del = useDeleteComment(api.artifactId, api.guest);
+  const guestShare = api.outsider && !api.guest;
+  const del = useDeleteComment(api.artifactId, api.guest, guestShare);
   const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
@@ -1844,7 +1845,9 @@ function CommentRow({
           >
             <p className={TXT}>
               {root
-                ? "Delete this thread? Its replies go too."
+                ? guestShare
+                  ? "Delete this comment?"
+                  : "Delete this thread? Its replies go too."
                 : "Delete this reply?"}
             </p>
             {delError != null && (
@@ -1861,7 +1864,7 @@ function CommentRow({
                   setDelError(null);
                   del.mutate(
                     { thread: thread.id, comment: c.id },
-                    { onError: setDelError },
+                    { onError: setDelError, onSuccess: () => setMode("view") },
                   );
                 }}
               >

@@ -397,6 +397,10 @@ export function mountComments(app: AppType): void {
     // #2080: a signed-out viewer under signed-in-only may edit and delete nothing.
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
+    if (viewer.guest && viewer.userId)
+      viewer.readOnly =
+        (await accessLevel(c.env, cw, id))?.shareRole !== "commenter" ||
+        capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
       return c.json(await listComments(c.env, id, q.data.status, v));
@@ -1016,18 +1020,27 @@ export function mountComments(app: AppType): void {
     });
 
   app.delete(COMMENT, async (c) => {
+    const guestShare = capOfCaller(caller(c)) === "guest";
     const {
       id,
       who: callerWho,
       level,
       artifact,
-    } = await open(c, "comments.read", true);
+    } = await open(c, guestShare ? "comments.write" : "comments.read", true);
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
     const { who, viewer } = await identity(c, id, false);
     const actor = who ?? guestOf(c, viewer);
     const moderator = modOf(callerWho, level, artifact);
-    await deleteComment(c.env, id, threadId, commentId, actor, moderator);
+    await deleteComment(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      actor,
+      moderator,
+      guestShare,
+    );
     return c.body(null, 204);
   });
 }

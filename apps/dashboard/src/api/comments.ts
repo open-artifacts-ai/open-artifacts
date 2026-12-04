@@ -792,7 +792,11 @@ export const useEditComment = (id: string, guest = false) =>
         x,
       ),
   );
-export const useDeleteComment = (id: string, guest = false) =>
+export const useDeleteComment = (
+  id: string,
+  guest = false,
+  guestShare = false,
+) =>
   useRefetching(
     id,
     guest,
@@ -811,6 +815,7 @@ export const useDeleteComment = (id: string, guest = false) =>
       apply: (list, v) => {
         const t = list.threads.find((x) => x.id === v.thread);
         if (!t) return list;
+        if (guestShare && t.comments[0]?.id === v.comment) return list;
         if (t.comments[0]?.id === v.comment)
           return {
             ...list,
