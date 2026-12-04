@@ -37,6 +37,8 @@ export type Opts = {
   recallFlag?: boolean;
   /** Render the AI and RECALL_INDEX bindings: set by the recall step once the index and its metadata indexes exist. */
   recall: boolean;
+  /** Set by the recall step when an existing index does not fit (what differs): recall is off for a reason that is not a read failure, so the deploy may drop live bindings. */
+  recallIncompatible?: string;
   /** Render the send_email binding and EMAIL_FROM: team, not --no-email, and Paid (detected, --yes-paid, or saved). */
   email: boolean;
   /** The Email Sending domain: --email-domain, saved state, else mail.<app host>. */

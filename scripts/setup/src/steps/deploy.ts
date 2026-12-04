@@ -99,7 +99,12 @@ function drops(ctx: Ctx, live: Live, cfg: Rendered) {
       !cfg.vectorize?.some((b) => b.binding === "RECALL_INDEX") &&
       "RECALL_INDEX",
   ].filter(Boolean);
-  if (recallLost.length && ctx.opts.recallFlag !== false)
+  if (recallLost.length && ctx.opts.recallIncompatible)
+    // The index is the cause, not the token: recall goes keyword-only and the deploy goes on.
+    ctx.notes.push(
+      `recall by meaning is turned off: the recall index does not fit (${ctx.opts.recallIncompatible}); the deploy removes ${recallLost.join(" and ")}, and search stays keyword-only`,
+    );
+  else if (recallLost.length && ctx.opts.recallFlag !== false)
     out.push(
       `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize Write to read it); fix that and rerun, or pass --no-recall to remove it`,
     );

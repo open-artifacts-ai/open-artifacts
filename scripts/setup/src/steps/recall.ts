@@ -93,6 +93,7 @@ export const recall: Step = {
   always: true,
   async check(state, ctx) {
     ctx.opts.recall = false;
+    ctx.opts.recallIncompatible = undefined;
     if (!wanted(state, ctx)) {
       ctx.notes.push("recall off (--no-recall)");
       // Saved so a later --upgrade keeps the opt-out.
@@ -102,6 +103,7 @@ export const recall: Step = {
     try {
       const r = await look(ctx);
       if (r.problems.length) {
+        ctx.opts.recallIncompatible = r.problems.join("; ");
         ctx.notes.push(incompatible(r));
         return "done";
       }
@@ -124,6 +126,7 @@ export const recall: Step = {
   },
   async apply(state, ctx) {
     ctx.opts.recall = false;
+    ctx.opts.recallIncompatible = undefined;
     if (!wanted(state, ctx)) {
       state.recall = false;
       ctx.skipped = true;
@@ -136,6 +139,7 @@ export const recall: Step = {
       const r = await look(ctx);
       if (r.problems.length) {
         // Never touch an index that cannot hold the embeddings; recall stays off.
+        ctx.opts.recallIncompatible = r.problems.join("; ");
         ctx.notes.push(incompatible(r));
         ctx.skipped = true;
         writeConfig(state, ctx);

@@ -244,7 +244,47 @@ describe("deploy guard for the recall bindings", () => {
     expect(l.step).toBe("deploy");
     expect(l.message).toContain("AI and RECALL_INDEX");
     expect(l.message).toContain("--no-recall");
+    expect(l.message).not.toContain("does not fit");
     expect(w.ops).not.toContain("deploy");
+  });
+
+  it("live bindings and an incompatible index: the deploy goes on without them, and says why", async () => {
+    const w = world({
+      vectorize: [{ name: INDEX, meta: ALL_META, dimensions: 768 }],
+      workerBindings: live,
+    });
+    expect(await run(CI, w.deps, ROOT)).toBe(0);
+    expect(w.ops).toContain("deploy");
+    expect(cfg(w)).not.toHaveProperty("ai");
+    expect(cfg(w)).not.toHaveProperty("vectorize");
+    const all = parse(w)
+      .map((j) => j.message ?? "")
+      .join("\n");
+    expect(all).toContain("recall by meaning is turned off");
+    expect(all).toContain("768 dimensions, needs 256");
+    expect(all).not.toContain("deploy token needs Vectorize Write to read");
+    expect(all).not.toMatch(/[–—]/);
+    expect(w.vectorizeOps).toEqual([]);
+  });
+
+  it("live bindings and a compatible index: they are kept", async () => {
+    const w = world({
+      vectorize: [{ name: INDEX, meta: ALL_META }],
+      workerBindings: live,
+    });
+    expect(await run(CI, w.deps, ROOT)).toBe(0);
+    expect(w.ops).toContain("deploy");
+    expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
+    expect(cfg(w).ai.binding).toBe("AI");
+  });
+
+  it("no live bindings and an incompatible index: deploys without them", async () => {
+    const w = world({
+      vectorize: [{ name: INDEX, meta: ALL_META, metric: "euclidean" }],
+    });
+    expect(await run(CI, w.deps, ROOT)).toBe(0);
+    expect(w.ops).toContain("deploy");
+    expect(cfg(w)).not.toHaveProperty("ai");
   });
 
   it("--no-recall removes them on purpose", async () => {
