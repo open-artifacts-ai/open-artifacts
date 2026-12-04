@@ -2328,17 +2328,9 @@ describe("ask_answered notice (#1535)", () => {
   });
 });
 
-describe("people ask and record (#2381 S7)", () => {
-  it("records the author’s comment or reply immediately and preserves the timestamp on retry", async () => {
+describe("people ask (#2381 S7)", () => {
+  it("ignores recordDecision on POST, rejects it on PATCH, and safely reads legacy recorded_at rows", async () => {
     const s = await setup();
-    const clock = (at: string) =>
-      runInDurableObject(
-        runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
-        (runtime) => {
-          runtime.now = () => Date.parse(at);
-        },
-      );
-    await clock("2026-12-03T10:00:00Z");
     const res = await api(app, R.comments(s.id), viewer.cookie, {
       method: "POST",
       body: { anchor: NOTE, body: "We chose compact.", recordDecision: true },
@@ -2346,71 +2338,48 @@ describe("people ask and record (#2381 S7)", () => {
     expect(res.status).toBe(201);
     const t = (await res.json()) as Thread;
     const c = t.comments[0] as Comment;
-    expect(c.recordedAt).toBe(c.createdAt);
-    expect(c.ask).toBeUndefined();
-    const reply = await api(app, R.commentReplies(s.id, t.id), editor.cookie, {
-      method: "POST",
-      body: { body: "Use the blue heading." },
-    });
-    const r = (await reply.json()) as Comment;
-    const mark = (auth: string) =>
-      api(app, R.comment(s.id, t.id, r.id), auth, {
-        method: "PATCH",
-        body: { recordDecision: true },
-      });
-    const pat = await createPat(E, editor.userId, "record-decision");
-    expect((await mark(owner.cookie)).status).toBe(403);
-    expect((await mark(pat.token)).status).toBe(403);
-    await clock("2026-12-03T11:00:00Z");
-    const marked = await mark(editor.cookie);
-    expect(marked.status).toBe(200);
-    const { recordedAt } = (await marked.json()) as Comment;
-    expect(recordedAt).toBe("2026-12-03T11:00:00.000Z");
-    await clock("2026-12-03T12:00:00Z");
-    expect(await (await mark(editor.cookie)).json()).toMatchObject({
-      recordedAt,
-    });
-    const list = await api(app, R.comments(s.id), pat.token);
-    const read = (await list.json()) as { threads: Thread[] };
-    const recorded = read.threads
-      .flatMap((t) => t.comments)
-      .find((c) => c.id === r.id);
-    expect(recorded?.recordedAt).toBe(recordedAt);
-    expect(recorded?.ask).toBeUndefined();
-    const edited = await api(app, R.comment(s.id, t.id, r.id), pat.token, {
-      method: "PATCH",
-      body: { body: "Changed with a token." },
-    });
-    expect(edited.status).toBe(200);
-    expect(await edited.json()).not.toHaveProperty("recordedAt");
-    expect((await mark(editor.cookie)).status).toBe(403);
-    // A formerly eligible member can later delete their root via a guest share.
-    // Its replies survive, but the placeholder cannot remain or become a decision.
-    await runtimeStub(E, s.id).commentsDelete({
-      threadId: t.id,
-      commentId: c.id,
-      by: { kind: "user", ref: viewer.userId },
-      moderator: false,
-      guestShare: true,
-    });
-    const removed = await api(app, R.comment(s.id, t.id, c.id), viewer.cookie, {
+    expect(c).not.toHaveProperty("recordedAt");
+    const patched = await api(app, R.comment(s.id, t.id, c.id), viewer.cookie, {
       method: "PATCH",
       body: { recordDecision: true },
     });
-    expect(removed.status).toBe(403);
+    expect(patched.status).toBe(400);
+    // Legacy DO row with recorded_at populated still lists cleanly without recordedAt.
+    await runInDurableObject(
+      runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (runtime) => {
+        (
+          runtime as unknown as {
+            ctx: {
+              storage: { sql: { exec: (q: string, ...a: unknown[]) => void } };
+            };
+          }
+        ).ctx.storage.sql.exec(
+          "update comments set recorded_at = ? where id = ?",
+          "2026-12-03T11:00:00.000Z",
+          c.id,
+        );
+      },
+    );
+    const list = await api(app, R.comments(s.id), viewer.cookie);
+    expect(list.status).toBe(200);
+    const read = (await list.json()) as { threads: Thread[] };
+    const found = read.threads
+      .flatMap((x) => x.comments)
+      .find((x) => x.id === c.id);
+    expect(found?.body).toBe("We chose compact.");
+    expect(found).not.toHaveProperty("recordedAt");
   });
 
   it("limits browser asks to plain options and authorized members, including sign-off replies", async () => {
     const s = await setup();
     const personAsk = { options: ["First", "Second"], decider: "me" };
     const publicPage = await setup({ visibility: "public" });
-    for (const fields of [{ personAsk }, { recordDecision: true }]) {
-      const guest = await api(app, R.comments(publicPage.id), null, {
-        method: "POST",
-        body: { anchor: NOTE, body: "Which?", ...fields },
-      });
-      expect(guest.status).toBe(403);
-    }
+    const guest = await api(app, R.comments(publicPage.id), null, {
+      method: "POST",
+      body: { anchor: NOTE, body: "Which?", personAsk },
+    });
+    expect(guest.status).toBe(403);
     const post = (auth: string, fields: object) =>
       api(app, R.comments(s.id), auth, {
         method: "POST",
@@ -2419,7 +2388,6 @@ describe("people ask and record (#2381 S7)", () => {
     expect((await post(viewer.cookie, { personAsk })).status).toBe(403);
     const pat = await createPat(E, owner.userId, "ask-as-person");
     expect((await post(pat.token, { personAsk })).status).toBe(403);
-    expect((await post(pat.token, { recordDecision: true })).status).toBe(403);
     expect(
       (
         await post(owner.cookie, {
@@ -2447,16 +2415,6 @@ describe("people ask and record (#2381 S7)", () => {
     const t = (await (
       await post(owner.cookie, { personAsk })
     ).json()) as Thread;
-    expect(
-      (
-        await api(
-          app,
-          R.comment(s.id, t.id, (t.comments[0] as Comment).id),
-          owner.cookie,
-          { method: "PATCH", body: { recordDecision: true } },
-        )
-      ).status,
-    ).toBe(400);
     const reply = await api(app, R.commentReplies(s.id, t.id), owner.cookie, {
       method: "POST",
       body: {

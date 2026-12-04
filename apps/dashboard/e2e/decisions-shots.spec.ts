@@ -29,7 +29,7 @@ for (const w of [1280]) {
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
       const rows = page.locator("[data-decision]");
-      await expect(rows).toHaveCount(11);
+      await expect(rows).toHaveCount(10);
       // Newest decision first; the composer and "Show resolved" are gone.
       await expect(rows.first()).toContainText("Waiting on you");
       await expect(rows.nth(1)).toContainText("Split");
@@ -58,12 +58,14 @@ for (const w of [1280]) {
         .locator("[data-decision-thread]")
         .getByRole("button", { name: "Decisions" })
         .click();
-      await expect(rows).toHaveCount(11);
+      await expect(rows).toHaveCount(10);
     });
   }
 }
 
-test("S7 person ask, sign-off and recording controls", async ({ page }) => {
+test("S7 person ask and sign-off controls (no Record as a decision)", async ({
+  page,
+}) => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`/a/De6gHjKmNp7qRsTu?mock=decisions`);
@@ -72,15 +74,15 @@ test("S7 person ask, sign-off and recording controls", async ({ page }) => {
     name: "Comment on the whole page",
   });
   await field.fill("We will cap the beta waitlist at 20 a day.");
-  const record = page.getByRole("checkbox", { name: "Record as a decision" });
-  await record.check();
+  await expect(
+    page.getByRole("checkbox", { name: "Record as a decision" }),
+  ).toHaveCount(0);
   const composer = page
     .getByRole("group", { name: "Post type" })
     .locator("..")
     .filter({
       has: page.locator('textarea[aria-label="Comment on the whole page"]'),
     });
-  await shot(composer, "s7-record");
   await composer.getByRole("button", { name: "Ask", exact: true }).click();
   await composer
     .getByRole("textbox", { name: "Question", exact: true })

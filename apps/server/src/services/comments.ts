@@ -8,6 +8,7 @@ import {
   type AskInput,
   AskInputSchema,
   type AskOption,
+  anchorInputSchema,
   askPictureSummary,
   type BusAddress,
   BusAddressSchema,
@@ -19,7 +20,6 @@ import {
   type CompactAnswer,
   type CompactCommentList,
   type CompactMention,
-  commentToolAnchorSchema,
   HELD_LAPSE_MS,
   isId,
   type KeyRef,
@@ -153,7 +153,6 @@ import {
   versionEntryHash,
   versionFormat,
 } from "./comment-anchor.js";
-import { resolveElement } from "./comment-element.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import {
   bindPictures,
@@ -373,29 +372,13 @@ export async function checkAnchor(
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
 ): Promise<CheckedAnchor> {
-  const p = commentToolAnchorSchema.safeParse(raw);
+  const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
   const current = Math.max(1, a.currentVersion);
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
-  if (input.kind === "element") {
-    const format = await versionFormat(env, a.id, a.format, version);
-    if (!format)
-      throw new ApiError(
-        "anchor_not_in_version",
-        "That version does not exist",
-      );
-    if (format !== "html")
-      throw new ApiError("invalid_anchor", "Element anchors require HTML");
-    await beforeVerify?.();
-    const anchor =
-      "path" in input
-        ? { ...input, version }
-        : await resolveElement(env, a.id, version, input);
-    return { anchor, version };
-  }
   if (input.kind === "pin") {
     const format = await versionFormat(env, a.id, a.format, version);
     if (format === null)
@@ -1590,7 +1573,6 @@ const maskHeld = (v: Comment): Comment => {
   const text = `A request from ${who} is waiting for your person`;
   return {
     ...v,
-    recordedAt: undefined,
     body: text,
     ...(v.ask
       ? {
@@ -1672,7 +1654,6 @@ const commentOfRaw = (
     author,
     createdAt: c.createdAt,
     editedAt: c.editedAt,
-    ...(!c.deleted && c.recordedAt ? { recordedAt: c.recordedAt } : {}),
     typed: !c.deleted && isTyped(c.author),
     can: viewer.readOnly
       ? { edit: false, delete: false }
@@ -2292,7 +2273,6 @@ const emailPeople = (
 
 /** Validated comment extras shared by the browser routes and MCP tools. */
 export type CommentExtras = {
-  recordDecision?: true;
   mentions?: KeyRef[];
   /** #2770: people to @mention, by user id. */
   people?: string[];
@@ -2621,7 +2601,7 @@ async function resolveExtras(
   opts: ExtrasOpts,
 ): Promise<Resolved> {
   const none: Resolved = {
-    extras: x.recordDecision ? { recordDecision: true } : undefined,
+    extras: undefined,
     agents: [],
     mentions: [],
     mentionKind: "mention",
@@ -3008,9 +2988,7 @@ async function deliver(
               kind,
               agent,
               // Only a comment a person typed, to an agent of that same person.
-              !c.recordedAt &&
-                isTyped(c.author) &&
-                c.author.ref === agent.userId,
+              isTyped(c.author) && c.author.ref === agent.userId,
               c.body,
               askPictureSummary(c.ask),
             ),
@@ -3630,9 +3608,7 @@ async function threadReply(
                 c.id,
                 "thread_reply",
                 agent,
-                !c.recordedAt &&
-                  isTyped(c.author) &&
-                  c.author.ref === agent.userId,
+                isTyped(c.author) && c.author.ref === agent.userId,
                 c.body,
                 askPictureSummary(c.ask),
               ),
@@ -4787,20 +4763,6 @@ async function withdrawHeldFor(
   } catch (e) {
     logError("comment_withdraw_held_failed", e);
   }
-}
-
-export async function recordComment(
-  env: Env,
-  artifactId: string,
-  threadId: string,
-  commentId: string,
-  userId: string,
-  viewer: CommentViewer,
-): Promise<Comment> {
-  const comment = await call(() =>
-    stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
-  );
-  return commentView(env, comment, viewer);
 }
 
 /** Edits a comment's body: its author only (403 forbidden). */

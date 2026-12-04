@@ -12,20 +12,18 @@ type DecisionBase = {
   at: string;
 };
 
-export type Decision =
-  | (Omit<DecisionBase, "ask"> & { kind: "recorded" })
-  | (DecisionBase &
-      (
-        | {
-            kind: "decision";
-            answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
-          }
-        | { kind: "signoff" }
-        | { kind: "waiting" }
-      ));
+export type Decision = DecisionBase &
+  (
+    | {
+        kind: "decision";
+        answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+      }
+    | { kind: "signoff" }
+    | { kind: "waiting" }
+  );
 
 /**
- * Waiting and split rows first, then recorded decisions and settled asks. A decision still on
+ * Waiting and split rows first, then settled asks. A decision still on
  * its way (the optimistic pick) is not one yet, and a thread that is resolved
  * keeps its decisions.
  */
@@ -35,17 +33,7 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
     for (const comment of thread.comments) {
       const ask = comment.ask;
       const answer = ask?.answer;
-      if (!ask) {
-        if (comment.recordedAt)
-          out.push({
-            kind: "recorded",
-            id: comment.id,
-            thread,
-            comment,
-            at: comment.recordedAt,
-          });
-        continue;
-      }
+      if (!ask) continue;
       if (
         thread.status === "open" &&
         !ask.closed &&
