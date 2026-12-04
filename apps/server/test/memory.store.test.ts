@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
-import { MEMORY_LIMITS, type Member, newId } from "@oa/shared";
+import { MEMORY_LIMITS, type Member, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import { publish, undelete } from "../src/services/artifacts.js";
@@ -14,7 +15,7 @@ import {
   saveMemory,
 } from "../src/services/memory.js";
 import { getUser } from "../src/services/users.js";
-import { login } from "./helpers.js";
+import { api, login } from "./helpers.js";
 
 // #1218: the memory store over sealed folders. No sleeps: races run with
 // Promise.all and the title match needs no wait (the title is seeded into FTS
@@ -507,7 +508,7 @@ describe("size caps", () => {
 });
 
 describe("forget", () => {
-  it("trashes with the matching version; undelete brings it back; the reason is in the audit note", async () => {
+  it("trashes with the matching version and undelete brings it back; the reason is kept in memory_forgets, never in the audit log", async () => {
     const u = await person("fg");
     const key = "github.com/o/fg";
     const r = await save(u, { ...uniq(1), project: key });
@@ -520,12 +521,19 @@ describe("forget", () => {
     expect((await loadMemory(ON, u, { project: key })).project?.items).toEqual(
       [],
     );
-    const note = await env.DB.prepare(
-      "select json_extract(detail, '$.note') as note from audit_events where target_id = ? and json_extract(detail, '$.note') is not null",
-    )
-      .bind(r.id)
-      .first<{ note: string }>();
-    expect(note?.note).toBe("outdated");
+    expect(
+      await n(
+        "select 1 from audit_events where target_id = ? and action = 'artifact.delete' and detail not like '%outdated%'",
+        r.id,
+      ),
+    ).toBe(1);
+    expect(
+      await env.DB.prepare(
+        "select user_id u, reason r from memory_forgets where artifact_id = ?",
+      )
+        .bind(r.id)
+        .all(),
+    ).toMatchObject({ results: [{ u: u.id, r: "outdated" }] });
     await undelete(ON, u, r.id);
     expect(
       (await loadMemory(ON, u, { project: key })).project?.items.map(
@@ -688,5 +696,331 @@ describe("erase", () => {
     expect(
       await n("select 1 from memory_projects where user_id = ?", u.id),
     ).toBe(0);
+  });
+});
+
+// ----------------------------------------------------- cap at commit
+
+/**
+ * An env whose R2 puts wait until `want` puts have arrived: every save made
+ * with it holds at the same point (its file written, its batch not yet sent)
+ * until all of them are there. No timers: a deferred promise opens the gate.
+ */
+function gated(want: number): Env {
+  let arrived = 0;
+  let open!: () => void;
+  const gate = new Promise<void>((r) => {
+    open = r;
+  });
+  const files = new Proxy(env.FILES, {
+    get(t, k) {
+      const v = Reflect.get(t, k) as unknown;
+      if (k === "put")
+        return async (...a: Parameters<R2Bucket["put"]>) => {
+          if (++arrived === want) open();
+          await gate;
+          return t.put(...a);
+        };
+      return typeof v === "function" ? v.bind(t) : v;
+    },
+  });
+  return { ...(ON as object), FILES: files } as unknown as Env;
+}
+
+/** Exactly one of the settled saves won; returns the other's ApiError. */
+function oneLoses(out: PromiseSettledResult<unknown>[]): ApiError {
+  const won = out.filter((o) => o.status === "fulfilled");
+  const lost = out.flatMap((o) => (o.status === "rejected" ? [o.reason] : []));
+  expect(won).toHaveLength(1);
+  expect(lost).toHaveLength(1);
+  expect(lost[0]).toBeInstanceOf(ApiError);
+  return lost[0] as ApiError;
+}
+
+const scopeBytes = async (folderId: string) =>
+  (
+    await env.DB.prepare("select bytes from memory_scopes where folder_id = ?")
+      .bind(folderId)
+      .first<{ bytes: number }>()
+  )?.bytes as number;
+
+const liveBytes = async (folderId: string) =>
+  (
+    await env.DB.prepare(
+      `select sum(length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
+              + (select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e)) as b
+         from artifacts a join versions v on v.artifact_id = a.id and v.version = a.current_version
+        where a.folder_id = ? and a.deleted_at is null`,
+    )
+      .bind(folderId)
+      .first<{ b: number }>()
+  )?.b as number;
+
+describe("scope cap at commit", () => {
+  const body = "x".repeat(3000);
+  const root = async (u: Member) =>
+    (await ensureMemoryRoot(ON, u.id)).id as string;
+
+  it("two creates that each fit but not together: one saves, one is memory_full, the total stays within the cap", async () => {
+    const u = await person("race-new");
+    for (let i = 0; i < 7; i++) await save(u, { ...uniq(i), body });
+    const held = gated(2);
+    const out = await Promise.allSettled(
+      [20, 21].map((i) =>
+        saveMemory(
+          held,
+          u,
+          { ...uniq(i), summary: "a summary", body, confirmNew: true } as never,
+          AGENT,
+        ),
+      ),
+    );
+    const lost = oneLoses(out);
+    expect(lost.code).toBe("memory_full");
+    expect(lost.details).toMatchObject({ limit: 25600 });
+    const f = await root(u);
+    expect(await n("select 1 from artifacts where folder_id = ?", f)).toBe(8);
+    expect(await liveBytes(f)).toBeLessThanOrEqual(25600);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
+    // The lost save left no page, version or file behind.
+    expect(
+      await n(
+        "select 1 from versions where artifact_id in (select id from artifacts where folder_id = ?)",
+        f,
+      ),
+    ).toBe(8);
+  });
+
+  it("two updates that each fit but together grow past the cap: one wins, one is memory_full", async () => {
+    const u = await person("race-grow");
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++)
+      ids.push((await save(u, { ...uniq(i), body })).id);
+    const held = gated(2);
+    const out = await Promise.allSettled(
+      [0, 1].map((i) =>
+        saveMemory(
+          held,
+          u,
+          {
+            ...uniq(i),
+            summary: "a summary",
+            body: "y".repeat(3900),
+            id: ids[i],
+            expectedVersion: 1,
+          } as never,
+          AGENT,
+        ),
+      ),
+    );
+    const lost = oneLoses(out);
+    expect(lost.code).toBe("memory_full");
+    const f = await root(u);
+    expect(await liveBytes(f)).toBeLessThanOrEqual(25600);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
+    // The loser's version was never written.
+    expect(
+      await n(
+        "select 1 from artifacts where folder_id = ? and current_version = 2",
+        f,
+      ),
+    ).toBe(1);
+  });
+
+  it("a single update that grows the scope past the cap is memory_full and changes nothing", async () => {
+    const u = await person("grow-one");
+    const ids: string[] = [];
+    // 8 * ~3166 = ~25330 of 25600: one item growing to 4000 passes the cap.
+    for (let i = 0; i < 8; i++)
+      ids.push((await save(u, { ...uniq(i), body: "x".repeat(3150) })).id);
+    const e = await err(
+      save(u, {
+        ...uniq(0),
+        id: ids[0],
+        expectedVersion: 1,
+        body: "z".repeat(4000),
+      }),
+    );
+    expect(e.code).toBe("memory_full");
+    const f = await root(u);
+    expect(
+      await n(
+        "select 1 from artifacts where folder_id = ? and current_version > 1",
+        f,
+      ),
+    ).toBe(0);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
+  });
+
+  it("a forgotten item frees its bytes for the next save", async () => {
+    const u = await person("free");
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++)
+      ids.push((await save(u, { ...uniq(i), body })).id);
+    expect((await err(save(u, { ...uniq(9), body }))).code).toBe("memory_full");
+    await forgetMemory(ON, u, { id: ids[0] as string, expectedVersion: 1 });
+    await save(u, { ...uniq(9), body });
+    expect(await scopeBytes(await root(u))).toBeLessThanOrEqual(25600);
+  });
+});
+
+// ------------------------------------------------------ forget privacy
+
+describe("forget reason privacy", () => {
+  const app = createApp();
+  it("neither the org audit list nor the NDJSON export carries the reason, for a second admin", async () => {
+    const u = await person("priv");
+    const admin = await login(`admin2-${tag}@x.com`, "admin");
+    const secret = `never-tell-${newId().slice(0, 8)}`;
+    const r = await save(u, { ...uniq(1) });
+    await forgetMemory(ON, u, {
+      id: r.id,
+      expectedVersion: 1,
+      reason: `rule about ${secret}`,
+    });
+    const q = `?target=artifact:${r.id}`;
+    const list = await api(app, `${R.audit}${q}`, admin.cookie);
+    expect(list.status).toBe(200);
+    const listText = await list.text();
+    expect(listText).toContain("artifact.delete");
+    expect(listText).not.toContain(secret);
+    const exp = await api(app, `${R.auditExport}${q}`, admin.cookie);
+    expect(exp.status).toBe(200);
+    const expText = await exp.text();
+    expect(expText).toContain("artifact.delete");
+    expect(expText).not.toContain(secret);
+    expect(
+      await n("select 1 from audit_events where detail like ?", `%${secret}%`),
+    ).toBe(0);
+    // The owner's record is kept.
+    const row = await env.DB.prepare(
+      "select reason from memory_forgets where artifact_id = ? and user_id = ?",
+    )
+      .bind(r.id, u.id)
+      .first<{ reason: string }>();
+    expect(row?.reason).toContain(secret);
+  });
+
+  it("no reason writes no row; a refused forget writes none either", async () => {
+    const u = await person("priv2");
+    const r = await save(u, { ...uniq(2) });
+    await err(
+      forgetMemory(ON, u, { id: r.id, expectedVersion: 9, reason: "nope" }),
+    );
+    await forgetMemory(ON, u, { id: r.id, expectedVersion: 1 });
+    expect(
+      await n("select 1 from memory_forgets where artifact_id = ?", r.id),
+    ).toBe(0);
+  });
+
+  it("erasing the member removes their forget reasons", async () => {
+    const u = await person("priv3");
+    const r = await save(u, { ...uniq(3) });
+    await forgetMemory(ON, u, { id: r.id, expectedVersion: 1, reason: "x y" });
+    expect(
+      await n("select 1 from memory_forgets where user_id = ?", u.id),
+    ).toBe(1);
+    await env.DB.prepare("update users set status = 'removed' where id = ?")
+      .bind(u.id)
+      .run();
+    await eraseMember(ON, u.id, SYSTEM_ACTOR);
+    expect(
+      await n("select 1 from memory_forgets where user_id = ?", u.id),
+    ).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------ integrity
+
+describe("damaged storage is an integrity error, not an empty rule", () => {
+  const key = "github.com/o/damaged";
+  const keyOf = async (id: string) =>
+    (
+      JSON.parse(
+        (
+          (await env.DB.prepare(
+            `select v.manifest m from versions v join artifacts a
+              on a.id = v.artifact_id and v.version = a.current_version
+              where a.id = ?`,
+          )
+            .bind(id)
+            .first<{ m: string }>()) as { m: string }
+        ).m,
+      ) as { key: string }[]
+    )[0]?.key as string;
+
+  it("load: a manifest without memory.md, and a missing R2 object, are internal", async () => {
+    const u = await person("dmg1");
+    const a = await save(u, { ...uniq(1), project: key });
+    await env.DB.prepare(
+      "update versions set manifest = '[]' where artifact_id = ?",
+    )
+      .bind(a.id)
+      .run();
+    const e1 = await err(loadMemory(ON, u, { project: key }));
+    expect(e1.code).toBe("internal");
+    const u2 = await person("dmg2");
+    const b = await save(u2, { ...uniq(2), project: key });
+    await env.FILES.delete(await keyOf(b.id));
+    const e2 = await err(loadMemory(ON, u2, { project: key }));
+    expect(e2.code).toBe("internal");
+  });
+
+  it("version_conflict's current-text read: the same two cases are internal", async () => {
+    const u = await person("dmg3");
+    const a = await save(u, { ...uniq(3), project: key });
+    await save(u, { ...uniq(3), project: key, id: a.id, expectedVersion: 1 });
+    await env.FILES.delete(await keyOf(a.id));
+    const stale = await err(
+      save(u, { ...uniq(3), project: key, id: a.id, expectedVersion: 1 }),
+    );
+    expect(stale.code).toBe("internal");
+    const u2 = await person("dmg4");
+    const b = await save(u2, { ...uniq(4), project: key });
+    await save(u2, { ...uniq(4), project: key, id: b.id, expectedVersion: 1 });
+    await env.DB.prepare(
+      "update versions set manifest = '[]' where artifact_id = ? and version = 2",
+    )
+      .bind(b.id)
+      .run();
+    const stale2 = await err(
+      save(u2, { ...uniq(4), project: key, id: b.id, expectedVersion: 1 }),
+    );
+    expect(stale2.code).toBe("internal");
+  });
+
+  it("a present zero-byte file still reads as empty", async () => {
+    const u = await person("dmg5");
+    const a = await save(u, { ...uniq(5), project: key });
+    await env.FILES.put(await keyOf(a.id), "");
+    const out = await loadMemory(ON, u, { project: key });
+    expect(out.project?.items[0]?.body).toBe("");
+  });
+});
+
+// ---------------------------------------------------------- create gate
+
+describe("a restricted member's first save", () => {
+  it("is refused before any root, mapping or page exists", async () => {
+    for (const project of [undefined, "github.com/o/restricted"]) {
+      const u = await person(`rs${project ? "p" : "g"}`);
+      await env.DB.prepare(
+        "update users set restricted_manual = 1 where id = ?",
+      )
+        .bind(u.id)
+        .run();
+      const capped = (await getUser(env, u.id)) as Member;
+      const e = await err(
+        save(capped, { ...uniq(1), ...(project && { project }) }),
+      );
+      expect(e.code).toBe("space_forbidden");
+      expect(await n("select 1 from folders where space_id = ?", u.id)).toBe(0);
+      expect(
+        await n("select 1 from memory_projects where user_id = ?", u.id),
+      ).toBe(0);
+      expect(await n("select 1 from artifacts where space_id = ?", u.id)).toBe(
+        0,
+      );
+    }
   });
 });

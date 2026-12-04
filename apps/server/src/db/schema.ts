@@ -1510,6 +1510,46 @@ export const memoryProjects = sqliteTable(
   ],
 );
 
+/**
+ * #1218: the byte total of one sealed folder's memory, recomputed in the same
+ * batch as each save so the CHECK refuses a total over the cap at commit. The
+ * migration declares this table WITHOUT ROWID.
+ */
+export const memoryScopes = sqliteTable(
+  "memory_scopes",
+  {
+    folderId: text("folder_id")
+      .primaryKey()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    bytes: integer("bytes").notNull(),
+  },
+  (t) => [
+    check("memory_scope_cap", sql`${t.bytes} >= 0 and ${t.bytes} <= 25600`),
+  ],
+);
+
+/**
+ * #1218: the member's own reason for forgetting an item. Never in the audit
+ * log. No foreign key to the artifact, so a purge leaves it; the member's
+ * erasure removes it. The migration declares this table WITHOUT ROWID.
+ */
+export const memoryForgets = sqliteTable(
+  "memory_forgets",
+  {
+    artifactId: text("artifact_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    reason: text("reason").notNull(),
+    at: integer("at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.at] }),
+    index("memory_forgets_user").on(t.userId),
+    check("memory_forgets_reason_check", sql`length(${t.reason}) <= 200`),
+  ],
+);
+
 /** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
 export const folderPaths = sqliteTable(
   "folder_paths",

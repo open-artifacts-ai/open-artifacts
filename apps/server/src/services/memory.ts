@@ -15,6 +15,14 @@ import {
   SaveMemoryInputSchema,
   type SaveMemoryOutput,
 } from "@oa/shared";
+import {
+  callerOf,
+  capOfCaller,
+  planOfMember,
+  suspendedMember,
+} from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { planError, refuseViewOnly } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AgentAttr } from "./agent-usage.js";
@@ -50,6 +58,28 @@ const bad = (message: string, path?: string) =>
 const notFound = () => new ApiError("not_found", "Not found");
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
 const code = (e: unknown) => (e instanceof ApiError ? e.code : "");
+
+/**
+ * The create gate the normal path applies (route policy artifact.create, then
+ * publish's view-only refusal), checked before a first save's first side
+ * effect: a capped member (restricted, guest), a plan lock or an unpaid Solo
+ * leaves no root, mapping or page behind.
+ */
+function mayCreate(user: Member): void {
+  refuseViewOnly(planOfMember(user));
+  const cap = capOfCaller(callerOf(user));
+  const can = (c: typeof cap) =>
+    orgCan(user, "artifact.create", {
+      cap: c,
+      read: false,
+      suspended: suspendedMember(user),
+    });
+  if (can(cap)) return;
+  const lock = cap === "plan" ? planOfMember(user)?.lock : null;
+  if (lock && can(null)) throw planError(lock);
+  if (cap) throw new ApiError("space_forbidden", "Guests can't publish here");
+  throw notFound();
+}
 
 function parse<T>(
   schema: {
@@ -180,6 +210,45 @@ type ScopeItem = {
   bytes: number;
 };
 
+// The bytes an item counts toward its scope: title, summary and memory.md.
+const ITEM_BYTES_SQL = `length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
+              + coalesce((select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e
+                           where json_extract(e.value, '$.path') = '${MEMORY_FILE}'), 0)`;
+
+/**
+ * The cap at commit (#1218): added to a save's own batch, after its page and
+ * version rows. It recomputes the folder's byte total from the live rows, so
+ * memory_scopes' CHECK aborts the whole batch (page and version included)
+ * when the total would pass 25,600. D1 runs batches one at a time, so of two
+ * saves that fit alone but not together the second recomputes over the first.
+ * Both scopes (global, project) share the one limit.
+ */
+function scopeCapStatements(
+  env: Env,
+  userId: string,
+  folderId: string,
+): D1PreparedStatement[] {
+  return [
+    env.DB.prepare(
+      `insert into memory_scopes (folder_id, bytes)
+       select ?1, 0 where exists (select 1 from folders where id = ?1)
+       on conflict (folder_id) do nothing`,
+    ).bind(folderId),
+    env.DB.prepare(
+      `update memory_scopes set bytes = coalesce((
+         select sum(${ITEM_BYTES_SQL})
+           from artifacts a join versions v on v.artifact_id = a.id and v.version = a.current_version
+          where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null), 0)
+        where folder_id = ?1`,
+    ).bind(folderId, userId),
+  ];
+}
+
+const isScopeCap = (e: unknown) =>
+  /CHECK constraint failed:?\s*(memory_scope_cap|bytes)/i.test(
+    String((e as Error)?.message),
+  );
+
 async function scopeItems(
   env: Env,
   userId: string,
@@ -190,9 +259,7 @@ async function scopeItems(
             coalesce(a.description, '') as summary,
             a.created_at as createdAt, a.updated_at as updatedAt,
             v.agent_name as agent, v.manifest as manifest,
-            length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
-              + coalesce((select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e
-                           where json_extract(e.value, '$.path') = '${MEMORY_FILE}'), 0) as bytes
+            ${ITEM_BYTES_SQL} as bytes
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
       where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null
@@ -247,10 +314,19 @@ async function readBody(env: Env, manifest: string): Promise<string> {
   const entry = (JSON.parse(manifest) as { path: string; key: string }[]).find(
     (e) => e.path === MEMORY_FILE,
   );
-  if (!entry) return "";
+  // A version without memory.md, or whose file is gone, is damaged storage,
+  // not an empty rule: say so rather than invite a merge against "".
+  if (!entry) throw integrity(`a saved item has no ${MEMORY_FILE}`);
   const obj = await env.FILES.get(entry.key);
-  return obj ? await obj.text() : "";
+  if (!obj) throw integrity(`the stored text of a saved item is missing`);
+  return await obj.text();
 }
+
+const integrity = (what: string) =>
+  new ApiError(
+    "internal",
+    `Memory storage is damaged: ${what}. Nothing was changed. Try again later or tell the instance admin.`,
+  );
 
 // ----------------------------------------------------------------- load
 
@@ -355,6 +431,21 @@ export async function saveMemory(
     entry: MEMORY_FILE,
     message: SAVE_MESSAGE,
   };
+  /** The memory_full a lost cap race at commit reports, from the rows now. */
+  const fullNow = async (folderId: string): Promise<ApiError> => {
+    const items = await scopeItems(env, user.id, folderId);
+    const r = checkMemoryCaps(capItems(items), { title, bytes, scope }, id);
+    if (!r.ok && r.code === "memory_full") return memFull(r);
+    const limit = MEMORY_LIMITS.projectBytes;
+    const others = items.filter((i) => i.id !== id);
+    return memFull({
+      totalBytes: others.reduce((t, i) => t + i.bytes, 0) + bytes,
+      limit,
+      largest: capItems(others)
+        .sort((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id))
+        .slice(0, 3),
+    });
+  };
   const caps = (items: ScopeItem[]) => {
     const r = checkMemoryCaps(capItems(items), { title, bytes, scope }, id);
     if (!r.ok) {
@@ -383,6 +474,7 @@ export async function saveMemory(
         agent,
         ctx,
         "version",
+        { extraStatements: scopeCapStatements(env, user.id, folderId) },
       );
       return {
         id,
@@ -398,6 +490,7 @@ export async function saveMemory(
         ),
       };
     } catch (e) {
+      if (isScopeCap(e)) throw await fullNow(folderId);
       if (code(e) !== "version_conflict") throw e;
       const cur = (await scopeItems(env, user.id, folderId)).find(
         (i) => i.id === id,
@@ -416,7 +509,9 @@ export async function saveMemory(
     }
   }
 
-  // A new item: the folder is made on the first save of a scope.
+  // A new item: the right to create comes first, then the folder is made on
+  // the first save of a scope.
+  mayCreate(user);
   const folderId =
     project === undefined
       ? (await ensureMemoryRoot(env, user.id)).id
@@ -431,14 +526,16 @@ export async function saveMemory(
         { closeMatches: m },
       );
   }
-  const made = await createSealedPage(
-    env,
-    user,
-    folderId,
-    content as never,
-    ctx,
-    { agent },
-  );
+  let made: Awaited<ReturnType<typeof createSealedPage>>;
+  try {
+    made = await createSealedPage(env, user, folderId, content as never, ctx, {
+      agent,
+      extraStatements: scopeCapStatements(env, user.id, folderId),
+    });
+  } catch (e) {
+    if (isScopeCap(e)) throw await fullNow(folderId);
+    throw e;
+  }
   return {
     id: made.id,
     version: made.version,
@@ -465,9 +562,21 @@ export async function forgetMemory(
   const input = parse<ForgetMemoryInput>(ForgetMemoryInputSchema, rawInput);
   const it = await memoryItem(env, user.id, input.id);
   if (!it) throw notFound();
+  // The reason is the member's own words and may name the very rule being
+  // forgotten: it goes to memory_forgets (owner only), never to the org-visible
+  // audit log, which keeps the event alone.
+  const reason = input.reason?.trim();
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
-    ...(input.reason !== undefined && { reason: input.reason }),
+    ...(reason && {
+      extraStatements: (at: number) => [
+        env.DB.prepare(
+          `insert into memory_forgets (artifact_id, user_id, reason, at)
+           select ?1, ?2, ?3, ?4
+            where exists (select 1 from artifacts where id = ?1 and deleted_at = ?4 and owner_id is ?2)`,
+        ).bind(input.id, user.id, reason, at),
+      ],
+    }),
   });
   return { id: input.id, deleted: true };
 }

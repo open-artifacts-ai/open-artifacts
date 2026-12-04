@@ -998,7 +998,11 @@ export async function createSealedPage(
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
   /** The agent that makes the page (save_memory), so the version carries it. */
-  opts?: { agent?: AgentAttr | null },
+  opts?: {
+    agent?: AgentAttr | null;
+    /** The memory store's scope-cap statements, added to the publish batch (#1218). */
+    extraStatements?: D1PreparedStatement[];
+  },
 ): Promise<PublishResult> {
   const f = await readFolder(env, folderId);
   if (!f || f.spaceId !== owner.id) throw notFound();
@@ -1011,6 +1015,10 @@ export async function createSealedPage(
     opts?.agent ?? null,
     ctx,
     "create",
-    { noCreator: true, sealedFolderId: folderId },
+    {
+      noCreator: true,
+      sealedFolderId: folderId,
+      ...(opts?.extraStatements && { extraStatements: opts.extraStatements }),
+    },
   );
 }

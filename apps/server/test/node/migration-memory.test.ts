@@ -104,7 +104,50 @@ describe("memory_projects migration", () => {
     ]);
   });
 
-  it("migration-seed has a rule for the table", () => {
-    expect(Object.keys(RULES)).toContain("memory_projects");
+  it("memory_scopes holds the byte cap and cascades with its folder", () => {
+    const db = migrated(at + 1);
+    seeded(db);
+    db.exec("PRAGMA foreign_keys = ON");
+    const put = (f: string, bytes: number) =>
+      db
+        .prepare("insert into memory_scopes (folder_id, bytes) values (?, ?)")
+        .run(f, bytes);
+    put("f1", 25_600);
+    expect(() => put("f2", 25_601)).toThrow(/memory_scope_cap/);
+    expect(() => put("f2", -1)).toThrow(/CHECK/);
+    expect(() => put("f1", 0)).toThrow(/UNIQUE|PRIMARY/);
+    expect(() => put("nope", 0)).toThrow(/FOREIGN/);
+    expect(() =>
+      db.exec("update memory_scopes set bytes = 25601 where folder_id = 'f1'"),
+    ).toThrow(/memory_scope_cap/);
+    db.exec("delete from folders where id = 'f1'");
+    expect(db.prepare("select count(*) as n from memory_scopes").get()).toEqual(
+      { n: 0 },
+    );
+  });
+
+  it("memory_forgets keeps the reason with no artifact foreign key, caps it at 200, and cascades with the user", () => {
+    const db = migrated(at + 1);
+    seeded(db);
+    db.exec("PRAGMA foreign_keys = ON");
+    const put = (a: string, u: string, reason: string) =>
+      db
+        .prepare(
+          "insert into memory_forgets (artifact_id, user_id, reason, at) values (?, ?, ?, 1)",
+        )
+        .run(a, u, reason);
+    put("gone-artifact", "u1", "why");
+    put("other", "u2", "y".repeat(200));
+    expect(() => put("x", "u1", "y".repeat(201))).toThrow(/CHECK/);
+    expect(() => put("x", "nobody", "why")).toThrow(/FOREIGN/);
+    db.exec("delete from users where id = 'u2'");
+    expect(db.prepare("select artifact_id from memory_forgets").all()).toEqual([
+      { artifact_id: "gone-artifact" },
+    ]);
+  });
+
+  it("migration-seed has a rule for each table", () => {
+    for (const t of ["memory_projects", "memory_scopes", "memory_forgets"])
+      expect(Object.keys(RULES)).toContain(t);
   });
 });

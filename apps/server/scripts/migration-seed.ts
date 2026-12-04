@@ -58,6 +58,8 @@ export const SHAPE = {
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
   memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
+  memory_scopes: 2_000, // #1218: the byte total of each bound folder, one per memory_projects row
+  memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -870,6 +872,29 @@ export const RULES: Record<string, Rule> = {
         key: `github.com/seed/project-${i}`,
         folder_id: `fld-${f}`,
         created_at: c.time(),
+      };
+    },
+  },
+  // #1218: the byte total of each bound folder, under the cap.
+  memory_scopes: {
+    rows: (c) => Math.min(c.count("memory_scopes"), c.count("memory_projects")),
+    row(i, c) {
+      const f = i * 4 + 1;
+      if (f >= c.count("folders")) return null;
+      return { folder_id: `fld-${f}`, bytes: (i * 97) % 25_600 };
+    },
+  },
+  // #1218: a forget reason per member; the artifact id has no foreign key.
+  memory_forgets: {
+    rows: (c) => c.count("memory_forgets"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        artifact_id: `forgot-${i}`,
+        user_id: u.id,
+        reason: `seed reason ${i}`,
+        at: c.time(),
       };
     },
   },
