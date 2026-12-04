@@ -88,6 +88,39 @@ describe("normalizeProjectKey", () => {
     ])
       expect(normalizeProjectKey(u), u).toBeNull();
   });
+  it("strips at most one .git so distinct bare repos stay distinct", () => {
+    const a = normalizeProjectKey("https://h.com/team/widgets.git");
+    const b = normalizeProjectKey("https://h.com/team/widgets.git.git");
+    const c = normalizeProjectKey("git@h.com:team/widgets.git.git");
+    expect(a).toBe("h.com/team/widgets");
+    expect(b).toBe("h.com/team/widgets.git");
+    expect(c).toBe(b);
+    expect(b).not.toBe(a);
+    expect(normalizeProjectKey("https://h.com/team/widgets.GIT")).toBe(a);
+  });
+  it("refuses every protocol outside the allow list, in any case", () => {
+    for (const u of [
+      "FILE://host/team/widgets",
+      "File://host/team/widgets",
+      "file://host/team/widgets",
+      "file:///tmp/x",
+      "FILE:///tmp/x",
+      "FILE:/tmp/x",
+      "ftp://host/team/widgets",
+      "javascript://host/team/widgets",
+      "data://host/team/widgets",
+      "git+file://host/team/widgets",
+    ])
+      expect(normalizeProjectKey(u), u).toBeNull();
+    for (const u of [
+      "HTTPS://h.com/team/widgets",
+      "HTTP://h.com/team/widgets",
+      "SSH://git@h.com/team/widgets",
+      "GIT://h.com/team/widgets",
+      "GIT+SSH://git@h.com/team/widgets",
+    ])
+      expect(normalizeProjectKey(u), u).toBe("h.com/team/widgets");
+  });
   it("refuses rather than rewrites: .. segments, host only, bad characters", () => {
     for (const u of [
       "https://github.com/acme/../widgets",

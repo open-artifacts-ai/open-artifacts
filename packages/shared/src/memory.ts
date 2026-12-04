@@ -43,11 +43,23 @@ export const ProjectKeySchema = z
 export type ProjectKey = z.infer<typeof ProjectKeySchema>;
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+/** Transport protocols a remote may use; anything else (file in any case, data, javascript...) is refused. */
+const ALLOWED_PROTOCOLS = new Set([
+  "https:",
+  "http:",
+  "ssh:",
+  "git:",
+  "git+ssh:",
+]);
 
 /**
  * A git remote (scp form or ssh/https URL) to a project key
  * `host/owner/repo`: the whole key lower-cased, user, port and `.git`
- * dropped. Returns null, never a truncated key, when the result is not a
+ * dropped. Intentional folds, all meaning "the same project": case of the
+ * whole key (the lead chose full lower-casing, so `Acme/Widgets` and
+ * `acme/widgets` on a case-sensitive server share memory), scheme (https, ssh
+ * and scp forms), user, port, trailing and doubled slashes, `.` segments and
+ * one trailing `.git`. Returns null, never a truncated key, when the result is not a
  * valid ProjectKey (local paths, junk, `..` segments, too long, odd
  * characters).
  */
@@ -58,7 +70,6 @@ export function normalizeProjectKey(remote: string): string | null {
     s.startsWith("/") ||
     s.startsWith(".") ||
     s.startsWith("~") ||
-    s.startsWith("file:") ||
     s.includes("\\") ||
     s.includes("%") || // percent-encoded dot segments would be resolved silently
     /[\s\p{Cc}]/u.test(s) || // the URL parser strips these silently
@@ -74,6 +85,8 @@ export function normalizeProjectKey(remote: string): string | null {
     } catch {
       return null;
     }
+    // Decide on the parsed, lower-cased protocol, not on the raw text.
+    if (!ALLOWED_PROTOCOLS.has(u.protocol.toLowerCase())) return null;
     host = u.hostname;
     path = u.pathname;
   } else {
@@ -94,7 +107,9 @@ export function normalizeProjectKey(remote: string): string | null {
   }
   const last = segs.length - 1;
   if (last >= 0)
-    segs[last] = (segs[last] as string).replace(/(?:\.git)+$/i, "");
+    // At most one transport suffix: `widgets.git.git` and `widgets.git` can be
+    // two distinct bare repositories on a self-hosted server.
+    segs[last] = (segs[last] as string).replace(/\.git$/i, "");
   if (!host || !segs.length || segs.some((x) => !x)) return null;
   const key = [host, ...segs].join("/").toLowerCase();
   return ProjectKeySchema.safeParse(key).success ? key : null;
