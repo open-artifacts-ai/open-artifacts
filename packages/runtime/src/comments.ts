@@ -77,11 +77,10 @@ const FLASH_MS = 1200;
 
 const OVERLAY_CSS = `
 :host{all:initial}
-.btn{position:absolute;display:flex;align-items:center;gap:6px;font:500 13px/1 system-ui,sans-serif;padding:8px 12px;border:0;border-radius:999px;background:#17181a;color:#fff;cursor:pointer;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.25)}
-.btn::after{content:"";position:absolute;left:var(--ax,50%);top:100%;margin-left:-5px;border:5px solid transparent;border-top-color:#17181a;border-bottom:0}
-.btn.below::after{top:auto;bottom:100%;border-top:0;border-bottom:5px solid #17181a}
-.dark .btn{background:#eceef1;color:#17181a;box-shadow:0 2px 8px rgba(0,0,0,.5)}.dark .btn::after{border-top-color:#eceef1}.dark .btn.below::after{border-bottom-color:#eceef1}
-.btn svg{width:14px;height:14px;flex:none}
+.btn{--ink:#15181c;position:absolute;z-index:40;display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;height:34px;padding:0 12px;border-radius:9px;border:0;background:var(--ink);color:#fff;font:600 13.5px/1.55 Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;pointer-events:auto;box-shadow:0 8px 28px rgba(20,24,30,.16),0 1px 3px rgba(20,24,30,.12)}
+.btn::after{content:"";position:absolute;left:50%;bottom:-5px;width:10px;height:10px;background:var(--ink);transform:translateX(-50%) rotate(45deg);border-radius:2px}
+.btn.below::after{bottom:auto;top:-5px}
+.dark .btn{--ink:#e9ebee;color:#1c1f23;box-shadow:0 10px 32px rgba(0,0,0,.55),0 0 0 1px #3b414a}
 .mark{position:absolute;width:6px;height:16px;border-radius:2px;background:#e0a000;pointer-events:auto;cursor:pointer}
 .mark.on{background:#1f5fbf}
 /* A pin is a 30px speech bubble whose bottom-left corner is the anchor: left/top
@@ -160,12 +159,9 @@ export interface Comments {
 }
 
 const BUBBLE =
-  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 3v-3h-.5a1 1 0 0 1-1-1z"/></svg>';
-/** Gap between the selection and the button, and the viewport margin. */
-const BTN_GAP = 6;
-const BTN_MARGIN = 4;
-/** The bubble's pointer. */
-const POINTER = 5;
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>';
+const BTN_GAP = 10;
+const BTN_MARGIN = 8;
 /** #1732: the shell's touch bar (48px) plus a 12px gap; the selection's last line stays above it. */
 const BAR_CLEAR = 48 + 12;
 /** How long a selection must hold still before the shell hears of it. */
@@ -821,7 +817,7 @@ export function createComments(
   // above): re-measure the pins and re-place the button. showButton only
   // shows one for a live selection in select mode, as before.
   const onResize = () => schedule(true, true);
-  const onScroll = () => schedule(true, false);
+  const onScroll = () => schedule(true, !!btn?.isConnected);
 
   function open(id: string) {
     bridge.send({ oa: 1, type: "comment.open", id });
@@ -883,53 +879,28 @@ export function createComments(
     btn?.remove();
   }
 
-  /** The first line's selected part (the pill centers over it), and the last line's bottom. */
-  function selRect(): {
-    left: number;
-    right: number;
-    top: number;
-    bottom: number;
-  } | null {
-    const s = selection();
-    if (!s) return null;
-    const list = Array.from(s.range.getClientRects());
-    const rects = list.length ? list : [s.range.getBoundingClientRect()];
-    const first = rects[0];
-    const last = rects[rects.length - 1];
-    if (!first || !last) return null;
-    return {
-      left: first.left,
-      right: first.right,
-      top: first.top,
-      bottom: last.bottom,
-    };
+  function selRect() {
+    return selection()?.range.getBoundingClientRect();
   }
 
-  /** Centered above the first line of the selection (below it when there is no room), kept inside the viewport. */
-  function place(rect: {
-    left: number;
-    right: number;
-    top: number;
-    bottom: number;
-  }) {
-    if (!btn || !selection()) return;
+  /** Center the bubble above the whole range, or below when there is no room. */
+  function place(rect: DOMRect) {
+    if (!btn || !host) return;
     const vw = document.documentElement.clientWidth || innerWidth;
-    const w = btn.offsetWidth;
-    const h = btn.offsetHeight;
+    // Range rects are viewport pixels. CSS offsets inside the overlay inherit
+    // the artifact root's zoom and start at the host, even on a scrolled page.
+    const zoom = btn.currentCSSZoom || 1;
+    const origin = host.getBoundingClientRect();
+    const w = btn.offsetWidth * zoom;
+    const h = btn.offsetHeight * zoom;
+    const gap = BTN_GAP * zoom;
     const mid = (rect.left + rect.right) / 2;
     const x = Math.max(BTN_MARGIN, Math.min(mid - w / 2, vw - w - BTN_MARGIN));
-    const above = rect.top - h - BTN_GAP - POINTER >= BTN_MARGIN;
+    const above = rect.top - h - gap >= BTN_MARGIN;
     btn.classList.toggle("below", !above);
-    btn.style.setProperty(
-      "--ax",
-      `${Math.max(12, Math.min(mid - x, w - 12))}px`,
-    );
-    btn.style.left = `${x + scrollX}px`;
-    btn.style.top = `${
-      above
-        ? rect.top + scrollY - h - BTN_GAP - POINTER
-        : rect.bottom + scrollY + BTN_GAP + POINTER
-    }px`;
+    const y = above ? rect.top - h - gap : rect.bottom + gap;
+    btn.style.left = `${(x - origin.left) / zoom}px`;
+    btn.style.top = `${(y - origin.top) / zoom}px`;
   }
 
   /**
@@ -966,7 +937,7 @@ export function createComments(
     if (!rect) return hideButton();
     if (!btn) {
       btn = document.createElement("button");
-      btn.innerHTML = `${BUBBLE}<span>Comment</span>`;
+      btn.innerHTML = `${BUBBLE}Comment`;
       // Keep the selection while the button is pressed.
       btn.addEventListener("pointerdown", (e) => e.preventDefault());
       btn.addEventListener("mousedown", (e) => e.preventDefault());
