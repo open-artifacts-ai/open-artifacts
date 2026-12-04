@@ -458,7 +458,7 @@ export function createCommentMock({
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],
         role: "weigh",
-        picks: [{ by: priya, optionId: "b", at: at(20), typed: true }],
+        picks: [{ by: priya, optionId: "a", at: at(20), typed: true }],
       });
       // You decide; Sam and Priya weighed in.
       add("Which hero image goes on the launch post?", agentOf("Leo"), {
