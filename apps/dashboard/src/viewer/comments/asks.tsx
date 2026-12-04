@@ -1500,7 +1500,9 @@ export function AskBlock({
     !isRiskyAsk(ask) &&
     (!ask.answer || isSendingAnswer(ask.answer) || changing);
   const options =
-    offerOwn || textOf(ask.answer) !== undefined
+    offerOwn ||
+    textOf(ask.answer) !== undefined ||
+    (ask.picks ?? []).some((p) => textOf(p))
       ? optionsWithOwn(ask)
       : ask.options;
   const pickedIdx = options.findIndex((o) => o.id === picked);
@@ -1754,6 +1756,20 @@ export function AskBlock({
                 const isOwn = o.id === ownId;
                 // The green box above is the written decision; the fold lists only the original options.
                 if (isOwn && ownDecided) return null;
+                // Not offered here (#3796), but weigh-ins in own words keep their author rows (#3794).
+                if (isOwn && !offerOwn && textOf(ask.answer) === undefined) {
+                  const typed = views.filter(
+                    (p) => optionIdOf(p) === o.id && textOf(p),
+                  );
+                  return typed.length === 0 ? null : (
+                    <li key={o.id}>
+                      <OptionWeighIns
+                        views={typed}
+                        decided={!!ask.answer && !isSendingAnswer(ask.answer)}
+                      />
+                    </li>
+                  );
+                }
                 const rec = ask.recommended?.optionId === o.id;
                 const why = rec ? ask.recommended?.why : undefined;
                 const whyId = why ? `${qid}-why` : undefined;
