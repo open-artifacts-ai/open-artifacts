@@ -6,6 +6,7 @@ import {
   chatOn,
   getChatPicture,
   listChat,
+  markChatRead,
   postAgentChat,
 } from "../../services/chat.js";
 import { previewForAgent } from "../../services/comment-pictures.js";
@@ -23,6 +24,13 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
     guard(async () => {
       const artifact = await open(i.id, "comments.read");
       const chat = await listChat(t.env, artifact, i.messageId);
+      await markChatRead(
+        t.env,
+        i.id,
+        t.user.id,
+        t.agentNow()?.identity?.identityId,
+        chat.messages.filter((m) => m.author.kind === "user").map((m) => m.id),
+      );
       return ok(`Read ${chat.messages.length} chat messages.`, chat);
     }),
   );

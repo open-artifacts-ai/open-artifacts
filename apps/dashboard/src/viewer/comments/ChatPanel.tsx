@@ -14,10 +14,17 @@ import {
   usePictureDrawer,
 } from "./pictures/drawer";
 import "./chat/chat.css";
+import { ChatUnread } from "./chat/ChatUnread";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 
-function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
+export function AgentPicker({
+  id,
+  onSaved,
+}: {
+  id: string;
+  onSaved: () => void;
+}) {
   const agents = useBusAgents();
   const roles = useBusRoles();
   const patch = usePatchArtifact(id);
@@ -174,6 +181,12 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           </article>
         ))}
       </div>
+      <ChatUnread
+        chat={conversation}
+        id={id}
+        owner={Boolean(comments.chatOwner) && !comments.capped}
+        onSaved={refresh}
+      />
       {!comments.guest && !comments.outsider && !comments.capped && (
         <form
           className="flex flex-col items-start gap-2"

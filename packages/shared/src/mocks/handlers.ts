@@ -39,6 +39,7 @@ import {
   CHAT_MAX_BYTES,
   type ChatMessage,
   ChatPostBodySchema,
+  UNREAD_AFTER_MS,
 } from "../chat.js";
 import { CommentPictureTypeSchema } from "../comments.js";
 import {
@@ -1466,10 +1467,28 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const target = busAgents.find(
           (agent) => agent.id === (role?.agentId ?? ref),
         );
+        const messages = chatMessages.get(a.id) ?? [];
+        const answering = target?.state === "live";
+        // As the server does: the newest person message, still unanswered, older than UNREAD_AFTER_MS.
+        const lastUser = messages.reduce(
+          (at, m, i) => (m.author.kind === "user" ? i : at),
+          -1,
+        );
+        const last = messages[lastUser];
+        const unread =
+          answering &&
+          last &&
+          !messages
+            .slice(lastUser + 1)
+            .some((m) => m.author.kind === "agent") &&
+          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
+            ? { messageId: last.id, since: last.createdAt }
+            : null;
         return HttpResponse.json({
-          messages: chatMessages.get(a.id) ?? [],
+          messages,
           agent: role?.name ?? target?.name ?? null,
-          answering: target?.state === "live",
+          answering,
+          unread,
         });
       }),
     ),

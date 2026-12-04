@@ -31,6 +31,7 @@ it("opens a chat-only page for a viewer and preserves authorship and wordless re
       HttpResponse.json({
         agent: null,
         answering: false,
+        unread: null,
         messages: [
           {
             ...note,
