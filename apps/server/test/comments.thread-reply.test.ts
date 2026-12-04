@@ -34,7 +34,7 @@ import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
 import { listenEachOther } from "./held-listens.js";
-import { api, errOf, login } from "./helpers.js";
+import { api, errOf, login, viewerProof } from "./helpers.js";
 
 // #1900: an agent in a thread hears later replies from people.
 
@@ -1148,16 +1148,21 @@ describe("the thread's agents, removable (#2035)", () => {
       true,
     );
     // A capped (restricted) member reading through the service gets no agents, live or removed.
-    const asCapped = await listComments(E, s.id, "open", {
-      userId: viewer.userId,
-      short: null,
-      capped: true,
-    });
+    const capped = { userId: viewer.userId, short: null, capped: true };
+    const asCapped = await listComments(
+      E,
+      await viewerProof(E, capped, s.id, "comments.read"),
+      "open",
+      capped,
+    );
     expect(asCapped.threads[0]?.agents).toBeUndefined();
-    const asMember = await listComments(E, s.id, "open", {
-      userId: viewer.userId,
-      short: null,
-    });
+    const member = { userId: viewer.userId, short: null };
+    const asMember = await listComments(
+      E,
+      await viewerProof(E, member, s.id, "comments.read"),
+      "open",
+      member,
+    );
     expect(asMember.threads[0]?.agents?.[0]?.removed).toBe(true);
   });
 

@@ -16,7 +16,6 @@ import {
   type ListenAddBody,
   type ListenAddResult,
   type ListenEntry,
-  type ListensList,
   newId,
 } from "@oa/shared";
 import {
@@ -25,14 +24,13 @@ import {
   callerOf,
   capOfCaller,
   meetsLevel,
-  readableTitles,
-  roleRankQuery,
 } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { listensFor, type RequestCaller } from "../page-reads/index.js";
 import type { HeldAgent } from "../runtime/comments-store.js";
 import { runtimeCall, runtimeStub } from "../runtime/do.js";
 import { sha256Hex } from "../util/crypto.js";
@@ -283,85 +281,6 @@ type ListenRow = {
   created_at: number;
 };
 
-/** The member's live "listens to" entries (not removed, not ended), newest first, with who and where by name. */
-export async function listListens(
-  env: Env,
-  ownerId: string,
-  now = Date.now(),
-): Promise<ListensList> {
-  const { results } = await stmt(
-    env.DB,
-    `select id, member_id, scope, artifact_id, space_id, until, created_at from agent_listens
-      where owner_id = ?1 and removed_at is null and until > ?2
-      order by created_at desc, id limit 500`,
-  )
-    .bind(ownerId, now)
-    .all<ListenRow>();
-  const entries: ListenEntry[] = [];
-  const ownerUser = await getUser(env, ownerId);
-  const owner: Caller | null = ownerUser ? callerOf(ownerUser) : null;
-  const titles = owner
-    ? await readableTitles(
-        env,
-        owner,
-        results.flatMap((r) => (r.artifact_id ? [r.artifact_id] : [])),
-      )
-    : new Map<string, string>();
-  for (const r of results) {
-    // The held list's form: the name, else the email's local part, else "Someone".
-    const m = await stmt(
-      env.DB,
-      "select id, name, display_name as displayName, email from users where id = ?1",
-    )
-      .bind(r.member_id)
-      .first<{
-        id: string;
-        name: string | null;
-        displayName: string | null;
-        email: string;
-      }>();
-    if (!m) continue;
-    // The page and the space show their current names only while the entry's
-    // owner can read the page, and holds a role in the space, right now (#3892);
-    // otherwise null, and the entry stays.
-    const title = r.artifact_id ? titles.get(r.artifact_id) : undefined;
-    const art =
-      r.artifact_id && title !== undefined
-        ? { id: r.artifact_id, title }
-        : null;
-    const sp = r.space_id ? await spaceNamed(env, owner, r.space_id) : null;
-    entries.push({
-      id: r.id,
-      member: {
-        id: m.id,
-        name: personName(m),
-      },
-      scope: r.scope,
-      artifact: art ?? null,
-      space: sp ?? null,
-      until: r.until,
-      createdAt: r.created_at,
-    });
-  }
-  return { entries };
-}
-
-/** A shared space's name, for a caller who holds a role in it now (else null). */
-async function spaceNamed(
-  env: Env,
-  who: Caller | null,
-  spaceId: string,
-): Promise<{ id: string; name: string } | null> {
-  if (!who) return null;
-  const rank = roleRankQuery(env, who, spaceId);
-  return stmt(
-    env.DB,
-    `select s.id as id, s.name as name from spaces s where s.id = ? and ${rank.sql} > 0`,
-  )
-    .bind(spaceId, ...rank.params)
-    .first<{ id: string; name: string }>();
-}
-
 const NO_LISTEN = "No such entry";
 
 async function ownEntry(
@@ -421,11 +340,13 @@ export async function removeListen(
  */
 export async function shortenListen(
   env: Env,
-  ownerId: string,
+  who: RequestCaller,
   id: string,
   until: number,
   now = Date.now(),
 ): Promise<ListenEntry> {
+  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
+  const ownerId = who.user.id;
   const r = await ownEntry(env, ownerId, id, now);
   if (until <= now || until >= r.until)
     throw new ApiError(
@@ -453,9 +374,8 @@ export async function shortenListen(
       },
     ),
   ]);
-  const e = (await listListens(env, ownerId, now)).entries.find(
-    (x) => x.id === id,
-  );
+  // The entry as the list shows it: through the page-reads module.
+  const e = (await listensFor(env, who, now)).entries.find((x) => x.id === id);
   if (!e) throw new ApiError("not_found", NO_LISTEN);
   return e;
 }

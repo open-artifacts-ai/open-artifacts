@@ -442,43 +442,6 @@ export function levelSql(
     else ${rest} end)`;
 }
 
-/**
- * Titles of the pages in `ids` the caller can open right now, read in the same
- * statement that decides it (levelSql is not null: decide() in SQL, trash and
- * a signed-out caller included). A page that is missing, trashed or unreadable
- * is absent from the map, so it answers like a missing one.
- */
-export async function readableTitles(
-  env: Env,
-  c: Caller,
-  ids: readonly string[],
-): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  const email = c.kind === "user" ? callerEmail(c.user) : null;
-  const unique = [...new Set(ids)];
-  for (let i = 0; i < unique.length; i += 40) {
-    const rows = await getDb(env)
-      .select({ id: artifacts.id, title: artifacts.title })
-      .from(artifacts)
-      .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-      .leftJoin(
-        shares,
-        and(
-          eq(shares.artifactId, artifacts.id),
-          email ? eq(shares.email, email) : sql`0`,
-        ),
-      )
-      .where(
-        and(
-          inArray(artifacts.id, unique.slice(i, i + 40)),
-          sql`${levelSql(c)} is not null`,
-        ),
-      );
-    for (const r of rows) out.set(r.id, r.title);
-  }
-  return out;
-}
-
 /** Comment access independent of a direct share. The policy applies caller caps separately. */
 export function inheritedCommentAccess(
   c: Caller,

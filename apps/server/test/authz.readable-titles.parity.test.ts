@@ -1,18 +1,14 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId, type Visibility } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
-import {
-  authorize,
-  type Caller,
-  callerOf,
-  readableTitles,
-} from "../src/auth/authz.js";
+import { authorize, type Caller, callerOf } from "../src/auth/authz.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts } from "../src/db/schema.js";
 import { storedShare } from "../src/db/share-role.js";
 import type { Env } from "../src/env.js";
+import { readableTitles } from "../src/page-reads/index.js";
 import { getUser } from "../src/services/users.js";
-import { login } from "./helpers.js";
+import { login, requestCallerFor } from "./helpers.js";
 
 // readableTitles (the replaced-ask ref, the listens title) decides exactly
 // what authorize(view) decides: the same page set for every kind of caller,
@@ -160,7 +156,7 @@ describe("readableTitles parity with authorize(view)", () => {
     const ids = Object.values(pageIds);
     let allowed = 0;
     for (const [who, c] of Object.entries(callers)) {
-      const titles = await readableTitles(E, c, ids);
+      const titles = await readableTitles(E, requestCallerFor(c), ids);
       for (const [name, id] of Object.entries(pageIds)) {
         const ok = await canView(c, id);
         if (ok) allowed++;
@@ -171,19 +167,31 @@ describe("readableTitles parity with authorize(view)", () => {
     // Not vacuous: the matrix has allowed and refused cells, a commenter among them.
     expect(allowed).toBeGreaterThan(20);
     expect(
-      (await readableTitles(E, callers.commenterShare as Caller, ids)).has(
-        pageIds.private as string,
-      ),
+      (
+        await readableTitles(
+          E,
+          requestCallerFor(callers.commenterShare as Caller),
+          ids,
+        )
+      ).has(pageIds.private as string),
     ).toBe(true);
     expect(
-      (await readableTitles(E, callers.guestWithShare as Caller, ids)).has(
-        pageIds.private as string,
-      ),
+      (
+        await readableTitles(
+          E,
+          requestCallerFor(callers.guestWithShare as Caller),
+          ids,
+        )
+      ).has(pageIds.private as string),
     ).toBe(true);
     expect(
-      (await readableTitles(E, callers.noAccessMember as Caller, ids)).has(
-        pageIds.private as string,
-      ),
+      (
+        await readableTitles(
+          E,
+          requestCallerFor(callers.noAccessMember as Caller),
+          ids,
+        )
+      ).has(pageIds.private as string),
     ).toBe(false);
   });
 });
