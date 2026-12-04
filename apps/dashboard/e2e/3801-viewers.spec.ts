@@ -1,7 +1,7 @@
 // #3801 viewer matrix: every viewer x state of the chosen-decider card.
 // Shots and facts only when DESIGN_SHOTS_DIR is set.
 import { appendFileSync, mkdirSync } from "node:fs";
-import { test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
@@ -103,6 +103,15 @@ for (const w of [1280, 390]) {
           const show = card.first().locator('button:has-text("Show ▾")');
           if (await show.count()) {
             await show.first().click();
+            if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
+              // #3801: the who-asked-whom line stays on a decided card.
+              await expect(
+                card.first().locator("[data-ask-chosen]"),
+              ).toContainText(/asked.*to decide/);
+              await expect(
+                card.first().getByRole("button", { name: "I'll decide this" }),
+              ).toHaveCount(0);
+            }
             await snap("decided-expanded");
           }
         }

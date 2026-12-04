@@ -1439,11 +1439,7 @@ export function AskBlock({
     : "";
   const viewerDecides = !!decider?.me || ask.role === "decide";
   const chosenLine =
-    chosenBy &&
-    decider &&
-    !risky &&
-    !ask.closed &&
-    (deciderLine || viewerDecides)
+    chosenBy && decider && !risky && (deciderLine || viewerDecides)
       ? chosenWho
       : null;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
