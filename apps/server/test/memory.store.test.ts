@@ -1018,6 +1018,8 @@ describe("the scope cap holds on every write path", () => {
 
 describe("forget reason privacy", () => {
   const app = createApp();
+  // The org audit readers show nothing about Memory (folders, #1499), so a
+  // second admin sees neither the event nor the reason; the owner keeps it.
   it("neither the org audit list nor the NDJSON export carries the reason, for a second admin", async () => {
     const u = await person("priv");
     const admin = await login(`admin2-${tag}@x.com`, "admin");
@@ -1032,12 +1034,12 @@ describe("forget reason privacy", () => {
     const list = await api(app, `${R.audit}${q}`, admin.cookie);
     expect(list.status).toBe(200);
     const listText = await list.text();
-    expect(listText).toContain("artifact.delete");
+    expect(listText).not.toContain(r.id);
     expect(listText).not.toContain(secret);
     const exp = await api(app, `${R.auditExport}${q}`, admin.cookie);
     expect(exp.status).toBe(200);
     const expText = await exp.text();
-    expect(expText).toContain("artifact.delete");
+    expect(expText).not.toContain(r.id);
     expect(expText).not.toContain(secret);
     expect(
       await n("select 1 from audit_events where detail like ?", `%${secret}%`),
