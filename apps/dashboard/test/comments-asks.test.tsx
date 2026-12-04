@@ -3795,6 +3795,73 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(c.querySelector("[data-ask-decided-foot]")).not.toBeNull();
   });
 
+  it("a team ask decided in own words lists the options with weigh-ins above the green box, not folded (#3797)", async () => {
+    const sam = { kind: "user", id: "sam", name: "Sam", me: false };
+    const priya = { kind: "user", id: "priya", name: "Priya", me: false };
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          role: "weigh",
+          closed: true,
+          to: [sam, priya],
+          decider: sam,
+          picks: [
+            {
+              by: priya,
+              optionId: "a",
+              at: "2026-11-05T10:00:00Z",
+              typed: true,
+            },
+          ],
+          answer: {
+            by: sam,
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Ideas 1 + 3 + 5" },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    const box = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(c.querySelector("[data-unpicked]")).toBeNull();
+    const list = c.querySelector("ul[data-sending], ul[aria-labelledby]");
+    expect(list).not.toBeNull();
+    expect(list?.textContent).toContain("Priya");
+    // options first, the green box after them
+    expect(
+      (list as Element).compareDocumentPosition(box) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("Change after an own-words answer is drawn as an underlined link (#3797)", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          answer: {
+            by: { kind: "user", id: "me", name: "Me", me: true },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "first words" },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    const change = await within(c).findByRole("button", { name: "Change" });
+    expect(change.className).toContain("underline");
+    expect(change.className).toContain("text-[var(--oa-accent-fg)]");
+  });
+
   it("the decider who answered in their own words gets no Not mine to decide (#3797)", async () => {
     serveThreads(() => [
       askThread(

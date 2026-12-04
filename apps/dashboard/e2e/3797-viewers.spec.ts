@@ -177,7 +177,14 @@ for (const w of [1280, 390]) {
       await c2.getByPlaceholder(/./).fill("Weekly Wrap");
       await c2.getByRole("button", { name: "Send", exact: true }).click();
       await expect(c2.locator("[data-own-decided]")).toBeVisible();
-      await expect(c2.getByRole("button", { name: "Change" })).toBeVisible();
+      await expect(
+        c2.getByRole("button", { name: "Change", exact: true }),
+      ).toBeVisible();
+      // a team ask draws its options above the box; Change is the mock's blue underlined link
+      await expect(c2.locator("[data-unpicked]")).toHaveCount(0);
+      await expect(
+        c2.getByRole("button", { name: "Change", exact: true }),
+      ).toHaveCSS("text-decoration-line", "underline");
       if (OUT && w === 1280 && theme === "light")
         appendFileSync(
           `${OUT}/dump.txt`,
@@ -220,6 +227,21 @@ test.describe("decided card per viewer", () => {
       0,
     );
     await expect(c.getByRole("button", { name: /Decide/ })).toHaveCount(0);
+  });
+
+  test("a team ask decided in own words lists its options above the green box, not folded", async ({
+    page,
+  }) => {
+    const c = await card(page, U, "Which tagline goes on the page?");
+    await expect(c.locator("[data-unpicked]")).toHaveCount(0);
+    await expect(c.locator("[data-option]").first()).toBeVisible();
+    const [opt, box] = await Promise.all([
+      c.locator("[data-option]").first().boundingBox(),
+      c.locator("[data-own-decided]").boundingBox(),
+    ]);
+    expect((opt?.y ?? 0) + (opt?.height ?? 0)).toBeLessThanOrEqual(
+      (box?.y ?? 0) + 1,
+    );
   });
 
   test("a weigher keeps the who-decides line on a decided card", async ({

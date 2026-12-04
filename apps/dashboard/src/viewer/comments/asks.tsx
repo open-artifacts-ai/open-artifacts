@@ -1461,6 +1461,32 @@ export function AskBlock({
     !isSendingAnswer(ask.answer) &&
     !answer.isPending &&
     !changing;
+  // A team ask keeps its options, weigh-ins inside, above the green box (the mock's Try it); a personal ask folds them.
+  const teamOwn = ownDecided && views.length > 0;
+  const ownBox =
+    ownDecided && ask.answer ? (
+      <div
+        data-own-decided=""
+        className={`flex flex-col gap-0.5 rounded-md bg-[var(--oa-success-soft)] p-2 ring-2 ring-[var(--oa-success-fg)] ${TXT}`}
+      >
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span
+            data-own-words-text=""
+            className="font-semibold break-words whitespace-pre-wrap"
+          >
+            {answerWords}
+          </span>
+          <DecidedTag by={actor(ask.answer.by, "You")} />
+        </span>
+        <span className={MUTED}>
+          {startingOption
+            ? `Started from: ${startingOption.label}`
+            : ask.answer.by.me
+              ? "Your own words, not one of the options."
+              : `${ask.answer.by.name}'s own words, not one of the options.`}
+        </span>
+      </div>
+    ) : null;
   const sendOwn = () => {
     const words = ownText.trim();
     if (!words) return;
@@ -1649,30 +1675,8 @@ export function AskBlock({
             {views.length} of {people} weighed in. The tally decides nothing.
           </p>
         )}
-        {ownDecided && ask.answer && (
-          <div
-            data-own-decided=""
-            className={`flex flex-col gap-0.5 rounded-md bg-[var(--oa-success-soft)] p-2 ring-2 ring-[var(--oa-success-fg)] ${TXT}`}
-          >
-            <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <span
-                data-own-words-text=""
-                className="font-semibold break-words whitespace-pre-wrap"
-              >
-                {answerWords}
-              </span>
-              <DecidedTag by={actor(ask.answer.by, "You")} />
-            </span>
-            <span className={MUTED}>
-              {startingOption
-                ? `Started from: ${startingOption.label}`
-                : ask.answer.by.me
-                  ? "Your own words, not one of the options."
-                  : `${ask.answer.by.name}'s own words, not one of the options.`}
-            </span>
-          </div>
-        )}
-        <Fold on={ownDecided} n={ask.options.length}>
+        {!teamOwn && ownBox}
+        <Fold on={ownDecided && !teamOwn} n={ask.options.length}>
           <ul
             ref={opts}
             aria-labelledby={qid}
@@ -1855,6 +1859,7 @@ export function AskBlock({
             })}
           </ul>
         </Fold>
+        {teamOwn && ownBox}
         {picturedDecision && (
           <Button
             size="xs"
@@ -1953,7 +1958,7 @@ export function AskBlock({
                         <Button
                           size="xs"
                           variant="link"
-                          className="h-auto p-0"
+                          className="h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
                           onClick={() => setChanging(true)}
                         >
                           Change

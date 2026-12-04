@@ -80,8 +80,13 @@ for (const w of [1280, 390]) {
       await expect(
         mine.getByText("You answered in your own words"),
       ).toBeVisible();
-      await expect(mine.getByRole("button", { name: "Change" })).toBeVisible();
-      await expect(mine.getByText("2 options not picked")).toBeVisible();
+      const change = mine.getByRole("button", { name: "Change", exact: true });
+      await expect(change).toBeVisible();
+      await expect(change).toHaveCSS("text-decoration-line", "underline");
+      // A team ask (Sam and Priya weighed in) lists its options with their weigh-ins above the green box, not folded.
+      await expect(mine.getByText("options not picked")).toHaveCount(0);
+      await expect(mine.locator("[data-option]")).toHaveCount(2);
+      await expect(mine.getByText("Sam Rivera weighed in")).toBeVisible();
       await expect(mine.getByText("Reply to ask for a change")).toHaveCount(0);
       await shot(
         page.locator("[data-thread]").filter({ has: mine }),
