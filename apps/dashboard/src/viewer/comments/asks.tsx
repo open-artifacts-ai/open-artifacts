@@ -1407,7 +1407,13 @@ export function AskBlock({
   const canAnswer = mine && !ask.closed;
   // "Something else", always drawn last; an agent's own "Other" stays a normal option.
   const ownId = OWN_ID;
-  const options = optionsWithOwn(ask);
+  // #3796 (mock 72J9, "Only the decider gets them"): people weighing in get no
+  // "Something else" row. A decider's own-words decision still draws its row
+  // to show the decision, never as an offer.
+  const options =
+    ask.role === "weigh" && textOf(ask.answer) === undefined
+      ? ask.options
+      : optionsWithOwn(ask);
   const pickedIdx = options.findIndex((o) => o.id === picked);
   const pickedOpt = options[pickedIdx];
   // The decision itself (the decider's pick), for the closed line and the tick.

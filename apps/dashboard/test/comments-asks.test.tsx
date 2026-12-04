@@ -946,6 +946,25 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/decided/)).toBeNull();
   });
 
+  it("#3796: people weighing in get no Something else row, before or after weighing in", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, priya, me],
+          decider: maya,
+          role: "weigh",
+          picks: [pick(priya, "b")],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Maya decides; you can weigh in");
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(c.querySelector("[data-own-words]")).toBeNull();
+  });
+
   it("names the other decider and keeps the weighers on your own ask", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
