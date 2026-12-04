@@ -974,6 +974,48 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
   });
 
+  it("distinguishes unnamed people and matching names in handoffs and the picker", async () => {
+    const first = { ...sam, name: "Member", handle: "sam-s" };
+    const second = { ...maya, name: "Member" };
+    const third = { ...priya, name: "Alex", handle: "alex-p" };
+    const fourth = person("alex-r", "Alex");
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [first, second, third, fourth, me],
+          decider: me,
+          role: "decide",
+          canPass: true,
+          handoffs: [{ from: first, to: second, at: "2026-11-05T11:00:00Z" }],
+        },
+      ),
+    ]);
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [first, second, third, fourth] }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    expect(
+      await within(c).findByText(/Member @sam-s passed this to Member · maya/),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Not mine to decide" }),
+    );
+    for (const name of [
+      "Member @sam-s",
+      "Member · maya",
+      "Alex @alex-p",
+      "Alex · alex-r",
+    ]) {
+      expect(
+        await within(c).findByRole("option", { name }),
+      ).toBeInTheDocument();
+    }
+  });
+
   it("passes to an existing editor on a full ask with an optional reason", async () => {
     const t = askThread(
       {},

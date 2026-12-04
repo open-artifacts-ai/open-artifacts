@@ -137,8 +137,8 @@ import {
   type CommentNoticeKind,
   type DeliveryState,
   notifyAgent,
-  notifyAnswered,
   notifyAskPassed,
+  notifyAskPick,
   observedAway,
   type RosterAgent,
   roleIdFromKey,
@@ -4038,11 +4038,11 @@ export async function answerAsk(
     after &&
     !unchanged &&
     c.author.kind === "user" &&
-    (!ask.shape || decided)
+    (decided || (!ask.shape && !stored))
   )
     await inBackground(
       after.ctx,
-      notifyAnswered(
+      notifyAskPick(
         env,
         artifactId,
         Math.max(1, after.version),
@@ -4050,12 +4050,10 @@ export async function answerAsk(
         commentId,
         c.author.ref,
         await askingAddress(env, artifactId, threadId, c.author, c.createdAt),
-        // Only an answer the asker picked themselves in the web app.
-        decided &&
-          !ask.shape &&
-          c.ask?.answer !== undefined &&
-          isTyped(c.ask.answer.by) &&
-          c.ask.answer.by.ref === c.author.ref,
+        !ask.shape &&
+          who.kind === "user" &&
+          who.id === c.author.ref &&
+          isTyped(actorOf(who)),
         undefined,
         // #2895: their own words ride along, only when they are their own user's.
         decided &&
@@ -4067,7 +4065,11 @@ export async function answerAsk(
           : undefined,
         decided && !!c.ask && teammateWorkChoice(c.ask, c.author.ref),
         askPictureSummary(c.ask),
-        ask.shape === "signoff",
+        !decided
+          ? "weighed_in"
+          : ask.shape === "signoff"
+            ? "signed_off"
+            : "answered",
       ),
     );
   return commentView(env, c, viewer);
@@ -4097,6 +4099,7 @@ async function tellAskerOfPass(
     c.author.ref,
     agent,
     decider,
+    c.ask?.handoffs?.length ?? 0,
   );
 }
 
