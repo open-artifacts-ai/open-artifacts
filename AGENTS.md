@@ -49,6 +49,17 @@ advice for contributors.
   prove the issue's live lines on staging at the released version before the
   issue closes, and reopen or revert if a line fails. Changes that can run live
   before merge (the bus) still get proven first.
+
+**Review of anything a person sees.** Before merging a PR that changes UI, or that touches a file that draws UI, the reviewer, not the builder:
+
+1. **Finds the design of record** for every surface the changed files draw: the issue, design page or prototype where it was decided. Not only the surface the PR is about. Names each one in the review.
+2. **Looks at the real thing.** Runs the PR and compares each of those surfaces with its design, side by side, at desktop and 390px, in light and dark, including states (empty, long text, selected, error). Reading the diff or the builder's shots is not enough.
+3. **Refuses on any difference the design does not call for**, however small, and on any regression in a surface the PR did not mean to change.
+4. **Refuses UI that has no design of record.** It goes to OA Design for a design first. A builder's own judgment is not a design.
+5. **Writes it down** in the review: "Matches <design link> for <surfaces>, checked at <SHA>", with the reviewer's own shots.
+
+A builder's PR for UI names the design of record for what it changes and lists every other surface drawn by the files it touched.
+
 - Database migrations are additive. To remove or rename a column or table,
   first ship a release that no longer reads or writes it, then drop it in a
   later release.
