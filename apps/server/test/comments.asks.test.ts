@@ -3011,6 +3011,15 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
     const anon = await readAsk(s.id, null, cid);
     expect(anon?.answer).toBeDefined();
     expect(anon?.answerDelivery).toBeUndefined();
+    // A guest-role member the artifact is shared with reads no delivery either.
+    const g = await mk("a-guestm", "guest");
+    await api(app, R.shares(s.id), owner.cookie, {
+      method: "PUT",
+      body: { email: g.email, role: "viewer" },
+    });
+    const asGuest = await readAsk(s.id, g, cid);
+    expect(asGuest?.answer).toBeDefined();
+    expect(asGuest?.answerDelivery).toBeUndefined();
   });
 
   it("a person's own ask has no asking agent, so no delivery", async () => {
@@ -3028,7 +3037,35 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
     expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
   });
 
-  it("no input sets it: an ask body with answerDelivery is refused or the field dropped", () => {
+  it("no input sets it: a posted answerDelivery is dropped, and a pick leaves the field to the server", async () => {
+    const s = await setup();
+    const art = { id: s.id, format: "html", currentVersion: 1 } as never;
+    const t = await addThread(
+      E,
+      art,
+      agentOf(owner, "Claude", "ns-owner"),
+      view(owner),
+      {
+        anchor: NOTE,
+        body: "Which layout?",
+        ask: {
+          question: "Which layout do we ship?",
+          options: OPTS,
+          to: [{ key: viewer.userId }],
+          answerDelivery: {
+            state: "delivered",
+            at: "2026-12-04T00:00:00.000Z",
+          },
+        } as never,
+      },
+      { moderator: true },
+    );
+    const cid = (t.comments[0] as Comment).id;
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    // The pick queued a notice; nothing the asker sent made it delivered.
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
     const r = AskInputSchema.safeParse({
       question: "Which?",
       options: OPTS,

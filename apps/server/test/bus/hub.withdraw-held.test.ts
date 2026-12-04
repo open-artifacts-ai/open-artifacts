@@ -519,6 +519,20 @@ describe("withdrawHeld follow-ups (#2211, #2205)", () => {
     ]);
   });
 
+  it("withdraws a held decision notice (an answer target) of a listed ask (#3797)", async () => {
+    const s = await setup();
+    await put(s, {
+      ckey: "artX:q1:answered",
+      ack: s.ack("artX", "q1", "answer@2026-12-04T10:00:00.000Z", "answer"),
+    });
+    await put(s, {
+      ckey: "artX:q2:answered",
+      ack: s.ack("artX", "q2", "answer@2026-12-04T10:00:00.000Z", "answer"),
+    });
+    await call(s, ["q1"]);
+    expect((await rows(s)).map((r) => r.ckey)).toEqual(["artX:q2:answered"]);
+  });
+
   it("the alarm sweeps records past their hour, and keeps fresh ones", async () => {
     const s = await setup();
     await put(s, { ckey: "a", ack: s.ack("artX", "c1") });

@@ -5732,10 +5732,26 @@ export class BusHub extends DurableObject<Env> {
               );
             const reply = ownReply(r.ckey);
             const answered = answeredOf(r.ckey);
+            // #3797: the decision notice carries its own `answer` target (the
+            // ask's, not an agent's roster key): it goes with the removed
+            // agent's row. Its ask row stays queued, which the view never shows.
+            const ownAnswer =
+              answered !== null &&
+              r.foldAcks === null &&
+              (() => {
+                const t = parse(r.ack);
+                return (
+                  t !== null &&
+                  t.k === "answer" &&
+                  t.a === a.artifactId &&
+                  t.c === answered
+                );
+              })();
             if (
-              (reply || answered !== null) &&
-              r.ack === null &&
-              r.foldAcks === null
+              ((reply || answered !== null) &&
+                r.ack === null &&
+                r.foldAcks === null) ||
+              ownAnswer
             ) {
               // A thread reply queued before #2059, or an answered notice
               // (none carries a target today): nothing to return or refund.
