@@ -1,6 +1,10 @@
 # Share rows and folders: the access contract (#1499, #1500)
 
-Status: proposed, before any folders code. Code read at origin/main 9ec055412.
+Status: proposed, before any folders code. Code read at origin/main 9ec055412
+and 0f3f496e5. Revised after the security read of 9295d99d
+(https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7398399365):
+moves need the destination's sharing authority and a bound confirmation,
+revocation is captured in the write, and grants combine per capability.
 Spec: the folders page (https://artifacts.leourbina.com/a/cqhtKqDRUgMrSivB, v11),
 "Ready to build" picked by Leo on 2026-12-04 01:27Z. Mockups of record:
 https://artifacts.leourbina.com/a/e9DBUcdnK6MVTVUm.
@@ -27,6 +31,9 @@ This is a security document. Every rule here is one the slice 1 tests pin
 - **Share row**: one grant of one role on one resource to one grantee.
 - **Level**: what `decide()` returns (`apps/server/src/auth/policy.ts`):
   viewer, editor, manager, owner. A share row never yields manager or owner.
+- **Share authority** on a place: owning it (My Artifacts) or being Manager
+  of its shared space. Only share authority may add people to what a place
+  grants.
 - **Grant**: "holds a live grant on page P" means a `shares` row on P, or an
   `email` share row on a live folder above P (rule 1).
 
@@ -64,7 +71,11 @@ Page rows for email grantees stay in `shares`, which is already the
   slice adds code, not a table rebuild. **A kind the running release does
   not build grants nothing and counts for nothing** (fail closed): not in
   access, not in lists, not in guest sign-in. Tests pin this for `group`,
-  `remote` and `artifact` rows in slice 1.
+  `remote` and `artifact` rows in slice 1. No API or MCP input can write a
+  reserved kind in slice 1. The slice that builds a kind ships its writer
+  and resolver together, and its migration first deletes any row of that
+  kind written before it (none can be, through the API), so a dormant row
+  can never turn into a grant without validation.
 - **Cap**: at most 200 rows per resource, checked in the insert's SQL, as
   `MAX_SHARES` is for pages (`services/shares.ts:66`).
 - **No manager or owner in a row.** Managing a folder comes from owning the
@@ -151,6 +162,8 @@ and live-folder `email` share rows together, through one shared SQL fragment
   null and deleted_at is null`, and on `deleted_via` where it is not null
   (folders get the same two). A publish writes no new index row, so the
   `test/d1-rows.test.ts` pins hold for pages outside folders.
+- **`revoke_outbox`** (new): who and what to close after a shrinking write
+  (Revocation).
 - **Migration**: tables, indexes and `ADD` columns only, so no marker is
   needed (`scripts/ci/check-migration-marker.py`). No triggers, no
   backfill. Every existing page keeps `folder_id` null and stays at the top
@@ -205,24 +218,41 @@ before the write, and pinned by tests.
 
 ## How access resolves
 
-`decide()` keeps its shape and order. One input changes: `shareRole` becomes
-the highest of the page's own row and every folder row above it.
+`decide()` keeps its shape and order. Its share input changes from one word
+to the set of grant paths that reach the page, combined per capability.
 
-1. **Inherited role** for caller C on page P is the highest of:
+1. **Grant paths.** For caller C on page P, the paths are:
    - C's `shares` row on P, read as its API role with `shareRoleSql()`
      (`db/share-role.ts`), which counts a preserved pre-#3269 Viewer as
      Commenter (`LEGACY_COMMENT`);
-   - C's `email` share rows on every folder above P: `folder_paths` where
-     `folder_id = P.folder_id`, joined to live folders in P's space
+   - each of C's `email` share rows on a folder above P: `folder_paths`
+     where `folder_id = P.folder_id`, joined to live folders in P's space
      (invariant 6), joined to `share_rows` on `resource_kind = 'folder'`.
 
-   One shared SQL helper ranks both terms with one CASE: `editor` 3,
-   `commenter` 2, `viewer` 1, anything else 0, and returns the word with the
-   highest rank. `CanCtx` and the list's `shareRole` column get that word.
-   For a level (`decide()`, `levelSql`, `listFilterSql`) commenter counts as
-   viewer, as today. Nobody reuses `levelSql`'s two-value share CASE
-   (`authz.ts:416`), under which a stored `commenter` would rank 0.
-2. **Two query shapes, one answer.** Per-page level (`accessQuery`,
+   Each path keeps its granting resource (the page, or which folder) and its
+   grantee kind, for explanations and previews. Inherited grants are never
+   copied into `shares` or into any row a person could remove as direct.
+2. **Combine per capability, then cap.** One shared helper in `auth/` turns
+   the paths into the inputs `decide()` and `can()` read, so adding a path
+   never removes a capability another path grants:
+   - `shareRole`: the highest word by rank (`editor` 3, `commenter` 2,
+     `viewer` 1, anything else 0). It feeds the level as today; commenter
+     counts as viewer for the level.
+   - `commenterPath`: true when any path's word is `commenter`.
+
+   `can()` reads them like this. An uncapped caller may comment when its
+   level is above viewer, or `shareRole` is not `viewer`, or
+   `inheritedCommentAccess` holds, as today. A capped guest may comment, and
+   write live data where `dataWriters` allows viewers, when `commenterPath`
+   is true. So a guest with a direct Commenter row and an inherited Editor
+   row keeps commenting. Today's rule reads only the exact word `commenter`
+   (`policy.ts:428-445`), and the highest word alone would silence them. A
+   guest whose only paths are Editor keeps today's behavior: capped to
+   Viewer, no comments. A restricted member stays a Viewer with no comment
+   or write rights through any path. Tests cover both orders of every pair.
+   Nobody reuses `levelSql`'s two-value share CASE (`authz.ts:416`), under
+   which a stored `commenter` would rank 0.
+3. **Two query shapes, one answer.** Per-page level (`accessQuery`,
    `levelSql`) walks up with a scalar subquery in the select list, so it runs
    only on returned rows. The list filter (`listFilterSql`, scopes `shared`
    and `all`) never uses that correlated form. It adds an uncorrelated branch
@@ -236,16 +266,15 @@ the highest of the page's own row and every folder row above it.
    folder_paths` or a `share_rows` search keyed on `resource_kind` alone.
    The agreement test (list, search and `authorize()` give the same level
    per page, `test/list.spaces.test.ts:334-411`) gains folder trees.
-3. **A page never has less access than its folder.** Rows only add. No row
+4. **A page never has less access than its folder.** Rows only add. No row
    lowers access, and slice 1 has no limited folders. Removing a page's own
    row leaves the folder's grant in force.
-4. **Caps apply after the max**, as today (`policy.ts:311-314`). A guest or
-   restricted member is a Viewer whatever the rows say. Restricted members
-   stay at Viewer through a folder (and, in slice 3, through a group).
-5. **Commenting.** `comments.write`, and a capped guest's `data.write`, read
-   the merged word (#3269): an inherited Commenter lets a member comment, an
-   inherited Viewer does not. Every `comments.write` check uses a ctx with
-   both the merged `shareRole` (null when there is no row) and
+5. **Caps apply after combining**, as today (`policy.ts:311-314`). A guest
+   or restricted member is a Viewer whatever the rows say. Restricted
+   members stay at Viewer through a folder (and, in slice 3, through a
+   group).
+6. **Commenting ctx.** Every `comments.write` check uses a ctx with the
+   combined inputs from rule 2 (null when there is no path) and
    `inheritedCommentAccess`, read from the `Access` that `authorize()` or
    `accessLevel()` returns, through one helper in `auth/`. Today GET agents
    (`routes/comments.ts:846`) checks with bare `canCtx()`, which fails open
@@ -254,29 +283,48 @@ the highest of the page's own row and every folder row above it.
    refused when `shareRole` or `inheritedCommentAccess` is `undefined`.
    Space Viewers, team readers and public readers keep commenting through
    `inheritedCommentAccess`.
-6. **Anonymous callers and embeds get no rows**, direct or inherited.
-7. **Trash**: a trashed page grants nothing through rows, as today. A
+7. **Anonymous callers and embeds get no rows**, direct or inherited.
+8. **Trash**: a trashed page grants nothing through rows, as today. A
    trashed folder grants nothing to anything.
-8. **Folder level.** The same rules give a level on a folder: owner of My
-   Artifacts; the space role in a shared space; else the highest row on the
-   folder or any live folder above it in the same space. Nobody reaches a
-   folder any other way.
-9. **Folder references follow folder level.** Any response that carries a
-   page or folder (REST, MCP, list, search, inbox, notices, content, shell,
-   OG) includes a folder's id, name or parent, or a breadcrumb entry, only
-   when the caller has a level on that folder (rule 8). Like `withSpace`
-   (`artifacts.ts:1418-1438`), it shows nothing to anyone else: a direct
-   page-share holder, a team or public reader, someone shared into a
-   different folder, an anonymous caller or an embed. Someone who reaches a
-   folder only through a row sees that folder and what is inside it, never
-   the names of folders above it or of its space. Breadcrumbs start at the
-   highest folder they can open. A caller who cannot open a page's own
-   folder sees the page with no folder at all.
-10. **General access stays per page in slice 1.** A folder has no public or
-    team setting. Each page keeps its own `visibility`, and content, site, OG
-    and sites code keep reading `artifacts.visibility` directly. Folder
+9. **Folder level** is the explicit maximum of: owning My Artifacts (owner);
+   the caller's space role in a shared space; and the highest row on the
+   folder or any live folder above it in the same space, under the same
+   caps. So a space Viewer with a folder Editor row is an Editor on that
+   folder and on every page in it: the same answer on the folder and its
+   pages. Filing, making, moving, trashing and sharing still need the
+   separate space authority in "Who can do what". Nobody reaches a folder
+   any other way.
+10. **References follow folder level.** This is the Manager's answer of
+    2026-12-04, keeping Leo's "Yes, that folder only": the space name stays
+    private. Any response that carries a page or folder (REST, MCP, list,
+    search, inbox, notices, previews, agent responses, content, shell, OG,
+    and the share panel's "From <folder>") includes a folder's id, name or
+    parent, a breadcrumb entry, or the space's id or name, only when the
+    caller has a level on that folder or space (rule 9). As with `withSpace`
+    (`artifacts.ts:1418-1438`), nothing reaches anyone else: a direct
+    page-share holder, a team or public reader, someone shared into a
+    different folder, an anonymous caller or an embed.
+    - A person who reaches a folder only through a row sees its breadcrumb
+      start at the highest folder they can open, under "Shared with me".
+      They never see an unreadable parent's id or name, nor the space's.
+    - Where an inherited grant comes from a folder the viewer cannot open,
+      the panel says "From a folder you can't open".
+    - `withSpace` also emits personal-space metadata when it is supplied,
+      so the row-only case is tested in both a personal and a shared space.
+11. **Errors never leak.** A refusal that names a reason (mismatch, sealed,
+    trash, name taken, too deep, too large) is returned only after the
+    caller is shown to have access to the resource it names. Otherwise the
+    answer is the same 404 as for a missing id.
+12. **General access stays per page in slice 1.** A folder has no public or
+    team setting. Each page keeps its own `visibility`, and content, site,
+    OG and sites code keep reading `artifacts.visibility` directly. Folder
     general access is slice 2's question, together with "team" becoming
     "anyone in the team with the link".
+13. **One principal.** Every folder read and write takes the caller from
+    `callerOf`, with current caps, never a cached role. MCP tools use
+    `callerOf(ctx.user)`; PAT and OAuth load the member. Tests show the same
+    member-visible result over cookie, PAT and MCP, after lost membership,
+    for a lapsed guest, for an anonymous public read and for an embed.
 
 ### Every reader of "is this shared" reads the merged grant
 
@@ -295,7 +343,7 @@ by a folder row it names that row's `created_by`).
 
 - **Shared with me** lists the highest folders and pages the caller reaches
   only through rows, as folder and page entries (mock: rail and "Shared with
-  me › Speakers"). Their contents show when the folder is opened, not at the
+  me › Speakers"), deduplicated by person across overlapping paths. Their contents show when the folder is opened, not at the
   top level. The flat API list (`scope=shared` or `all` on `GET /artifacts`,
   `list_artifacts`) returns every reachable page, so agents find them.
 - **Labels count inherited rows.** A page with a row on itself or any folder
@@ -314,33 +362,50 @@ by a folder row it names that row's `created_by`).
 | Make a folder, rename | owner | Editor or Manager space role |
 | Add a page (publish, copy into) | owner | Editor or Manager space role |
 | Move a page or folder within the space | owner | Manager |
-| Move a page across spaces | as today's page move; it leaves its folder (invariant 6) | same |
-| Move a folder across spaces (below) | owner, with the publish right on the target, as today's page move | Manager of the source, publish right on the target |
+| Move a page or folder to another space | share authority at the source and at the destination | same |
 | Trash, restore | owner | Manager |
 | Share, unshare a folder | owner | Manager |
 
 - "Editor or Manager space role" is today's publish check:
   `orgCan("space.publish")` with the role from `roleRankSql`, so
   `allMembersRole` counts and any cap refuses.
+- **A move never uses someone else's sharing authority.** A move adds the
+  destination's audience to the item, and the item's own rows (and a page's
+  own `shares`) to the destination. So a move needs share authority at both
+  ends: the source's owner or Manager, and the destination's owner or
+  Manager. Today's page move asks only for the publish right at the
+  destination (`authz.ts:814-819`). In slice 1 that is no longer enough for
+  a folder, or for a page leaving or entering a folder. Such a move is
+  refused with `move_needs_share_right` (after rule 11's access check). A
+  page moved from the top of one space to the top of another keeps today's
+  rule (Manager of the source, publish right at the destination): it
+  carries no folder rows and joins no folder's audience.
+- **Every move and every folder share or unshare is confirmed**, by people
+  and agents alike (Previews and confirmation, below).
 - **A row on a folder** grants what the same row on each page would: Viewer
   reads, Commenter comments, Editor edits pages. In slice 1 it never grants
-  make, add, move, trash or share, in either kind of space. A row-only caller
-  who can open the folder is refused with 403 `folder_add_owner_only` in My
-  Artifacts and today's `space_forbidden` in a shared space; one who cannot
-  open it gets 404.
+  make, add, move, trash or share, in either kind of space. A row-only
+  caller who can open the folder is refused with 403 `folder_add_owner_only`
+  in My Artifacts, and with today's `space_forbidden` in a shared space. One
+  who cannot open it gets 404. This covers publish, copy and move into
+  someone else's My Artifacts.
 - **Caps**: a guest or restricted caller cannot make, rename, add, move or
   trash, whatever their space role or rows. Share and unshare keep today's
   page rule: allowed under the plan cap, not under a suspension.
-- **No plan gate, no feature gate in My Artifacts** (spec: "Folders come to
-  every install, hosted and self-hosted, with no plan gate"). Folder routes,
-  folder MCP tools and filing a page in your own space never call
-  `requireSpaces` or `requireTeamPlan` when the target is the caller's
-  personal space. Filing within one space (a page's `folder_id`, a folder's
-  `parent_id`) is its own policy action, `folder.file`, not in
-  `PLAN_TEAM_ACTIONS`. Under a plan lock, `folder.file`, make, rename, trash
-  and restore in My Artifacts are treated like the owner's own page edits.
-  `move` and `transfer` keep their gates and cover cross-space moves only.
-  Folders in a shared space keep the spaces feature gate, as the space does.
+- **No plan gate and no feature gate in My Artifacts.** The spec says
+  "Folders come to every install, hosted and self-hosted, with no plan
+  gate".
+  - Folder routes, folder MCP tools and filing a page in your own space
+    never call `requireSpaces` or `requireTeamPlan` when the target is the
+    caller's personal space.
+  - Filing within one space (a page's `folder_id`, a folder's `parent_id`)
+    is its own policy action, `folder.file`, not in `PLAN_TEAM_ACTIONS`.
+  - Under a plan lock, `folder.file`, make, rename, trash and restore in My
+    Artifacts are treated like the owner's own page edits.
+  - `move` and `transfer` keep their gates and cover cross-space moves
+    only.
+  - Folders in a shared space keep the spaces feature gate, as the space
+    does.
 - Moving, trashing and sharing in a shared space need its Manager, as page
   move, trash and share do today (`can()` FULL actions). This covers the
   spec's "Moving out of a team folder needs its Manager, as in Drive".
@@ -359,7 +424,7 @@ by a folder row it names that row's `created_by`).
   Artifacts (spec: "An agent's new page goes in My Artifacts unless it names
   a folder").
 - `list_artifacts` and `search_artifacts` take `folderId`. Access is the
-  folder level (rule 8), not `checkListSpace`, so a row-only person can list
+  folder level (rule 9), not `checkListSpace`, so a row-only person can list
   inside. A folder the caller cannot open is a 404, with no existence oracle.
   `list_artifacts` returns the folder's direct children, folders then pages;
   `search_artifacts` filters to the whole subtree through `folder_paths`.
@@ -367,36 +432,86 @@ by a folder row it names that row's `created_by`).
 - Page links never change when a page moves. A folder has its own link, by
   its id.
 
-### Dry runs
+### Previews and confirmation
 
-Every move, share and unshare takes `dryRun`. It answers how many people gain
-or lose access to how many pages: counts only, never names or addresses. A
-dry run is the real request with the write left out: it makes every check the
-real call makes, in the same order (`authorize()` on the source and the
-target, same space, live, `sealed_folder`, depth, cycle, name, the 200 cap)
-and returns the same error or 404 the real call would. It counts only after
-every check passes. The counts are advisory; the real call checks everything
-again. A caller who may not act gets the same 404 with or without `dryRun`.
-The Move dialog that shows these counts is not drawn yet; the API answer is.
+Every move, and every folder share, role change and unshare, takes two
+steps. Agents take the same steps (the spec says an agent "asks before
+sharing a folder").
 
-### Moving a folder across spaces
+1. **Preview.** A request without a token makes every check the write makes,
+   in the same order: rule 11 first, then authority at both ends, same
+   space, live, `sealed_folder`, depth, cycle, name, size bounds and the
+   200 cap. It returns the same error the write would. Only when every check
+   passes does it answer, with counts and never names or addresses:
+   - people who gain access, and to how many pages, by role;
+   - people who lose access, and from how many pages;
+   - people whose role changes, from and to;
+   - pages whose public link turns off (a page moving into a space with
+     public links off becomes team), as a flag and a page count, because
+     anonymous readers cannot be counted;
+   - a `confirmToken`.
+2. **Commit.** The write requires the `confirmToken`.
+   - The server signs the token. It binds the actor, the action, the
+     source, the destination, the role (for a share), and a fingerprint of
+     the access state the preview read: every share row and page share on
+     the items and on the ancestors of both ends; for a cross-space move,
+     also both spaces' member rows, `all_members_role` and public-links
+     setting, and the moved pages' visibility.
+   - The commit recomputes that fingerprint **inside its D1 batch**. The
+     batch's first statement recomputes it in SQL and fails when it
+     differs from the previewed value, which rolls back the whole batch.
+     Every write statement follows in the same transaction, with today's
+     compare-and-set rechecks of authority at both ends (as `moveArtifact`
+     and `roleRankQuery` do).
+   - A changed state answers 409 `preview_stale`, and the client previews
+     again.
+   - A token for one actor, item or destination is refused for any other.
+     Tokens expire after 10 minutes.
+3. A caller who may not act gets the same 404 at both steps.
 
-One D1 batch of set-based statements over the subtree from `folder_paths`,
-never one statement per page: update every folder's `space_id` (the moved
-folder's `parent_id` becomes the target folder or null); update every page's
-`space_id`, and its `visibility` from public to team when the target has
-public links off, as `moveArtifact` does (`spaces.ts:1924`), live and trashed,
-compare-and-set on the source space; rewrite the subtree's `folder_paths`;
-one audit row. The folder's own share rows travel with it. Refused for a
-sealed folder (`sealed_folder`) and into another person's My Artifacts.
-Revocation is per person (below).
+The Move dialog that shows these numbers is not drawn yet (#3806). The API
+answer is defined here.
+
+### Moving a folder to another space
+
+The move is one D1 batch of set-based statements over the subtree read from
+`folder_paths`, never one statement per page, behind the confirm token. The
+batch:
+
+- updates every folder's `space_id`; the moved folder's `parent_id` becomes
+  the target folder or null;
+- updates every page's `space_id`, live and trashed, compare-and-set on the
+  source space. A page's `visibility` changes from public to team when the
+  target has public links off, as `moveArtifact` does (`spaces.ts:1924`);
+- rewrites the subtree's `folder_paths`;
+- captures the old audience (Revocation);
+- writes one audit row.
+
+The folder's own rows travel with it, which is why the mover needs share
+authority at the destination. The move is refused for a sealed folder
+(`sealed_folder`) and into another person's My Artifacts.
+
+### Size bounds
+
+The closure bounds ancestors (20 per folder), not descendants. Slice 1
+bounds the work one request may do: a move, trash, restore, share preview
+or fingerprint covers at most 2,000 pages and 500 folders.
+
+- A larger subtree is refused with `folder_too_large` (after rule 11), which
+  says to move or trash a smaller part first.
+- Each bounded operation is one D1 batch, so it fails whole or not at all.
+- Tests pin rows read, rows written and statement counts for a wide
+  (500 folders) and 20-deep fixture at the bound, and the refusal one past
+  it.
+- Raising the bound later needs only a new constant and new pins.
 
 ## Trash and restore
 
 - **Trashing folder F is one D1 batch** (one transaction), whatever its size,
   with a fixed number of set-based statements keyed on `folder_paths`: stamp
   F and every **live** folder below it, stamp every **live** page below it,
-  all with one `deleted_at` T and `deleted_via = F`; delete those pages'
+  all with one `deleted_at` T and `deleted_via = F` (F itself too: a folder
+  trashed directly is its own root); delete those pages'
   search rows and follows; one `folder.trash` audit row gated on `changes()`,
   with the page count. No statement takes a list of ids, and nothing loops
   per page, so the tree changes all at once or not at all and invariant 5
@@ -404,15 +519,25 @@ Revocation is per person (below).
   and for 5,000, and under the Workers Free budget of 50 queries per
   invocation.
 - Anything already in the trash, page or folder, keeps its own `deleted_at`
-  and `deleted_via` and is not brought back with F. Trashing a single page or
-  folder sets its `deleted_via` to null; every restore clears `deleted_via`
-  on the rows it brings back.
+  and `deleted_via` and is not brought back with F. One convention: a folder
+  trashed directly has `deleted_via` = its own id; a page trashed directly
+  has `deleted_via` null; every restore clears `deleted_via` on the rows it
+  brings back.
 - **Restoring F** is the mirror batch: it brings back exactly the rows with
   `deleted_via = F` and `deleted_at = T`, together, only if F's parent is
   live (else `parent_in_trash`) and F's name is free there (else
   `folder_name_taken`). Restoring a single page or folder whose folder is in
   the trash is refused with `parent_in_trash`. Restore finds rows through the
   `deleted_via` partial indexes, pinned in `test/query-plans.test.ts`.
+- **Guests on restore.** Trashing a folder can lapse a guest whose only
+  grant it held. Restoring it makes those rows live again without the new
+  share that would reactivate them, so the restore reconciles in the same
+  batch: a guest lapsed by the share cleanup (`guest_lapsed = 1`) whose
+  address now holds a live grant is reactivated, as `REACTIVATE_GUEST` does,
+  with its lapse audit. Suspended, admin-removed and directory-removed people
+  stay as they are. A reactivated guest signs in again: lapsing bumped their
+  session epoch, so old credentials stay dead. A row removed while the tree
+  was in the trash stays removed.
 - **After the commit**, the work that can be lost and must be safe to repeat
   never decides tree state: closing sockets (Revocation), invalidating the
   ask-slot cache, and on restore enqueueing search reindex in bounded chunks
@@ -423,41 +548,67 @@ Revocation is per person (below).
 
 ## Revocation
 
-Every change that can shrink access closes live sockets in the same request.
-Slice 1 adds SHRINK markers to `apps/server/test/node/revocation-lint.test.ts`
-for each new way to shrink access, in SQL and drizzle form: `delete from
-share_rows`, any write of `artifacts.folder_id`, any write of
-`folders.parent_id` or `folders.deleted_at`, and `delete from folder_paths`.
-Lowering a row's role is caught by the existing role marker. A function that
-only widens access (a move into a folder, a restore, a publish into a folder,
-an email re-key) goes in WIDENS with its reason. A self-test shows that a bare
-`delete from share_rows` and a bare `update artifacts set folder_id = ?` with
-no guard are reported.
+Every change that can shrink access closes live sessions. The list of whom
+to close is captured **inside the write's own batch**, so it cannot be lost
+when the closure table is rewritten.
 
-The revoke set is a superset, never an exact before-and-after diff, and never
-read before the write. Revoking too many is safe: a reconnect checks access
-again.
+- **Revoke outbox.** A new table, `revoke_outbox`, with columns id, kind
+  (`user` or `artifact`), target id, reason and created_at. Each shrinking
+  write inserts the people and pages to close, in its own batch and before
+  it rewrites anything, read from the old state by `INSERT ... SELECT`:
+  - unshare or lower a folder row: the row's grantee;
+  - move a page or folder (any move, including into a folder): the user
+    grantees of every row on every folder above the moved item before the
+    move. For a cross-space move, also the source space's members. When
+    public links turn off, also the moved pages, as `artifact` entries;
+  - trash a folder: every page in the subtree, as `artifact` entries;
+  - transfers (invariant 6): the user grantees of the old folder's rows.
 
-- **Unshare or lower a folder row**: `revokeUsersLive` for that row's
-  grantee, whether or not another grant still covers them.
-- **Move a page or folder within a space**: `revokeUsersLive` for every user
-  grantee of every row on a folder that is above the item before the move
-  and not after it.
-- **Move across spaces, transfer**: today's page move closes the page's
-  sockets; a folder's pages close per page as for trash, plus
-  `revokeUsersLive` for the grantees of rows that no longer cover them.
-- **Trash a folder**: per page, because anonymous public readers and space
-  members hold sockets that per-person revocation cannot reach. After the
-  trash commits, new requests and reconnects are already refused. The request
-  calls `closeRuntimeSockets` in chunks of `MAX_CLOSE` (50) up to a
-  `folderCloseCap(env)` budget sized like `REVOKE_FANOUT_CAP` from the
-  subrequest limit. Past it, it logs alert-level `revoke_fanout_truncated`
-  with the folder, total and closed counts, and the remaining sockets end at
-  the 10-minute socket TTL, the same bound `revokeUsersLive` accepts today.
-  `closeRuntimeSockets` gains the same truncation log (it stops silently at
-  50 today, `runtime/revoke.ts:11,27`).
-- Past `REVOKE_FANOUT_CAP`, `revokeUsersLive` logs `revoke_fanout_truncated`
-  as today; a test pins the log.
+  The set is a superset. Revoking too many is safe, because a reconnect
+  checks access again. Reparenting never counts as widening.
+- **Drain.** After the commit, the same request drains the outbox in
+  `waitUntil`, within today's budgets (`REVOKE_FANOUT_CAP`, `MAX_CLOSE`):
+  - `revokeUsersLive` for `user` entries;
+  - `closeRuntimeSockets` for `artifact` entries;
+  - deleting what it closed.
+
+  The same request sets a Durable Object alarm that drains whatever is
+  left. It fires within 30 seconds and repeats until the outbox is empty,
+  so nothing waits for the daily cron. `closeRuntimeSockets` gains the
+  truncation log `revokeUsersLive` already has; today it stops silently at
+  50 (`runtime/revoke.ts:11,27`).
+- **Lint.** Slice 1 adds SHRINK markers to
+  `apps/server/test/node/revocation-lint.test.ts`, in SQL and drizzle form,
+  for each new way to shrink access:
+  - `delete from share_rows`;
+  - any write of `artifacts.folder_id`;
+  - any write of `folders.parent_id` or `folders.deleted_at`;
+  - `delete from folder_paths`.
+
+  Each matching function must write `revoke_outbox` in the same batch.
+  Lowering a row's role is caught by the existing role marker. Only a
+  restore and a publish of a new page may be listed in WIDENS. A self-test
+  shows that a bare `delete from share_rows` and a bare `update artifacts
+  set folder_id = ?` are reported.
+- **Groups (slice 3).** A change to a group's members, or to a group's row,
+  writes the affected former members to the outbox in the same batch. For a
+  synced group, "live" means the committed directory update, and the sync's
+  write batch writes the outbox.
+
+### How long a removed person can keep each surface
+
+| Surface | Bound after the shrinking write commits |
+|---|---|
+| A new request, page load, API or MCP call, reconnect | None: every check reads committed rows. |
+| Open runtime or doc socket | Closed by the drain, normally within seconds. Past the request's budget, within 30 seconds plus one drain run. If every drain fails, the socket's remaining 10-minute lifetime. |
+| A signed content URL already issued (frame, download) | Until it expires: at most 600 seconds (`LIMITS.signedUrlTtlSec`). Content serving checks deletion and the viewer's session epoch, not current share membership (`content/app.ts:457-475`). Tracked as its own issue; folders do not shorten it. |
+| Ask-slot responses cached on another isolate | At most 5 seconds (`ASK_SLOTS_CACHE_TTL_MS`). |
+
+Trashing the page itself fences content fetches at once, as today. Tests
+cover each row:
+- a fresh request is refused at once;
+- a socket is closed by the drain, and by the alarm past the budget;
+- a signed URL works until its expiry and not after.
 
 ## The sealed folder (for memory, #1218)
 
@@ -472,8 +623,12 @@ shared, and no folder stops inheritance from its parent.
 
 - `kind = 'sealed'` is set only by a server function,
   `createSealedFolder(ownerId, parentId | null, name)`, never by an API or
-  MCP input. `parentId` is null (the top of the owner's personal space) or a
-  sealed folder of the same owner; anything else is refused. Every folder
+  MCP input. Each owner has at most one top-level sealed folder, the Memory
+  root, at the top of their personal space (a partial unique index on
+  `folders (space_id)` where `kind = 'sealed' and parent_id is null and
+  deleted_at is null`). Every other sealed folder sits below it: `parentId`
+  is null (the root) or a sealed folder of the same owner; anything else is
+  refused. No folder stops inheritance from its parent. Every folder
   inside a sealed folder is sealed, so "page P is sealed" is "P's folder has
   `kind = 'sealed'`", one column read in the write's statement. If a sealed
   folder of that name already exists there, it returns that folder. If a
@@ -495,7 +650,11 @@ shared, and no folder stops inheritance from its parent.
 - **What the owner keeps**: reading, editing and publishing new versions of a
   sealed page, restoring an older version, trashing a single sealed page, and
   undeleting it back into its sealed folder (only while that folder is live).
-  None of these moves anything out or grants anyone access.
+  None of these moves anything out or grants anyone access. A permitted
+  version update never makes a sealed page public or team: publish (content
+  and visibility in one call) and the settings update (`PATCH`, which has
+  its own visibility path in `services/artifacts.ts`) both refuse a
+  visibility other than private on a sealed page.
 - Refusal code `sealed_folder`. Memory maps it to its own wording.
 - **Enforced in two places.** (a) In `auth/` (access resolution and `can()`)
   for every per-page action: REST, MCP, the share panel, copy, single-page
@@ -527,13 +686,19 @@ shared, and no folder stops inheritance from its parent.
   space, counts against that team, and runs with no live data until an owner
   allows it) is built with team folders and #1500.
 - **Sealed folders nest only inside sealed folders** (Leo's pick, above).
-- **Open, for the Manager: may a row-only grantee see the name of the space
-  their folder sits in?** Rule 9 hides it, matching `withSpace` today. The
-  mockup's libMember screen names it ("In Organizers · you can comment
-  through Speakers 2027", "The rest of Organizers stays with its members").
-  That screen is slice 3 (groups); until it is decided the UI shows no space
-  name to a row-only grantee. If yes, only the space name is added (never
-  ids, siblings or folders between).
+- **The space name stays private from a folder-only grantee.** This is the
+  Manager's answer of 2026-12-04, on Leo's "Yes, that folder only". Their
+  breadcrumb starts at the highest folder they can open, under "Shared with
+  me", and no unreadable parent id or name appears anywhere (rule 10). The
+  mockup's libMember lines that name the space ("In Organizers · ...", "The
+  rest of Organizers stays with its members") are not ported. That screen
+  belongs to slice 3, and its copy goes back to Design before then.
+- **Move authority and confirmation** follow the security read: a move
+  needs share authority at both ends, and every move and folder share is
+  confirmed with a token bound to the previewed access state.
+- **Size bound**: 2,000 pages and 500 folders per operation in slice 1 (see
+  Size bounds). This is a safety bound, not a product limit Leo set. It can
+  rise with new pins.
 
 ## What later slices add (reserved here, not built in slice 1)
 
@@ -563,10 +728,18 @@ shared, and no folder stops inheritance from its parent.
 
 ## Tests slice 1 adds (one or more per rule)
 
-- Migration: every caller's level on every page is equal before and after.
+- Migration: every caller's level and capabilities (comment, live-data
+  write, including legacy commenting and guest writes) on every page are
+  equal before and after.
 - Inherited role: a row on a folder 1, 2 and 20 levels up grants; a row on a
   sibling or a child does not; a row on a trashed folder grants nothing; a
   stale `folder_id` into another space grants nothing.
+- Combine: a guest with a direct Commenter row plus an inherited Editor row
+  still comments and writes live data, in both orders; a guest with only
+  Editor paths is a Viewer without comments; a restricted member with any
+  paths is a Viewer without comments; a space Viewer with a folder Editor
+  row is an Editor on the folder and its pages, and still cannot file or
+  manage.
 - Merge: page Viewer plus folder Commenter gives Commenter, and the reverse;
   page Editor plus folder Viewer gives Editor; a legacy Viewer share plus a
   folder Viewer row still comments; a folder Commenter alone is viewer level
@@ -611,9 +784,40 @@ shared, and no folder stops inheritance from its parent.
   `folder_id` and `deleted_via` null; the trashed page restores alone), the
   closure helper after every write, and every update of `space_id` or
   `owner_id` covered.
-- Dry runs: each move, share and unshare with and without `dryRun` gives the
-  same status for every role in the table; a dry run into a folder the
-  caller cannot open is a 404 with no counts.
+- Previews:
+  - without a token, each move, share and unshare gives the same status as
+    the write, for every role in the table;
+  - a preview into a folder the caller cannot open is a 404 with no counts;
+  - a commit with nothing written is refused in each of these cases: no
+    token, another actor's token, another destination's token, or any
+    change to the fingerprinted state (a row added, a member added, a role
+    changed, a visibility changed);
+  - the fingerprint check runs inside the batch, so a change injected
+    between the check and the write still rolls back;
+  - an Editor of the destination who is not its Manager cannot move a
+    shared folder in;
+  - loss of a public link is reported.
+- Outbox:
+  - each shrinking write leaves the right outbox entries in its own batch;
+  - the drain closes them;
+  - the alarm closes entries over the budget;
+  - after a move, a former grantee of the old parent loses their socket.
+- Restore:
+  - the root comes back;
+  - a descendant trashed earlier stays in the trash;
+  - a row removed while the tree was trashed stays removed;
+  - a guest lapsed by the trash is reactivated and must sign in again;
+  - a suspended guest stays suspended.
+- Size: rows read, rows written and statement counts pinned at the bound
+  for a wide and a 20-deep fixture; one past the bound is
+  `folder_too_large`.
+- References and errors:
+  - in a personal and in a shared space, the row-only grantee sees no
+    parent id, parent name or space name in get, list, search, notices,
+    previews, the share panel or MCP;
+  - a sealed, trashed or mismatched id the caller cannot open answers
+    exactly like a missing id.
+- Principal: identical member-visible results over cookie, PAT and MCP.
 - Trash: together, in one batch with a fixed statement count; a subfolder or
   page trashed earlier stays in the trash when the parent is restored; a page
   restored with its folder and then trashed alone stays in the trash through
@@ -626,8 +830,11 @@ shared, and no folder stops inheritance from its parent.
   lock, a person can make, rename, file into, trash and restore folders in My
   Artifacts; in a shared space with the feature off, folder routes are 404.
 - Sealed: each refusal above on REST and MCP, including make and move into
-  it, publish and copy with a sealed `folderId`, single-page transfer, bulk
-  actions; a departed-member transfer to a user and to a shared space moves
+  it, publish and copy with a sealed `folderId`, a combined content plus
+  visibility publish, a settings-only `PATCH`, upload finalization, copy
+  with shares, single-page transfer, bulk transfer and erase, undelete back
+  into the original live sealed folder (allowed) and into a trashed one
+  (refused); a second top-level sealed folder for one owner is refused; a departed-member transfer to a user and to a shared space moves
   every other page, no sealed page, and reaches `remaining: 0`; erase then
   leaves no sealed rows.
 - Rights table: each action for owner, Manager, Editor, an Editor through
