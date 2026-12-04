@@ -8,6 +8,7 @@ import { type Member, newId } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withCap } from "../src/auth/authz.js";
 import { authConfig } from "../src/auth/config.js";
+import { setProviderEnabled } from "../src/auth/provider-sessions.js";
 import {
   applyGroupDiff,
   applyUsers,
@@ -19,7 +20,10 @@ import { SignInRefused } from "../src/directory/signin.js";
 import { SyncEngine } from "../src/directory/sync.js";
 import type { DirectorySync } from "../src/directory/sync-do.js";
 import type { Env } from "../src/env.js";
-import { onGoogleSignIn, SYNC_DO_NAME } from "../src/services/directory.js";
+import {
+  checkDirectorySignIn,
+  SYNC_DO_NAME,
+} from "../src/services/directory.js";
 import { admit, resetIdentity } from "../src/services/identity.js";
 import {
   eraseMember,
@@ -681,7 +685,7 @@ describe("users by identity", () => {
   });
 });
 
-describe("onGoogleSignIn", () => {
+describe("checkDirectorySignIn", () => {
   async function signedUp(tag: string) {
     const email = uniq(tag);
     const sub = `g-${tag}-${crypto.randomUUID()}`;
@@ -730,7 +734,7 @@ describe("onGoogleSignIn", () => {
       .run();
     g.removeMember(gDrop, me.sub);
     g.removeMember(gDrop, other.sub);
-    await onGoogleSignIn(e, u);
+    await checkDirectorySignIn(e, u);
     expect(
       (
         await all<{ group_id: string }>(
@@ -751,6 +755,30 @@ describe("onGoogleSignIn", () => {
     ).toEqual([gAdd, gDrop].sort());
   });
 
+  it("checks the bound directory record on a returning GitHub sign-in", async () => {
+    await setProviderEnabled(e, "github", true, { kind: "system", id: null });
+    const me = await signedUp("linked-suspended");
+    await connected(Date.now());
+    const u = await member(me.sub);
+    const subject = crypto.randomUUID();
+    await env.DB.prepare(
+      "insert into identities (provider, subject, tenant, user_id, created_at) values ('github', ?, '', ?, ?)",
+    )
+      .bind(subject, u.id, Date.now())
+      .run();
+    (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
+    const result = await admit(e, authConfig(e), {
+      provider: "github",
+      subject,
+      email: u.email,
+      emailVerified: true,
+      tenant: null,
+      name: null,
+    });
+    expect(result.ok).toBe(false);
+    expect(await statusOf(u.id)).toBe("suspended");
+  });
+
   it.each(["member", "owner"] as const)(
     "a suspended directory %s is refused on sign-in and loses ownership",
     async (role) => {
@@ -762,7 +790,9 @@ describe("onGoogleSignIn", () => {
         .bind(role, u.id)
         .run();
       (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
-      await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+      await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+        SignInRefused,
+      );
       expect(
         await one("select role, status from users where id = ?", u.id),
       ).toEqual({ role: "member", status: "suspended" });
@@ -776,11 +806,13 @@ describe("onGoogleSignIn", () => {
     await connected(t0);
     const u = await member(me.sub);
     g.fail(new RegExp(`/users/${me.sub}`), 503, { times: 2 });
-    await expect(onGoogleSignIn(e, u)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, u)).resolves.toBeUndefined();
     await env.DB.prepare(
       "insert or replace into directory_state (key, value) values ('sync.state', 'customer_mismatch')",
     ).run();
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
   });
   const setMismatch = () =>
     env.DB.prepare(
@@ -842,7 +874,7 @@ describe("onGoogleSignIn", () => {
     const m = await boundOwner();
     await env.DB.prepare("delete from directory_members").run();
     await setMismatch();
-    await expect(onGoogleSignIn(e, m)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, m)).resolves.toBeUndefined();
     expect(await groupsOf(owner.userId)).toEqual([]);
   });
 
@@ -851,7 +883,7 @@ describe("onGoogleSignIn", () => {
     await connected(t0);
     const m = await boundOwner("C-other");
     await env.DB.prepare("delete from directory_members").run();
-    await expect(onGoogleSignIn(e, m)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, m)).resolves.toBeUndefined();
     expect(await groupsOf(owner.userId)).toEqual([]);
   });
 
@@ -862,7 +894,7 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     (g.users.get(me.sub) as { suspended?: boolean }).suspended = true;
     await expect(
-      onGoogleSignIn(brokenDb({ batch: true }), u),
+      checkDirectorySignIn(brokenDb({ batch: true }), u),
     ).rejects.toBeInstanceOf(SignInRefused);
     expect(await statusOf(u.id)).toBe("active");
   });
@@ -874,7 +906,9 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     await setMismatch();
     g.fail(/\/groups\?userKey/, 503);
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
   });
 
   it("a D1 error reading the binding or state refuses a non-owner; the owner proceeds", async () => {
@@ -884,11 +918,13 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     const m = await boundOwner();
     const bad = brokenDb({ sql: /directory_state/ });
-    await expect(onGoogleSignIn(bad, u)).rejects.toBeInstanceOf(SignInRefused);
-    await expect(onGoogleSignIn(bad, m)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(bad, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
+    await expect(checkDirectorySignIn(bad, m)).resolves.toBeUndefined();
     // Reading who this is fails too: refused.
     await expect(
-      onGoogleSignIn(brokenDb({ sql: /from identities/ }), u),
+      checkDirectorySignIn(brokenDb({ sql: /from identities/ }), u),
     ).rejects.toBeInstanceOf(SignInRefused);
   });
 
@@ -899,7 +935,9 @@ describe("onGoogleSignIn", () => {
     const u = await member(me.sub);
     Object.assign(g.users.get(me.sub) as object, { customerId: "C-other" });
     g.fail(/\/groups\?userKey/, 503);
-    await expect(onGoogleSignIn(e, u)).rejects.toBeInstanceOf(SignInRefused);
+    await expect(checkDirectorySignIn(e, u)).rejects.toBeInstanceOf(
+      SignInRefused,
+    );
     expect(g.adminCalls).not.toContain("/groups");
   });
 
@@ -916,7 +954,7 @@ describe("onGoogleSignIn", () => {
     expect(await groupsOf(u.id)).toEqual([gid]);
     g.removeMember(gid, me.sub);
     g.fail(/\/hasMember\//, 503);
-    await expect(onGoogleSignIn(e, u)).resolves.toBeUndefined();
+    await expect(checkDirectorySignIn(e, u)).resolves.toBeUndefined();
     expect(await groupsOf(u.id)).toEqual([gid]);
     expect(await syncRole(s, u.id)).toBe("editor");
   });
