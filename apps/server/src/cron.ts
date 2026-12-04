@@ -14,6 +14,7 @@ import { logError, logInfo, logWarn } from "./log.js";
 import { sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
 import { socketIndexStub } from "./runtime/presence.js";
+import { revokeOutboxBackstop } from "./runtime/revoke-outbox.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
 import {
   backfillActivation,
@@ -27,9 +28,11 @@ import {
 import { sweepAuditEvents } from "./services/audit.js";
 import { drainRunVersionFanout } from "./services/bus.js";
 import { sweepPictures } from "./services/comment-pictures.js";
+import { sweepConfirmEffects } from "./services/confirm-effects.js";
 import { feedSync, kickSync, syncPausedFor } from "./services/directory.js";
 import { pullEmailEvents, sweepEmailEvents } from "./services/email-events.js";
 import { scanFirstComments } from "./services/first-comment-scan.js";
+import { purgeFolders } from "./services/folders.js";
 import { sweepGithubData } from "./services/github.js";
 import {
   checkGithubAppPermissions,
@@ -348,7 +351,11 @@ function daily(
   logInfo("cron_daily_ran", { day: utcDay(now), via });
   ctx.waitUntil(
     Promise.allSettled([
-      purgeDeleted(env, now),
+      // Trashed folders go after their pages (#1499).
+      purgeDeleted(env, now).then(() => purgeFolders(env, now)),
+      // #1499: drains what the request and the alarms left; alerts on an entry past the socket lifetime.
+      revokeOutboxBackstop(env, now),
+      sweepConfirmEffects(env, now),
       sweepUploads(env, now),
       sweepPictures(env, now),
       sweepPictures(env, now, "chat_pictures"),

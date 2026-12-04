@@ -21,7 +21,7 @@ import { describe, expect, it } from "vitest";
 
 const SRC = join(import.meta.dirname, "../../src");
 
-type Guard = "user" | "artifact";
+type Guard = "user" | "artifact" | "outbox";
 const REGISTRY: Readonly<Record<string, Guard>> = {
   // Removes the user (soft, every install): every socket they hold closes
   // through setUserStatus ("user" below); its own guard is the
@@ -112,6 +112,15 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   // P3 T17 (test builds only): the session hook may lower the user's manual
   // space row.
   "test-hooks/index.ts:grantSpaces": "user",
+  // #1499 folders. A folder trash takes every live page below it out of
+  // everyone's reach: the batch writes the pages to revoke_outbox first and
+  // the drain closes them (withRevokeDrain).
+  "services/folders.ts:trashFolder": "outbox",
+  // The purge of trashed folders removes their share rows and closure; it
+  // captures the row grantees first and drains.
+  "services/folders.ts:purgeFolderIds": "outbox",
+  // Member erase removes the person's sealed folders (and any row on them).
+  "services/folders.ts:purgeSealedOf": "outbox",
 };
 
 /**
@@ -186,6 +195,9 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #2619: GitHub repository visibility (never an artifact DO runtime socket).
   "services/github.ts:patchGithubRepo":
     "updates github_repos visibility and prunes follows (never opens artifact runtime sockets)",
+  // #1499: a restore brings a folder and the rows taken with it back; nothing
+  // is lost. (Only a restore and the publish of a new page may be listed here.)
+  "services/folders.ts:restoreFolder": "a restore brings access back",
 };
 
 /** Exempt from the scan: the primitives themselves. */
@@ -226,6 +238,29 @@ const DATA_WRITERS_WRITE =
 
 /** A write to the OAuth store's table (SQL). */
 const OAUTH_KV_WRITE = /\b(delete\s+from|insert\s+into|update)\s+oauth_kv\b/i;
+
+/**
+ * #1499, "Revocation" (Lint): each new way to shrink access through folders,
+ * in SQL and drizzle form. Each matching function must also write
+ * revoke_outbox in the same batch, before its mutating statements (the test
+ * "writes revoke_outbox before it mutates" below).
+ */
+const FOLDER_SHRINK: readonly RegExp[] = [
+  // Removing a share row, replacing its role.
+  /\bdelete\s+from\s+share_rows\b/i,
+  /\.delete\(shareRows\)/,
+  /\bupdate\s+share_rows\s+set\b/i,
+  /\.update\(shareRows\)/,
+  // Any write of artifacts.folder_id (a page leaves or changes folder).
+  /\bupdate\s+artifacts\s+set\s(?:(?!\bwhere\b|\breturning\b)[^;]){0,400}?\bfolder_id\s*=[^=]/i,
+  /\.update\(artifacts\)\s*\.set\(\{[^}]*\bfolderId\b/,
+  // Any write of folders.parent_id or folders.deleted_at.
+  /\bupdate\s+folders\s+set\s(?:(?!\bwhere\b|\breturning\b)[^;]){0,400}?\b(parent_id|deleted_at)\s*=[^=]/i,
+  /\.update\(folders\)\s*\.set\(\{[^}]*\b(parentId|deletedAt)\b/,
+  // The closure.
+  /\bdelete\s+from\s+folder_paths\b/i,
+  /\.delete\(folderPaths\)/,
+];
 
 /** Access-shrinking markers in a unit's code. */
 const SHRINK: readonly RegExp[] = [
@@ -268,8 +303,13 @@ const SHRINK: readonly RegExp[] = [
   // Hosted billing: the cached tier; a lock caps everyone but the owner.
   /\bSTORE_PLAN\b|'billing\.plan'/,
   DATA_WRITERS_WRITE,
+  // #1499: share rows and the folder tree. Any of these can take access away
+  // (a row, a page's folder, a folder's parent or trash, the closure).
+  ...FOLDER_SHRINK,
 ];
 const CALLS: Record<Guard, RegExp> = {
+  // #1499: the write captured who to close in revoke_outbox and drains it.
+  outbox: /\bwithRevokeDrain\(/,
   // revokeUsersLive: revokeUserLive for many users (a group, every member).
   user: /\brevokeUsers?Live\(/,
   artifact: /\bcloseRuntimeSockets\(/,
@@ -478,6 +518,19 @@ function check(
   return { missing, unguarded };
 }
 
+/**
+ * The unit captures who to close (revoke_outbox, or the capture helper)
+ * before its first folder-shrinking statement.
+ */
+function outboxFirst(body: string | undefined): boolean {
+  if (body === undefined) return false;
+  const cap = body.search(/revoke_outbox|\bcaptureMovedPages\(|\bcapture\b/);
+  const first = Math.min(
+    ...FOLDER_SHRINK.map((re) => body.search(re)).filter((i) => i >= 0),
+  );
+  return cap >= 0 && cap < first;
+}
+
 describe("revocation lint (P3 T7)", () => {
   const fns = units(SRC);
 
@@ -579,6 +632,86 @@ describe("revocation lint (P3 T7)", () => {
     expect(REGISTRY["services/members.ts:setUserStatus"]).toBe("user");
     expect(fns.get("services/members.ts:restoreMember")).toMatch(/\bRESTORE\b/);
     expect(REGISTRY["services/members.ts:restoreMember"]).toBe("user");
+  });
+
+  // #1499: a write that shrinks access through a folder captures who to close
+  // in revoke_outbox, in the same batch, before its first mutating statement.
+  it("writes revoke_outbox before it mutates (folder trash, purge, moves, transfers)", () => {
+    const units = [
+      "services/folders.ts:trashFolder",
+      "services/folders.ts:purgeFolderIds",
+      "services/folders.ts:purgeSealedOf",
+      "services/spaces.ts:moveArtifact",
+      "services/spaces.ts:transferArtifact",
+      "services/spaces.ts:transferPersonal",
+    ];
+    const bad = units.filter((k) => !outboxFirst(fns.get(k)));
+    expect(bad).toEqual([]);
+  });
+
+  it("every function that matches a folder marker is registered, and the outbox ones capture first", () => {
+    const matching = [...fns]
+      .filter(([, body]) => FOLDER_SHRINK.some((re) => re.test(body)))
+      .map(([k]) => k)
+      .sort();
+    for (const k of matching) expect(k in REGISTRY || k in WIDENS).toBe(true);
+    const outbox = matching.filter(
+      (k) =>
+        REGISTRY[k] === "outbox" ||
+        k.endsWith(":moveArtifact") ||
+        k.endsWith(":transferArtifact") ||
+        k.endsWith(":transferPersonal"),
+    );
+    expect(outbox.filter((k) => !outboxFirst(fns.get(k)))).toEqual([]);
+  });
+
+  it("a bare delete from share_rows or update of artifacts.folder_id is reported (self-test)", () => {
+    const src = `
+      export async function unshare(env: Env) {
+        await env.DB.prepare("delete from share_rows where id = ?").run();
+      }
+      export async function refile(env: Env) {
+        await env.DB.prepare("update artifacts set folder_id = ? where id = ?").run();
+      }
+      export async function drizzleRefile(db: Db) {
+        await db.update(artifacts).set({ folderId: null }).where(eq(artifacts.id, id));
+      }
+      export async function reparent(env: Env) {
+        await env.DB.prepare("update folders set parent_id = ? where id = ?").run();
+      }
+      export async function trash(env: Env) {
+        await env.DB.prepare("update folders set updated_at = ?, deleted_at = ? where id = ?").run();
+      }
+      export async function role(env: Env) {
+        await env.DB.prepare("update share_rows set role = ? where id = ?").run();
+      }
+      export async function rename(env: Env) {
+        await env.DB.prepare("update folders set name = ? where id = ?").run();
+      }
+      export async function selectOnly(env: Env) {
+        await env.DB.prepare("select 1 from artifacts where folder_id = ?").run();
+      }
+      export async function paths(env: Env) {
+        await env.DB.prepare("delete from folder_paths where folder_id = ?").run();
+      }`;
+    expect(check(unitsOf("f.ts", src), {}).missing).toEqual([
+      "f.ts:unshare",
+      "f.ts:refile",
+      "f.ts:drizzleRefile",
+      "f.ts:reparent",
+      "f.ts:trash",
+      "f.ts:role",
+      "f.ts:paths",
+    ]);
+    // A unit that mutates before it captures is caught.
+    const late = `
+      export async function late(env: Env) {
+        await env.DB.batch([
+          env.DB.prepare("update folders set deleted_at = ? where id = ?"),
+          env.DB.prepare("insert into revoke_outbox (id) values (?)"),
+        ]);
+      }`;
+    expect(outboxFirst(unitsOf("l.ts", late).get("l.ts:late"))).toBe(false);
   });
 
   it("finds a shrinking function that skips the guard (self-test)", () => {

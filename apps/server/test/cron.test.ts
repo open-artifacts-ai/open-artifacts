@@ -122,6 +122,8 @@ describe("purgeDeleted", () => {
       "fulfilled", // reconcileHeld (#2851)
       "fulfilled", // kickSync (P3 T13; a no-op with sync off)
       "fulfilled", // marks the day for RECOVERY_CRON's daily slot (O1)
+      "fulfilled", // revokeOutboxBackstop (#1499)
+      "fulfilled", // sweepConfirmEffects (#1499)
     ]);
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),

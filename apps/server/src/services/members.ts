@@ -63,6 +63,7 @@ import {
   userActor,
 } from "./audit.js";
 import { wipeUserBus } from "./bus.js";
+import { purgeSealedOf } from "./folders.js";
 import { revokeUserGithubFollows } from "./github.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
@@ -76,6 +77,7 @@ import {
   RESTRICTED_SYNC_FOR_USER,
   restrictionOf,
 } from "./restriction.js";
+import { notSealedSql } from "./sealed-sql.js";
 import { directoryMode } from "./spaces.js";
 import { insertUser, toMember } from "./users.js";
 
@@ -90,8 +92,8 @@ const GUEST_OWNS_SQL = `(users.role = 'guest' and exists (select 1 from artifact
  * services/spaces.ts), on the same indexes, as an exists per row.
  */
 const TRANSFERABLE_SQL = `(users.status <> 'active' and (
-  exists (select 1 from artifacts a where a.space_id = users.id and a.deleted_at is null and not ${untouchedWelcomeSql("a")})
-  or exists (select 1 from artifacts a where a.owner_id = users.id and a.deleted_at is not null and a.space_id = users.id and not ${untouchedWelcomeSql("a")})))`;
+  exists (select 1 from artifacts a where a.space_id = users.id and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")})
+  or exists (select 1 from artifacts a where a.owner_id = users.id and a.deleted_at is not null and a.space_id = users.id and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")})))`;
 
 const STATUSES: readonly MemberStatus[] = ["active", "suspended", "removed"];
 /** A stored status; anything unknown reads as suspended (fail closed). */
@@ -1107,6 +1109,8 @@ export async function eraseMember(
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
   if (row.erasedAt !== null) return wipeUserBus(env, id);
   await purgeSeededWelcome(env, id);
+  // #1499: a sealed folder's pages go with the person, before the check.
+  await purgeSealedOf(env, id);
   await checkNothingLeft(env, id);
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([
