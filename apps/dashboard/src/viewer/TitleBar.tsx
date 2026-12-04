@@ -44,6 +44,7 @@ import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { CopyDialog } from "./CopyDialog";
+import "./comments/chat/chat.css";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
 import {
@@ -297,6 +298,12 @@ export function TitleBar({
     open: number;
     expanded: boolean;
     onClick: () => void;
+    /**
+     * #3831: the mock's strip, "Comments · Chat with <agent>" (Q4s step 2; "Chat"
+     * on a phone, TUC): a second button that opens the panel straight onto
+     * Chat. `on` bolds it while Chat is the open view. Absent when chat is off.
+     */
+    chat?: { label: string; on: boolean; onClick: () => void };
     /** #1732: text is selected; the button comments on it. */
     selecting?: boolean;
   };
@@ -345,6 +352,7 @@ export function TitleBar({
       org,
       pill ? asks.count : "",
       comments?.open,
+      comments?.chat?.label ?? "",
       comments?.selecting,
       version,
       !!live,
@@ -412,6 +420,8 @@ export function TitleBar({
       publisher?.agent?.name ?? publisher?.person.id ?? "",
       pill ? asks.count : "",
       comments?.open,
+      // #3831: the Chat button arrives (and renames) after the first measure; re-measure from 0.
+      comments?.chat?.label ?? "",
       !!live,
       authed,
     ].join("|"),
@@ -728,6 +738,29 @@ export function TitleBar({
               </span>
             )}
           </ShButton>
+        )}
+        {comments?.chat && !comments.chatOnly && !comments.selecting && (
+          <span
+            className="-ml-[9px] inline-flex min-w-0 shrink items-center max-[600px]:ml-0"
+            data-chat-strip=""
+          >
+            {/* The mock's right part, "Comments · <b>Chat with X</b>", as a joined pair: no dot, no gap, a tighter pad. The publisher line at 1280px (publisher-agent-name) has only about 45px to spare and keeps "your agent" only if the Chat button is that small. On a phone the buttons keep their gap and shrink with an ellipsis instead. */}
+            <ShButton
+              variant="outline"
+              size="xs"
+              className={`${BARP} ${PRESSED} min-w-0 max-w-[22ch] shrink rounded-l-none px-1.5 max-[600px]:rounded-l-md`}
+              aria-expanded={comments.chat.on}
+              title={comments.chat.label}
+              disabled={gone}
+              data-oa-keep-selection=""
+              data-chat-bar=""
+              onClick={comments.chat.onClick}
+            >
+              <span className="truncate">
+                <b>{comments.chat.label}</b>
+              </span>
+            </ShButton>
+          </span>
         )}
         {authed && (
           <ShButton

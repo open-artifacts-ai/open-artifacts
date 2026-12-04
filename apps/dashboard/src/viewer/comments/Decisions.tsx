@@ -12,10 +12,12 @@ import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
 import { AuthorFace } from "./AuthorFace";
 import { SignoffSummary } from "./asks";
+import { chatLabel } from "./chatLabel";
 import { type Decision, weighIns } from "./decisionsModel";
 import { FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
 import { optionIdOf, textOf } from "./ownWords";
+import { usePhone } from "./surfaces";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
@@ -40,6 +42,7 @@ export function CommentsTabs({
   api: CommentsApi;
   className?: string;
 }) {
+  const phone = usePhone();
   const tabs: { id: CommentsApi["view"]; label: string; n?: number }[] = [];
   if (api.enabled) {
     tabs.push({ id: "comments", label: "Comments", n: api.listedOpen });
@@ -50,7 +53,7 @@ export function CommentsTabs({
         n: api.decisions.length,
       });
   }
-  if (api.chatEnabled) tabs.push({ id: "chat", label: "Chat" });
+  if (api.chatEnabled) tabs.push({ id: "chat", label: chatLabel(api, phone) });
   const go = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     if (tabs.length < 2) return;
@@ -105,7 +108,17 @@ export function CommentsTabs({
                 : `border-b-transparent ${MUTED}`
             }`}
           >
-            {t.label}
+            {t.id === "chat" ? (
+              // #3831: a long agent name ends in an ellipsis; the full name is the title.
+              <span
+                title={t.label}
+                className="inline-block max-w-[24ch] truncate align-bottom"
+              >
+                {t.label}
+              </span>
+            ) : (
+              t.label
+            )}
             {t.n !== undefined && (
               <span
                 aria-hidden="true"
