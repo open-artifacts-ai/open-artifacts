@@ -67,7 +67,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
+import { notSealedRaw, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -185,7 +185,7 @@ function refuseMemoryCaps(caps: Record<string, unknown> | undefined): void {
  * with capabilities off at write time, so a racing change writes nothing. One
  * file is held by the pre-batch check (the manifest is bound text here).
  */
-const MEMORY_SHAPE_SQL = ` and (not exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'sealed')
+const MEMORY_SHAPE_SQL = ` and (${notSealedRaw("artifacts")}
   or (? = 'markdown' and ? = '${MEMORY_FILE}'
     and coalesce(json_extract(capabilities, '$.db'), 0) = 0
     and coalesce(json_extract(capabilities, '$.viewer'), 0) = 0

@@ -8,11 +8,11 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryPredicate } from "../mcp/memory-guard.js";
 import { resolvedSealed } from "./authz.js";
+import { sealedKindRaw, sealedRaw } from "./sealed.js";
 
 // One definition of "memory item": a page whose folder is sealed. Both the
 // predicate and the runtime refusal build on it, so they cannot drift.
-const MEMORY_ITEM =
-  "artifacts a join folders f on f.id = a.folder_id where f.kind = 'sealed'";
+const MEMORY_ITEM = `artifacts a where ${sealedRaw("a")}`;
 
 const exists = async (
   env: unknown,
@@ -21,12 +21,17 @@ const exists = async (
 ): Promise<boolean> =>
   (await (env as Env).DB.prepare(sql).bind(id).first()) !== null;
 
+// page-read-ok: system the memory guard's own predicate: booleans about a folder's kind, no words
 export const memoryPredicate: MemoryPredicate = {
   // Trashed rows count: a sealed page stays sealed, so undelete is guarded too.
   isMemoryArtifact: (env, id) =>
     exists(env, `select 1 from ${MEMORY_ITEM} and a.id = ?1`, id),
   isMemoryFolder: (env, id) =>
-    exists(env, "select 1 from folders where id = ?1 and kind = 'sealed'", id),
+    exists(
+      env,
+      `select 1 from folders where id = ?1 and ${sealedKindRaw("folders")}`,
+      id,
+    ),
 };
 
 /**
