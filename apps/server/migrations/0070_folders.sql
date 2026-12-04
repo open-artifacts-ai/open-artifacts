@@ -36,6 +36,11 @@ CREATE INDEX folders_space_deleted ON folders (space_id, deleted_at) WHERE delet
 --> statement-breakpoint
 CREATE INDEX folders_deleted_via ON folders (deleted_via) WHERE deleted_via IS NOT NULL;
 --> statement-breakpoint
+-- The purge reads trashed folders by age, and a trashed folder's trashed children.
+CREATE INDEX folders_trashed_at ON folders (deleted_at) WHERE deleted_at IS NOT NULL;
+--> statement-breakpoint
+CREATE INDEX folders_parent_trashed ON folders (parent_id) WHERE parent_id IS NOT NULL AND deleted_at IS NOT NULL;
+--> statement-breakpoint
 -- Closure table: one row per folder and each ancestor or itself (distance 0).
 CREATE TABLE folder_paths (
   folder_id TEXT NOT NULL,
@@ -70,6 +75,9 @@ ALTER TABLE artifacts ADD deleted_via TEXT;
 CREATE INDEX artifacts_folder_live ON artifacts (folder_id) WHERE folder_id IS NOT NULL AND deleted_at IS NULL;
 --> statement-breakpoint
 CREATE INDEX artifacts_deleted_via ON artifacts (deleted_via) WHERE deleted_via IS NOT NULL;
+--> statement-breakpoint
+-- A folder's trashed pages: the purge and the space-empty check ask "any page left in this folder".
+CREATE INDEX artifacts_folder_trashed ON artifacts (folder_id) WHERE folder_id IS NOT NULL AND deleted_at IS NOT NULL;
 
 --> statement-breakpoint
 -- Who and what to close after a write that shrinks access, written in that

@@ -448,6 +448,9 @@ export const artifacts = sqliteTable(
     index("artifacts_deleted_via")
       .on(t.deletedVia)
       .where(sql`${t.deletedVia} is not null`),
+    index("artifacts_folder_trashed")
+      .on(t.folderId)
+      .where(sql`${t.folderId} is not null and ${t.deletedAt} is not null`),
     check("artifacts_thumbnail_check", sql`${t.hasThumbnail} in (0, 1)`),
     check(
       "artifacts_capabilities_json_check",
@@ -1471,6 +1474,12 @@ export const folders = sqliteTable(
     index("folders_deleted_via")
       .on(t.deletedVia)
       .where(sql`${t.deletedVia} is not null`),
+    index("folders_trashed_at")
+      .on(t.deletedAt)
+      .where(sql`${t.deletedAt} is not null`),
+    index("folders_parent_trashed")
+      .on(t.parentId)
+      .where(sql`${t.parentId} is not null and ${t.deletedAt} is not null`),
     check("folders_kind_check", inList("kind", ["normal", "sealed"])),
     check("folders_depth_check", sql`${t.depth} between 1 and 20`),
   ],
