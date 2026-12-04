@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.333.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.2...v0.333.0) (2026-12-04)
+
+
+### Features
+
+* **memory:** classify every write tool and route for the memory guard ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3844](https://github.com/open-artifacts-ai/open-artifacts/issues/3844)) ([4fa28b1](https://github.com/open-artifacts-ai/open-artifacts/commit/4fa28b1e38546bc4ae4c3452992075823b575e19))
+
 ## [0.332.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.1...v0.332.2) (2026-12-04)
 
 
