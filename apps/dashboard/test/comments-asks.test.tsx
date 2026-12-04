@@ -3825,6 +3825,33 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
   });
 
+  it("#3796: someone weighing in sees the typed words in the green box, not a bare Something else row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          role: "weigh",
+          answer: {
+            by: { kind: "user", id: "maya", name: "Maya", me: false },
+            at: "2026-11-05T10:05:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Ideas 1 + 3 + 5" },
+          },
+        },
+      ),
+    ]);
+    const c = await open();
+    const card = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(card).toHaveTextContent("Ideas 1 + 3 + 5");
+    expect(card).toHaveTextContent("✓ Maya decided");
+    expect(card).toHaveTextContent("Maya's own words, not one of the options.");
+  });
+
   it("others see it with the person's name", async () => {
     serveThreads(() => [
       askThread(

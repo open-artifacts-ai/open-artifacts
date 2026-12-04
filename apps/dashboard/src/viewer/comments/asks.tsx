@@ -1471,7 +1471,6 @@ export function AskBlock({
   const letters = showLetters(ask.options);
   // the decider's own words are the decision: one green card, the options folded.
   const ownDecided =
-    !weighing &&
     !!ask.answer &&
     optionIdOf(ask.answer) === ownId &&
     !!answerWords &&

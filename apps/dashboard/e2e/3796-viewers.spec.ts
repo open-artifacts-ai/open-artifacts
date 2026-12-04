@@ -192,6 +192,9 @@ for (const w of [1280, 390]) {
           .info()
           .annotations.push({ type: "rows", description: String(rows) });
         expect.soft(rows).toBe(r.offer || r.state.includes("ownwords") ? 1 : 0);
+        // A recorded own-words decision shows the typed words in the green box to every viewer.
+        if (r.state.includes("ownwords"))
+          await expect(card.locator("[data-own-words-text]")).toBeVisible();
         if (OUT) {
           mkdirSync(OUT, { recursive: true });
           await card.screenshot({
