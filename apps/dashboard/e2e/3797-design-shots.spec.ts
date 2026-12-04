@@ -21,7 +21,7 @@ for (const w of [1280, 390]) {
     test(`${w} ${theme}: decided ask stays a card`, async ({ page }) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
-      await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+      await page.setViewportSize({ width: w, height: 1400 });
       await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
       await page.getByRole("button", { name: /^Comments/ }).click();
       const card = page
