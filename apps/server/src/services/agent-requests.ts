@@ -25,6 +25,7 @@ import {
   callerOf,
   capOfCaller,
   meetsLevel,
+  roleRankQuery,
 } from "../auth/authz.js";
 import { pageGranteesRaw } from "../auth/grants.js";
 import { isGuestRole } from "../auth/policy.js";
@@ -125,18 +126,32 @@ export async function receiverCanOpen(
   return !!(await accessLevel(env, c, artifactId));
 }
 
-/** The shared space a page is in now, if any (a personal space is not offered: it is one person's). */
+/**
+ * The shared space a page is in now, if any (a personal space is not offered:
+ * it is one person's), and only when the receiver holds a role there: someone
+ * who reaches the page by a share, a folder row or its visibility is not told
+ * the space's id or name (#1499, rule 10).
+ */
 export async function spaceOf(
   env: Env,
+  receiverId: string,
   artifactId: string,
 ): Promise<{ id: string; name: string } | null> {
-  return stmt(
+  const sp = await stmt(
     env.DB,
     `select s.id as id, s.name as name from artifacts a join spaces s on s.id = a.space_id
       where a.id = ?1 and s.kind = 'shared' and s.deleted_at is null`,
   )
     .bind(artifactId)
     .first<{ id: string; name: string }>();
+  if (!sp) return null;
+  const u = await getUser(env, receiverId);
+  if (!u) return null;
+  const rank = roleRankQuery(env, callerOf(u), sp.id);
+  const r = await env.DB.prepare(`select ${rank.sql} as r`)
+    .bind(...rank.params)
+    .first<{ r: number }>();
+  return (r?.r ?? 0) > 0 ? sp : null;
 }
 
 /** The page's shared space and how many of its pages a space-level allow by `receiverId` covers today. */
@@ -145,7 +160,7 @@ export async function spaceWithCover(
   receiverId: string,
   artifactId: string,
 ): Promise<{ id: string; name: string; pagesCovered: number } | null> {
-  const sp = await spaceOf(env, artifactId);
+  const sp = await spaceOf(env, receiverId, artifactId);
   if (!sp) return null;
   // A guest in the space reaches every page in it: the list covers none.
   if (await pageIsOpen(env, artifactId)) return { ...sp, pagesCovered: 0 };
@@ -1004,7 +1019,7 @@ export async function allowChallenge(
     throw new ApiError("bad_request", "`until` is at most a year from now");
   let spaceId: string | undefined;
   if (level === "space") {
-    const sp = await spaceOf(env, r.artifact_id);
+    const sp = await spaceOf(env, receiverId, r.artifact_id);
     if (!sp)
       throw new ApiError("bad_request", "This page is not in a shared space");
     spaceId = sp.id;
@@ -1082,7 +1097,7 @@ export async function allow(
   let space: { id: string; name: string } | null = null;
   if (grant === "page") until = now + LISTEN_PAGE_MS;
   if (grant === "space") {
-    space = await spaceOf(env, req.artifact_id);
+    space = await spaceOf(env, receiverId, req.artifact_id);
     if (!space)
       throw new ApiError("bad_request", "This page is not in a shared space");
     if (open)

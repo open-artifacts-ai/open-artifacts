@@ -16,6 +16,7 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
+  sealedSql,
 } from "../auth/authz.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { getDb } from "../db/client.js";
@@ -577,6 +578,7 @@ export function searchQuery(
       level: levelSql(caller),
       shareRole: mergedShareRoleSql(email),
       commenterPath: commenterPathSql(email),
+      sealed: sealedSql(),
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
@@ -709,6 +711,7 @@ export async function search(
       r.shareRole,
       r.space?.rank ?? 0,
       r.commenterPath === 1,
+      r.sealed === 1,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {

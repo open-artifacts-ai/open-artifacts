@@ -197,7 +197,8 @@ export async function liveArtifacts(
     `select a.id, a.format, a.current_version, a.updated_at, a.data_writers, a.capabilities
        from artifacts a
       where a.id in (select value from json_each(?1))
-        and a.visibility = 'public' and a.deleted_at is null`,
+        and a.visibility = 'public' and a.deleted_at is null
+        and not exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')`,
   )
     .bind(JSON.stringify(ids))
     .all<LiveRow>();

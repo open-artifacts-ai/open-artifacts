@@ -88,6 +88,7 @@ import {
   restrictedGroupsSql,
   restrictionOf,
 } from "./restriction.js";
+import { notSealedSql } from "./sealed-sql.js";
 import { toMember } from "./users.js";
 
 // The spaces API (P3 T9): shared spaces, their members and group mappings,
@@ -1930,7 +1931,7 @@ export async function moveArtifact(
   const own = a.spaceId === user.id ? 1 : 0;
   const out = await env.DB.batch([
     env.DB.prepare(
-      `update artifacts set space_id = ?, visibility = ?
+      `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
         where id = ? and deleted_at is null and space_id is ? and visibility = ?
           and exists (select 1 from spaces where id = ? and kind = 'shared'
             and deleted_at is null and public_links = ?)
@@ -1996,7 +1997,7 @@ export async function transferArtifact(
   const out = await env.DB.batch([
     stmt(
       env.DB,
-      `update artifacts set owner_id = ?1, space_id = ?1
+      `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
     ).bind(toUserId, id, user.id),
@@ -2036,11 +2037,13 @@ export async function transferArtifact(
 // artifacts_space_live_idx) and trash (on artifacts_owner_deleted_idx; a
 // personal space's artifacts are its owner's).
 // #2632: an untouched seeded Welcome is not theirs to transfer (erase takes it along).
+// #1499: a sealed folder's pages (memory) never pass to a successor or a shared
+// space, so the counts, the page and the update all leave them out.
 const DEPARTED_COUNTS = `select
-    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")}) as live,
-    (select count(*) from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")}) as deleted`;
-const DEPARTED_PAGE = `select a.id, a.visibility from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")}
-  union all select a.id, a.visibility from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")}
+    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}) as live,
+    (select count(*) from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}) as deleted`;
+const DEPARTED_PAGE = `select a.id, a.visibility from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}
+  union all select a.id, a.visibility from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}
   limit ?2`;
 type Counts = { live: number; deleted: number };
 
@@ -2179,9 +2182,10 @@ export async function transferPersonal(
   // write.
   const move = stmt(
     env.DB,
-    `update artifacts set space_id = ?3, owner_id = ?4,
+    `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2
+        and ${notSealedSql("artifacts")}
         and exists (select 1 from spaces where id = ?3 and deleted_at is null
           and (kind = 'personal' or public_links = ?5))
         and (?6 = 0 or ${SUCCESSOR(4)})

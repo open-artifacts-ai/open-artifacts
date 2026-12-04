@@ -2,7 +2,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { type DecisionInput, decide } from "../../src/auth/policy.ts";
+import {
+  type CanCtx,
+  can,
+  type DecisionInput,
+  decide,
+} from "../../src/auth/policy.ts";
 
 // #1499 slice 1, stage A: migration NNNN_folders (found by suffix, never by
 // number). It adds tables, indexes and two nullable columns only: the
@@ -18,7 +23,7 @@ const files = readdirSync(DIR)
 const at = files.findIndex((f) => f.endsWith("_folders.sql"));
 const sql = (f: string) => readFileSync(join(DIR, f), "utf8");
 
-const before = () => {
+const preMigration = () => {
   const db = new DatabaseSync(":memory:");
   // Seeded rows name users and spaces, which the seed inserts itself.
   db.exec("PRAGMA foreign_keys = OFF");
@@ -43,6 +48,8 @@ function seed(db: DatabaseSync) {
   for (const r of ROLES) user.run(`u-${r}`, `${r}@x.test`, r, r);
   for (const r of SPACE_ROLES) user.run(`m-${r}`, `m-${r}@x.test`, r, "member");
   for (const r of SHARES) user.run(`s-${r}`, `s-${r}@x.test`, r, "member");
+  // An explicit Viewer (the legacy comment row is cleared) beside the preserved one.
+  user.run("s-plain", "s-plain@x.test", "plain", "member");
   user.run("u-none", "none@x.test", "none", "member");
   for (const id of db
     .prepare("select id from users")
@@ -75,6 +82,12 @@ function seed(db: DatabaseSync) {
           share.run(id, `s-${r}@x.test`, r, 0);
         }
         share.run(id, "guest@x.test", "viewer", 1);
+        share.run(id, "s-plain@x.test", "viewer", 0);
+        // The trigger wrote a legacy comment row for each member Viewer
+        // (preserved, pre-#3269); an explicit assignment clears it.
+        db.prepare(
+          "delete from legacy_viewer_comments where artifact_id = ? and email = 's-plain@x.test'",
+        ).run(id);
       }
   return pages;
 }
@@ -148,9 +161,149 @@ function levels(db: DatabaseSync, pages: string[]): Out {
   return out;
 }
 
+/**
+ * Every caller's comment and live-data capability on every page, from the rows
+ * as they stand: the share word as the resolver reads it (a stored Viewer with
+ * its legacy comment row, or can_comment, is a Commenter), then can().
+ */
+function capabilities(db: DatabaseSync, pages: string[]): Out {
+  const users = db.prepare("select id, email, role from users").all() as {
+    id: string;
+    email: string;
+    role: NonNullable<DecisionInput["caller"]>["orgRole"];
+  }[];
+  const out: Out = {};
+  const page = db.prepare(
+    `select a.visibility, a.deleted_at is not null deleted, s.kind, s.public_links, s.all_members_role
+       from artifacts a join spaces s on s.id = a.space_id where a.id = ?`,
+  );
+  const spaceRole = db.prepare(
+    "select role from space_members where space_id = ? and user_id = ? order by case role when 'manager' then 3 when 'editor' then 2 else 1 end desc limit 1",
+  );
+  const share = db.prepare(
+    `select role, can_comment, (select lc.can_comment from legacy_viewer_comments lc
+       where lc.artifact_id = shares.artifact_id and lc.email = shares.email order by lc.id desc limit 1) as legacy
+       from shares where artifact_id = ? and email = ?`,
+  );
+  for (const id of pages) {
+    const p = page.get(id) as {
+      visibility: DecisionInput["artifact"]["visibility"];
+      deleted: number;
+      kind: "personal" | "shared";
+      public_links: number;
+      all_members_role: DecisionInput["space"]["allMembersRole"];
+    };
+    const spaceId = id.split(":")[0] as string;
+    for (const caller of [null, ...users]) {
+      const sr = caller
+        ? (share.get(id, caller.email) as
+            | {
+                role: "viewer" | "editor";
+                can_comment: number;
+                legacy: number | null;
+              }
+            | undefined)
+        : undefined;
+      const mr = caller
+        ? (spaceRole.get(spaceId, caller.id) as
+            | { role: "viewer" | "editor" | "manager" }
+            | undefined)
+        : undefined;
+      const word: DecisionInput["shareRole"] = sr
+        ? sr.role === "viewer" && (sr.can_comment === 1 || sr.legacy === 1)
+          ? "commenter"
+          : sr.role
+        : null;
+      const capped = caller?.role === "guest";
+      const team = caller !== null && caller.role !== "guest";
+      const level = decide({
+        caller: caller ? { id: caller.id, orgRole: caller.role } : null,
+        cap: capped ? "guest" : null,
+        artifact: {
+          spaceId,
+          spaceKind: p.kind,
+          visibility: p.visibility,
+          deleted: p.deleted === 1,
+        },
+        space: {
+          publicLinks: p.public_links === 1,
+          allMembersRole: p.all_members_role,
+        },
+        spaceRole: mr?.role ?? null,
+        shareRole: word,
+        allowDeleted: false,
+      });
+      const spaceRank =
+        p.kind === "shared"
+          ? Math.max(mr ? 1 : 0, team && p.all_members_role ? 1 : 0)
+          : 0;
+      const ctx: CanCtx = {
+        cap: capped ? "guest" : null,
+        personal: p.kind !== "shared",
+        anonymous: caller === null,
+        shareRole: word,
+        commenterPath: word === "commenter",
+        inheritedCommentAccess:
+          spaceRank > 0 ||
+          p.visibility === "public" ||
+          (p.visibility === "team" && team),
+      };
+      out[`${id}|${caller?.id ?? "anon"}`] = JSON.stringify({
+        comment: can(level, "comments.write", ctx),
+        liveViewers: can(level, "data.write", {
+          ...ctx,
+          dataWriters: "viewers",
+        }),
+        liveEditors: can(level, "data.write", {
+          ...ctx,
+          dataWriters: "editors",
+        }),
+      });
+    }
+  }
+  return out;
+}
+
 describe("0070 folders migration", () => {
+  it("leaves every comment and live-data capability unchanged, preserved Viewer and capped guest included", () => {
+    const db = preMigration();
+    const pages = seed(db);
+    const was = capabilities(db, pages);
+    const legacy = db
+      .prepare("select * from legacy_viewer_comments order by id")
+      .all();
+    // The seed reaches both answers.
+    const vals = Object.values(was).map((v) => JSON.parse(v as string));
+    expect(new Set(vals.map((v) => v.comment))).toEqual(new Set([true, false]));
+    expect(new Set(vals.map((v) => v.liveViewers))).toEqual(
+      new Set([true, false]),
+    );
+    const idOf = (email: string) =>
+      (
+        db.prepare("select id from users where email = ?").get(email) as {
+          id: string;
+        }
+      ).id;
+    const pick = (email: string) =>
+      JSON.parse(was[`u-owner:private:live|${idOf(email)}`] as string);
+    // The preserved Viewer comments; the explicit Viewer does not; the capped
+    // guest on a Commenter share comments and writes where viewers may.
+    expect(pick("s-viewer@x.test").comment).toBe(true);
+    expect(pick("s-plain@x.test").comment).toBe(false);
+    expect(pick("guest@x.test")).toEqual({
+      comment: true,
+      liveViewers: true,
+      liveEditors: false,
+    });
+    db.exec(sql(files[at] as string));
+    expect(capabilities(db, pages)).toEqual(was);
+    expect(
+      db.prepare("select * from legacy_viewer_comments order by id").all(),
+    ).toEqual(legacy);
+  });
+
   it("leaves every row, and so every decide() level, unchanged", () => {
-    const db = before();
+    const db = preMigration();
     const pages = seed(db);
     const was = levels(db, pages);
     // The seed must cover real levels, not only refusals.
@@ -185,7 +338,7 @@ describe("0070 folders migration", () => {
 
   describe("constraints", () => {
     const migrated = () => {
-      const db = before();
+      const db = preMigration();
       seed(db);
       db.exec(sql(files[at] as string));
       return db;

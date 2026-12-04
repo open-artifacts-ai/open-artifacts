@@ -41,6 +41,24 @@ export async function folderLevel(
   folderId: string,
   opts: { allowDeleted?: boolean } = {},
 ): Promise<FolderAccess | null> {
+  return (await readFolder(env, c, folderId, opts))?.access ?? null;
+}
+
+type TrailRow = FolderRef & { held: number };
+
+/**
+ * Authority and the live ancestor trail in ONE statement, so one snapshot
+ * answers both: a grant removed a moment later cannot leave a trail computed
+ * for a level the caller no longer has (rule 10). The trail is the live
+ * folders from the top of the space down to the target, each with whether
+ * the caller's email holds a row on it.
+ */
+async function readFolder(
+  env: Env,
+  c: Caller,
+  folderId: string,
+  opts: { allowDeleted?: boolean } = {},
+): Promise<{ access: FolderAccess; trail: TrailRow[] } | null> {
   const user = c.kind === "user" && c.user.id ? c.user : null;
   if (!user) return null;
   const email = callerEmail(user) || null;
@@ -54,6 +72,17 @@ export async function folderLevel(
         space: sql`${folders.spaceId}`,
         folder: sql`${folders.id}`,
       }),
+      trail: sql<string>`(select coalesce(json_group_array(json_object(
+          'id', t.id, 'name', t.name, 'parentId', t.parent_id, 'held', t.held)), '[]')
+        from (select fp.ancestor_id as id, af.name as name, af.parent_id as parent_id,
+            exists (select 1 from share_rows sr where sr.resource_kind = 'folder'
+              and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
+              and sr.grantee_id = ${email ?? ""}) as held
+          from folder_paths fp
+          join folders af on af.id = fp.ancestor_id and af.deleted_at is null
+            and af.space_id = ${folders.spaceId}
+          where fp.folder_id = ${folders.id}
+          order by fp.distance desc) t)`,
     })
     .from(folders)
     .leftJoin(spaces, eq(spaces.id, folders.spaceId))
@@ -78,11 +107,18 @@ export async function folderLevel(
     allowDeleted: opts.allowDeleted === true,
   });
   if (!level) return null;
+  const ownPersonal = !shared && row.f.spaceId === user.id;
+  // Memory is its owner's alone: a row or role on a sealed folder is
+  // inconsistent data and fails closed for anyone else (#1499).
+  if (row.f.kind === "sealed" && !ownPersonal) return null;
   return {
-    level,
-    folder: row.f,
-    personal: !shared,
-    viaSpace: (!shared && row.f.spaceId === user.id) || spaceRole !== null,
+    access: {
+      level,
+      folder: row.f,
+      personal: !shared,
+      viaSpace: (!shared && row.f.spaceId === user.id) || spaceRole !== null,
+    },
+    trail: JSON.parse(row.trail) as TrailRow[],
   };
 }
 
@@ -109,25 +145,15 @@ export async function folderRefs(
   /** A page's space: a folder in another space (a stale folder_id) shows nothing. */
   inSpace?: string | null,
 ): Promise<FolderRefs | null> {
-  const access = await folderLevel(env, c, folderId);
-  if (!access || c.kind !== "user") return null;
+  const read = await readFolder(env, c, folderId);
+  if (!read || c.kind !== "user") return null;
+  const { access, trail: all } = read;
   if (inSpace !== undefined && access.folder.spaceId !== inSpace) return null;
-  const email = callerEmail(c.user) || null;
-  const { results } = await env.DB.prepare(
-    `select fp.ancestor_id as id, f.name as name, f.parent_id as parentId,
-        exists (select 1 from share_rows sr where sr.resource_kind = 'folder'
-          and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
-          and sr.grantee_id = ?3) as held
-      from folder_paths fp
-      join folders f on f.id = fp.ancestor_id and f.deleted_at is null and f.space_id = ?2
-      where fp.folder_id = ?1
-      order by fp.distance desc`,
-  )
-    .bind(folderId, access.folder.spaceId, email ?? "")
-    .all<FolderRef & { held: number }>();
-  const first = access.viaSpace ? 0 : results.findIndex((r) => r.held === 1);
-  const from = first < 0 ? 0 : first;
-  const trail = results.slice(from).map((r, i) => ({
+  const first = access.viaSpace ? 0 : all.findIndex((r) => r.held === 1);
+  // No row left in the same snapshot that granted the level: nothing to show,
+  // never the whole trail (names the reader could never see).
+  if (first < 0) return null;
+  const trail = all.slice(first).map((r, i) => ({
     id: r.id,
     name: r.name,
     // The first entry's parent is hidden unless the caller opens it (the space reaches all).

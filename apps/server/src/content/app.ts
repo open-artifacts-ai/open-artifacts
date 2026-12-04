@@ -181,6 +181,8 @@ type Row = {
   current_version: number;
   visibility: string;
   deleted_at: number | null;
+  /** 1 when the page sits in a sealed folder (memory): never served unsigned. */
+  sealed: number;
   /** The token's bound viewer (P3 T11); null without a uid or a user row. */
   viewer_status: string | null;
   viewer_epoch: number | null;
@@ -196,6 +198,7 @@ type Row = {
 // public links). A synced viewer matches nothing while the directory is in
 // customer_mismatch (P3 T18, as getUser): one directory_state PK probe.
 // Staleness is not checked.
+const SEALED_COL = `exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed') as sealed`;
 const VIEWER_COLS =
   "u.status as viewer_status, u.session_epoch as viewer_epoch";
 const VIEWER_JOIN = `left join users u on u.id = ?2 and not (
@@ -217,7 +220,7 @@ async function load(
   const cached = lruGet(key);
   if (cached) {
     const row = await env.DB.prepare(
-      `select a.format, a.current_version, a.visibility, a.deleted_at, ${VIEWER_COLS}
+      `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, ${VIEWER_COLS}
        from artifacts a ${VIEWER_JOIN} where a.id = ?1`,
     )
       .bind(id, uid)
@@ -225,7 +228,7 @@ async function load(
     return row ? { row, data: cached } : null;
   }
   const row = await env.DB.prepare(
-    `select a.format, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
+    `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
        v.format as vformat, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
@@ -470,6 +473,7 @@ async function serve(
     !isPubliclyServable({
       visibility: row.visibility,
       deleted: row.deleted_at != null,
+      sealed: row.sealed === 1,
     })
   )
     throw notFound();

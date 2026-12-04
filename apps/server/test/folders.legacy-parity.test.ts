@@ -8,12 +8,18 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  accessCtx,
   accessLevel,
   type Caller,
   callerOf,
   withCap,
 } from "../src/auth/authz.js";
-import { type DecisionInput, decide } from "../src/auth/policy.js";
+import {
+  type CanCtx,
+  can,
+  type DecisionInput,
+  decide,
+} from "../src/auth/policy.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts, shares, spaceMembers, spaces } from "../src/db/schema.js";
 import { list } from "../src/services/artifacts.js";
@@ -48,6 +54,7 @@ const ROLES: [string, Role][] = [
   ["sh-viewer", "member"],
   ["sh-editor", "member"],
   ["sh-commenter", "member"],
+  ["sh-plain", "member"],
   ["sh-guest", "guest"],
   ["none", "member"],
 ];
@@ -138,8 +145,9 @@ beforeAll(async () => {
           ["sh-viewer", "viewer", 0],
           ["sh-editor", "editor", 0],
           ["sh-commenter", "viewer", 1],
+          ["sh-plain", "viewer", 0],
           ["sh-guest", "viewer", 1],
-        ] as const)
+        ] as const) {
           await db()
             .insert(shares)
             .values({
@@ -150,6 +158,16 @@ beforeAll(async () => {
               createdBy: owner.id,
               createdAt: now,
             });
+          // sh-plain is an explicit Viewer (an assignment clears the legacy
+          // comment row the migration trigger writes); sh-viewer is the
+          // preserved pre-#3269 Viewer, whose row keeps its comment right.
+          if (who === "sh-plain")
+            await env.DB.prepare(
+              "delete from legacy_viewer_comments where artifact_id = ? and email = ?",
+            )
+              .bind(id, (people[who] as Who).email)
+              .run();
+        }
       }
 });
 
@@ -157,7 +175,13 @@ const SHARE_WORD: Record<string, DecisionInput["shareRole"]> = {
   "sh-viewer": "viewer",
   "sh-editor": "editor",
   "sh-commenter": "commenter",
+  "sh-plain": "viewer",
   "sh-guest": "commenter",
+};
+/** The word that carries comment rights: the preserved Viewer still comments. */
+const COMMENT_WORD: Record<string, DecisionInput["shareRole"]> = {
+  ...SHARE_WORD,
+  "sh-viewer": "commenter",
 };
 
 /** The pre-folders answer: decide() over the page's own row and the space role. */
@@ -240,5 +264,113 @@ describe("a page with no folder resolves as it did before folders", () => {
       }
     }
     expect(diffs).toEqual([]);
+  });
+});
+
+/**
+ * The pre-folders comment and live-data capabilities of a caller on a page:
+ * can() over a ctx written from the old rules (the page's own share row, the
+ * space role, visibility), not read from the resolver.
+ */
+function referenceCaps(
+  name: string | null,
+  p: Page,
+  level: AccessLevel | null,
+) {
+  const w = name ? (people[name] as Who) : null;
+  const word = name ? (COMMENT_WORD[name] ?? null) : null;
+  const capped = w?.role === "guest";
+  const team = w !== null && w.role !== "guest";
+  const spaceRank =
+    p.spaceKind === "shared" && name
+      ? Math.max(
+          SPACE_ROLE[name] ? 1 : 0,
+          team && !capped && p.allMembersRole ? 1 : 0,
+        )
+      : 0;
+  const base: CanCtx = {
+    cap: capped ? "guest" : null,
+    personal: p.spaceKind === "personal",
+    anonymous: w === null,
+    shareRole: word,
+    commenterPath: word === "commenter",
+    inheritedCommentAccess:
+      spaceRank > 0 ||
+      p.visibility === "public" ||
+      (p.visibility === "team" && team),
+  };
+  return {
+    comment: can(level, "comments.write", base),
+    liveWriters: can(level, "data.write", { ...base, dataWriters: "viewers" }),
+    liveEditors: can(level, "data.write", { ...base, dataWriters: "editors" }),
+  };
+}
+
+describe("the capabilities the migration must preserve (comment and live data)", () => {
+  it("every caller on every page keeps the pre-folders comment and live-data rights", async () => {
+    const diffs: string[] = [];
+    const seen = { comment: new Set<boolean>(), live: new Set<boolean>() };
+    for (const p of pages)
+      for (const name of names)
+        for (const allowDeleted of [false, true]) {
+          const caller = name ? (people[name] as Who).caller : callerOf(null);
+          const a = await accessLevel(env, caller, p.id, { allowDeleted });
+          const want = referenceCaps(name, p, reference(name, p, allowDeleted));
+          const ctx = a ? accessCtx(caller, a) : null;
+          const got = {
+            comment: a ? can(a.level, "comments.write", ctx as CanCtx) : false,
+            liveWriters: a
+              ? can(a.level, "data.write", {
+                  ...(ctx as CanCtx),
+                  anonymous: name === null,
+                  dataWriters: "viewers",
+                })
+              : false,
+            liveEditors: a
+              ? can(a.level, "data.write", {
+                  ...(ctx as CanCtx),
+                  anonymous: name === null,
+                  dataWriters: "editors",
+                })
+              : false,
+          };
+          seen.comment.add(want.comment);
+          seen.live.add(want.liveWriters);
+          if (JSON.stringify(got) !== JSON.stringify(want))
+            diffs.push(
+              `${name ?? "anon"} ${p.spaceKind}/${p.visibility}${p.deleted ? "/trash" : ""} del=${allowDeleted}: ${JSON.stringify(got)} != ${JSON.stringify(want)}`,
+            );
+        }
+    expect(diffs).toEqual([]);
+    // Both answers occur: the seed reaches rights and refusals.
+    expect(seen.comment).toEqual(new Set([true, false]));
+    expect(seen.live).toEqual(new Set([true, false]));
+  });
+
+  it("names the preserved Viewer, the explicit Viewer and the capped Commenter guest", async () => {
+    const p = pages.find(
+      (x) =>
+        x.spaceKind === "personal" && x.visibility === "private" && !x.deleted,
+    ) as Page;
+    const caps = async (name: string) => {
+      const c = (people[name] as Who).caller;
+      const a = await accessLevel(env, c, p.id);
+      const ctx = accessCtx(c, a as NonNullable<typeof a>);
+      return {
+        comment: can((a as NonNullable<typeof a>).level, "comments.write", ctx),
+        live: can((a as NonNullable<typeof a>).level, "data.write", {
+          ...ctx,
+          dataWriters: "viewers",
+        }),
+      };
+    };
+    // Preserved Viewer: stored viewer with its legacy comment row keeps commenting.
+    expect(await caps("sh-viewer")).toEqual({ comment: true, live: true });
+    // Explicit Viewer: reads, does not comment on a private personal page.
+    expect(await caps("sh-plain")).toEqual({ comment: false, live: true });
+    // Capped guest on a Commenter share: comments, and writes where viewers may.
+    expect(await caps("sh-guest")).toEqual({ comment: true, live: true });
+    // An editor share edits everything.
+    expect(await caps("sh-editor")).toEqual({ comment: true, live: true });
   });
 });

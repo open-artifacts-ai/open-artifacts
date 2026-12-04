@@ -76,6 +76,7 @@ import {
   RESTRICTED_SYNC_FOR_USER,
   restrictionOf,
 } from "./restriction.js";
+import { notSealedSql } from "./sealed-sql.js";
 import { directoryMode } from "./spaces.js";
 import { insertUser, toMember } from "./users.js";
 
@@ -90,8 +91,8 @@ const GUEST_OWNS_SQL = `(users.role = 'guest' and exists (select 1 from artifact
  * services/spaces.ts), on the same indexes, as an exists per row.
  */
 const TRANSFERABLE_SQL = `(users.status <> 'active' and (
-  exists (select 1 from artifacts a where a.space_id = users.id and a.deleted_at is null and not ${untouchedWelcomeSql("a")})
-  or exists (select 1 from artifacts a where a.owner_id = users.id and a.deleted_at is not null and a.space_id = users.id and not ${untouchedWelcomeSql("a")})))`;
+  exists (select 1 from artifacts a where a.space_id = users.id and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")})
+  or exists (select 1 from artifacts a where a.owner_id = users.id and a.deleted_at is not null and a.space_id = users.id and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")})))`;
 
 const STATUSES: readonly MemberStatus[] = ["active", "suspended", "removed"];
 /** A stored status; anything unknown reads as suspended (fail closed). */
@@ -998,6 +999,10 @@ const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW})
 // holds are those on their current address, read before it changes.
 const ERASE_WIPES = [
   `delete from shares where email = (select email from users where id = ?1)
+    and ${ERASABLE}`,
+  // #1499: and the email grants on folders, in the same batch.
+  `delete from share_rows where grantee_kind = 'email'
+    and grantee_id = (select lower(trim(email)) from users where id = ?1)
     and ${ERASABLE}`,
   `delete from space_members where user_id = ?1 and ${ERASABLE}`,
   `delete from frozen_edits where user_id = ?1 and ${ERASABLE}`,

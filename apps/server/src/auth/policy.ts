@@ -695,15 +695,17 @@ export function orgCan(
 
 /**
  * Whether an artifact may be served without a signed token (/p/ and public
- * downloads): public and live. A space's public-links toggle is not part of
+ * downloads): public, live and not sealed (a sealed page is never public, #1499). A space's public-links toggle is not part of
  * it: turning it off only refuses new public links (403 public_links_off),
  * so an artifact that is already public keeps its link (decided).
  */
 export function isPubliclyServable(a: {
   visibility: string;
   deleted: boolean;
+  /** The page sits in a sealed folder (memory): never public, whatever a stray row says (#1499). */
+  sealed: boolean;
 }): boolean {
-  return a.visibility === "public" && a.deleted === false;
+  return a.visibility === "public" && a.deleted === false && !a.sealed;
 }
 
 /**

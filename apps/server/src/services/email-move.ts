@@ -31,6 +31,18 @@ const COPY_SHARES = `insert into shares (artifact_id, email, role, can_comment, 
   where (shares.role <> 'editor' and excluded.role = 'editor')
     or shares.can_comment < excluded.can_comment`;
 const DROP_OLD_SHARES = `delete from shares where email = ?3 and ${MOVED}`;
+// #1499: the address's email grants on folders (share_rows) follow the person
+// exactly as page shares do, in the same batch: re-keyed to the new address,
+// the higher role winning a conflict, the old address's rows dropped. Without
+// this a reassigned address would keep the former holder's folder grant.
+const ROLE_RANK = (c: string) =>
+  `(case ${c} when 'editor' then 3 when 'commenter' then 2 else 1 end)`;
+const COPY_ROWS = `insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at)
+  select lower(hex(randomblob(16))), resource_kind, resource_id, 'email', lower(trim(?2)), role, created_by, created_at from share_rows
+  where grantee_kind = 'email' and grantee_id = lower(trim(?3)) and ${MOVED}
+  on conflict (resource_kind, resource_id, grantee_kind, grantee_id) do update set role = excluded.role
+  where ${ROLE_RANK("excluded.role")} > ${ROLE_RANK("share_rows.role")}`;
+const DROP_OLD_ROWS = `delete from share_rows where grantee_kind = 'email' and grantee_id = lower(trim(?3)) and ${MOVED}`;
 
 export type MovedRow = {
   id: string;
@@ -74,6 +86,8 @@ export async function moveUserEmail(
       and ${MOVED}`,
     ).bind(uid, to, from),
     stmt(env.DB, DROP_OLD_SHARES).bind(uid, to, from),
+    stmt(env.DB, COPY_ROWS).bind(uid, to, from),
+    stmt(env.DB, DROP_OLD_ROWS).bind(uid, to, from),
   ]);
   return (out[0]?.results[0] as MovedRow | undefined) ?? null;
 }

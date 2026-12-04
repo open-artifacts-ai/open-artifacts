@@ -13,17 +13,23 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   accessCtx,
   accessLevel,
+  actionCtx,
   authorize,
   type Caller,
   callerOf,
   capOfCaller,
+  firstThumbnailEligible,
   withCap,
 } from "../src/auth/authz.js";
 import {
+  type CapsRowSql,
+  capsActionSql,
+  capsAllows,
   capsInputsSql,
   capsStaticOf,
   capsVector,
   capsVectorSql,
+  SQL_ACTIONS,
 } from "../src/auth/caps.js";
 import {
   folderLevel,
@@ -37,7 +43,14 @@ import {
 } from "../src/auth/grants.js";
 import { can, dataWritersOf } from "../src/auth/policy.js";
 import { getDb } from "../src/db/client.js";
-import { artifacts, folders, shares, spaces } from "../src/db/schema.js";
+import {
+  artifacts,
+  folders,
+  shareRows,
+  shares,
+  spaces,
+} from "../src/db/schema.js";
+import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import { getSummary, list, patch, publish } from "../src/services/artifacts.js";
 import { mentionCandidates } from "../src/services/mention-candidates.js";
@@ -557,12 +570,50 @@ describe("sealed folders refuse their pages' ways out (code sealed_folder)", () 
     expect(await code(authorize(env, who.other.caller, p, "share"))).toBe(
       "not_found",
     );
-    // A folder-row Editor may edit but never share: a plain refusal, sealed or not.
+    // The owner of Memory still reads and edits.
+    expect(await code(authorize(env, who.own.caller, p, "view"))).toBeNull();
+  });
+
+  it("inconsistent Memory data fails closed: a row on a sealed folder, a page share or a visibility opens nothing to a non-owner", async () => {
+    const sealed = await sealedRoot();
+    const p = await mkPage(sealed);
+    // No writer makes these states (a sealed folder takes no row, a sealed page
+    // no share or visibility); a stray one still must not open Memory.
     await row(sealed, "ed", "editor");
-    expect(await code(authorize(env, who.ed.caller, p, "publish"))).toBeNull();
-    expect(await code(authorize(env, who.ed.caller, p, "share"))).toBe(
-      "not_found",
+    await row(sealed, "vw", "viewer");
+    await pageShare(p, "cm", "editor");
+    await db()
+      .update(artifacts)
+      .set({ visibility: "public" })
+      .where(eq(artifacts.id, p));
+    for (const w of ["ed", "vw", "cm", "other"] as const) {
+      expect(await level(w, p)).toBeNull();
+      expect(await code(authorize(env, who[w].caller, p, "view"))).toBe(
+        "not_found",
+      );
+      expect(await code(authorize(env, who[w].caller, p, "publish"))).toBe(
+        "not_found",
+      );
+      expect(await folderLevel(env, who[w].caller, sealed)).toBeNull();
+      expect(await folderRefs(env, who[w].caller, sealed)).toBeNull();
+    }
+    expect(await level("anon", p)).toBeNull();
+    // The list does not carry it either, and the owner keeps everything.
+    const ed = await list(
+      env,
+      who.ed.caller,
+      ListQuerySchema.parse({ scope: "all", limit: 100 }),
     );
+    expect(ed.items.map((i) => i.id)).not.toContain(p);
+    expect(await level("own", p)).toBe("owner");
+    expect(await code(authorize(env, who.own.caller, p, "publish"))).toBeNull();
+    // Ordinary inheritance outside Memory is untouched: a row on a normal
+    // folder still reaches the pages inside it.
+    const n = await mkFolder(null);
+    await row(n, "ed", "editor");
+    const q = await mkPage(n);
+    expect(await level("ed", q)).toBe("editor");
+    expect(await code(authorize(env, who.ed.caller, q, "publish"))).toBeNull();
   });
 });
 
@@ -761,6 +812,183 @@ describe("folder level (rule 9) and folder references (rule 10)", () => {
   });
 });
 
+describe("revocation never widens a reference (rule 10, one snapshot)", () => {
+  it("a revoked folder row leaves no reference and no name, never the whole trail", async () => {
+    const top = await mkFolder(null);
+    const mid = await mkFolder(top);
+    const bottom = await mkFolder(mid);
+    await db().update(folders).set({ name: "TopR" }).where(eq(folders.id, top));
+    await db().update(folders).set({ name: "MidR" }).where(eq(folders.id, mid));
+    const rowId = await row(mid, "ed", "viewer");
+    expect(
+      (await folderRefs(env, who.ed.caller, bottom))?.trail.map((r) => r.name),
+    ).toEqual(["MidR", expect.any(String)]);
+    await db().delete(shareRows).where(eq(shareRows.id, rowId));
+    // The grant is gone: no reference, so no ancestor name can reach the reader.
+    expect(await folderRefs(env, who.ed.caller, bottom)).toBeNull();
+    expect(await folderLevel(env, who.ed.caller, bottom)).toBeNull();
+    // A target that is gone answers the same.
+    expect(await folderRefs(env, who.ed.caller, newId())).toBeNull();
+  });
+
+  it("a revoked space role leaves no stale viaSpace: the trail shrinks to the row or vanishes", async () => {
+    const shared = newId();
+    await db()
+      .insert(spaces)
+      .values({
+        id: shared,
+        kind: "shared",
+        name: `rv-${tag}`,
+        allMembersRole: null,
+        publicLinks: 1,
+        createdAt: Date.now(),
+      });
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'viewer', 'manual', 1)",
+    )
+      .bind(shared, who.vw.id)
+      .run();
+    const top = await insertFolder({
+      spaceId: shared,
+      createdBy: who.own.id,
+      name: "SpTop",
+    });
+    const mid = await insertFolder({
+      spaceId: shared,
+      parentId: top,
+      createdBy: who.own.id,
+      name: "SpMid",
+    });
+    const viaRole = await folderRefs(env, who.vw.caller, mid);
+    expect(viaRole?.trail.map((r) => r.name)).toEqual(["SpTop", "SpMid"]);
+    await row(mid, "vw", "viewer");
+    await env.DB.prepare(
+      "delete from space_members where space_id = ? and user_id = ?",
+    )
+      .bind(shared, who.vw.id)
+      .run();
+    // Only the row remains: the trail starts at the row's folder, the top is hidden.
+    const viaRow = await folderRefs(env, who.vw.caller, mid);
+    expect(viaRow?.trail.map((r) => r.name)).toEqual(["SpMid"]);
+    expect(viaRow?.trail[0]?.parentId).toBeNull();
+    expect(JSON.stringify(viaRow)).not.toContain("SpTop");
+    expect((await folderLevel(env, who.vw.caller, mid))?.viaSpace).toBe(false);
+    await db().delete(shareRows).where(eq(shareRows.resourceId, mid));
+    expect(await folderRefs(env, who.vw.caller, mid)).toBeNull();
+  });
+});
+
+describe("response capability flags come from the request's own access context", () => {
+  const ON = { ...(env as object), FEATURES: "spaces" } as unknown as Env;
+  const FLAGS = {
+    edit: "publish",
+    share: "share",
+    setVisibility: "visibility",
+    delete: "delete",
+    transfer: "transfer",
+    move: "move",
+    dataWrite: "data.write",
+  } as const;
+
+  it("a sealed page's owner is offered no share, visibility, transfer or move; edit and delete stay", async () => {
+    const sealed = await sealedRoot();
+    const p = await mkPage(sealed);
+    for (const e of [env, ON]) {
+      const s = await getSummary(e, who.own.caller, p);
+      expect(s.can).toMatchObject({
+        edit: true,
+        delete: true,
+        share: false,
+        setVisibility: false,
+        transfer: false,
+        move: false,
+      });
+    }
+    const l = await list(
+      ON,
+      who.own.caller,
+      ListQuerySchema.parse({ scope: "all", limit: 100 }),
+    );
+    expect(l.items.find((i) => i.id === p)?.can).toMatchObject({
+      share: false,
+      setVisibility: false,
+      transfer: false,
+      move: false,
+    });
+    // Its neighbour outside Memory keeps them.
+    const q = await getSummary(ON, who.own.caller, page.top as string);
+    expect(q.can).toMatchObject({ share: true, transfer: true, move: true });
+  });
+
+  it("a capped Commenter guest's live-data flag is the runtime's answer, per grant path", async () => {
+    const viewersWrite = async (id: string) => {
+      await db()
+        .update(artifacts)
+        .set({ dataWriters: "viewers", allowAnonymousWrites: 1 })
+        .where(eq(artifacts.id, id));
+      return id;
+    };
+    const viaFolder = await mkFolder(null);
+    await row(viaFolder, "gst", "commenter");
+    const pf = await viewersWrite(await mkPage(viaFolder));
+    const viaPage = await viewersWrite(await mkPage(null));
+    await pageShare(viaPage, "gst", "viewer", 1);
+    const viewerOnly = await viewersWrite(await mkPage(null));
+    await pageShare(viewerOnly, "gst", "viewer", 0);
+    const editorsOnly = await mkPage(null);
+    await pageShare(editorsOnly, "gst", "viewer", 1);
+    const want = {
+      [pf]: true,
+      [viaPage]: true,
+      [viewerOnly]: false,
+      [editorsOnly]: false,
+    };
+    for (const [id, expected] of Object.entries(want)) {
+      const a = await accessOf("gst", id);
+      expect(a, id).not.toBeNull();
+      const runtime = can(
+        (a as NonNullable<typeof a>).level,
+        "data.write",
+        actionCtx(who.gst.caller, a as NonNullable<typeof a>),
+      );
+      expect(runtime, `runtime ${id}`).toBe(expected);
+      for (const e of [env, ON])
+        expect(
+          (await getSummary(e, who.gst.caller, id)).can?.dataWrite,
+          `flag ${id}`,
+        ).toBe(runtime);
+    }
+  });
+
+  it("every caller on every page: each flag equals can() over the access the request builds", async () => {
+    const sealed = await sealedRoot();
+    const sealedPage = await mkPage(sealed);
+    const ids = [...Object.values(page), sealedPage];
+    for (const [name, c] of Object.entries(who) as [Who, (typeof who)[Who]][])
+      for (const id of ids) {
+        const a = await accessLevel(env, c.caller, id);
+        if (!a) continue;
+        const ctx = actionCtx(c.caller, a);
+        for (const e of [env, ON]) {
+          const got = (await getSummary(e, c.caller, id)).can;
+          for (const [flag, action] of Object.entries(FLAGS)) {
+            // `move` and `transfer` are the spaces feature's: off without it.
+            if (e === env && (flag === "move" || flag === "transfer")) continue;
+            expect(
+              { name, id, flag, v: got?.[flag as keyof typeof FLAGS] },
+              "summary flag",
+            ).toEqual({
+              name,
+              id,
+              flag,
+              v: can(a.level, action, ctx),
+            });
+          }
+        }
+      }
+  });
+});
+
 describe("capsSql over real rows equals can() over authorize()'s access", () => {
   it("every caller on every page of this file", async () => {
     const all = await db()
@@ -779,7 +1007,7 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
     for (const [name, c] of callers) {
       const inp = capsInputsSql(c);
       const col = (n: string) => sql.raw(`i.${n}`);
-      const v = capsVectorSql(capsStaticOf(c), {
+      const rowSql: CapsRowSql = {
         level: col("level"),
         sharingLevel: col("sl"),
         sealed: col("se"),
@@ -788,7 +1016,9 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
         inheritedCommentAccess: col("ic"),
         dataWriters: col("dw"),
         personal: col("pe"),
-      });
+        firstThumbnail: col("ft"),
+      };
+      const v = capsVectorSql(capsStaticOf(c), rowSql);
       const email = c.kind === "user" ? c.user.email.trim().toLowerCase() : "";
       const inner = db()
         .select({
@@ -801,6 +1031,7 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
           ic: inp.inheritedCommentAccess.as("ic"),
           dw: inp.dataWriters.as("dw"),
           pe: inp.personal.as("pe"),
+          ft: inp.firstThumbnail.as("ft"),
         })
         .from(artifacts)
         .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
@@ -824,6 +1055,19 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
           manage: sql<number>`${v.manage}`,
         })
         .from(inner);
+      // Every PolicyAction, not only the five of the vector: one query each,
+      // as the derived table inlines the row expressions into every term.
+      const everyAction = new Map<string, Record<string, number>>();
+      for (const action of SQL_ACTIONS) {
+        const per = await db()
+          .select({
+            id: inner.id,
+            ok: sql<number>`${capsActionSql(action, capsStaticOf(c), rowSql)}`,
+          })
+          .from(inner);
+        for (const x of per)
+          everyAction.set(x.id, { ...everyAction.get(x.id), [action]: x.ok });
+      }
       expect(rows.length).toBe(ids.length);
       for (const r of rows) {
         const a = await accessLevel(env, c, r.id);
@@ -838,11 +1082,46 @@ describe("capsSql over real rows equals can() over authorize()'s access", () => 
             a !== null && accessCtx(c, a).inheritedCommentAccess === true,
           dataWriters: dataWritersOf(art),
           personal: a?.personal ?? true,
+          firstThumbnail:
+            a !== null &&
+            firstThumbnailEligible(c, a.artifact, a.shareRole !== null),
           anonymous: c.kind !== "user",
           cap: capOfCaller(c),
           plan: null,
           suspended: false,
         });
+        // Each action's SQL form equals can() over the same access.
+        const every = everyAction.get(r.id) ?? {};
+        for (const action of SQL_ACTIONS)
+          expect(
+            { name, id: r.id, action, sql: every[action] === 1 },
+            "capsActionSql over a real row",
+          ).toEqual({
+            name,
+            id: r.id,
+            action,
+            sql: capsAllows(
+              {
+                level: a?.level ?? null,
+                sharingLevel: a?.level ?? null,
+                sealed: a?.sealed ?? false,
+                shareRole: a?.shareRole ?? null,
+                commenterPath: a?.commenterPath ?? false,
+                inheritedCommentAccess:
+                  a !== null && accessCtx(c, a).inheritedCommentAccess === true,
+                dataWriters: dataWritersOf(art),
+                personal: a?.personal ?? true,
+                firstThumbnail:
+                  a !== null &&
+                  firstThumbnailEligible(c, a.artifact, a.shareRole !== null),
+                anonymous: c.kind !== "user",
+                cap: capOfCaller(c),
+                plan: null,
+                suspended: false,
+              },
+              action,
+            ),
+          });
         expect({
           name,
           id: r.id,

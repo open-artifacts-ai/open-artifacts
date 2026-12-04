@@ -936,6 +936,34 @@ describe("hosted contract schemas", () => {
       move: false,
       dataWrite: true,
     });
+    // #1499: a sealed page is never shared, made team or public, moved or transferred.
+    expect(
+      artifactCan("owner", { personal: true, sealed: true }),
+    ).toMatchObject({
+      edit: true,
+      delete: true,
+      share: false,
+      setVisibility: false,
+      transfer: false,
+      move: false,
+    });
+    // A capped guest writes live data only through a Commenter path where viewers may write.
+    const guest = (o: {
+      commenterPath?: boolean;
+      dataWriters?: "editors" | "viewers";
+    }) =>
+      artifactCan("viewer", { personal: false, cap: "guest", ...o }).dataWrite;
+    expect(guest({ commenterPath: true, dataWriters: "viewers" })).toBe(true);
+    expect(guest({ commenterPath: true, dataWriters: "editors" })).toBe(false);
+    expect(guest({ commenterPath: false, dataWriters: "viewers" })).toBe(false);
+    expect(
+      artifactCan("viewer", {
+        personal: false,
+        cap: "restricted",
+        commenterPath: true,
+        dataWriters: "viewers",
+      }).dataWrite,
+    ).toBe(false);
     expect(artifactCan("manager", { personal: false }).transfer).toBe(false);
     expect(artifactCan("manager", { personal: false }).move).toBe(true);
     expect(artifactCan("owner", { personal: true }).transfer).toBe(true);

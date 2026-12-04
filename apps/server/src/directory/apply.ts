@@ -269,6 +269,10 @@ const GONE =
   "exists (select 1 from users where id = ?1 and status = 'removed' and role <> 'owner')";
 const DROP_SHARES = `delete from shares where ${GONE}
   and email = (select email from users where id = ?1)`;
+// #1499: and their email grants on folders, so the freed address inherits none.
+const DROP_ROWS = `delete from share_rows where ${GONE}
+  and grantee_kind = 'email'
+  and grantee_id = (select lower(trim(email)) from users where id = ?1)`;
 const DROP_MEMBERSHIPS = `delete from space_members where user_id = ?1 and ${GONE}`;
 const PLACEHOLDER = `update users set email = ?2 where id = ?1 and email <> ?2 and ${GONE}`;
 /**
@@ -516,6 +520,7 @@ export async function deleteUser(
   // Not re-guarded: the removal committed, and deletions are never held.
   await env.DB.batch([
     stmt(env.DB, DROP_SHARES).bind(uid),
+    stmt(env.DB, DROP_ROWS).bind(uid),
     stmt(env.DB, DROP_MEMBERSHIPS).bind(uid),
     stmt(env.DB, PLACEHOLDER).bind(uid, placeholder(uid)),
   ]);

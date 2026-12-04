@@ -822,11 +822,11 @@ describe("transfer", () => {
     const art = await insertArtifact(a.userId, a.userId, "team");
     const r = await transfer(a, art, b.userId);
     expect(r.status).toBe(200);
-    expect(await json<ArtifactSummary>(r)).toMatchObject({
-      access: "editor",
-      owner: { id: b.userId },
-      space: { id: b.userId, kind: "personal" },
-    });
+    // The giver now holds an editor share on a page in the successor's
+    // personal space: that space is named only to its owner (#1499, rule 10).
+    const out = await json<ArtifactSummary>(r);
+    expect(out).toMatchObject({ access: "editor", owner: { id: b.userId } });
+    expect(out).not.toHaveProperty("space");
     expect(await row(art)).toMatchObject({
       space_id: b.userId,
       owner_id: b.userId,

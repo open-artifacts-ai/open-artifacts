@@ -38,6 +38,7 @@ const notFound = (): Response =>
 async function liveVersion(env: Env, id: string): Promise<Version | null> {
   const row = await env.DB.prepare(
     `select a.visibility, a.deleted_at as deletedAt, a.format,
+       exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed') as sealed,
        v.entry, v.manifest
      from artifacts a join versions v
        on v.version = a.current_version and v.artifact_id = a.id
@@ -47,6 +48,7 @@ async function liveVersion(env: Env, id: string): Promise<Version | null> {
     .first<{
       visibility: string;
       deletedAt: number | null;
+      sealed: number;
       format: string;
       entry: string | null;
       manifest: string | null;
@@ -55,6 +57,7 @@ async function liveVersion(env: Env, id: string): Promise<Version | null> {
     !row ||
     row.visibility !== "public" ||
     row.deletedAt !== null ||
+    row.sealed === 1 ||
     row.format !== "html" ||
     row.entry === null ||
     row.manifest === null
