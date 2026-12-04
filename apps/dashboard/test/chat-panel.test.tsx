@@ -205,6 +205,69 @@ it("keeps a non-owner editor's own message plain on the shared draft, with no bu
   expect(within(log).getByText("Agent hi").closest(".b")).toHaveClass("ag");
 });
 
+const chatFor = (agent: string | null, answering = agent !== null) =>
+  server.use(
+    http.get(`*${R.artifact(artifact.id)}`, () =>
+      HttpResponse.json({
+        ...artifact,
+        comments: false,
+        chat: true,
+        access: "owner",
+        // #3825: the composer shows only when the summary says this person may write.
+        can: {
+          edit: true,
+          share: true,
+          setVisibility: true,
+          delete: true,
+          transfer: true,
+          move: true,
+          dataWrite: true,
+          chat: true,
+        },
+      }),
+    ),
+    http.get(`*${R.chat(artifact.id)}`, () =>
+      HttpResponse.json({
+        agent,
+        answering,
+        messages: [],
+      }),
+    ),
+  );
+
+it("draws the composer as one bar: photo, field named for the agent, Send", async () => {
+  chatFor("Nutrition Coach");
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  const field = await screen.findByRole("textbox", { name: "Message" });
+  expect(field).toHaveAttribute("placeholder", "Message Nutrition Coach…");
+  expect(field).toHaveAttribute("rows", "1");
+  expect(screen.getByRole("button", { name: "Add a photo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Take photo" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Attach" })).toBeNull();
+  fireEvent.change(field, { target: { value: "hi" } });
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+});
+
+it("says 'Write a message…' when no agent is named", async () => {
+  chatFor(null);
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Message" }),
+  ).toHaveAttribute("placeholder", "Write a message…");
+});
+
+it("still names a stopped agent in the placeholder", async () => {
+  chatFor("Nutrition Coach", false);
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Message" }),
+  ).toHaveAttribute("placeholder", "Message Nutrition Coach…");
+});
+
 it("lists each live agent once and leaves out gone sessions in the agent picker", async () => {
   const base = fixtures.busAgents[0];
   const role = fixtures.busRoles[0];
