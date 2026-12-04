@@ -223,7 +223,7 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 
 ## Asks
 
-- Put the question and options in the ask. Use the body only for new context. Use \`add_comment\` with \`ask\` for each decision or step only your user can take. Set \`ask.to\` to a person or agent. Your user decides (action-free asks may set an editor in \`ask.decider\`, with a short \`reason\`).
+- Put the question and options in the ask. Use the body only for new context. Use \`add_comment\` with \`ask\` for each decision or step only your user can take. Set \`ask.to\` to a person or agent. Your user decides (action-free asks may set an editor in \`ask.decider\`).
 - Explain options. Omit label letters/numbers. Name controls (the More menu, never ⋯ or ...). Recommend one and say why. For shares, deletes or access changes, explain without recommending. Cards add "Something else". Omit "Other"/\`other\`. Never post an open-ended question. Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.
 - On a published page, set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there.
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
