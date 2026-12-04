@@ -637,6 +637,8 @@ export const RULES: Record<string, Rule> = {
         at: new Date(c.time()).toISOString(),
         text: body,
         guest_text: body,
+        keywords: JSON.stringify([...new Set(body.split(" "))]),
+        guest_keywords: JSON.stringify([...new Set(body.split(" "))]),
         eligible: 0,
       };
     },
@@ -1320,7 +1322,7 @@ export function seedableTables(db: DatabaseSync): string[] {
         !n.startsWith("sqlite_") &&
         !n.startsWith("_cf_") &&
         n !== "d1_migrations" &&
-        n !== "user_words_search" && // 0070 populates the FTS index when seeding user_words.
+        n !== "user_words_search" && // 0070 populates the keyword index when seeding user_words.
         n !== "legacy_viewer_comments" && // 0054 populates these when seeding shares.
         !virtual.some((v) => n.startsWith(`${v}_`)),
     );

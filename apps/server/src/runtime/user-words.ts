@@ -1,3 +1,4 @@
+import { indexedKeywords } from "../services/user-word-keywords.js";
 import {
   askingAgent,
   guestWords,
@@ -48,15 +49,20 @@ export async function flushWords(
     const rows = dirty.flatMap(({ comment_id, thread_id }) => {
       const c = getComment(sql, thread_id, comment_id);
       if (!c) return [];
-      return projectWords(c).map((word) => ({
-        ...word,
-        threadId: thread_id,
-        commentId: comment_id,
-        guest: guestWords(c, word),
-        filterAgent: askingAgent(c.author, word.userId, false),
-        guestAgent: askingAgent(c.author, word.userId, true),
-        asker: c.author.agent ?? null,
-      }));
+      return projectWords(c).map((word) => {
+        const guest = guestWords(c, word);
+        return {
+          ...word,
+          threadId: thread_id,
+          commentId: comment_id,
+          guest,
+          keywords: indexedKeywords(word.question, word.text),
+          guestKeywords: indexedKeywords(guest.question, guest.text),
+          filterAgent: askingAgent(c.author, word.userId, false),
+          guestAgent: askingAgent(c.author, word.userId, true),
+          asker: c.author.agent ?? null,
+        };
+      });
     });
     const statements = [
       db
@@ -69,10 +75,10 @@ export async function flushWords(
       statements.push(
         db
           .prepare(`insert into user_words
-      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff)
+      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords)
       select ?1, value->>'threadId', value->>'commentId', value->>'kind', value->>'userId',
         value->>'at', value->>'question', value->>'text', value->>'$.guest.question', value->>'$.guest.text',
-        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff'
+        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords'
       from json_each(?2) where exists(select 1 from artifacts where id=?1)`)
           .bind(artifactId, JSON.stringify(rows)),
       );

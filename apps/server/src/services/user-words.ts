@@ -10,7 +10,7 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { matchesAsker } from "./comment-provenance.js";
-import { sanitizeQuery } from "./search.js";
+import { keywords } from "./user-word-keywords.js";
 import type { Word } from "./user-word-projection.js";
 
 /** One bounded page batch per tick. Compare-and-swap keeps overlapping ticks from rewinding progress. */
@@ -50,14 +50,18 @@ export async function backfillUserWords(env: Env, marker: string) {
 }
 
 function keywordFilter(query: string, guest: boolean) {
-  const terms = sanitizeQuery(query);
-  if (!terms) throw new ApiError("bad_request", "q needs a keyword.");
-  const match =
-    (guest ? "{guest_question guest_text}" : "{question text}") +
-    " : (" +
-    terms +
-    ")";
-  return sql`w.rowid in (select rowid from user_words_search where user_words_search match ${match})`;
+  const terms = keywords(query).slice(0, 16);
+  if (!terms.length) throw new ApiError("bad_request", "q needs a keyword.");
+  return sql.join(
+    terms.map((term, index) => {
+      const match =
+        index === terms.length - 1
+          ? sql`k.term glob ${term + "*"}`
+          : sql`k.term=${term}`;
+      return sql`exists (select 1 from user_words_search k where k.entry_id=w.id and k.guest=${Number(guest)} and ${match})`;
+    }),
+    sql` and `,
+  );
 }
 
 type Hit = {
