@@ -464,7 +464,6 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
       expect(left.results).toEqual([{ provider: "access" }]);
       expect(await epochOf(u.userId)).toBe(before + 1);
     });
-
   });
 
   describe("a directory-managed Google link (#3774)", () => {
