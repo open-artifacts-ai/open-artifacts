@@ -300,6 +300,7 @@ export function mountComments(app: AppType): void {
       who: cw,
       level,
       artifact: art,
+      access,
     } = await open(c, "comments.read");
     const q = StatusQuery.safeParse({
       status: c.req.query("status") ?? undefined,
@@ -324,9 +325,7 @@ export function mountComments(app: AppType): void {
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
     if (viewer.guest && viewer.userId)
-      viewer.readOnly =
-        (await accessLevel(c.env, cw, id))?.shareRole !== "commenter" ||
-        capOfCaller(cw) !== "guest";
+      viewer.readOnly = !access.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
       return c.json(await listComments(c.env, id, q.data.status, v));
