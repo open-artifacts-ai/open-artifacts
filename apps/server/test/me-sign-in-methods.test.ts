@@ -312,6 +312,106 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
     expect(auditRow).toBeNull();
   });
 
+  describe("only a link the caller can sign in with counts (#3774)", () => {
+    const GEN_KEY = "auth.provider-generation.github";
+    const setGithub = (value: string | null) =>
+      value === null
+        ? E.DB.prepare("delete from settings where key = ?").bind(GEN_KEY).run()
+        : E.DB.prepare(
+            "insert into settings (key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
+          )
+            .bind(GEN_KEY, value)
+            .run();
+    const accessOnlyEnv = (): Env => ({ ...E, AUTH_PROVIDERS: "access" });
+
+    /** A member with Google and GitHub links, codes off; DELETE `provider`. */
+    async function removeWith(
+      who: string,
+      provider: "google" | "github",
+      en: Env,
+    ) {
+      const u = await login(`${who}-${tag}@acme.test`, "member");
+      await linkIdentity(u.userId, "google", `sub-${who}-g-${tag}`);
+      await linkIdentity(u.userId, "github", `sub-${who}-gh-${tag}`);
+      const cookie = await cookieFor(u.userId, "access");
+      const before = await epochOf(u.userId);
+      const r = await api(
+        app,
+        R.meSignInMethod(provider),
+        cookie,
+        { method: "DELETE" },
+        en,
+      );
+      const links = (
+        await E.DB.prepare(
+          "select provider from identities where user_id = ? order by provider",
+        )
+          .bind(u.userId)
+          .all<{ provider: string }>()
+      ).results.map((x) => x.provider);
+      const audits = (
+        await E.DB.prepare(
+          "select count(*) n from audit_events where actor_id = ? and action = 'auth.method_removed'",
+        )
+          .bind(u.userId)
+          .first<{ n: number }>()
+      )?.n;
+      return {
+        r,
+        links,
+        audits,
+        epochMoved: (await epochOf(u.userId)) !== before,
+      };
+    }
+
+    const refused = async (o: Awaited<ReturnType<typeof removeWith>>) => {
+      expect(o.r.status).toBe(409);
+      const body = (await o.r.json()) as {
+        error: { code: string; details?: { reason?: string } };
+      };
+      expect(body.error.details).toEqual({ reason: "last_method" });
+      expect(o.links).toEqual(["github", "google"]);
+      expect(o.epochMoved).toBe(false);
+      expect(o.audits).toBe(0);
+    };
+
+    it("a disabled GitHub link is no fallback: removing Google is refused", async () => {
+      await setGithub(""); // #3774: switched off, link kept.
+      try {
+        await refused(await removeWith("dis", "google", googleOnlyEnv()));
+      } finally {
+        await setGithub(null);
+      }
+    });
+
+    it("a GitHub link with no generation at all (never enabled) is no fallback", async () => {
+      await setGithub(null);
+      await refused(await removeWith("never", "google", googleOnlyEnv()));
+    });
+
+    it("an enabled GitHub link is a fallback: removing Google succeeds", async () => {
+      await setGithub("gen-1");
+      try {
+        const o = await removeWith("en", "google", googleOnlyEnv());
+        expect(o.r.status).toBe(200);
+        expect(o.links).toEqual(["github"]);
+        expect(o.epochMoved).toBe(true);
+        expect(o.audits).toBe(1);
+      } finally {
+        await setGithub(null);
+      }
+    });
+
+    it("a Google link on an install without Google is no fallback: removing GitHub is refused", async () => {
+      await setGithub("gen-2");
+      try {
+        await refused(await removeWith("nog", "github", accessOnlyEnv()));
+      } finally {
+        await setGithub(null);
+      }
+    });
+  });
+
   it("allows a guest to remove their only linked identity when email codes remain available, and refuses when off", async () => {
     // Guest with active share (invited_at set so not an unshared share-made guest).
     const g = await login(`gdel-${tag}@outside.test`, "guest");

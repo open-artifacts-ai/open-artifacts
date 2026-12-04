@@ -688,6 +688,31 @@ export async function resetIdentity(
 
 // ------------------------------------------------ Me › Sign-in methods (#3087 slice 7)
 
+/**
+ * Providers a link can sign in with whenever the install is configured for
+ * them: Google once fully configured, Access when offered. Microsoft, GitHub
+ * and Apple are usable only while their generation is set (USABLE_OTHER).
+ */
+function alwaysUsableProviders(cfg: AuthConfig): string[] {
+  const out: string[] = [];
+  if (cfg.google) out.push("google");
+  if (cfg.providers.has("access")) out.push("access");
+  return out;
+}
+
+/**
+ * Whether user ?1 keeps another link, besides provider ?2, that can sign in
+ * now: a provider in ?3 (JSON, alwaysUsableProviders), or a link-only
+ * provider whose generation is set (auth/provider-sessions.ts). Evaluated in
+ * the delete itself, so a provider switched off before commit is respected.
+ */
+const USABLE_OTHER = `exists (select 1 from identities i2
+  where i2.user_id = ?1 and i2.provider <> ?2
+    and (i2.provider in (select value from json_each(?3))
+      or (i2.provider in ('microsoft', 'github', 'apple')
+        and coalesce((select value from settings
+          where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
+
 const REMOVABLE_PROVIDERS: ReadonlySet<string> = new Set<IdentityProvider>([
   "google",
   "microsoft",
@@ -810,7 +835,15 @@ export async function removeSignInMethod(
     throw new ApiError("not_found", "Not found");
 
   const canUseEmailCode = await emailCodeEligibleIfUnlinked(env, cfg, user);
-  const hasOtherIdentity = existing.some((r) => r.provider !== provider);
+  // Only another link the caller can sign in with counts (#3774 keeps a
+  // disabled provider's link but refuses sign-in with it).
+  const always = JSON.stringify(alwaysUsableProviders(cfg));
+  const hasOtherIdentity =
+    (
+      await stmt(env.DB, `select ${USABLE_OTHER} as x`)
+        .bind(user.id, provider, always)
+        .first<{ x: number }>()
+    )?.x === 1;
   if (!hasOtherIdentity && !canUseEmailCode) {
     throw new ApiError(
       "conflict",
@@ -824,11 +857,9 @@ export async function removeSignInMethod(
       env.DB,
       `delete from identities
        where user_id = ?1 and provider = ?2
-         and (?3 = 1 or exists (
-           select 1 from identities i2 where i2.user_id = ?1 and i2.provider <> ?2
-         ))
+         and (?4 = 1 or ${USABLE_OTHER})
        returning 1`,
-    ).bind(user.id, provider, canUseEmailCode ? 1 : 0),
+    ).bind(user.id, provider, always, canUseEmailCode ? 1 : 0),
     // There is no per-provider session epoch; bumping users.session_epoch ends
     // all of the user's browser sessions (including the caller's own).
     stmt(
