@@ -912,6 +912,49 @@ describe("#2381 deciders on the card", () => {
     typed: true,
   });
 
+  // #3794 review: the viewer's own decided pick on a pictured option reads only "✓ Your pick",
+  // never also "You weighed in". Someone else's weigh-in on that option still shows.
+  for (const decider of [undefined, me]) {
+    it(`pictured: the viewer's own decided pick is the decision line alone${decider ? ", decider named" : ""}`, async () => {
+      const pic = (id: string) => ({ pictureId: id });
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            options: [
+              { id: "a", label: "Split", picture: pic("HeroPicA11111111") },
+              { id: "b", label: "Centred", picture: pic("HeroPicB11111111") },
+            ],
+            to: [me, maya],
+            ...(decider ? { decider, role: "decide" } : {}),
+            picks: [pick(me, "a"), pick(maya, "a")],
+            answer: {
+              optionId: "a",
+              by: me,
+              at: "2026-11-05T11:00:00Z",
+              typed: true,
+              yes: true,
+            },
+          },
+        ),
+      ]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() =>
+        expect(c.querySelector('[data-option="a"]')).not.toBeNull(),
+      );
+      const box = c
+        .querySelector('[data-option="a"]')
+        ?.closest("[data-option-box]") as HTMLElement;
+      expect(box).toHaveTextContent("✓ Your pick");
+      expect(box).not.toHaveTextContent("You weighed in");
+      expect(box.textContent).not.toMatch(/You\b.*weighed in/);
+      const row = box.querySelector("[data-weigh-ins]");
+      expect(row).toHaveTextContent(/^MMaya weighed in$/);
+      expect(row?.querySelector('[data-view-by="me"]')).toBeNull();
+    });
+  }
+
   it("someone weighing in sees 'who decides', names inside options, and posts a weigh-in", async () => {
     let answered: unknown = null;
     serveThreads(() => [
