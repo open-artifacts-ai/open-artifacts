@@ -1480,7 +1480,7 @@ export function AskBlock({
           />
         )}
         {ask.canSignOff && (
-          <div className="flex flex-col gap-2">
+          <div className="mt-0.5 flex flex-col gap-2" data-signoff-actions="">
             <div className="flex gap-2">
               <Button
                 size="sm"
@@ -1559,9 +1559,12 @@ export function AskBlock({
         )}
         {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
         {ask.signoffState !== "split" && (
-          <small>
+          <p
+            data-signoff-footnote=""
+            className={`m-0 mt-0.5 text-[13px] ${MUTED}`}
+          >
             Sign-off records readiness. Actions need a separate ask.
-          </small>
+          </p>
         )}
       </section>
     );

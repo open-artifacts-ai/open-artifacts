@@ -57,6 +57,23 @@ for (const width of [1280, 390]) {
           await expect(card).toContainText(
             "Sign-off records readiness. Actions need a separate ask.",
           );
+          // The mock's footnote (72J9 .foot): 13px, muted, 10px above it.
+          const note = card.locator("[data-signoff-footnote]");
+          await expect(note).toHaveCSS("font-size", "13px");
+          await expect(note).not.toHaveCSS("color", "rgb(21, 24, 28)");
+          const gap = await card.evaluate((el) => {
+            const acts = el.querySelector("[data-signoff-actions]");
+            const foot = el.querySelector("[data-signoff-footnote]");
+            const rows = el.querySelectorAll("[data-signoff-row]");
+            const last = rows[rows.length - 1];
+            if (!acts || !foot || !last) return null;
+            const a = acts.getBoundingClientRect();
+            return {
+              buttons: Math.round(a.top - last.getBoundingClientRect().bottom),
+              note: Math.round(foot.getBoundingClientRect().top - a.bottom),
+            };
+          });
+          expect(gap).toEqual({ buttons: 10, note: 10 });
           await expect(
             card.getByRole("button", { name: "Ready" }),
           ).toBeVisible();
