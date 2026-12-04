@@ -2941,6 +2941,8 @@ describe("why the decider was chosen (#3801)", () => {
       named(""),
       named("   "),
       named("two\nlines"),
+      named("sep\u2028arated"),
+      named("tab\there"),
       named("x".repeat(281)),
       named(5),
     ])
@@ -2978,6 +2980,18 @@ describe("why the decider was chosen (#3801)", () => {
     ).rejects.toMatchObject({ code: "forbidden" });
   });
 
+  const stored = async (id: string, cid: string) =>
+    runInDurableObject(
+      runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) =>
+        state.storage.sql
+          .exec<{ chosen_reason: string | null }>(
+            "select chosen_reason from comment_asks where comment_id = ?",
+            cid,
+          )
+          .toArray()[0]?.chosen_reason,
+    );
+
   it("a pick, a weigh-in, an edit, a pass and a take-back never change it", async () => {
     const s = await setup();
     const t = await ask(s.id, [viewer.userId], named("Sam owns pricing."));
@@ -3001,6 +3015,7 @@ describe("why the decider was chosen (#3801)", () => {
     });
     expect(rep.status).toBeLessThan(500);
     expect((await was())?.chosenReason).toBe("Sam owns pricing.");
+    expect(await stored(s.id, cid)).toBe("Sam owns pricing.");
   });
 
   it("take-back drops the line with chosenBy, and a handoff keeps its own reason", async () => {
@@ -3017,6 +3032,7 @@ describe("why the decider was chosen (#3801)", () => {
     const b = ((await back.json()) as Comment).ask;
     expect(b?.chosenBy).toBeUndefined();
     expect(b?.chosenReason).toBeUndefined();
+    expect(await stored(s.id, cid)).toBe("Sam owns pricing.");
     const t2 = await ask(s.id, [viewer.userId], named("Sam owns pricing."));
     const pass = await api(
       app,
@@ -3031,5 +3047,6 @@ describe("why the decider was chosen (#3801)", () => {
     const p = ((await pass.json()) as Comment).ask;
     expect(p?.handoffs?.[0]?.reason).toBe("Back to you");
     expect(p?.chosenReason).toBeUndefined();
+    expect(await stored(s.id, cidOf(t2))).toBe("Sam owns pricing.");
   });
 });

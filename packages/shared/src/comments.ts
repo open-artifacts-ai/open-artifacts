@@ -582,7 +582,10 @@ export const AskInputSchema = z
         .trim()
         .min(1)
         .max(ASK_CHOSEN_REASON_MAX)
-        .regex(/^[^\r\n]*$/, "A reason is one line")
+        .regex(
+          /^[^\p{Cc}\u2028\u2029]*$/u,
+          "A reason is one line of plain text",
+        )
         .optional(),
     }).optional(),
     /**

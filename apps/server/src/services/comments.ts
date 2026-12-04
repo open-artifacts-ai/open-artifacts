@@ -1629,6 +1629,7 @@ const maskHeld = (v: Comment): Comment => {
             recommended: undefined,
             picks: [],
             handoffs: undefined,
+            chosenReason: undefined,
             passWithin: undefined,
             canReask: undefined,
             canSignOff: undefined,
