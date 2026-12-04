@@ -395,6 +395,124 @@ describe("asks on the comments column", () => {
     ).toBeInTheDocument();
   });
 
+  describe("sign-off card, as each viewer (#3798)", () => {
+    const sam = { id: "sam", kind: "user", name: "Sam", me: false };
+    const maya = { id: "maya", kind: "user", name: "Maya Chen", me: false };
+    const me = { id: "me", kind: "user", name: "Me", me: true };
+    const options = [
+      { id: "ready", label: "Ready" },
+      { id: "not_yet", label: "Not yet" },
+    ];
+    const at = "2026-11-05T10:00:00Z";
+    const split = [
+      { by: maya, at, typed: true, optionId: "ready" },
+      {
+        by: sam,
+        at,
+        typed: true,
+        optionId: "not_yet",
+        reason: "Check the email",
+      },
+    ];
+    const cases: [string, Record<string, unknown>, boolean, boolean][] = [
+      // name, ask fields, shows Ready/Not yet, shows "Close and ask one person"
+      [
+        "a person asked who has not signed",
+        {
+          to: [me, maya, sam],
+          canSignOff: true,
+          signoffState: "waiting",
+          picks: [split[0]],
+        },
+        true,
+        false,
+      ],
+      [
+        "a person asked who signed Not yet",
+        {
+          to: [me, maya, sam],
+          canSignOff: true,
+          signoffState: "split",
+          picks: [split[0], { ...split[1], by: me }],
+        },
+        true,
+        false,
+      ],
+      [
+        "an unaddressed reader",
+        {
+          to: [maya, sam],
+          canSignOff: false,
+          signoffState: "split",
+          picks: split,
+        },
+        false,
+        false,
+      ],
+      [
+        "the asker, who is not asked",
+        {
+          to: [maya, sam],
+          canSignOff: false,
+          canReask: true,
+          signoffState: "split",
+          picks: split,
+        },
+        false,
+        true,
+      ],
+      [
+        "a signed-out visitor",
+        {
+          to: [maya, sam],
+          canSignOff: false,
+          signoffState: "split",
+          picks: split,
+        },
+        false,
+        false,
+      ],
+    ];
+    it.each(cases)("%s", async (_name, fields, buttons, reask) => {
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            shape: "signoff",
+            options,
+            recommended: undefined,
+            ...fields,
+          },
+        ),
+      ]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await within(c).findByText("Which layout?");
+      const rows = c.querySelectorAll("[data-signoff-row]");
+      expect(rows.length).toBe((fields.to as unknown[]).length);
+      // The mock's face: a filled round avatar with one letter, not two initials.
+      for (const row of rows) {
+        const face = row.querySelector("[data-avatar]") as HTMLElement;
+        expect(face.textContent).toHaveLength(1);
+        expect(face.className).toContain("text-white");
+        expect(face.style.backgroundColor).toMatch(/^var\(--oa-presence-\d\)$/);
+      }
+      expect(within(c).queryByRole("button", { name: "Ready" }) !== null).toBe(
+        buttons,
+      );
+      expect(
+        within(c).queryByRole("button", { name: "Not yet" }) !== null,
+      ).toBe(buttons);
+      expect(
+        within(c).queryByRole("button", {
+          name: "Close and ask one person",
+        }) !== null,
+      ).toBe(reask);
+      // No "Something else" and no weigh-in controls on a sign-off card.
+      expect(within(c).queryByText(/Something else/)).toBeNull();
+    });
+  });
+
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
     let answered: unknown = null;
     serveThreads(() => [

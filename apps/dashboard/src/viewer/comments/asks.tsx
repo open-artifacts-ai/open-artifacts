@@ -9,7 +9,11 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import { ASK_PASS_REASON_MAX, viewerPath } from "@oa/shared";
+import {
+  ASK_PASS_REASON_MAX,
+  PRESENCE_PALETTE_SIZE,
+  viewerPath,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
@@ -150,6 +154,30 @@ function SignoffTag({
   );
 }
 
+/**
+ * #3798, mock 72J9 ".av": a sign-off row's face is a 22px filled round avatar
+ * with one white letter, coloured from the presence palette, stable per person.
+ * An agent keeps its tile.
+ */
+function SignoffFace({ a }: { a: CommentAuthor }) {
+  if (a.kind === "agent") return <AuthorFace a={a} />;
+  const key = String(a.id ?? a.name);
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      style={{
+        backgroundColor: `var(--oa-presence-${h % PRESENCE_PALETTE_SIZE})`,
+      }}
+      className="flex size-[22px] shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white"
+    >
+      {Array.from(a.name.trim())[0]?.toUpperCase() ?? "?"}
+    </span>
+  );
+}
+
 /** Design 72J9, "2 Shapes", "Everyone signs off": the header, one row per person, and a split's "Not decided" line. */
 export function SignoffRows({
   ask,
@@ -196,7 +224,7 @@ export function SignoffRows({
               data-signoff-row=""
               className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
             >
-              <AuthorFace a={person} />
+              <SignoffFace a={person} />
               <span className="min-w-0 flex-1 break-words">
                 {person.name}
                 {person.me ? " (you)" : ""}

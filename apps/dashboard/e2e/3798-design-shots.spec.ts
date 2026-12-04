@@ -45,6 +45,11 @@ for (const width of [1280, 390]) {
         await expect(
           card.locator("[data-signoff-row] [data-avatar]"),
         ).toHaveCount(3);
+        // The mock's face (72J9 .av): filled, round, one white letter.
+        const face = rows.nth(0).locator("[data-avatar]");
+        await expect(face).toHaveText("M");
+        await expect(face).toHaveCSS("color", "rgb(255, 255, 255)");
+        await expect(face).toHaveCSS("width", "22px");
         if (state === "waiting") {
           await expect(rows.nth(2)).toContainText("Waiting");
           await expect(card.locator("[data-signoff-reason]")).toHaveCount(0);
