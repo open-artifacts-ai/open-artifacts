@@ -180,17 +180,16 @@ describe("Library", () => {
   it("format filter updates the URL and the request", async () => {
     const router = mount("/");
     await link("Landing page");
-    fireEvent.click(await screen.findByRole("button", { name: "Type" }));
-    fireEvent.click(await screen.findByRole("checkbox", { name: "PDF" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Markdown" }));
     await waitFor(() =>
       expect(router.state.location.search).toMatchObject({
-        format: "pdf",
+        format: "markdown",
       }),
     );
     await waitFor(() =>
-      expect(seen.some((u) => u.searchParams.get("format") === "pdf")).toBe(
-        true,
-      ),
+      expect(
+        seen.some((u) => u.searchParams.get("format") === "markdown"),
+      ).toBe(true),
     );
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: "Landing page" })).toBeNull(),
@@ -562,23 +561,4 @@ describe("Library", () => {
     );
     expect(await link(linkedArt.title)).toBeInTheDocument();
   });
-});
-
-it("Doc also finds a collaborative doc after a page of other formats", async () => {
-  const first = arts[0];
-  if (!first) throw new Error("Missing Library fixtures");
-  server.use(
-    http.get("*/api/v1/artifacts", ({ request }) => {
-      const cursor = new URL(request.url).searchParams.get("cursor");
-      return cursor
-        ? page(
-            [{ ...first, format: "doc", title: "Collaborative writing" }],
-            null,
-          )
-        : page([{ ...first, format: "code", title: "Code sample" }], "next");
-    }),
-  );
-  mount("/?format=markdown");
-  expect(await link("Collaborative writing")).toBeVisible();
-  expect(screen.queryByRole("link", { name: "Code sample" })).toBeNull();
 });

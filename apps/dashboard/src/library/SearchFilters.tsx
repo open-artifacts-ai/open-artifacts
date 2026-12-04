@@ -79,7 +79,6 @@ export function SearchFilters({
   more,
   change,
   clear,
-  extraFilters = false,
 }: {
   value: SearchAddress;
   guest: boolean;
@@ -87,7 +86,6 @@ export function SearchFilters({
   more: boolean;
   change: (patch: SearchAddress) => void;
   clear: () => void;
-  extraFilters?: boolean;
 }) {
   const { spaces, personalSpaceId, features, cap } = useHosted();
   const me = useMe();
@@ -483,7 +481,7 @@ export function SearchFilters({
           </PopoverContent>
         </Popover>
       </div>
-      {(n > 0 || extraFilters) && (
+      {n > 0 && (
         <button type="button" className="sf-clear" onClick={clear}>
           Clear filters
         </button>

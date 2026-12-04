@@ -88,14 +88,6 @@ const library = (path: string, scope: Scope) =>
       const via = AgentViaSchema.safeParse(s.agentVia);
       const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
-        ...(str(s.owner) && { owner: str(s.owner) }),
-        ...(OwnerIdsSchema.safeParse(s.owners).success && {
-          owners: str(s.owners),
-        }),
-        ...(str(s.updatedSince) && { updatedSince: str(s.updatedSince) }),
-        ...(str(s.updatedBefore) && { updatedBefore: str(s.updatedBefore) }),
-        ...(String(s.madeByAgent) === "true" && { madeByAgent: true }),
-        ...(str(s.formats) && { formats: str(s.formats) }),
         ...(format.success && { format: format.data }),
         ...(str(s.agent) && { agent: str(s.agent) }),
         ...(via.success && { agentVia: via.data }),

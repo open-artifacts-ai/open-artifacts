@@ -1,4 +1,6 @@
+import { type Format, FormatSchema } from "@oa/shared";
 import {
+  Button,
   Select,
   SelectContent,
   SelectItem,
@@ -9,6 +11,14 @@ import {
 } from "@oa/ui/shadcn";
 import { BAR } from "./ui";
 
+const LABEL: Record<Format, string> = {
+  html: "HTML",
+  markdown: "Markdown",
+  code: "Code",
+  pdf: "PDF",
+  image: "Image",
+  doc: "Doc",
+};
 // Radix items can't hold "", so "All" travels as a sentinel.
 const ALL = "__all";
 // The one-connection filter (agentVia) as the Agent select's value.
@@ -16,6 +26,13 @@ const VIA = "__via";
 // Agent names are self-reported, so a name's value carries a prefix no
 // sentinel has: an agent called "__via" or "__all" is still that agent.
 const AGENT = "agent:";
+const FORMATS = [
+  { value: ALL, label: "All formats" },
+  // #1100: no Doc filter until the doc editor lands.
+  ...FormatSchema.options
+    .filter((value) => value !== "doc")
+    .map((value) => ({ value, label: LABEL[value] })),
+];
 const WAITING = [
   { value: ALL, label: "All" },
   { value: "needs_answer", label: "Needs your answer" },
@@ -24,16 +41,21 @@ const TEXT = "text-[length:var(--oa-text-sm)]";
 const ITEM = `h-[30px] px-[var(--oa-space-3)] ${TEXT}`;
 
 export type FilterProps = {
+  format: Format | undefined;
   agent: string | undefined;
   agents: string[];
   /** #1535: the waiting-on filter. */
   waiting?: "needs_answer";
   onWaiting: (f: "needs_answer" | undefined) => void;
+  /** #3292 S4: whether a "Who can see" audience chip is active (shows Clear filters). */
+  hasAudience?: boolean;
   /** The agentVia filter (#589) and its connection's name, shown in the Agent select. */
   via?: { label: string };
   view: "grid" | "list";
+  onFormat: (f: Format | undefined) => void;
   /** An agent name, or undefined for All agents; either replaces `via`. */
   onAgent: (a: string | undefined) => void;
+  onClear: () => void;
   onView: (v: "grid" | "list") => void;
   /** #2590: a signed-in guest: no agent filter and no "Needs your answer". */
   outsider?: boolean;
@@ -77,6 +99,33 @@ export function Filters(p: FilterProps) {
     p.agent && !p.agents.includes(p.agent) ? [...p.agents, p.agent] : p.agents;
   return (
     <div className={BAR}>
+      {/* Six formats don't fit a phone as toggles: a select there, like Agent. */}
+      <Choice
+        label="Format"
+        options={FORMATS}
+        value={p.format ?? ALL}
+        onChange={(v) => p.onFormat(v === ALL ? undefined : (v as Format))}
+        className="max-[600px]:hidden"
+      />
+      <Select
+        value={p.format ?? ALL}
+        onValueChange={(v) => p.onFormat(v === ALL ? undefined : (v as Format))}
+      >
+        <SelectTrigger
+          aria-label="Format"
+          size="sm"
+          className={`min-w-[140px] min-[601px]:hidden ${TEXT}`}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position="popper">
+          {FORMATS.map((f) => (
+            <SelectItem key={f.value} value={f.value} className={TEXT}>
+              {f.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
       {!p.outsider && (
         <Select
           value={p.via ? VIA : p.agent ? `${AGENT}${p.agent}` : ALL}
@@ -139,6 +188,11 @@ export function Filters(p: FilterProps) {
             );
           })}
         </div>
+      )}
+      {(p.format || p.agent || p.via || p.waiting || p.hasAudience) && (
+        <Button variant="ghost" size="sm" className={TEXT} onClick={p.onClear}>
+          Clear filters
+        </Button>
       )}
       {/* ml-auto, not a spacer: it keeps Grid/List at the right on any line it wraps to. */}
       <div className="ml-auto">
