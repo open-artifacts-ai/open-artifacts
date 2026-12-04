@@ -5,6 +5,11 @@
 // from this file; the others are private to the module.
 
 export type { RequestCaller } from "./caller.js";
+export {
+  markChatMessagesRead,
+  recordChatNoticeOutcome,
+  unreadChatMessage,
+} from "./chat.js";
 export { listensFor } from "./listens.js";
 export {
   authorizePage,

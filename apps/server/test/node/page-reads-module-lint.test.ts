@@ -40,11 +40,14 @@ const API = [
   "authorizePage",
   "callerOfProof",
   "listensFor",
+  "markChatMessagesRead",
   "pageOf",
   "readCommentThreads",
   "readableTitles",
+  "recordChatNoticeOutcome",
   "setThreadStatus",
   "storeCall",
+  "unreadChatMessage",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */
