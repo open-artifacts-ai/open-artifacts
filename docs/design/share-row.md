@@ -10,6 +10,10 @@ Revised again after the re-read of 3ef7aa4c
 the confirm token binds the grantee and the affected pages, the old audience
 is captured before any mutation, the drain cannot lose its wake-up, and
 removing access never waits on a size bound.
+Revised a third time after the read of 1a204113
+(https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7398645340):
+role changes are classified by capability, implicit members are bound by an
+access revision, and the drainer keeps a durable pending signal.
 Spec: the folders page (https://artifacts.leourbina.com/a/cqhtKqDRUgMrSivB, v11),
 "Ready to build" picked by Leo on 2026-12-04 01:27Z. Mockups of record:
 https://artifacts.leourbina.com/a/e9DBUcdnK6MVTVUm.
@@ -169,6 +173,8 @@ and live-folder `email` share rows together, through one shared SQL fragment
   `test/d1-rows.test.ts` pins hold for pages outside folders.
 - **`revoke_outbox`** (new): who and what to close after a shrinking write
   (Revocation).
+- **`access_revision`** (new, one row): bumped by every write that decides
+  implicit eligibility (Previews and confirmation).
 - **Migration**: tables, indexes and `ADD` columns only, so no marker is
   needed (`scripts/ci/check-migration-marker.py`). No triggers, no
   backfill. Every existing page keeps `folder_id` null and stays at the top
@@ -189,13 +195,15 @@ before the write, and pinned by tests.
 3. Depth: no folder is deeper than 20. A make or move that would push any
    folder in the subtree past 20 is refused (`folder_too_deep`).
 4. No cycles: a folder never moves into itself or anything below it
-   (`folder_cycle`). A folder move is one D1 batch. Its first statement is a
-   compare-and-set update of the folder's `parent_id` that matches only if,
+   (`folder_cycle`). A folder move is one D1 batch, in the order given in
+   "The order of a move batch" (verify, capture, mutate). Its first **tree
+   mutation** is a compare-and-set update of the folder's `parent_id` that
+   matches only if,
    read from current rows in that statement: the target is not inside the
    folder (by `folder_paths`), the subtree stays within depth 20, the target
    is live and in the allowed space, the name is free there, and the
    folder's `parent_id` and `space_id` still hold the values the request
-   read. Every later statement in the batch (the `folder_paths` delete and
+   read. Every later mutation in the batch (the `folder_paths` delete and
    insert, the depth update, and for a cross-space move every `space_id`) is
    gated on that update having changed a row, and derives the subtree from
    `folder_paths` inside the batch, never from ids read before it. A refused
@@ -447,9 +455,31 @@ by a folder row it names that row's `created_by`).
 
 ### Previews and confirmation
 
-Every move, and every folder share or role raise, takes two steps: a preview
-and a commit. Removing a share or lowering its role is a narrowing write:
-its preview is optional, and it never needs a token (below).
+Every widening write takes two steps: a preview and a commit. A narrowing
+write never needs a token or a size check (below).
+
+- **Widening**: a move; a new folder share; and any role change that adds a
+  capability for **some** cap state of the grantee (uncapped, guest,
+  restricted), whatever their state today, because a guest can become a
+  member later. With the combining rule (How access resolves, rule 2):
+
+  | Change | Uncapped | Guest | Restricted | Class |
+  |---|---|---|---|---|
+  | Viewer to Commenter or Editor, Commenter to Editor | gains | gains or same | same | widening |
+  | Editor to Commenter | loses edit | **gains comment and live-data writes** | same | widening |
+  | Editor to Viewer, Commenter to Viewer | loses | loses or same | same | narrowing |
+  | Remove | loses | loses | loses | narrowing |
+
+  So Editor to Commenter is confirmed and bounded like a new share, and its
+  preview reports the capability gained ("4 guests can comment").
+- **Narrowing**: unshare, and a role change that adds no capability in any
+  cap state. These run at any size, with no token.
+- **Against the current row.** Every role change and unshare is written as
+  a compare-and-set on the row's current role: `update ... where id = ? and
+  role = :previewedOrReadRole` (or `delete ... where id = ? and role =
+  ...`). If a concurrent write changed or removed the row, nothing is
+  written and the answer is 409 `preview_stale`, so a concurrent unshare
+  can never turn a lowering into a fresh grant.
 
 1. **Preview.** A request without a token makes every check the write
    makes, in the same order: rule 11 first, then authority at both ends,
@@ -479,10 +509,23 @@ its preview is optional, and it never needs a token (below).
      - for every space involved: its `space_members` rows,
        `all_members_role`, public-links setting, and the `org_group_mappings`
        with their `directory_members` rows that feed the Every-space rank;
-     - from slice 3, the live membership of every group with a row there.
+     - from slice 3, the live membership of every group with a row there;
+     - the instance's **access revision** (below), which covers implicit
+       members: people who reach a page through `all_members_role` or the
+       Every-space rank hold no row of their own, so their eligibility is
+       bound by the revision instead of by identity.
 
    So a different recipient, a newly filed page, a member added, a cap
-   changed or a role changed is a different fingerprint.
+   changed, a restriction lifted or a role changed is a different
+   fingerprint.
+
+   **Access revision.** A one-row table, `access_revision (id, rev)`. Every
+   write of a column that decides implicit eligibility bumps `rev` in the
+   same batch: `users.role`, `users.status`, `users.restricted_manual`,
+   `users.restricted_sync`, `restricted_groups`, `directory_members`,
+   `org_group_mappings`, `spaces.all_members_role`. A node lint, in the
+   revocation-lint style, fails any such write that does not bump it. The
+   cost is one row write per such change, which is rare next to publishes.
 3. **Commit.** The write requires the `confirmToken`.
    - The commit recomputes the fingerprint **inside its D1 batch**. The
      batch's first statement recomputes it in SQL and fails when it differs
@@ -499,17 +542,21 @@ its preview is optional, and it never needs a token (below).
    someone fetched the preview. A folder share, role raise or move that an
    agent starts takes effect only after the member confirms it themselves,
    outside the agent's credentials. How the member confirms is a product
-   question still with the Manager (Calls made, below). Until it is
-   answered, slice 1 ships no MCP tool that shares a folder, raises a
-   folder share or moves a page or folder between folders. Agents file new
-   pages with `publish_artifact` and read with `list_artifacts` and
-   `search_artifacts`, which is the agent surface slice 1 lists.
+   question the Manager has settled (Calls made, below): slice 1 ships no
+   MCP tool that shares a folder, raises a folder share or moves a page or
+   folder between folders. Agents file new pages with `publish_artifact`
+   and read with `list_artifacts` and `search_artifacts`, which is the
+   agent surface slice 1 lists. The commit of a widening write needs a member's browser session. A
+   commit sent with a PAT or OAuth token, on REST or MCP, is refused with
+   403 `confirm_in_app`, even with a valid token. Previews and narrowing
+   writes accept every credential.
 5. A caller who may not act gets the same 404 at both steps.
-6. **Narrowing writes.** Unshare and role lowering need the same authority
-   as sharing (owner or Manager) and never a token or a size check. The row
-   is removed or lowered in one batch that first writes the grantee to the
-   revoke outbox (Revocation). An optional preview reports exact counts up
-   to the size bound and "more than 2,000 pages" past it.
+6. **Narrowing writes.** Unshare and a narrowing role change need the same
+   authority as sharing (owner or Manager), never a token or a size check.
+   The row is removed or lowered in one batch that first writes the grantee
+   to the revoke outbox (Revocation), then writes against the current role
+   as above. An optional preview reports exact counts up to the size bound
+   and "more than 2,000 pages" past it.
 
 The Move dialog that shows these numbers is not drawn yet (#3806). The API
 answer is defined here.
@@ -555,8 +602,7 @@ someone removing access.
   needs exact counts and a fingerprint, so in slice 1 each covers at most
   2,000 pages and 500 folders. Past that it is refused with
   `folder_too_large` (after rule 11), which says to share or move a smaller
-  folder. Whether a folder that grew past the bound may still be shared
-  with someone new is a product question with the Manager (Calls made).
+  folder. Raising the bound is #3827 (Calls made).
 - **Narrowing operations have no bound.** Unshare, role lowering, trash and
   restore are single batches of a fixed number of set-based statements, so
   their cost grows with rows written, not with statements. They never
@@ -631,10 +677,17 @@ is rewritten.
 
   The set is a superset. Revoking too many is safe, because a reconnect
   checks access again. Reparenting never counts as widening.
-- **Wake-up before commit.** Before it sends the batch, the request sets a
-  Durable Object alarm for the drainer, 30 seconds out. If the request dies
-  after D1 commits, the alarm still fires. If the batch fails, the alarm
-  finds an empty outbox and does nothing.
+- **Wake-up before commit, with a durable pending signal.** Before it
+  sends the batch, the request records a pending marker (the write's id and
+  time) in the drainer Durable Object's storage and sets its alarm 30
+  seconds out. After the batch, the request clears the marker, whether the
+  batch committed or failed. An alarm run that finds an empty outbox while a
+  marker younger than 10 minutes remains does not stop: it sets the next
+  alarm 30 seconds out. So an alarm that fires before a slow batch commits,
+  followed by the request dying, still drains within 30 seconds of the
+  commit. A marker older than 10 minutes (the socket lifetime) is cleared
+  after one last drain. 30 seconds is the retry target; the socket lifetime
+  is the hard bound.
 - **Drain.** The request drains right after the commit in `waitUntil`, and
   each alarm run drains one budget (`REVOKE_FANOUT_CAP` users,
   `MAX_CLOSE` pages per call, up to the subrequest budget). It then sets the
@@ -677,7 +730,7 @@ to 450 grantees on a paid plan.
 |---|---|
 | A new request, page load, API or MCP call, reconnect | None: every check reads committed rows. |
 | Open runtime or doc socket, normal case | Closed by the request's own drain, within seconds. |
-| Open runtime or doc socket, first retry | If the request's drain did not finish (budget, failure, or the request died), the first alarm run: within 30 seconds. |
+| Open runtime or doc socket, first retry | If the request's drain did not finish (budget, failure, or the request died), the first alarm run after commit. Target: within 30 seconds of the commit. Hard bound: the socket lifetime below. |
 | Open runtime or doc socket, last entry of a backlog | Within B × 30 seconds, while that is under 10 minutes. |
 | Open runtime or doc socket, worst case | The socket's remaining lifetime: at most 10 minutes from when it was opened or last renewed. This covers every drain failing and a backlog larger than 20 budgets. The cron backstop alerts after that. |
 | A signed content URL already issued (frame, download) | Until it expires: at most 600 seconds (`LIMITS.signedUrlTtlSec`). Content serving checks deletion and the viewer's session epoch, not current share membership (`content/app.ts:457-475`). Tracked in #3818; folders do not shorten it. |
@@ -688,6 +741,9 @@ cover each row:
 - a fresh request is refused at once;
 - a socket is closed by the request's drain;
 - with the request's drain disabled, a socket is closed by the first alarm;
+- an alarm that fires before the batch commits finds nothing, keeps the
+  pending marker, and the next alarm drains after the request dies
+  post-commit (`revoke drain survives an early alarm and a lost request`);
 - a backlog of three budgets drains in three alarm runs;
 - a signed URL works until its expiry and not after.
 
@@ -781,22 +837,17 @@ shared, and no folder stops inheritance from its parent.
 - **Size bound**: in slice 1, widening operations cover 2,000 pages and 500
   folders. Narrowing operations have no bound. This is a safety bound, not
   a product limit Leo set. It can rise with new pins.
-- **Open, with the Manager (product): how does a member confirm a share or
-  move their agent started?** Options:
-  - no agent tool for it in slice 1; the member shares and moves in the app
-    (recommended: nothing undrawn is needed, and slice 1's agent surface is
-    publish and list);
-  - the agent's request becomes an ask the member answers on Open
-    Artifacts, then the server commits it;
-  - a confirm screen in the app, which needs a design first.
-- **Open, with the Manager (product): may a folder that grew past 2,000
-  pages be shared with someone new?** Options:
-  - not in slice 1 (`folder_too_large`); share a subfolder instead
-    (recommended: it keeps exact previews, and the bound can rise later);
-  - allow it with a summarized preview ("more than 2,000 pages"), binding
-    revision counters instead of the full page list. That needs another
-    security read.
-
+- **Agents and folder sharing** (the Manager's call, 2026-12-04, inside the
+  spec's "asks before sharing a folder"): slice 1 ships no agent tool that
+  shares a folder, raises a share or moves between folders; members do that
+  in the app. When the agent tool comes, the agent's request becomes an ask
+  the member answers on Open Artifacts, then the server commits. No new
+  confirm screen.
+- **Folders past the bound** (the Manager's call, 2026-12-04): slice 1
+  keeps the 2,000 page and 500 folder bound on widening writes. The
+  `folder_too_large` message says plainly to share or move a smaller
+  folder. Raising it, or a summarized preview, is #3827, with its own
+  security read.
 
 ## What later slices add (reserved here, not built in slice 1)
 
@@ -894,6 +945,16 @@ shared, and no folder stops inheritance from its parent.
     private page filed into the shared folder after the preview);
   - an agent's folder share or move waits for the member's own
     confirmation and is not done by the agent's token alone;
+  - a widening commit with a PAT or with an OAuth token, on REST and on
+    MCP, is refused with `confirm_in_app` even with a valid token;
+  - a restriction lifted, or a user added to a space with
+    `all_members_role`, between preview and commit gives `preview_stale`;
+  - a capped guest's row changed from Editor to Commenter needs a token,
+    its preview reports the comment gain, it succeeds below the bound and
+    is `folder_too_large` above it, while Editor to Viewer and removal
+    succeed above the bound with no token;
+  - a lowering racing an unshare writes nothing and answers
+    `preview_stale`, never a fresh row;
   - the fingerprint check runs inside the batch, so a change injected
     between the check and the write still rolls back;
   - an Editor of the destination who is not its Manager cannot move a
