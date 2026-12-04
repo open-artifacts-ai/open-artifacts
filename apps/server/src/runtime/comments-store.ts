@@ -33,7 +33,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, handoffs text, replaces text, withdrawn text, signoff_action text
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -161,6 +161,8 @@ export type StoredAsk = {
   confirm?: "passkey";
   /** #2381: the user id who decides when the asker named someone else; absent: the asker's own user. Taking the decision back clears it. */
   decider?: string;
+  /** #3801: why the asker named `decider`. Set once when the ask is posted; no later write changes it. */
+  chosenReason?: string;
   handoffs?: {
     from: string;
     to: string;
@@ -491,6 +493,7 @@ type AskRow = {
   answer: string | null;
   confirm: string | null;
   decider: string | null;
+  chosen_reason: string | null;
   handoffs: string | null;
   replaces: string | null;
   withdrawn: string | null;
@@ -587,6 +590,7 @@ const askOf = (r: AskRow): StoredAsk => ({
     ? { handoffs: JSON.parse(r.handoffs) as StoredAsk["handoffs"] }
     : {}),
   ...(r.decider ? { decider: r.decider } : {}),
+  ...(r.decider && r.chosen_reason ? { chosenReason: r.chosen_reason } : {}),
   ...(r.replaces ? { replaces: r.replaces } : {}),
   ...(r.withdrawn
     ? {
@@ -611,7 +615,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -883,8 +887,8 @@ export function insertExtras(
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, replaces, shape, signoff_action)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -893,6 +897,7 @@ export function insertExtras(
       JSON.stringify(x.ask.to),
       x.ask.confirm === "passkey" ? "passkey" : null,
       x.ask.decider ?? null,
+      x.ask.decider ? (x.ask.chosenReason ?? null) : null,
       x.ask.replaces ?? null,
       x.ask.shape ?? null,
       x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
@@ -1893,7 +1898,7 @@ export function askRow(
 ): { ask: StoredAsk; status: string; author: string; legacy: boolean } | null {
   const r = sql
     .exec<AskRow & { status: string; author: string }>(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,

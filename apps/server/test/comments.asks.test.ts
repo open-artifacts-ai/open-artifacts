@@ -3226,6 +3226,169 @@ describe("own words in the ask_answered notice (#2895)", () => {
   });
 });
 
+describe("why the decider was chosen (#3801)", () => {
+  const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
+  const listAsk = async (id: string, u: U | null, cid: string) => {
+    const l = (await (
+      await api(
+        app,
+        R.comments(id),
+        u?.cookie ?? null,
+        u ? {} : { headers: { "cf-connecting-ip": "198.51.100.9" } },
+      )
+    ).json()) as CommentList;
+    return l.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask;
+  };
+  const named = (reason: unknown) => ({
+    decider: { key: editor.userId, reason },
+  });
+
+  it("the asker sets it, trimmed; everyone who sees the ask reads it", async () => {
+    const s = await setup({ visibility: "public" });
+    const t = await ask(s.id, [viewer.userId], named("  Sam owns pricing.  "));
+    expect(t.comments[0]?.ask?.chosenReason).toBe("Sam owns pricing.");
+    expect(t.comments[0]?.ask?.chosenBy).toMatchObject({ id: owner.userId });
+    for (const u of [owner, editor, viewer, null])
+      expect((await listAsk(s.id, u, cidOf(t)))?.chosenReason).toBe(
+        "Sam owns pricing.",
+      );
+  });
+
+  it("an ask without a reason, or an old ask, reads without it", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [viewer.userId], {
+      decider: { key: editor.userId },
+    });
+    expect(t.comments[0]?.ask?.chosenBy).toBeDefined();
+    expect(t.comments[0]?.ask?.chosenReason).toBeUndefined();
+    // A row from before the column: null reads as absent.
+    const cid = cidOf(t);
+    await runInDurableObject(
+      runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comment_asks set chosen_reason = null where comment_id = ?",
+          cid,
+        );
+      },
+    );
+    expect((await listAsk(s.id, owner, cid))?.chosenReason).toBeUndefined();
+  });
+
+  it("is refused with no decider, with the default decider, and when malformed", async () => {
+    const s = await setup();
+    for (const extra of [
+      { decider: { key: owner.userId, reason: "me" } },
+      { decider: { key: "me", reason: "me" } },
+      named(""),
+      named("   "),
+      named("two\nlines"),
+      named("sep\u2028arated"),
+      named("tab\there"),
+      named("x".repeat(281)),
+      named(5),
+    ])
+      await expect(ask(s.id, [viewer.userId], extra)).rejects.toMatchObject({
+        code: "bad_request",
+      });
+    const ok = await ask(s.id, [viewer.userId], named("x".repeat(280)));
+    expect(ok.comments[0]?.ask?.chosenReason).toHaveLength(280);
+  });
+
+  it("only an owner or editor can post it", async () => {
+    const s = await setup();
+    await expect(
+      addThread(
+        E,
+        { id: s.id, format: "html", currentVersion: 1 } as never,
+        who(viewer),
+        view(viewer),
+        {
+          anchor: NOTE,
+          body: "q",
+          ask: {
+            question: "q",
+            options: OPTS,
+            to: [{ key: owner.userId }],
+            decider: { key: editor.userId, reason: "x" },
+          },
+        },
+        { moderator: false },
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  const stored = async (id: string, cid: string) =>
+    runInDurableObject(
+      runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) =>
+        state.storage.sql
+          .exec<{ chosen_reason: string | null }>(
+            "select chosen_reason from comment_asks where comment_id = ?",
+            cid,
+          )
+          .toArray()[0]?.chosen_reason,
+    );
+
+  it("a pick, a weigh-in, an edit, a pass and a take-back never change it", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [viewer.userId], named("Sam owns pricing."));
+    const cid = cidOf(t);
+    const was = () => listAsk(s.id, owner, cid);
+    await answer(s.id, t.id, cid, viewer, "compact");
+    expect((await was())?.chosenReason).toBe("Sam owns pricing.");
+    const edit = await api(app, R.comment(s.id, t.id, cid), owner.cookie, {
+      method: "PATCH",
+      body: { body: "edited", ask: { decider: { reason: "other" } } },
+    });
+    expect(edit.status).toBeLessThan(500);
+    expect((await was())?.chosenReason).toBe("Sam owns pricing.");
+    // A decision by the named decider keeps it too.
+    await answer(s.id, t.id, cid, editor, "wide");
+    expect((await was())?.chosenReason).toBe("Sam owns pricing.");
+    // The pick route takes no reason for the ask.
+    const rep = await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+      method: "POST",
+      body: { optionId: "wide", chosenReason: "changed" },
+    });
+    expect(rep.status).toBeLessThan(500);
+    expect((await was())?.chosenReason).toBe("Sam owns pricing.");
+    expect(await stored(s.id, cid)).toBe("Sam owns pricing.");
+  });
+
+  it("take-back drops the line with chosenBy, and a handoff keeps its own reason", async () => {
+    const s = await setup();
+    const t = await ask(s.id, [viewer.userId], named("Sam owns pricing."));
+    const cid = cidOf(t);
+    const back = await api(
+      app,
+      R.commentAskDecider(s.id, t.id, cid),
+      owner.cookie,
+      { method: "POST", body: { takeBack: true } },
+    );
+    expect(back.status).toBe(200);
+    const b = ((await back.json()) as Comment).ask;
+    expect(b?.chosenBy).toBeUndefined();
+    expect(b?.chosenReason).toBeUndefined();
+    expect(await stored(s.id, cid)).toBe("Sam owns pricing.");
+    const t2 = await ask(s.id, [viewer.userId], named("Sam owns pricing."));
+    const pass = await api(
+      app,
+      R.commentAskDecider(s.id, t2.id, cidOf(t2)),
+      editor.cookie,
+      {
+        method: "POST",
+        body: { passTo: owner.userId, reason: "Back to you", expectedMoves: 0 },
+      },
+    );
+    expect(pass.status).toBe(200);
+    const p = ((await pass.json()) as Comment).ask;
+    expect(p?.handoffs?.[0]?.reason).toBe("Back to you");
+    expect(p?.chosenReason).toBeUndefined();
+    expect(await stored(s.id, cidOf(t2))).toBe("Sam owns pricing.");
+  });
+});
+
 describe("answerDelivery: the decision notice reached the asking agent (#3797)", () => {
   const real = E;
   const rows: string[] = [];

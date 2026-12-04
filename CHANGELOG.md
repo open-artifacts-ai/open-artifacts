@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.341.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.340.0...v0.341.0) (2026-12-04)
+
+
+### Features
+
+* **chat:** gate page chat behind FEATURES=page_chat ([#3910](https://github.com/open-artifacts-ai/open-artifacts/issues/3910)) ([#3913](https://github.com/open-artifacts-ai/open-artifacts/issues/3913)) ([5626dc2](https://github.com/open-artifacts-ai/open-artifacts/commit/5626dc2ad13c797a999ce327cf100f5c24b0610d))
+* **comments:** say why the asker named a decider ([#3801](https://github.com/open-artifacts-ai/open-artifacts/issues/3801)) ([#3869](https://github.com/open-artifacts-ai/open-artifacts/issues/3869)) ([6b8f7f3](https://github.com/open-artifacts-ai/open-artifacts/commit/6b8f7f3592531fde6e0b06f3b4e3bc2f9106ff29))
+
+
+### Bug Fixes
+
+* **e2e:** fix 3796-* phone sheet selectors and chat-stopped layout race ([#3916](https://github.com/open-artifacts-ai/open-artifacts/issues/3916), [#3922](https://github.com/open-artifacts-ai/open-artifacts/issues/3922)) ([#3923](https://github.com/open-artifacts-ai/open-artifacts/issues/3923)) ([1a799bd](https://github.com/open-artifacts-ai/open-artifacts/commit/1a799bd046b4def936756b287916045733c500f3))
+
 ## [0.340.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.1...v0.340.0) (2026-12-04)
 
 

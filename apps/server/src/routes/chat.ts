@@ -12,7 +12,7 @@ import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
-import { chatOn, listChat, postChat } from "../services/chat.js";
+import { chatOn, listChat, pageChatOn, postChat } from "../services/chat.js";
 import type { AppType } from "./index.js";
 
 /** The page, the caller's level on it, and its row; chat off is a refusal here. */
@@ -21,7 +21,7 @@ export async function openChat(c: Context<AppEnv>) {
   if (!isId(id)) throw new ApiError("not_found", "Not found");
   const who = caller(c);
   const { level, artifact } = await authorize(c.env, who, id, "comments.read");
-  if (!chatOn(artifact))
+  if (!pageChatOn(c.env) || !chatOn(artifact))
     throw new ApiError("chat_off", "Chat is off for this page");
   return { id, who, level, artifact };
 }

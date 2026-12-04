@@ -2,6 +2,7 @@
 // state at 1280 and 390, light and dark. PNGs only when DESIGN_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { openAsks } from "./3804-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
@@ -180,24 +181,21 @@ for (const w of [1280, 720, 390]) {
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?${r.query}`);
-        // The panel is open on a wide page; on a phone the Comments button opens it.
-        // On a phone the visible control is "N asks for you" (there is no Comments button).
+        // The panel is open on a wide page; on a phone the Comments/asks button opens it.
         const panel = page.getByRole("complementary", { name: "Comments" });
-        if (w < 600)
-          await page.getByRole("button", { name: /asks? for you$/ }).click();
-        else if (!(await panel.isVisible()))
-          await page.getByRole("button", { name: /^Comments/ }).click();
-        // A decided ask folds to one row; open it.
+        if (w < 600 || !(await panel.isVisible())) await openAsks(page);
+        // A decided ask folds to one row; wait for either the card or its Show button.
         const folded = page.getByRole("button", {
           name: new RegExp(
             `^${r.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
           ),
         });
-        if (await folded.count()) await folded.first().click();
         const card = page
           .locator("[data-comment]")
           .filter({ has: page.getByText(r.q, { exact: true }) })
           .first();
+        await expect(card.or(folded).first()).toBeVisible();
+        if (await folded.first().isVisible()) await folded.first().click();
         await expect(card).toBeVisible();
         // The row is offered only to the decider; a recorded own-words decision never lists it.
         const rows = await card.getByText("Something else").count();
@@ -250,10 +248,7 @@ for (const w of [1280, 390]) {
     await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
     await page.goto(`/a/${ID}?${DEC}`);
     const panel = page.getByRole("complementary", { name: "Comments" });
-    if (w < 600)
-      await page.getByRole("button", { name: /asks? for you$/ }).click();
-    else if (!(await panel.isVisible()))
-      await page.getByRole("button", { name: /^Comments/ }).click();
+    if (w < 600 || !(await panel.isVisible())) await openAsks(page);
     const card = page
       .locator("[data-comment]")
       .filter({
