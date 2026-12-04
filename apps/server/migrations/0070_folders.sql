@@ -85,11 +85,31 @@ CREATE TABLE revoke_outbox (
 --> statement-breakpoint
 CREATE INDEX revoke_outbox_created ON revoke_outbox (created_at);
 --> statement-breakpoint
--- One row (id 1), bumped in the same batch by every write that decides who
--- reaches pages without a row of their own (all_members_role, Every-space
--- groups, caps). A widening write's confirm token binds it. No row is
--- inserted here: writers upsert it, and a missing row reads as 0.
-CREATE TABLE access_revision (
-  id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
-  rev INTEGER NOT NULL DEFAULT 0
-);
+-- The effect a widening write's preview computed (share-row contract,
+-- "Previews and confirmation"), stored under its token id. The commit's first
+-- statement recomputes the effect and compares it with these rows both ways.
+-- principal: a user id, 'email:<canonical address>', 'class:<key>' (people
+-- with one full input tuple, listed in confirm_effect_members) or 'anon'.
+-- resource_kind 'delivery' keys an agent-request outcome as '<sender>/<page>'.
+CREATE TABLE confirm_effects (
+  token_id TEXT NOT NULL,
+  principal TEXT NOT NULL,
+  resource_kind TEXT NOT NULL CHECK (resource_kind IN ('artifact', 'folder', 'account', 'delivery')),
+  resource_id TEXT NOT NULL,
+  before TEXT NOT NULL,
+  after TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (token_id, principal, resource_kind, resource_id)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE INDEX confirm_effects_created ON confirm_effects (created_at);
+--> statement-breakpoint
+CREATE TABLE confirm_effect_members (
+  token_id TEXT NOT NULL,
+  class_key TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (token_id, class_key, user_id)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE INDEX confirm_effect_members_created ON confirm_effect_members (created_at);

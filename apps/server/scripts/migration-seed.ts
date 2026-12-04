@@ -57,7 +57,8 @@ export const SHAPE = {
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
-  access_revision: 1, // one row
+  confirm_effects: 50, // swept 10 minutes after a preview
+  confirm_effect_members: 50,
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -841,9 +842,34 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
-  access_revision: {
-    rows: (c) => c.count("access_revision"),
-    row: (i) => (i === 0 ? { id: 1, rev: 42 } : null),
+  confirm_effects: {
+    rows: (c) => c.count("confirm_effects"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        principal: u.id,
+        resource_kind: "artifact",
+        resource_id: `art-${i}`,
+        before: "{}",
+        after: '{"view":true}',
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effect_members: {
+    rows: (c) => c.count("confirm_effect_members"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        class_key: "class:member",
+        user_id: u.id,
+        created_at: c.time(),
+      };
+    },
   },
   // #1499: a few undrained entries, as after a lost drain.
   revoke_outbox: {

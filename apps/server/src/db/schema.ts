@@ -1781,14 +1781,45 @@ export const revokeOutbox = sqliteTable(
 );
 
 /**
- * #1499: one row (id 1), bumped by every write that decides who reaches pages
- * without a row of their own; a widening write's confirm token binds it.
+ * #1499: the effect a widening write's preview computed, stored under its
+ * token id; the commit compares its recomputed effect with these rows. See
+ * migration 0070 for the principal and resource_id forms.
  */
-export const accessRevision = sqliteTable(
-  "access_revision",
+export const confirmEffects = sqliteTable(
+  "confirm_effects",
   {
-    id: integer("id").primaryKey(),
-    rev: integer("rev").notNull().default(0),
+    tokenId: text("token_id").notNull(),
+    principal: text("principal").notNull(),
+    resourceKind: text("resource_kind").notNull(),
+    resourceId: text("resource_id").notNull(),
+    before: text("before").notNull(),
+    after: text("after").notNull(),
+    createdAt: integer("created_at").notNull(),
   },
-  (t) => [check("access_revision_one_row", sql`${t.id} = 1`)],
+  (t) => [
+    // The migration declares this table WITHOUT ROWID, which Drizzle cannot express.
+    primaryKey({
+      columns: [t.tokenId, t.principal, t.resourceKind, t.resourceId],
+    }),
+    index("confirm_effects_created").on(t.createdAt),
+    check(
+      "confirm_effects_kind_check",
+      inList("resource_kind", ["artifact", "folder", "account", "delivery"]),
+    ),
+  ],
+);
+
+/** #1499: the people in each class principal of a stored effect. */
+export const confirmEffectMembers = sqliteTable(
+  "confirm_effect_members",
+  {
+    tokenId: text("token_id").notNull(),
+    classKey: text("class_key").notNull(),
+    userId: text("user_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tokenId, t.classKey, t.userId] }),
+    index("confirm_effect_members_created").on(t.createdAt),
+  ],
 );

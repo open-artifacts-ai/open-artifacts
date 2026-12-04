@@ -174,7 +174,8 @@ describe("0070 folders migration", () => {
       "folder_paths",
       "share_rows",
       "revoke_outbox",
-      "access_revision",
+      "confirm_effects",
+      "confirm_effect_members",
     ])
       expect(db.prepare(`select count(*) c from ${t}`).get()).toEqual({ c: 0 });
   });
