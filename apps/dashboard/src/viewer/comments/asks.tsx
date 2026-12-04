@@ -1662,7 +1662,7 @@ export function AskBlock({
     !answer.isPending &&
     !changing;
   // A team ask keeps its options, weigh-ins inside, above the green box (the mock's Try it); a personal ask folds them.
-  const teamOwn = ownDecided && views.length > 0;
+  const teamOwn = ownDecided && views.some((p) => optionIdOf(p) !== ownId);
   const ownBox =
     ownDecided && ask.answer ? (
       <div
@@ -1730,6 +1730,13 @@ export function AskBlock({
     o.id === decisionOpt?.id || o.id === ownId
       ? []
       : [`${letters ? `${letter(options.indexOf(o))} ` : ""}${o.label}`],
+  );
+  // Weigh-ins in own words keep their author and quote beside the written decision (#3796 review).
+  const ownWeighIns = ownDecided && (
+    <OptionWeighIns
+      views={views.filter((p) => optionIdOf(p) === ownId && textOf(p))}
+      decided
+    />
   );
   const addBlock = (
     <>
@@ -1895,6 +1902,7 @@ export function AskBlock({
           </p>
         )}
         {!teamOwn && ownBox}
+        {!teamOwn && ownWeighIns}
         <Fold on={ownDecided && !teamOwn} n={ask.options.length}>
           <ul
             ref={opts}
@@ -2163,6 +2171,7 @@ export function AskBlock({
           </ul>
         </Fold>
         {teamOwn && ownBox}
+        {teamOwn && ownWeighIns}
         {picturedDecision && (
           <p
             data-ask-not-picked=""
