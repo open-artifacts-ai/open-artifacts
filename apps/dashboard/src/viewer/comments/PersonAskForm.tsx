@@ -220,7 +220,7 @@ export function PersonAskForm({
                       ?.querySelector<HTMLInputElement>(
                         `[aria-label="Option ${options.length + 1}"]`,
                       )
-                      ?.focus(),
+                      ?.focus({ preventScroll: true }),
                   );
                 }}
               >
