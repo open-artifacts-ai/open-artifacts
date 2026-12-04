@@ -882,17 +882,35 @@ function OptionViews({
         </span>
       )}
       {bars ? (
-        <span className="flex items-center gap-2" data-option-bar="">
-          <span
-            aria-hidden="true"
-            className="h-1.5 rounded bg-[var(--oa-accent)]"
-            style={{
-              width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
-              opacity: views.length ? 1 : 0.25,
-            }}
-          />
-          <span className="font-medium text-foreground">{views.length}</span>
-        </span>
+        <>
+          <span className="flex items-center gap-2" data-option-bar="">
+            <span
+              aria-hidden="true"
+              className="h-1.5 rounded bg-[var(--oa-accent)]"
+              style={{
+                width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
+                opacity: views.length ? 1 : 0.25,
+              }}
+            />
+            <span className="font-medium text-foreground">{views.length}</span>
+          </span>
+          {views.length > 0 && (
+            // 3800: the mock's faces row under the bar: 18px faces, 4px apart, 6px below (2px of it the column gap).
+            <span
+              data-option-faces=""
+              className="mt-1 flex flex-wrap items-center gap-1 [&>*]:size-[18px] [&>*]:text-[9px]"
+            >
+              {views.map((p, i) => (
+                <AuthorFace
+                  // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+                  key={`${p.by.id ?? p.by.name}-${i}`}
+                  a={p.by}
+                  small
+                />
+              ))}
+            </span>
+          )}
+        </>
       ) : (
         views.map((p, i) => (
           <span
