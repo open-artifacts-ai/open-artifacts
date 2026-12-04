@@ -1623,7 +1623,8 @@ export function AskBlock({
               const isOwn = o.id === ownId;
               // A decided card draws no "Something else" row; an own-words decision folds its options.
               if (isOwn && decided && !ownDecided) return null;
-              const rec = ask.recommended?.optionId === o.id;
+              // The mock's decided card has no Recommended chip or why line.
+              const rec = !decided && ask.recommended?.optionId === o.id;
               const why = rec ? ask.recommended?.why : undefined;
               const whyId = why ? `${qid}-why` : undefined;
               const sel = picked === o.id;
@@ -1654,9 +1655,11 @@ export function AskBlock({
                       className={`h-auto min-h-10 ${o.picture ? "min-w-0 flex-1" : "w-full"} items-center justify-start gap-2 py-1 text-left whitespace-normal ${
                         isDecision
                           ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
-                          : sel
-                            ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                            : ""
+                          : decided
+                            ? "disabled:opacity-100"
+                            : sel
+                              ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                              : ""
                       }`}
                       disabled={
                         !canAnswer ||
