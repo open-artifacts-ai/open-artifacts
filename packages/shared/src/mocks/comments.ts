@@ -1167,11 +1167,6 @@ export function createCommentMock({
         >),
         was: { optionId: "c", at: ago(40) },
       };
-      const recorded = comment(
-        "We launch the beta with the waitlist capped at 20 a day.",
-        maya,
-      );
-      recorded.recordedAt = ago(5);
       const own = decide(
         "Which team case should we design first?",
         [
@@ -1226,7 +1221,6 @@ export function createCommentMock({
         thread(waiting),
         thread(split),
         thread(price),
-        thread(recorded),
         thread(own),
         thread(email, "resolved"),
         thread(hero),

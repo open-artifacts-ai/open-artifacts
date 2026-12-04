@@ -68,7 +68,6 @@ import {
   listThread,
   passAsk,
   reaskSplit,
-  recordComment,
   setStatus,
   setThreadAgent,
   takeBackAsk,
@@ -253,20 +252,14 @@ function personExtras(
   data: {
     body: string;
     personAsk?: PersonAsk;
-    recordDecision?: true;
     sharePeople?: string;
   },
   moderator: boolean,
-): { ask?: AskInput; recordDecision?: true } {
+): { ask?: AskInput } {
   const ask = data.personAsk;
-  if (!ask && !data.recordDecision) return {};
+  if (!ask) return {};
   requirePerson(c);
-  if (!data.body.trim() || (ask && data.recordDecision))
-    throw new ApiError(
-      "bad_request",
-      "Write a question or record a decision in your own words",
-    );
-  if (!ask) return { recordDecision: true };
+  if (!data.body.trim()) throw new ApiError("bad_request", "Write a question");
   if (!moderator)
     throw new ApiError("forbidden", "Only the owner and editors can ask");
   if (data.body.length > ASK_QUESTION_MAX)
@@ -303,10 +296,7 @@ function personExtras(
     },
   };
 }
-const EditBody = z.union([
-  z.strictObject({ body: z.string() }),
-  z.strictObject({ recordDecision: z.literal(true) }),
-]);
+const EditBody = z.strictObject({ body: z.string() });
 const ChallengeBodySchema = z.strictObject({
   optionId: z.string().regex(COMMENT_KEY_RE),
 });
@@ -753,14 +743,6 @@ export function mountComments(app: AppType): void {
     const actor = who ?? guestOf(c, viewer);
     if (!actor)
       throw new ApiError("forbidden", "Only the author can edit a comment");
-    if ("recordDecision" in raw.data) {
-      requirePerson(c);
-      if (actor.kind !== "user")
-        throw new ApiError("forbidden", "Log in to record a decision");
-      return c.json(
-        await recordComment(c.env, id, threadId, commentId, actor.id, viewer),
-      );
-    }
     const out = await editComment(
       c.env,
       id,
