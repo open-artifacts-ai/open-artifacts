@@ -112,35 +112,6 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       aria-label="Chat"
       className="oa-chat flex min-w-0 flex-col gap-4 text-sm"
     >
-      {!conversation.answering && conversation.agent !== null && (
-        <>
-          <ChatStopped
-            agent={conversation.agent}
-            owner={!!comments.chatOwner}
-            action={
-              !comments.capped &&
-              !picking && (
-                <button
-                  type="button"
-                  className="btn p"
-                  onClick={() => setPicking(true)}
-                >
-                  Pick an agent
-                </button>
-              )
-            }
-          />
-          {comments.chatOwner && !comments.capped && picking && (
-            <AgentPicker
-              id={id}
-              onSaved={() => {
-                setPicking(false);
-                void refresh();
-              }}
-            />
-          )}
-        </>
-      )}
       {!conversation.answering && conversation.agent === null && (
         <div className="flex flex-col items-start gap-2">
           <p>No agent is answering.</p>
@@ -204,6 +175,36 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           </article>
         ))}
       </div>
+      {/* #3823: after the messages, as the mock draws it. */}
+      {!conversation.answering && conversation.agent !== null && (
+        <>
+          <ChatStopped
+            agent={conversation.agent}
+            owner={!!comments.chatOwner}
+            action={
+              !comments.capped &&
+              !picking && (
+                <button
+                  type="button"
+                  className="btn p"
+                  onClick={() => setPicking(true)}
+                >
+                  Pick an agent
+                </button>
+              )
+            }
+          />
+          {comments.chatOwner && !comments.capped && picking && (
+            <AgentPicker
+              id={id}
+              onSaved={() => {
+                setPicking(false);
+                void refresh();
+              }}
+            />
+          )}
+        </>
+      )}
       {!comments.guest && !comments.outsider && !comments.capped && (
         <form
           className="flex flex-col items-start gap-2"

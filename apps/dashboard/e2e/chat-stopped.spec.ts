@@ -50,6 +50,12 @@ for (const theme of ["light", "dark"] as const) {
         line.getByRole("button", { name: "Pick an agent" }),
       ).toHaveClass(/btn p/);
       await expect(page.getByText("No agent is answering.")).toHaveCount(0);
+      // The mock draws the line after the last message, above the box.
+      const logBox = await page.getByRole("log").boundingBox();
+      const lineBox = await line.boundingBox();
+      expect(lineBox?.y ?? 0).toBeGreaterThanOrEqual(
+        (logBox?.y ?? 0) + (logBox?.height ?? 0),
+      );
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await page.screenshot({
