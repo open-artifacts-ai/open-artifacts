@@ -26,7 +26,7 @@ async function shot(card: ReturnType<Page["locator"]>, name: string) {
   await card.screenshot({ path: `${OUT}/${name}.png` });
 }
 
-for (const width of [1280, 390]) {
+for (const width of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`pictured options at ${width}px in ${theme}`, async ({ page }) => {
       await open(page, width, theme);
@@ -115,7 +115,7 @@ for (const width of [1280, 390]) {
   }
 }
 
-for (const width of [1280, 390]) {
+for (const width of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`a picture that is gone at ${width}px in ${theme}`, async ({
       page,
