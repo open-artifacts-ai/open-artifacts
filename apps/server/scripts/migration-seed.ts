@@ -57,6 +57,7 @@ export const SHAPE = {
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
+  access_revision: 1, // one row
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -839,6 +840,10 @@ export const RULES: Record<string, Rule> = {
         created_at: c.time(),
       };
     },
+  },
+  access_revision: {
+    rows: (c) => c.count("access_revision"),
+    row: (i) => (i === 0 ? { id: 1, rev: 42 } : null),
   },
   // #1499: a few undrained entries, as after a lost drain.
   revoke_outbox: {

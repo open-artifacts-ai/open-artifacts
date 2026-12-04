@@ -169,7 +169,13 @@ describe("0070 folders migration", () => {
     expect(db.prepare("select * from shares order by rowid").all()).toEqual(
       shares,
     );
-    for (const t of ["folders", "folder_paths", "share_rows", "revoke_outbox"])
+    for (const t of [
+      "folders",
+      "folder_paths",
+      "share_rows",
+      "revoke_outbox",
+      "access_revision",
+    ])
       expect(db.prepare(`select count(*) c from ${t}`).get()).toEqual({ c: 0 });
   });
 

@@ -84,3 +84,12 @@ CREATE TABLE revoke_outbox (
 );
 --> statement-breakpoint
 CREATE INDEX revoke_outbox_created ON revoke_outbox (created_at);
+--> statement-breakpoint
+-- One row (id 1), bumped in the same batch by every write that decides who
+-- reaches pages without a row of their own (all_members_role, Every-space
+-- groups, caps). A widening write's confirm token binds it. No row is
+-- inserted here: writers upsert it, and a missing row reads as 0.
+CREATE TABLE access_revision (
+  id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+  rev INTEGER NOT NULL DEFAULT 0
+);

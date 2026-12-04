@@ -1779,3 +1779,16 @@ export const revokeOutbox = sqliteTable(
     check("revoke_outbox_kind_check", inList("kind", ["user", "artifact"])),
   ],
 );
+
+/**
+ * #1499: one row (id 1), bumped by every write that decides who reaches pages
+ * without a row of their own; a widening write's confirm token binds it.
+ */
+export const accessRevision = sqliteTable(
+  "access_revision",
+  {
+    id: integer("id").primaryKey(),
+    rev: integer("rev").notNull().default(0),
+  },
+  (t) => [check("access_revision_one_row", sql`${t.id} = 1`)],
+);
