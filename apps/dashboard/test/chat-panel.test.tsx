@@ -85,6 +85,17 @@ const chatFor = (agent: string | null, answering = agent !== null) =>
         comments: false,
         chat: true,
         access: "owner",
+        // #3825: the composer shows only when the summary says this person may write.
+        can: {
+          edit: true,
+          share: true,
+          setVisibility: true,
+          delete: true,
+          transfer: true,
+          move: true,
+          dataWrite: true,
+          chat: true,
+        },
       }),
     ),
     http.get(`*${R.chat(artifact.id)}`, () =>
