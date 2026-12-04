@@ -243,6 +243,30 @@ describe("listHeld: items under the guard, words rechecked after the fetch", () 
     expect(JSON.stringify(out)).not.toContain("edited secret words");
   });
 
+  it("a restriction made after the items statement hides the request (the receiver is reloaded)", async () => {
+    const id = await held();
+    // The reader reads through the team now, not a share: a restriction ends it.
+    await E.DB.prepare("update artifacts set visibility = 'team' where id = ?")
+      .bind(id)
+      .run();
+    await E.DB.prepare("delete from shares where artifact_id = ? and email = ?")
+      .bind(id, reader.email)
+      .run();
+    expect(await mine(E, id)).toHaveLength(1);
+    const e2 = raced(E, /select i\.id, i\.request_id/, "after", async () => {
+      await E.DB.prepare("update users set restricted_manual = 1 where id = ?")
+        .bind(reader.userId)
+        .run();
+    });
+    try {
+      expect(await mine(e2, id)).toEqual([]);
+    } finally {
+      await E.DB.prepare("update users set restricted_manual = 0 where id = ?")
+        .bind(reader.userId)
+        .run();
+    }
+  });
+
   it("an edit alone (access kept) is shown: the recheck omits only what access no longer allows", async () => {
     const id = await held();
     const row = await itemRow(id);

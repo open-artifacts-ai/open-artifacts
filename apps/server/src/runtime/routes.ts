@@ -405,6 +405,7 @@ const jsonText = (text: string) =>
 const stub = (c: C, g: Gate) => runtimeStub(c.env, g.artifactId);
 
 /** Hosted billing's free-tier data caps (billing/caps.ts), before a write. */
+// page-read-ok: after-authorize the data route's gate authorized this page before the call; returns counts only, no stored data
 const freeDataCap = (
   c: C,
   g: Gate,
@@ -499,6 +500,7 @@ export function mountRuntime(app: AppType): void {
     const id = name(c.req.param("doc"), "document id");
     await freeDataCap(c, g, col, id, true);
     const body = await rawBody(c);
+    // page-read-ok: after-authorize the data write route's gate authorized this page; returns the merged document the caller just wrote
     const out = await runtimeCall(() =>
       stub(c, g).updateRaw(col, id, body, g.actor, g.outsider),
     );
@@ -550,6 +552,7 @@ export function mountRuntime(app: AppType): void {
       creator: who.user.id,
     };
     await freeDataCap(c, g, undefined, undefined, false);
+    // page-read-ok: after-authorize the data reset route's gate authorized this page; returns the reset counts only
     const out = await runtimeCall(() =>
       stub(c, g).replaceRaw(toBuffer(body), g.actor),
     );
@@ -568,6 +571,7 @@ export function mountRuntime(app: AppType): void {
       return c.text("Expected WebSocket upgrade", 426);
     const col = name(c.req.query("collection"), "collection");
     const url = `https://runtime.invalid/subscribe?collection=${encodeURIComponent(col)}`;
+    // page-read-ok: after-authorize the subscribe route's gate authorized this page before the socket upgrade
     return stub(c, g).fetch(url, {
       headers: {
         Upgrade: "websocket",

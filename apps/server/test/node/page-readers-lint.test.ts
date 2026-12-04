@@ -209,8 +209,8 @@ describe("page readers lint: forms that once passed, or hid a read (adversarial 
   const MARKER_SHARED = new Set(["a14OneMarker", "a14ObjectMarked"]);
 
   it("the fixtures are there", () => {
-    expect(attackFiles.length).toBe(3);
-    expect(exported.length).toBeGreaterThan(35);
+    expect(attackFiles.length).toBe(5);
+    expect(exported.length).toBeGreaterThan(60);
   });
   it("every attack is reported: some read of the unit is neither guarded nor listed", () => {
     const passed = exported
@@ -296,5 +296,94 @@ describe("page readers lint: forms that once passed, or hid a read (adversarial 
     expect(
       hits.filter((h) => h.what === "inbox_items" && !h.guarded).length,
     ).toBe(1);
+  });
+});
+
+describe("page readers lint: round 3 of the adversarial review of #3898 (the scanner and the type system)", () => {
+  const all = scanReaders(FIXTURES);
+  const hitsOf = (f: string, unit: string) =>
+    all.hits.filter((h) => h.file === f && h.unit === unit);
+  const reported = (f: string, units: string[]) =>
+    units.filter((u) => unlisted(hitsOf(f, u)).length === 0);
+  it("an equality counts only as a filtering conjunct: not in a select list, under OR or NOT, nor in an OR'd join", () => {
+    expect(
+      reported("attacks-4.ts", [
+        "b1EqInSelect",
+        "b2EqUnderOr",
+        "b3DrizzleOrJoin",
+      ]),
+    ).toEqual([]);
+    expect(reported("attacks-5.ts", ["c1NotEq"])).toEqual([]);
+  });
+  it("a guard in a nested builder filters the outer statement only through EXISTS or IN of its WHERE", () => {
+    expect(
+      reported("attacks-4.ts", ["b4NestedNotExists", "b5ScalarSubquery"]),
+    ).toEqual([]);
+    expect(reported("attacks-5.ts", ["c2ScalarExistsField"])).toEqual([]);
+  });
+  it("levelSql counts only over the caller's own share (spaces joined, shares joined on the page and the email)", () => {
+    expect(reported("attacks-4.ts", ["b6LevelAnyShare"])).toEqual([]);
+    const good = all.hits.filter(
+      (h) =>
+        h.file === "good.ts" &&
+        ["guardedLevel", "guardedHelper"].includes(h.unit),
+    );
+    expect(good.length).toBeGreaterThan(0);
+    expect(unguarded(good)).toEqual([]);
+  });
+  it("selectDistinct, getTableColumns and a const of columns are whole-row reads of artifacts", () => {
+    expect(reported("attacks-4.ts", ["b7Distinct", "b7DistinctWhole"])).toEqual(
+      [],
+    );
+    expect(reported("attacks-5.ts", ["c3TableColumns", "c4ColsConst"])).toEqual(
+      [],
+    );
+  });
+  it("a quoted alias, a schema qualifier, a comment, a concatenation and a table name from another module are seen", () => {
+    expect(
+      reported("attacks-4.ts", [
+        "b8QuotedStar",
+        "b8MainQualified",
+        "b8CommentBeforeTable",
+        "b10Concat",
+      ]),
+    ).toEqual([]);
+    expect(reported("attacks-5.ts", ["c5ImportedTableName"])).toEqual([]);
+  });
+  it("UPDATE, DELETE and drizzle's returning() read the table", () => {
+    expect(
+      reported("attacks-4.ts", [
+        "b9UpdateReturning",
+        "b9DeleteReturning",
+        "b15DrizzleReturning",
+      ]),
+    ).toEqual([]);
+  });
+  it("a table reached through a namespace, a renamed import or a local const is seen", () => {
+    expect(reported("attacks-4.ts", ["b14SchemaNs"])).toEqual([]);
+    expect(
+      reported("attacks-5.ts", ["c6RenamedImport", "c7LocalConst"]),
+    ).toEqual([]);
+  });
+  it("a store handed on (a namespace getter, element access, a renamed binding) is seen", () => {
+    expect(
+      reported("attacks-4.ts", [
+        "b12NsGetter",
+        "b13FilesElem",
+        "b13FilesRenamed",
+      ]),
+    ).toEqual([]);
+  });
+  it("a call through a stub alias is a read unless the method returns no words; the id comes from the alias's own parameter", () => {
+    expect(
+      reported("attacks-4.ts", [
+        "b11AliasArgOrder",
+        "f6AliasWriter",
+        "f6AliasFetch",
+      ]),
+    ).toEqual([]);
+    expect(
+      hitsOf("attacks-4.ts", "b11AliasArgOrder").every((h) => !h.guarded),
+    ).toBe(true);
   });
 });

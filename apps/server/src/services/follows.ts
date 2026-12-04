@@ -501,6 +501,7 @@ export async function inBackground(
  * one's time, when one is still held (the new notice replaces it); else the
  * end of the window. Null when the follow is gone.
  */
+// page-read-ok: own-rows claims the caller's own follow slot; returns only a timestamp, no page words
 const SLOT = `update follows set last_notice_at = case
     when last_notice_at is null or last_notice_at <= ?5 - ?6 then ?5
     when last_notice_at > ?5 then last_notice_at

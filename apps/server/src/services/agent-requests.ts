@@ -1010,9 +1010,13 @@ export async function listHeld(
   // now, in one D1 guard read after every fetch, and release a request only
   // for a page the receiver can still open; otherwise omit it whole. The title
   // is the one this read returns.
+  // The receiver is reloaded here: a restriction or a demotion made during the
+  // fetches is seen, not only a change of the page.
+  const meNow = await getUser(env, receiverId);
+  if (!meNow) return { requests: [] };
   const open = await readableTitles(
     env,
-    caller,
+    callerOf(meNow),
     out.map((r) => r.artifact.id),
   );
   return {
@@ -1222,6 +1226,7 @@ export async function allow(
       result.waiting++;
       continue;
     }
+    // page-read-ok: writer the receiver's allow, after receiverCanOpen; the held words are hash-bound to what the guarded listHeld showed
     const rel = await call(() =>
       stub(env, req.artifact_id).commentsRelease({
         threadId: row.thread_id,

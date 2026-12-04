@@ -91,9 +91,11 @@ const DRIZZLE = [
   "legacyViewerComments",
 ];
 
-// A table after FROM, JOIN or a comma (a comma join), bare, quoted or `${table}`.
+// An optional `<schema>.` before a table name: `main.inbox_items`.
+const QUAL = '(?:["`\\[]?\\w+["`\\]]?\\s*\\.\\s*)?';
+// A table after FROM, JOIN or a comma, bare, quoted, schema-qualified or `${table}`.
 const RAW_TABLE = new RegExp(
-  `(?:\\b(?:from|join)\\s+|,\\s*)(?:\\$\\{\\s*)?["\`\\[]?(${[...TABLES, ...DRIZZLE].join("|")})\\b`,
+  `(?:\\b(?:from|join)\\s+${QUAL}|,\\s*)(?:\\$\\{\\s*)?["\`\\[]?(${[...TABLES, ...DRIZZLE].join("|")})\\b`,
   "gi",
 );
 // A table name the scan cannot read: FROM / JOIN / a comma, then a substitution.
@@ -103,7 +105,7 @@ const RAW_DYNAMIC_TABLE = new RegExp(
 );
 const PROTECTED = "title|description|thumbnail_version|has_thumbnail";
 // A literal that reads artifacts and names the words a page carries.
-const ART_SRC = '(?:\\b(?:from|join)\\s+|,\\s*)["`\\[]?artifacts\\b';
+const ART_SRC = `(?:\\b(?:from|join)\\s+${QUAL}|,\\s*)["\`\\[]?artifacts\\b`;
 const RAW_ARTIFACT_WORDS = new RegExp(
   `${ART_SRC}[\\s\\S]*\\b(?:${PROTECTED})\\b|\\b(?:${PROTECTED})\\b[\\s\\S]*${ART_SRC}`,
   "i",
@@ -117,6 +119,9 @@ const DRIZZLE_JOIN = new Set([
   "fullJoin",
 ]);
 
+/** The builder methods that start a select. */
+const SELECTS = new Set(["select", "selectDistinct", "selectDistinctOn"]);
+
 const GUARD_NAMES = new Set([
   "pageCanSql",
   "pageCanQuery",
@@ -129,22 +134,37 @@ const GUARD_NAMES = new Set([
 const GUARD =
   /\b(?:pageCanSql|pageCanQuery|levelSql|listFilterSql|readsSharesSql|publicServableSql|publicServableRaw)\s*\(|\bpublicServable(?:Sql|Raw)\b/;
 
+/** The env bindings that reach a page's stores. */
+const PAGE_STORES = new Set(["FILES", "ARTIFACT_RUNTIME", "DOC_ROOM"]);
+
 /** Store reads: DO threads, the doc room, R2 files. */
 const STORE_READ =
   /\.comments(?:List|GetWithLatest|Get|Participants|OpenMentions|TargetStates|ReplyTargets|TypedFirsts|HeldTargets|HeldCanon|HeldScan|AskAuthors|Status)\s*\(|\.markdown\s*\(/;
 
-/** Methods of the page's runtime stub that return data (comments* reads are in STORE_READ). */
-const DO_DATA_READ = new Set([
-  "get",
-  "list",
-  "listBudgeted",
-  "query",
-  "count",
-  "storageGet",
-  "storageEntry",
-  "storageList",
-  "backfillWords",
-  "commentsEmailClaim",
+/**
+ * Methods of the page's runtime stub that return nothing, a flag or a count of
+ * the caller's own writing: a call through an accessor alias to any other
+ * method is a read of the page's store (a write that hands back a stored
+ * comment or thread releases words as much as a read does).
+ */
+const DO_NO_WORDS = new Set([
+  "commentsHeldRetryArm",
+  "commentsTake",
+  "commentsUnhold",
+  "commentsParticipantSet",
+  "commentsTargetsWithdraw",
+  "commentsFinishHeld",
+  "commentsThreadReplyRefund",
+  "commentsTargetSettle",
+  "commentsImport",
+  "setRaw",
+  "delete",
+  "storageSetRaw",
+  "storageDelete",
+  "commentsDelete",
+  "scheduleIndex",
+  "closeSockets",
+  "destroy",
 ]);
 
 export const CLASSES = [
@@ -474,6 +494,8 @@ function guardHelperOf(
 type Where = "filter" | "redact" | "other";
 
 type Frame = {
+  /** The first keyword of the group (`select` for a subquery). */
+  first?: string;
   clause: string | null;
   join: string;
   or: boolean;
@@ -538,6 +560,8 @@ function clauseBefore(
   text: string,
   after = "",
   levelCall = false,
+  /** A scalar subquery in a select list is reached as well (an equality that correlates it to the row). */
+  scalarOk = false,
 ): Where | null {
   const t = cleanSql(text, true);
   if (t === null) return "other";
@@ -567,6 +591,7 @@ function clauseBefore(
     } else if (m[3] === "or") top.or = true;
     else if (m[3] === "union") top.clause = "union";
     else {
+      top.first ??= m[3];
       top.clause = m[3] ?? null;
       top.or = false;
     }
@@ -597,6 +622,7 @@ function clauseBefore(
     const parent = stack[i - 1] as Frame;
     // A group that opened a select (subquery) is reached through EXISTS or IN.
     if (!OPENER_OK.test(f.opener)) return "other";
+    if (scalarOk && f.first === "select" && f.opener === "") continue;
     const pe = eff(i - 1);
     if (!removes(pe) || parent.or) return "other";
     if (f.clause === "select" && !/^(?:exists|in)$/.test(f.opener))
@@ -659,9 +685,22 @@ const NEGATING = new Set([
   "isNotNull",
 ]);
 
-/** Where a guard occurrence sits, climbing from it to `root`. */
+/** Calls that carry a conjunct on up to a WHERE: AND, and the tests EXISTS and IN. */
+const CARRIERS = new Set(["and", "exists", "inArray"]);
+
+/**
+ * Where a guard occurrence sits, climbing from it to `root`. The climb checks
+ * every level up to the root, not only the first clause it finds: a guard in
+ * a nested builder's `.where` filters the outer statement only when that
+ * builder is a direct `exists()` / `inArray()` argument of the outer WHERE's
+ * conjuncts; under `not exists ${...}` in sql``, in a select field, a join or
+ * a FROM, it filters nothing.
+ */
 function whereIs(occ: ts.Node, root: ts.Node, src: ts.SourceFile): Where {
   let found: Where | null = null;
+  // The WHERE was found at a builder method (`.where`, an inner join): the
+  // levels above it are checked. A clause of a raw SQL text is its own statement.
+  let byMethod = false;
   let via = VIA.get(occ);
   // Where the occurrence stands for the arguments below: itself, or the use of its array.
   let ref: ts.Node = occ;
@@ -677,35 +716,71 @@ function whereIs(occ: ts.Node, root: ts.Node, src: ts.SourceFile): Where {
       if (NEGATING.has(p.expression.text)) return "other";
       // Before the WHERE: only `and(...)` may sit between the guard and it.
       if (found === null && p.expression.text !== "and") return "other";
+      // After it, a nested builder is reached only through EXISTS, IN and AND.
+      if (byMethod && !CARRIERS.has(p.expression.text)) return "other";
     }
     if (found === null && ts.isBinaryExpression(p)) return "other";
-    if (found === null && ts.isTemplateExpression(p)) {
-      const { before, after } = textAround(p, occ, src);
-      const levelCall =
-        ts.isCallExpression(occ) &&
-        ts.isIdentifier(occ.expression) &&
-        occ.expression.text === "levelSql";
-      const w = clauseBefore(before, after, levelCall);
-      if (w) found = w;
-      else if (!fragmentOk(before, after, levelCall)) return "other";
-    }
+    // A select field (`{ ok: <builder> }`) releases the value, it removes no row.
     if (
-      found === null &&
-      ts.isCallExpression(p) &&
-      ts.isPropertyAccessExpression(p.expression)
-    ) {
+      byMethod &&
+      (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p))
+    )
+      return "other";
+    if (ts.isTemplateExpression(p)) {
+      const { before, after } = textAround(p, occ, src);
+      if (found === null) {
+        const levelCall =
+          ts.isCallExpression(occ) &&
+          ts.isIdentifier(occ.expression) &&
+          occ.expression.text === "levelSql";
+        const w = clauseBefore(before, after, levelCall);
+        if (w) found = w;
+        else if (!fragmentOk(before, after, levelCall)) return "other";
+      } else if (byMethod && !nestedOk(before, after)) return "other";
+    }
+    if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression)) {
       const name = p.expression.name.text;
       const at = p.arguments.findIndex(
         (a) =>
           ref.getStart(src) >= a.getStart(src) && ref.getEnd() <= a.getEnd(),
       );
-      if (at >= 0 && (name === "where" || name === "having")) found = "filter";
-      // Only an INNER join's ON removes the row; the others keep the left one.
-      else if (at >= 1 && name === "innerJoin") found = "filter";
+      if (found === null) {
+        if (at >= 0 && (name === "where" || name === "having")) {
+          found = "filter";
+          byMethod = true;
+          // Only an INNER join's ON removes the row; the others keep the left one.
+        } else if (at >= 1 && name === "innerJoin") {
+          found = "filter";
+          byMethod = true;
+        }
+      } else if (
+        byMethod &&
+        at >= 0 &&
+        !(
+          name === "where" ||
+          name === "having" ||
+          (name === "innerJoin" && at >= 1)
+        )
+      )
+        // Above a found WHERE, an argument of any other method (select, from,
+        // a join's table, orderBy) is no filter of the outer statement.
+        return "other";
     }
     if (p === root) break;
+    ref = p;
   }
   return found ?? "other";
+}
+
+/** A template that holds a nested builder above its WHERE: the builder is one conjunct, or the operand of a plain EXISTS / IN. */
+function nestedOk(before: string, after: string): boolean {
+  const t = cleanSql(before, true);
+  if (t === null) return false;
+  const tt = t.trimEnd();
+  if (/\bnot\s+(?:exists|in)$/.test(tt) || /\bnot\s*\($/.test(tt)) return false;
+  if (tt === "" || /(?:\band|\(|\bwhere|\bexists|\bin)$/.test(tt))
+    return !tailBad(after);
+  return false;
 }
 
 /**
@@ -791,7 +866,7 @@ function selectLists(text: string): string[] {
   return out;
 }
 
-const WILDCARD_ITEM = /^\s*(?:\w+\.)?\*\s*$/;
+const WILDCARD_ITEM = /^\s*(?:["`[]?\w+["`\]]?\s*\.\s*)?\*\s*$/;
 const isWildcardList = (list: string) =>
   splitList(list.replace(/\b\w+\s*\(\s*\*\s*\)/g, "0")).some((i) =>
     WILDCARD_ITEM.test(i),
@@ -1014,17 +1089,20 @@ function isAuthorizedTarget(n: ts.Node, scope: ProofScope): boolean {
 /** The expression a store read names its page (or file) by, if it is spelled in the call. */
 function storeTarget(
   call: ts.CallExpression,
-  stubs: ReadonlySet<string>,
+  stubs: ReadonlyMap<string, number>,
 ): ts.Node | null {
   const callee = call.expression.getText();
   if (/\bFILES\s*\.\s*(?:get|head|list)$/.test(callee))
     return call.arguments[0] ?? null;
-  const direct = (f: ts.Expression): ts.Node | null | undefined => {
-    if (ts.isIdentifier(f) && (f.text === "runtimeStub" || stubs.has(f.text)))
-      return null; // taken from arguments[1] by the caller
-    return undefined;
+  // The argument an accessor takes the page id from: runtimeStub's second, or
+  // the alias's own parameter that flows into runtimeStub's id.
+  const idArg = (f: ts.Expression): number | undefined => {
+    if (!ts.isIdentifier(f)) return undefined;
+    if (f.text === "runtimeStub") return 1;
+    return stubs.get(f.text);
   };
-  if (direct(call.expression) !== undefined) return call.arguments[1] ?? null;
+  const at = idArg(call.expression);
+  if (at !== undefined) return call.arguments[at] ?? null;
   if (
     ts.isPropertyAccessExpression(call.expression) &&
     (call.expression.name.text === "idFromName" ||
@@ -1036,7 +1114,8 @@ function storeTarget(
     if (found) return;
     if (ts.isCallExpression(x)) {
       const f = x.expression;
-      if (direct(f) !== undefined) found = x.arguments[1] ?? null;
+      const i = idArg(f);
+      if (i !== undefined) found = x.arguments[i] ?? null;
       else if (
         ts.isPropertyAccessExpression(f) &&
         (f.name.text === "idFromName" || f.name.text === "getByName")
@@ -1090,6 +1169,12 @@ type Binding = {
   eqs: [string, string, string, string][];
   /** The sources whose rows the statement releases (not those only tested in an EXISTS or an IN subquery). */
   required: Set<string>;
+  /**
+   * levelSql and readsSharesSql read the statement's own `spaces` and
+   * `shares`: true when `spaces` is joined on the page's space and `shares` on
+   * the page AND the caller's email (a share of anyone else lifts the level).
+   */
+  levels: boolean;
 };
 
 /** The text without the groups that only test rows: `exists (...)`, `not exists (...)`, `in (select ...)`. */
@@ -1159,6 +1244,13 @@ function bound(call: ts.CallExpression | null, binding: Binding): boolean {
     const n = call.expression.text;
     if (n === "pageCanQuery" || n === "pageCanSql") return false;
   }
+  // levelSql and readsSharesSql are right only over the caller's own share.
+  const level =
+    call && ts.isIdentifier(call.expression)
+      ? call.expression.text === "levelSql" ||
+        call.expression.text === "readsSharesSql"
+      : false;
+  if (level && !binding.levels) return false;
   // levelSql, listFilterSql, publicServable: the statement's own artifacts.
   return [...sources.entries()].some(
     ([alias, table]) => table === "artifacts" && everyConnectedTo(alias),
@@ -1189,6 +1281,23 @@ function requiredOf(
   return out;
 }
 
+/** Raw SQL: `spaces` joined on the page's space and `shares` on the page and the caller's email (unaliased: levelSql names the tables). */
+function rawLevels(t: string): boolean {
+  const spaces =
+    /\bjoin\s+spaces\s+on\s+(?:spaces\.id\s*=\s*artifacts\.space_id|artifacts\.space_id\s*=\s*spaces\.id)\b/.test(
+      t,
+    );
+  const on =
+    /\bjoin\s+shares\s+on\b([\s\S]*?)(?=\b(?:left|inner|right|full|cross)\s+join\b|\bjoin\b|\bwhere\b|\bgroup\s+by\b|\border\s+by\b|\blimit\b|$)/.exec(
+      t,
+    )?.[1] ?? "";
+  const shares =
+    /\bshares\.artifact_id\s*=\s*artifacts\.id\b|\bartifacts\.id\s*=\s*shares\.artifact_id\b/.test(
+      on,
+    ) && /\bshares\.email\s*=/.test(on);
+  return spaces && shares;
+}
+
 /** Raw SQL: alias -> table of every page-linked source, and the key equalities. */
 function rawBinding(text: string): Binding {
   // A drizzle column inside sql`...` (`${artifacts.id}`) is an alias.column.
@@ -1205,21 +1314,43 @@ function rawBinding(text: string): Binding {
     const al = (m[2] ?? "").toLowerCase();
     sources.set(al && !NOT_ALIAS.has(al) ? al : table, table);
   }
+  // An equality ties two sources to one page only where it filters rows: a
+  // conjunct of the WHERE or of an INNER join's ON, never in a select list,
+  // an ORDER BY, under OR or NOT (the same position test as the guard's).
   const eqs: Binding["eqs"] = [];
+  const conjunct = (m: RegExpMatchArray): boolean =>
+    clauseBefore(
+      t.slice(0, m.index),
+      t.slice((m.index ?? 0) + m[0].length),
+      false,
+      true,
+    ) === "filter";
   for (const m of t.matchAll(/\b(\w+)\.(\w+)\s*=\s*(\w+)\.(\w+)\b/g))
-    eqs.push(m.slice(1, 5) as Binding["eqs"][number]);
+    if (conjunct(m)) eqs.push(m.slice(1, 5) as Binding["eqs"][number]);
   for (const m of t.matchAll(
     /\b(\w+)\.(\w+)\s+in\s*\(\s*select\s+(?:distinct\s+)?(\w+)\.(\w+)\b/g,
   ))
-    eqs.push(m.slice(1, 5) as Binding["eqs"][number]);
-  return { sources, eqs, required: requiredOf(text, sources) };
+    if (conjunct(m)) eqs.push(m.slice(1, 5) as Binding["eqs"][number]);
+  return {
+    sources,
+    eqs,
+    required: requiredOf(text, sources),
+    levels: rawLevels(t),
+  };
 }
 
-/** drizzle: identifier -> table of every page-linked source of the chain, and its key equalities. */
+/**
+ * drizzle: identifier -> table of every page-linked source of the chain, and
+ * its key equalities. An `eq` or `inArray` counts only as a filtering conjunct
+ * (whereIs: a direct conjunct of a WHERE or an INNER join's ON, never under
+ * OR or NOT, nor in a select field or an ORDER BY).
+ */
 function drizzleBinding(
-  text: string,
+  stmt: ts.Node,
+  src: ts.SourceFile,
   aliases: ReadonlyMap<string, string>,
 ): Binding {
+  const text = stmt.getText(src);
   const sources = new Map<string, string>();
   const base = (n: string) => aliases.get(n) ?? n;
   const linked = (n: string) =>
@@ -1230,23 +1361,68 @@ function drizzleBinding(
     if (linked(m[1] as string))
       sources.set((m[1] as string).toLowerCase(), base(m[1] as string));
   const eqs: Binding["eqs"] = [];
-  const low = (m: RegExpMatchArray) =>
-    m.slice(1, 5).map((x) => x.toLowerCase()) as Binding["eqs"][number];
-  for (const m of text.matchAll(
-    /\beq\(\s*(\w+)\.(\w+)\s*,\s*(\w+)\.(\w+)\s*\)/g,
-  ))
-    eqs.push(low(m));
-  for (const m of text.matchAll(
-    /\binArray\(\s*(\w+)\.(\w+)\s*,[\s\S]{0,400}?\.select\(\s*\{\s*\w+\s*:\s*(\w+)\.(\w+)/g,
-  ))
-    eqs.push(low(m));
+  const col = (x: ts.Node | undefined): [string, string] | null =>
+    x && ts.isPropertyAccessExpression(x) && ts.isIdentifier(x.expression)
+      ? [x.expression.text.toLowerCase(), x.name.text.toLowerCase()]
+      : null;
+  const walk = (n: ts.Node): void => {
+    if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      whereIs(n, stmt, src) === "filter"
+    ) {
+      if (n.expression.text === "eq") {
+        const a = col(n.arguments[0]);
+        const b = col(n.arguments[1]);
+        if (a && b) eqs.push([a[0], a[1], b[0], b[1]]);
+      } else if (n.expression.text === "inArray") {
+        const a = col(n.arguments[0]);
+        const m = /\.select\(\s*\{\s*\w+\s*:\s*(\w+)\.(\w+)/.exec(
+          n.arguments[1]?.getText(src) ?? "",
+        );
+        if (a && m)
+          eqs.push([
+            a[0],
+            a[1],
+            (m[1] as string).toLowerCase(),
+            (m[2] as string).toLowerCase(),
+          ]);
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(stmt);
   const required = new Set<string>();
   for (const m of withoutTests(text).matchAll(
     /\.(?:from|leftJoin|innerJoin|rightJoin|fullJoin)\(\s*(\w+)/g,
   ))
     if (sources.has((m[1] as string).toLowerCase()))
       required.add((m[1] as string).toLowerCase());
-  return { sources, eqs, required };
+  // The level joins: `.leftJoin(spaces, <on the page's space>)` and
+  // `.leftJoin(shares, <on the page and the caller's email>)`.
+  let spaceJoin = false;
+  let shareJoin = false;
+  const joins = (n: ts.Node): void => {
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      /^(?:left|inner)Join$/.test(n.expression.name.text)
+    ) {
+      const [t0, on] = n.arguments;
+      const o = on?.getText(src) ?? "";
+      if (t0?.getText(src) === "spaces")
+        spaceJoin ||=
+          /\bspaces\.id\b/.test(o) && /\bartifacts\.spaceId\b/.test(o);
+      if (t0?.getText(src) === "shares")
+        shareJoin ||=
+          /\bshares\.artifactId\b/.test(o) &&
+          /\bartifacts\.id\b/.test(o) &&
+          /\bshares\.email\b/.test(o);
+    }
+    ts.forEachChild(n, joins);
+  };
+  joins(stmt);
+  return { sources, eqs, required, levels: spaceJoin && shareJoin };
 }
 
 export function scanReaders(root: string): Scan {
@@ -1318,8 +1494,9 @@ export function scanReaders(root: string): Scan {
     const baseOf = (n: string) => aliases.get(n) ?? n;
     const isDrizzleLinked = (n: string) => DRIZZLE.includes(baseOf(n));
     const isArtifactsId = (n: string) => baseOf(n) === "artifacts";
-    // Accessor functions: `const stub = (env, id) => runtimeStub(env, id)`.
-    const stubAliases = new Set<string>();
+    // Accessor functions: `const stub = (env, id) => runtimeStub(env, id)`,
+    // with the index of the parameter that flows into runtimeStub's id.
+    const stubAliases = new Map<string, number>();
     const collectStubs = (n: ts.Node): void => {
       if (
         ts.isVariableDeclaration(n) &&
@@ -1335,8 +1512,16 @@ export function scanReaders(root: string): Scan {
           ts.isCallExpression(e) &&
           ts.isIdentifier(e.expression) &&
           e.expression.text === "runtimeStub"
-        )
-          stubAliases.add(n.name.text);
+        ) {
+          const idArg = e.arguments[1];
+          const i =
+            idArg && ts.isIdentifier(idArg)
+              ? n.initializer.parameters.findIndex(
+                  (q) => ts.isIdentifier(q.name) && q.name.text === idArg.text,
+                )
+              : -1;
+          stubAliases.set(n.name.text, i >= 0 ? i : 1);
+        }
       }
       ts.forEachChild(n, collectStubs);
     };
@@ -1456,8 +1641,10 @@ export function scanReaders(root: string): Scan {
         sources: new Map(),
         eqs: [],
         required: new Set(),
+        levels: false,
       };
       const add = (b: Binding) => {
+        out.levels ||= b.levels;
         for (const [k, v] of b.sources) out.sources.set(k, v);
         out.eqs.push(...b.eqs);
         for (const r of b.required) out.required.add(r);
@@ -1468,7 +1655,7 @@ export function scanReaders(root: string): Scan {
         else ts.forEachChild(x, walk);
       };
       walk(stmt);
-      add(drizzleBinding(stmt.getText(src), aliases));
+      add(drizzleBinding(stmt, src, aliases));
       return out;
     };
     const drizzleOk = (stmt: ts.Node, sel: ts.CallExpression): boolean => {
@@ -1488,16 +1675,114 @@ export function scanReaders(root: string): Scan {
     const PAGE_NAMED = new RegExp(
       `\\b(?:${TABLES.filter((x) => x.includes("_")).join("|")})\\b`,
     );
+    /** `from ${NAME}` where NAME is imported from a module that is not the schema: a table name the scan cannot read. */
+    const importedTableName = (n: ts.Node): boolean => {
+      if (!ts.isTemplateExpression(n)) return false;
+      let before = n.head.text;
+      for (const span of n.templateSpans) {
+        const e = span.expression;
+        if (/\b(?:from|join)\s+$/i.test(before) && ts.isIdentifier(e)) {
+          const d = resolveDecl(e);
+          if (
+            d &&
+            ts.isImportDeclaration(d) &&
+            ts.isStringLiteral(d.moduleSpecifier) &&
+            !/\bschema\b/.test(d.moduleSpecifier.text)
+          )
+            return true;
+        }
+        before = span.literal.text;
+      }
+      return false;
+    };
     const unitMentionsPageTable = (n: ts.Node): boolean => {
       let f: ts.Node = n;
       while (f.parent && !isFn(f)) f = f.parent;
       return PAGE_NAMED.test(f.getText(src));
     };
 
+    /** A `+` chain of string literals (and substitution-free templates), at its root: its joined text; else null. */
+    const concatOf = (n: ts.Node): string | null => {
+      if (
+        !ts.isBinaryExpression(n) ||
+        n.operatorToken.kind !== ts.SyntaxKind.PlusToken ||
+        (ts.isBinaryExpression(n.parent) &&
+          n.parent.operatorToken.kind === ts.SyntaxKind.PlusToken)
+      )
+        return null;
+      const parts: string[] = [];
+      const leaves = (x: ts.Node): boolean => {
+        if (ts.isParenthesizedExpression(x)) return leaves(x.expression);
+        if (
+          ts.isBinaryExpression(x) &&
+          x.operatorToken.kind === ts.SyntaxKind.PlusToken
+        )
+          return leaves(x.left) && leaves(x.right);
+        if (isStringy(x)) {
+          parts.push(x.getText(src).replace(/^[`'"]|[`'"]$/g, ""));
+          return true;
+        }
+        // A non-literal piece stands as a substitution.
+        parts.push("${?}");
+        return true;
+      };
+      return leaves(n) && parts.length > 1 ? parts.join("") : null;
+    };
+    /** A literal that is one piece of a `+` chain: the chain's root reads it. */
+    const inConcat = (n: ts.Node): boolean => {
+      let p: ts.Node = n.parent;
+      while (ts.isParenthesizedExpression(p)) p = p.parent;
+      return (
+        ts.isBinaryExpression(p) &&
+        p.operatorToken.kind === ts.SyntaxKind.PlusToken
+      );
+    };
+
+    /**
+     * The page-linked table an expression names, through an import rename
+     * (`import { inboxItems as items2 }`), a namespace member (`schema.inboxItems`)
+     * and a local const (`const T = chatMessages`); its base name, or null.
+     */
+    const linkedTable = (e: ts.Node, depth = 0): string | null => {
+      if (depth > 6) return null;
+      const x = strip(e);
+      const named = (n: string) =>
+        n === "artifacts" || DRIZZLE.includes(n) ? n : null;
+      if (ts.isPropertyAccessExpression(x)) return named(x.name.text);
+      if (!ts.isIdentifier(x)) return null;
+      const base = aliases.get(x.text) ?? x.text;
+      const direct = named(base);
+      const d = resolveDecl(x);
+      if (!d) return direct;
+      if (ts.isImportDeclaration(d)) {
+        const nb = d.importClause?.namedBindings;
+        if (nb && ts.isNamedImports(nb)) {
+          const el = nb.elements.find((y) => y.name.text === x.text);
+          if (el) return named(el.propertyName?.text ?? el.name.text);
+        }
+        return direct;
+      }
+      if (
+        ts.isVariableDeclaration(d) &&
+        ts.isIdentifier(d.name) &&
+        d.initializer &&
+        ts.isVariableDeclarationList(d.parent) &&
+        d.parent.flags & ts.NodeFlags.Const
+      )
+        return direct ?? linkedTable(d.initializer, depth + 1);
+      return direct;
+    };
+
     const visit = (n: ts.Node): void => {
       // 1. SQL text: a string or template that reads a page-linked table.
-      if (isStringy(n) && !isStringy(n.parent)) {
-        let t = n.getText(src);
+      // A chain of literals joined by `+` is one text (read as a whole, at the
+      // chain's root); its pieces alone name no table.
+      const concatRoot = concatOf(n);
+      if (
+        (isStringy(n) && !isStringy(n.parent) && !inConcat(n)) ||
+        concatRoot
+      ) {
+        let t = concatRoot ?? n.getText(src);
         // A table named by a constant: `from ${T}` with const T = "inbox_items".
         if (ts.isTemplateExpression(n))
           for (const span of n.templateSpans) {
@@ -1519,26 +1804,46 @@ export function scanReaders(root: string): Scan {
                 `$1${v}`,
               );
           }
-        t = t.replace(/delete\s+from\s+(?:\w+|\$\{[^}]*\})/gi, "");
+        // A comment between the words hides nothing from SQLite.
+        t = t.replace(/\/\*[\s\S]*?\*\//g, " ");
+        // UPDATE / INSERT / DELETE ... RETURNING hands back the row's columns:
+        // a read of the table. Without RETURNING a write reads nothing.
+        const returning = /\breturning\b([\s\S]*)$/i.exec(t)?.[1];
+        let tables = t;
+        if (returning !== undefined)
+          tables = t
+            .replace(/\bupdate\s+(?:or\s+\w+\s+)?/gi, "from ")
+            .replace(/\binsert\s+(?:or\s+\w+\s+)?into\s+/gi, "from ")
+            .replace(/\bdelete\s+from\s+/gi, "from ");
+        else t = t.replace(/delete\s+from\s+(?:\w+|\$\{[^}]*\})/gi, "");
+        if (returning === undefined) tables = t;
         RAW_TABLE.lastIndex = 0;
-        const m = RAW_TABLE.exec(t);
+        const m = RAW_TABLE.exec(tables);
         const wild = selectLists(t).some(isWildcardList);
-        if (m?.[1]) push(n, "sql", m[1], guardedSql(statementOf(n), n, wild));
+        const at = n;
+        if (m?.[1]) push(at, "sql", m[1], guardedSql(statementOf(n), n, wild));
         else if (
           RAW_DYNAMIC_TABLE.test(t) &&
           /\b(?:select|insert|update|delete)\b/i.test(t) &&
-          unitMentionsPageTable(n)
+          (unitMentionsPageTable(n) || importedTableName(n))
         )
-          push(n, "sql", "${table}", false);
+          // `from ${x}` where x is not a const string the scan can read.
+          push(at, "sql", "${table}", false);
+        else if (
+          returning !== undefined &&
+          /\b(?:update|insert\s+into|delete\s+from)\s+artifacts\b/i.test(t) &&
+          new RegExp(`\\b(?:${PROTECTED})\\b|\\*`, "i").test(returning)
+        )
+          push(at, "sql", "artifacts.title", false);
         else if (RAW_ARTIFACT_WORDS.test(t))
           push(
-            n,
+            at,
             "sql",
             "artifacts.title",
             guardedSql(statementOf(n), n, wild),
           );
         else if (RAW_ARTIFACTS.test(t) && wild)
-          push(n, "sql", "artifacts.*", guardedSql(statementOf(n), n, true));
+          push(at, "sql", "artifacts.*", guardedSql(statementOf(n), n, true));
       }
       // 2. drizzle: .from(T) / .leftJoin(T, ...) over a page-linked table.
       if (
@@ -1547,16 +1852,24 @@ export function scanReaders(root: string): Scan {
         DRIZZLE_JOIN.has(n.expression.name.text)
       ) {
         const a0 = n.arguments[0];
-        if (a0 && ts.isIdentifier(a0) && isDrizzleLinked(a0.text))
-          push(n, "sql", a0.text, guardedSql(statementOf(n), null, true));
+        const lt = a0 ? linkedTable(a0) : null;
+        if (a0 && lt && DRIZZLE.includes(lt))
+          push(
+            n,
+            "sql",
+            ts.isIdentifier(a0) && DRIZZLE.includes(baseOf(a0.text))
+              ? a0.text
+              : lt,
+            guardedSql(statementOf(n), null, true),
+          );
         // 2b. drizzle whole-row read of artifacts: select() with no fields,
         // or a field that is the whole table.
-        if (a0 && ts.isIdentifier(a0) && isArtifactsId(a0.text)) {
+        if (a0 && lt === "artifacts") {
           let sel: ts.CallExpression | null = null;
           for (let x: ts.Node = n.expression.expression; ; ) {
             if (ts.isCallExpression(x)) {
               if (ts.isPropertyAccessExpression(x.expression)) {
-                if (x.expression.name.text === "select") {
+                if (SELECTS.has(x.expression.name.text)) {
                   sel = x;
                   break;
                 }
@@ -1571,12 +1884,22 @@ export function scanReaders(root: string): Scan {
             }
             break;
           }
-          const arg = sel?.arguments[0];
+          // selectDistinctOn(on, fields): the fields are the second argument.
+          const arg =
+            sel && ts.isPropertyAccessExpression(sel.expression)
+              ? sel.arguments[
+                  sel.expression.name.text === "selectDistinctOn" ? 1 : 0
+                ]
+              : undefined;
           const names = ["artifacts", ...aliases.keys()].filter(isArtifactsId);
           const isTable = (t: string) => names.includes(t.trim());
+          // A fields argument that is not an object literal (a const, a call
+          // such as getTableColumns(artifacts), a helper) names columns the
+          // scan cannot see: a whole-row read.
           const whole =
             sel !== null &&
             (!arg ||
+              !ts.isObjectLiteralExpression(arg) ||
               (ts.isObjectLiteralExpression(arg) &&
                 arg.properties.some(
                   (p) =>
@@ -1605,6 +1928,35 @@ export function scanReaders(root: string): Scan {
             );
         }
       }
+      // 2d. drizzle UPDATE / INSERT / DELETE ... .returning(): the row's columns come back.
+      if (
+        ts.isCallExpression(n) &&
+        ts.isPropertyAccessExpression(n.expression) &&
+        n.expression.name.text === "returning"
+      ) {
+        for (let x: ts.Node = n.expression.expression; ; ) {
+          if (
+            ts.isCallExpression(x) &&
+            ts.isPropertyAccessExpression(x.expression)
+          ) {
+            const nm = x.expression.name.text;
+            const t0 = x.arguments[0] ? linkedTable(x.arguments[0]) : null;
+            if (/^(?:update|insert|delete)$/.test(nm) && t0) {
+              push(
+                n,
+                "sql",
+                `${nm} ${t0}`,
+                guardedSql(statementOf(n), null, true),
+              );
+              break;
+            }
+            x = x.expression.expression;
+          } else if (ts.isPropertyAccessExpression(x)) x = x.expression;
+          else if (ts.isAwaitExpression(x) || ts.isParenthesizedExpression(x))
+            x = x.expression;
+          else break;
+        }
+      }
       // 2c. drizzle's relational API: db.query.<table>.findMany(...).
       if (
         ts.isPropertyAccessExpression(n) &&
@@ -1626,7 +1978,7 @@ export function scanReaders(root: string): Scan {
           if (
             ts.isCallExpression(p) &&
             ts.isPropertyAccessExpression(p.expression) &&
-            p.expression.name.text === "select"
+            SELECTS.has(p.expression.name.text)
           ) {
             const stmt = statementOf(p);
             push(
@@ -1661,7 +2013,9 @@ export function scanReaders(root: string): Scan {
           // alias that escapes (kept in a variable, passed on) is one too.
           const meth = methodOn(n);
           if (meth === null) push(n, "store", fx.text, false);
-          else if (DO_DATA_READ.has(meth)) push(n, "store", `.${meth}`, false);
+          // A method named in STORE_READ is a hit at its own call.
+          else if (!STORE_READ.test(`.${meth}(`) && !DO_NO_WORDS.has(meth))
+            push(n, "store", `.${meth}`, false);
         } else if (
           (ts.isIdentifier(fx) && fx.text === "runtimeStub") ||
           (ts.isPropertyAccessExpression(fx) &&
@@ -1698,25 +2052,63 @@ export function scanReaders(root: string): Scan {
           // (the doc room, the artifact runtime), not the bus or directory hubs.
           let fnNode: ts.Node = n;
           while (fnNode.parent && !isFn(fnNode)) fnNode = fnNode.parent;
-          const pageNs = /\b(?:DOC_ROOM|ARTIFACT_RUNTIME)\b/.test(
-            fnNode.getText(src),
-          );
+          // A namespace got through a call (`runtimeNs(env).getByName(id)`) is
+          // one the function does not name: it counts as a page namespace.
+          const pageNs =
+            /\b(?:DOC_ROOM|ARTIFACT_RUNTIME)\b/.test(fnNode.getText(src)) ||
+            (ts.isPropertyAccessExpression(fx) &&
+              ts.isCallExpression(strip(fx.expression)));
           if (!read && (pageNs || ts.isIdentifier(fx)))
             push(n, "store", fx.getText(src).replace(/.*\./, ""), false);
         }
       }
-      // 5. the page-files bucket, held in a variable or passed on: reads through it are invisible.
-      if (
-        ts.isPropertyAccessExpression(n) &&
-        n.name.text === "FILES" &&
-        ((ts.isVariableDeclaration(n.parent) && n.parent.initializer === n) ||
-          (ts.isBinaryExpression(n.parent) &&
-            n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-            n.parent.right === n) ||
-          (ts.isPropertyAssignment(n.parent) && n.parent.initializer === n) ||
-          ts.isShorthandPropertyAssignment(n.parent))
-      )
-        push(n, "store", "FILES", false);
+      // 5. a page store (the files bucket, the page runtime and doc room
+      // namespaces) that is held in a variable, returned, passed on, taken by
+      // element access (`env["FILES"]`) or destructured (`{ FILES: bucket }`):
+      // reads through it are invisible to the scan. Only the direct chain
+      // (`env.FILES.get(...)`, `env.DOC_ROOM.idFromName(...)`) is read above.
+      const storeName = (x: ts.Node): string | null => {
+        if (ts.isPropertyAccessExpression(x)) return x.name.text;
+        if (
+          ts.isElementAccessExpression(x) &&
+          ts.isStringLiteralLike(x.argumentExpression)
+        )
+          return x.argumentExpression.text;
+        if (ts.isBindingElement(x) && ts.isObjectBindingPattern(x.parent))
+          return (x.propertyName ?? x.name)
+            .getText(src)
+            .replace(/^["']|["']$/g, "");
+        return null;
+      };
+      const sn = storeName(n);
+      if (sn !== null && PAGE_STORES.has(sn)) {
+        const up = n.parent;
+        const element =
+          ts.isElementAccessExpression(n) || ts.isBindingElement(n);
+        // Handed on: returned, an arrow's value, a call argument (the one
+        // write helper, putIdempotent, takes the bucket and reads nothing),
+        // an array element or an object member.
+        const handedOn =
+          ts.isReturnStatement(up) ||
+          (ts.isArrowFunction(up) && up.body === n) ||
+          (ts.isCallExpression(up) &&
+            up.arguments.includes(n as ts.Expression) &&
+            !(
+              ts.isIdentifier(up.expression) &&
+              up.expression.text === "putIdempotent"
+            )) ||
+          ts.isArrayLiteralExpression(up) ||
+          ts.isPropertyAssignment(up) ||
+          ts.isShorthandPropertyAssignment(up);
+        // The bucket kept in a variable: reads through it carry no name.
+        const held =
+          sn === "FILES" &&
+          ((ts.isVariableDeclaration(up) && up.initializer === n) ||
+            (ts.isBinaryExpression(up) &&
+              up.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+              up.right === n));
+        if (element || handedOn || held) push(n, "store", sn, false);
+      }
       ts.forEachChild(n, visit);
     };
     visit(src);

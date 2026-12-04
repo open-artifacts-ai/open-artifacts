@@ -5,7 +5,7 @@ declare const env: {
   FILES: { get(k: string): unknown };
 };
 declare const db: any;
-declare const artifactAsks: any, artifacts: any;
+declare const artifactAsks: any, artifacts: any, spaces: any, shares: any;
 declare const eq: (...a: unknown[]) => unknown;
 declare const and: (...a: unknown[]) => unknown;
 declare const or: (...a: unknown[]) => unknown;
@@ -44,11 +44,16 @@ export function guardedDrizzle(c: unknown) {
     .from(artifactAsks)
     .where(pageCanSql(c, sql`${artifactAsks.artifactId}`, "view"));
 }
-export function guardedLevel(c: unknown) {
+export function guardedLevel(c: unknown, email: string) {
   return db
     .select({ lv: levelSql(c) })
     .from(artifactAsks)
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(
+      shares,
+      and(eq(shares.artifactId, artifacts.id), eq(shares.email, email)),
+    )
     .where(sql`${levelSql(c)} is not null`);
 }
 export function guardedWildcard(id: string) {
@@ -120,11 +125,16 @@ export function wrapperDerived(
 // A helper whose returned expression is `and(<guard>, ...)` carries the guard
 // to where it is called; the read joins the page it checks.
 const forMe = (c: unknown) => and(levelSql(c), eq(artifactAsks, 1));
-export function guardedHelper(c: unknown) {
+export function guardedHelper(c: unknown, email: string) {
   return db
     .select()
     .from(artifactAsks)
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(
+      shares,
+      and(eq(shares.artifactId, artifacts.id), eq(shares.email, email)),
+    )
     .where(and(forMe(c), eq(artifactAsks, 2)));
 }
 // The guard checks the page the row joins (a.id = m.artifact_id).

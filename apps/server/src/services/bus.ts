@@ -2770,19 +2770,24 @@ async function transferCountsFor(
     : null;
 
   // Read open, non-held asks on live artifacts once for all pending cards.
-  // page-read-ok: own-rows counts of the member's own agents' asks; the pages count passes pageCanQuery
+  // Only the member's own asks, and only on pages they can read now.
+  // page-read-ok: after-guard the asker filter and the guard are in the WHERE (pagesGuard is 0 without a caller); the scan cannot classify the fragment
   const { results: askRows } = await stmt(
     env.DB,
     `select distinct k.artifact_id, k.comment_id, k.asker, k.asked_at
        from artifact_asks k
        join artifacts a on a.id = k.artifact_id and a.deleted_at is null
-      where k.open = 1 and k.held = 0 and k.asker is not null`,
-  ).all<{
-    artifact_id: string;
-    comment_id: string;
-    asker: string;
-    asked_at: string | null;
-  }>();
+      where k.open = 1 and k.held = 0 and k.asker is not null
+        and json_extract(k.asker, '$.ref') = ?1
+        and ${pagesGuard?.sql ?? "0"}`,
+  )
+    .bind(userId, ...(pagesGuard?.params ?? []))
+    .all<{
+      artifact_id: string;
+      comment_id: string;
+      asker: string;
+      asked_at: string | null;
+    }>();
   const parsedAsks: {
     ref: string;
     identityId: string;

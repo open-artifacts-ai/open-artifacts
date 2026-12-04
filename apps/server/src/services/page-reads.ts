@@ -7,6 +7,7 @@ import {
   type PageReadAction,
   pageCanQuery,
 } from "../auth/authz.js";
+import { capsReads } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
@@ -56,16 +57,21 @@ export async function readableTitles(
 const notFound = () => new ApiError("not_found", "Not found");
 
 /**
- * A signed-in caller reloaded from the users table (a cap the request came
- * with, such as an agent token's, is kept; one the user row now carries is
- * added); null when the member is gone. Anyone else is as they were.
+ * A signed-in caller reloaded from the users table. A cap that narrows reads
+ * on the row now replaces the one the request came with; otherwise the
+ * request's cap (such as an agent token's) is kept; null when the member is gone. Anyone else is as they were.
  */
 async function callerNow(env: Env, who: Caller): Promise<Caller | null> {
   if (who.kind !== "user") return who;
   const fresh = await getUser(env, who.user.id);
   if (!fresh) return null;
   const now = callerOf(fresh);
-  return now.kind === "user" ? { ...now, cap: who.cap ?? now.cap } : now;
+  if (now.kind !== "user") return now;
+  // Only ever tighten: a restriction on the row now wins over whatever cap the
+  // request came with (a "plan" cap does not narrow reads); a cap the request
+  // came with that the row does not carry (a code session's "guest") is kept.
+  const cap = capsReads(now.cap) || !who.cap ? now.cap : who.cap;
+  return { ...now, cap };
 }
 
 /**
@@ -83,12 +89,32 @@ export async function recheckAccess<A extends PageReadAction>(
   /** An R2 object fetched for this release: its stream is cancelled when the recheck refuses. */
   drop?: R2ObjectBody | null,
 ): Promise<void> {
-  const page = authorizedPage(proof, action);
+  await recheckCaller(
+    env,
+    authorizedCaller(proof, action),
+    authorizedPage(proof, action),
+    action,
+    drop,
+  );
+}
+
+/**
+ * recheckAccess for a writer that holds no read proof but the request's own
+ * caller (the CommentViewer): the same read of the guard, made after the
+ * store was fetched, with the caller as they are now.
+ */
+export async function recheckCaller(
+  env: Env,
+  was: Caller,
+  page: string,
+  action: PageReadAction,
+  drop?: R2ObjectBody | null,
+): Promise<void> {
   // The caller as they are NOW: a demotion, a restriction, a removal from the
   // org (users.role, the restricted flags, the member row) made since the
   // proof was minted is seen, not only a change of the page (shares, space
   // roles, visibility, trash).
-  const who = await callerNow(env, authorizedCaller(proof, action));
+  const who = await callerNow(env, was);
   if (!who) {
     await drop?.body.cancel().catch(() => {});
     throw notFound();

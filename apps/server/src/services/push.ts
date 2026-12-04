@@ -983,6 +983,7 @@ async function drainMember(
     .all<Sub>();
   // Overlapping ticks may read the same rows. Only the tick that removes a
   // still-due row may send it.
+  // page-read-ok: own-rows claims the member's own due push rows; returns only their ids, no page words
   const claimed = await stmt(
     env.DB,
     `delete from push_pending where user_id = ?1 and send_after <= ?2

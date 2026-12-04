@@ -204,6 +204,7 @@ import {
 import {
   readableTitles,
   recheckAccess,
+  recheckCaller,
   threadFor,
   threadsFor,
   threadWithLatestFor,
@@ -3261,6 +3262,7 @@ async function addThreadInner(
   );
   let t: Awaited<ReturnType<ReturnType<typeof stub>["commentsAdd"]>>;
   try {
+    // page-read-ok: writer a new thread after authorize(comments.write); returns only the caller's own new comment
     t = await call(() =>
       stub(env, a.id).commentsAdd({
         actor: actorOf(who),
@@ -3479,6 +3481,7 @@ async function threadReply(
   // #2577: holds added here; the comment returned always carries them (the inbox stores no words for their people).
   let heldHere: { agent: HeldAgent; way: string }[] = [];
   try {
+    // page-read-ok: writer reply delivery after authorize(comments.write); returns the thread's agents the reply tells, no comment words
     const due = await call(() =>
       stub(env, a.id).commentsThreadReplyTake({
         threadId,
@@ -3742,6 +3745,7 @@ async function addReplyInner(
   );
   let c: StoredComment;
   try {
+    // page-read-ok: writer a reply after authorize(comments.write); returns only the caller's own new comment
     c = await call(() =>
       stub(env, artifactId).commentsReply({
         threadId,
@@ -3939,6 +3943,7 @@ export async function answerAsk(
       "A newer ask replaced this one: pick on that",
     );
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
+  // page-read-ok: writer an ask answer after authorize(comments.write); returns the asker's comment, rechecked after the call (recheckViewer)
   const {
     comment: c,
     unchanged,
@@ -4080,6 +4085,7 @@ export async function answerAsk(
             : "answered",
       ),
     );
+  await recheckViewer(env, artifactId, viewer);
   return commentView(env, c, viewer);
 }
 
@@ -4215,6 +4221,7 @@ export async function passAsk(
       "bad_request",
       "Choose a team member who can edit this page",
     );
+  // page-read-ok: writer an ask pass after authorize(comments.write); returns the asker's comment, rechecked after the call (recheckViewer)
   const c = await call(() =>
     stub(env, artifactId).commentsPass({
       ...body,
@@ -4244,6 +4251,7 @@ export async function passAsk(
     );
   }
   invalidateAskSlotsCache(artifactId);
+  await recheckViewer(env, artifactId, viewer);
   return commentView(env, c, viewer);
 }
 
@@ -4268,6 +4276,7 @@ export async function takeBackAsk(
       "Only the person who asked can do this, in the web app",
     );
   const before = await storedAsk(env, artifactId, threadId, commentId);
+  // page-read-ok: writer an ask take-back after authorize(comments.write); returns the asker's comment, rechecked after the call (recheckViewer)
   const c = await call(() =>
     stub(env, artifactId).commentsTakeBack({
       threadId,
@@ -4293,6 +4302,7 @@ export async function takeBackAsk(
       tellAskerOfPass(env, artifactId, threadId, c, after.version, who.id),
     );
   invalidateAskSlotsCache(artifactId);
+  await recheckViewer(env, artifactId, viewer);
   return commentView(env, c, viewer);
 }
 
@@ -4477,6 +4487,7 @@ export async function withdrawAsk(
   // (or another card replacing it) does not keep the old one standing.
   if (replacedBy)
     await checkCrossReplace(env, who, replacedBy, viewer.caller, true);
+  // page-read-ok: writer an ask withdrawal after authorize(comments.write); returns the ask comment, rechecked after the call (recheckViewer)
   const out = await call(() =>
     stub(env, artifactId).commentsWithdraw({
       threadId,
@@ -4510,6 +4521,7 @@ export async function withdrawAsk(
       logWarn("ask_withdraw_audit_failed", e, { artifactId });
     }
   }
+  await recheckViewer(env, artifactId, viewer);
   return commentView(env, out.comment, viewer);
 }
 
@@ -4581,6 +4593,23 @@ async function fillReplacedTitles(
   }
 }
 
+/**
+ * The recheck a writer that returns stored words (another person's comment or
+ * a whole thread) ends with, made after the stub call: the viewer must still
+ * read the page now (rule 11: a revoked caller gets not_found).
+ */
+async function recheckViewer(
+  env: Env,
+  artifactId: string,
+  viewer: CommentViewer,
+): Promise<void> {
+  const user =
+    viewer.userId === null ? null : await getUser(env, viewer.userId);
+  const caller: Caller =
+    viewer.caller ?? (user ? callerOf(user) : { kind: "anonymous" });
+  await recheckCaller(env, caller, artifactId, "comments.read");
+}
+
 /** Resolve or reopen. */
 export async function setStatus(
   env: Env,
@@ -4601,7 +4630,9 @@ export async function setStatus(
   );
   await indexStatus(env, artifactId, threadId, status);
   invalidateAskSlotsCache(artifactId);
-  return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
+  const out = (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
+  await recheckViewer(env, artifactId, viewer);
+  return out;
 }
 
 /**
@@ -4794,9 +4825,11 @@ export async function recordComment(
   userId: string,
   viewer: CommentViewer,
 ): Promise<Comment> {
+  // page-read-ok: writer records the caller's own decision (the store refuses another author's); rechecked after the call (recheckViewer)
   const comment = await call(() =>
     stub(env, artifactId).commentsRecord({ threadId, commentId, userId }),
   );
+  await recheckViewer(env, artifactId, viewer);
   return commentView(env, comment, viewer);
 }
 
@@ -4831,6 +4864,7 @@ export async function editComment(
     )
       throw new ApiError("forbidden", "Only the author can edit a comment");
   }
+  // page-read-ok: writer the author's own edit after authorize(comments.write); returns the caller's own edited comment
   const c = await call(() =>
     stub(env, artifactId).commentsEdit({
       threadId,
