@@ -1,5 +1,6 @@
 // #3087 slice 7: Me › Sign-in methods (GET R.meSignInMethods, DELETE R.meSignInMethod).
 import { env } from "cloudflare:workers";
+import type { Member } from "@oa/shared";
 import {
   newId,
   R,
@@ -15,6 +16,7 @@ import {
   signSession,
 } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
+import { directoryAllowsLinkedSignIn } from "../src/services/directory.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -389,17 +391,37 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
       await refused(await removeWith("never", "google", googleOnlyEnv()));
     });
 
-    it("an enabled GitHub link is a fallback: removing Google succeeds", async () => {
+    it("an enabled GitHub link with no sign-in entry point yet is no fallback", async () => {
+      // No GitHub start route or callback exists yet (LINK_ONLY_SIGN_IN).
       await setGithub("gen-1");
       try {
-        const o = await removeWith("en", "google", googleOnlyEnv());
-        expect(o.r.status).toBe(200);
-        expect(o.links).toEqual(["github"]);
-        expect(o.epochMoved).toBe(true);
-        expect(o.audits).toBe(1);
+        await refused(await removeWith("en", "google", googleOnlyEnv()));
       } finally {
         await setGithub(null);
       }
+    });
+
+    it("an Access link on an install that offers Access is a fallback: removing Google succeeds", async () => {
+      const u = await login(`acc-${tag}@acme.test`, "member");
+      await linkIdentity(u.userId, "google", `sub-acc-g-${tag}`);
+      await linkIdentity(u.userId, "access", `sub-acc-a-${tag}`);
+      const cookie = await cookieFor(u.userId, "access");
+      const before = await epochOf(u.userId);
+      const r = await api(
+        app,
+        R.meSignInMethod("google"),
+        cookie,
+        { method: "DELETE" },
+        { ...googleOnlyEnv(), AUTH_PROVIDERS: "google,access" },
+      );
+      expect(r.status).toBe(200);
+      const left = await E.DB.prepare(
+        "select provider from identities where user_id = ?",
+      )
+        .bind(u.userId)
+        .all<{ provider: string }>();
+      expect(left.results).toEqual([{ provider: "access" }]);
+      expect(await epochOf(u.userId)).toBe(before + 1);
     });
 
     it("a Google link on an install without Google is no fallback: removing GitHub is refused", async () => {
@@ -409,6 +431,78 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
       } finally {
         await setGithub(null);
       }
+    });
+  });
+
+  describe("a directory-managed Google link (#3774)", () => {
+    async function googleLink(who: string, bound: 0 | 1) {
+      const u = await login(`${who}-${tag}@acme.test`, "member");
+      await E.DB.prepare(
+        "insert into identities (provider, subject, tenant, user_id, created_at, directory_bound) values ('google', ?, ?, ?, ?, ?)",
+      )
+        .bind(
+          `sub-${who}-${tag}`,
+          bound ? "other.test" : "",
+          u.userId,
+          1,
+          bound,
+        )
+        .run();
+      return u;
+    }
+    const removeGoogle = async (userId: string) =>
+      api(
+        app,
+        R.meSignInMethod("google"),
+        await cookieFor(userId, "access"),
+        { method: "DELETE" },
+        googleEmailEnv(),
+      );
+
+    it("cannot be removed by its person, and still governs linked sign-in", async () => {
+      const u = await googleLink("managed", 1);
+      const before = await epochOf(u.userId);
+      const r = await removeGoogle(u.userId);
+      expect(r.status).toBe(409);
+      const body = (await r.json()) as {
+        error: { code: string; message: string; details?: { reason?: string } };
+      };
+      expect(body.error.details).toEqual({ reason: "directory_managed" });
+      expect(body.error.message).toBe(
+        "Your organization manages this Google sign-in. Ask an admin to change it.",
+      );
+      const row = await E.DB.prepare(
+        "select directory_bound as b, tenant from identities where user_id = ? and provider = 'google'",
+      )
+        .bind(u.userId)
+        .first<{ b: number; tenant: string }>();
+      expect(row).toEqual({ b: 1, tenant: "other.test" });
+      expect(await epochOf(u.userId)).toBe(before);
+      const audits = await E.DB.prepare(
+        "select id from audit_events where actor_id = ? and action = 'auth.method_removed'",
+      )
+        .bind(u.userId)
+        .first();
+      expect(audits).toBeNull();
+      // The next linked admission still reads the binding: its tenant is
+      // outside AUTH_DOMAINS, so a linked method is refused.
+      expect(
+        await directoryAllowsLinkedSignIn(googleEmailEnv(), {
+          id: u.userId,
+        } as Member),
+      ).toBe(false);
+    });
+
+    it("a personal (unbound) Google link can be removed", async () => {
+      const u = await googleLink("personal", 0);
+      const r = await removeGoogle(u.userId);
+      expect(r.status).toBe(200);
+      const row = await E.DB.prepare(
+        "select 1 from identities where user_id = ? and provider = 'google'",
+      )
+        .bind(u.userId)
+        .first();
+      expect(row).toBeNull();
     });
   });
 

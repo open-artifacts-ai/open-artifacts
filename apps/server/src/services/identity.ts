@@ -21,6 +21,7 @@ import type { AuthConfig, IdentityProvider } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import {
   isLinkOnlyProvider,
+  type LinkOnlyProvider,
   providerGeneration,
 } from "../auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../auth/providers/types.js";
@@ -689,9 +690,18 @@ export async function resetIdentity(
 // ------------------------------------------------ Me › Sign-in methods (#3087 slice 7)
 
 /**
+ * Link-only providers with a sign-in entry point (a start route and a
+ * callback). None yet: each provider slice adds its own here with its
+ * callback. Until then such a link cannot sign anyone in, so it is never a
+ * remaining method, whatever its generation says.
+ */
+const LINK_ONLY_SIGN_IN: readonly LinkOnlyProvider[] = [];
+
+/**
  * Providers a link can sign in with whenever the install is configured for
  * them: Google once fully configured, Access when offered. Microsoft, GitHub
- * and Apple are usable only while their generation is set (USABLE_OTHER).
+ * and Apple count only with an entry point (LINK_ONLY_SIGN_IN) and while
+ * their generation is set (USABLE_OTHER).
  */
 function alwaysUsableProviders(cfg: AuthConfig): string[] {
   const out: string[] = [];
@@ -703,13 +713,14 @@ function alwaysUsableProviders(cfg: AuthConfig): string[] {
 /**
  * Whether user ?1 keeps another link, besides provider ?2, that can sign in
  * now: a provider in ?3 (JSON, alwaysUsableProviders), or a link-only
- * provider whose generation is set (auth/provider-sessions.ts). Evaluated in
- * the delete itself, so a provider switched off before commit is respected.
+ * provider in LINK_ONLY_SIGN_IN whose generation is set
+ * (auth/provider-sessions.ts). Evaluated in the delete itself, so a provider
+ * switched off before commit is respected.
  */
 const USABLE_OTHER = `exists (select 1 from identities i2
   where i2.user_id = ?1 and i2.provider <> ?2
     and (i2.provider in (select value from json_each(?3))
-      or (i2.provider in ('microsoft', 'github', 'apple')
+      or (i2.provider in (${LINK_ONLY_SIGN_IN.map((p) => `'${p}'`).join(", ") || "null"})
         and coalesce((select value from settings
           where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
 
@@ -805,6 +816,13 @@ export async function listSignInMethods(
   return { methods };
 }
 
+const directoryManaged = () =>
+  new ApiError(
+    "conflict",
+    "Your organization manages this Google sign-in. Ask an admin to change it.",
+    { reason: "directory_managed" },
+  );
+
 /**
  * Removes one linked identity for the caller only (#3087 slice 7). Refuses
  * with 409 conflict (`{ reason: "last_method" }`) if removing it would leave
@@ -827,12 +845,16 @@ export async function removeSignInMethod(
 
   const { results: existing } = await stmt(
     env.DB,
-    "select provider from identities where user_id = ?1",
+    "select provider, directory_bound as bound from identities where user_id = ?1",
   )
     .bind(user.id)
-    .all<{ provider: string }>();
-  if (!existing.some((r) => r.provider === provider))
-    throw new ApiError("not_found", "Not found");
+    .all<{ provider: string; bound: number }>();
+  const target = existing.find((r) => r.provider === provider);
+  if (!target) throw new ApiError("not_found", "Not found");
+  // #3774: the directory-bound Google link carries the Workspace binding
+  // that every linked sign-in is checked against (directoryAllowsLinkedSignIn).
+  // Only an admin may change it (DELETE R.memberIdentity).
+  if (target.bound === 1) throw directoryManaged();
 
   const canUseEmailCode = await emailCodeEligibleIfUnlinked(env, cfg, user);
   // Only another link the caller can sign in with counts (#3774 keeps a
@@ -856,7 +878,7 @@ export async function removeSignInMethod(
     stmt(
       env.DB,
       `delete from identities
-       where user_id = ?1 and provider = ?2
+       where user_id = ?1 and provider = ?2 and directory_bound = 0
          and (?4 = 1 or ${USABLE_OTHER})
        returning 1`,
     ).bind(user.id, provider, always, canUseEmailCode ? 1 : 0),
@@ -881,10 +903,11 @@ export async function removeSignInMethod(
   if (!results[0]?.results.length) {
     const stillThere = await stmt(
       env.DB,
-      "select 1 as x from identities where user_id = ?1 and provider = ?2 limit 1",
+      "select directory_bound as bound from identities where user_id = ?1 and provider = ?2 limit 1",
     )
       .bind(user.id, provider)
-      .first();
+      .first<{ bound: number }>();
+    if (stillThere?.bound === 1) throw directoryManaged();
     if (stillThere) {
       throw new ApiError(
         "conflict",
