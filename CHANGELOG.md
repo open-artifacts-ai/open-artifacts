@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.330.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.0...v0.330.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **pictures:** guide agents through local HEIC conversion ([#3782](https://github.com/open-artifacts-ai/open-artifacts/issues/3782)) ([9ec0554](https://github.com/open-artifacts-ai/open-artifacts/commit/9ec055412d46f007be19897738a767c8c1f34e33))
+
 ## [0.330.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.329.0...v0.330.0) (2026-12-03)
 
 
