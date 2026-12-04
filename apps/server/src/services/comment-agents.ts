@@ -711,11 +711,11 @@ export async function notifyAskPick(
         : undefined;
     if (answerKey)
       try {
-        await runtimeStub(env, artifactId).commentsAnswerNotice({
-          commentId,
-          threadId,
-          key: answerKey,
-        });
+        const current = await runtimeStub(env, artifactId).commentsAnswerNotice(
+          { commentId, threadId, key: answerKey },
+        );
+        // A newer decision exists: this older notice must not replace its waiting one.
+        if (!current) continue;
       } catch (e) {
         logInfo("answer_notice_record_failed", { artifactId, err: String(e) });
       }

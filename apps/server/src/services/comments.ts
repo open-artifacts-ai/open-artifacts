@@ -1634,6 +1634,7 @@ const maskHeld = (v: Comment): Comment => {
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
+            answerDelivery: undefined,
           },
         }
       : {}),

@@ -2979,6 +2979,58 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
     );
   });
 
+  it("a notice the hub could not deliver is not claimed; only a real late ack lifts it", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    bus.outcome = "dropped";
+    await answer(s.id, t.id, cid, owner, "wide");
+    const n = sentNotices()[0]?.notice;
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // The row went to gone: another decision's ack settles nothing.
+    expect(await ack(s.id, cid, { kind: "answer", key: "answer@x" })).toBe(
+      false,
+    );
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // The hub's own late ack of this very notice is a true delivery.
+    expect(await ack(s.id, cid, n?.target)).toBe(true);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
+  it("Add to your answer is a new decision: the earlier delivery is not kept", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    const written = (await (
+      await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+        method: "POST",
+        body: { ownWords: { text: "Wait" } },
+      })
+    ).json()) as Comment;
+    const first = sentNotices()[0]?.notice;
+    await ack(s.id, cid, first?.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeDefined();
+    bus.clear();
+    const r = await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
+      method: "POST",
+      body: {
+        addToAnswer: written.ask?.answer?.at,
+        ownWords: { text: "One more thing" },
+      },
+    });
+    expect(r.status).toBe(200);
+    const second = sentNotices()[0]?.notice;
+    expect(second?.target?.key).not.toBe(first?.target?.key);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    expect(await ack(s.id, cid, first?.target)).toBe(false);
+    expect(await ack(s.id, cid, second?.target)).toBe(true);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
   it("a new decision drops the earlier delivery; the old notice's late ack does not count", async () => {
     const s = await setup();
     const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));

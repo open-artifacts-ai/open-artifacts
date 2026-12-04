@@ -1561,8 +1561,7 @@ export function recordAnswerNotice(
   commentId: string,
   threadId: string,
   key: string,
-  state: "queued" | "gone" | "delivered" = "queued",
-): void {
+): boolean {
   // Keys are ISO times: an older decision's late run never deletes or
   // replaces a newer decision's row.
   sql.exec(
@@ -1577,7 +1576,7 @@ export function recordAnswerNotice(
       key,
     )
     .toArray();
-  if (newer.length > 0) return;
+  if (newer.length > 0) return false;
   // The notice may have been acked before this runs: never undo a settled row.
   sql.exec(
     `insert into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
@@ -1587,9 +1586,10 @@ export function recordAnswerNotice(
     commentId,
     threadId,
     key,
-    state === "delivered" ? new Date().toISOString() : "",
-    state,
+    "",
+    "queued",
   );
+  return true;
 }
 
 /** Sets one mention's state. */

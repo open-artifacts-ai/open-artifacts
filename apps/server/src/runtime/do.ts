@@ -2997,13 +2997,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     threadId: string;
     key: string;
-    state?: "queued" | "gone" | "delivered";
-  }): void {
+  }): boolean {
     this.ensureSchema();
-    this.ctx.storage.transactionSync(() => {
-      recordAnswerNotice(this.sql, a.commentId, a.threadId, a.key, a.state);
-    });
+    const current = this.ctx.storage.transactionSync(() =>
+      recordAnswerNotice(this.sql, a.commentId, a.threadId, a.key),
+    );
     this.broadcastComments();
+    return current;
   }
 
   /** #1752: a daemon acked (delivered) or refused (gone) a notice: moves a still-queued target. */
