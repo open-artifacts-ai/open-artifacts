@@ -297,7 +297,12 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     (input) =>
       guard(async () => {
         const explicit = input.limit !== undefined;
-        const searchUrl = `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`;
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(input)) {
+          if (value !== undefined && key !== "limit" && key !== "cursor")
+            params.set(key === "spaceId" ? "space" : key, String(value));
+        }
+        const searchUrl = `${appOrigin(env)}/search?${params}`;
         const searchBudget = Math.min(
           MCP_DEFAULT_JSON_BUDGET_BYTES,
           Math.max(1024, MCP_OFFLOAD_CLIFF_BYTES - 192 - utf8Bytes(searchUrl)),
@@ -310,7 +315,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          explicit ? undefined : { maxBytes: searchBudget },
+          { ...input, maxBytes: explicit ? undefined : searchBudget },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,

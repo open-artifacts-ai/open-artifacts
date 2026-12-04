@@ -27,6 +27,7 @@ export type NoticeKind =
   | "commented"
   | "ask_answered"
   | "ask_later"
+  | "ask_weighed_in"
   | "ask_passed"
   | "github";
 
@@ -318,6 +319,19 @@ export const BusRoleProposalSchema = z.strictObject({
   decidedAt: z.string().nullable(),
 });
 export type BusRoleProposal = z.infer<typeof BusRoleProposalSchema>;
+
+export const BusNameReservationSchema = z.strictObject({
+  name: z.string(),
+  namespace: z.string().nullable(),
+  holder: z.string(),
+  machine: z.string().nullable(),
+  kind: z.enum(["live", "former", "minted"]),
+  expiresAt: z.string().nullable(),
+});
+export type BusNameReservation = z.infer<typeof BusNameReservationSchema>;
+export const BusNameLookupSchema = z.strictObject({
+  reservations: z.array(BusNameReservationSchema),
+});
 
 /**
  * GET R.busRoles, ordered by namespace then name. `live` false: the bus

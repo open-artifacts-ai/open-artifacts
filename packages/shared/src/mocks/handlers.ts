@@ -40,6 +40,7 @@ import {
   type ChatMessage,
   ChatPostBodySchema,
 } from "../chat.js";
+import { CommentPictureTypeSchema } from "../comments.js";
 import {
   type ErrorCode,
   QUOTA_MESSAGE,
@@ -62,7 +63,6 @@ import {
 } from "../limits.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
-  AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
   type BusAgent,
@@ -86,8 +86,10 @@ import {
   OAuthClientPatchSchema,
   type Onboarding,
   OnboardingPatchSchema,
+  OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
+  SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
   ShareInputSchema,
@@ -134,8 +136,10 @@ export type MockOptions = {
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
   commentsRateLimit?: number;
+  commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
+  optionPicture?: boolean;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -425,6 +429,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   const artifacts: ArtifactSummary[] = f.artifacts;
+  const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
@@ -812,6 +817,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
           : a.owner.id === owner || a.owner.email === owner)) &&
+      (!q.get("owners") || q.get("owners")?.split(",").includes(a.owner.id)) &&
+      (!q.get("updatedSince") ||
+        Date.parse(a.updatedAt) >= Date.parse(q.get("updatedSince") ?? "")) &&
+      (!q.get("updatedBefore") ||
+        Date.parse(a.updatedAt) < Date.parse(q.get("updatedBefore") ?? "")) &&
+      (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
       (!needle ||
@@ -923,7 +934,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
+    guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
+    seedOptionPicture: opts.optionPicture,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
@@ -1036,8 +1049,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }),
     ),
     // #1296: role addresses, ordered by namespace then name.
-    http.get(`*${R.busRoles}`, () =>
-      HttpResponse.json({
+    http.get(`*${R.busRoles}`, ({ request }) => {
+      const name = new URL(request.url).searchParams.get("reservedName");
+      if (name !== null)
+        return HttpResponse.json({
+          reservations: busAgents
+            .filter(
+              (a) => a.running && a.name.toLowerCase() === name.toLowerCase(),
+            )
+            .map((a) => ({
+              name: a.name,
+              namespace: a.global ? null : a.namespace,
+              holder: a.name,
+              machine: a.machineLabel,
+              kind: "live",
+              expiresAt: null,
+            })),
+        });
+      return HttpResponse.json({
         roles: [...busRoles].sort(
           (a, b) =>
             a.namespace.localeCompare(b.namespace) ||
@@ -1052,8 +1081,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             ),
         ),
         live: opts.bus === true,
-      }),
-    ),
+      });
+    }),
     http.post(`*${R.busRoles}`, async ({ request }) => {
       const parsed = await body(request, AwayRoleActionSchema);
       if (parsed.error) return parsed.error;
@@ -1398,6 +1427,43 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(copy, { status: 201 });
       }, "read")(ctx);
     }),
+    http.post(
+      `${A}/chat/pictures`,
+      withArt((a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (
+          isAnon(ctx.request) ||
+          me.user.role === "guest" ||
+          me.auth?.readOnly
+        )
+          return notFound();
+        const pictureId = newId();
+        chatPhotos.set(pictureId, { page: a.id });
+        return HttpResponse.json(
+          {
+            pictureId,
+            url: new URL(
+              `/__mock-chat-upload/${a.id}/${pictureId}`,
+              ctx.request.url,
+            ).href,
+            expiresAt: iso(),
+          },
+          { status: 201 },
+        );
+      }),
+    ),
+    http.put("*/__mock-chat-upload/:id/:pid", async ({ params, request }) => {
+      const p = chatPhotos.get(String(params.pid));
+      if (!p || p.page !== params.id) return notFound();
+      p.blob = await request.blob();
+      return HttpResponse.json({});
+    }),
+    http.get(`${A}/chat/pictures/:pid`, ({ params }) => {
+      const p = chatPhotos.get(String(params.pid));
+      return p?.page === params.id && p?.blob
+        ? new HttpResponse(p.blob)
+        : notFound();
+    }),
     http.get(
       `${A}/chat`,
       withArt((a) => {
@@ -1427,10 +1493,29 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const r = await body(ctx.request, ChatPostBodySchema);
         if (r.error) return r.error;
         const text = r.data.text.trim();
-        if (!text) return badRequest("A message needs text");
+        if (
+          r.data.pictures?.some(({ pictureId }) => {
+            const reservation = chatPhotos.get(pictureId);
+            return !reservation?.blob || reservation.page !== a.id;
+          })
+        )
+          return badRequest("Choose photos uploaded to this chat.");
+        const pictures = r.data.pictures?.map(({ pictureId }) => {
+          const blob = chatPhotos.get(pictureId)?.blob;
+          return {
+            id: pictureId,
+            type: CommentPictureTypeSchema.parse(blob?.type),
+            bytes: blob?.size ?? 0,
+            w: 1,
+            h: 1,
+          };
+        });
+        if (!text && !pictures?.length)
+          return badRequest("A message needs text");
         if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
           return err("too_large", "A message holds at most 8 KB");
         const message: ChatMessage = {
+          pictures,
           id: newId(),
           text,
           author: {
@@ -1844,37 +1929,78 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     }),
     http.put("*/api/v1/uploads/:uploadId", () => noContent()),
+    http.get(`*${R.searchOwners}`, ({ request }) => {
+      if (isAnon(request))
+        return err("unauthorized", "Authentication required");
+      const parsed = OwnerCandidateQuerySchema.safeParse(
+        params(new URL(request.url).searchParams),
+      );
+      if (!parsed.success) return badRequest("Invalid owner query");
+      const needle = (parsed.data.q ?? "").replace(/^@/, "").toLowerCase();
+      const selected = parsed.data.owners?.split(",");
+      const visible = new Map(
+        artifacts
+          .filter((a) => !h?.hidden(a.id) && !a.deletedAt && !a.archived)
+          .map((a) => [a.owner.id, a.owner]),
+      );
+      const items = [...visible.values()]
+        .map((o) => ({
+          id: o.id,
+          name: o.name ?? "Member",
+          handle: members.find((m) => m.id === o.id)?.handle ?? null,
+        }))
+        .filter(
+          (o) =>
+            (!selected || selected.includes(o.id)) &&
+            (o.name.toLowerCase().includes(needle) ||
+              o.handle?.startsWith(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.id === me.user.id) - Number(a.id === me.user.id) ||
+            a.name.localeCompare(b.name),
+        )
+        .slice(0, 16);
+      return HttpResponse.json({ items });
+    }),
     http.get("*/api/v1/search", ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
       const needle = (q.get("q") ?? "").trim();
-      if (!needle) return badRequest("q is required");
-      const via = q.get("agentVia");
-      if (via !== null && !AgentViaSchema.safeParse(via).success)
-        return badRequest("Invalid agentVia");
-      // spaceId narrows the hits as the list's scope "space" does.
-      const spaceId = q.get("spaceId") ?? undefined;
-      const inSpace = spaceId ? h?.listScope("space", spaceId) : null;
+      const parsed = SearchQuerySchema.safeParse(params(q));
+      if (!parsed.success)
+        return err("bad_request", "Invalid query", parsed.error.issues);
+      const filters = parsed.data;
+      const inSpace = filters.spaceId
+        ? h?.listScope("space", filters.spaceId)
+        : null;
       if (inSpace instanceof Response) return inSpace;
+      const scope = filters.scope ?? "all";
+      const inScope = h?.listScope(scope, filters.spaceId);
+      if (inScope instanceof Response) return inScope;
+      const criteria = inScope ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
-            a.deletedAt === null &&
             !h?.hidden(a.id) &&
             (!inSpace || inSpace(a.space)) &&
-            matches(
-              a,
-              new URLSearchParams({ q: needle, ...(via && { agentVia: via }) }),
-            ),
+            (!inScope || inScope(a.space)) &&
+            matches(a, criteria),
         )
         .map((a) => ({
           ...withShareCount(a, request),
-          snippet:
-            mark(a.description ?? "", needle) ??
-            mark(a.title, needle) ??
-            a.title,
+          snippet: !needle
+            ? ""
+            : (mark(a.description ?? "", needle) ??
+              mark(a.title, needle) ??
+              a.title),
         }));
+      if (!needle || filters.sort === "updated")
+        hits.sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+        );
       return paginate(hits, q);
     }),
     http.get("*/api/v1/members", () => HttpResponse.json(members)),

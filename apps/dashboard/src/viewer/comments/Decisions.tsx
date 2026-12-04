@@ -1,4 +1,4 @@
-import type { CommentThread } from "@oa/shared";
+import { askPictureSummary, type CommentThread } from "@oa/shared";
 import { ArrowLeft, Check, ShieldCheck } from "lucide-react";
 import {
   Fragment,
@@ -11,6 +11,7 @@ import {
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
 import { AuthorFace } from "./AuthorFace";
+import { SignoffSummary } from "./asks";
 import { type Decision, weighIns } from "./decisionsModel";
 import { FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
@@ -153,6 +154,16 @@ function Row({
   all: readonly Decision[];
   onOpen: () => void;
 }) {
+  if (d.kind === "signoff")
+    return (
+      <li data-decision={d.id} className="rounded-md border p-2">
+        <button type="button" onClick={onOpen} className="text-left">
+          <strong>{d.ask.question}</strong>
+          <SignoffSummary ask={d.ask} />
+          {d.ask.replacedBy && <span>Closed and re-asked</span>}
+        </button>
+      </li>
+    );
   const { ask, answer, comment, thread } = d;
   const opt = ask.options.find((o) => o.id === optionIdOf(answer));
   const startingOption = ask.options.find(
@@ -162,6 +173,7 @@ function Row({
     ? ask.options.find((o) => o.id === answer.was?.optionId)
     : undefined;
   const w = weighIns(d);
+  const pictures = askPictureSummary(ask);
   // an answer in the person's own words leads with the words.
   const words = textOf(answer);
   const replacedBy = ask.replacedBy
@@ -249,6 +261,7 @@ function Row({
     ...(w.differed > 0
       ? [{ key: "d", el: <span>{w.differed} differed</span> }]
       : []),
+    ...(pictures ? [{ key: "pictures", el: <span>{pictures}</span> }] : []),
     { key: "at", el: <span>{versionDate(answer.at)}</span> },
     { key: "asker", el: <span>Asked by {comment.author.name}</span> },
     ...(answer.was

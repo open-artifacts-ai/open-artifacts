@@ -38,16 +38,14 @@ export const pinNumbering = (threads: readonly CommentThread[]) =>
     ),
   );
 
-/** Text and element anchors share one sequence on HTML pages. */
+/** Include resolved elements so reopening a thread restores its original number. */
 export const htmlPinNumbers = (
   threads: readonly CommentThread[],
   version: number,
 ) =>
   numbering(
     threads.filter(
-      (t) =>
-        t.anchor.kind === "text" ||
-        (t.anchor.kind === "element" && t.anchor.version <= version),
+      (t) => t.anchor.kind === "element" && t.anchor.version <= version,
     ),
   );
 

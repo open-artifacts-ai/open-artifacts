@@ -664,6 +664,7 @@ describe("RPC surface", () => {
       "listReach",
       "listRoleProposals",
       "listRoles",
+      "nameReservations",
       "namesOf",
       "observeRelease",
       "ownerAwayChanged",

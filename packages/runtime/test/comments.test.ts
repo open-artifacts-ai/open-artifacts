@@ -1013,18 +1013,17 @@ describe("HTML element pins", () => {
     await flush();
     expect(last("comment.pinMode")).toBeDefined();
   });
-  it("draws the shell’s number on an anchored HTML quote and opens its thread", async () => {
+  it("highlights an HTML quote even when an older shell sends it a pin number", async () => {
     await start("view");
     await send({ type: "shell.protocol", protocol: 11 });
     await send({
       type: "comments.set",
       threads: [{ id: "quoted", n: 3, anchor: anchorOf("quick brown") }],
     });
-    const mark = roots.at(-1)?.querySelector<HTMLButtonElement>(".pin");
-    expect(mark?.textContent).toBe("3");
-    mark?.click();
-    await flush();
-    expect(last("comment.open")).toMatchObject({ id: "quoted" });
+    expect(roots.at(-1)?.querySelector(".pin")).toBeFalsy();
+    expect(
+      highlights.get("oa-comment")?.ranges.map((r) => r.toString()),
+    ).toEqual(["quick brown"]);
   });
 
   it("keeps a moved element solid, even when hidden, before falling back to its saved heading", () => {

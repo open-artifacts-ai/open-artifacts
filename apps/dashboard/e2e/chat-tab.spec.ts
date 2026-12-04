@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
 const axeScript = createRequire(import.meta.url).resolve(
@@ -49,6 +50,28 @@ for (const width of [1280, 390]) {
     await expect(
       page.getByText("From another window", { exact: true }),
     ).toBeVisible();
+    const camera = page.locator('#oa-panel-chat input[capture="environment"]');
+    await expect(camera).toHaveAttribute("accept", "image/*");
+    const upload = page.waitForRequest(
+      (req) =>
+        req.method() === "PUT" && req.url().includes("/__mock-chat-upload/"),
+    );
+    const picker =
+      width === 390
+        ? camera
+        : page.locator("#oa-panel-chat [data-attach-input]");
+    await picker.setInputFiles(
+      fileURLToPath(new URL("./fixtures/chat-photo.heic", import.meta.url)),
+    );
+    expect((await upload).headers()["content-type"]).toBe("image/jpeg");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const photo = page.getByRole("log").getByRole("img", { name: "Photo 1" });
+    await expect(photo).toBeVisible();
+    await expect
+      .poll(() =>
+        photo.evaluate((img) => (img as HTMLImageElement).naturalWidth),
+      )
+      .toBeGreaterThan(0);
     await page.addScriptTag({ path: axeScript });
     const violations = await page.evaluate(async () => {
       // @ts-expect-error injected by addScriptTag

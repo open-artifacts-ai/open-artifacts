@@ -1584,6 +1584,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "commentOnSelection",
         "dispose",
         "focusComment",
+        "print",
         "requestThumbnail",
         "scrollTo",
         "setAskSlotSize",

@@ -328,8 +328,9 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
  * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
+ * The chat-picture sweep (#3625) adds one query for expired reservations.
  */
-const NIGHTLY_QUERIES = 33;
+const NIGHTLY_QUERIES = 34;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>

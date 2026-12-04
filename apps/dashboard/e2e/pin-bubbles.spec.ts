@@ -462,3 +462,90 @@ test("an HTML viewer without comment access has no Comment entry or shortcut", a
     page.getByRole("textbox", { name: "Add a comment" }),
   ).toHaveCount(0);
 });
+
+for (const width of [1280, 390]) {
+  test(`only the open element has a numbered pin at ${width}px`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date("2026-12-03T10:00:00Z"));
+    const frame = await open(
+      page,
+      "html",
+      width,
+      "light",
+      () =>
+        '<p>Landing page</p><h2 id="countries" style="margin-top:1100px">COUNTRIES</h2>',
+    );
+    const quote = frame.getByText("Landing page", { exact: true });
+    const highlighted = () =>
+      quote.evaluate((el) =>
+        ["oa-comment", "oa-comment-active"].some((key) =>
+          Array.from(CSS.highlights.get(key) ?? []).some(
+            (range) => range.toString() === el.textContent,
+          ),
+        ),
+      );
+    await expect.poll(highlighted).toBe(true);
+    const saved = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/v1/artifacts/${id}/comments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          body: "Check the country list",
+          anchor: {
+            kind: "element",
+            version: 2,
+            path: "#countries",
+            label: "heading: COUNTRIES",
+            x: 0.5,
+            y: 0.5,
+          },
+        }),
+      });
+      if (!response.ok)
+        throw new Error(`Mock post returned ${response.status}`);
+      return (await response.json()).id as string;
+    }, ID);
+    const pin = frame.getByRole("button", { name: "Pin 1", exact: true });
+    await expect(pin).toHaveText("1");
+    await expect(frame.locator(".pin")).toHaveCount(1);
+
+    await page
+      .getByRole("button", { name: /^Comments/ })
+      .first()
+      .click();
+    const elementRow = page.locator(`[data-thread="${saved}"]`);
+    const quoteRow = page.locator("[data-thread]").filter({
+      has: page.getByRole("button", { name: "Show in page: Landing page" }),
+    });
+    await expect(quoteRow.locator("[data-pin-number]")).toHaveCount(0);
+    await expect(elementRow.locator("[data-pin-number]")).toHaveText("1");
+
+    await page.getByRole("button", { name: /^Show resolved/ }).click();
+    await elementRow
+      .getByRole("button", { name: "Resolve", exact: true })
+      .click();
+    await expect(frame.locator(".pin")).toHaveCount(0);
+    await quote.evaluate(() => window.scrollTo(0, 0));
+    await elementRow
+      .getByRole("button", { name: /^Show pin 1 in page/ })
+      .click();
+    await expect
+      .poll(() => quote.evaluate(() => window.scrollY))
+      .toBeGreaterThan(0);
+    await expect(frame.locator(".pin")).toHaveCount(0);
+    // The active card's action row is in the sheet footer on phones.
+    await elementRow
+      .or(page.locator("[data-oa-action-outlet]"))
+      .getByRole("button", { name: "Reopen", exact: true })
+      .click();
+    await expect(pin).toHaveText("1");
+    await quoteRow
+      .getByRole("button", { name: "Resolve", exact: true })
+      .click();
+    await expect.poll(highlighted).toBe(false);
+    await quoteRow.getByRole("button", { name: "Reopen", exact: true }).click();
+    await expect.poll(highlighted).toBe(true);
+    await expect(frame.locator(".pin")).toHaveCount(1);
+  });
+}

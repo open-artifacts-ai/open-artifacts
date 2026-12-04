@@ -1153,6 +1153,28 @@ export const SURFACES: readonly Surface[] = [
   // a 400 for every caller the policy admits); the GET reads like the
   // comments. The signed PUT is listed with the other signed routes.
   rest(
+    "chat picture reserve",
+    "comments.write",
+    [`POST ${ARTS}/chat/pictures`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/chat/pictures`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "chat picture read",
+    "comments.read",
+    [`GET ${ARTS}/chat/pictures/:pictureId`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/chat/pictures/${BAD}`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
+  rest(
     "comment picture reserve",
     "comments.write",
     [`POST ${ARTS}/pictures`],
@@ -1560,6 +1582,15 @@ export const SURFACES: readonly Surface[] = [
     "list_comments",
     "comments.read",
     tool("list_comments", (id) => ({ id })),
+  ),
+  mcp(
+    "get_chat_picture",
+    "comments.read",
+    tool(
+      "get_chat_picture",
+      (id) => ({ id, pictureId: "invalid.id" }),
+      (o) => o.isError && /^bad_request: Invalid pictureId/.test(o.text),
+    ),
   ),
   mcp(
     "get_comment_picture",
@@ -2903,6 +2934,7 @@ const HOSTED_ONLY = { hostedOnly: true } as const;
 const MANAGER = { user: true, space: "manager" } as const;
 const ADMIN = { user: true, space: "admin" } as const;
 const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
+  ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],
   ["GET /api/v1/me/inbox", U, [200]],
@@ -3193,6 +3225,7 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /__oa/oauth-store/copy",
   "PUT /api/v1/uploads/:uploadId",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
+  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
   // #2619: signed HMAC webhook (no session, verified before parsing).

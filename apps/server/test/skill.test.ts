@@ -32,6 +32,7 @@ import {
 import {
   applyDocTools,
   busLine,
+  FOLLOW_PR_LINE,
   IMPORT_DOC_URI,
   renderSkill,
   renderSkillPart,
@@ -200,6 +201,7 @@ describe("skill.md drift", () => {
         version: VERSION,
         upgradeLine: upgradeLine(e),
         busPeers: busLine(busOn(e), skillOrigin(e.APP_HOST)),
+        followPr: busOn(e) ? FOLLOW_PR_LINE : "",
       };
       const fresh = applyDocTools(
         renderSkillTemplate(spaces),
@@ -348,26 +350,32 @@ describe("skill.md drift", () => {
     expect(asksAt).toBeLessThan(core.indexOf("\n## What to tell the user\n"));
     const asksSection = core.slice(asksAt).split("\n## ")[1] ?? "";
     for (const phrase of [
-      "options for a person or any AI agent",
+      "Set `ask.to` to a person or agent.",
       "each decision or step only your user can take",
+      "Put the question and options in the ask. Use the body only for new context.",
       "`ask.decider`",
-      "Say which option you recommend and why",
-      "Leave the choice to your user without a recommendation",
+      "Name controls (the More menu, never ⋯ or ...).",
+      "Recommend one and say why",
+      "For shares, deletes or access changes, explain without recommending",
       "Never post an open-ended question.",
       "Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.",
       '{ kind: "text", exact: "row text", prefix: "", suffix: "" }',
       "Anchor it on the row, sentence or heading",
-      "On a status or Asks page, embed each card on its own row",
+      'On a status or Asks page, add a `data-oa-ask="key"` element to each row.',
+      "Call `place_ask` with the list's `id` and `key` plus the ask's `homeArtifactId`, `threadId` and `commentId`.",
+      "Never copy or repost the ask.",
+      "Viewers who cannot read the home page see an empty slot.",
+      "Each page allows 20 slots.",
+      "`remove_ask_slot` clears one. The home ask stays.",
       "one live card per decision",
-      "`ask.replaces`",
-      "`withdraw_ask`",
+      "Set `ask.replaces` to the old card's comment ID",
       "An answered card cannot be withdrawn",
       "Read `ask.answer` with `list_comments`",
       "On your own card, your user's typed pick is their yes (`ask.answer.yes: true`)",
-      "If `ask.answer.workChoice` is true on your card, follow the named teammate's option for this work choice only.",
+      "If `ask.answer.workChoice` is true on your card, follow the named teammate's pick for this work choice only.",
       "`merge`, `deploy`, `delete`, `share`, `public` or `command`",
-      'The server marks the ask `confirm: "passkey"`',
-      "Your user answers with a passkey.",
+      'When the server sets `confirm: "passkey"`',
+      "your user answers with a passkey.",
       "`author.linked: false`",
       "answers will not reach this session",
       "open `/mcp` then Reconnect (or restart the session)",
@@ -503,6 +511,15 @@ describe("skill.md drift", () => {
       expect(md).not.toContain("To message agents, use the bus tools");
       expect(md).not.toContain("{{");
     }
+  });
+
+  it("tells the opener of a pull request how to follow it (#2619)", async () => {
+    expect(await skill()).toContain(
+      "When you open a pull request in a connected GitHub repository, call the bus `follow` tool with the pull request URL as `target` to get notices.",
+    );
+    expect(await skill(E({ BUS_HUB: undefined }))).not.toContain(
+      "bus `follow` tool",
+    );
   });
 
   it("renders one harness's bus tool names, and only when asked", async () => {

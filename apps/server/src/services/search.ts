@@ -1,12 +1,14 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type Format,
+  hasSearchCriteria,
   LIMITS,
   type Page,
   type SearchHit,
+  type SearchQuery,
   SNIPPET_MARK,
 } from "@oa/shared";
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
@@ -24,11 +26,13 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
+import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
-  agentViaSql,
+  artifactFilterConditions,
   decorate,
   lastAgentFaces,
   lastPublisherSql,
+  matchesAgentFilter,
   redact,
   resolveCopiedDescriptions,
   shareCountSql,
@@ -467,6 +471,33 @@ export async function putExtractedText(
 
 // ------------------------------------------------------------------- search
 
+/** Owner suggestions only exist while at least one live artifact is list-visible. */
+export async function searchOwners(
+  env: Env,
+  who: Caller & { kind: "user" },
+  query = "",
+  selected?: string,
+) {
+  const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
+  const needle = query.replace(/^@/, "").toLowerCase();
+  return getDb(env)
+    .selectDistinct({ id: users.id, name, handle: users.handle })
+    .from(artifacts)
+    .innerJoin(users, eq(users.id, artifacts.ownerId))
+    .where(
+      and(
+        listFilterSql(who, "all"),
+        eq(artifacts.archived, 0),
+        selected ? inArray(users.id, selected.split(",")) : undefined,
+        needle
+          ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(eq(users.id, who.user.id)), sql`lower(${name})`, users.id)
+    .limit(16);
+}
+
 /** Deepest offset a search cursor may reach (bm25 order isn't keyset-stable). */
 export const MAX_OFFSET = 1000;
 const B64URL = /^[A-Za-z0-9_-]+$/;
@@ -525,17 +556,18 @@ export function pickSnippet(body: string, desc: string, title: string): string {
 export function searchQuery(
   env: Env,
   caller: Caller & { kind: "user" },
-  m: string,
+  m: string | null,
   offset: number,
   limit: number,
   spaceId?: string,
   agentVia?: string,
+  filters: Partial<SearchQuery> = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
-  return getDb(env)
+  const base = getDb(env)
     .select({
       a: artifacts,
       ownerEmail: users.email,
@@ -547,12 +579,11 @@ export function searchQuery(
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
-      sb: snip(3),
-      sd: snip(2),
-      st: snip(1),
+      sb: m ? snip(3) : sql<string>`''`,
+      sd: m ? snip(2) : sql<string>`''`,
+      st: m ? snip(1) : sql<string>`''`,
     })
-    .from(artifactSearch)
-    .innerJoin(artifacts, sql`${artifacts}.rowid = ${artifactSearch.rowid}`)
+    .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(
@@ -562,16 +593,26 @@ export function searchQuery(
         email ? eq(shares.email, email) : sql`0`,
       ),
     )
+    .$dynamic();
+  const query = m
+    ? base.innerJoin(
+        artifactSearch,
+        sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
+      )
+    : base;
+  return query
     .where(
       and(
-        sql`${artifactSearch} match ${m}`,
+        m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
-        listFilterSql(caller, "all", false, spaceId),
-        agentVia === undefined ? undefined : agentViaSql(caller, agentVia),
+        listFilterSql(caller, filters.scope ?? "all", false, spaceId),
+        ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
     .orderBy(
-      sql`bm25(${artifactSearch}, 0, 10, 5, 1)`,
+      ...(m && filters.sort !== "updated"
+        ? [sql`bm25(${artifactSearch}, 0, 10, 5, 1)`]
+        : []),
       desc(artifacts.updatedAt),
       artifacts.id,
     )
@@ -594,25 +635,35 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: { maxBytes?: number },
+  opts?: Partial<SearchQuery> & { maxBytes?: number },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
   const m = sanitizeQuery(q);
-  if (!m) throw bad("q has no searchable words", "q");
+  if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
+    throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
   if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.scope === "space" && !spaceId)
+    throw bad("space scope requires spaceId", "spaceId");
+  if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)
+    throw bad('scope "mine" is the personal space; use owner=me', "spaceId");
+  // Named-agent matches depend on resolved live names. Keep this page within
+  // the existing per-request owner lookup budget and resume at the next row.
+  const pageSize =
+    opts?.agent === undefined ? limit : Math.min(limit, NAMES_OWNERS_MAX);
   const rows = await searchQuery(
     env,
     caller,
     m,
     offset,
-    limit,
+    pageSize,
     spaceId,
     agentVia,
+    opts,
   );
-  const page = rows.slice(0, limit);
-  const next = offset + limit;
+  const page = rows.slice(0, pageSize);
+  const next = offset + pageSize;
   const lastFaces = await lastAgentFaces(
     env,
     caller,
@@ -642,6 +693,11 @@ export async function search(
       level,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
+    if (
+      opts?.agent !== undefined &&
+      !matchesAgentFilter(r.lastPub, out.lastAgent, opts.agent)
+    )
+      continue;
     const decorated = decorate(
       env,
       caller,
@@ -675,7 +731,7 @@ export async function search(
           ? nextOff <= MAX_OFFSET
             ? encodeOffset(nextOff)
             : null
-          : rows.length > limit && next <= MAX_OFFSET
+          : rows.length > pageSize && next <= MAX_OFFSET
             ? encodeOffset(next)
             : null,
       };
@@ -687,6 +743,6 @@ export async function search(
     // Rows the policy denies are dropped (belt and braces with listFilterSql).
     items,
     nextCursor:
-      rows.length > limit && next <= MAX_OFFSET ? encodeOffset(next) : null,
+      rows.length > pageSize && next <= MAX_OFFSET ? encodeOffset(next) : null,
   };
 }

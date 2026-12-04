@@ -76,6 +76,7 @@ import {
   listBusMachines,
   listBusReach,
   listBusRoles,
+  lookupBusName,
   MAX_ACTIVE_MACHINES,
   proposeBusLink,
   proposeBusReach,
@@ -899,6 +900,14 @@ export function mountBus(app: AppType): void {
   app.get(R.busRoles, async (c) => {
     const user = requireUser(c);
     if (!canConnect(user)) throw notFound();
+    const name = c.req.query("reservedName");
+    if (name !== undefined) {
+      if (!BusNameSchema.safeParse(name).success)
+        throw new ApiError("bad_request", "Invalid bus name");
+      return c.json({
+        reservations: await lookupBusName(c.env, user.id, name),
+      });
+    }
     return c.json(await listBusRoles(c.env, user.id));
   });
   app.post(R.busRoles, async (c) => {

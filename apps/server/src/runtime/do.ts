@@ -48,6 +48,7 @@ import {
   ASKER_NOTICES_MAX,
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
+  GUEST_EDIT_MS,
   THREAD_REPLY_NOTICES_MAX,
 } from "../services/comment-rules.js";
 import {
@@ -615,6 +616,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           )
           .toArray().length > 0;
       sql.exec(SCHEMA);
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('comments') where name = 'deleted_at'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comments add column deleted_at text");
       // #2590: docs.outsider, for DOs created before it.
       if (
         !sql
@@ -697,6 +706,22 @@ export class ArtifactRuntime extends DurableObject<Env> {
           (select a.decider from comment_asks a where a.comment_id = comment_ask_picks.comment_id),
           (select json_extract(c.author, '$.ref') from comments c where c.id = comment_ask_picks.comment_id))`);
       }
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='shape'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column shape text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_ask_picks') where name='reason'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_ask_picks add column reason text");
       // #2895: comment_ask_picks.own_words, for DOs created before it.
       if (
         !sql
@@ -2576,6 +2601,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     optionId: string;
     /** #2895: "Something else": the person's own words, trimmed, 1 to 1,000 characters (the service checked). */
     ownWords?: string;
+    reason?: string;
     addToAnswer?: string;
     rate: string;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
@@ -2606,6 +2632,60 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("replaced", "A newer ask replaced this one: pick on that");
       // #2511: a withdrawn ask takes no picks.
       if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
+      if (r.ask.shape === "signoff") {
+        if (!asked || !a.by.typed || a.by.agent || a.guest)
+          fail(
+            "forbidden",
+            "Only a named person can sign off in their browser",
+          );
+        if (
+          a.ownWords !== undefined ||
+          !["ready", "not_yet"].includes(a.optionId) ||
+          (a.optionId === "not_yet") !== !!a.reason
+        )
+          fail("bad_request", "Pick Ready, or give a reason for Not yet");
+        const latest = new Map((r.ask.history ?? []).map((p) => [p.by.ref, p]));
+        const mine = latest.get(a.by.ref);
+        const unchanged =
+          mine?.optionId === a.optionId && mine.reason === a.reason;
+        if (r.ask.answer && !unchanged)
+          fail("conflict", "Everyone has already signed off");
+        let decided = !!r.ask.answer;
+        if (!unchanged) {
+          const at = this.iso();
+          const pick = {
+            by: a.by,
+            at,
+            optionId: a.optionId,
+            ...(a.reason ? { reason: a.reason } : {}),
+          };
+          latest.set(a.by.ref, pick);
+          decided = r.ask.to.every(
+            (p) => latest.get(p.key)?.optionId === "ready",
+          );
+          if (
+            a.optionId === "not_yet" &&
+            pickCount(this.sql, a.commentId, a.by.ref) >= PICKS_PER_PERSON_MAX
+          )
+            fail(
+              "rate_limited",
+              "You have changed your sign-off too many times",
+            );
+          addPick(this.sql, a.commentId, pick);
+          if (decided) setAnswer(this.sql, a.commentId, pick);
+          touchThread(this.sql, a.threadId, at);
+        }
+        return {
+          comment: getComment(
+            this.sql,
+            a.threadId,
+            a.commentId,
+          ) as StoredComment,
+          unchanged,
+          decided,
+        };
+      }
+      if (a.reason) fail("bad_request", "Only Not yet takes a reason");
       if (
         a.ownWords === undefined &&
         !r.ask.options.some((o) => o.id === a.optionId)
@@ -2742,6 +2822,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
       const ask = r.ask;
+      if (ask.shape === "signoff")
+        fail("forbidden", "Everyone named must sign off");
       const from = ask.decider ?? r.author;
       if (
         a.by.kind !== "user" ||
@@ -3308,14 +3390,19 @@ export class ArtifactRuntime extends DurableObject<Env> {
     typed?: boolean;
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
+    guestShare?: boolean;
   }): StoredComment {
     this.checkBody(a.body);
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
-        .exec<{ author: string }>(
-          "select author from comments where id = ? and thread_id = ?",
+        .exec<{
+          author: string;
+          created_at: string;
+          deleted_at: string | null;
+        }>(
+          "select author, created_at, deleted_at from comments where id = ? and thread_id = ?",
           a.commentId,
           a.threadId,
         )
@@ -3324,6 +3411,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const who = JSON.parse(row.author) as StoredActor;
       if (who.kind !== a.by.kind || who.ref !== a.by.ref)
         fail("forbidden", "Only the author can edit a comment");
+      if (row.deleted_at) fail("forbidden", "This comment has been deleted");
+      if (
+        a.guestShare &&
+        this.now() >= Date.parse(row.created_at) + GUEST_EDIT_MS
+      )
+        fail(
+          "forbidden",
+          "Comments can be edited for 15 minutes after posting",
+        );
       // #2511: people may have read, or picked on, an ask: its comment is not
       // edited once anyone has picked, nor from the start when it names an
       // action or needs a passkey. Withdraw it and post a new card.
@@ -3374,7 +3470,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   /**
    * Deletes a comment: its author, or a moderator (the route decides, from
-   * the caller's level). Deleting the root deletes the thread and its replies.
+   * the caller's level). A guest's root with replies keeps a placeholder.
    */
   commentsDelete(a: {
     threadId: string;
@@ -3383,6 +3479,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     moderator: boolean;
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
+    guestShare?: boolean;
   }): { root: boolean } {
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {
@@ -3401,6 +3498,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (!mine && !a.moderator)
         fail("forbidden", "Only the author or an editor can delete a comment");
       const root = rootId(this.sql, a.threadId) === a.commentId;
+      if (a.guestShare && root && replyCount(this.sql, a.threadId) > 0) {
+        const now = this.iso();
+        this.sql.exec(
+          "update comments set body = 'Comment deleted', edited_at = null, deleted_at = ? where id = ?",
+          now,
+          a.commentId,
+        );
+        touchThread(this.sql, a.threadId, now);
+        deleteExtras(this.sql, { commentId: a.commentId });
+        return { root: false };
+      }
       if (root) {
         this.sql.exec("delete from comments where thread_id = ?", a.threadId);
         deleteExtras(this.sql, { threadId: a.threadId });

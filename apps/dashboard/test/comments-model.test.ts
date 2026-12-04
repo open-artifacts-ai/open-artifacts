@@ -89,9 +89,9 @@ describe("frameThreads", () => {
       { id: "one", anchor, n: 1 },
     ]);
   });
-  it("numbers HTML quotes and element pins together, skipping whole-page notes", () => {
+  it("numbers only HTML element pins, even when a text thread was created first", () => {
     const threads = [
-      thread("quote", text),
+      thread("q", text),
       thread("n", { kind: "note" }),
       thread("pin", {
         kind: "element",
@@ -108,7 +108,7 @@ describe("frameThreads", () => {
         t.n,
       ]),
     ).toEqual([
-      ["quote", 2],
+      ["q", undefined],
       ["pin", 1],
     ]);
   });

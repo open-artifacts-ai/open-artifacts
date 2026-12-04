@@ -49,7 +49,7 @@ describe("M0 follow-up", () => {
     expectTypeOf<S.GetArtifactInputInput["includeContent"]>().toEqualTypeOf<
       boolean | undefined
     >();
-    expectTypeOf<S.SearchQueryInput["q"]>().toEqualTypeOf<string>();
+    expectTypeOf<S.SearchQueryInput["q"]>().toEqualTypeOf<string | undefined>();
   });
 });
 
