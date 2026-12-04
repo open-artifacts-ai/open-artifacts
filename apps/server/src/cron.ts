@@ -44,6 +44,7 @@ import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { sweepUploads } from "./services/uploads.js";
+import { embedUserWords } from "./services/user-word-recall.js";
 
 /**
  * Platform system jobs (hosted). The platform calls an install's
@@ -156,6 +157,10 @@ async function run(
           logError("cron_task_failed", e),
         ),
       );
+      // Recorded words not yet embedded (bounded; nothing without the bindings).
+      ctx.waitUntil(
+        embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
+      );
       // Hosted billing: read the tier through this tick's BILLING gate, then
       // the monthly creator report. Both never throw; nothing on a self-hosted
       // install.
@@ -249,6 +254,10 @@ async function run(
       sweepLostIndexJobs(env, at, "tick").catch((e) =>
         logError("cron_task_failed", e),
       ),
+    );
+    // Recorded words not yet embedded (bounded; nothing without the bindings).
+    ctx.waitUntil(
+      embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
     );
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).

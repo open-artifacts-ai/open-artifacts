@@ -986,7 +986,12 @@ shared, and no folder stops inheritance from its parent.
   pages out, in the same statements, so a transfer still finishes (remaining
   reaches 0) and memory never passes to a successor or a shared space.
   Member erase then deletes the member's sealed folders and their pages (the
-  same purge as emptying the trash) before its nothing-left check. Any later
+  same purge as emptying the trash) before its nothing-left check. It claims
+  the erase first (`users.erase_claimed_at`, set only while the row is still
+  erasable), and restore, directory revive and a lapsed guest's share revive
+  refuse a claimed row, so a restore and the purge never both win. The purge
+  is bounded per call (pages and folders); while more is left the answer is
+  409 `erase_in_progress` and the retry resumes from the claim. Any later
   bulk rewrite adds the same clause; the space-id update list test from
   invariant 6 enforces it.
 - Listing a sealed folder in the owner's Library, list and search is memory's

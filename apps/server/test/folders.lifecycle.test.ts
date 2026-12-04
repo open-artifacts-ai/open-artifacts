@@ -1079,6 +1079,22 @@ describe("guests and the folder lifecycle", () => {
     });
   });
 
+  it("a lapsed guest whose erase is claimed is not reactivated by a folder restore", async () => {
+    const e = addr("claimed");
+    const f = await folderWithGuest("G claimed", e);
+    await trashFolder(OFF, own.m, f.id);
+    const lapsed = await guestOf(e);
+    expect(lapsed).toMatchObject({ status: "removed", lapsed: 1 });
+    await env.DB.prepare(
+      "update users set erase_claimed_at = ? where email = ?",
+    )
+      .bind(Date.now(), e)
+      .run();
+    await restoreFolder(OFF, own.m, f.id);
+    expect(await guestOf(e)).toMatchObject({ status: "removed", lapsed: 1 });
+    expect(await statusAudits(lapsed?.id as string, "active")).toBe(0);
+  });
+
   it("restore leaves admin-removed, suspended and unrelated lapsed people as they are", async () => {
     const adminRemoved = addr("adminrm");
     const suspended = addr("susp");

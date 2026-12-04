@@ -639,10 +639,11 @@ const LAPSE_USERS = `update users set status = 'removed', guest_lapsed = 1, stat
  * The guests restoring folder `?1` (restored at `?2`) brings back: lapsed by
  * the share cleanup (`guest_lapsed = 1`, which an admin or directory removal
  * clears and a suspension never sets), with an `email` row on the restored
- * tree and a live grant now. As REACTIVATE_GUEST: the same row, the same
+ * tree and a live grant now, and no erase claimed (`erase_claimed_at`, as
+ * RESTORE_TARGET). As REACTIVATE_GUEST: the same row, the same
  * history; the lapse bumped their session epoch, so they sign in again.
  */
-const LAPSED_GUESTS = `role = 'guest' and status = 'removed' and guest_lapsed = 1
+const LAPSED_GUESTS = `role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null
   and exists (select 1 from folders rf where rf.id = ?1 and rf.deleted_at is null and rf.updated_at = ?2)
   and email in (select sr.grantee_id from share_rows sr
     where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
