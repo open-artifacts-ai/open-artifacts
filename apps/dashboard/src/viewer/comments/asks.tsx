@@ -1778,6 +1778,16 @@ export function AskBlock({
                 const isDecision =
                   optionIdOf(ask.answer) === o.id &&
                   !isSendingAnswer(ask.answer);
+                // The pick's tag already says who decided: no "weighed in" beside it,
+                // in the faces and names (OptionWeighIns) or in OptionViews.
+                const ownDecided = (p: NonNullable<AskT["picks"]>[number]) =>
+                  !!(
+                    optBox &&
+                    isDecision &&
+                    ask.answer?.by.me &&
+                    (p.by.id ?? p.by.name) ===
+                      (ask.answer.by.id ?? ask.answer.by.name)
+                  );
                 return (
                   <li key={o.id}>
                     <div
@@ -1926,7 +1936,7 @@ export function AskBlock({
                           {!bars && (
                             <OptionWeighIns
                               views={views.filter(
-                                (p) => optionIdOf(p) === o.id,
+                                (p) => optionIdOf(p) === o.id && !ownDecided(p),
                               )}
                               decided={
                                 !!ask.answer && !isSendingAnswer(ask.answer)
@@ -1989,16 +1999,7 @@ export function AskBlock({
                       optionIdOf(ask.answer) === o.id) && (
                       <OptionViews
                         views={views.filter(
-                          (p) =>
-                            optionIdOf(p) === o.id &&
-                            // The pick's tag already says who decided: no "weighed in" beside it.
-                            !(
-                              optBox &&
-                              isDecision &&
-                              ask.answer?.by.me &&
-                              (p.by.id ?? p.by.name) ===
-                                (ask.answer.by.id ?? ask.answer.by.name)
-                            ),
+                          (p) => optionIdOf(p) === o.id && !ownDecided(p),
                         )}
                         total={views.length}
                         bars={bars}

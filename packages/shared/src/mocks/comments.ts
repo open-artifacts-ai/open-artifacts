@@ -828,7 +828,11 @@ export function createCommentMock({
           to: [mine(), maya],
           decider: mine(),
           role: "decide",
-          picks: [],
+          // #3794: "weighed" is a decider-open card with Maya's weigh-in already on Split.
+          picks:
+            state === "weighed"
+              ? [{ by: maya, optionId: "split", at: mineAt, typed: true }]
+              : [],
           recommended: { optionId: "split", why: "It leads with the words." },
           ...(done
             ? {
