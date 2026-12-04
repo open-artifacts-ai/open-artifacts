@@ -76,7 +76,7 @@ it("leaves Chat out when the artifact has disabled it", async () => {
   expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
 });
 
-const chatFor = (agent: string | null) =>
+const chatFor = (agent: string | null, answering = agent !== null) =>
   server.use(
     http.get(`*${R.artifact(artifact.id)}`, () =>
       HttpResponse.json({
@@ -89,7 +89,7 @@ const chatFor = (agent: string | null) =>
     http.get(`*${R.chat(artifact.id)}`, () =>
       HttpResponse.json({
         agent,
-        answering: agent !== null,
+        answering,
         messages: [],
       }),
     ),
@@ -117,4 +117,13 @@ it("says 'Write a message…' when no agent is named", async () => {
   expect(
     await screen.findByRole("textbox", { name: "Message" }),
   ).toHaveAttribute("placeholder", "Write a message…");
+});
+
+it("still names a stopped agent in the placeholder", async () => {
+  chatFor("Nutrition Coach", false);
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  expect(
+    await screen.findByRole("textbox", { name: "Message" }),
+  ).toHaveAttribute("placeholder", "Message Nutrition Coach…");
 });

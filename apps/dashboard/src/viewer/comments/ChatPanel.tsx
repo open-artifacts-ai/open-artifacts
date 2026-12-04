@@ -160,7 +160,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       {!comments.guest && !comments.outsider && !comments.capped && (
         <ChatComposer
           artifactId={id}
-          agent={conversation.answering ? conversation.agent : null}
+          agent={conversation.agent}
           say={say}
         />
       )}
