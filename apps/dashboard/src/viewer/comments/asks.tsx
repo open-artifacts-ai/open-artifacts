@@ -207,6 +207,13 @@ export const factProblemLine = (
 export const HELD_AFTER_MS = 30_000;
 
 /** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
+/** "Claude" for a Claude agent (or one with no product), else its product ("Codex") or kind token. */
+function ownAgentLabel(a: { product?: string; appKind?: string }): string {
+  const product = (a.product ?? a.appKind ?? "").trim();
+  if (!product || /^claude/i.test(product)) return "Claude";
+  return product.split(/\s+/)[0] ?? "Claude";
+}
+
 function busyDuration(
   busySince?: string,
   now = Date.now(),
@@ -1433,7 +1440,7 @@ export function AskBlock({
   const chosenWho = chosenBy
     ? chosenBy.me
       ? chosenBy.kind === "agent"
-        ? "Your Claude"
+        ? `Your ${ownAgentLabel(chosenBy)}`
         : "You"
       : chosenBy.name
     : "";

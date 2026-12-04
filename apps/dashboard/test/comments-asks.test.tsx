@@ -1091,6 +1091,17 @@ describe("#2381 deciders on the card", () => {
         },
         "Your Claude asked Sam to decide",
       ],
+      [
+        "asker's own user, whose agent is Codex",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: { ...myClaude, name: "Atlas", product: "Codex" },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Codex asked Sam to decide",
+      ],
     ];
     for (const [who, over, line] of cases) {
       serveThreads(() => [askThread({}, over)]);
