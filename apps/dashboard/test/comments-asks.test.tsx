@@ -3541,15 +3541,19 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     const c = await open();
     fireEvent.click(await something(c));
     expect(
-      await within(c).findByRole("button", { name: "Send" }),
+      await within(c).findByRole("button", { name: "Decide: my own answer" }),
     ).toBeDisabled();
     const box = await within(c).findByPlaceholderText(
       "Say what you'd like instead",
     );
     fireEvent.change(box, { target: { value: "   " } });
-    expect(within(c).getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(
+      within(c).getByRole("button", { name: "Decide: my own answer" }),
+    ).toBeDisabled();
     fireEvent.change(box, { target: { value: "  1 + 3 + 5  " } });
-    fireEvent.click(within(c).getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Decide: my own answer" }),
+    );
     await waitFor(() =>
       expect(sent).toEqual({ ownWords: { text: "1 + 3 + 5" } }),
     );
@@ -3588,7 +3592,9 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
       );
       const c = await open();
       const box = await typeOwn(c, "my words");
-      fireEvent.click(within(c).getByRole("button", { name: "Send" }));
+      fireEvent.click(
+        within(c).getByRole("button", { name: "Decide: my own answer" }),
+      );
       expect(await within(c).findByRole("alert")).toHaveTextContent(copy);
       expect(box).toHaveValue("my words");
     },
@@ -3720,7 +3726,9 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     );
     expect(box).toHaveValue("first words");
     fireEvent.change(box, { target: { value: "second words" } });
-    fireEvent.click(within(c).getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      within(c).getByRole("button", { name: "Decide: my own answer" }),
+    );
     await waitFor(() =>
       expect(sent).toEqual({ ownWords: { text: "second words" } }),
     );

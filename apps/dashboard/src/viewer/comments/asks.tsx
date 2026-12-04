@@ -1795,7 +1795,7 @@ export function AskBlock({
                             size="xs"
                             disabled={!ownText.trim() || answer.isPending}
                           >
-                            Send
+                            Decide: my own answer
                           </Button>
                           {ownText.length >= OWN_WORDS_COUNT_FROM && (
                             <span

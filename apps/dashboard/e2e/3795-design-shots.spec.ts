@@ -1,0 +1,60 @@
+// #3795: ask card copy matches the approved mock (72J9 "1 Decider" and "Try it").
+// Shots only when DESIGN_SHOTS_DIR is set.
+import { mkdirSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+
+const ID = "Cd5fGhJkLm6nPqRs";
+const OUT = process.env.DESIGN_SHOTS_DIR;
+const shot = async (
+  loc: { screenshot: (o: { path: string }) => Promise<unknown> },
+  name: string,
+) => {
+  if (!OUT) return;
+  mkdirSync(OUT, { recursive: true });
+  await loc.screenshot({ path: `${OUT}/${name}.png` });
+};
+
+for (const w of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`${w} ${theme}: weighed in, and the decider's own answer`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+      await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
+      await page.getByRole("button", { name: /asks? for you$/ }).click();
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
+
+      // 1 Decider, "Sam sees: weighing in": one click records the view.
+      const weigh = page
+        .locator("[data-comment]")
+        .filter({ hasText: "Which pricing table goes on the landing page?" });
+      await weigh.getByRole("button", { name: /B: two columns/ }).click();
+      const line = weigh.locator("[data-ask-answer]");
+      await expect(line).toHaveText(
+        "Your view is in. Maya Chen decides.Change",
+      );
+      await expect(weigh.getByRole("button", { name: "Weigh in" })).toHaveCount(
+        0,
+      );
+      await shot(weigh, `product-weighed-in-${w}-${theme}`);
+
+      // Try it, "The decider writes their own answer".
+      const own = page
+        .locator("[data-comment]")
+        .filter({ hasText: "Which hero image goes on the launch post?" });
+      await own.getByRole("button", { name: /Something else/ }).click();
+      await own
+        .getByPlaceholder("Say what you'd like instead")
+        .fill(
+          "Ideas 1 + 3 + 5: decider, pass it on, and Decisions showing who decided",
+        );
+      await expect(
+        own.getByRole("button", { name: "Decide: my own answer" }),
+      ).toBeEnabled();
+      await expect(own.getByRole("button", { name: "Send" })).toHaveCount(0);
+      await shot(own, `product-own-answer-${w}-${theme}`);
+    });
+  }
+}
