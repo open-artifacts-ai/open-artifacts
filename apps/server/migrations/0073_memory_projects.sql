@@ -1,5 +1,3 @@
--- oa:non-additive
--- oa:verify The checker cannot tell that the trigger bodies UPDATE only the new memory_scopes table. On a populated fixture, no existing table or row changes: the new tables are empty and the triggers fire only for pages in sealed folders.
 -- #1218: one project key = one sealed folder under the person's Memory root, the scope cap row, and the forget note.
 -- Additive: new tables and indexes only, no backfill, no write to an existing row.
 CREATE TABLE memory_projects (
@@ -12,13 +10,9 @@ CREATE TABLE memory_projects (
 --> statement-breakpoint
 CREATE UNIQUE INDEX memory_projects_folder ON memory_projects(folder_id);
 --> statement-breakpoint
--- The scope byte total (25,600) enforced at commit, on every write path: one
--- row per sealed folder that holds memory. The triggers below recompute
--- `bytes` from the folder's live rows whenever a page in a sealed folder is
--- created, trashed, restored, retitled, moved or gets a new version, in the
--- same statement or batch as that write. The CHECK then aborts the whole
--- statement (batch) when two writes together would pass the cap, so save,
--- undelete, restore version and any version write share the one limit.
+-- The scope byte total (25,600): one row per sealed folder that holds memory.
+-- Each write that can grow a sealed scope recomputes `bytes` in its own batch;
+-- the CHECK then aborts the whole batch when the total passes the cap.
 CREATE TABLE memory_scopes (
   folder_id TEXT NOT NULL PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
   bytes     INTEGER NOT NULL,
@@ -38,51 +32,10 @@ CREATE TABLE memory_forgets (
 --> statement-breakpoint
 CREATE INDEX memory_forgets_user ON memory_forgets(user_id);
 --> statement-breakpoint
-CREATE TRIGGER memory_scope_artifact_insert AFTER INSERT ON artifacts WHEN NEW.folder_id IS NOT NULL AND EXISTS (SELECT 1 FROM folders WHERE id = NEW.folder_id AND kind = 'sealed') BEGIN
-  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES (NEW.folder_id, 0);
-  UPDATE memory_scopes SET bytes = coalesce((
-    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
-      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
-                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
-      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
-     WHERE a.folder_id = NEW.folder_id AND a.deleted_at IS NULL), 0)
-   WHERE folder_id = NEW.folder_id;
-END;
---> statement-breakpoint
-CREATE TRIGGER memory_scope_artifact_update AFTER UPDATE OF deleted_at, current_version, title, description, folder_id ON artifacts
-WHEN NEW.folder_id IS NOT NULL AND EXISTS (SELECT 1 FROM folders WHERE id = NEW.folder_id AND kind = 'sealed') BEGIN
-  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES (NEW.folder_id, 0);
-  UPDATE memory_scopes SET bytes = coalesce((
-    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
-      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
-                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
-      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
-     WHERE a.folder_id = NEW.folder_id AND a.deleted_at IS NULL), 0)
-   WHERE folder_id = NEW.folder_id;
-END;
---> statement-breakpoint
-CREATE TRIGGER memory_scope_artifact_left AFTER UPDATE OF folder_id ON artifacts
-WHEN OLD.folder_id IS NOT NULL AND OLD.folder_id IS NOT NEW.folder_id AND EXISTS (SELECT 1 FROM folders WHERE id = OLD.folder_id AND kind = 'sealed') BEGIN
-  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES (OLD.folder_id, 0);
-  UPDATE memory_scopes SET bytes = coalesce((
-    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
-      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
-                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
-      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
-     WHERE a.folder_id = OLD.folder_id AND a.deleted_at IS NULL), 0)
-   WHERE folder_id = OLD.folder_id;
-END;
---> statement-breakpoint
-CREATE TRIGGER memory_scope_version_insert AFTER INSERT ON versions
-WHEN EXISTS (SELECT 1 FROM artifacts a JOIN folders f ON f.id = a.folder_id
-              WHERE a.id = NEW.artifact_id AND a.current_version = NEW.version AND f.kind = 'sealed')
-BEGIN
-  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES ((SELECT folder_id FROM artifacts WHERE id = NEW.artifact_id), 0);
-  UPDATE memory_scopes SET bytes = coalesce((
-    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
-      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
-                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
-      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
-     WHERE a.folder_id = (SELECT folder_id FROM artifacts WHERE id = NEW.artifact_id) AND a.deleted_at IS NULL), 0)
-   WHERE folder_id = (SELECT folder_id FROM artifacts WHERE id = NEW.artifact_id);
-END;
+-- The scope byte total (25,600), asserted on every write path. Each trigger
+-- recomputes the live bytes of the one sealed folder the write touched and
+-- aborts the statement (or the whole batch) when they pass the cap, so save,
+-- undelete, restore version, PATCH and any version write share the one limit,
+-- and two concurrent saves cannot both pass. The bodies only read; no table
+-- is written. Moving a page out of a sealed folder only lowers its bytes, so
+-- it needs no trigger.

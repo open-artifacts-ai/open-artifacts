@@ -920,6 +920,61 @@ describe("the scope cap holds on every write path", () => {
     expect(await scopeBytes(f)).toBe(await liveBytes(f));
   });
 
+  it("every path that can grow a scope recomputes its scope row in its own batch", async () => {
+    const { cookie, userId } = await login(`paths-${tag}@x.com`, "member");
+    const u = (await getUser(env, userId)) as Member;
+    const first = await save(u, { ...uniq(0), body });
+    const second = await save(u, { ...uniq(1), body });
+    const f = await root(u);
+    // Zero the row, run one write, and the write must have restored it.
+    const stale = () =>
+      env.DB.prepare("update memory_scopes set bytes = 0 where folder_id = ?")
+        .bind(f)
+        .run();
+    const recomputed = async (what: string) => {
+      expect(await liveBytes(f), what).toBeGreaterThan(0);
+      expect(await scopeBytes(f), what).toBe(await liveBytes(f));
+    };
+    await stale();
+    await save(u, { ...uniq(2), body });
+    await recomputed("save: create");
+    await stale();
+    await save(u, {
+      ...uniq(0),
+      id: first.id,
+      expectedVersion: 1,
+      body: "changed",
+    });
+    await recomputed("save: update");
+    await stale();
+    const v = await api(
+      app,
+      R.versions(second.id),
+      cookie,
+      { method: "POST", body: { files: { "memory.md": "rest" } } },
+      ON,
+    );
+    expect(v.status).toBe(201);
+    await recomputed("REST version write");
+    await stale();
+    const p = await api(
+      app,
+      R.artifact(second.id),
+      cookie,
+      { method: "PATCH", body: { description: "patched" } },
+      ON,
+    );
+    expect(p.status).toBe(200);
+    await recomputed("PATCH");
+    await stale();
+    await restoreVersion(ON, u, second.id, 1, null);
+    await recomputed("restore version");
+    await forgetMemory(ON, u, { id: first.id, expectedVersion: 2 });
+    await stale();
+    await undelete(ON, u, first.id);
+    await recomputed("undelete");
+  });
+
   it("a session REST version write and a PATCH on a memory page past the cap are refused", async () => {
     const { cookie, userId } = await login(`rest-${tag}@x.com`, "member");
     const u = (await getUser(env, userId)) as Member;

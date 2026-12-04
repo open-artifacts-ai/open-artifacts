@@ -135,7 +135,11 @@ import {
   planFiles,
 } from "./manifest.js";
 import { getSettings } from "./members.js";
-import { isScopeCap, scopeFullRefusal } from "./memory-cap.js";
+import {
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+} from "./memory-cap.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
@@ -632,6 +636,8 @@ export async function publish(
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
     stmts.push(syncTitleStmt(env, id));
+  // #1218: a sealed memory scope's cap is checked in this same batch.
+  stmts.push(...scopeCapStatements(db, id));
   // Last: the guard above still sees every listed upload unconsumed.
   if (n)
     stmts.push(
@@ -2420,6 +2426,7 @@ export async function restoreVersion(
         message: `Restored v${v}`,
       }),
       seedSearchStmt(env.DB, id),
+      ...scopeCapStatements(env.DB, id),
     ]);
   } catch (e) {
     if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
@@ -2623,7 +2630,7 @@ export async function patch(
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
-      batch.push(syncTitleStmt(env, id));
+      batch.push(syncTitleStmt(env, id), ...scopeCapStatements(env.DB, id));
     let res: D1Result | undefined;
     try {
       res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
@@ -2928,6 +2935,7 @@ export async function undelete(
          where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
         ).bind(id),
         seedSearchStmt(env.DB, id),
+        ...scopeCapStatements(env.DB, id),
       ]);
     } catch (e) {
       if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
