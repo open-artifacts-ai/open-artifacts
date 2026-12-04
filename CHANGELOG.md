@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.335.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.0...v0.335.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** the agent picker lists each live agent once and no gone sessions ([#3851](https://github.com/open-artifacts-ai/open-artifacts/issues/3851)) ([e281098](https://github.com/open-artifacts-ai/open-artifacts/commit/e281098c394cd0f00a2f89a597b49ec2d27cb9e4))
+
 ## [0.335.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.334.0...v0.335.0) (2026-12-04)
 
 
