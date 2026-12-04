@@ -170,7 +170,10 @@ test("viewer interactions and a Codex asker", async ({ page }) => {
   }));
   if (OUT) {
     mkdirSync(OUT, { recursive: true });
-    appendFileSync(`${OUT}/interactions.json`, `${JSON.stringify(rec, null, 1)}\n`);
+    appendFileSync(
+      `${OUT}/interactions.json`,
+      `${JSON.stringify(rec, null, 1)}\n`,
+    );
   }
   expect(rec.codexAsker).toMatch(/Your Codex asked\s+Sam/);
 });
