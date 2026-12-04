@@ -67,6 +67,7 @@ export const PROBES: Record<string, (i: ProbeIds) => string[]> = {
   "workers_r2:edit": ({ a }) => [`/accounts/${a}/r2/buckets?per_page=1`],
   "d1:edit": ({ a }) => [`/accounts/${a}/d1/database?per_page=1`],
   "billing:read": ({ a }) => [`/accounts/${a}/subscriptions`],
+  "vectorize:edit": ({ a }) => [`/accounts/${a}/vectorize/v2/indexes`],
   "zone:read": ({ a }) => [`/zones?account.id=${a}&per_page=1`],
   "workers_routes:edit": ({ zones }) =>
     zones.map((z) => `/zones/${z.id}/workers/routes`),

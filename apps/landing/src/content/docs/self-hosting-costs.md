@@ -16,6 +16,7 @@ Every feature works on the Cloudflare Workers Free plan. For personal use, an in
 | KV | OAuth state for MCP clients |
 | Durable Objects | Live-page data, one per artifact |
 | Access (Zero Trust) | Login |
+| Vectorize and Workers AI | Recall by meaning (optional) |
 
 ## Access login seats
 
@@ -27,6 +28,17 @@ Every person who logs in to your instance through Cloudflare Access, viewers inc
 To see or free seats, open **Zero Trust → Team & Resources → Users** in the Cloudflare dashboard. You can also turn on seat expiration there, so people who haven't logged in for a while stop using a seat. Sources: Cloudflare's [seat management](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/seat-management/) docs and [Zero Trust plans](https://www.cloudflare.com/plans/zero-trust-services/).
 
 A personal instance uses one seat. For a team, count everyone you'll share with. A login option that doesn't use Access is planned.
+
+## Recall by meaning
+
+Recall by meaning lets an agent find a saved page, comment or decision by what it means, not only by the words in it. Keyword search always works and is the fallback. With recall on, Open Artifacts uses both.
+
+Setup turns it on by default, on a new install and on `--upgrade`. It creates one index for your instance (`<name>-recall-eg2-256`) in your Cloudflare account. The text of an entry goes to an embedding model that runs inside the same Cloudflare account, through the Workers AI binding. It is not sent anywhere else.
+
+- **Free plan:** the index holds about 19,500 entries at 256 dimensions. Past that, new entries stay keyword-only: they are still saved and still found by their words.
+- **Permission:** creating the index needs the optional Vectorize: Edit permission on the deploy token. Without it, recall stays off and search stays keyword-only. Setup says so in one line and carries on. Workers AI needs no extra token permission.
+- **Check it:** `/healthz` reports `recall` as `hybrid` (by meaning and keywords) or `keyword`, and `oa-bus doctor` shows the same as "Recall".
+- **Opt out:** pass `--no-recall` to setup. Nothing is created, and `--upgrade` keeps the choice.
 
 ## Staying within the free plan
 

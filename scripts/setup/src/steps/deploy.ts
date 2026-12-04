@@ -46,6 +46,8 @@ function renderedVars(ctx: Ctx, accessOn: boolean): Record<string, string> {
 
 type Rendered = {
   browser?: unknown;
+  ai?: { binding?: string };
+  vectorize?: { binding: string }[];
   send_email?: { name: string }[];
   vars?: Record<string, string>;
 };
@@ -88,6 +90,16 @@ function drops(ctx: Ctx, live: Live, cfg: Rendered) {
   if (lost.length && ctx.opts.browserFlag !== false)
     out.push(
       `${lost.join(" and ")} (thumbnails): pass --browser to keep them, or --no-browser to remove them`,
+    );
+  const recallLost = [
+    has("ai", "AI") && cfg.ai?.binding !== "AI" && "AI",
+    has("vectorize", "RECALL_INDEX") &&
+      !cfg.vectorize?.some((b) => b.binding === "RECALL_INDEX") &&
+      "RECALL_INDEX",
+  ].filter(Boolean);
+  if (recallLost.length && ctx.opts.recallFlag !== false)
+    out.push(
+      `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize: Edit to read it); fix that and rerun, or pass --no-recall to remove it`,
     );
   return out;
 }

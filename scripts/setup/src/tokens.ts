@@ -43,6 +43,17 @@ export type LinkedToken = Token & { url: string; zoneScope?: ZoneScope };
  */
 export const ZONE_KEYS = new Set(["zone", "dns", "workers_routes"]);
 
+/**
+ * The dashboard permission group key for "Vectorize: Edit". UNVERIFIED: the
+ * Cloudflare docs search (2026-12-04) did not return the permissionGroupKeys
+ * table, so "vectorize" is the expected key by the pattern of the others
+ * (d1, workers_r2). Confirm against a real token-create link before release.
+ * Workers AI needs no token permission: the Worker calls it through its AI
+ * binding, and deploying a binding needs only Workers Scripts: Edit
+ * (developers.cloudflare.com/workers/authorization/workers/).
+ */
+export const VECTORIZE_PERMISSION_KEY = "vectorize";
+
 const DEPLOY: Perm[] = [
   { key: "workers_scripts", type: "edit", label: "Workers Scripts: Edit" },
   {
@@ -58,6 +69,13 @@ const DEPLOY: Perm[] = [
     label: "Billing: Read",
     required: false,
     note: "lets setup detect your plan",
+  },
+  {
+    key: VECTORIZE_PERMISSION_KEY,
+    type: "edit",
+    label: "Vectorize: Edit",
+    required: false,
+    note: "lets setup create the index for recall by meaning; without it search stays keyword-only",
   },
   { key: "zone", type: "read", label: "Zone: Read" },
   { key: "workers_routes", type: "edit", label: "Workers Routes: Edit" },

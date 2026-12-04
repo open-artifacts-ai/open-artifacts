@@ -803,6 +803,9 @@ export function copy(
       fail("Daemon is not responding"),
       next(`Try again in a moment, or run ${bus} to restart it.`),
     ],
+    // Plain info line like the habits one: not a check, so it is never counted.
+    hubRecall: (byMeaning: boolean) =>
+      byMeaning ? "Recall: by meaning and keywords" : "Recall: keywords only",
     hubReachable: (host: string) => done(`Hub reachable at ${clip(host, 20)}`),
     wired: (h: HarnessName, version?: string) =>
       done(
