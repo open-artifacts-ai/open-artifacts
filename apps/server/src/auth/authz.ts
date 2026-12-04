@@ -22,6 +22,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
+import { SQLiteAsyncDialect } from "drizzle-orm/sqlite-core";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -198,7 +199,7 @@ export async function accessLevel(
   return loadAccess(env, c, artifactId, opts);
 }
 
-type Access = {
+export type Access = {
   level: AccessLevel;
   artifact: ArtifactRow;
   personal: boolean;
@@ -442,6 +443,80 @@ export function levelSql(
     else ${rest} end)`;
 }
 
+/**
+ * The actions pageCanSql can decide: the read-type ones. can() allows every
+ * one of them whenever the caller has any level (a plan lock and a cap never
+ * refuse a read), so each is "levelSql is not null". Write actions are
+ * deliberately not here: they do not compile.
+ */
+const READ_ACTIONS = [
+  "view",
+  "versions",
+  "version.file",
+  "thumbnail.read",
+  "content.mint",
+  "data.read",
+  "events",
+  "subscribe",
+  "comments.read",
+] as const satisfies readonly PolicyAction[];
+export type PageReadAction = (typeof READ_ACTIONS)[number];
+
+/**
+ * 1 when caller `c` may take read-type `action` on the page whose id is the
+ * SQL expression `pageId`, exactly as authorize() decides (levelSql is
+ * decide() in SQL; can() allows every read at any level). A correlated
+ * predicate for statements keyed by another table (asks, inbox, follows,
+ * listens, versions): the guard and the words it releases then come from one
+ * statement. `pageId` must be a column of the OUTER statement under an alias
+ * (`a.id`, `k.artifact_id`): the inner unaliased `artifacts` shadows the
+ * outer one, so `artifacts.id` would compare the page with itself and
+ * always pass. Lists over `artifacts` itself use listFilterSql + levelSql.
+ */
+export function pageCanSql(
+  c: Caller,
+  pageId: SQL,
+  action: PageReadAction,
+): SQL<number> {
+  if (!READ_ACTIONS.includes(action))
+    throw new Error(`pageCanSql does not decide "${action}"`);
+  if (pageId.queryChunks.includes(artifacts.id))
+    throw new Error("pageCanSql: pageId must be an aliased outer column");
+  const user = c.kind === "user" && c.user.id ? c.user : null;
+  const email = user ? callerEmail(user) : null;
+  // Wrapped once more: drizzle un-qualifies the columns it finds at the top
+  // level of a single-table select field, and these must stay qualified.
+  const exists = sql`exists (select 1 from ${artifacts}
+    left join ${spaces} on ${spaces.id} = ${artifacts.spaceId}
+    left join ${shares} on ${shares.artifactId} = ${artifacts.id}
+      and ${email ? sql`${shares.email} = ${email}` : sql`0`}
+    where ${artifacts.id} = ${pageId} and ${levelSql(c)} is not null)`;
+  return sql<number>`${exists}`;
+}
+
+/**
+ * pageCanSql for env.DB.prepare statements: the predicate and its positional
+ * (`?`) parameters. `pageIdSql` is trusted SQL text for an aliased outer
+ * column (`k.artifact_id`), never user input. Statements that number their
+ * own parameters (`?1`) must switch to positional ones: SQLite numbers a bare
+ * `?` after the highest `?N` it has seen.
+ */
+export function pageCanQuery(
+  _env: Env,
+  c: Caller,
+  pageIdSql: string,
+  action: PageReadAction,
+): { sql: string; params: unknown[] } {
+  if (!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i.test(pageIdSql))
+    throw new Error("pageCanQuery: pageIdSql must be alias.column");
+  if (/^artifacts\./i.test(pageIdSql))
+    throw new Error("pageCanQuery: pageIdSql must be an aliased outer column");
+  const q = new SQLiteAsyncDialect().sqlToQuery(
+    pageCanSql(c, sql.raw(pageIdSql), action),
+  );
+  return { sql: q.sql, params: q.params };
+}
+
 /** Comment access independent of a direct share. The policy applies caller caps separately. */
 export function inheritedCommentAccess(
   c: Caller,
@@ -575,18 +650,18 @@ export const sharingCaller = (c: Caller, action: PolicyAction): Caller =>
  * 404 (never 403). The one check for owner-or-manager actions: never compare
  * levels for those, ask `can` (a manager fails requireAccess("owner")).
  */
-export async function authorize(
+export async function authorize<A extends PolicyAction>(
   env: Env,
   who: Caller,
   artifactId: string,
-  action: PolicyAction,
+  action: A,
   opts: {
     allowDeleted?: boolean;
     prefetch?: boolean;
     /** The policy gate's floor for viewer thumbnails (never widens anything else). */
     ctx?: { firstThumbnail?: boolean };
   } = {},
-): Promise<{ level: AccessLevel; artifact: ArtifactRow }> {
+): Promise<Authorized<A>> {
   // Sharing is free on every plan: the billing plan cap never lowers the
   // level for it (guest and restricted caps still do).
   const c = sharingCaller(who, action);
@@ -620,8 +695,19 @@ export async function authorize(
         : null);
     throw e ?? new ApiError("not_found", "Not found");
   }
-  return r;
+  return r as Authorized<A>;
 }
+
+declare const authorizedFor: unique symbol;
+/**
+ * An Access that authorize() returned for `A` (a type-level brand, no runtime
+ * field). Readers of data outside D1 (comment threads, doc text, version
+ * files, pictures) take this, so the read cannot be written before the check:
+ * a bare artifact id does not compile.
+ */
+export type Authorized<A extends PolicyAction = PolicyAction> = Access & {
+  readonly [authorizedFor]?: A;
+};
 
 /**
  * Does `level` satisfy `min`? "owner" is exact: a space "manager" (hosted M1,

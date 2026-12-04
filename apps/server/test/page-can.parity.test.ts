@@ -1,0 +1,259 @@
+import { env } from "cloudflare:workers";
+import { type Member, newId, type Role, type Visibility } from "@oa/shared";
+import { sql } from "drizzle-orm";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  authorize,
+  type Caller,
+  callerOf,
+  type PageReadAction,
+  pageCanQuery,
+  pageCanSql,
+  withCap,
+} from "../src/auth/authz.js";
+import { getDb } from "../src/db/client.js";
+import {
+  artifacts,
+  directoryGroups,
+  directoryMembers,
+  orgGroupMappings,
+  shares,
+  spaceMembers,
+  spaces,
+} from "../src/db/schema.js";
+import { ApiError } from "../src/http/errors.js";
+import { getUser } from "../src/services/users.js";
+import { login } from "./helpers.js";
+
+// pageCanSql / pageCanQuery are authorize() for the read-type actions, in SQL
+// and in raw D1 form: every caller kind x every page kind x every action.
+
+const tag = newId().slice(0, 6).toLowerCase();
+const ACTIONS: PageReadAction[] = [
+  "view",
+  "versions",
+  "version.file",
+  "thumbnail.read",
+  "content.mint",
+  "data.read",
+  "events",
+  "subscribe",
+  "comments.read",
+];
+
+type Who =
+  | "owner"
+  | "memberA"
+  | "memberB"
+  | "spaceViewer"
+  | "spaceEditor"
+  | "spaceManager"
+  | "shareViewer"
+  | "shareEditor"
+  | "guest"
+  | "guestShared"
+  | "restricted"
+  | "planCapped"
+  | "everyViewer"
+  | "anonymous";
+const ROLES: Record<Exclude<Who, "anonymous">, Role> = {
+  owner: "owner",
+  memberA: "member",
+  memberB: "member",
+  spaceViewer: "member",
+  spaceEditor: "member",
+  spaceManager: "member",
+  shareViewer: "member",
+  shareEditor: "member",
+  guest: "guest",
+  guestShared: "guest",
+  restricted: "member",
+  planCapped: "member",
+  everyViewer: "member",
+};
+const WHO = [...Object.keys(ROLES), "anonymous"] as Who[];
+const callers = {} as Record<Who, Caller>;
+const pages: { id: string; kind: string }[] = [];
+
+beforeAll(async () => {
+  const db = getDb(env);
+  const ids = {} as Record<string, string>;
+  const users$ = {} as Record<string, Member>;
+  for (const w of Object.keys(ROLES) as (keyof typeof ROLES)[]) {
+    const { userId } = await login(`${w}-${tag}@x.com`, ROLES[w]);
+    ids[w] = userId;
+    if (w === "restricted")
+      await db.run(
+        sql`update users set restricted_sync = 1 where id = ${userId}`,
+      );
+    users$[w] = (await getUser(env, userId)) as Member;
+    callers[w] = callerOf(
+      w === "planCapped" ? withCap(users$[w], "plan") : users$[w],
+    );
+  }
+  callers.anonymous = { kind: "anonymous" };
+  const now = Date.now();
+  const mkSpace = async (
+    name: string,
+    allMembersRole: "viewer" | "editor" | "manager" | null,
+  ) => {
+    const id = newId();
+    await db.insert(spaces).values({
+      id,
+      kind: "shared",
+      name: `${name}-${tag}`,
+      allMembersRole,
+      publicLinks: 1,
+      createdAt: now,
+    });
+    return id;
+  };
+  const team = await mkSpace("team", null);
+  const everyAll = await mkSpace("all", "viewer");
+  const role = async (
+    space: string,
+    w: string,
+    r: "viewer" | "editor" | "manager",
+  ) =>
+    db.insert(spaceMembers).values({
+      spaceId: space,
+      userId: ids[w] as string,
+      role: r,
+      source: "manual",
+      createdAt: now,
+    });
+  for (const space of [team, everyAll]) {
+    await role(space, "spaceViewer", "viewer");
+    await role(space, "spaceEditor", "editor");
+    await role(space, "spaceManager", "manager");
+    await role(space, "guest", "viewer");
+    await role(space, "restricted", "viewer");
+    await role(space, "planCapped", "viewer");
+  }
+  const groupId = `g-${tag}`;
+  await db.insert(directoryGroups).values({ groupId, email: `${groupId}@x` });
+  await db
+    .insert(orgGroupMappings)
+    .values({ groupId, groupEmail: `${groupId}@x`, role: "viewer" });
+  await db
+    .insert(directoryMembers)
+    .values({ groupId, userId: ids.everyViewer as string });
+  const mk = async (
+    kind: string,
+    spaceId: string,
+    visibility: Visibility,
+    deleted = false,
+  ) => {
+    const id = newId();
+    await db.insert(artifacts).values({
+      id,
+      ownerId: ids.memberA as string,
+      spaceId,
+      title: kind,
+      format: "html",
+      visibility,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: deleted ? now : null,
+    });
+    for (const [w, r] of [
+      ["shareViewer", "viewer"],
+      ["shareEditor", "editor"],
+      ["guestShared", "viewer"],
+    ] as const)
+      await db.insert(shares).values({
+        artifactId: id,
+        email: `${w}-${tag}@x.com`,
+        role: r,
+        createdBy: ids.memberA as string,
+        createdAt: now,
+      });
+    pages.push({ id, kind });
+  };
+  const personal = ids.memberA as string;
+  for (const v of ["private", "team", "public"] as const) {
+    await mk(`personal-${v}`, personal, v);
+    await mk(`personal-${v}-trashed`, personal, v, true);
+    await mk(`shared-${v}`, team, v);
+    await mk(`shared-${v}-trashed`, team, v, true);
+    await mk(`allmembers-${v}`, everyAll, v);
+  }
+  // A page with no share rows at all, so a share never explains the level.
+  const bare = newId();
+  await db.insert(artifacts).values({
+    id: bare,
+    ownerId: ids.memberA as string,
+    spaceId: team,
+    title: "bare",
+    format: "html",
+    visibility: "private",
+    createdAt: now,
+    updatedAt: now,
+  });
+  pages.push({ id: bare, kind: "shared-private-bare" });
+});
+
+const allowed = (w: Who, id: string, action: PageReadAction) =>
+  authorize(env, callers[w], id, action).then(
+    () => true,
+    (e) => {
+      if (e instanceof ApiError && e.code === "not_found") return false;
+      throw e;
+    },
+  );
+
+describe("pageCanSql equals authorize() for the read actions", () => {
+  it("every caller x page x action, in drizzle and in raw D1", async () => {
+    const db = getDb(env);
+    let allowedCount = 0;
+    let deniedCount = 0;
+    const ids = pages.map((p) => p.id);
+    for (const w of WHO)
+      for (const action of ACTIONS) {
+        const want: Record<string, boolean> = {};
+        for (const p of pages) want[p.id] = await allowed(w, p.id, action);
+        const rows = await db
+          .select({
+            id: sql<string>`a.id`,
+            ok: pageCanSql(callers[w], sql`a.id`, action),
+          })
+          .from(sql`artifacts as a`)
+          .where(sql`a.id in (${sql.join(ids, sql`, `)})`);
+        const raw = pageCanQuery(env, callers[w], "a.id", action);
+        const { results } = await env.DB.prepare(
+          `select a.id as id, ${raw.sql} as ok from artifacts as a where a.id in (${ids.map(() => "?").join(",")})`,
+        )
+          .bind(...raw.params, ...ids)
+          .all<{ id: string; ok: number }>();
+        expect(rows).toHaveLength(pages.length);
+        expect(results).toHaveLength(pages.length);
+        const got = (rs: { id: string; ok: number }[]) =>
+          Object.fromEntries(rs.map((r) => [r.id, r.ok === 1]));
+        const label = (m: Record<string, boolean>) =>
+          Object.fromEntries(
+            pages.map((p) => [`${w}/${action}/${p.kind}`, m[p.id]]),
+          );
+        expect(label(got(rows))).toEqual(label(want));
+        expect(label(got(results))).toEqual(label(want));
+        for (const v of Object.values(want)) v ? allowedCount++ : deniedCount++;
+      }
+    // The fixture exercises both outcomes.
+    expect(allowedCount).toBeGreaterThan(100);
+    expect(deniedCount).toBeGreaterThan(100);
+  }, 180_000);
+
+  it("refuses a bare outer id (it would compare the page with itself)", () => {
+    expect(() =>
+      pageCanSql(callers.owner, sql`${artifacts.id}`, "view"),
+    ).toThrow(/aliased/);
+    expect(() =>
+      pageCanQuery(env, callers.owner, "artifacts.id", "view"),
+    ).toThrow(/aliased/);
+  });
+
+  it("does not decide write actions at run time either", () => {
+    expect(() =>
+      pageCanSql(callers.owner, sql`a.id`, "publish" as PageReadAction),
+    ).toThrow(/does not decide/);
+  });
+});
