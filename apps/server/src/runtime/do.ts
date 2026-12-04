@@ -101,6 +101,7 @@ import {
   PICKS_PER_PERSON_MAX,
   participantsOf,
   pickCount,
+  recordAnswerNotice,
   recordReplyTargets,
   refundAskerIfAllGone,
   refundEmail,
@@ -3049,10 +3050,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
     });
   }
 
+  /**
+   * #3797: the decision notice to the asking agent is about to be sent: this
+   * decision's row starts queued and any older decision's row goes, so a new
+   * decision never keeps an earlier one's delivery.
+   */
+  commentsAnswerNotice(a: {
+    commentId: string;
+    threadId: string;
+    key: string;
+  }): boolean {
+    this.ensureSchema();
+    const current = this.ctx.storage.transactionSync(() =>
+      recordAnswerNotice(this.sql, a.commentId, a.threadId, a.key),
+    );
+    this.broadcastComments();
+    return current;
+  }
+
   /** #1752: a daemon acked (delivered) or refused (gone) a notice: moves a still-queued target. */
   commentsTargetSettle(a: {
     commentId: string;
-    kind: "mention" | "asker" | "reply";
+    kind: "mention" | "asker" | "reply" | "answer";
     key: string;
     state: "delivered" | "gone";
   }): boolean {
@@ -3699,6 +3718,7 @@ type RpcMethods =
   | "commentsWithdraw"
   | "commentsTargetStates"
   | "commentsTargetSettle"
+  | "commentsAnswerNotice"
   | "commentsEmailClaim"
   | "commentsEmailRefund"
   | "commentsThreadReplyTake"

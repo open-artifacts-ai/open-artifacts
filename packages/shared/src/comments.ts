@@ -238,6 +238,12 @@ export const CommentAskSchema = z
           .optional(),
       })
       .optional(),
+    /**
+     * #3797: the decision notice reached the asking agent (its machine acked it), at `at` (ISO). Only the server sets it, only for the current decision, and only for members (#2004): absent while the notice is queued, undelivered or dropped, after a new decision until that one's notice is acked, on a person's ask, and for guests and outsiders.
+     */
+    answerDelivery: z
+      .object({ state: z.literal("delivered"), at: z.string() })
+      .optional(),
     /** The decision: the decider's pick (before #2381, the last pick of anyone asked). */
     answer: z
       .object({
