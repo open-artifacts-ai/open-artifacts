@@ -5,9 +5,19 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
 import "./chat/chat.css";
-import { ChatComposer } from "./chat/ChatComposer";
+import { ChatComposer, type ChatSendInput } from "./chat/ChatComposer";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
+
+/** First entry per id, so one agent or role is never offered twice. */
+function uniqueById<T extends { id: string }>(items: T[] | undefined): T[] {
+  const seen = new Set<string>();
+  return (items ?? []).filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
 
 function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
   const agents = useBusAgents();
@@ -33,20 +43,28 @@ function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
         >
           <option value="">Choose an agent or role</option>
           <optgroup label="Roles">
-            {roles.data?.roles.map((role) => (
+            {uniqueById(
+              // Auto-name roles mirror a live session (it is listed under
+              // Agents) and outlive it; vacant and away roles cannot answer.
+              roles.data?.roles.filter(
+                (role) => !role.autoName && !role.vacant && !role.awayHolder,
+              ),
+            ).map((role) => (
               <option key={role.id} value={`role:${role.id}`}>
                 {role.name} ({role.namespace})
               </option>
             ))}
           </optgroup>
           <optgroup label="Agents">
-            {agents.data?.agents
-              .filter((agent) => agent.linked)
-              .map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.namespace})
-                </option>
-              ))}
+            {uniqueById(
+              agents.data?.agents.filter(
+                (agent) => agent.linked && agent.state === "live",
+              ),
+            ).map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} ({agent.namespace})
+              </option>
+            ))}
           </optgroup>
         </select>
       </label>
@@ -71,7 +89,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const [picking, setPicking] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
-    mutationFn: (input: { text: string; pictures: { pictureId: string }[] }) =>
+    mutationFn: (input: ChatSendInput) =>
       api.send(
         "POST",
         R.chat(id),
@@ -81,7 +99,14 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         },
         ChatMessageSchema,
       ),
-    onSuccess: () => refresh(),
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
+    onSuccess: (_message, { draftId }) => {
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
+      return refresh();
+    },
   });
   const conversation = chat.data;
   if (!conversation || chat.error)
@@ -92,7 +117,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
       id="oa-panel-chat"
       role="tabpanel"
       aria-label="Chat"
-      className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4 text-sm"
+      className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4"
     >
       {!conversation.answering && (
         <div className="flex flex-col items-start gap-2">
@@ -158,7 +183,15 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         ))}
       </div>
       {!comments.guest && !comments.outsider && !comments.capped && (
-        <ChatComposer artifactId={id} agent={conversation.agent} say={say} />
+        <ChatComposer
+          artifactId={id}
+          agent={conversation.agent}
+          say={say}
+          text={comments.chatText}
+          setText={comments.setChatText}
+          draftId={comments.chatDraftId}
+          sending={comments.chatSending}
+        />
       )}
     </div>
   );

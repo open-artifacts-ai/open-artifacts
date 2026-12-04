@@ -1660,6 +1660,11 @@ export const SURFACES: readonly Surface[] = [
     "publish",
     tool("remove_ask_slot", (id) => ({ id, key: "probe-none" })),
   ),
+  mcp(
+    "list_user_decisions",
+    "reach",
+    tool("list_user_decisions", (artifactId) => ({ artifactId })),
+  ),
   // Not artifact-scoped (the caller's publishable spaces).
   mcp(
     "list_spaces",

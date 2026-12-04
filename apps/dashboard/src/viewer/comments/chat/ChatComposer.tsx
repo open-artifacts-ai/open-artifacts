@@ -4,7 +4,7 @@
 // the chat column. Paste and drop still attach photos.
 import type { ChatMessage } from "@oa/shared";
 import type { UseMutationResult } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import {
   AttachedThumbs,
   filesOf,
@@ -15,11 +15,12 @@ import {
 } from "../pictures/drawer";
 import "./chat.css";
 
-export type ChatSend = UseMutationResult<
-  ChatMessage,
-  Error,
-  { text: string; pictures: { pictureId: string }[] }
->;
+export type ChatSendInput = {
+  text: string;
+  pictures: { pictureId: string }[];
+  draftId: number;
+};
+export type ChatSend = UseMutationResult<ChatMessage, Error, ChatSendInput>;
 
 const PICTURE_TYPES =
   "image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,.heic,.heif";
@@ -29,19 +30,31 @@ export function ChatComposer({
   artifactId,
   agent,
   say,
+  text,
+  setText,
+  draftId,
+  sending,
 }: {
   artifactId: string;
   /** The answering agent's name, or null when nobody answers. */
   agent: string | null;
   say: ChatSend;
+  /** The draft lives in the comments shell, so it survives a remount. */
+  text: string;
+  setText: (text: string) => void;
+  draftId: number;
+  /** The shell's in-flight mark: a remounted panel cannot send a draft twice. */
+  sending: boolean;
 }) {
   const drawer = usePictureDrawer(artifactId, "chat");
-  const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const canSend =
-    (text.trim() || drawer.refs.length > 0) && drawer.ready && !say.isPending;
+    (text.trim() || drawer.refs.length > 0) &&
+    drawer.ready &&
+    !say.isPending &&
+    !sending;
 
   // One line to start; grows with the text up to a few lines, then scrolls.
   // biome-ignore lint/correctness/useExhaustiveDependencies: text drives the height
@@ -80,12 +93,11 @@ export function ChatComposer({
         event.preventDefault();
         if (!canSend) return;
         say.mutate(
-          { text, pictures: drawer.refs },
+          { text, pictures: drawer.refs, draftId },
           {
             onSuccess: () => {
               for (const item of drawer.take())
                 URL.revokeObjectURL(item.preview);
-              setText("");
             },
           },
         );
@@ -138,7 +150,7 @@ export function ChatComposer({
         />
         <button
           type="submit"
-          className="ico cursor-pointer border-0 p-0 text-inherit disabled:cursor-default disabled:opacity-50"
+          className="ico cursor-pointer border-0 p-0 text-inherit disabled:cursor-default"
           aria-label="Send"
           disabled={!canSend}
         >

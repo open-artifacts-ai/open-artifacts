@@ -488,6 +488,7 @@ describe("/healthz", () => {
         plan,
         version: VERSION,
         oauthStore: { mode: "kv", backfilled: false, kvWritesOffSince: null },
+        recall: "keyword",
       });
     }
   });

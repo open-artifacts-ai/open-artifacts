@@ -118,3 +118,40 @@ for (const width of [1280, 390]) {
     ).toBeLessThanOrEqual(width);
   });
 }
+
+// #3832 review: TUC renders the empty Send tile at full opacity (disabled, not
+// dimmed) and the field at the mock's 13.5px type with a 20.925px line
+// (13.5px x body line-height 1.55).
+for (const scheme of ["light", "dark"] as const) {
+  for (const width of [1280, 390]) {
+    test(`chat bar at ${width}px, ${scheme}: empty Send is disabled at full opacity, field type matches the mock`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width, height: 844 });
+      await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+      await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=bus");
+      await page
+        .getByRole("button", { name: /^Comments/ })
+        .first()
+        .click();
+      await page.getByRole("tab", { name: "Chat", exact: true }).click();
+      await page.getByRole("button", { name: "Pick an agent" }).click();
+      await page.getByLabel("Who answers this page?").selectOption({
+        label: "manager (github.com/open-artifacts-ai/open-artifacts)",
+      });
+      await page.getByRole("button", { name: "Save agent" }).click();
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      await expect(send).toBeDisabled();
+      expect(await send.evaluate((el) => getComputedStyle(el).opacity)).toBe(
+        "1",
+      );
+      const field = page.getByRole("textbox", { name: "Message" });
+      const type = await field.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { size: s.fontSize, line: s.lineHeight };
+      });
+      expect(type).toEqual({ size: "13.5px", line: "20.925px" });
+    });
+  }
+}
