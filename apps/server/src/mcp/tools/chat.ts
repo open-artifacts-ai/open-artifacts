@@ -13,23 +13,26 @@ import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
 export function registerChatTools(server: McpServer, t: ToolEnv): void {
-  async function open(id: string, action: "comments.read" | "comments.write") {
-    const { artifact } = await authorize(t.env, t.caller, id, action);
-    if (!chatOn(artifact))
+  async function open<A extends "comments.read" | "comments.write">(
+    id: string,
+    action: A,
+  ) {
+    const access = await authorize(t.env, t.caller, id, action);
+    if (!chatOn(access.artifact))
       throw new ApiError("chat_off", "Chat is off for this page");
-    return artifact;
+    return access;
   }
   server.registerTool("list_chat", toolConfig("list_chat"), (i) =>
     guard(async () => {
-      const artifact = await open(i.id, "comments.read");
-      const chat = await listChat(t.env, artifact, i.messageId);
+      const access = await open(i.id, "comments.read");
+      const chat = await listChat(t.env, access, i.messageId);
       return ok(`Read ${chat.messages.length} chat messages.`, chat);
     }),
   );
   server.registerTool("get_chat_picture", toolConfig("get_chat_picture"), (i) =>
     guard(async () => {
-      await open(i.id, "comments.read");
-      const hit = await getChatPicture(t.env, i.id, i.pictureId);
+      const access = await open(i.id, "comments.read");
+      const hit = await getChatPicture(t.env, access, i.pictureId);
       const preview = await previewForAgent(t.env, hit);
       return {
         content: [

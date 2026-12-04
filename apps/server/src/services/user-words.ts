@@ -38,6 +38,7 @@ export async function backfillUserWords(env: Env, marker: string) {
     .all<{ id: string }>();
   let next: { artifactId: string; after: number | null } | null = null;
   for (const { id } of results) {
+    // page-read-ok: writer the backfill job asks each page runtime to rebuild its words; releases no content
     const after = await runtimeStub(env, id).backfillWords(
       id === cursor.artifactId ? (cursor.after ?? 0) : 0,
     );
@@ -134,6 +135,7 @@ function selectHits(
   { caller, guest, filters }: Scope,
   extra: { cols?: SQL; join?: SQL; where?: SQL; order: SQL; limit: number },
 ) {
+  // page-read-ok: after-guard levelSql(caller) is not null is in the filters of wordScope, joined into this WHERE; the fragments are fixed pieces
   return getDb(env).all<
     Hit & { vectorId?: string }
   >(sql`select w.kind, w.artifact_id as artifactId,

@@ -10,6 +10,12 @@ import {
   newId,
   viewerPath,
 } from "@oa/shared";
+import {
+  type Authorized,
+  authorizedCaller,
+  authorizedPage,
+  pageCanQuery,
+} from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -23,12 +29,12 @@ import {
   within,
 } from "./bus.js";
 import { deliverNotice } from "./bus-delivery.js";
-
 import {
   asPicture,
   cleanAlt,
   uploadedAndUnclaimed,
 } from "./comment-pictures.js";
+import { recheckAccess } from "./page-reads.js";
 
 type ChatPictureRow = Parameters<typeof asPicture>[0] & {
   message_id: string;
@@ -37,21 +43,28 @@ type ChatPictureRow = Parameters<typeof asPicture>[0] & {
 
 export async function getChatPicture(
   env: Env,
-  artifactId: string,
+  access: Authorized<"comments.read">,
   pictureId: string,
 ) {
   if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
-  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
+  // The row is selected under the guard, in its own statement.
+  const guard = pageCanQuery(
+    env,
+    authorizedCaller(access, "comments.read"),
+    "p.artifact_id",
+    "comments.read",
+  );
   const row = await stmt(
     env.DB,
     `select p.* from chat_pictures p join chat_messages m
     on m.id = p.message_id and m.artifact_id = p.artifact_id
-    where p.artifact_id = ? and p.id = ? and p.received_at > 0`,
+    where p.artifact_id = ? and p.id = ? and p.received_at > 0 and ${guard.sql}`,
   )
-    .bind(artifactId, pictureId)
+    .bind(authorizedPage(access, "comments.read"), pictureId, ...guard.params)
     .first<ChatPictureRow>();
-  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
+  // page-read-ok: after-guard the key is the picture row's, selected under the guard above; the recheck below runs after this fetch
   const obj = row && (await env.FILES.get(row.r2_key));
+  await recheckAccess(env, access, "comments.read", obj || null);
   if (!row || !obj) throw new ApiError("not_found", "Not found");
   return { ...asPicture(row), body: obj.body };
 }
@@ -100,28 +113,41 @@ const toMessage = (r: ChatRow): ChatMessage => ({
 /** The whole conversation, oldest first. A page with chat off has no messages. */
 export async function listChat(
   env: Env,
-  artifact: { id: string; chat: number | null; comments: number },
+  access: Authorized<"comments.read">,
   messageId?: string,
 ): Promise<Chat> {
+  const artifact = access.artifact;
   if (!chatOn(artifact)) return { messages: [], agent: null, answering: false };
   const agent = await chatAgentOf(env, artifact.id);
-  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
+  const who = authorizedCaller(access, "comments.read");
+  // Each read of the conversation carries the guard in its own statement, and
+  // the page is rechecked once more before anything is released.
+  const g1 = pageCanQuery(env, who, "m.artifact_id", "comments.read");
   const { results } = await stmt(
     env.DB,
-    `select id, seq, author_kind, author_ref, author_name, text, data, in_reply_to, done, suggested_by_page, created_at
-       from chat_messages where artifact_id = ?1 ${messageId ? "and id = ?3" : ""} order by seq desc limit ?2`,
+    `select m.id, m.seq, m.author_kind, m.author_ref, m.author_name, m.text, m.data, m.in_reply_to, m.done, m.suggested_by_page, m.created_at
+       from chat_messages m where m.artifact_id = ? and m.id = coalesce(?, m.id) and ${g1.sql} order by m.seq desc limit ?`,
   )
-    .bind(artifact.id, CHAT_LIST_MAX, ...(messageId ? [messageId] : []))
+    .bind(
+      authorizedPage(access, "comments.read"),
+      messageId ?? null,
+      ...g1.params,
+      CHAT_LIST_MAX,
+    )
     .all<ChatRow>();
   const messages = results.reverse().map(toMessage);
   const byId = new Map(messages.map((m) => [m.id, m]));
   if (messages.length) {
-    // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
+    const g2 = pageCanQuery(env, who, "p.artifact_id", "comments.read");
     const { results: pictures } = await stmt(
       env.DB,
-      `select * from chat_pictures where artifact_id = ? and message_id in (select value from json_each(?)) order by position`,
+      `select p.* from chat_pictures p where p.artifact_id = ? and p.message_id in (select value from json_each(?)) and ${g2.sql} order by p.position`,
     )
-      .bind(artifact.id, JSON.stringify([...byId.keys()]))
+      .bind(
+        authorizedPage(access, "comments.read"),
+        JSON.stringify([...byId.keys()]),
+        ...g2.params,
+      )
       .all<ChatPictureRow>();
     for (const picture of pictures) {
       const message = byId.get(picture.message_id);
@@ -131,6 +157,9 @@ export async function listChat(
       }
     }
   }
+  // The agent's name and the rows were read at different times: one recheck
+  // after the last read, before anything is released.
+  await recheckAccess(env, access, "comments.read");
   return {
     messages,
     agent: agent?.name ?? null,

@@ -158,6 +158,7 @@ export class UserPresence extends DurableObject<Env> {
       // Only the install index records hubs, so `actor` is null here.
       const bus = env.BUS_HUB;
       if (!bus || actor !== null) return Promise.resolve(0);
+      // page-read-ok: not-page-data the bus hub index closer, not a page store
       const hub = bus.get(bus.idFromName(artifactId)) as unknown as {
         closeAll(reason: string, kind: BusCloseKind): Promise<number>;
       };
@@ -167,6 +168,7 @@ export class UserPresence extends DurableObject<Env> {
       // #1100: a doc room (docs/room.ts), keyed "doc:{artifact id}".
       const rooms = env.DOC_ROOM;
       if (!rooms) return Promise.resolve(0);
+      // page-read-ok: writer closes a doc room socket on revoke; releases no content
       const room = rooms.get(
         rooms.idFromName(artifactId.slice(DOC_PRESENCE_PREFIX.length)),
       ) as unknown as ActorCloser;
@@ -175,6 +177,7 @@ export class UserPresence extends DurableObject<Env> {
         : room.closeActor(actor, reason);
     }
     const ns = env.ARTIFACT_RUNTIME;
+    // page-read-ok: writer closes a runtime socket on revoke; releases no content
     const s = ns.get(ns.idFromName(artifactId)) as unknown as ActorCloser;
     return actor === null
       ? s.closeAllSockets(reason)

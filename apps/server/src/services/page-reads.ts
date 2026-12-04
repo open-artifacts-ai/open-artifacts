@@ -1,5 +1,6 @@
 import {
   type Authorized,
+  authorizedCaller,
   authorizedPage,
   type Caller,
   type PageReadAction,
@@ -52,47 +53,90 @@ export async function readableTitles(
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+/**
+ * The recheck every release of mutable content ends with: ONE D1 read of the
+ * guard (pageCanQuery for the proof's caller, page and action), made AFTER the
+ * content was fetched from its store (a Durable Object, an R2 key that can be
+ * replaced). A caller whose access ended since authorize() gets not_found, the
+ * same as a missing page (rule 11), and the fetched content is dropped. The
+ * wrappers below run it, so a caller cannot skip it.
+ */
+export async function recheckAccess<A extends PageReadAction>(
+  env: Env,
+  proof: Authorized<A>,
+  action: A,
+  /** An R2 object fetched for this release: its stream is cancelled when the recheck refuses. */
+  drop?: R2ObjectBody | null,
+): Promise<void> {
+  const page = authorizedPage(proof, action);
+  const guard = pageCanQuery(
+    env,
+    authorizedCaller(proof, action),
+    "a.id",
+    action,
+  );
+  const row = await env.DB.prepare(
+    `select 1 as ok from artifacts a where a.id = ? and ${guard.sql}`,
+  )
+    .bind(page, ...guard.params)
+    .first<{ ok: number }>();
+  if (!row) {
+    await drop?.body.cancel().catch(() => {});
+    throw notFound();
+  }
+}
+
 // -- Comment threads (the runtime stub): a thread read takes the Access that
-// authorize(..., "comments.read") returned.
+// authorize(..., "comments.read") returned, and releases what the store held
+// only after a recheck made after the fetch.
 
 /** The page's threads, newest activity first, and the open count. */
-export const threadsFor = (
+export async function threadsFor(
   env: Env,
   access: Authorized<"comments.read">,
   status: CommentStatus | "all",
   since?: Parameters<ArtifactRuntime["commentsList"]>[1],
-) =>
-  runtimeCall(() =>
+) {
+  const out = await runtimeCall(() =>
     runtimeStub(env, authorizedPage(access, "comments.read")).commentsList(
       status,
       since,
     ),
   );
+  await recheckAccess(env, access, "comments.read");
+  return out;
+}
 
 /** One thread, straight from the store. */
-export const threadFor = (
+export async function threadFor(
   env: Env,
   access: Authorized<"comments.read">,
   threadId: string,
-) =>
-  runtimeCall(() =>
+) {
+  const out = await runtimeCall(() =>
     runtimeStub(env, authorizedPage(access, "comments.read")).commentsGet(
       threadId,
     ),
   );
+  await recheckAccess(env, access, "comments.read");
+  return out;
+}
 
 /** One thread and the page's latest activity (the cursor). */
-export const threadWithLatestFor = (
+export async function threadWithLatestFor(
   env: Env,
   access: Authorized<"comments.read">,
   threadId: string,
-) =>
-  runtimeCall(() =>
+) {
+  const out = await runtimeCall(() =>
     runtimeStub(
       env,
       authorizedPage(access, "comments.read"),
     ).commentsGetWithLatest(threadId),
   );
+  await recheckAccess(env, access, "comments.read");
+  return out;
+}
 
 // -- The doc room (a Durable Object): unsaved edits newer than the last version.
 
@@ -104,10 +148,13 @@ export async function docMarkdownFor(
 ): Promise<string> {
   const rooms = env.DOC_ROOM;
   if (!rooms) return fallback;
-  return rooms
-    .get(rooms.idFromName(authorizedPage(access, "view")))
+  const page = authorizedPage(access, "view");
+  const text = await rooms
+    .get(rooms.idFromName(page))
     .markdown()
     .catch(() => fallback);
+  await recheckAccess(env, access, "view");
+  return text;
 }
 
 // -- R2: version files and thumbnails.
@@ -137,6 +184,7 @@ export async function versionFileFor(
     (e) => e.path === path,
   );
   if (!entry) throw notFound();
+  // page-read-ok: after-guard the key comes from the manifest selected under the guard just above; the file of a version is immutable
   const body = await env.FILES.get(entry.key);
   if (!body) throw notFound();
   return { body, contentType: entry.contentType };
@@ -147,11 +195,13 @@ export async function thumbnailFor(
   env: Env,
   access: Authorized<"thumbnail.read">,
 ): Promise<R2ObjectBody> {
+  const page = authorizedPage(access, "thumbnail.read");
+  // The key is replaced when the page gets a new thumbnail: released only
+  // after a recheck made after the fetch.
   const body = access.artifact.hasThumbnail
-    ? await env.FILES.get(
-        `thumbs/${authorizedPage(access, "thumbnail.read")}.webp`,
-      )
+    ? await env.FILES.get(`thumbs/${page}.webp`)
     : null;
+  await recheckAccess(env, access, "thumbnail.read", body);
   if (!body) throw notFound();
   return body;
 }

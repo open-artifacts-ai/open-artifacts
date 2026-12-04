@@ -66,6 +66,7 @@ export async function editDoc(
   const rooms = env.DOC_ROOM;
   if (!rooms)
     throw new ApiError("storage_unavailable", "Doc rooms are unavailable");
+  // page-read-ok: writer applies the editor ops after the edit route authorized the caller; releases no content
   const r = await rooms.get(rooms.idFromName(id)).applyOps({
     ops: body.ops,
     by: contributorFor(user, agent),
@@ -102,6 +103,7 @@ async function docRoom(env: Env, user: Member, id: string) {
   const rooms = env.DOC_ROOM;
   if (!rooms)
     throw new ApiError("storage_unavailable", "Doc rooms are unavailable");
+  // page-read-ok: after-authorize the doc room of a page the calling route authorized for this caller
   return rooms.get(rooms.idFromName(id));
 }
 

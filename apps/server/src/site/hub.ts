@@ -363,6 +363,7 @@ export async function ftsHits(
   // `elig` keeps one row per artifact (its first eligible page: SQLite takes
   // the bare column from the min() row) before the MATCH, so many pages on
   // one artifact can't use up the limit.
+  // page-read-ok: after-guard publicServableRaw is in the WHERE of the elig CTE; a CTE shape the scan cannot classify
   const { results } = await env.DB.prepare(
     `with e as (
         select json_extract(value, '$.id') as id, json_extract(value, '$.s') as s,

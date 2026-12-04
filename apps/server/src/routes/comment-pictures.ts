@@ -71,7 +71,7 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
   app.get(picture, async (c) => {
     const pictureId = c.req.param("pictureId") ?? "";
     const hit = chat
-      ? await getChatPicture(c.env, (await openChat(c)).id, pictureId)
+      ? await getChatPicture(c.env, (await openChat(c)).access, pictureId)
       : await getPicture(
           c.env,
           (await open(c, "comments.read")).access,

@@ -62,14 +62,42 @@ export function guardedJoin(c: unknown) {
 export function redacted(id: string) {
   const g = pageCanQuery(env, null, "a.id", "view");
   return env.DB.prepare(
-    `select a.id, case when ${g.sql} then a.title end as title from artifacts a where a.id = ?`,
+    `select case when ${g.sql} then a.id end as id, case when ${g.sql} then a.title end as title, u.name from artifacts a join users u on u.id = a.owner_id where a.id = ?`,
+  ).bind(...g.params, ...g.params, id);
+}
+export function guardedExists(id: string) {
+  const g = pageCanQuery(env, null, "m.artifact_id", "view");
+  return env.DB.prepare(
+    `select m.text from chat_messages m where m.id = ? and exists (select 1 from artifacts x where x.id = m.artifact_id and ${g.sql})`,
+  ).bind(id, ...g.params);
+}
+export function guardedInnerJoin(id: string) {
+  const g = pageCanQuery(env, null, "m.artifact_id", "view");
+  return env.DB.prepare(
+    `select m.text from chat_messages m inner join users u on u.id = m.author_ref and ${g.sql} where m.id = ?`,
   ).bind(...g.params, id);
+}
+export function placeholderList(ids: string[]) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `select a.title from artifacts a where a.id in (${ids.map(() => "?").join(",")}) and ${g.sql}`,
+  ).bind(...ids, ...g.params);
 }
 export function wrapperRead(
   env2: typeof env,
   access: Authorized<"comments.read">,
 ) {
-  return runtimeStub(env2, access.artifact.id).commentsList("all");
+  return runtimeStub(
+    env2,
+    authorizedPage(access, "comments.read"),
+  ).commentsList("all");
+}
+export function wrapperKey(
+  env2: typeof env,
+  access: Authorized<"thumbnail.read">,
+) {
+  const page = authorizedPage(access, "thumbnail.read");
+  return env2.FILES.get(`thumbs/${page}.webp`);
 }
 export function wrapperDerived(
   env2: typeof env,

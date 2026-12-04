@@ -598,6 +598,7 @@ async function copyComments(
     );
   }
 
+  // page-read-ok: writer imports the copied threads into the new page after authorize(copy); releases nothing
   await runtimeStub(env, toId).commentsImport(toImport);
   picStmts.push(
     stmt(

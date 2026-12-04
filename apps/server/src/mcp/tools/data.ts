@@ -64,6 +64,7 @@ async function storeOf(
       "capability_denied",
       "This artifact does not declare the db capability",
     );
+  // page-read-ok: after-authorize the page data store, after authorize(data.read or data.write) for this tool call
   return {
     s: runtimeStub(t.env, id),
     creator:

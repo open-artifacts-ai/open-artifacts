@@ -174,6 +174,7 @@ export async function enqueueIndex(
   const t0 = Date.now();
   let doMs: number | undefined;
   try {
+    // page-read-ok: writer schedules indexing of a saved version; releases no content
     doMs = (await runtimeStub(env, id).scheduleIndex(id, version, thumb, event))
       .ms;
   } catch (e) {
@@ -2093,6 +2094,7 @@ export async function listVersionsWaiting(
     return first;
   const ns = env.ARTIFACT_RUNTIME;
   try {
+    // page-read-ok: system waits for the index of a version and reads nothing; the versions are read by listVersions under the guard
     await ns
       .get(ns.idFromName(id))
       .whenIndexed(newest.version, Math.min(waitMs, LIMITS.indexWaitMaxMs));
@@ -2114,6 +2116,7 @@ export async function listVersions(
   // The access is checked again in the statement that reads the rows, so the
   // two cannot disagree (positional `?`s follow the numbered ones).
   const guard = pageCanQuery(env, caller, "a.id", "versions");
+  // page-read-ok: after-guard the guard (pageCanQuery for versions) is in the WHERE of this statement; a CTE shape the scan cannot classify
   const { results } = await env.DB.prepare(
     `with page as (
        select version, length(manifest) as len from versions
@@ -2992,6 +2995,7 @@ async function purgeOne(
   // 999 per page leaves room for the thumbnail in R2's 1000-key delete.
   for (;;) {
     if (!canPurge(budget)) return false;
+    // page-read-ok: system the purge job lists the R2 keys of a deleted page to remove them; nothing is released to a caller
     const page = await env.FILES.list({
       prefix: `files/${id}/`,
       limit: Math.min(999, budget.listed),
@@ -3055,5 +3059,6 @@ export async function purgeNow(env: Env, id: string): Promise<boolean> {
 }
 
 async function destroyRuntime(env: Env, id: string): Promise<void> {
+  // page-read-ok: writer destroys the runtime of a purged page; releases no content
   await runtimeStub(env, id).destroy();
 }

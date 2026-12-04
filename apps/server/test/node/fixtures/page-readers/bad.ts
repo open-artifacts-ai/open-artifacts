@@ -11,6 +11,11 @@ declare function pageCanQuery(...a: unknown[]): {
   sql: string;
   params: unknown[];
 };
+declare function pageCanSql(...a: unknown[]): unknown;
+declare function authorizedPage<A extends string>(
+  p: Authorized<A>,
+  a: A,
+): string;
 declare const authorizedFor: unique symbol;
 type Authorized<A extends string> = {
   artifact: { id: string };
@@ -89,4 +94,82 @@ export function proofOtherPage(
   otherId: string,
 ) {
   return runtimeStub(env2, otherId).commentsList("all");
+}
+
+// A guard in a LEFT join's ON keeps the left row: the private title comes back.
+export function leftJoinGuard(id: string) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `select a.title from held_requests r left join artifacts a on a.id = r.artifact_id and ${g.sql} where r.id = ?`,
+  ).bind(...g.params, id);
+}
+// ... and drizzle's.
+export function leftJoinGuardDrizzle(c: unknown) {
+  return db
+    .select({ t: artifacts.title })
+    .from(artifactAsks)
+    .leftJoin(artifacts, pageCanSql(c, "k.artifact_id", "view"));
+}
+// A guard under OR removes nothing.
+export function orGuard(id: string) {
+  const g = pageCanQuery(env, null, "m.artifact_id", "view");
+  return env.DB.prepare(
+    `select m.text from chat_messages m where m.id = ? or ${g.sql}`,
+  ).bind(id, ...g.params);
+}
+// The title is redacted; the comment text beside it is released.
+export function redactsOnlyTitle(id: string) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `select case when ${g.sql} then a.title end as title, m.text from artifacts a join chat_messages m on m.artifact_id = a.id where a.id = ?`,
+  ).bind(...g.params, id);
+}
+// A store read on access.artifact.id, not the id the proof was minted for.
+export function storeOnAccessId(
+  env2: typeof env,
+  access: Authorized<"comments.read">,
+) {
+  return runtimeStub(env2, access.artifact.id).commentsList("all");
+}
+// A store read on a page id minted for another action.
+export function storeWrongAction(
+  env2: typeof env,
+  access: Authorized<"comments.read">,
+) {
+  const page = authorizedPage(access as never, "view");
+  return runtimeStub(env2, page).commentsList("all");
+}
+// A key built from something other than the authorized page id.
+export function keyFromElsewhere(
+  env2: typeof env,
+  access: Authorized<"thumbnail.read">,
+  key: string,
+) {
+  const page = authorizedPage(access, "thumbnail.read");
+  return env2.FILES.get(`thumbs/${page}/${key}.webp`);
+}
+// Shapes the scan cannot classify, each with a guard in its WHERE and no marker.
+export function cteRead(id: string) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `with t as (select id from artifacts) select a.title from artifacts a join t on t.id = a.id where a.id = ? and ${g.sql}`,
+  ).bind(id, ...g.params);
+}
+export function unionRead(id: string) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `select a.title from artifacts a where a.id = ? and ${g.sql} union select title from artifacts`,
+  ).bind(id, ...g.params);
+}
+export function fromSubquery(id: string) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `select s.title from (select a.id, a.title from artifacts a) s join artifacts a on a.id = s.id where a.id = ? and ${g.sql}`,
+  ).bind(id, ...g.params);
+}
+export function dynamicFragment(id: string, extra: string) {
+  const g = pageCanQuery(env, null, "a.id", "view");
+  return env.DB.prepare(
+    `select a.title from artifacts a where a.id = ? and ${g.sql} ${extra}`,
+  ).bind(id, ...g.params);
 }

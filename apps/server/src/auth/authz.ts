@@ -771,7 +771,11 @@ export async function authorize<A extends PolicyAction>(
   }
   return {
     ...r,
-    [authorizedFor]: Object.freeze({ action, pageId: r.artifact.id }),
+    [authorizedFor]: Object.freeze({
+      action,
+      pageId: r.artifact.id,
+      caller: who,
+    }),
   };
 }
 
@@ -789,6 +793,8 @@ export type Authorized<A extends PolicyAction = PolicyAction> = Access & {
   readonly [authorizedFor]: {
     readonly action: A;
     readonly pageId: string;
+    /** Who was authorized: the recheck after a store fetch asks the guard for this caller. */
+    readonly caller: Caller;
   };
 };
 
@@ -801,6 +807,15 @@ export function authorizedPage<A extends PolicyAction>(
   if (!b || b.action !== action)
     throw new Error(`access was not authorized for "${action}"`);
   return b.pageId;
+}
+
+/** Who a proof was minted for, after checking it was minted for `action` (a cast fails here). */
+export function authorizedCaller<A extends PolicyAction>(
+  proof: Authorized<A>,
+  action: A,
+): Caller {
+  authorizedPage(proof, action);
+  return (proof as Authorized<A>)[authorizedFor].caller;
 }
 
 /**

@@ -220,6 +220,7 @@ export async function liveArtifacts(
  * statement. Null when the Hub itself is not live.
  */
 export async function loadHub(env: Env, hubId: string): Promise<Hub | null> {
+  // page-read-ok: public the Hub is a published site; its config and page list are its public content, served by the site route
   const stub = runtimeStub(env, hubId);
   const [cfg, pageDocs] = await Promise.all([
     runtimeCall(() => stub.get("config", "site")),

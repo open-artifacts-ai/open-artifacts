@@ -5,6 +5,7 @@ import { BUS_CAPS, type ClientFrame } from "@oa/bus-protocol";
 import { type BusNotice, newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { authorize, callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
 import { listBusAgents } from "../../src/services/bus.js";
 import {
@@ -12,6 +13,7 @@ import {
   type NoticeDelivery,
 } from "../../src/services/bus-delivery.js";
 import { listChat } from "../../src/services/chat.js";
+import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
 import { close, connect, tool } from "../mcp-helpers.js";
@@ -268,7 +270,14 @@ describe("owner messages sent before an agent was picked (#3824)", () => {
       expect(text).not.toContain("owner one");
       const ids = text.match(/for these ids: ([^.]*)\./)?.[1]?.split(", ");
       expect(ids).toEqual([m1, m2]);
-      const page = { id: s.id, chat: 1, comments: 1 };
+      const ownerUser = await getUser(e, s.owner.userId);
+      if (!ownerUser) throw new Error("no owner");
+      const page = await authorize(
+        e,
+        callerOf(ownerUser),
+        s.id,
+        "comments.read",
+      );
       // The whole-page read misses both (latest 500 rows are page events).
       const all = await listChat(e, page);
       expect(all.messages.some((m) => m.id === m1 || m.id === m2)).toBe(false);

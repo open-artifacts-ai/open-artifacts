@@ -20,16 +20,17 @@ export async function openChat(c: Context<AppEnv>) {
   const id = c.req.param("id") ?? "";
   if (!isId(id)) throw new ApiError("not_found", "Not found");
   const who = caller(c);
-  const { level, artifact } = await authorize(c.env, who, id, "comments.read");
+  const access = await authorize(c.env, who, id, "comments.read");
+  const { level, artifact } = access;
   if (!chatOn(artifact))
     throw new ApiError("chat_off", "Chat is off for this page");
-  return { id, who, level, artifact };
+  return { id, who, level, artifact, access };
 }
 
 export function mountChat(app: AppType): void {
   app.get("/api/v1/artifacts/:id/chat", async (c) => {
-    const { artifact } = await openChat(c);
-    return c.json(ChatSchema.parse(await listChat(c.env, artifact)));
+    const { access } = await openChat(c);
+    return c.json(ChatSchema.parse(await listChat(c.env, access)));
   });
 
   app.post("/api/v1/artifacts/:id/chat", async (c) => {

@@ -213,6 +213,7 @@ export async function emailCommentRecipients(
     }
     if (eligible.length === 0) return 0;
     const at = new Date(now).toISOString();
+    // page-read-ok: writer claims the comment email rows of the recipients; releases no content to a caller
     const stub = runtimeStub(env, j.artifactId);
     const won = new Set(
       await stub.commentsEmailClaim({

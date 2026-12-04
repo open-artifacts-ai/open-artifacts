@@ -372,6 +372,7 @@ const jsonText = (text: string) =>
     headers: { "content-type": "application/json; charset=UTF-8" },
   });
 
+// page-read-ok: after-authorize the runtime route gate authorized this page for the request before any stub call
 const stub = (c: C, g: Gate) => runtimeStub(c.env, g.artifactId);
 
 /** Hosted billing's free-tier data caps (billing/caps.ts), before a write. */
@@ -582,6 +583,7 @@ export function mountRuntime(app: AppType): void {
     }
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
+    // page-read-ok: after-authorize the socket upgrade of a page, after the route authorized the caller for this page
     return runtimeStub(c.env, artifactId).fetch(
       "https://runtime.invalid/events",
       {
@@ -652,6 +654,7 @@ export function mountRuntime(app: AppType): void {
       })
         ? "edit"
         : "read";
+    // page-read-ok: after-authorize the socket upgrade of a page, after the route authorized the caller for this page
     return rooms
       .get(rooms.idFromName(artifactId))
       .fetch("https://runtime.invalid/doc", {

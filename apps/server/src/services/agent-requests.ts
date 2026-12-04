@@ -61,6 +61,7 @@ import { getUser, personName } from "./users.js";
 export const HELD_PER_RECEIVER_MAX = 200;
 export const HELD_PER_PAIR_MAX = 50;
 
+// page-read-ok: system an accessor alias; each read through it is guarded or listed where it is made
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 const call = runtimeCall;
 
@@ -1637,6 +1638,7 @@ export async function askHistory(
   const guard = me
     ? pageCanQuery(env, callerOf(me), "a.id", "view")
     : { sql: "0", params: [] as unknown[] };
+  // page-read-ok: own-rows the receiver own request history; the page title is redacted per row by the guard and the other columns are the request own facts, no page words
   const { results } = await stmt(
     env.DB,
     `select i.agent_key, i.state, i.created_at, i.expires_at, r.artifact_id, r.sender_id, r.quiet_until,
@@ -1665,6 +1667,7 @@ export async function askHistory(
     }>();
   // Dynamic: comments.ts imports this file.
   const { artifactAgents } = await import("./comments.js");
+  // page-read-ok: own-rows the receiver own request history; the page title is redacted per row by the guard and the other columns are the request own facts, no page words
   const { results: listed } = await stmt(
     env.DB,
     `select d.agent_key, d.created_at, d.artifact_id, d.sender_id,

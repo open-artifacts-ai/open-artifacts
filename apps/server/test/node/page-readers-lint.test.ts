@@ -98,6 +98,74 @@ describe("page readers lint: the scan catches a bad reader", () => {
   });
 });
 
+describe("page readers lint: a guard counts only where it removes the row, or redacts every page-linked column", () => {
+  const all = scanReaders(FIXTURES);
+  const bad = all.hits.filter((h) => h.file === "bad.ts");
+  const by = Object.fromEntries(unguarded(bad).map((h) => [h.unit, h.what]));
+  it("a guard in a LEFT join's ON releases the private title (raw and drizzle)", () => {
+    expect(by).toHaveProperty("leftJoinGuard");
+    expect(by).toHaveProperty("leftJoinGuardDrizzle");
+  });
+  it("a guard under OR removes nothing", () => {
+    expect(by).toHaveProperty("orGuard");
+  });
+  it("a CASE that redacts the title but releases the comment text is not a guard", () => {
+    expect(by).toHaveProperty("redactsOnlyTitle");
+  });
+  it("an EXISTS in WHERE and an INNER join's ON are guards", () => {
+    const good = all.hits.filter((h) => h.file === "good.ts");
+    const names = good.filter((h) => h.guarded).map((h) => h.unit);
+    expect(names).toEqual(
+      expect.arrayContaining(["guardedExists", "guardedInnerJoin", "redacted"]),
+    );
+  });
+});
+
+describe("page readers lint: a store read passes only on the id authorizedPage returned for the proof's action", () => {
+  const all = scanReaders(FIXTURES);
+  const bad = all.hits.filter((h) => h.file === "bad.ts");
+  const by = Object.fromEntries(unguarded(bad).map((h) => [h.unit, h.what]));
+  it("access.artifact.id, a proof for another action, and a key built from other parts are refused", () => {
+    expect(by).toMatchObject({
+      storeOnAccessId: ".commentsList",
+      storeWrongAction: ".commentsList",
+      keyFromElsewhere: "FILES.get",
+    });
+  });
+  it("the page id from authorizedPage(proof, action), directly or by a constant, passes", () => {
+    const good = all.hits.filter(
+      (h) => h.file === "good.ts" && h.kind === "store",
+    );
+    expect(good.map((h) => h.unit).sort()).toEqual([
+      "wrapperDerived",
+      "wrapperKey",
+      "wrapperRead",
+    ]);
+    expect(unguarded(good)).toEqual([]);
+  });
+});
+
+describe("page readers lint: a shape the scan cannot classify needs its own marker", () => {
+  const all = scanReaders(FIXTURES);
+  const bad = all.hits.filter((h) => h.file === "bad.ts");
+  const by = Object.fromEntries(unguarded(bad).map((h) => [h.unit, h.what]));
+  it("a CTE, a UNION, a subquery in FROM and a dynamic fragment fail even with a guard in WHERE", () => {
+    for (const unit of [
+      "cteRead",
+      "unionRead",
+      "fromSubquery",
+      "dynamicFragment",
+    ])
+      expect(by, unit).toHaveProperty(unit);
+  });
+  it("the same shape with a marker on its statement is listed", () => {
+    const listed = all.hits.find((h) => h.unit === "listedCte");
+    expect(listed?.guarded).toBe(false);
+    expect(listed?.marker?.class).toBe("own-rows");
+    expect(unlisted(listed ? [listed] : [])).toEqual([]);
+  });
+});
+
 describe("page readers lint: a marker covers one statement", () => {
   const all = scanReaders(FIXTURES);
   const two = all.hits.filter(

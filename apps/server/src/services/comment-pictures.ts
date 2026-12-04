@@ -22,7 +22,12 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { type Authorized, authorizedPage } from "../auth/authz.js";
+import {
+  type Authorized,
+  authorizedCaller,
+  authorizedPage,
+  pageCanQuery,
+} from "../auth/authz.js";
 import { contentKey } from "../auth/keys.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { stmt } from "../db/stmt.js";
@@ -33,6 +38,7 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
+import { recheckAccess } from "./page-reads.js";
 import { type PictureRead, readPicture } from "./picture-image.js";
 
 const digestHex = async (b: Uint8Array): Promise<string> =>
@@ -546,11 +552,20 @@ export async function getPicture(
 ): Promise<PictureHit> {
   const artifactId = authorizedPage(access, "comments.read");
   if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
+  // The picture row is selected under the guard, in its own statement: a
+  // caller whose access has ended since authorize() reads no row.
+  const guard = pageCanQuery(
+    env,
+    authorizedCaller(access, "comments.read"),
+    "p.artifact_id",
+    "comments.read",
+  );
   const row = await stmt(
     env.DB,
-    "select * from comment_pictures where id = ?1 and artifact_id = ?2 and received_at > 0",
+    `select p.* from comment_pictures p
+      where p.id = ? and p.artifact_id = ? and p.received_at > 0 and ${guard.sql}`,
   )
-    .bind(pictureId, artifactId)
+    .bind(pictureId, artifactId, ...guard.params)
     .first<Row>();
   if (!row) throw notFound();
   if (row.comment_id && !row.comment_id.startsWith("hold:")) {
@@ -569,7 +584,9 @@ export async function getPicture(
   } else if (row.user_id !== userId) {
     throw notFound();
   }
+  // page-read-ok: after-guard the key is the picture row's, selected under the guard above; the recheck below runs after this fetch
   const obj = await env.FILES.get(row.r2_key);
+  await recheckAccess(env, access, "comments.read", obj);
   if (!obj) throw notFound();
   return {
     body: obj.body,

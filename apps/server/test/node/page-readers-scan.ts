@@ -5,12 +5,24 @@ import ts from "typescript";
 // The scanner behind page-readers-lint.test.ts: finds every read of data that
 // hangs off a page, and says whether the guard is in the same statement.
 //
-// A guard counts only when it decides which rows the statement releases: it
-// sits in WHERE, in a JOIN's ON, or in an EXISTS (it FILTERS), or it wraps each
-// protected column (`case when <guard> then a.title end`, it REDACTS). A guard
-// that is only projected as a column (`select level_sql as lv`) excludes
-// nothing and does not count. Wildcard reads (`select *`, `a.*`, drizzle's
-// `select().from(artifacts)`) release every column, so only a filter counts.
+// A guard counts only when it removes the row: it sits in WHERE, in an INNER
+// join's ON, or in an EXISTS / IN of the WHERE (it FILTERS). A guard in a
+// LEFT, RIGHT, FULL or CROSS join's ON never counts (the preserved row
+// survives), nor one under OR or NOT, nor one that is only projected as a
+// column. Or it REDACTS: every returned column that comes from a page-linked
+// table (every watched table and all its columns) is wrapped in
+// `case when <guard> then <column> end`; one unwrapped page-linked column
+// fails. Wildcard reads (`select *`, `a.*`, drizzle's `select().from(artifacts)`)
+// release every column, so only a filter counts.
+//
+// A store read (runtimeStub, idFromName, FILES.get, any DO or R2 accessor)
+// passes only when its target is the value of authorizedPage(<proof>, <the
+// action the proof was minted for>) in the same function, directly or through
+// a variable; never access.artifact.id or another expression.
+//
+// A query shape the scan cannot classify (a CTE, a UNION, a subquery in FROM,
+// SQL built by a helper or by concatenation, a dynamic fragment) never passes
+// on its own: it needs its own marker.
 //
 // A read that is not guarded is listed one by one: a marker comment on its
 // statement, `// page-read-ok: <class> <reason>`. A second read in the same
@@ -79,7 +91,7 @@ const GUARD =
 
 /** Store reads: DO threads, the doc room, R2 files. */
 const STORE_READ =
-  /\.comments(?:List|GetWithLatest|Get|Participants|OpenMentions|TargetStates|ReplyTargets|TypedFirsts|HeldTargets|HeldCanon|HeldScan|AskAuthors|Status)\s*\(|\.markdown\s*\(|\bFILES\s*\.\s*(?:get|head)\s*\(/;
+  /\.comments(?:List|GetWithLatest|Get|Participants|OpenMentions|TargetStates|ReplyTargets|TypedFirsts|HeldTargets|HeldCanon|HeldScan|AskAuthors|Status)\s*\(|\.markdown\s*\(|\bFILES\s*\.\s*(?:get|head|list)\s*\(/;
 
 export const CLASSES = [
   "after-authorize",
@@ -223,61 +235,125 @@ function anchorOf(n: ts.Node): ts.Node {
 
 type Where = "filter" | "redact" | "other";
 
-/** The clause a position is in, from the SQL text before it (paren-aware). */
-function clauseBefore(text: string): Where | null {
+type Frame = {
+  clause: string | null;
+  join: string;
+  or: boolean;
+  opener: string;
+};
+
+const OPENER_OK = /^(?:and|where|on|having|exists|in|)$/;
+
+/**
+ * The clause a position is in, from the SQL text before it (paren-aware).
+ * "filter" only when the guard removes the row: the clause is WHERE / HAVING /
+ * an INNER join's ON, not under OR, and every enclosing level is the same kind
+ * of clause reached through a plain group, EXISTS or IN (never NOT, a
+ * function, a select list or a FROM).
+ */
+function clauseBefore(text: string, after = ""): Where | null {
   const t = text
     .replace(/'(?:[^']|'')*'/g, "''")
     .replace(/\$\{[^}]*\}/g, "?")
     .toLowerCase();
-  const stack: (string | null)[] = [null];
+  const stack: Frame[] = [
+    { clause: null, join: "inner", or: false, opener: "" },
+  ];
   const re =
-    /\(|\)|\b(select|from|join|where|on|having|group by|order by|limit|set|values|returning)\b/g;
+    /\(|\)|\b(?:(left|right|full|cross|natural|inner)\s+(?:outer\s+)?)?(join)\b|\b(select|from|where|on|having|group by|order by|limit|set|values|returning|or|union|with)\b/g;
   for (let m = re.exec(t); m; m = re.exec(t)) {
-    if (m[0] === "(") stack.push(null);
-    else if (m[0] === ")") {
+    const top = stack[stack.length - 1] as Frame;
+    if (m[0] === "(") {
+      const before = /(?:^|[^\w])((?:not\s+)?[a-z_]\w*)\s*$/.exec(
+        t.slice(0, m.index),
+      );
+      stack.push({
+        clause: null,
+        join: "inner",
+        or: false,
+        opener: (before?.[1] ?? "").replace(/\s+/g, " "),
+      });
+    } else if (m[0] === ")") {
       if (stack.length > 1) stack.pop();
-    } else stack[stack.length - 1] = m[1] ?? null;
+    } else if (m[2]) {
+      top.clause = "join";
+      top.join = m[1] ?? "inner";
+      top.or = false;
+    } else if (m[3] === "or") top.or = true;
+    else if (m[3] === "union") top.clause = "union";
+    else {
+      top.clause = m[3] ?? null;
+      top.or = false;
+    }
   }
-  let clause: string | null = null;
-  for (let i = stack.length - 1; i >= 0 && !clause; i--)
-    clause = stack[i] ?? null;
-  if (!clause) return null;
-  if (/\bor\s*\(?\s*$/.test(t)) return "other";
-  if (clause === "select")
+  // The effective clause of a frame: a bare group inherits its parent's.
+  const eff = (i: number): { clause: string | null; join: string } => {
+    for (let k = i; k >= 0; k--) {
+      const f = stack[k] as Frame;
+      if (f.clause) return { clause: f.clause, join: f.join };
+    }
+    return { clause: null, join: "inner" };
+  };
+  const inner = stack[stack.length - 1] as Frame;
+  const here = eff(stack.length - 1);
+  if (!here.clause) return null;
+  if (here.clause === "select")
     return /\bcase\s+when\s*\(?\s*$/.test(t) ? "redact" : "other";
-  return clause === "where" || clause === "on" || clause === "having"
-    ? "filter"
-    : "other";
+  const removes = (c: { clause: string | null; join: string }) =>
+    c.clause === "where" ||
+    c.clause === "having" ||
+    (c.clause === "on" && c.join === "inner");
+  if (!removes(here)) return "other";
+  if (inner.or || /^\s*or\b/.test(after)) return "other";
+  for (let i = stack.length - 1; i >= 1; i--) {
+    const f = stack[i] as Frame;
+    const parent = stack[i - 1] as Frame;
+    // A group that opened a select (subquery) is reached through EXISTS or IN.
+    if (!OPENER_OK.test(f.opener)) return "other";
+    const pe = eff(i - 1);
+    if (!removes(pe) || parent.or) return "other";
+    if (f.clause === "select" && !/^(?:exists|in)$/.test(f.opener))
+      return "other";
+  }
+  return "filter";
 }
 
 /**
  * The SQL text of template `t` before the substitution that holds `occ`:
- * literal text only, earlier substitutions kept as `${...}` for clauseBefore.
+ * literal text only, earlier substitutions kept as `${...}` for clauseBefore;
+ * and the literal text right after it.
  */
-function textBefore(
+function textAround(
   t: ts.TemplateExpression,
   occ: ts.Node,
   src: ts.SourceFile,
-): string {
+): { before: string; after: string } {
   let text = t.head.text;
   for (const span of t.templateSpans) {
     if (
       occ.getStart(src) >= span.expression.getStart(src) &&
       occ.getEnd() <= span.expression.getEnd()
     )
-      return text;
+      return { before: text, after: span.literal.text };
     text += `\${${span.expression.getText(src)}}${span.literal.text}`;
   }
-  return text;
+  return { before: text, after: "" };
 }
 
 /** Where a guard occurrence sits, climbing from it to `root`. */
 function whereIs(occ: ts.Node, root: ts.Node, src: ts.SourceFile): Where {
   for (let p: ts.Node | undefined = occ.parent; p; p = p.parent) {
     if (ts.isTemplateExpression(p)) {
-      const w = clauseBefore(textBefore(p, occ, src));
+      const { before, after } = textAround(p, occ, src);
+      const w = clauseBefore(before, after);
       if (w) return w;
     }
+    if (
+      ts.isCallExpression(p) &&
+      ts.isIdentifier(p.expression) &&
+      (p.expression.text === "or" || p.expression.text === "not")
+    )
+      return "other";
     if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression)) {
       const name = p.expression.name.text;
       const at = p.arguments.findIndex(
@@ -285,14 +361,8 @@ function whereIs(occ: ts.Node, root: ts.Node, src: ts.SourceFile): Where {
           occ.getStart(src) >= a.getStart(src) && occ.getEnd() <= a.getEnd(),
       );
       if (at >= 0 && (name === "where" || name === "having")) return "filter";
-      if (
-        at >= 1 &&
-        (name === "leftJoin" ||
-          name === "innerJoin" ||
-          name === "rightJoin" ||
-          name === "fullJoin")
-      )
-        return "filter";
+      // Only an INNER join's ON removes the row; the others keep the left one.
+      if (at >= 1 && name === "innerJoin") return "filter";
     }
     if (p === root) break;
   }
@@ -357,77 +427,231 @@ const isWildcardList = (list: string) =>
     WILDCARD_ITEM.test(i),
   );
 
-/** Whether every protected column in the raw statement's select lists is wrapped in `case when ${...} then`. */
-function allProtectedRedacted(text: string): boolean {
-  const lists = selectLists(text);
-  if (lists.length === 0) return false;
-  for (const list of lists)
-    for (const item of splitList(list)) {
-      if (WILDCARD_ITEM.test(item)) return false;
-      if (
-        new RegExp(`\\b(?:${PROTECTED})\\b`, "i").test(item) &&
-        !/^\s*case\s+when\s*\$\{[\s\S]*?\}\s*then\b/i.test(item)
-      )
+const PAGE_LINKED = new Set<string>([...TABLES, "artifacts"]);
+const SQL_WORDS = new Set(
+  "as null case when then else end and or not is in like between distinct exists true false asc desc cast integer text real".split(
+    " ",
+  ),
+);
+const NOT_ALIAS = new Set(
+  "where on left right inner outer cross full natural join group order limit having union select set using".split(
+    " ",
+  ),
+);
+
+/** The select list of the outermost select and its FROM text, or null when the statement does not start as a plain select. */
+function outerSelect(text: string): { list: string; rest: string } | null {
+  const m = /^\s*select\b/i.exec(text);
+  if (!m) return null;
+  let depth = 0;
+  const re = /\(|\)|\bfrom\b/gi;
+  const start = m[0].length;
+  for (let x = re.exec(text); x; x = re.exec(text)) {
+    if (x.index < start) continue;
+    if (x[0] === "(") depth++;
+    else if (x[0] === ")") depth--;
+    else if (depth === 0)
+      return {
+        list: text.slice(start, x.index),
+        rest: text.slice(x.index + x[0].length),
+      };
+  }
+  return null;
+}
+
+/** alias (or name) -> table for every FROM / JOIN source of the statement. */
+function sources(rest: string): Map<string, string> | null {
+  const out = new Map<string, string>();
+  const re = /\b(?:from|join)\s+([a-z_]\w*)(?:\s+(?:as\s+)?([a-z_]\w*))?/gi;
+  for (let m = re.exec(rest); m; m = re.exec(rest)) {
+    const table = (m[1] ?? "").toLowerCase();
+    const al = (m[2] ?? "").toLowerCase();
+    out.set(al && !NOT_ALIAS.has(al) ? al : table, table);
+    out.set(table, table);
+  }
+  return /\b(?:from|join)\s*[(${]/i.test(rest) ? null : out;
+}
+
+/**
+ * Whether every returned column that comes from a page-linked table is wrapped
+ * in `case when <guard> then ... end`. A column that cannot be traced to a
+ * table, a wildcard, and a dynamic fragment all fail.
+ */
+function allPageColumnsRedacted(
+  text: string,
+  guardExprs: ReadonlySet<string>,
+): boolean {
+  const body = text.replace(/^[`'"]|[`'"]$/g, "");
+  const sel = outerSelect(body);
+  if (!sel) return false;
+  const src = sources(sel.rest);
+  if (!src) return false;
+  const tables = new Set(src.values());
+  for (const item of splitList(sel.list)) {
+    const w =
+      /^\s*case\s+when\s*\$\{([^}]*)\}\s*then\b([\s\S]*)\bend\b\s*(?:as\s+\w+)?\s*$/i.exec(
+        item,
+      );
+    if (w && guardExprs.has((w[1] ?? "").trim())) {
+      const then = w[2] ?? "";
+      if (/\belse\b(?!\s+null\b)/i.test(then) || then.includes("${"))
+        return false;
+      continue;
+    }
+    if (item.includes("${")) return false;
+    const plain = item
+      .replace(/'(?:[^']|'')*'/g, "''")
+      .replace(/\bas\s+\w+\s*$/i, "")
+      .replace(/\b\d+\b/g, "");
+    if (/\*/.test(plain)) {
+      if ([...tables].some((x) => PAGE_LINKED.has(x))) return false;
+      continue;
+    }
+    for (const m of plain.matchAll(/\b([a-z_]\w*)\.([a-z_]\w*)\b/gi)) {
+      const table = src.get((m[1] ?? "").toLowerCase());
+      if (!table || PAGE_LINKED.has(table)) return false;
+    }
+    const bare = plain
+      .replace(/\b[a-z_]\w*\.[a-z_]\w*\b/gi, "")
+      .replace(/\b[a-z_]\w*\s*\(/gi, "(");
+    for (const m of bare.matchAll(/\b([a-z_]\w*)\b/gi)) {
+      const word = (m[1] ?? "").toLowerCase();
+      if (SQL_WORDS.has(word)) continue;
+      if (tables.size !== 1 || PAGE_LINKED.has([...tables][0] ?? ""))
         return false;
     }
+  }
   return true;
 }
 
-// ---- proofs: a read inside a function that takes an Authorized<..> proof
-
-/** Names a function derives from its proof parameters (the proof itself, and anything computed from it). */
-function proofNames(fn: ts.FunctionLikeDeclaration): Set<string> {
-  const names = new Set<string>();
-  for (const q of fn.parameters)
-    if (
-      q.type &&
-      /\bAuthorized\b/.test(q.type.getText()) &&
-      ts.isIdentifier(q.name)
-    )
-      names.add(q.name.text);
-  if (names.size === 0 || !fn.body) return names;
-  const mentions = (n: ts.Node | undefined): boolean => {
-    if (!n) return false;
-    let hit = false;
-    const walk = (x: ts.Node): void => {
-      if (hit) return;
+/**
+ * A statement shape the scan cannot classify: a CTE, a UNION, a subquery in
+ * FROM or JOIN, SQL joined from pieces, or a `${...}` fragment that is neither
+ * a guard nor a list of placeholders.
+ */
+function unclassifiable(
+  lit: ts.Node,
+  src: ts.SourceFile,
+  guardExprs: ReadonlySet<string>,
+): boolean {
+  // The SQL text itself: the substitutions are judged one by one below.
+  const text = lit.getText(src).replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "?");
+  if (
+    ts.isBinaryExpression(lit.parent) &&
+    lit.parent.operatorToken.kind === ts.SyntaxKind.PlusToken
+  )
+    return true;
+  if (/^[`'"]\s*\(?\s*with\b/i.test(text) || /\bunion\b/i.test(text))
+    return true;
+  if (/\b(?:from|join)\s*\(/i.test(text)) return true;
+  if (ts.isTemplateExpression(lit))
+    for (const span of lit.templateSpans) {
+      const e = span.expression.getText(src).trim();
+      if (guardExprs.has(e)) continue;
+      // drizzle's sql`...`: a substitution is a bound value or a column,
+      // unless it is raw or nested SQL text.
+      if (ts.isTaggedTemplateExpression(lit.parent)) {
+        if (/\bsql\.raw\s*\(|\bsql\s*`/.test(e)) return true;
+        continue;
+      }
       if (
-        ts.isIdentifier(x) &&
-        names.has(x.text) &&
-        !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)
+        /^[\w.]+\.map\(\(\)\s*=>\s*["']\?["']\)\.join\(\s*["'],["']\s*\)$/.test(
+          e,
+        )
       )
-        hit = true;
-      else ts.forEachChild(x, walk);
-    };
-    walk(n);
-    return hit;
-  };
-  for (let grew = true; grew; ) {
-    grew = false;
+        continue;
+      return true;
+    }
+  return false;
+}
+
+// ---- proofs: a read inside a function that takes an Authorized<"action"> proof
+
+type ProofScope = {
+  /** proof parameter -> the one action its type names */
+  proofs: Map<string, string>;
+  /** constants holding authorizedPage(<proof>, <that action>) */
+  vars: Set<string>;
+};
+
+const strip = (n: ts.Node): ts.Node => {
+  let x = n;
+  while (
+    ts.isParenthesizedExpression(x) ||
+    ts.isAsExpression(x) ||
+    ts.isNonNullExpression(x) ||
+    ts.isAwaitExpression(x)
+  )
+    x = x.expression;
+  return x;
+};
+
+/** authorizedPage(<proof param>, "<the proof's own action>"). */
+function isAuthorizedCall(n: ts.Node, scope: ProofScope): boolean {
+  const c = strip(n);
+  if (
+    !ts.isCallExpression(c) ||
+    !ts.isIdentifier(c.expression) ||
+    c.expression.text !== "authorizedPage"
+  )
+    return false;
+  const [p, a] = c.arguments;
+  if (!p || !a || !ts.isIdentifier(p) || !ts.isStringLiteralLike(a))
+    return false;
+  return scope.proofs.get(p.text) === a.text;
+}
+
+/** The nearest enclosing function that takes a proof, with the constants that hold its page id. */
+function proofScope(n: ts.Node): ProofScope | null {
+  for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+    if (!isFn(p)) continue;
+    const proofs = new Map<string, string>();
+    for (const q of p.parameters) {
+      const m =
+        q.type && /\bAuthorized\s*<\s*"([^"]+)"\s*>/.exec(q.type.getText());
+      if (m?.[1] && ts.isIdentifier(q.name)) proofs.set(q.name.text, m[1]);
+    }
+    if (proofs.size === 0) continue;
+    const scope: ProofScope = { proofs, vars: new Set() };
     const walk = (x: ts.Node): void => {
       if (
         ts.isVariableDeclaration(x) &&
         ts.isIdentifier(x.name) &&
-        !names.has(x.name.text) &&
-        mentions(x.initializer)
-      ) {
-        names.add(x.name.text);
-        grew = true;
-      }
+        x.initializer &&
+        ts.isVariableDeclarationList(x.parent) &&
+        x.parent.flags & ts.NodeFlags.Const &&
+        isAuthorizedCall(x.initializer, scope)
+      )
+        scope.vars.add(x.name.text);
       ts.forEachChild(x, walk);
     };
-    walk(fn.body);
+    if (p.body) walk(p.body);
+    return scope;
   }
-  return names;
+  return null;
 }
 
-const mentionsAny = (n: ts.Node, names: ReadonlySet<string>): boolean => {
+/** The target is the return value of authorizedPage(proof, action): the call, a constant holding it, or a key built only from those. */
+function isAuthorizedTarget(n: ts.Node, scope: ProofScope): boolean {
+  const x = strip(n);
+  if (isAuthorizedCall(x, scope)) return true;
+  if (ts.isIdentifier(x)) return scope.vars.has(x.text);
+  if (ts.isTemplateExpression(x))
+    return x.templateSpans.every((s) =>
+      isAuthorizedTarget(s.expression, scope),
+    );
+  return false;
+}
+
+/** The statement spells the authorized page id: the call or a constant that holds it. */
+function mentionsAuthorized(n: ts.Node, scope: ProofScope): boolean {
   let hit = false;
   const walk = (x: ts.Node): void => {
     if (hit) return;
-    if (
+    if (isAuthorizedCall(x, scope)) hit = true;
+    else if (
       ts.isIdentifier(x) &&
-      names.has(x.text) &&
+      scope.vars.has(x.text) &&
       !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)
     )
       hit = true;
@@ -435,22 +659,22 @@ const mentionsAny = (n: ts.Node, names: ReadonlySet<string>): boolean => {
   };
   walk(n);
   return hit;
-};
-
-/** The nearest enclosing function that takes a proof, and the names derived from it. */
-function proofScope(n: ts.Node): Set<string> | null {
-  for (let p: ts.Node | undefined = n.parent; p; p = p.parent)
-    if (isFn(p)) {
-      const names = proofNames(p);
-      if (names.size > 0) return names;
-    }
-  return null;
 }
 
 /** The expression a store read names its page (or file) by, if it is spelled in the call. */
 function storeTarget(call: ts.CallExpression): ts.Node | null {
   const callee = call.expression.getText();
-  if (/\bFILES\s*\.\s*(?:get|head)$/.test(callee))
+  if (/\bFILES\s*\.\s*(?:get|head|list)$/.test(callee))
+    return call.arguments[0] ?? null;
+  if (
+    ts.isIdentifier(call.expression) &&
+    call.expression.text === "runtimeStub"
+  )
+    return call.arguments[1] ?? null;
+  if (
+    ts.isPropertyAccessExpression(call.expression) &&
+    call.expression.name.text === "idFromName"
+  )
     return call.arguments[0] ?? null;
   let found: ts.Node | null = null;
   const walk = (x: ts.Node): void => {
@@ -519,34 +743,45 @@ export function scanReaders(root: string): Scan {
     };
     collect(src);
 
-    /** Guarded: a filter, or every protected column redacted (never for a wildcard). */
+    const exprsOf = (occs: ts.Node[]) =>
+      new Set(
+        occs.flatMap((o) => [
+          o.getText(src).trim(),
+          ...(ts.isPropertyAccessExpression(o.parent) &&
+          o.parent.expression === o
+            ? [o.parent.getText(src)]
+            : []),
+        ]),
+      );
+
+    /** Guarded: a filter, or every page-linked column redacted (never for a wildcard); never for a shape the scan cannot classify. */
     const guardedSql = (
       stmt: ts.Node,
       lit: ts.Node | null,
       wildcard: boolean,
     ): boolean => {
-      const occs = guardOccurrences(stmt, guardNames).map((o) => ({
-        o,
-        w: whereIs(o, stmt, src),
-      }));
+      const all = guardOccurrences(stmt, guardNames);
+      const exprs = exprsOf(all);
+      if (lit && isStringy(lit) && unclassifiable(lit, src, exprs))
+        return false;
+      const occs = all.map((o) => ({ o, w: whereIs(o, stmt, src) }));
       if (occs.some((x) => x.w === "filter")) return true;
       if (wildcard) return false;
       if (!occs.some((x) => x.w === "redact")) return false;
-      // Redaction counts only when each protected column is wrapped.
-      if (lit && isStringy(lit)) return allProtectedRedacted(lit.getText(src));
+      // Redaction counts only when every page-linked column is wrapped.
+      if (lit && isStringy(lit))
+        return allPageColumnsRedacted(lit.getText(src), exprs);
       return false;
     };
 
     const push = (n: ts.Node, kind: Hit["kind"], what: string, ok: boolean) => {
-      const proof = !ok ? proofScope(n) : null;
+      const scope = !ok ? proofScope(n) : null;
       let viaProof = false;
-      if (proof) {
+      if (scope) {
         if (kind === "store" && ts.isCallExpression(n)) {
           const target = storeTarget(n);
-          viaProof = target
-            ? mentionsAny(target, proof)
-            : mentionsAny(n.expression, proof);
-        } else viaProof = mentionsAny(statementOf(n), proof);
+          viaProof = target ? isAuthorizedTarget(target, scope) : false;
+        } else viaProof = mentionsAuthorized(statementOf(n), scope);
       }
       const guarded = ok || viaProof;
       const mk = guarded ? null : markerOn(anchorOf(n));
@@ -562,6 +797,43 @@ export function scanReaders(root: string): Scan {
         anchorLine:
           src.getLineAndCharacterOfPosition(anchorOf(n).getStart()).line + 1,
       });
+    };
+
+    const PAGE_IDS = new Set<string>(["artifacts", ...DRIZZLE]);
+    /** Every field of the select that names a page-linked table is a `case when <guard> then ... end` template. */
+    const drizzleRedacted = (sel: ts.CallExpression): boolean => {
+      const arg = sel.arguments[0];
+      if (!arg || !ts.isObjectLiteralExpression(arg)) return false;
+      for (const prop of arg.properties) {
+        if (!ts.isPropertyAssignment(prop)) return false;
+        let linked = false;
+        const walk = (x: ts.Node): void => {
+          if (
+            ts.isPropertyAccessExpression(x) &&
+            ts.isIdentifier(x.expression) &&
+            PAGE_IDS.has(x.expression.text)
+          )
+            linked = true;
+          ts.forEachChild(x, walk);
+        };
+        walk(prop.initializer);
+        if (!linked) continue;
+        const init = prop.initializer;
+        const ok =
+          ts.isTaggedTemplateExpression(init) &&
+          ts.isTemplateExpression(init.template) &&
+          /^\s*case\s+when\s*$/i.test(init.template.head.text) &&
+          init.template.templateSpans.length > 0 &&
+          guardOccurrences(
+            (init.template.templateSpans[0] as ts.TemplateSpan).expression,
+            guardNames,
+          ).length > 0 &&
+          !/\belse\b(?!\s+null\b)/i.test(
+            init.template.templateSpans.map((x) => x.literal.text).join(" "),
+          );
+        if (!ok) return false;
+      }
+      return true;
     };
 
     const visit = (n: ts.Node): void => {
@@ -656,19 +928,9 @@ export function scanReaders(root: string): Scan {
             const occs = guardOccurrences(stmt, guardNames).map((o) =>
               whereIs(o, stmt, src),
             );
-            // Redaction: this column sits in a `case when` template that holds the guard.
-            let wrapped = false;
-            for (
-              let q: ts.Node | undefined = n.parent;
-              q && q !== p;
-              q = q.parent
-            )
-              if (
-                ts.isTemplateExpression(q) &&
-                /\bcase\s+when\b/i.test(q.getText(src)) &&
-                guardOccurrences(q, guardNames).length > 0
-              )
-                wrapped = true;
+            // Redaction: every page-linked field of the select sits in a
+            // `case when <guard> then ... end` template.
+            const wrapped = drizzleRedacted(p as ts.CallExpression);
             push(
               n,
               "sql",
@@ -680,11 +942,49 @@ export function scanReaders(root: string): Scan {
           if (ts.isBlock(p) || ts.isSourceFile(p)) break;
         }
       }
-      // 4. store reads.
+      // 4. store reads: the accessor (runtimeStub, idFromName) and the reads on it.
       if (ts.isCallExpression(n)) {
         const callee = n.expression.getText(src);
         const m = STORE_READ.exec(`${callee}(`);
         if (m) push(n, "store", m[0].replace(/[\s(]/g, ""), false);
+        else if (
+          (ts.isIdentifier(n.expression) &&
+            n.expression.text === "runtimeStub") ||
+          (ts.isPropertyAccessExpression(n.expression) &&
+            n.expression.name.text === "idFromName")
+        ) {
+          // Not again when a read on it is already a hit of the same chain.
+          let chain: ts.Node = n;
+          let read = false;
+          while (chain.parent && !read) {
+            const up: ts.Node = chain.parent;
+            if (
+              (ts.isPropertyAccessExpression(up) && up.expression === chain) ||
+              (ts.isCallExpression(up) && up.expression === chain)
+            ) {
+              if (
+                ts.isCallExpression(up) &&
+                STORE_READ.test(`${up.expression.getText(src)}(`)
+              )
+                read = true;
+              chain = up;
+            } else break;
+          }
+          // idFromName reaches a page's store only on the page namespaces
+          // (the doc room, the artifact runtime), not the bus or directory hubs.
+          let fnNode: ts.Node = n;
+          while (fnNode.parent && !isFn(fnNode)) fnNode = fnNode.parent;
+          const pageNs = /\b(?:DOC_ROOM|ARTIFACT_RUNTIME)\b/.test(
+            fnNode.getText(src),
+          );
+          if (!read && (pageNs || ts.isIdentifier(n.expression)))
+            push(
+              n,
+              "store",
+              n.expression.getText(src).replace(/.*\./, ""),
+              false,
+            );
+        }
       }
       ts.forEachChild(n, visit);
     };

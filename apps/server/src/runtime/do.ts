@@ -3739,5 +3739,6 @@ export function runtimeStub(
   artifactId: string,
 ): RuntimeStub {
   const ns = env.ARTIFACT_RUNTIME;
+  // page-read-ok: system the one accessor of a page runtime stub; each read through it is guarded or listed where it is made
   return ns.get(ns.idFromName(artifactId)) as unknown as RuntimeStub;
 }

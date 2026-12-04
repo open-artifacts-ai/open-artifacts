@@ -25,6 +25,7 @@ export async function closeRuntimeSockets(
   gone: GoneReason = "changed",
 ): Promise<void> {
   const targets = [...new Set(ids)].slice(0, MAX_CLOSE);
+  // page-read-ok: writer closes the page sockets on revoke; releases no content
   const all = Promise.allSettled([
     ...targets.map((id) => runtimeStub(env, id).closeSockets(reason, gone)),
     closeDocRooms(env, targets, reason, gone),

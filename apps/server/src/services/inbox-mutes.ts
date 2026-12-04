@@ -83,6 +83,7 @@ async function agentNameOn(
   const path = "$.agent.identity.identityId";
   // One guard over the union, in the statement that reads the name.
   const guard = pageCanQuery(env, who, "x.artifact_id", "view");
+  // page-read-ok: after-guard the guard is in the WHERE over a union in FROM, a shape the scan cannot classify
   const row = await stmt(
     env.DB,
     `select x.name from (

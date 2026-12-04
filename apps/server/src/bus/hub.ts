@@ -11564,6 +11564,7 @@ export class BusHub extends DurableObject<Env> {
     const settle = async () => {
       for (let i = 0; i < NOTICE_SETTLE_TRIES; i++) {
         try {
+          // page-read-ok: writer settles a comment target after a notice: a write call that releases no content to a caller
           await runtimeStub(this.env, t.a).commentsTargetSettle({
             commentId: t.c,
             kind: t.k,

@@ -2839,6 +2839,7 @@ async function transferCountsFor(
       if (inCurrent || inPriorMove) asks++;
     }
 
+    // page-read-ok: after-guard the guard is in the WHERE through pagesGuard, a fragment that is 0 without a caller; the scan cannot classify it
     const { results: followRows } = await stmt(
       env.DB,
       `select distinct a.id as id

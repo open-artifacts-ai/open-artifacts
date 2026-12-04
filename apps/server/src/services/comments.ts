@@ -203,6 +203,7 @@ import {
 } from "./onboarding-firsts.js";
 import {
   readableTitles,
+  recheckAccess,
   threadFor,
   threadsFor,
   threadWithLatestFor,
@@ -345,6 +346,7 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+// page-read-ok: system an accessor alias; each read through it is guarded or listed where it is made
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 
 /** 400 invalid_body: empty after trim, or over 2,000 characters. */
@@ -2024,6 +2026,8 @@ export async function listThread(
     kept = { ...t, comments: t.comments.filter((_, n) => keep.has(n)) };
   }
   const threads = await threadViews(env, artifactId, [kept], viewer);
+  // The views read more after the store did (pictures, held facts): recheck.
+  await recheckAccess(env, access, "comments.read");
   return {
     threads,
     open: t.status === "open" ? 1 : 0,
@@ -2075,16 +2079,20 @@ export async function listComments(
   const cursor = withCursor ? { cursor: encodeCommentCursor(r.latest) } : {};
   const a = since?.answeredSince;
   const m = since?.mentionedSince;
-  if (a === undefined && m === undefined)
+  if (a === undefined && m === undefined) {
+    const views =
+      r.threads.length === 0
+        ? []
+        : await threadViews(env, artifactId, r.threads, viewer);
+    // The views read more after the store did (pictures, held facts): recheck.
+    await recheckAccess(env, access, "comments.read");
     return {
-      threads:
-        r.threads.length === 0
-          ? []
-          : await threadViews(env, artifactId, r.threads, viewer),
+      threads: views,
       open: r.open,
       truncated: r.truncated,
       ...cursor,
     };
+  }
   let callerRoleIds: Set<string> | undefined;
   if (m !== undefined && viewer.userId && viewer.agent?.identity) {
     const face = (
@@ -2100,6 +2108,7 @@ export async function listComments(
     (m !== undefined && mentionHit(c, viewer, m, callerRoleIds));
   const threads = r.threads.filter((t) => t.comments.some(hit));
   const views = await threadViews(env, artifactId, threads, viewer);
+  await recheckAccess(env, access, "comments.read");
   if (!since?.compact)
     return { threads: views, open: r.open, truncated: r.truncated, ...cursor };
   const answers: CompactAnswer[] = [];
