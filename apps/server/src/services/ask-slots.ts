@@ -80,24 +80,6 @@ export async function slotsOfPage(
     }));
 }
 
-/** Titles by artifact id; an id with no row (deleted, gone) is absent. */
-export async function pageTitles(
-  env: Env,
-  ids: string[],
-): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  if (!ids.length) return out;
-  const marks = ids.map(() => "?").join(", ");
-  const { results } = await stmt(
-    env.DB,
-    `select id, title from artifacts where id in (${marks})`,
-  )
-    .bind(...ids)
-    .all<{ id: string; title: string }>();
-  for (const r of results) out.set(r.id, r.title);
-  return out;
-}
-
 /** Public display names by user id (via personName: display name, else IdP name, never email/local part, else "Someone"). */
 export async function userDisplayNames(
   env: Env,
@@ -178,9 +160,7 @@ export async function placeAskSlot(
   };
   let thread: CommentThread | undefined;
   try {
-    thread = (
-      await listThread(env, input.homeArtifactId, viewer, input.threadId)
-    ).threads[0];
+    thread = (await listThread(env, home, viewer, input.threadId)).threads[0];
   } catch (e) {
     if (e instanceof ApiError && e.code === "not_found")
       throw new ApiError("not_found", "No such thread on the home artifact.");

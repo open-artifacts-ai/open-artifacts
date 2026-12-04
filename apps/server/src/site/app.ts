@@ -5,6 +5,7 @@
 // once (Cache-Control: public, max-age=0, must-revalidate on what it serves;
 // no-store on 404 and errors). Mode 1 serves one multi-file HTML artifact.
 // Mode 2 (the hub) is site/hub.ts.
+import { publicServableRaw } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { type Site, siteByHost } from "../services/sites.js";
 import { ARTIFACT_SANDBOX_CSP, IMAGE_CSP, siteHeaders } from "./csp.js";
@@ -37,24 +38,19 @@ const notFound = (): Response =>
 /** The artifact's live state and current version, or null when it may not serve. */
 async function liveVersion(env: Env, id: string): Promise<Version | null> {
   const row = await env.DB.prepare(
-    `select a.visibility, a.deleted_at as deletedAt, a.format,
-       v.entry, v.manifest
+    `select a.format, v.entry, v.manifest
      from artifacts a join versions v
        on v.version = a.current_version and v.artifact_id = a.id
-     where a.id = ?1`,
+     where a.id = ?1 and ${publicServableRaw("a")}`,
   )
     .bind(id)
     .first<{
-      visibility: string;
-      deletedAt: number | null;
       format: string;
       entry: string | null;
       manifest: string | null;
     }>();
   if (
     !row ||
-    row.visibility !== "public" ||
-    row.deletedAt !== null ||
     row.format !== "html" ||
     row.entry === null ||
     row.manifest === null

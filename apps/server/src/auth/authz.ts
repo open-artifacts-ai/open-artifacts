@@ -444,6 +444,19 @@ export function levelSql(
 }
 
 /**
+ * What a signed-out visitor may be served (rule 12: public surfaces read
+ * visibility directly, and this is how): public and live. It is exactly
+ * `levelSql({ kind: "anonymous" }) is not null` and policy's
+ * isPubliclyServable (page-can.parity.test.ts holds the three together).
+ * `alias` is the table's alias in the statement.
+ */
+export const publicServableRaw = (alias = "artifacts"): string =>
+  `${alias}.visibility = 'public' and ${alias}.deleted_at is null`;
+/** publicServableRaw for a drizzle statement over `artifacts`. */
+export const publicServableSql = (): SQL =>
+  sql`${artifacts.visibility} = 'public' and ${artifacts.deletedAt} is null`;
+
+/**
  * The actions pageCanSql can decide: the read-type ones. can() allows every
  * one of them whenever the caller has any level (a plan lock and a cap never
  * refuse a read), so each is "levelSql is not null". Write actions are

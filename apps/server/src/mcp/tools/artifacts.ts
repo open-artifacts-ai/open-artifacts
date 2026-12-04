@@ -6,6 +6,7 @@ import {
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
+import { authorize } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -26,6 +27,7 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import { docMarkdownFor } from "../../services/page-reads.js";
 import {
   findInText,
   htmlToText,
@@ -186,14 +188,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const { body } = await readVersionFile(env, caller, input.id, v, path);
         let raw = await body.text();
         // A doc's room holds edits newer than its last saved version.
-        if (artifact.format === "doc" && v === artifact.currentVersion) {
-          const rooms = env.DOC_ROOM;
-          if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            raw = await rooms
-              .get(rooms.idFromName(input.id))
-              .markdown()
-              .catch(() => raw);
-        }
+        if (
+          artifact.format === "doc" &&
+          v === artifact.currentVersion &&
+          path === DOC_ENTRY &&
+          docsAvailable(env)
+        )
+          raw = await docMarkdownFor(
+            env,
+            await authorize(env, caller, input.id, "view"),
+            raw,
+          );
         const html = isHtmlType(file.contentType);
         // #3165: optional text view, block find, or unified diff from sinceVersion.
         if (input.sinceVersion !== undefined) {

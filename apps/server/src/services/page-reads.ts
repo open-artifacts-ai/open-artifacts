@@ -5,6 +5,14 @@ import {
   pageCanQuery,
 } from "../auth/authz.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
+import {
+  type ArtifactRuntime,
+  runtimeCall,
+  runtimeStub,
+} from "../runtime/do.js";
+import type { CommentStatus } from "./comment-rules.js";
+import type { ManifestEntry } from "./manifest.js";
 
 // The one place that reads page-linked data for a caller outside a statement of
 // its own: the batch readers over D1 (a page's title, for a caller who may read
@@ -41,6 +49,88 @@ export async function readableTitles(
   return out;
 }
 
-/** The access an authorize() call returned, for the wrappers below. */
-export type PageAccess<A extends PageReadAction = PageReadAction> =
-  Authorized<A>;
+const notFound = () => new ApiError("not_found", "Not found");
+
+// -- Comment threads (the runtime stub): a thread read takes the Access that
+// authorize(..., "comments.read") returned.
+
+/** The page's threads, newest activity first, and the open count. */
+export const threadsFor = (
+  env: Env,
+  access: Authorized<"comments.read">,
+  status: CommentStatus | "all",
+  since?: Parameters<ArtifactRuntime["commentsList"]>[1],
+) =>
+  runtimeCall(() =>
+    runtimeStub(env, access.artifact.id).commentsList(status, since),
+  );
+
+/** One thread, straight from the store. */
+export const threadFor = (
+  env: Env,
+  access: Authorized<"comments.read">,
+  threadId: string,
+) =>
+  runtimeCall(() => runtimeStub(env, access.artifact.id).commentsGet(threadId));
+
+/** One thread and the page's latest activity (the cursor). */
+export const threadWithLatestFor = (
+  env: Env,
+  access: Authorized<"comments.read">,
+  threadId: string,
+) =>
+  runtimeCall(() =>
+    runtimeStub(env, access.artifact.id).commentsGetWithLatest(threadId),
+  );
+
+// -- The doc room (a Durable Object): unsaved edits newer than the last version.
+
+/** The doc as Markdown right now, unsaved edits included; `fallback` when the room is unavailable. */
+export async function docMarkdownFor(
+  env: Env,
+  access: Authorized<"view">,
+  fallback: string,
+): Promise<string> {
+  const rooms = env.DOC_ROOM;
+  if (!rooms) return fallback;
+  return rooms
+    .get(rooms.idFromName(access.artifact.id))
+    .markdown()
+    .catch(() => fallback);
+}
+
+// -- R2: version files and thumbnails.
+
+/** One file of one version, with the manifest's content type. The manifest and the bytes are read for an access already decided. */
+export async function versionFileFor(
+  env: Env,
+  access: Authorized<"version.file">,
+  v: number,
+  path: string,
+): Promise<{ body: R2ObjectBody; contentType: string }> {
+  const row = await env.DB.prepare(
+    "select manifest from versions where artifact_id = ? and version = ?",
+  )
+    .bind(access.artifact.id, v)
+    .first<{ manifest: string }>();
+  if (!row) throw notFound();
+  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
+    (e) => e.path === path,
+  );
+  if (!entry) throw notFound();
+  const body = await env.FILES.get(entry.key);
+  if (!body) throw notFound();
+  return { body, contentType: entry.contentType };
+}
+
+/** The page's thumbnail object, or 404 when it has none. */
+export async function thumbnailFor(
+  env: Env,
+  access: Authorized<"thumbnail.read">,
+): Promise<R2ObjectBody> {
+  const body = access.artifact.hasThumbnail
+    ? await env.FILES.get(`thumbs/${access.artifact.id}.webp`)
+    : null;
+  if (!body) throw notFound();
+  return body;
+}

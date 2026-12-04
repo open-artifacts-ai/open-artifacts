@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId, type Role, type Visibility } from "@oa/shared";
-import { sql } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   authorize,
@@ -9,8 +9,11 @@ import {
   type PageReadAction,
   pageCanQuery,
   pageCanSql,
+  publicServableRaw,
+  publicServableSql,
   withCap,
 } from "../src/auth/authz.js";
+import { isPubliclyServable } from "../src/auth/policy.js";
 import { getDb } from "../src/db/client.js";
 import {
   artifacts,
@@ -241,6 +244,43 @@ describe("pageCanSql equals authorize() for the read actions", () => {
     expect(allowedCount).toBeGreaterThan(100);
     expect(deniedCount).toBeGreaterThan(100);
   }, 180_000);
+
+  it("publicServable (raw and drizzle) is anonymous view is isPubliclyServable", async () => {
+    const ids = pages.map((p) => p.id);
+    const want = new Set<string>();
+    for (const p of pages)
+      if (await allowed("anonymous", p.id, "view")) want.add(p.id);
+    expect(want.size).toBeGreaterThan(0);
+    expect(want.size).toBeLessThan(ids.length);
+    const { results } = await env.DB.prepare(
+      `select a.id as id from artifacts a where a.id in (${ids.map(() => "?").join(",")}) and ${publicServableRaw("a")}`,
+    )
+      .bind(...ids)
+      .all<{ id: string }>();
+    expect(new Set(results.map((r) => r.id))).toEqual(want);
+    const rows = await getDb(env)
+      .select({ id: artifacts.id })
+      .from(artifacts)
+      .where(and(inArray(artifacts.id, ids), publicServableSql()));
+    expect(new Set(rows.map((r) => r.id))).toEqual(want);
+    const all = await getDb(env)
+      .select({
+        id: artifacts.id,
+        v: artifacts.visibility,
+        d: artifacts.deletedAt,
+      })
+      .from(artifacts)
+      .where(inArray(artifacts.id, ids));
+    expect(
+      new Set(
+        all
+          .filter((r) =>
+            isPubliclyServable({ visibility: r.v, deleted: r.d !== null }),
+          )
+          .map((r) => r.id),
+      ),
+    ).toEqual(want);
+  });
 
   it("refuses a bare outer id (it would compare the page with itself)", () => {
     expect(() =>

@@ -19,7 +19,12 @@ import {
   stripNameControls,
   viewerPath,
 } from "@oa/shared";
-import { accessLevels, callerOf, capOfCaller } from "../auth/authz.js";
+import {
+  accessLevels,
+  callerOf,
+  capOfCaller,
+  pageCanQuery,
+} from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { orgName } from "../email/templates.js";
@@ -736,11 +741,12 @@ async function stillWanted(
   const stillHeld = new Set<string>();
   const heldRows = kept.filter(isHeldPush);
   if (heldRows.length > 0) {
+    const g = pageCanQuery(env, caller, "r.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
       `select distinct r.id as id from held_requests r join held_request_items i on i.request_id = r.id
         where r.receiver_id = ?1 and i.state = 'held' and i.expires_at > ?3
-          and r.id in (select value from json_each(?2))`,
+          and r.id in (select value from json_each(?2)) and ${g.sql}`,
     )
       .bind(
         userId,
@@ -748,18 +754,21 @@ async function stillWanted(
           heldRows.map((r) => r.key.slice(HELD_PUSH_PREFIX.length)),
         ),
         now,
+        ...g.params,
       )
       .all<{ id: string }>();
     for (const r of results) stillHeld.add(r.id);
   }
   const open = new Map<string, { question: string; approval: boolean }>();
   if (asks.length > 0) {
+    const g = pageCanQuery(env, caller, "k.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
-      `select comment_id, question, confirm from artifact_asks
-        where addressee = ?1 and open = 1 and comment_id in (select value from json_each(?2))`,
+      `select k.comment_id, k.question, k.confirm from artifact_asks k
+        where k.addressee = ?1 and k.open = 1 and k.comment_id in (select value from json_each(?2))
+          and ${g.sql}`,
     )
-      .bind(userId, JSON.stringify(asks.map(cid)))
+      .bind(userId, JSON.stringify(asks.map(cid)), ...g.params)
       .all<{
         comment_id: string;
         question: string | null;
@@ -779,18 +788,21 @@ async function stillWanted(
   const byId = new Map<string, MentionItem>();
   const mentionRows = kept.filter(isMention);
   if (mentionRows.length > 0) {
+    const g = pageCanQuery(env, caller, "i.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
       `select i.id as id, i.key as key, i.excerpt as excerpt, i.artifact_id as artifact_id, i.thread_id as thread_id,
               exists (select 1 from inbox_later l where l.user_id = i.user_id and l.item_id = 'mention:' || i.id) as deferred
          from inbox_items i
         where i.user_id = ?1 and i.kind = 'mention' and i.level = 'needs_you' and i.key like 'person:%' and i.read_at is null
-          and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))`,
+          and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))
+          and ${g.sql}`,
     )
       .bind(
         userId,
         JSON.stringify(mentionRows.filter(isPersonMention).map((r) => r.key)),
         JSON.stringify(mentionRows.filter(isLaterMention).map(laterMentionId)),
+        ...g.params,
       )
       .all<MentionItem>();
     for (const r of results) {
@@ -804,13 +816,14 @@ async function stillWanted(
   const updateRows = kept.filter(isInboxUpdate);
   const liveUpdates = new Set<string>();
   if (updateRows.length > 0) {
+    const g = pageCanQuery(env, caller, "i.artifact_id", "view");
     const { results } = await stmt(
       env.DB,
-      `select key, artifact_id, thread_id from inbox_items
-        where user_id = ?1 and read_at is null and kind in ('reply', 'share')
-          and key in (select value from json_each(?2))`,
+      `select i.key, i.artifact_id, i.thread_id from inbox_items i
+        where i.user_id = ?1 and i.read_at is null and i.kind in ('reply', 'share')
+          and i.key in (select value from json_each(?2)) and ${g.sql}`,
     )
-      .bind(userId, JSON.stringify(updateRows.map((r) => r.key)))
+      .bind(userId, JSON.stringify(updateRows.map((r) => r.key)), ...g.params)
       .all<{ key: string; artifact_id: string; thread_id: string | null }>();
     for (const r of results)
       liveUpdates.add(

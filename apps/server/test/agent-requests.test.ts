@@ -63,6 +63,7 @@ import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
 import { api, fetchAndWait, login } from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
+import { readerOf } from "./page-access.js";
 import { png } from "./picture-fixtures.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the
@@ -189,7 +190,7 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, id, "all", v)).threads;
+  (await listComments(E, readerOf(id), "all", v)).threads;
 
 describe("holding", () => {
   it("a mention of someone else's agent posts, sends nothing, and reads waiting to the asker", async () => {
@@ -1884,13 +1885,19 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     const s = await setup();
     await post(s.id, typed(editor), editor, "secret words", mention(s.claude));
     expect((await held(s.id))[0]?.items).toHaveLength(1);
-    const small = await listComments(E, s.id, "all", asAgent(owner), {
+    const small = await listComments(E, readerOf(s.id), "all", asAgent(owner), {
       ...since,
       compact: true,
     });
     expect(JSON.stringify(small)).not.toContain("secret words");
     expect(small).toEqual({ mentions: [], truncated: false });
-    const full = await listComments(E, s.id, "all", asAgent(owner), since);
+    const full = await listComments(
+      E,
+      readerOf(s.id),
+      "all",
+      asAgent(owner),
+      since,
+    );
     expect(JSON.stringify(full)).not.toContain("secret words");
     expect(JSON.stringify(full)).toContain("is waiting for your person");
   });
@@ -1913,10 +1920,10 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     };
     await post(s.id, agent, editor, "hi guest", { people: [g.userId] });
     const gv: CommentViewer = { userId: g.userId, short: null, guest: true };
-    const plain = (await listComments(E, s.id, "all", gv)).threads
+    const plain = (await listComments(E, readerOf(s.id), "all", gv)).threads
       .flatMap((t) => t.comments)
       .find((c) => c.body === "hi guest");
-    const small = (await listComments(E, s.id, "all", gv, {
+    const small = (await listComments(E, readerOf(s.id), "all", gv, {
       ...since,
       compact: true,
     })) as { mentions?: { by: string; excerpt: string }[] };
