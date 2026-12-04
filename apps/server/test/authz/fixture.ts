@@ -20,6 +20,7 @@ import { oauthApi } from "../../src/mcp/oauth-api.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
+import { makeFolder, trashFolder } from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
@@ -749,6 +750,23 @@ export async function buildWorld(): Promise<World> {
     successorId: async () => u("otherMember"),
     // #3313: the world's public html artifact, for a site put.
     publicArtifactId: async () => ids.personalPublic,
+    // #1499: a folder of the caller's own in My Artifacts. Callers who cannot
+    // make one (no session, or the cap refuses) hold a placeholder: their
+    // writes stop at the gate or the folder's 404.
+    folderId: (who) => makeOwnFolder(who, false),
+    trashedFolderId: (who) => makeOwnFolder(who, true),
+  };
+  const makeOwnFolder = async (who: CallerName, trashed: boolean) => {
+    if (!TRAITS[who].session) return "AAAAAAAAAAAAAAAA";
+    const member = await getUser(E, u(who));
+    if (!member) return "AAAAAAAAAAAAAAAA";
+    try {
+      const f = await makeFolder(E, member, { name: uniq("mx-folder") });
+      if (trashed) await trashFolder(E, member, f.id);
+      return f.id;
+    } catch {
+      return "AAAAAAAAAAAAAAAA";
+    }
   };
   const orgReal = async (
     who: CallerName,
