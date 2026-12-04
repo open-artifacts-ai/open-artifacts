@@ -1732,7 +1732,7 @@ export function AskBlock({
                         variant="outline"
                         size="sm"
                         className={`h-auto min-h-10 ${o.picture ? "min-w-0 flex-1" : "w-full"} items-center justify-start gap-2 py-1 text-left whitespace-normal ${
-                          weighing && !sel
+                          !sel && !isDecision
                             ? "disabled:opacity-100"
                             : isDecision
                               ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
@@ -1929,10 +1929,9 @@ export function AskBlock({
           {weighing && myPick && !answer.isPending && (
             <p className={TXT} data-ask-answer="">
               Your view is in.
-              {decider && !decider.me && !risky && ` ${decider.name} decides.`}
               {canAnswer && locked && (
                 <>
-                  {" "}
+                  {" · "}
                   <Button
                     size="xs"
                     variant="link"

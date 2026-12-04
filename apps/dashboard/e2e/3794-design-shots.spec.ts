@@ -53,13 +53,10 @@ for (const width of [1280, 390]) {
       await expect(face).toHaveText("P");
 
       // After picking B: your view sits in B, A keeps full contrast, and the
-      // footer reads "Your view is in. Maya decides. Change".
+      // footer reads "Your view is in. Change".
       await box(weigh, "b").click();
       const foot = weigh.locator("[data-ask-answer]");
-      await expect(foot).toHaveText(
-        /^Your view is in\. [\w ]+ decides\. Change$/,
-      );
-      await expect(foot).not.toContainText("·");
+      await expect(foot).toHaveText(/^Your view is in\. · Change$/);
       await expect(box(weigh, "b").locator("[data-view-by]")).toContainText(
         "You",
       );
@@ -74,6 +71,9 @@ for (const width of [1280, 390]) {
       );
       await expect(decide.locator("[data-option-views]")).toHaveCount(0);
       await shot(decide, `product-deciding-${width}-${theme}`);
+      // Maya clicks B: the card does not dim A or its weigh-in.
+      await box(decide, "b").click();
+      await expect(box(decide, "a")).toHaveCSS("opacity", "1");
 
       // Everyone sees: decided. "Priya Nair weighed in" is inside A.
       await page
