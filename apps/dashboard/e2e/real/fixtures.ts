@@ -77,6 +77,7 @@ export function devConfig(): Record<string, unknown> {
     ACCESS_TEAM_DOMAIN,
     ACCESS_CLIENT_ID: "e2e-client",
     CF_ACCOUNT_ID: "e2e-account",
+    RECALL_INDEX: "oa-e2e-recall",
   };
   const raw = readFileSync(join(SERVER, "wrangler.template.jsonc"), "utf8");
   const filled = raw.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
@@ -88,6 +89,9 @@ export function devConfig(): Record<string, unknown> {
   // Custom-domain routes would make wrangler dev rewrite the request host.
   delete cfg.routes;
   delete cfg.triggers;
+  // Workers AI and Vectorize have no local simulation: the suite runs keyword-only.
+  delete cfg.ai;
+  delete cfg.vectorize;
   cfg.main = join(SERVER, cfg.main);
   cfg.assets.directory = join(SERVER, cfg.assets.directory);
   for (const db of cfg.d1_databases)

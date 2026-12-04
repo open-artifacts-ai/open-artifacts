@@ -1197,6 +1197,7 @@ function Viewer({
                 cmt.canComment &&
                 cmt.pinFormat === "html" &&
                 cmt.mode === "select" &&
+                !cmt.hasSelection &&
                 !cmt.draft &&
                 !dialogOpen && <HtmlCommentButton />}
               {commentsOn && <PinBeside frame={el} />}

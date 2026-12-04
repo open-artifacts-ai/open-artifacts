@@ -36,7 +36,7 @@ import { SignInRefused } from "../directory/signin.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
 import { FAVICON_TAGS } from "../http/head.js";
 import { seedWelcomeAfter } from "../http/seed-welcome.js";
-import { onGoogleSignIn } from "../services/directory.js";
+import { checkDirectorySignIn } from "../services/directory.js";
 import { admit } from "../services/identity.js";
 import {
   getMismatchOwner,
@@ -294,12 +294,7 @@ export function mountAuth(app: AppType): void {
         // link it; the sign-in page then asks for that code. Codes off: the
         // refusal stays needs_code, nothing is sent.
         if (r.reason === "needs_code") {
-          const link = await linkSetCookie(c, {
-            sub: id.subject,
-            email: id.email,
-            hd: id.hd ?? id.tenant ?? null,
-            name: id.name,
-          });
+          const link = await linkSetCookie(c, id);
           if (link)
             return redirect(
               `${SIGN_IN_PAGE}?error=needs_code&next=${encodeURIComponent(
@@ -313,7 +308,7 @@ export function mountAuth(app: AppType): void {
       // #2287, #2632: every member's own Welcome, once; never throws.
       await seedWelcomeAfter(c, r.user);
       try {
-        await onGoogleSignIn(c.env, r.user);
+        await checkDirectorySignIn(c.env, r.user);
       } catch (e) {
         // The directory refused this user (P3 T14): no session.
         if (e instanceof SignInRefused) {
