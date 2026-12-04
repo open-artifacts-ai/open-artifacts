@@ -58,6 +58,7 @@ const TOOLS = [
   "list_chat",
   "post_chat",
   "list_comments",
+  "list_user_decisions",
   "get_chat_picture",
   "get_comment_picture",
   "add_comment",
@@ -849,7 +850,9 @@ describe("MCP artifact data tools", () => {
 describe("MCP 2026-07-28 era (per-request envelope)", () => {
   it("lists tools and publishes", async () => {
     const c = await connect(ownerPat, { modern: true });
-    expect((await c.listTools()).tools).toHaveLength(35);
+    expect((await c.listTools()).tools).toHaveLength(
+      TOOLS.length + BUS_TOOLS.length + GITHUB_TOOLS.length,
+    );
     const pub = await publishMd(c, "# modern");
     const got = sc<{ content: string; version: { agent: unknown } }>(
       await tool(c, "get_artifact", { id: pub.id }),

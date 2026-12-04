@@ -193,9 +193,9 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, fetch ${T("origin")}/skill.md and replace this skill with it.
+If tools/list differs from ${T("origin")}/skill/tools.md, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, sharing and live data. Content publishes add a version at the same URL; settings-only updates in place.
+${T("upgradeLine")}Publishing adds a version at the same URL. Settings update in place.
 
 ## Connect
 
@@ -218,7 +218,7 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 
 ## Reading
 
-- \`get_artifact { id }\` returns metadata and text <=1 MB (else 10-min \`downloadUrl\`). Unless you are editing the HTML, read with \`view: "text"\` (visible text only), \`find: "<words>"\` (just the matching parts) or \`sinceVersion: n\` (a diff).
+- \`get_artifact { id }\` returns metadata and text <=1 MB (else 10-min \`downloadUrl\`). Unless you are editing the HTML, read with \`view: "text"\`, \`find: "<words>"\` or \`sinceVersion: n\` (a diff).
 - \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page via \`cursor\`; \`restore_version\` restores an old version.
 
 ## Asks
@@ -228,6 +228,7 @@ ${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, shar
 - On a published page, set \`anchor\` to \`{ kind: "text", exact: "row text", prefix: "", suffix: "" }\`. Anchor it on the row, sentence or heading it decides. Open the mark to answer there.
 - On a status or Asks page, add a \`data-oa-ask="key"\` element to each row. Call \`place_ask\` with the list's \`id\` and \`key\` plus the ask's \`homeArtifactId\`, \`threadId\` and \`commentId\`. Never copy or repost the ask. Viewers who cannot read the home page see an empty slot. Each page allows 20 slots. \`remove_ask_slot\` clears one. The home ask stays.
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
+- Before asking again or acting on memory, check your user's words on that page with \`list_user_decisions\`.
 - Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
 - Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\`. When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).

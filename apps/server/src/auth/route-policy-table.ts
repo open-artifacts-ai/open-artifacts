@@ -704,6 +704,9 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   artifact_data_delete: art("data.write"),
   list_chat: art("comments.read"),
   post_chat: art("comments.write"),
+  list_user_decisions: {
+    user: "filtered by user ID and current comment access",
+  },
   list_comments: art("comments.read"),
   get_chat_picture: art("comments.read"),
   get_comment_picture: art("comments.read"),

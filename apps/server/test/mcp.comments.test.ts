@@ -29,6 +29,7 @@ import {
   notifyCommented,
 } from "../src/services/follows.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
+import { backfillUserWords } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, login } from "./helpers.js";
@@ -133,6 +134,53 @@ beforeAll(async () => {
 });
 
 describe("comment tools over MCP", () => {
+  it("finds only my browser-typed words on pages I can still open", async () => {
+    const id = await pub({ visibility: "private" });
+    const body = "Remember saffron for the launch";
+    const response = await api(app, comments(id), owner.cookie, {
+      method: "POST",
+      body: { body, anchor: { kind: "note" } },
+    });
+    expect(response.status).toBe(201);
+    await tool(owner.client, "add_comment", { id, body: "Agent said saffron" });
+    const find = async (client: Client) =>
+      sc<{ entries: unknown[] }>(
+        await tool(client, "list_user_decisions", {
+          artifactId: id,
+          q: "saffron",
+        }),
+      ).entries;
+    expect(await find(owner.client)).toEqual([
+      expect.objectContaining({
+        artifactId: id,
+        kind: "typed_comment",
+        text: body,
+        yes: false,
+      }),
+    ]);
+    expect(await find(reader.client)).toEqual([]);
+    await putShare(E, owner.member, id, {
+      email: reader.email,
+      role: "commenter",
+    });
+    expect(await find(reader.client)).toEqual([]);
+    const shared = await api(app, comments(id), reader.cookie, {
+      method: "POST",
+      body: { body: "My own saffron note", anchor: { kind: "note" } },
+    });
+    expect(shared.status).toBe(201);
+    expect(await find(reader.client)).toEqual([
+      expect.objectContaining({ text: "My own saffron note" }),
+    ]);
+    await deleteShare(E, owner.member, id, reader.email);
+    expect(await find(reader.client)).toEqual([]);
+    await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    expect(await find(owner.client)).toEqual([]);
+  });
+
   it("pins a heading and element text in the stored HTML and reads both anchors over MCP", async () => {
     const id = await pub({
       content:
@@ -565,6 +613,128 @@ describe("add_comment with an ask (#1535)", () => {
     options: OPTS,
     recommended: { optionId: "compact", why: "Loads faster" },
     to: to.map((key) => ({ key })),
+  });
+
+  it("preserves caller-specific yes, indexes changed answers, and filters before paging", async () => {
+    const id = await pub();
+    await inDo(id, (i) => {
+      i.now = () => Date.UTC(2026, 9, 8, 12);
+    });
+    const postAsk = async (ask: object) =>
+      sc<{ threadId: string; commentId: string }>(
+        await tool(owner.client, "add_comment", { id, body: "Question", ask }),
+      );
+    const decide = async (
+      row: { threadId: string; commentId: string },
+      body: object,
+    ) => {
+      const r = await api(
+        app,
+        R.commentAnswer(id, row.threadId, row.commentId),
+        owner.cookie,
+        { method: "POST", body },
+      );
+      expect(r.status).toBe(200);
+    };
+    const find = async (filters: object = {}, client = owner.client) =>
+      sc<{
+        entries: {
+          commentId: string;
+          kind: string;
+          text: string;
+          yes: boolean;
+          at: string;
+        }[];
+        nextCursor: string | null;
+      }>(
+        await tool(client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      );
+    const first = await postAsk(ASK(["me"]));
+    await decide(first, { optionId: "wide" });
+    const found = (await find({ q: "layout hero" })).entries;
+    expect(found).toEqual([
+      expect.objectContaining({
+        commentId: first.commentId,
+        threadId: first.threadId,
+        kind: "decision",
+        optionId: "wide",
+        text: "Wide hero",
+        userId: owner.userId,
+        yes: true,
+      }),
+    ]);
+    const other = await connect(
+      (await createPat(env, owner.userId, "another agent")).token,
+    );
+    try {
+      expect((await find({}, other)).entries[0]?.yes).toBe(false);
+    } finally {
+      await close(other);
+    }
+    expect((await find({ agent: "mc-owner" })).entries).toEqual(found);
+    expect((await find({ agent: "another agent" })).entries).toEqual([]);
+    expect((await find({ before: found[0]?.at })).entries).toEqual([]);
+    expect((await find({ since: found[0]?.at })).entries).toHaveLength(1);
+    await decide(first, { ownWords: { text: "Use saffron instead" } });
+    expect((await find({ q: "Wide hero" })).entries).toEqual([]);
+    expect((await find({ q: "saffron" })).entries).toContainEqual(
+      expect.objectContaining({
+        kind: "own_words_answer",
+        text: "Use saffron instead",
+        yes: false,
+      }),
+    );
+    const group = await postAsk({
+      shape: "signoff",
+      question: "Launch review?",
+      to: [{ key: "me" }],
+      options: [
+        { id: "ready", label: "Ready" },
+        { id: "not_yet", label: "Not yet" },
+      ],
+    });
+    await decide(group, { optionId: "ready" });
+    expect((await find({ q: "Launch review" })).entries).toEqual([
+      expect.objectContaining({
+        commentId: group.commentId,
+        threadId: group.threadId,
+        kind: "signoff_vote",
+        optionId: "ready",
+        yes: false,
+        signoff: { count: 1, total: 1, outcome: "ready" },
+      }),
+    ]);
+    const all = (await find()).entries;
+    const one = await find({ limit: 1 });
+    expect(one.entries).toEqual(all.slice(0, 1));
+    expect((await find({ cursor: one.nextCursor })).entries).toEqual(
+      all.slice(1),
+    );
+    // Simulate existing DO records at upgrade, then repeat the same batch.
+    await env.DB.prepare("delete from user_words where artifact_id=?")
+      .bind(id)
+      .run();
+    const marker = JSON.stringify({ artifactId: id, after: 0 });
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_backfill',?)",
+    )
+      .bind(marker)
+      .run();
+    await backfillUserWords(E, marker);
+    expect((await find()).entries).toEqual(all);
+    await runtimeStub(E, id).backfillWords(0);
+    expect((await find()).entries).toEqual(all);
+    const removed = await api(
+      app,
+      R.comment(id, first.threadId, first.commentId),
+      owner.cookie,
+      { method: "DELETE" },
+    );
+    expect(removed.ok).toBe(true);
+    expect((await find({ q: "saffron" })).entries).toEqual([]);
   });
 
   it("an owner's PAT asks; REST readers see an ask and the addressee can answer", async () => {
