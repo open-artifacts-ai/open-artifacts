@@ -21,6 +21,7 @@ export function mountSearch(app: AppType): void {
         who,
         filters.data.q,
         filters.data.owners,
+        { excludeMemory: !interactiveSession(c) },
       ),
     });
   });

@@ -17,6 +17,7 @@ import {
   callerOf,
   capOfCaller,
   listFilterSql,
+  notSealedPageSql,
 } from "../auth/authz.js";
 import { capsReads } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
@@ -598,10 +599,17 @@ export async function recordDecisionItems(
 
 type Me = Extract<Caller, { kind: "user" }>;
 
+/** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
+export type InboxOpts = { excludeMemory?: boolean };
+/** The sealed-page filter for the artifacts table, when asked for. */
+export const unsealed = (opts?: InboxOpts) =>
+  opts?.excludeMemory ? notSealedPageSql() : undefined;
+
 /** My item rows on a page I can still read (not deleted). */
-const mineOn = (caller: Me, level: "needs_you" | "update") =>
+const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
   and(
     listFilterSql(caller, "all"),
+    unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
     eq(inboxItems.level, level),
     sql`${artifacts.deletedAt} is null`,
@@ -641,6 +649,7 @@ export async function awayCount(
   caller: Me,
   from: number,
   to: number,
+  opts?: InboxOpts,
 ): Promise<{ count: number; pages: number }> {
   const r = await getDb(env)
     .select({
@@ -651,7 +660,7 @@ export async function awayCount(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update"),
+        mineOn(caller, "update", opts),
         isNull(inboxItems.readAt),
         sql`${inboxItems.createdAt} >= ${from} and ${inboxItems.createdAt} < ${to}`,
       ),
@@ -663,14 +672,18 @@ export async function awayCount(
 export const awayReadKey = (userId: string) => `inbox:away_read:${userId}`;
 
 /** How many unread updates I have: one indexed query. */
-export async function unreadUpdateCount(env: Env, caller: Me): Promise<number> {
+export async function unreadUpdateCount(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<number> {
   const r = await getDb(env)
     .select({ n: sql<number>`count(*)` })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update"),
+        mineOn(caller, "update", opts),
         isNull(inboxItems.readAt),
         sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
       ),
@@ -702,6 +715,7 @@ export async function updatesPage(
   env: Env,
   caller: Me,
   cursor: string | undefined,
+  opts?: InboxOpts,
 ): Promise<{ rows: ItemRow[]; next: string | null }> {
   const at = cursor ? decodeCursor(cursor) : null;
   const rows = (await getDb(env)
@@ -710,7 +724,7 @@ export async function updatesPage(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update"),
+        mineOn(caller, "update", opts),
         sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
         at
           ? or(
@@ -732,12 +746,16 @@ export async function updatesPage(
 }
 
 /** #2770: the mentions of me still waiting in Needs you (unread), oldest first. */
-export async function mentionsOfMe(env: Env, caller: Me): Promise<ItemRow[]> {
+export async function mentionsOfMe(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<ItemRow[]> {
   return (await getDb(env)
     .select(cols)
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(and(mineOn(caller, "needs_you"), isNull(inboxItems.readAt)))
+    .where(and(mineOn(caller, "needs_you", opts), isNull(inboxItems.readAt)))
     .orderBy(inboxItems.createdAt, inboxItems.id)
     .limit(200)) as ItemRow[];
 }

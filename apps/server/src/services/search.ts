@@ -516,6 +516,7 @@ export async function searchOwners(
   who: Caller & { kind: "user" },
   query = "",
   selected?: string,
+  opts?: { excludeMemory?: boolean },
 ) {
   const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
   const needle = query.replace(/^@/, "").toLowerCase();
@@ -527,6 +528,7 @@ export async function searchOwners(
       and(
         listFilterSql(who, "all"),
         eq(artifacts.archived, 0),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
         selected ? inArray(users.id, selected.split(",")) : undefined,
         needle
           ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`

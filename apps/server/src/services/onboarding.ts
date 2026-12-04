@@ -35,6 +35,7 @@ import {
   namedKey,
   parseFirstComment,
 } from "./onboarding-firsts.js";
+import { notSealedSql } from "./sealed-sql.js";
 import { getUser, idpName } from "./users.js";
 
 // #2632: every flag is per person, `onboarding:<flag>:<userId>`. The owner's
@@ -87,8 +88,11 @@ const SET = `insert into settings (key, value) values (?1, ?2)
 export async function getOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
+  // A token never learns a Memory page exists (#1217): the server picks this.
+  const visible = opts?.excludeMemory ? `and ${notSealedSql("artifacts")}` : "";
   // The owner's rows from before #2632 are install-wide: read as theirs.
   const legacy = isInstanceOwner(user);
   const [flags, own, agent, first, firsts] = await env.DB.batch([
@@ -113,7 +117,7 @@ export async function getOnboarding(
     stmt(
       env.DB,
       `select 1 as x from artifacts where owner_id = ?1 and deleted_at is null and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}
+       and ${NOT_A_WELCOME} ${visible}
        limit 1`,
     ).bind(userId),
     // An agent is connected: an OAuth grant it used, or a token that was used.
@@ -127,7 +131,7 @@ export async function getOnboarding(
       env.DB,
       `select id, title from artifacts where owner_id = ?1 and deleted_at is null
        and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}
+       and ${NOT_A_WELCOME} ${visible}
        order by created_at, id limit 1`,
     ).bind(userId),
     // #2478: the first times of the three new steps, and of the first mention.
@@ -193,6 +197,7 @@ export async function getOnboarding(
       env,
       userId,
       parseFirstComment(val(commentedKey(userId))),
+      opts?.excludeMemory,
     ),
     agentNamed,
     agentName: agentNamed && !completed ? await agentName(env, userId) : null,
@@ -222,6 +227,7 @@ async function firstCommentOf(
   env: Env,
   userId: string,
   fc: { artifactId: string; at: number } | null,
+  excludeMemory?: boolean,
 ): Promise<{ artifactId: string; title: string } | null> {
   if (!fc) return null;
   try {
@@ -229,6 +235,15 @@ async function firstCommentOf(
     if (!me) return { ...FIRST_COMMENT_KEPT };
     const access = await accessLevel(env, callerOf(me), fc.artifactId);
     if (!access) return { ...FIRST_COMMENT_KEPT };
+    if (excludeMemory) {
+      const open = await stmt(
+        env.DB,
+        `select 1 as x from artifacts where id = ?1 and ${notSealedSql("artifacts")}`,
+      )
+        .bind(access.artifact.id)
+        .first();
+      if (!open) return { ...FIRST_COMMENT_KEPT };
+    }
     return { artifactId: access.artifact.id, title: access.artifact.title };
   } catch (e) {
     logWarn("onboarding_first_comment_read_failed", {
@@ -477,6 +492,7 @@ export async function setOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
   patch: OnboardingPatch,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   const now = String(Date.now());
@@ -509,7 +525,7 @@ export async function setOnboarding(
   ].filter((s) => s !== null);
   if (writes.length) await env.DB.batch(writes);
   if (patch.completed) await markCompleted(env, user, now);
-  return getOnboarding(env, user);
+  return getOnboarding(env, user, opts);
 }
 
 /** Writes the person's `completed` once; the call that wrote it tells their inviter (or the owner). */

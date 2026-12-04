@@ -11,10 +11,15 @@ import {
   vi,
 } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import { DIRECTORY_SYNC_CRON, RECOVERY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
+import {
+  createSealedFolder,
+  createSealedPage,
+} from "../src/services/folders.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import {
   agentKey,
@@ -1322,4 +1327,77 @@ describe("cron wiring", () => {
       expect(index.store.has(await currentVector(commentId))).toBe(true);
     });
   }
+});
+
+describe("recall and Memory pages (#1217)", () => {
+  // A sealed hit and a visible control say the same words; the token must find
+  // only the control, before ranking and pagination, in either mode.
+  async function pair() {
+    const root = await createSealedFolder(E, owner.userId, null, "Memory");
+    const sealed = await createSealedPage(E, owner.member, root.id, {
+      title: "Memory",
+      format: "markdown",
+      content: "private rules",
+      comments: "everyone",
+    } as never);
+    const control = await pub();
+    const words = "bandaids on top of bandaids";
+    await say(owner, sealed.id, words);
+    await say(owner, control, words);
+    await drain();
+    return { sealed: sealed.id, control };
+  }
+  const pages = (r: Found) =>
+    r.entries.map((e) => (e as Entry & { url: string }).url);
+
+  it("hybrid: the token's meaning and keyword candidates leave the sealed hit out; the session keeps it", async () => {
+    const { sealed, control } = await pair();
+    const via = await find(await client(owner), { q: "bandaids" });
+    expect(via.recall).toBe("hybrid");
+    expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
+    expect(pages(via).some((u) => u.includes(control))).toBe(true);
+    const byMeaning = await find(await client(owner), { q: "patching things" });
+    expect(byMeaning.recall).toBe("hybrid");
+    expect(pages(byMeaning).some((u) => u.includes(sealed))).toBe(false);
+    expect(pages(byMeaning).some((u) => u.includes(control))).toBe(true);
+    // Page one hit at a time: the sealed row never takes a slot or a cursor.
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let n = 0; n < 12; n++) {
+      const p = await find(await client(owner), {
+        q: "patching things",
+        limit: 1,
+        ...(cursor ? { cursor } : {}),
+      });
+      seen.push(...pages(p));
+      if (!p.nextCursor) break;
+      cursor = p.nextCursor;
+    }
+    expect(seen.some((u) => u.includes(control))).toBe(true);
+    expect(seen.some((u) => u.includes(sealed))).toBe(false);
+    // Control: the session service (no flag) finds both.
+    const open = await listUserDecisions(
+      bound(),
+      callerOf(owner.member),
+      null,
+      {
+        q: "patching things",
+      } as never,
+    );
+    const urls = open.entries.map((e) => e.url);
+    expect(urls.some((u) => u.includes(sealed))).toBe(true);
+    expect(urls.some((u) => u.includes(control))).toBe(true);
+  });
+
+  it("keyword only: the same", async () => {
+    const { sealed, control } = await pair();
+    const via = await find(await client(owner, E), { q: "bandaids" });
+    expect(via.recall).toBe("keyword");
+    expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
+    expect(pages(via).some((u) => u.includes(control))).toBe(true);
+    const open = await listUserDecisions(E, callerOf(owner.member), null, {
+      q: "bandaids",
+    } as never);
+    expect(open.entries.some((e) => e.url.includes(sealed))).toBe(true);
+  });
 });
