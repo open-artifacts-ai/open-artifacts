@@ -1474,6 +1474,14 @@ export function AskBlock({
     !ask.confirm &&
     ask.options.some((o) => o.picture);
   const decided = ask.closed && decisionOpt && !picturedDecision;
+  // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
+  const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
+  // The "Not picked" line names the asked options; the own-words row is an affordance, not one of them.
+  const notPicked = options.flatMap((o) =>
+    o.id === decisionOpt?.id || o.id === ownId
+      ? []
+      : [`${letters ? `${letter(options.indexOf(o))} ` : ""}${o.label}`],
+  );
   const line = decided && (
     <>
       <button
@@ -1629,7 +1637,7 @@ export function AskBlock({
               aria-labelledby={qid}
               aria-busy={answer.isPending || undefined}
               data-sending={answer.isPending ? "" : undefined}
-              className="m-0 flex list-none flex-col gap-1 p-0"
+              className={`m-0 flex list-none flex-col p-0 ${optBox ? "gap-[7px]" : "gap-1"}`}
             >
               {options.map((o, i) => {
                 if (
@@ -1650,8 +1658,15 @@ export function AskBlock({
                 return (
                   <li key={o.id}>
                     <div
+                      data-option-box={optBox ? "" : undefined}
                       className={
-                        o.picture ? "flex items-stretch gap-1" : undefined
+                        optBox
+                          ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
+                              isDecision || sel
+                                ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
+                                : "border-[var(--oa-border)]"
+                            }${o.picture ? "" : " items-center px-[11px] py-[9px]"}`
+                          : undefined
                       }
                     >
                       {o.picture && !ask.confirm && !risky && (
@@ -1666,15 +1681,25 @@ export function AskBlock({
                         />
                       )}
                       <Button
-                        variant="outline"
+                        variant={optBox ? "ghost" : "outline"}
                         size="sm"
-                        className={`h-auto min-h-10 ${o.picture ? "min-w-0 flex-1" : "w-full"} items-center justify-start gap-2 py-1 text-left whitespace-normal ${
-                          isDecision
-                            ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
-                            : sel
-                              ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                              : ""
-                        }`}
+                        className={
+                          optBox
+                            ? `static h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal before:absolute before:inset-0 before:rounded-[9px] before:content-[''] hover:bg-transparent dark:hover:bg-transparent ${
+                                isDecision || (sel && !answer.isPending)
+                                  ? "disabled:opacity-100"
+                                  : sel
+                                    ? "disabled:opacity-60"
+                                    : ""
+                              }`
+                            : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
+                                isDecision
+                                  ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
+                                  : sel
+                                    ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                    : ""
+                              }`
+                        }
                         disabled={
                           !canAnswer ||
                           answer.isPending ||
@@ -1713,7 +1738,7 @@ export function AskBlock({
                           answer.mutate(v, { onError: failed });
                         }}
                       >
-                        {!isOwn && (
+                        {!isOwn && !optBox && (
                           <span
                             data-option-key=""
                             className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
@@ -1722,8 +1747,26 @@ export function AskBlock({
                           </span>
                         )}
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span
+                            className={`flex flex-wrap items-center gap-y-0.5 ${optBox ? "gap-x-[7px] text-[14.5px]" : "gap-x-2"}`}
+                          >
+                            {!isOwn && optBox && (
+                              <span
+                                data-option-key=""
+                                className="shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 py-px font-mono text-[11.5px] leading-normal font-semibold text-[var(--oa-accent-fg)]"
+                              >
+                                {letter(i)}
+                              </span>
+                            )}
                             <b>{isOwn ? `${o.label}…` : o.label}</b>
+                            {optBox && isDecision && ask.answer?.by.me && (
+                              <span
+                                data-option-pick=""
+                                className="shrink-0 text-[11.5px] font-semibold text-[var(--oa-accent-fg)]"
+                              >
+                                ✓ Your pick
+                              </span>
+                            )}
                             {rec && (
                               <span
                                 className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
@@ -1733,7 +1776,9 @@ export function AskBlock({
                             )}
                           </span>
                           {o.detail && (
-                            <span className={`block font-normal ${MUTED}`}>
+                            <span
+                              className={`block font-normal ${MUTED} ${optBox ? "text-[13.5px]" : ""}`}
+                            >
                               <MarkdownInline body={o.detail} links={false} />
                             </span>
                           )}
@@ -1801,11 +1846,23 @@ export function AskBlock({
                       views.some((p) => optionIdOf(p) === o.id) ||
                       optionIdOf(ask.answer) === o.id) && (
                       <OptionViews
-                        views={views.filter((p) => optionIdOf(p) === o.id)}
+                        views={views.filter(
+                          (p) =>
+                            optionIdOf(p) === o.id &&
+                            // The pick's tag already says who decided: no "weighed in" beside it.
+                            !(
+                              optBox &&
+                              isDecision &&
+                              ask.answer?.by.me &&
+                              (p.by.id ?? p.by.name) ===
+                                (ask.answer.by.id ?? ask.answer.by.name)
+                            ),
+                        )}
                         total={views.length}
                         bars={bars}
                         decided={
                           !risky &&
+                          !(optBox && isDecision && ask.answer?.by.me) &&
                           ask.answer &&
                           optionIdOf(ask.answer) === o.id &&
                           !isSendingAnswer(ask.answer)
@@ -1820,15 +1877,22 @@ export function AskBlock({
             </ul>
           </Fold>
           {picturedDecision && (
-            <Button
-              size="xs"
-              variant="link"
-              className="self-start"
-              aria-expanded={showUnpicked}
-              onClick={() => setShowUnpicked((v) => !v)}
+            <p
+              data-ask-not-picked=""
+              className="m-0 mt-0.5 text-[12.5px] text-muted-foreground"
             >
-              {showUnpicked ? "Hide other options" : "Show other options"}
-            </Button>
+              Not picked: {notPicked.join(" · ")}{" "}
+              {!showUnpicked && (
+                <button
+                  type="button"
+                  aria-label="Show other options"
+                  className="inline cursor-pointer border-0 bg-transparent p-0 text-inherit underline"
+                  onClick={() => setShowUnpicked(true)}
+                >
+                  Show
+                </button>
+              )}
+            </p>
           )}
           {ask.handoffs?.map((move) => (
             <div
@@ -1875,28 +1939,40 @@ export function AskBlock({
             !isSendingAnswer(ask.answer) &&
             !answer.isPending && (
               <>
-                <p className={`${TXT} font-medium`} data-ask-answer="">
-                  {answerWords && optionIdOf(ask.answer) === ownId
-                    ? ask.answer.by.me
-                      ? "You answered in your own words"
-                      : `${actor(ask.answer.by, "You")} answered in their own words`
-                    : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
-                  · {versionDate(ask.answer.at)}
-                  {ask.closed ? " · closed" : ""}
-                  {canAnswer && locked && (
-                    <>
-                      {" · "}
-                      <Button
-                        size="xs"
-                        variant="link"
-                        className="h-auto p-0"
-                        onClick={() => setChanging(true)}
-                      >
-                        Change
-                      </Button>
-                    </>
-                  )}
-                </p>
+                {picturedDecision && canAnswer && locked ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-ask-answer=""
+                    className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
+                    onClick={() => setChanging(true)}
+                  >
+                    Change my answer
+                  </Button>
+                ) : (
+                  <p className={`${TXT} font-medium`} data-ask-answer="">
+                    {answerWords && optionIdOf(ask.answer) === ownId
+                      ? ask.answer.by.me
+                        ? "You answered in your own words"
+                        : `${actor(ask.answer.by, "You")} answered in their own words`
+                      : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
+                    · {versionDate(ask.answer.at)}
+                    {ask.closed ? " · closed" : ""}
+                    {canAnswer && locked && (
+                      <>
+                        {" · "}
+                        <Button
+                          size="xs"
+                          variant="link"
+                          className="h-auto p-0"
+                          onClick={() => setChanging(true)}
+                        >
+                          Change
+                        </Button>
+                      </>
+                    )}
+                  </p>
+                )}
                 {ask.answer.verified === "passkey" && (
                   <span
                     data-ask-verified=""
