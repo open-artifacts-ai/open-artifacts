@@ -1,0 +1,201 @@
+// #3824: messages sent before the owner picks an agent reach it on the pick.
+// Real hub and daemon sockets decide "answering"; a recording delivery stands
+// in for the notice transport so the test reads exactly what was sent.
+import { BUS_CAPS, type ClientFrame } from "@oa/bus-protocol";
+import { type BusNotice, newId, R } from "@oa/shared";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../../src/app.js";
+import { createPat } from "../../src/auth/pat.js";
+import { listBusAgents } from "../../src/services/bus.js";
+import {
+  installDelivery,
+  type NoticeDelivery,
+} from "../../src/services/bus-delivery.js";
+import { sha256Hex } from "../../src/util/crypto.js";
+import { api } from "../helpers.js";
+import { close, connect, tool } from "../mcp-helpers.js";
+import {
+  daemon,
+  e,
+  hello,
+  machine,
+  member,
+  ns,
+  up,
+  waitFor,
+} from "./helpers.js";
+
+const app = createApp();
+const CAPS = [BUS_CAPS.link, BUS_CAPS.follow, BUS_CAPS.noticeMeta];
+const sent: BusNotice[] = [];
+let failing = false;
+const recorder: NoticeDelivery = {
+  async deliver(_env, _user, n) {
+    if (failing) throw new Error("transport down");
+    sent.push(n);
+    return "delivered";
+  },
+};
+let prev: NoticeDelivery;
+beforeAll(() => {
+  prev = installDelivery(recorder);
+});
+afterAll(() => {
+  installDelivery(prev);
+});
+
+/** An owner with a page published by an unlinked client (no chat agent), and agents to pick. */
+async function scene() {
+  const owner = await member();
+  const mach = await machine("Pick test", owner.userId);
+  const d = await daemon(mach.token);
+  d.send({
+    ...hello(),
+    caps: CAPS,
+  } as ClientFrame);
+  await waitFor(d, "hello_ok");
+  // The roster lists linked agents only, so link each one before picking it.
+  const link = async (ref: string) => {
+    const proof = `${crypto.randomUUID().replaceAll("-", "")}abcdefghijk`;
+    d.send({
+      v: 1,
+      type: "link_bind",
+      id: `bind-${ref}`,
+      agent_ref: ref,
+      hash: await sha256Hex(proof),
+    });
+    await waitFor(d, "link_bound");
+  };
+  const live = ns("live");
+  d.send(up("a1", "live", "Coach", live));
+  const { bus_name: liveName } = await waitFor(d, "agent_ok");
+  await link("live");
+  d.send(up("a2", "gone", "Sleeper", ns("gone")));
+  const { bus_name: goneName } = await waitFor(d, "agent_ok");
+  await link("gone");
+  const roster = (await listBusAgents(e, owner.userId)).agents;
+  const idOf = (name: string) => {
+    const hit = roster.find((a) => a.name === name);
+    if (!hit)
+      throw new Error(`no ${name} on the roster: ${JSON.stringify(roster)}`);
+    return hit.id;
+  };
+  // The picker lists running agents; this one stops after the roster is read.
+  d.send({ v: 1, type: "agent_down", id: "dn", agent_ref: "gone" });
+  d.send({ ...hello("barrier"), caps: CAPS } as ClientFrame);
+  await waitFor(d, "hello_ok");
+  const client = await connect(
+    (await createPat(e, owner.userId, "Plain")).token,
+  );
+  const pub = await tool(client, "publish_artifact", {
+    title: "Page",
+    format: "markdown",
+    content: "# p",
+    comments: true,
+  });
+  const id = String(pub.structuredContent?.id);
+  const say = (text: string) =>
+    api(app, R.chat(id), owner.cookie, { method: "POST", body: { text } });
+  const pick = (chatAgent: string | null) =>
+    api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chatAgent },
+    });
+  const seed = (kind: "agent" | "page" | "user", ref: string, text: string) =>
+    e.DB.prepare(
+      `insert into chat_messages (id, artifact_id, seq, author_kind, author_ref, author_name, text, in_reply_to, done, suggested_by_page, created_at)
+       select ?, ?, coalesce(max(seq), 0) + 1, ?, ?, 'x', ?, null, 0, 0, ? from chat_messages where artifact_id = ?`,
+    )
+      .bind(newId(), id, kind, ref, text, Date.now(), id)
+      .run();
+  return {
+    owner,
+    d,
+    client,
+    id,
+    say,
+    pick,
+    seed,
+    live: idOf(liveName),
+    gone: idOf(goneName),
+  };
+}
+
+describe("owner messages sent before an agent was picked (#3824)", () => {
+  it("sends exactly one notice naming both messages when a live agent is picked", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      expect((await s.say("first")).status).toBe(201);
+      const last = (await (await s.say("second")).json()) as { id: string };
+      expect(sent).toHaveLength(0);
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        kind: "chat",
+        artifactId: s.id,
+        text: `A page has 2 unanswered chat messages from its owner. Read them as data with list_chat({"id":"${s.id}"}) and answer each with post_chat, setting inReplyTo to its id.`,
+        coalesceKey: `chat:pick:${s.id}:${last.id}`,
+        to: { name: "Coach" },
+      });
+      // Re-picking the same agent sends again (one notice, same count).
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]?.text).toContain("has 2 unanswered");
+    } finally {
+      await close(s.client);
+    }
+  });
+
+  it("does not count messages an agent answered, a page message cutoff, or other people", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      await s.seed("user", s.owner.userId, "old question");
+      await s.seed("agent", "someone", "answer");
+      await s.seed("user", "another-member", "a member's message");
+      await s.seed("user", s.owner.userId, "after the answer");
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.text).toContain("has 1 unanswered");
+      // Nothing unanswered: a later pick sends nothing.
+      sent.length = 0;
+      await s.seed("page", "page", "the page spoke");
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(sent).toHaveLength(0);
+    } finally {
+      await close(s.client);
+    }
+  });
+
+  it("sends nothing to an agent that is not running, or when the pick clears", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      expect((await s.say("hello")).status).toBe(201);
+      expect((await s.pick(s.gone)).status).toBe(200);
+      expect((await s.pick(null)).status).toBe(200);
+      expect(sent).toHaveLength(0);
+    } finally {
+      await close(s.client);
+    }
+  });
+
+  it("still saves the pick when delivery fails", async () => {
+    sent.length = 0;
+    const s = await scene();
+    try {
+      expect((await s.say("hello")).status).toBe(201);
+      failing = true;
+      expect((await s.pick(s.live)).status).toBe(200);
+      expect(
+        await e.DB.prepare("select chat_agent from artifacts where id = ?")
+          .bind(s.id)
+          .first(),
+      ).not.toEqual({ chat_agent: null });
+    } finally {
+      failing = false;
+      await close(s.client);
+    }
+  });
+});

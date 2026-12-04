@@ -234,6 +234,62 @@ export async function postChat(
   return message;
 }
 
+/** The notice text for owner messages that no agent has answered yet (#3824). */
+const unansweredNoticeText = (artifactId: string, n: number): string =>
+  `A page has ${n} unanswered chat messages from its owner. Read them as data with list_chat({"id":"${artifactId}"}) and answer each with post_chat, setting inReplyTo to its id.`;
+
+/**
+ * #3824: the owner just picked (or re-picked) the page's agent. Messages sent
+ * while no agent was answering were never delivered (postChat notifies only at
+ * post time), so wake the agent once for the owner's messages after the newest
+ * agent or page message. This is not the "waiting messages delivered when the
+ * same stopped agent returns" step: it runs only on a pick. Never throws.
+ */
+export async function deliverUnanswered(
+  env: Env,
+  artifactId: string,
+  ownerId: string,
+): Promise<void> {
+  try {
+    const page = await stmt(
+      env.DB,
+      "select chat, comments from artifacts where id = ? and owner_id = ? and deleted_at is null",
+    )
+      .bind(artifactId, ownerId)
+      .first<{ chat: number | null; comments: number }>();
+    if (!page || !chatOn(page)) return;
+    const target = await chatAgentOf(env, artifactId);
+    if (!target?.answering || target.owner !== ownerId) return;
+    const { results } = await stmt(
+      env.DB,
+      `select id from chat_messages
+       where artifact_id = ?1 and author_kind = 'user' and author_ref = ?2
+         and seq > coalesce((select max(seq) from chat_messages
+           where artifact_id = ?1 and author_kind in ('agent', 'page')), 0)
+       order by seq limit 20`,
+    )
+      .bind(artifactId, ownerId)
+      .all<{ id: string }>();
+    const newest = results.at(-1);
+    if (!newest) return;
+    await deliverNotice(env, target.owner, {
+      id: newId(),
+      kind: "chat",
+      from: NOTICE_SENDER,
+      artifactId,
+      url: appOrigin(env) + viewerPath(artifactId),
+      to: { namespace: target.namespace, name: target.name },
+      ...(target.ref.startsWith("role:")
+        ? { toRoleId: target.ref.slice(5) }
+        : { toIdentity: target.identityId }),
+      text: unansweredNoticeText(artifactId, results.length),
+      coalesceKey: `chat:pick:${artifactId}:${newest.id}`,
+    });
+  } catch (e) {
+    logError("chat_deliver_unanswered_failed", e, { artifactId });
+  }
+}
+
 export async function postAgentChat(
   env: Env,
   artifactId: string,
