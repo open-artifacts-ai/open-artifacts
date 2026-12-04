@@ -710,6 +710,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (
         !sql
           .exec(
+            "select name from pragma_table_info('comments') where name='recorded_at'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comments add column recorded_at text");
+      if (
+        !sql
+          .exec(
             "select name from pragma_table_info('comment_asks') where name='shape'",
           )
           .toArray().length
@@ -3432,6 +3440,42 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return out;
   }
 
+  commentsRecord(a: {
+    threadId: string;
+    commentId: string;
+    userId: string;
+  }): StoredComment {
+    this.ensureSchema();
+    let changed = false;
+    const out = this.ctx.storage.transactionSync(() => {
+      const c = getComment(this.sql, a.threadId, a.commentId);
+      if (!c) fail("not_found", "Comment not found");
+      if (
+        c.deleted ||
+        c.author.kind !== "user" ||
+        c.author.ref !== a.userId ||
+        !c.author.typed ||
+        c.author.agent
+      )
+        fail("forbidden", "Record only decisions you wrote yourself");
+      if (c.ask || !c.body.trim())
+        fail("bad_request", "Record a comment with your own decision in words");
+      if (c.recordedAt) return c;
+      this.countComment(`u:${a.userId}`, false);
+      const at = this.iso();
+      this.sql.exec(
+        "update comments set recorded_at=? where id=?",
+        at,
+        a.commentId,
+      );
+      touchThread(this.sql, a.threadId, at);
+      changed = true;
+      return { ...c, recordedAt: at };
+    });
+    if (changed) this.broadcastComments();
+    return out;
+  }
+
   /** Edits a comment: its author only (forbidden otherwise). Sets editedAt. */
   commentsEdit(a: {
     threadId: string;
@@ -3494,7 +3538,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (who.typed && a.typed !== true) {
         const { typed: _typed, ...rest } = who;
         this.sql.exec(
-          "update comments set author = ? where id = ?",
+          "update comments set author = ?, recorded_at = null where id = ?",
           JSON.stringify(rest),
           a.commentId,
         );
@@ -3557,7 +3601,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (a.guestShare && root && replyCount(this.sql, a.threadId) > 0) {
         const now = this.iso();
         this.sql.exec(
-          "update comments set body = 'Comment deleted', edited_at = null, deleted_at = ? where id = ?",
+          "update comments set body = 'Comment deleted', edited_at = null, recorded_at = null, deleted_at = ? where id = ?",
           now,
           a.commentId,
         );
@@ -3673,6 +3717,7 @@ type RpcMethods =
   | "commentsFinishHeld"
   | "commentsStatus"
   | "commentsEdit"
+  | "commentsRecord"
   | "commentsDelete"
   | "backfillWords"
   | "commentsImport"

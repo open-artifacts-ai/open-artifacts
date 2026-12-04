@@ -563,10 +563,10 @@ async function startMocks() {
         ),
       ),
     );
-  // ?mock=chat-seeded and chat-private-viewer (#3825): a short conversation, for shots of a chat someone may only read.
+  // ?mock=chat-seeded and chat-private-viewer (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
   if (
-    params.get("mock") === "chat-seeded" ||
-    params.get("mock") === "chat-private-viewer"
+    params.getAll("mock").includes("chat-seeded") ||
+    params.getAll("mock").includes("chat-private-viewer")
   )
     extra.push(
       http.get("*/api/v1/artifacts/:id/chat", () =>
@@ -950,6 +950,9 @@ async function startMocks() {
     // ?mock=asks (#1535): the "Landing page" artifact carries two asks.
     // &asks=1: the same asks with another mock (e.g. ?mock=doc, #1100).
     optionPicture: params.get("optionPicture") === "1",
+    // ?mock=asks&pictured=1 (#3804): the pictured ask cards of the Pictures in Comments mock.
+    picturedAsks: params.get("pictured") === "1",
+    picturedViewer: params.get("pv") ?? undefined,
     commentAsks:
       params.get("mock") === "asks" ||
       params.get("mock") === "own-words" ||
@@ -1186,6 +1189,14 @@ async function startMocks() {
   if (params.get("mock") === "own-words" || params.get("ownwords") === "1")
     extra.unshift(
       ...(await import("./mockOwnWords")).ownWordsHandlers([
+        ...pics,
+        ...mainHandlers,
+      ]),
+    );
+  // ?viewers=1 (#3796 viewer matrix): one ask per viewer and state, read-only.
+  if (params.get("viewers") === "1")
+    extra.unshift(
+      ...(await import("./mockViewers")).viewersHandlers([
         ...pics,
         ...mainHandlers,
       ]),

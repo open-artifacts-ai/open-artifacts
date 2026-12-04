@@ -683,3 +683,30 @@ it("keeps one picture on a described work option and rejects pictures on action 
   ])
     expect(AskInputSchema.safeParse({ ...ask, options }).success).toBe(false);
 });
+
+it("accepts two to four plain person-ask options and a separate signer list", () => {
+  const body = "Which plan?";
+  const options = ["First", "Second", "Third", "Fourth"];
+  for (const labels of [options.slice(0, 2), options]) {
+    const personAsk = { decider: "me", options: labels };
+    expect(ReplyBodySchema.parse({ body, personAsk }).personAsk).toEqual(
+      personAsk,
+    );
+  }
+  for (const personAsk of [
+    { decider: "me", options: ["Only one"] },
+    { decider: "me", options: [...options, "Fifth"] },
+    { decider: "me", options: ["   ", "Yes"] },
+    { decider: "me", options, deadline: "Friday" },
+    { decider: "me", options, confirm: "passkey" },
+    { signers: [], shape: "signoff" },
+    { signers: ["me"], shape: "signoff", options },
+  ])
+    expect(
+      NewThreadBodySchema.safeParse({
+        anchor: { kind: "note" },
+        body,
+        personAsk,
+      }).success,
+    ).toBe(false);
+});
