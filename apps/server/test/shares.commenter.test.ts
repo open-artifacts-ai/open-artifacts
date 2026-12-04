@@ -117,10 +117,18 @@ describe("a commenter share", () => {
       comments: [{ id: string }];
     };
     await replyTo(id, thread.id, owner);
+    const indexed = () =>
+      E.DB.prepare(
+        "select text from user_words where artifact_id=? and user_id=?",
+      )
+        .bind(id, guest.userId)
+        .all<{ text: string }>();
+    expect((await indexed()).results).toEqual([{ text: "hi" }]);
     const path = R.comment(id, thread.id, thread.comments[0].id);
     expect(
       (await api(app, path, guest.cookie, { method: "DELETE" })).status,
     ).toBe(204);
+    expect((await indexed()).results).toEqual([]);
     const result = await (await api(app, R.comments(id), owner.cookie)).json();
     expect(result).toMatchObject({
       threads: [
