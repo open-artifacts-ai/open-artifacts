@@ -102,8 +102,7 @@ for (const [viewer, fixture, extra, mayPick] of VIEWERS)
             await expectOptionsUsable(card, mayPick);
             await snap(`${viewer}-${state}-${w}-${theme}`);
           } else {
-            // The options sit folded behind "Show" on a decided card: open them to see the faces.
-            await card.getByRole("button", { name: /Show/ }).click();
+            // #3797: a decided card stays a card, so the faces are there on opening.
             await expectSeededFaces(card);
             // A decided card takes no more picks, whoever looks.
             await expectOptionsUsable(card, false);

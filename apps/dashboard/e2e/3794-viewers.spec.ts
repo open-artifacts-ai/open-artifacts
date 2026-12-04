@@ -124,7 +124,6 @@ for (const w of [1280, 390]) {
           .getByRole("button")
           .click();
         const t = page.locator("[data-decision-thread]");
-        await t.locator("[data-ask-decided]").click();
         await facts(t, `${v.viewer}-decided-${w}-${theme}`);
         // The decision tick sits inside the chosen option, with that option's
         // weigh-in under it, and nowhere else.
