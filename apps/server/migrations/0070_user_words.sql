@@ -1,5 +1,13 @@
 -- oa:additive-reviewed
 -- oa:verify On populated and empty fixtures, compare artifact and existing setting rows before and after. Only the populated fixture gains the backfill marker. After backfill, search a typed entry, edit it and delete it; confirm the old keywords disappear.
+CREATE TABLE user_words_copy_origins (
+  artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  imported_through INTEGER
+);
+--> statement-breakpoint
+INSERT INTO user_words_copy_origins(artifact_id)
+SELECT id FROM artifacts WHERE copied_from_id IS NOT NULL;
+--> statement-breakpoint
 CREATE TABLE user_words (
   id INTEGER PRIMARY KEY,
   artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,

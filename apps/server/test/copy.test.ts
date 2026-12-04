@@ -544,43 +544,122 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     ).toBe(viewer.userId);
     expect(openThread?.comments[1]?.body).toBe("Viewer reply");
 
-    // Before #2324 the importer kept typed=true and a description edit could clear
-    // the source link. Backfill must still exclude those words on the copy.
-    const stub = runtimeStub(env, withCommentsCopy.id);
+    const copyId = withCommentsCopy.id;
+    const stub = runtimeStub(env, copyId);
+    const copyStart = await env.DB.prepare(
+      "select created_at from artifacts where id=?",
+    )
+      .bind(copyId)
+      .first<number>("created_at");
+    if (copyStart == null) throw new Error("Missing copy creation time");
+    expect(
+      await env.DB.prepare(
+        "select imported_through from user_words_copy_origins where artifact_id=?",
+      )
+        .bind(copyId)
+        .first<number>("imported_through"),
+    ).toBe(copyStart + 2);
+    const local = await api(app as never, R.comments(copyId), viewer.cookie, {
+      method: "POST",
+      body: { body: "New words on this copy", anchor: { kind: "note" } },
+    });
+    expect(local.status).toBe(201);
+    const indexedBodies = async () =>
+      (
+        await env.DB.prepare(
+          "select text from user_words where artifact_id=? order by text",
+        )
+          .bind(copyId)
+          .all<{ text: string }>()
+      ).results.map((r) => r.text);
+    await runInDurableObject(
+      stub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        const sql = state.storage.sql;
+        expect(
+          sql
+            .exec(
+              "select count(*) as n from comments where json_extract(author,'$.origin')='copy'",
+            )
+            .one().n,
+        ).toBe(3);
+        // Exercise pre-marker author data, including a real comment inside five seconds.
+        sql.exec(
+          "update comments set author=json_set(json_remove(author,'$.origin','$.typedHere'),'$.typed',json('true'))",
+        );
+        sql.exec(
+          "update comments set created_at=? where body=?",
+          new Date(copyStart + 1000).toISOString(),
+          "New words on this copy",
+        );
+      },
+    );
+    const check = async (count: number) => {
+      await stub.backfillWords(0);
+      const bodies = await indexedBodies();
+      expect(bodies).toHaveLength(count);
+      if (count === 1) expect(bodies).toEqual(["New words on this copy"]);
+    };
+    await check(1); // Actual import boundary drops exactly three of four.
+    await env.DB.prepare(
+      "update user_words_copy_origins set imported_through=null where artifact_id=?",
+    )
+      .bind(copyId)
+      .run();
+    await check(1); // Old, source-linked copy with an intact timestamp sequence.
+    await env.DB.prepare("update artifacts set copied_from_id=null where id=?")
+      .bind(copyId)
+      .run();
+    await check(1); // Copy recorded at migration, then its description was edited.
     await runInDurableObject(
       stub as unknown as DurableObjectStub<ArtifactRuntime>,
       (_i, state) => {
         state.storage.sql.exec(
-          "update comments set author=json_set(author,'$.typed',json('true'))",
+          "update comments set created_at=? where body<>?",
+          new Date(copyStart + 42).toISOString(),
+          "New words on this copy",
         );
       },
     );
-    await env.DB.prepare("update artifacts set copied_from_id=null where id=?")
-      .bind(withCommentsCopy.id)
+    await env.DB.prepare(
+      "update user_words_copy_origins set imported_through=null where artifact_id=?",
+    )
+      .bind(copyId)
       .run();
-    await stub.backfillWords(0);
-    expect(
-      await env.DB.prepare(
-        "select count(*) as n from user_words where artifact_id=?",
-      )
-        .bind(withCommentsCopy.id)
-        .first<number>("n"),
-    ).toBe(0);
-    const local = await api(
-      app as never,
-      R.comments(withCommentsCopy.id),
-      viewer.cookie,
-      {
-        method: "POST",
-        body: { body: "New words on this copy", anchor: { kind: "note" } },
+    await check(0); // Known copy without a usable boundary: all four inside the fallback.
+    await env.DB.prepare(
+      "delete from user_words_copy_origins where artifact_id=?",
+    )
+      .bind(copyId)
+      .run();
+    await check(4); // No evidence of copying: same treatment as an ordinary page.
+
+    const originalStart = await env.DB.prepare(
+      "select created_at from artifacts where id=?",
+    )
+      .bind(orig.id)
+      .first<number>("created_at");
+    if (originalStart == null)
+      throw new Error("Missing original creation time");
+    const original = runtimeStub(env, orig.id);
+    await runInDurableObject(
+      original as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comments set author=json_remove(author,'$.typedHere'), created_at=? where body=?",
+          new Date(originalStart + 1).toISOString(),
+          "Resolved discussion",
+        );
       },
     );
-    expect(local.status).toBe(201);
+    await original.backfillWords(0);
     expect(
-      await env.DB.prepare("select text from user_words where artifact_id=?")
-        .bind(withCommentsCopy.id)
-        .first<string>("text"),
-    ).toBe("New words on this copy");
+      await env.DB.prepare(
+        "select count(*) as n from user_words where artifact_id=? and text=?",
+      )
+        .bind(orig.id, "Resolved discussion")
+        .first<number>("n"),
+    ).toBe(1);
 
     // Picture copied with fresh id and readable on the copy
     const copiedPic = openThread?.comments[0]?.pictures?.[0];

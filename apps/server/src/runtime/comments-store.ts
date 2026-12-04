@@ -95,6 +95,7 @@ export type StoredActor = {
   typed?: true;
   /** Set only on a directly inserted browser comment; old imports preserved typed. */
   typedHere?: true;
+  origin?: "copy";
 };
 
 /**
@@ -2031,7 +2032,7 @@ export function importThreads(
         c.id,
         t.id,
         c.body,
-        JSON.stringify(attribution),
+        JSON.stringify({ ...attribution, origin: "copy" }),
         c.createdAt,
       );
     }

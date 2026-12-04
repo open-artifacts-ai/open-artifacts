@@ -621,6 +621,13 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  user_words_copy_origins: {
+    rows: (c) => Math.min(1, c.artifacts.length),
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page ? { artifact_id: page.id, imported_through: null } : null;
+    },
+  },
   user_words: {
     rows: (c) => c.count("user_words"),
     row(i, c) {

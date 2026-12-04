@@ -34,6 +34,33 @@ export function installWordTriggers(sql: SqlStorage) {
     insert or replace into dirty_words select id, thread_id from comments where id = new.comment_id; end`);
 }
 
+async function importedThrough(
+  sql: SqlStorage,
+  db: D1Database,
+  artifactId: string,
+) {
+  const copy = await db
+    .prepare(`select a.created_at, o.imported_through
+    from artifacts a left join user_words_copy_origins o on o.artifact_id=a.id
+    where a.id=? and (a.copied_from_id is not null or o.artifact_id is not null)`)
+    .bind(artifactId)
+    .first<{ created_at: number; imported_through: number | null }>();
+  if (!copy) return null;
+  if (copy.imported_through !== null) return copy.imported_through;
+  // The legacy importer filled a fresh comments table in order, at one row per millisecond.
+  const { count, last } = sql
+    .exec<{ count: number; last: number | null }>(
+      `select count(*) as count, max(rowid) as last
+    from comments where rowid between 1 and ? and
+    created_at = strftime('%Y-%m-%dT%H:%M:%fZ', (? + rowid - 1)/1000.0, 'unixepoch')`,
+      COMMENTS_MAX_TOTAL,
+      copy.created_at,
+    )
+    .one();
+  const length = last !== null && last === count ? last : COMMENTS_MAX_TOTAL;
+  return copy.created_at + length - 1;
+}
+
 export async function flushWords(
   sql: SqlStorage,
   db: D1Database,
@@ -55,13 +82,9 @@ export async function flushWords(
         return {
           ...word,
           // Old copies assigned successive milliseconds starting at page creation.
-          // Their author JSON is indistinguishable from a browser write. The source
-          // link can be cleared, so it cannot establish provenance here.
+          // Only legacy plain browser comments need a copy-boundary lookup.
           ambiguousAt:
-            word.kind === "typed_comment" &&
-            !c.author.typedHere &&
-            !c.editedAt &&
-            !c.ask
+            word.kind === "typed_comment" && !c.author.typedHere && !c.ask
               ? Date.parse(c.createdAt)
               : null,
           threadId: thread_id,
@@ -81,6 +104,9 @@ export async function flushWords(
         };
       });
     });
+    const cutoff = rows.some((row) => row.ambiguousAt !== null)
+      ? await importedThrough(sql, db, artifactId)
+      : null;
     const statements = [
       db
         .prepare(
@@ -97,8 +123,8 @@ export async function flushWords(
         value->>'at', value->>'question', value->>'text', value->>'$.guest.question', value->>'$.guest.text',
         value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel'
       from json_each(?2) join artifacts a on a.id=?1
-      where value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and a.created_at + ?3 - 1`)
-          .bind(artifactId, JSON.stringify(rows), COMMENTS_MAX_TOTAL),
+      where ?3 is null or value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and ?3`)
+          .bind(artifactId, JSON.stringify(rows), cutoff),
       );
     await db.batch(statements);
     for (const { seq } of dirty)

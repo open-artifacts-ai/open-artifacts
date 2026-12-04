@@ -30,7 +30,7 @@ export const maskBody = (body: string, pairs: [string, string][]): string => {
 
 /** A stored actor a person typed in the web app (#1797); an agent row or an old row is not. */
 export const isTyped = (a: StoredActor): boolean =>
-  a.kind === "user" && a.typed === true && !a.agent;
+  a.kind === "user" && a.typed === true && a.origin !== "copy" && !a.agent;
 export function matchesAsker(
   mine: StoredActor["agent"],
   agent: AgentAttr | null,
