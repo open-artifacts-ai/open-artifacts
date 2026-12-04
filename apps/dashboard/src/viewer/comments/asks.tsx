@@ -1856,6 +1856,13 @@ export function AskBlock({
               </span>
             </div>
           )}
+          {ownDecided && (
+            // Weigh-ins in own words keep their author and quote beside the written decision (#3796 review).
+            <OptionWeighIns
+              views={views.filter((p) => optionIdOf(p) === ownId && textOf(p))}
+              decided
+            />
+          )}
           <Fold on={ownDecided} n={ask.options.length}>
             <ul
               ref={opts}
