@@ -2656,6 +2656,8 @@ export async function softDelete(
   opts: { expectedVersion?: number; reason?: string } = {},
 ): Promise<void> {
   const { expectedVersion: ev, reason } = opts;
+  if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
+    throw bad("expectedVersion is a positive whole number.", "expectedVersion");
   if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
     throw bad(
       `reason is at most ${SOFT_DELETE_REASON_MAX} characters.`,

@@ -111,6 +111,14 @@ describe("softDelete expectedVersion", () => {
     expect(await auditRows(id)).toHaveLength(1);
   });
 
+  it("an expectedVersion that is not a positive whole number is bad_request and deletes nothing", async () => {
+    const id = await make();
+    for (const v of [1.5, 0, -1, Number.NaN]) {
+      expect((await del(id, { expectedVersion: v }))?.code).toBe("bad_request");
+    }
+    expect(await deletedAt(id)).toBeNull();
+  });
+
   it("reason lands in the audit row's detail", async () => {
     const id = await make();
     expect(
