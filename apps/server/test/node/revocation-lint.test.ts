@@ -133,6 +133,8 @@ const WIDENS: Readonly<Record<string, string>> = {
   // becomes member, every other role kept), or owner for OWNER_EMAIL while
   // no owner exists. It never writes back an earlier read, so it can't undo
   // a racing demotion.
+  "services/users.ts:upsertOnLogin":
+    "bootstraps an owner only when no active owner exists",
   "services/identity.ts:touch": "login promotion from the current role only",
   // Removing a restricted group only lifts caps (restricted_sync recomputed
   // from the groups that remain).

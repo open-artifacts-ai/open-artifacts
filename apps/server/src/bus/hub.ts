@@ -7607,6 +7607,7 @@ export class BusHub extends DurableObject<Env> {
       );
       const prior = agentMeta.get(p.priorAgentId);
       if (!role || !prior) continue;
+      // page-read-ok: own-rows the member's own role follows in their own hub
       const carriedPages = sql
         .exec<{ a: string }>(
           "select artifact_id as a from role_follows where role_id = ?",
@@ -9332,6 +9333,7 @@ export class BusHub extends DurableObject<Env> {
           );
         });
         const sql = this.ctx.storage.sql;
+        // page-read-ok: own-rows the member's own role follows in their own hub
         const carried =
           roleId === undefined
             ? []

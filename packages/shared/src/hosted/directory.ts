@@ -206,6 +206,7 @@ export const AuditReasonSchema = z.enum([
   "directory_stale",
   "admin_suspend",
   "admin_remove",
+  "owner_leave",
   "admin_restore",
   "sync_revive",
 ]);

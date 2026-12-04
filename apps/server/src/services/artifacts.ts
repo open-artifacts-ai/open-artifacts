@@ -44,6 +44,7 @@ import {
   levelSql,
   listFilterSql,
   notSealedPageSql,
+  pageCanQuery,
   planOfMember,
   publishTarget,
   refuseSealedVisibility,
@@ -67,6 +68,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
+import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -113,8 +115,8 @@ import {
 import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
-import { audit, userActor } from "./audit.js";
-import { resolveChatBinding } from "./chat.js";
+import { audit, dropAuditOfPage, userActor } from "./audit.js";
+import { deliverUnanswered, resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -136,6 +138,7 @@ import {
   planFiles,
 } from "./manifest.js";
 import { getSettings } from "./members.js";
+import { thumbnailFor, versionFileFor } from "./page-reads.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
@@ -419,6 +422,7 @@ export async function publish(
   const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
   if (expected !== undefined && expected !== seen) throw versionConflict(seen);
   if (!plan && input.edits) {
+    // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
     const cur = await db
       .prepare(
         `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
@@ -523,6 +527,7 @@ export async function publish(
       spaceId !== user.id
         ? roleRankQuery(env, callerOf(user), spaceId)
         : { sql: "", params: [] as unknown[] };
+    // page-read-ok: writer the create's insert re-checks in the statement that the sealed folder is live, in the caller's space and sealed; a boolean, no words
     stmts.push(
       db
         .prepare(
@@ -532,7 +537,7 @@ export async function publish(
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${
              opts.sealedFolderId
-               ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'sealed')"
+               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})`
                : ""
            }${guard}`,
         )
@@ -994,6 +999,7 @@ const publisherOf = (id: string, u: NameCols) => ({
  * Qualified by hand: drizzle drops the table name in a one-table select,
  * and a bare "id" would bind to lu.id.
  */
+// page-read-ok: fragment a correlated subquery embedded in list, trash and search statements that carry the guard
 export const lastPublisherSql = sql<string | null>`(select json_array(
     lv.agent_via, lv.created_by, lu.email, lu.name, lu.display_name,
     lv.agent_name, lv.agent_version, lv.agent_identity, lv.created_at)
@@ -1140,6 +1146,7 @@ const agentCandidateSql = (caller: Caller, agent: string) => {
     ? sql`((v.created_by = ${uid} and v.agent_name = ${agent})
         or (v.agent_via like 'g:%' and trim(v.agent_name) = ${agent} collate nocase))`
     : sql`(v.agent_name = ${agent} and (v.agent_via like 'g:%' or v.created_by = ${uid}))`;
+  // page-read-ok: fragment an agent-filter subquery embedded in the guarded list statement
   return sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
     and v.version = "artifacts"."current_version"
     and v.agent_name is not null
@@ -1189,6 +1196,7 @@ export const agentViaSql = (caller: Caller, via: string) => {
   const owns = via.startsWith("g:")
     ? sql`exists (select 1 from agent_grants ag where ag.grant_id = ${id} and ag.user_id = ${uid})`
     : sql`exists (select 1 from tokens tk where tk.id = ${id} and tk.user_id = ${uid})`;
+  // page-read-ok: fragment an agent-filter subquery embedded in the guarded list statement
   return sql`(${owns} and exists (select 1 from versions vv
     where vv.artifact_id = "artifacts"."id" and vv.agent_via = ${via}))`;
 };
@@ -1284,6 +1292,7 @@ async function sharedByName(
   if (!email) return null;
   // The page's own share row names its sharer; a guest let in by a row on a
   // folder above it names that row's creator (the nearest folder).
+  // page-read-ok: after-guard called by getSummary only after accessLevel passed; names the sharer to a guest who holds that share, folder row as the fallback
   const [row] = await getDb(env)
     .select({
       email: users.email,
@@ -1403,23 +1412,66 @@ function canComment(
   spaceRank: number,
   commenterPath = shareRole === "commenter",
 ): boolean {
-  const cap = capOfCaller(caller);
   if (
-    !can(level, "comments.write", {
-      personal: false,
-      cap,
+    !mayWriteComments(
+      caller,
+      level,
+      out.visibility,
       shareRole,
+      spaceRank,
       commenterPath,
-      inheritedCommentAccess: inheritedCommentAccess(
-        caller,
-        out.visibility,
-        spaceRank,
-      ),
-    }) ||
+    ) ||
     out.comments === false
   )
     return false;
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
+}
+
+/** The route policy's own check for comments.write (chat and comments share it). */
+function mayWriteComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  return can(level, "comments.write", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    commenterPath,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
+/**
+ * #3825: whether the caller may write in the page's chat. The same
+ * comments.write check the chat route enforces (a 404 otherwise), without the
+ * page's comments switch (chat has its own, #3828), and never for a signed-out
+ * visitor or a guest: guests read the chat but never write in it.
+ */
+function canChat(
+  caller: Caller,
+  level: AccessLevel,
+  out: Pick<ArtifactSummary, "visibility">,
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
+  return mayWriteComments(
+    caller,
+    level,
+    out.visibility,
+    shareRole,
+    spaceRank,
+    commenterPath,
+  );
 }
 
 /**
@@ -1499,6 +1551,14 @@ export function withSpace<T extends ArtifactSummary>(
     sp?.rank ?? 0,
     commenterPath,
   );
+  out.can.chat = canChat(
+    caller,
+    level,
+    out,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0, sealed));
 }
@@ -1565,6 +1625,7 @@ export function withCan<T extends ArtifactSummary>(
       spaceRank,
       commenterPath,
     ),
+    chat: canChat(caller, level, out, shareRole, spaceRank, commenterPath),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
@@ -1695,6 +1756,7 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
     );
   }
   if (q.madeByAgent) {
+    // page-read-ok: fragment filter conditions embedded in the guarded list statement
     conds.push(
       hidesAgents(caller)
         ? sql`0`
@@ -1730,6 +1792,7 @@ export function listQuery(
   if (opts?.excludeMemory) conds.push(notSealedPageSql());
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
+  // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
   else if (q.audience === "public")
     conds.push(eq(artifacts.visibility, "public"));
@@ -1750,6 +1813,7 @@ export function listQuery(
   // artifact is already in the access filter above, so an ask on one the
   // caller can't list is never counted or matched.
   // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
+  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
   // Full-text over title/description/body (same sanitizer as search).
@@ -1760,6 +1824,7 @@ export function listQuery(
       sql`(${artifacts.updatedAt} < ${c.u} or (${artifacts.updatedAt} = ${c.u} and ${artifacts.id} < ${c.i}))`,
     );
   }
+  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
       a: artifacts,
@@ -1980,7 +2045,7 @@ export async function list(
   if (withAsks.length > 0) {
     const w = await libraryWaiting(
       env,
-      caller.user.id,
+      caller,
       withAsks.map((i) => i.id),
     );
     for (const i of withAsks) {
@@ -2171,6 +2236,9 @@ export async function listVersions(
   before?: number,
 ): Promise<VersionInfo[]> {
   await authorize(env, caller, id, "versions");
+  // The access is checked again in the statement that reads the rows, so the
+  // two cannot disagree (positional `?`s follow the numbered ones).
+  const guard = pageCanQuery(env, caller, "a.id", "versions");
   const { results } = await env.DB.prepare(
     `with page as (
        select version, length(manifest) as len from versions
@@ -2188,7 +2256,7 @@ export async function listVersions(
      join versions v on v.artifact_id = ?1 and v.version = cut.version
      join artifacts a on a.id = v.artifact_id
      join users u on u.id = v.created_by
-     where cut.rn = 1 or cut.total <= ?4
+     where (cut.rn = 1 or cut.total <= ?4) and ${guard.sql}
      order by v.version desc`,
   )
     .bind(
@@ -2196,6 +2264,7 @@ export async function listVersions(
       before ?? Number.MAX_SAFE_INTEGER,
       VERSIONS_PAGE_SIZE,
       VERSIONS_PAGE_BYTES,
+      ...guard.params,
     )
     .all<VersionRow>();
   const viewerId = caller.kind === "user" ? caller.user.id : null;
@@ -2277,20 +2346,8 @@ export async function readVersionFile(
   v: number,
   path: string,
 ): Promise<{ body: R2ObjectBody; contentType: string }> {
-  await authorize(env, caller, id, "version.file");
-  const row = await env.DB.prepare(
-    "select manifest from versions where artifact_id = ? and version = ?",
-  )
-    .bind(id, v)
-    .first<{ manifest: string }>();
-  if (!row) throw notFound();
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === path,
-  );
-  if (!entry) throw notFound();
-  const body = await env.FILES.get(entry.key);
-  if (!body) throw notFound();
-  return { body, contentType: entry.contentType };
+  const access = await authorize(env, caller, id, "version.file");
+  return await versionFileFor(env, caller, access, v, path);
 }
 
 /** Viewer+. The thumbnail object, or 404. */
@@ -2299,10 +2356,8 @@ export async function readThumbnail(
   caller: Caller,
   id: string,
 ): Promise<R2ObjectBody> {
-  const { artifact: a } = await authorize(env, caller, id, "thumbnail.read");
-  const body = a.hasThumbnail ? await env.FILES.get(`thumbs/${id}.webp`) : null;
-  if (!body) throw notFound();
-  return body;
+  const access = await authorize(env, caller, id, "thumbnail.read");
+  return await thumbnailFor(env, access);
 }
 
 const isWebp = (b: Uint8Array) =>
@@ -2399,6 +2454,7 @@ export async function restoreVersion(
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
+  // page-read-ok: writer copies a version after authorize(restore)
   const src = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
@@ -2639,6 +2695,9 @@ export async function patch(
     }
     invalidateAskSlotsCache(id);
   }
+  // #3824: messages sent while no agent was picked go to the agent just picked.
+  if (typeof p.chatAgent === "string")
+    await later(ctx, deliverUnanswered(env, id, user.id));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||
@@ -2855,6 +2914,7 @@ const parentInTrash = () =>
 
 /** The artifact sits in a folder that is in the trash (#1499). */
 async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
+  // page-read-ok: writer undelete's check after authorize(undelete): a boolean about the page's own folder
   return !!(await env.DB.prepare(
     `select 1 from artifacts a join folders f on f.id = a.folder_id
       where a.id = ? and f.deleted_at is not null`,
@@ -2893,6 +2953,7 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
+    // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
     const [r] = await env.DB.batch([
       env.DB.prepare(
         `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
@@ -2946,6 +3007,7 @@ export const THUMB_SWEEP_SPAN_MS = 7 * DAY;
 const LIVE_VIS = VisibilitySchema.options.map((v) => `'${v}'`).join(", ");
 // The visibility list lets the (visibility, updated_at) partial live index
 // serve the updated_at range, so a tick reads only its window's rows.
+// page-read-ok: system the purge cron's statement; no caller
 const sweepSql = (kind: "text" | "thumb") =>
   `select a.id, a.current_version as v from artifacts a
    join versions v on v.artifact_id = a.id and v.version = a.current_version
@@ -3038,22 +3100,23 @@ export async function purgeDeleted(env: Env, now: number): Promise<number> {
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
   const { results } = await env.DB.prepare(
-    `select id, rowid as rid, purge_attempts as attempts from artifacts
+    `select id, rowid as rid, purge_attempts as attempts,
+       ${sealedRaw("artifacts")} as sealed from artifacts
      where deleted_at is not null and deleted_at < ?
        and (purge_after is null or purge_after <= ?)
      order by purge_attempts, deleted_at limit ?`,
   )
     .bind(cutoff, now, PURGE_BATCH)
-    .all<{ id: string; rid: number; attempts: number }>();
+    .all<{ id: string; rid: number; attempts: number; sealed: number }>();
   const budget: PurgeBudget = {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   };
   let purged = 0;
-  for (const { id, rid, attempts } of results) {
+  for (const { id, rid, attempts, sealed } of results) {
     if (!canPurge(budget)) break;
     try {
-      if (await purgeOne(env, id, rid, cutoff, budget)) purged++;
+      if (await purgeOne(env, id, rid, !!sealed, cutoff, budget)) purged++;
     } catch (e) {
       // One bad artifact must not block the rest; it is retried after a backoff.
       logError("purge_failed", e, { artifactId: id });
@@ -3076,6 +3139,7 @@ async function purgeOne(
   env: Env,
   id: string,
   rid: number,
+  sealed: boolean,
   cutoff: number,
   budget: PurgeBudget,
 ): Promise<boolean> {
@@ -3095,7 +3159,11 @@ async function purgeOne(
     if (!page.truncated) break;
   }
   await destroyRuntime(env, id);
+  // Memory leaves no trace in the audit log (#1499): a sealed page's purge
+  // writes no row and drops the rows it had. `sealed` came with the page's
+  // row (the purge listing, or purgeNow's read), so it costs no call here.
   await env.DB.batch([
+    ...(sealed ? [dropAuditOfPage(env, id)] : []),
     env.DB.prepare("delete from artifact_search where rowid = ?").bind(rid),
     env.DB.prepare("delete from uploads where artifact_id = ?").bind(id),
     // #2508: the comment pictures' rows; their bytes sit under files/<id>/ and
@@ -3110,14 +3178,19 @@ async function purgeOne(
     env.DB.prepare(
       "delete from artifacts where id = ? and deleted_at is not null and deleted_at < ?",
     ).bind(id, cutoff),
-    // The trash sweep's own row, only when this run removed it (#824).
-    audit(
-      env,
-      "artifact.purge",
-      { type: "artifact", id },
-      { kind: "system", id: null },
-      { when: { sql: "changes() > 0", args: [] } },
-    ),
+    // The trash sweep's own row, only when this run removed it (#824), and
+    // never for a sealed page.
+    ...(sealed
+      ? []
+      : [
+          audit(
+            env,
+            "artifact.purge",
+            { type: "artifact", id },
+            { kind: "system", id: null },
+            { when: { sql: "changes() > 0", args: [] } },
+          ),
+        ]),
   ]);
   return true;
 }
@@ -3128,10 +3201,10 @@ async function purgeOne(
  */
 export async function purgeNow(env: Env, id: string): Promise<boolean> {
   const row = await env.DB.prepare(
-    "select rowid as rid from artifacts where id = ?",
+    `select rowid as rid, ${sealedRaw("artifacts")} as sealed from artifacts where id = ?`,
   )
     .bind(id)
-    .first<{ rid: number }>();
+    .first<{ rid: number; sealed: number }>();
   if (!row) return true;
   const now = Date.now();
   await env.DB.prepare(
@@ -3139,7 +3212,7 @@ export async function purgeNow(env: Env, id: string): Promise<boolean> {
   )
     .bind(now, id)
     .run();
-  return purgeOne(env, id, row.rid, now + 1, {
+  return purgeOne(env, id, row.rid, !!row.sealed, now + 1, {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   });

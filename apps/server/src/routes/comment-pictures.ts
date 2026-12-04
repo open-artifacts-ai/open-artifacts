@@ -69,13 +69,12 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
   });
 
   app.get(picture, async (c) => {
-    const { id } = chat ? await openChat(c) : await open(c, "comments.read");
     const pictureId = c.req.param("pictureId") ?? "";
     const hit = chat
-      ? await getChatPicture(c.env, id, pictureId)
+      ? await getChatPicture(c.env, (await openChat(c)).id, pictureId)
       : await getPicture(
           c.env,
-          id,
+          (await open(c, "comments.read")).access,
           pictureId,
           c.var.user?.id ?? null,
           interactiveSession(c) ? "browser" : "agent",

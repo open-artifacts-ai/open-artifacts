@@ -40,6 +40,7 @@ export type PageReader = (
 
 export const readPageFirsts: PageReader = async (env, artifactId) => {
   const out = new Map<string, number>();
+  // page-read-ok: system first-comment backfill over a page's authors; emits times only
   for (const r of await runtimeStub(env, artifactId).commentsTypedFirsts()) {
     const at = Date.parse(r.at);
     if (Number.isFinite(at)) out.set(r.ref, at);

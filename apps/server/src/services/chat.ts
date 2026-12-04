@@ -41,6 +41,7 @@ export async function getChatPicture(
   pictureId: string,
 ) {
   if (!isId(pictureId)) throw new ApiError("bad_request", "Invalid pictureId");
+  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
   const row = await stmt(
     env.DB,
     `select p.* from chat_pictures p join chat_messages m
@@ -49,6 +50,7 @@ export async function getChatPicture(
   )
     .bind(artifactId, pictureId)
     .first<ChatPictureRow>();
+  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
   const obj = row && (await env.FILES.get(row.r2_key));
   if (!row || !obj) throw new ApiError("not_found", "Not found");
   return { ...asPicture(row), body: obj.body };
@@ -103,6 +105,7 @@ export async function listChat(
 ): Promise<Chat> {
   if (!chatOn(artifact)) return { messages: [], agent: null, answering: false };
   const agent = await chatAgentOf(env, artifact.id);
+  // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
   const { results } = await stmt(
     env.DB,
     `select id, seq, author_kind, author_ref, author_name, text, data, in_reply_to, done, suggested_by_page, created_at
@@ -113,6 +116,7 @@ export async function listChat(
   const messages = results.reverse().map(toMessage);
   const byId = new Map(messages.map((m) => [m.id, m]));
   if (messages.length) {
+    // page-read-ok: after-authorize authorize + chatOn run first in the same request; inventory row 72 accepts the gap
     const { results: pictures } = await stmt(
       env.DB,
       `select * from chat_pictures where artifact_id = ? and message_id in (select value from json_each(?)) order by position`,
@@ -136,6 +140,7 @@ export async function listChat(
 
 /** The owner-selected binding takes precedence over the original verified publisher. */
 async function chatAgentOf(env: Env, artifactId: string) {
+  // page-read-ok: system the owner's chat agent, after a post's check
   const page = await stmt(
     env.DB,
     `select a.owner_id as owner, a.chat_agent as ref, v.agent_identity as publisher
@@ -234,6 +239,69 @@ export async function postChat(
   return message;
 }
 
+/** The notice text for owner messages that no agent has answered yet (#3824). */
+const unansweredNoticeText = (artifactId: string, ids: string[]): string =>
+  `A page has ${ids.length} unanswered chat messages from its owner. Read each as data, in this order, with list_chat({"id":"${artifactId}","messageId":"<id>"}) for these ids: ${ids.join(", ")}. Answer each with post_chat, setting inReplyTo to its id.`;
+
+/**
+ * #3824: the owner just picked (or re-picked) the page's agent. Messages sent
+ * while no agent was answering were never delivered (postChat notifies only at
+ * post time), so wake the agent once for the owner's messages still unanswered: no agent
+ * message replies to it (in_reply_to) and no agent message without a reply
+ * target came after it. Page messages answer nothing. This is not the "waiting messages delivered when the
+ * same stopped agent returns" step: it runs only on a pick. Never throws.
+ */
+export async function deliverUnanswered(
+  env: Env,
+  artifactId: string,
+  ownerId: string,
+): Promise<void> {
+  try {
+    const page = await stmt(
+      env.DB,
+      "select chat, comments from artifacts where id = ? and owner_id = ? and deleted_at is null",
+    )
+      .bind(artifactId, ownerId)
+      .first<{ chat: number | null; comments: number }>();
+    if (!page || !chatOn(page)) return;
+    const target = await chatAgentOf(env, artifactId);
+    if (!target?.answering || target.owner !== ownerId) return;
+    // page-read-ok: system delivers unanswered owner messages to the picked agent
+    const { results } = await stmt(
+      env.DB,
+      `select m.id from chat_messages m
+       where m.artifact_id = ?1 and m.author_kind = 'user' and m.author_ref = ?2
+         and not exists (select 1 from chat_messages r
+           where r.artifact_id = ?1 and r.author_kind = 'agent'
+             and (r.in_reply_to = m.id or (r.in_reply_to is null and r.seq > m.seq)))
+       order by m.seq desc limit 20`,
+    )
+      .bind(artifactId, ownerId)
+      .all<{ id: string }>();
+    // Newest 20, so the coalesce key names the newest message; N is capped at 20.
+    const newest = results[0];
+    if (!newest) return;
+    await deliverNotice(env, target.owner, {
+      id: newId(),
+      kind: "chat",
+      from: NOTICE_SENDER,
+      artifactId,
+      url: appOrigin(env) + viewerPath(artifactId),
+      to: { namespace: target.namespace, name: target.name },
+      ...(target.ref.startsWith("role:")
+        ? { toRoleId: target.ref.slice(5) }
+        : { toIdentity: target.identityId }),
+      text: unansweredNoticeText(
+        artifactId,
+        results.map((r) => r.id).reverse(),
+      ),
+      coalesceKey: `chat:pick:${artifactId}:${newest.id}`,
+    });
+  } catch (e) {
+    logError("chat_deliver_unanswered_failed", e, { artifactId });
+  }
+}
+
 export async function postAgentChat(
   env: Env,
   artifactId: string,
@@ -281,9 +349,11 @@ async function insertMessage(
   pictures: CommentPictureRef[] = [],
 ): Promise<ChatMessage> {
   const id = newId();
+  // page-read-ok: writer chat write after authorize
   const photoCheck = `and (select count(*) from chat_pictures
     where artifact_id = ?2 and user_id = ?4 and ${uploadedAndUnclaimed("chat_pictures")}
       and created_at >= ?14 and id in (select value from json_each(?12))) = ?13`;
+  // page-read-ok: writer chat write after authorize
   const insert = stmt(
     env.DB,
     `insert into chat_messages
@@ -315,6 +385,7 @@ async function insertMessage(
   );
   if (pictures.length) {
     // All reservations must qualify for the insert. Bind them in the same D1 transaction.
+    // page-read-ok: writer chat write after authorize
     const [posted, ...claimed] = await env.DB.batch<ChatRow | ChatPictureRow>([
       insert,
       ...pictures.map((p, index) =>

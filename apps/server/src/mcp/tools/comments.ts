@@ -226,8 +226,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
   /** The REST gate: access for `action`, then comments on (403 comments_off). */
-  async function open(id: string, action: "comments.read" | "comments.write") {
-    const { level, artifact } = await authorize(env, caller, id, action);
+  async function open<A extends "comments.read" | "comments.write">(
+    id: string,
+    action: A,
+  ) {
+    const access = await authorize(env, caller, id, action);
+    const { level, artifact } = access;
     if (artifact.comments !== 1)
       throw new ApiError(
         "comments_off",
@@ -247,7 +251,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
       id: t.user.id,
       agent: t.agentNow(),
     };
-    return { artifact, viewer, who };
+    return { artifact, viewer, who, access };
   }
 
   server.registerTool(
@@ -263,7 +267,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   );
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
-      const { viewer } = await open(i.id, "comments.read");
+      const { viewer, access } = await open(i.id, "comments.read");
       if (i.commentId !== undefined && i.threadId === undefined)
         throw new ApiError("bad_request", "commentId needs threadId.");
       if (i.threadId !== undefined) {
@@ -279,7 +283,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           );
         const one = await listThread(
           env,
-          i.id,
+          access,
           viewer,
           i.threadId,
           i.commentId,
@@ -306,7 +310,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             "bad_request",
             "since combines with status only; leave out answeredSince, mentionedSince and compact.",
           );
-        const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+        const out = await listComments(env, access, i.status ?? "all", viewer, {
           since: i.since,
           withCursor: true,
         });
@@ -329,16 +333,22 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           "compact needs answeredSince or mentionedSince.",
         );
       if (i.answeredSince !== undefined || i.mentionedSince !== undefined) {
-        const found = await listComments(env, i.id, i.status ?? "all", viewer, {
-          ...(i.answeredSince !== undefined
-            ? { answeredSince: i.answeredSince }
-            : {}),
-          ...(i.mentionedSince !== undefined
-            ? { mentionedSince: i.mentionedSince }
-            : {}),
-          ...(i.compact ? { compact: true } : {}),
-          withCursor: true,
-        });
+        const found = await listComments(
+          env,
+          access,
+          i.status ?? "all",
+          viewer,
+          {
+            ...(i.answeredSince !== undefined
+              ? { answeredSince: i.answeredSince }
+              : {}),
+            ...(i.mentionedSince !== undefined
+              ? { mentionedSince: i.mentionedSince }
+              : {}),
+            ...(i.compact ? { compact: true } : {}),
+            withCursor: true,
+          },
+        );
         if ("threads" in found) {
           return threadListResult(
             `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
@@ -352,7 +362,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           found,
         );
       }
-      const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+      const out = await listComments(env, access, i.status ?? "all", viewer, {
         withCursor: true,
       });
       const capped = budgetThreads(threadsForTool(out), i.verbose);
@@ -372,10 +382,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         // The same gate as list_comments; the id is checked after it, so a
         // caller without access learns nothing from the id's shape.
-        await open(i.id, "comments.read");
+        const { access } = await open(i.id, "comments.read");
         const hit = await getPicture(
           env,
-          i.id,
+          access,
           i.pictureId,
           t.user.id,
           "agent",

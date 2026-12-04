@@ -14,6 +14,7 @@ import {
 } from "@oa/shared";
 import { accessLevel, callerOf } from "../auth/authz.js";
 import { isGuestRole, isInstanceOwner } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
@@ -35,7 +36,7 @@ import {
   namedKey,
   parseFirstComment,
 } from "./onboarding-firsts.js";
-import { notSealedSql } from "./sealed-sql.js";
+import { readableTitles } from "./page-reads.js";
 import { getUser, idpName } from "./users.js";
 
 // #2632: every flag is per person, `onboarding:<flag>:<userId>`. The owner's
@@ -92,7 +93,7 @@ export async function getOnboarding(
 ): Promise<Onboarding> {
   const userId = user.id;
   // A token never learns a Memory page exists (#1217): the server picks this.
-  const visible = opts?.excludeMemory ? `and ${notSealedSql("artifacts")}` : "";
+  const visible = opts?.excludeMemory ? `and ${notSealedRaw("artifacts")}` : "";
   // The owner's rows from before #2632 are install-wide: read as theirs.
   const legacy = isInstanceOwner(user);
   const [flags, own, agent, first, firsts] = await env.DB.batch([
@@ -129,7 +130,7 @@ export async function getOnboarding(
     ).bind(userId),
     stmt(
       env.DB,
-      `select id, title from artifacts where owner_id = ?1 and deleted_at is null
+      `select id from artifacts where owner_id = ?1 and deleted_at is null
        and not ${SELF_TEST}
        and ${NOT_A_WELCOME} ${visible}
        order by created_at, id limit 1`,
@@ -166,7 +167,24 @@ export async function getOnboarding(
       .first();
     welcomeId = live ? w.artifactId : null;
   }
-  const f = first.results[0] as { id: string; title: string } | undefined;
+  const firstRow = first.results[0] as { id: string } | undefined;
+  // The title is read only while the person can still read the page (one they
+  // made in a shared space they have since left stays unnamed), in the same
+  // statement that checks it.
+  const firstTitle = firstRow
+    ? await (async () => {
+        const full = await getUser(env, userId);
+        return full
+          ? (await readableTitles(env, callerOf(full), [firstRow.id])).get(
+              firstRow.id,
+            )
+          : undefined;
+      })()
+    : undefined;
+  const f =
+    firstRow && firstTitle !== undefined
+      ? { id: firstRow.id, title: firstTitle }
+      : undefined;
   const at = new Map(
     (firsts.results as { key: string; value: string }[]).map((r) => [
       r.key,
@@ -238,7 +256,7 @@ async function firstCommentOf(
     if (excludeMemory) {
       const open = await stmt(
         env.DB,
-        `select 1 as x from artifacts where id = ?1 and ${notSealedSql("artifacts")}`,
+        `select 1 as x from artifacts where id = ?1 and ${notSealedRaw("artifacts")}`,
       )
         .bind(access.artifact.id)
         .first();

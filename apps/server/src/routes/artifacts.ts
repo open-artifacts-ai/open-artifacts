@@ -285,6 +285,7 @@ export function mountArtifacts(app: AppType): void {
     const q = c.req.query("v");
     if (q !== undefined && !VERSION_NUM.test(q)) throw notFound();
     const v = q === undefined ? a.currentVersion : Number(q);
+    // page-read-ok: after-authorize content mint: authorize(content.mint) runs first; the versions row is immutable
     const exists = await c.env.DB.prepare(
       "select 1 as ok from versions where artifact_id = ? and version = ?",
     )
