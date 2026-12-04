@@ -17,6 +17,11 @@ export type Perm = {
   required?: false;
   /** Why an optional permission helps. */
   note?: string;
+  /**
+   * The permission is not in the generated link (its dashboard key is
+   * unverified); the operator adds it by hand, following manualSteps.
+   */
+  manual?: boolean;
 };
 export type Zone = { id: string; name: string };
 export type ZoneScope = { mode: "specific"; zones: string[] };
@@ -44,15 +49,13 @@ export type LinkedToken = Token & { url: string; zoneScope?: ZoneScope };
 export const ZONE_KEYS = new Set(["zone", "dns", "workers_routes"]);
 
 /**
- * The dashboard permission group key for "Vectorize: Edit". UNVERIFIED.
- * Verified so far: the key format is the permissionGroupKeys JSON array of
- * { key, type } (developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/),
- * and existing keys match its examples (workers_scripts, workers_kv_storage,
- * dns, access, access_acct, account_analytics). The docs search (2026-12-04,
- * several queries) never returned the table row for Vectorize, so "vectorize"
- * is a guess by the pattern of d1 and workers_r2. Confirm against a real
- * token-create link or GET /user/tokens/permission_groups before release
- * (https://developers.cloudflare.com/fundamentals/api/reference/permissions/).
+ * Vectorize index creation needs the "Vectorize Write" permission
+ * (developers.cloudflare.com/api/resources/vectorize/subresources/indexes/methods/create/).
+ * The dashboard's permissionGroupKeys key for it is NOT confirmed by the public
+ * token-template reference, so the permission is marked `manual`: it stays out
+ * of the generated link, the operator adds it by hand, and the probe below
+ * still detects a token that lacks it. This constant is only the table's
+ * internal id for it, never sent to the dashboard.
  * Workers AI needs no token permission: the Worker calls it through its AI
  * binding, and deploying a binding needs only Workers Scripts: Edit
  * (developers.cloudflare.com/workers/authorization/workers/).
@@ -78,8 +81,9 @@ const DEPLOY: Perm[] = [
   {
     key: VECTORIZE_PERMISSION_KEY,
     type: "edit",
-    label: "Vectorize: Edit",
+    label: "Vectorize Write",
     required: false,
+    manual: true,
     note: "lets setup create the index for recall by meaning; without it search stays keyword-only",
   },
   { key: "zone", type: "read", label: "Zone: Read" },
@@ -171,12 +175,23 @@ export function tokens(o: TokenOpts = {}): Token[] {
 export const tokenById = (id: Token["id"], o?: TokenOpts) =>
   tokens(o).find((t) => t.id === id) as Token;
 
+/** What the operator does by hand for each manual permission (empty when none). */
+export const manualSteps = (t: Token): string[] =>
+  t.permissions
+    .filter((p) => p.manual)
+    .map(
+      (p) =>
+        `Add the ${p.label} permission by hand: in the token form, under Account permissions, pick Vectorize and set it to Write. The link cannot select it for you. Without it, recall by meaning stays off and search stays keyword-only.`,
+    );
+
 /** The dashboard's create-token form, pre-filled; unknown params are omitted. */
 export function tokenUrl(
-  perms: Pick<Perm, "key" | "type">[],
+  perms: Pick<Perm, "key" | "type" | "manual">[],
   o: { accountId?: string; zoneId?: string; name?: string } = {},
 ): string {
-  const keys = JSON.stringify(perms.map(({ key, type }) => ({ key, type })));
+  const keys = JSON.stringify(
+    perms.filter((p) => !p.manual).map(({ key, type }) => ({ key, type })),
+  );
   const q = [`permissionGroupKeys=${encodeURIComponent(keys)}`];
   for (const k of ["accountId", "zoneId", "name"] as const)
     if (o[k]) q.push(`${k}=${encodeURIComponent(o[k] as string)}`);

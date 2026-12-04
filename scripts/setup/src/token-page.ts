@@ -8,6 +8,7 @@ import type { Ctx } from "./step.ts";
 import { zoneOf } from "./steps/prereqs.ts";
 import {
   type LinkedToken,
+  manualSteps,
   type StoreAs,
   tokens,
   withUrls,
@@ -86,9 +87,16 @@ export function renderTokenPage(list: LinkedToken[], template: string): string {
       storeLead: STORE_LEAD[t.storeAs.kind],
       optional: t.required ? "" : " · optional",
       optionalTag: t.required ? "" : " <span>optional</span>",
-      zoneStep: t.zoneScope
-        ? `<li><div><span class="st">Limit it to your ${t.zoneScope.zones.length > 1 ? "zones" : "zone"}</span><p>Under Zone Resources, change All zones to Specific zone → ${names(t.zoneScope.zones)}. The link can't preselect ${t.zoneScope.zones.length > 1 ? "them" : "it"}.</p></div></li>`
-        : "",
+      zoneStep:
+        manualSteps(t)
+          .map(
+            (m) =>
+              `<li><div><span class="st">Add a permission by hand</span><p>${esc(m)}</p></div></li>`,
+          )
+          .join("") +
+        (t.zoneScope
+          ? `<li><div><span class="st">Limit it to your ${t.zoneScope.zones.length > 1 ? "zones" : "zone"}</span><p>Under Zone Resources, change All zones to Specific zone → ${names(t.zoneScope.zones)}. The link can't preselect ${t.zoneScope.zones.length > 1 ? "them" : "it"}.</p></div></li>`
+          : ""),
     };
   };
   for (const name of ["progress", "token"]) {
@@ -262,6 +270,7 @@ export async function tokenCommand(
             `${t.name}${t.required ? "" : " (optional)"}: ${t.purpose}`,
             `  permissions: ${t.permissions.map((p) => p.label).join(", ")}`,
             `  create: ${t.url}`,
+            ...manualSteps(t).map((m) => `  by hand: ${m}`),
             ...(t.zoneScope
               ? [
                   `  zones: under Zone Resources pick Specific zone: ${t.zoneScope.zones.join(", ")}`,

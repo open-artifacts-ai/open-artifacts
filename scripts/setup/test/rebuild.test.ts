@@ -43,7 +43,7 @@ const READ_ONLY = [
   /^whoami --json$/,
   /^auth token --json$/,
   /^vectorize list --json$/,
-  /^vectorize list-metadata-index [\w-]+$/,
+  /^vectorize (list-metadata-index|get) [\w-]+( --json)?$/,
   /^secret list --name [\w-]+ --format json$/,
   /^d1 execute [\w-]+ --remote --json --command SELECT [^;]*;$/,
 ];

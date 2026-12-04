@@ -131,7 +131,7 @@ describe("M2: required permissions come from the calls setup makes", () => {
     [/^deploy --dry-run\b/, []],
     [/^d1 (create|execute|migrations apply)\b/, ["d1:edit"]],
     [
-      /^vectorize (list|create|list-metadata-index|create-metadata-index)\b/,
+      /^vectorize (list|get|create|list-metadata-index|create-metadata-index)\b/,
       ["vectorize:edit"],
     ],
     [/^kv namespace create\b/, ["workers_kv_storage:edit"]],

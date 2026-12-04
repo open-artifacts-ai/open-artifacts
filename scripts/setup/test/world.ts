@@ -54,7 +54,13 @@ type World = {
   kv?: { id: string; title: string }[];
   answers?: string[];
   /** Vectorize indexes already on the account, with their metadata indexes (property to type). */
-  vectorize?: { name: string; meta?: Record<string, string> }[];
+  vectorize?: {
+    name: string;
+    meta?: Record<string, string>;
+    /** The index config; default 256 dimensions, cosine. */
+    dimensions?: number;
+    metric?: string;
+  }[];
   /** Every `wrangler vectorize` call fails with this stderr (a token without Vectorize permission). */
   vectorizeFails?: string;
   /** create-metadata-index answers 'already exists' and changes nothing. */
@@ -257,6 +263,8 @@ export function world(w: World = {}) {
   const vec = (w.vectorize ?? []).map((v) => ({
     name: v.name,
     meta: { ...v.meta },
+    dimensions: v.dimensions ?? 256,
+    metric: v.metric ?? "cosine",
   }));
   /** Every vectorize create, in order (not in `creates`, which counts the required resources). */
   const vectorizeOps: string[] = [];
@@ -545,7 +553,20 @@ export function world(w: World = {}) {
           /^vectorize create-metadata-index ([\w-]+) --property-name=(\w+) --type=(\w+)$/,
         );
         const vl = a.match(/^vectorize list-metadata-index ([\w-]+) --json$/);
-        if (a === "vectorize list --json")
+        const vg = a.match(/^vectorize get ([\w-]+) --json$/);
+        if (vg) {
+          const idx = vec.find((v) => v.name === vg[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          // Real wrangler 4.151.1 (cli.js src/vectorize/get.ts:358709): --json prints the index object.
+          stdout = JSON.stringify(
+            {
+              name: idx.name,
+              config: { dimensions: idx.dimensions, metric: idx.metric },
+            },
+            null,
+            2,
+          );
+        } else if (a === "vectorize list --json")
           // Real wrangler 4.151.1 (cli.js src/vectorize/list.ts): --json has no banner and prints a bare array.
           stdout = JSON.stringify(
             vec.map((v) => ({ name: v.name })),
@@ -554,7 +575,12 @@ export function world(w: World = {}) {
           );
         else if (vc) {
           vectorizeOps.push(a);
-          vec.push({ name: vc[1] as string, meta: {} });
+          vec.push({
+            name: vc[1] as string,
+            meta: {},
+            dimensions: Number(vc[2]),
+            metric: vc[3] as string,
+          });
         } else if (vm && w.metaAlreadyExists) {
           return {
             code: 1,

@@ -3,7 +3,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { run } from "../src/index.ts";
 import { renderConfig, stripComments } from "../src/steps/resources.ts";
-import { tokenById, VECTORIZE_PERMISSION_KEY } from "../src/tokens.ts";
+import {
+  linkFor,
+  manualSteps,
+  tokenById,
+  VECTORIZE_PERMISSION_KEY,
+} from "../src/tokens.ts";
 import { ROOT, STATE } from "./fakes.ts";
 import { BASE, HOSTS, world } from "./world.ts";
 
@@ -32,7 +37,15 @@ const line = (w: { lines: string[] }, step: string) =>
   parse(w).find((j) => j.step === step);
 const cfg = (w: { files: Map<string, string> }) =>
   JSON.parse(stripComments(w.files.get(CONFIG) ?? ""));
-const META = ["u", "a", "t", "s"];
+const META = ["u", "a", "t", "s", "fa", "ga"];
+const ALL_META = {
+  u: "string",
+  a: "string",
+  t: "number",
+  s: "string",
+  fa: "string",
+  ga: "string",
+};
 
 describe("renderConfig recall", () => {
   it("renders ai and vectorize with the index name when on", () => {
@@ -56,7 +69,7 @@ describe("renderConfig recall", () => {
 });
 
 describe("recall step", () => {
-  it("full setup creates the index and its four metadata indexes, then renders the bindings", async () => {
+  it("full setup creates the index and its six metadata indexes, then renders the bindings", async () => {
     const w = world();
     expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
     expect(w.vectorizeOps).toEqual([
@@ -65,6 +78,8 @@ describe("recall step", () => {
       `vectorize create-metadata-index ${INDEX} --property-name=a --type=string`,
       `vectorize create-metadata-index ${INDEX} --property-name=t --type=number`,
       `vectorize create-metadata-index ${INDEX} --property-name=s --type=string`,
+      `vectorize create-metadata-index ${INDEX} --property-name=fa --type=string`,
+      `vectorize create-metadata-index ${INDEX} --property-name=ga --type=string`,
     ]);
     expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
     expect(cfg(w).ai).toEqual({ binding: "AI" });
@@ -84,23 +99,74 @@ describe("recall step", () => {
     expect(w.vectorizeOps).toEqual([
       `vectorize create-metadata-index ${INDEX} --property-name=t --type=number`,
       `vectorize create-metadata-index ${INDEX} --property-name=s --type=string`,
+      `vectorize create-metadata-index ${INDEX} --property-name=fa --type=string`,
+      `vectorize create-metadata-index ${INDEX} --property-name=ga --type=string`,
     ]);
     expect(cfg(w).ai).toBeDefined();
   });
 
   it("a complete index is only found: nothing is created", async () => {
     const w = world({
-      vectorize: [
-        {
-          name: INDEX,
-          meta: { u: "string", a: "string", t: "number", s: "string" },
-        },
-      ],
+      vectorize: [{ name: INDEX, meta: ALL_META }],
     });
     expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
     expect(w.vectorizeOps).toEqual([]);
     expect(line(w, "recall")).toMatchObject({ status: "skipped" });
     expect(cfg(w).vectorize).toBeDefined();
+  });
+
+  const refuses = async (
+    v: {
+      dimensions?: number;
+      metric?: string;
+      meta?: Record<string, string>;
+    },
+    differs: string,
+  ) => {
+    const w = world({ vectorize: [{ name: INDEX, meta: ALL_META, ...v }] });
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    // Untouched: no create, no metadata index, nothing deleted.
+    expect(w.vectorizeOps).toEqual([]);
+    const l = line(w, "recall");
+    expect(l.status).not.toBe("action_required");
+    expect(l.message).toContain(INDEX);
+    expect(l.message).toContain(differs);
+    expect(l.message).toContain("Delete or rename it, then rerun setup");
+    expect(l.message).not.toContain("\n");
+    expect(l.message).not.toMatch(/[–—]/);
+    const c = cfg(w);
+    expect(c).not.toHaveProperty("ai");
+    expect(c).not.toHaveProperty("vectorize");
+    expect(JSON.parse(w.files.get(STATE) ?? "").recall).toBeUndefined();
+    expect(w.vectorize[0]?.dimensions).toBe(v.dimensions ?? 256);
+  };
+
+  it("an existing index with other dimensions is left alone and recall stays off", () =>
+    refuses({ dimensions: 768 }, "768 dimensions, needs 256"));
+  it("an existing index with another metric is left alone and recall stays off", () =>
+    refuses({ metric: "euclidean" }, "euclidean metric, needs cosine"));
+  it("an existing index with a field of the wrong type is left alone and recall stays off", () =>
+    refuses(
+      { meta: { ...ALL_META, t: "string" } },
+      "field t is string, needs number",
+    ));
+
+  it("a compatible existing index is used as is (256, cosine, all types right)", async () => {
+    const w = world({ vectorize: [{ name: INDEX, meta: ALL_META }] });
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    expect(w.vectorizeOps).toEqual([]);
+    expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
+  });
+
+  it("--upgrade leaves an incompatible index alone too", async () => {
+    const w = world();
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    const first = w.vectorize[0];
+    if (first) first.dimensions = 768;
+    w.vectorizeOps.length = 0;
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
+    expect(w.vectorizeOps).toEqual([]);
+    expect(w.vectorize[0]?.dimensions).toBe(768);
   });
 
   it("--upgrade creates the optional index (the one resource it may create)", async () => {
@@ -114,7 +180,7 @@ describe("recall step", () => {
     w.vectorizeOps.length = 0;
     expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
     expect(w.vectorizeOps[0]).toContain(`vectorize create ${INDEX}`);
-    expect(w.vectorizeOps).toHaveLength(5);
+    expect(w.vectorizeOps).toHaveLength(7);
     expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
   });
 
@@ -189,7 +255,14 @@ describe("deploy guard for the recall bindings", () => {
 });
 
 describe("deploy token", () => {
-  it("lists Vectorize edit as optional, with no em dash", () => {
+  it("keeps the unverified Vectorize key out of the link and tells the operator to add it by hand", () => {
+    const t = tokenById("deploy");
+    const url = decodeURIComponent(linkFor(t, { accountId: "acc" }));
+    expect(url).not.toContain("vectorize");
+    expect(manualSteps(t).join(" ")).toContain("Vectorize Write");
+    expect(manualSteps(t).join(" ")).not.toMatch(/[–—]/);
+  });
+  it("lists Vectorize Write as optional, with no em dash", () => {
     const p = tokenById("deploy").permissions.find(
       (x) => x.key === VECTORIZE_PERMISSION_KEY,
     );

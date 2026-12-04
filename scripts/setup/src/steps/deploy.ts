@@ -101,7 +101,7 @@ function drops(ctx: Ctx, live: Live, cfg: Rendered) {
   ].filter(Boolean);
   if (recallLost.length && ctx.opts.recallFlag !== false)
     out.push(
-      `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize: Edit to read it); fix that and rerun, or pass --no-recall to remove it`,
+      `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize Write to read it); fix that and rerun, or pass --no-recall to remove it`,
     );
   return out;
 }
