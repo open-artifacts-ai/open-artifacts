@@ -68,7 +68,11 @@ export function usePublisherStage(
 ): 0 | 1 | 2 | 3 {
   const [stage, setStage] = useState<0 | 1 | 2 | 3>(0);
   const [width, setWidth] = useState(0);
-  const key = `${content}|${width}|${pictureOnly}`;
+  // #3831: the buttons settle after first paint (the Chat button arrives with its
+  // data); a stage reached while they were wider must not stick, so their width
+  // starts a fresh measure too.
+  const [btnWidth, setBtnWidth] = useState(0);
+  const key = `${content}|${width}|${btnWidth}|${pictureOnly}`;
   const was = useRef(key);
   // Even the picture alone didn't make the row fit (the buttons wrap below the
   // title anyway): then the title's line has room, so the line stays whole.
@@ -80,6 +84,13 @@ export function usePublisherStage(
     ro.observe(el);
     return () => ro.disconnect();
   }, [row]);
+  useLayoutEffect(() => {
+    const el = buttons.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBtnWidth(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [buttons]);
   useLayoutEffect(() => {
     if (was.current !== key) {
       was.current = key;

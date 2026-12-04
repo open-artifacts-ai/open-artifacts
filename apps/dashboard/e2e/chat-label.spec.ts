@@ -47,13 +47,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(strip).toHaveAttribute("aria-expanded", "true");
       await expect(strip.locator("b")).toHaveText("Chat");
 
-      // A role nobody holds is not named.
-      await pick(page, /^reviewer/);
-      await expect(strip).toHaveText("Chat");
-      await expect(
-        page.getByRole("tab", { name: "Chat", exact: true }),
-      ).toBeVisible();
-
+      // The picker lists only live, linked agents and held roles (#3851), so a gone
+      // agent cannot be picked here; chatLabel's gone case is a unit test.
       // An agent that is live answers: named on desktop, "Chat" on a phone.
       await pick(page, /^manager/);
       await expect(page.getByText("No agent is answering.")).toHaveCount(0);

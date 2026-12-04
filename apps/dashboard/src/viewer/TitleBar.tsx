@@ -352,6 +352,7 @@ export function TitleBar({
       org,
       pill ? asks.count : "",
       comments?.open,
+      comments?.chat?.label ?? "",
       comments?.selecting,
       version,
       !!live,
@@ -419,6 +420,8 @@ export function TitleBar({
       publisher?.agent?.name ?? publisher?.person.id ?? "",
       pill ? asks.count : "",
       comments?.open,
+      // #3831: the Chat button arrives (and renames) after the first measure; re-measure from 0.
+      comments?.chat?.label ?? "",
       !!live,
       authed,
     ].join("|"),
@@ -737,13 +740,15 @@ export function TitleBar({
           </ShButton>
         )}
         {comments?.chat && !comments.chatOnly && !comments.selecting && (
-          <span className="inline-flex items-center gap-1.5" data-chat-strip="">
-            {/* The mock's right part, "Comments · <b>Chat with X</b>": the Comments button stands for the first word; the dot is plain text. The mock's .top is the whole header strip, so the product's own bar keeps its spacing and this span adds none. */}
-            <span aria-hidden="true"> · </span>
+          <span
+            className="-ml-[9px] inline-flex min-w-0 shrink items-center max-[600px]:ml-0"
+            data-chat-strip=""
+          >
+            {/* The mock's right part, "Comments · <b>Chat with X</b>", as a joined pair: no dot, no gap, a tighter pad. The publisher line at 1280px (publisher-agent-name) has only about 45px to spare and keeps "your agent" only if the Chat button is that small. On a phone the buttons keep their gap and shrink with an ellipsis instead. */}
             <ShButton
               variant="outline"
               size="xs"
-              className={`${BARP} ${PRESSED} max-w-[22ch]`}
+              className={`${BARP} ${PRESSED} min-w-0 max-w-[22ch] shrink rounded-l-none px-1.5 max-[600px]:rounded-l-md`}
               aria-expanded={comments.chat.on}
               title={comments.chat.label}
               disabled={gone}
