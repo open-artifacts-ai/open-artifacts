@@ -240,6 +240,22 @@ const PLAN_EXEMPT: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
 export const SHARING_ACTIONS: ReadonlySet<PolicyAction> = PLAN_EXEMPT;
 
 /**
+ * Whether `authorize()` reads the level of a plan-capped caller uncapped for
+ * `action`: sharing is free on every plan, so the plan cap never lowers the
+ * level for share, unshare and visibility. A suspension is not a payment
+ * state: only a removal (unshare) passes under it. The one rule behind
+ * `sharingCaller` (TS) and the SQL form of the capability vector.
+ */
+export const liftsPlanCap = (
+  cap: CapReason | null,
+  suspended: boolean,
+  action: PolicyAction,
+): boolean =>
+  cap === "plan" &&
+  SHARING_ACTIONS.has(action) &&
+  (action === "unshare" || !suspended);
+
+/**
  * What the unpaid-Solo view-only lock (PlanLock.mode "viewOnly") refuses on
  * an artifact, for EVERYONE (the owner and anonymous visitors included):
  * publishing and live-data writes. Everything else, sharing included, passes.

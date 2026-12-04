@@ -51,10 +51,10 @@ import {
   decide,
   editorsOnlyRefusal,
   isTeamRole,
+  liftsPlanCap,
   orgCan,
   type PolicyAction,
   planRefuses,
-  SHARING_ACTIONS,
   sealedRefuses,
   TEAM_ROLES,
 } from "./policy.js";
@@ -231,6 +231,13 @@ async function loadAccess(
   return accessOf(c, await accessQuery(env, c, artifactId), opts);
 }
 
+/**
+ * "P is sealed" is "P's folder has kind = 'sealed'", one column read. Not tied
+ * to the folder being live: a sealed page stays sealed.
+ */
+export const sealedSql = (): SQL<number> =>
+  sql<number>`exists (select 1 from folders sf where sf.id = ${artifacts.folderId} and sf.kind = 'sealed')`;
+
 /** The one statement that reads an artifact, its space, the caller's share and space rank. */
 export function accessQuery(env: Env, c: Caller, artifactId: string) {
   const db = getDb(env);
@@ -245,7 +252,7 @@ export function accessQuery(env: Env, c: Caller, artifactId: string) {
       commenterPath: commenterPathSql(email),
       // One column read: "P is sealed" is "P's folder has kind = 'sealed'".
       // Not tied to the folder being live: a sealed page stays sealed.
-      sealed: sql<number>`exists (select 1 from folders sf where sf.id = ${artifacts.folderId} and sf.kind = 'sealed')`,
+      sealed: sealedSql(),
       kind: spaces.kind,
       publicLinks: spaces.publicLinks,
       // Effective rank includes the space's all-members grant when eligible.
@@ -267,9 +274,9 @@ export function accessQuery(env: Env, c: Caller, artifactId: string) {
     .limit(1);
 }
 
-type AccessRows = Awaited<ReturnType<typeof accessQuery>>;
+export type AccessRows = Awaited<ReturnType<typeof accessQuery>>;
 
-function accessOf(
+export function accessOf(
   c: Caller,
   rows: AccessRows,
   opts: { allowDeleted?: boolean },
@@ -633,12 +640,28 @@ export function dataWriteRefusal(
  */
 export const sharingCaller = (c: Caller, action: PolicyAction): Caller =>
   c.kind === "user" &&
-  c.cap === "plan" &&
-  SHARING_ACTIONS.has(action) &&
-  // A suspension is not a payment state: only a removal passes under it.
-  (action === "unshare" || !suspendedMember(c.user))
+  liftsPlanCap(c.cap ?? null, suspendedMember(c.user), action)
     ? { ...c, cap: null }
     : c;
+
+/**
+ * The ctx `authorize()` checks `can()` with, from the caller it normalized
+ * (`sharingCaller`) and the Access it loaded. `extra` only adds the thumbnail
+ * floor: who the caller is and who may write data always come from the row.
+ */
+export function actionCtx(
+  c: Caller,
+  r: Access,
+  extra?: { firstThumbnail?: boolean },
+): CanCtx {
+  const base = canCtx(c, r.artifact);
+  return {
+    ...accessCtx(c, r),
+    ...extra,
+    anonymous: base.anonymous,
+    dataWriters: base.dataWriters,
+  };
+}
 
 /**
  * The artifact and the caller's level if they may take `action`; otherwise
@@ -666,15 +689,7 @@ export async function authorize(
     prefetched.getStore()?.set(accessKey(c, artifactId, opts), r);
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
-  const base = canCtx(c, r.artifact);
-  // opts.ctx only adds the thumbnail floor: who the caller is and who may
-  // write data always come from the row.
-  const ctx: CanCtx = {
-    ...accessCtx(c, r),
-    ...opts.ctx,
-    anonymous: base.anonymous,
-    dataWriters: base.dataWriters,
-  };
+  const ctx = actionCtx(c, r, opts.ctx);
   if (!can(r.level, action, ctx)) {
     // A sealed folder's refusal names its reason: the caller already holds
     // access to the page (rule 11).
