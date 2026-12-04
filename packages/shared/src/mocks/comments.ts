@@ -576,6 +576,43 @@ export function createCommentMock({
           { by: sam, optionId: "b", at: at(10), typed: true },
         ],
       });
+      // #3794 viewer matrix: your own agent asked Sam, still open; Priya weighed in.
+      add("Which badge shape do we ship?", mine(), {
+        to: [sam, priya, mine()],
+        decider: sam,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [{ by: priya, optionId: "a", at: at(30), typed: true }],
+      });
+      // Your own agent asked you to decide (asker and decider are one person), open.
+      add("Which toast position do we ship?", mine(), {
+        to: [mine(), priya, sam],
+        decider: mine(),
+        role: "decide",
+        picks: [
+          { by: priya, optionId: "a", at: at(30), typed: true },
+          { by: sam, optionId: "b", at: at(20), typed: true },
+        ],
+      });
+      // The same, decided by you.
+      add("Which tooltip delay do we ship?", mine(), {
+        to: [mine(), priya, sam],
+        decider: mine(),
+        role: "decide",
+        closed: true,
+        answer: {
+          optionId: "b",
+          by: mine(),
+          at: at(10),
+          typed: true,
+          yes: true,
+        },
+        picks: [
+          { by: priya, optionId: "a", at: at(30), typed: true },
+          { by: sam, optionId: "b", at: at(20), typed: true },
+          { by: mine(), optionId: "b", at: at(10), typed: true },
+        ],
+      });
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];
