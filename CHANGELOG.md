@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.338.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.337.0...v0.338.0) (2026-12-04)
+
+
+### Features
+
+* **members:** support several instance owners ([#3758](https://github.com/open-artifacts-ai/open-artifacts/issues/3758)) ([ccf34c7](https://github.com/open-artifacts-ai/open-artifacts/commit/ccf34c7a1cb40c6251ae9b14dddfd82f6ef47ce4))
+
+
+### Bug Fixes
+
+* **chat:** tell a guest and a signed-out visitor why there is no message box ([#3862](https://github.com/open-artifacts-ai/open-artifacts/issues/3862)) ([2f97683](https://github.com/open-artifacts-ai/open-artifacts/commit/2f97683b99151da70b5ccb32afd622ee82b863c6))
+* **chat:** the composer is the mock's one-line bar ([#3832](https://github.com/open-artifacts-ai/open-artifacts/issues/3832)) ([#3867](https://github.com/open-artifacts-ai/open-artifacts/issues/3867)) ([f58fdd7](https://github.com/open-artifacts-ai/open-artifacts/commit/f58fdd7d5b91d9f08d49e88aab8f39df976d794e))
+* **comments:** pictured ask options match the mock, decided card names what it folds ([#3838](https://github.com/open-artifacts-ai/open-artifacts/issues/3838)) ([6ea93f3](https://github.com/open-artifacts-ai/open-artifacts/commit/6ea93f3977405e410487a941aa40c92719525962))
+
 ## [0.337.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.2...v0.337.0) (2026-12-04)
 
 
