@@ -4,10 +4,10 @@
 // folder is sealed, a memory folder when its kind is sealed. Nothing else (tag,
 // title, column, table, KV key, reserved space) stands in for it.
 
-import { resolvedSealed } from "./authz.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryPredicate } from "../mcp/memory-guard.js";
+import { resolvedSealed } from "./authz.js";
 
 // One definition of "memory item": a page whose folder is sealed. Both the
 // predicate and the runtime refusal build on it, so they cannot drift.

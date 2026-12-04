@@ -6,11 +6,11 @@ import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { authorize, callerOf, withAccessCache } from "../src/auth/authz.js";
 import {
   memoryPredicate,
   refuseMemoryWrite,
 } from "../src/auth/memory-guard-check.js";
-import { authorize, callerOf, withAccessCache } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { MEMORY_GUARD_TOOLS, memoryTargets } from "../src/mcp/memory-guard.js";
