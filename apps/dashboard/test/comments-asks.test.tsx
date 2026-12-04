@@ -4353,6 +4353,68 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(within(fold).queryByText(/Something else/)).toBeNull();
   });
 
+  for (const [who, role, decidedBy, to] of [
+    ["a weigher", "weigh", false, true],
+    ["the decider", "decide", true, true],
+    ["a reader", undefined, false, false],
+  ] as const) {
+    it(`#3796: a stored written weigh-in stays beside a written decision for ${who}`, async () => {
+      const priya = {
+        kind: "user",
+        id: "priya",
+        name: "Priya Nair",
+        me: false,
+      };
+      const maya = { kind: "user", id: "maya", name: "Maya", me: false };
+      const meA = { kind: "user", id: "me", name: "Me", me: true };
+      const by = decidedBy ? meA : maya;
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            role,
+            decider: by,
+            to: to ? [by, priya, meA] : [maya, priya],
+            picks: [
+              {
+                by: priya,
+                at: "2026-11-05T10:00:00Z",
+                typed: true,
+                ownWords: { text: "Keep the monthly price." },
+              },
+            ],
+            answer: {
+              by,
+              at: "2026-11-05T10:05:00Z",
+              typed: true,
+              yes: false,
+              ownWords: { text: "Ideas 1 + 3 + 5" },
+            },
+          },
+        ),
+      ]);
+      const c = await open();
+      const card = await waitFor(() => {
+        const el = c.querySelector("[data-own-decided]");
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(card).toHaveTextContent("Ideas 1 + 3 + 5");
+      const rows = c.querySelectorAll("[data-own-words-row]");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveTextContent(/Priya Nair/);
+      expect(rows[0]).toHaveTextContent("Keep the monthly price.");
+      // Outside the fold, which lists exactly A and B and no Something else.
+      const fold = c.querySelector("[data-unpicked]") as HTMLElement;
+      expect(fold.contains(rows[0] as Node)).toBe(false);
+      expect(fold.querySelectorAll("li")).toHaveLength(2);
+      expect(fold.querySelector("summary")).toHaveTextContent(
+        "2 options not picked",
+      );
+      expect(within(c).queryByText(/Something else/)).toBeNull();
+    });
+  }
+
   it("others see it with the person's name", async () => {
     serveThreads(() => [
       askThread(
