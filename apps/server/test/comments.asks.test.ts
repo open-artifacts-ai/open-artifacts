@@ -2883,3 +2883,157 @@ describe("own words in the ask_answered notice (#2895)", () => {
     expect(JSON.stringify(answered())).not.toContain("secret weigh-in");
   });
 });
+
+describe("answerDelivery: the decision notice reached the asking agent (#3797)", () => {
+  const real = E;
+  const rows: string[] = [];
+  beforeAll(async () => {
+    E = hubs.env();
+    for (const u of [owner, editor])
+      rows.push(await connectedMachine(E.DB, u.userId));
+  });
+  afterAll(async () => {
+    E = real;
+    for (const id of rows)
+      await real.DB.prepare("delete from bus_machines where id = ?")
+        .bind(id)
+        .run();
+  });
+  const sentNotices = () =>
+    bus.sent.filter((x) => x.notice.kind === "ask_answered");
+  const readAsk = async (id: string, u: U | null, cid: string) => {
+    const l = (await (
+      await api(
+        app,
+        R.comments(id),
+        u?.cookie ?? null,
+        u ? {} : { headers: { "cf-connecting-ip": "198.51.100.9" } },
+      )
+    ).json()) as CommentList;
+    return l.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask;
+  };
+  const askBy = async (s: { id: string }, asker: CommentWho) => {
+    const t = await addThread(
+      E,
+      { id: s.id, format: "html", currentVersion: 1 } as never,
+      asker,
+      view(owner),
+      {
+        anchor: NOTE,
+        body: "Which layout?",
+        ask: {
+          question: "Which layout do we ship?",
+          options: OPTS,
+          to: [{ key: viewer.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    return { t, cid: (t.comments[0] as Comment).id };
+  };
+  /** The hub's ack of a notice: what the hub does with the notice's own target. */
+  const ack = (
+    id: string,
+    cid: string,
+    target: { kind: string; key: string } | undefined,
+  ) =>
+    runtimeStub(E, id).commentsTargetSettle({
+      commentId: cid,
+      kind: target?.kind as "answer",
+      key: target?.key ?? "",
+      state: "delivered",
+    });
+
+  it("is absent while the notice is queued, then reads delivered with the ack time", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const n = sentNotices()[0]?.notice;
+    expect(n?.target?.kind).toBe("answer");
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    expect(await ack(s.id, cid, n?.target)).toBe(true);
+    const got = (await readAsk(s.id, owner, cid))?.answerDelivery;
+    expect(got?.state).toBe("delivered");
+    expect(Number.isNaN(Date.parse(got?.at ?? ""))).toBe(false);
+    // Every member sees it; the asker's own user too.
+    expect((await readAsk(s.id, viewer, cid))?.answerDelivery).toEqual(got);
+  });
+
+  it("a dropped notice is never claimed", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const n = sentNotices()[0]?.notice;
+    await runtimeStub(E, s.id).commentsTargetSettle({
+      commentId: cid,
+      kind: "answer",
+      key: n?.target?.key ?? "",
+      state: "gone",
+    });
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // A later ack never lifts it into a claim for a different decision.
+    expect(await ack(s.id, cid, { kind: "answer", key: "answer@old" })).toBe(
+      false,
+    );
+  });
+
+  it("a new decision drops the earlier delivery; the old notice's late ack does not count", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    const first = sentNotices()[0]?.notice;
+    await ack(s.id, cid, first?.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeDefined();
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "compact");
+    const second = sentNotices()[0]?.notice;
+    expect(second?.target?.key).not.toBe(first?.target?.key);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    // The old decision's notice acked late settles nothing.
+    expect(await ack(s.id, cid, first?.target)).toBe(false);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+    await ack(s.id, cid, second?.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery?.state).toBe(
+      "delivered",
+    );
+  });
+
+  it("guests and outsiders get no delivery state", async () => {
+    const s = await setup({ visibility: "public" });
+    const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    await ack(s.id, cid, sentNotices()[0]?.notice.target);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeDefined();
+    const anon = await readAsk(s.id, null, cid);
+    expect(anon?.answer).toBeDefined();
+    expect(anon?.answerDelivery).toBeUndefined();
+  });
+
+  it("a person's own ask has no asking agent, so no delivery", async () => {
+    const s = await setup();
+    const { t, cid } = await askBy(s, who(owner));
+    bus.clear();
+    await answer(s.id, t.id, cid, owner, "wide");
+    expect(sentNotices()).toHaveLength(0);
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+  });
+
+  it("an ask with no decision reads without the field", async () => {
+    const s = await setup();
+    const { cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+    expect((await readAsk(s.id, owner, cid))?.answerDelivery).toBeUndefined();
+  });
+
+  it("no input sets it: an ask body with answerDelivery is refused or the field dropped", () => {
+    const r = AskInputSchema.safeParse({
+      question: "Which?",
+      options: OPTS,
+      answerDelivery: { state: "delivered", at: "2026-12-04T00:00:00.000Z" },
+    });
+    if (r.success) expect("answerDelivery" in (r.data as object)).toBe(false);
+  });
+});

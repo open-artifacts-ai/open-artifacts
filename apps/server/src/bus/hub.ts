@@ -4387,7 +4387,7 @@ function promotedText(old: string, artifactId: string): string {
 type AckTarget = {
   a: string;
   c: string;
-  k: "mention" | "asker" | "reply";
+  k: "mention" | "asker" | "reply" | "answer";
   key: string;
 };
 
@@ -4436,7 +4436,10 @@ function noticeAckOf(n: BusNotice): string | null {
   const t = n.target;
   if (
     !t ||
-    (t.kind !== "mention" && t.kind !== "asker" && t.kind !== "reply") ||
+    (t.kind !== "mention" &&
+      t.kind !== "asker" &&
+      t.kind !== "reply" &&
+      t.kind !== "answer") ||
     typeof t.key !== "string" ||
     t.key.length === 0 ||
     t.key.length > 256 ||

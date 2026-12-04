@@ -201,6 +201,8 @@ export type StoredComment = {
   mentions?: StoredTarget[];
   /** #2577: agents a direct ask (`ask.to`) was sent to, with their delivery state (comment_targets kind "asked"). Internal bookkeeping: never in `mentions`, never on the wire. */
   asked?: StoredTarget[];
+  /** #3797: the decision notice to the asking agent (comment_targets kind "answer"): `key` names the decision it tells, `at` is when the daemon acked it (only once delivered). Internal: the view shows it only for the current decision. */
+  answerNotice?: { key: string; state: string; at?: string };
   /** #2770: the people this comment @mentions, by user id (comment_targets kind "person"). */
   people?: string[];
   personLabels?: Record<string, string>;
@@ -631,7 +633,7 @@ function attachExtras(
   for (const r of sql.exec<TargetRow>(
     `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity
      from comment_targets g
-     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
+     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
     ids,
   )) {
     const c = byId.get(r.comment_id);
@@ -646,6 +648,14 @@ function attachExtras(
     }
     if (r.kind === "askedby") {
       if (r.owner) c.askedBy = { commentId: r.key, userId: r.owner };
+      continue;
+    }
+    if (r.kind === "answer") {
+      c.answerNotice = {
+        key: r.key,
+        state: r.state,
+        ...(r.state === "delivered" && r.name ? { at: r.name } : {}),
+      };
       continue;
     }
     if (r.kind === "away") {
@@ -1541,6 +1551,37 @@ export function refundThreadReplyCount(
   );
 }
 
+/**
+ * #3797: the decision notice to the asking agent, one row per ask comment.
+ * `key` names the decision (its time), so a late ack of an older decision's
+ * notice finds no row. Older rows go: the fact belongs to the current decision.
+ */
+export function recordAnswerNotice(
+  sql: SqlStorage,
+  commentId: string,
+  threadId: string,
+  key: string,
+  state: "queued" | "gone" | "delivered" = "queued",
+): void {
+  sql.exec(
+    "delete from comment_targets where comment_id = ? and kind = 'answer' and key != ?",
+    commentId,
+    key,
+  );
+  // The notice may have been acked before this runs: never undo a settled row.
+  sql.exec(
+    `insert into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
+     values (?, ?, 'answer', ?, ?, ?, null, null)
+     on conflict (comment_id, kind, key) do update set state = excluded.state, name = excluded.name
+     where comment_targets.state = 'queued'`,
+    commentId,
+    threadId,
+    key,
+    state === "delivered" ? new Date().toISOString() : "",
+    state,
+  );
+}
+
 /** Sets one mention's state. */
 export function setTargetState(
   sql: SqlStorage,
@@ -1587,10 +1628,22 @@ export function setTargetState(
 export function settleTarget(
   sql: SqlStorage,
   commentId: string,
-  kind: "mention" | "asker" | "reply",
+  kind: "mention" | "asker" | "reply" | "answer",
   key: string,
   state: "delivered" | "gone",
 ): boolean {
+  // #3797: the decision notice's row keeps the time of the ack in `name`.
+  if (kind === "answer")
+    return (
+      sql.exec(
+        "update comment_targets set state = ?, name = ? where comment_id = ? and kind = 'answer' and key = ? and (state = 'queued' or (? = 'delivered' and state = 'gone'))",
+        state,
+        state === "delivered" ? new Date().toISOString() : "",
+        commentId,
+        key,
+        state,
+      ).rowsWritten > 0
+    );
   // notifyAgent names a direct ask's ack kind "mention": it settles the ask
   // target of the same key too (a no-op when the comment has none).
   const asked = kind === "mention" ? "asked" : kind;
@@ -1623,7 +1676,7 @@ export function refundAskerIfAllGone(sql: SqlStorage, commentId: string): void {
   if (!c) return;
   const open = sql
     .exec(
-      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked') and state not in ('gone', 'withdrawn') limit 1",
+      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer') and state not in ('gone', 'withdrawn') limit 1",
       commentId,
     )
     .toArray();
