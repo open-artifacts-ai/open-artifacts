@@ -2,12 +2,18 @@
 // its address) links after an emailed code to that exact address.
 import { env } from "cloudflare:workers";
 import { AUTH, R, SIGN_IN_PAGE } from "@oa/shared";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { codesKey, emailKey } from "../src/auth/codes.js";
 import { authConfig } from "../src/auth/config.js";
+import {
+  isLinkOnlyProvider,
+  providerGeneration,
+  setProviderEnabled,
+} from "../src/auth/provider-sessions.js";
 import { readSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
+import { linkSetCookie } from "../src/routes/codes.js";
 import {
   admit,
   codeEligibility,
@@ -139,7 +145,14 @@ async function sealLink(e: Env, body: Record<string, unknown>) {
   const ct = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(ek) },
     key,
-    new TextEncoder().encode(JSON.stringify(body)),
+    new TextEncoder().encode(
+      JSON.stringify({
+        ...body,
+        ...(typeof body.p === "string" && isLinkOnlyProvider(body.p)
+          ? { generation: await providerGeneration(e, body.p) }
+          : {}),
+      }),
+    ),
   );
   const sealed = new Uint8Array(12 + ct.byteLength);
   sealed.set(iv);
@@ -159,6 +172,10 @@ async function sealLink(e: Env, body: Record<string, unknown>) {
 }
 
 describe("a weak first Google login links after a code (#2590 G2)", () => {
+  beforeEach(async () => {
+    for (const p of ["github", "microsoft", "apple"] as const)
+      await setProviderEnabled(env, p, true, { kind: "system", id: null });
+  });
   it("a weak share recipient: needs_code, a code, a guest row, then straight in", async () => {
     const { e, m } = install();
     const email = uniq("rcpt", "custom.example");
@@ -358,6 +375,66 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     }
   });
 
+  it.each(["github", "microsoft", "apple"] as const)(
+    "requires verified email to issue a %s link",
+    async (provider) => {
+      const { e, m } = install();
+      const context = { env: e } as Parameters<typeof linkSetCookie>[0];
+      const identity = {
+        provider,
+        email: uniq("unverified"),
+        emailVerified: false,
+        subject: "test-subject",
+        tenant: null,
+        name: null,
+      };
+      expect(await linkSetCookie(context, identity)).toBeNull();
+      expect(
+        await linkSetCookie(context, { ...identity, emailVerified: true }),
+      ).toContain("oa_glink=");
+      expect(m.sent).toHaveLength(0);
+    },
+  );
+
+  it("checks a member's directory tenant before storing a new provider link", async () => {
+    const { e, m } = install({ AUTH_DOMAINS: "allowed.example" });
+    const email = uniq("tenant", "outside.example");
+    const uid = await seedUser(email, "member", {
+      googleSub: crypto.randomUUID(),
+    });
+    await env.DB.prepare(
+      "update identities set directory_bound=1, tenant='old.example' where user_id=? and provider='google'",
+    )
+      .bind(uid)
+      .run();
+    const link = await sealLink(e, {
+      p: "github",
+      s: crypto.randomUUID(),
+      e: email,
+      n: null,
+      h: null,
+    });
+    const ip = "192.0.2.46";
+    const request = await post(e, AUTH.codeRequest, { link: true }, link, ip);
+    expect(request.status).toBe(202);
+    const response = await post(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(email) },
+      `${link}; ${cookieOf(request, /oa_code=/)}`,
+      ip,
+    );
+    expect(response.status).toBe(401);
+    expect(cookieOf(response, SESSION)).toBeUndefined();
+    expect(
+      (
+        await env.DB.prepare("select provider from identities where user_id=?")
+          .bind(uid)
+          .all()
+      ).results,
+    ).toEqual([{ provider: "google" }]);
+  });
+
   it("a Google-linked member adds GitHub by a code; Google stays linked (#3087)", async () => {
     const { e, m } = install();
     const email = uniq("two", "custom.example");
@@ -377,7 +454,7 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     const link = await sealLink(e, {
       s: gh.subject,
       e: email,
-      h: null,
+      h: "example.test",
       n: null,
       p: "github",
     });
@@ -385,6 +462,7 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     expect(req.status).toBe(202);
     const code = m.codeFor(email);
     expect(code).toBeTruthy();
+    expect(m.sent.at(-1)?.text).toContain("add GitHub as a sign-in method");
     const ok = await post(
       e,
       AUTH.codeVerify,
@@ -394,6 +472,7 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     expect(ok.status).toBe(200);
     const sess = await readSession(e, cookieOf(ok, SESSION)?.split("=")[1]);
     expect(sess).toMatchObject({ uid, p: "github" });
+    expect(sess?.h).toBeUndefined();
     const links = await env.DB.prepare(
       "select provider p, subject s from identities where user_id = ? order by provider",
     )
@@ -410,7 +489,7 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     });
     expect(
       await admit(e, authConfig(e), { ...gh, subject: `gh2-${email}` }),
-    ).toEqual({ ok: false, reason: "identity_conflict" });
+    ).toEqual({ ok: false, reason: "needs_code" });
     // #3184: ordinary mailbox sign-in remains available to this active member.
     expect(await codeEligibility(e, authConfig(e), email)).toEqual({
       kind: "member",

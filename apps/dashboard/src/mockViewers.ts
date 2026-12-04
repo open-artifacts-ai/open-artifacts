@@ -115,6 +115,14 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
         decider: maya,
         closed: true,
         answer: wordsAnswer(maya),
+        picks: [
+          {
+            by: priya,
+            at: at(30),
+            typed: true,
+            ownWords: { text: "Keep the monthly price." },
+          },
+        ],
       },
     ),
     // Asker's user, not the decider: your agent asked Sam.
@@ -126,6 +134,19 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       answer: optionAnswer(sam),
       picks: [],
     }),
+    build(
+      11,
+      "Asker decided in own words: monthly or yearly first?",
+      agent("Ada"),
+      {
+        to: [sam, me],
+        decider: sam,
+        role: "weigh",
+        closed: true,
+        answer: wordsAnswer(sam),
+        picks: [],
+      },
+    ),
     // Decider decided.
     build(5, "Decider decided: which hero image?", agent("Ada"), {
       to: [me, sam, priya],
@@ -141,7 +162,14 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
       role: "decide",
       closed: true,
       answer: { ...wordsAnswer(me), yes: true },
-      picks: [],
+      picks: [
+        {
+          by: priya,
+          at: at(30),
+          typed: true,
+          ownWords: { text: "Keep the monthly price." },
+        },
+      ],
     }),
     // Weigher decided in own words.
     build(
@@ -154,7 +182,14 @@ export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
         role: "weigh",
         closed: true,
         answer: wordsAnswer(maya),
-        picks: [],
+        picks: [
+          {
+            by: priya,
+            at: at(30),
+            typed: true,
+            ownWords: { text: "Keep the monthly price." },
+          },
+        ],
       },
     ),
     // Asker and decider are the same person: your agent asked you.

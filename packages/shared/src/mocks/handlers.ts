@@ -49,6 +49,7 @@ import {
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -86,6 +87,7 @@ import {
   OAuthClientPatchSchema,
   type Onboarding,
   OnboardingPatchSchema,
+  OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
   SearchQuerySchema,
@@ -139,8 +141,17 @@ export type MockOptions = {
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
   optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
+  picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentMatrix?: boolean;
+  /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
+  commentBarsAs?: string;
+  /** #3798: with `commentDeciders`, also seed the "everyone signs off: waiting" card. */
+  commentSignoffWaiting?: boolean;
+  commentSignoffViewers?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
@@ -177,6 +188,12 @@ export type MockOptions = {
    */
   bus?: boolean;
   awayName?: boolean;
+  /**
+   * #3829, with `bus`: every agent is linked, a live session also has its
+   * auto-name role, one session has exited (away, its auto-name role vacant),
+   * so the page chat's agent picker has gone sessions to leave out.
+   */
+  chatPicker?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -322,6 +339,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -431,6 +453,25 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
+  /**
+   * #3825: the caller may write in the page's chat. Mirrors the server's
+   * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
+   * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
+   * "viewer" share is refused unless the page also gives them inherited access:
+   * a role in the page's shared space (spaceRank > 0), a public page, or a team
+   * page for a team member (guests are refused above).
+   */
+  const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
+      return false;
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      a.visibility === "team"
+    );
+  };
+
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)
     opts.events.currentVersion = (id) =>
@@ -461,6 +502,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
@@ -554,6 +599,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : {}),
       }))
     : [];
+  if (opts.bus && opts.chatPicker) {
+    const base = busAgents[0];
+    if (base) {
+      const session = (id: string, name: string, state: BusAgent["state"]) => ({
+        ...base,
+        id,
+        name,
+        state,
+        status: undefined,
+        statusLabel: undefined,
+        statusAt: undefined,
+      });
+      busAgents = [
+        ...busAgents,
+        session("BaP1nPqRsTu4vWxY", "M2PW Chat 3810", "live"),
+        session("BaP2nPqRsTu4vWxY", "M2PW Old 3810", "away"),
+      ].map((a) => ({ ...a, linked: true }));
+      const auto = (agent: BusAgent, gone: boolean): BusRole => ({
+        id: `Br${agent.id.slice(2)}`,
+        namespace: agent.namespace,
+        name: agent.name,
+        agentId: agent.id,
+        holderName: agent.name,
+        autoName: true,
+        vacant: gone,
+        ...(gone ? { awayHolder: true as const } : {}),
+        setAt: agent.updatedAt,
+      });
+      busRoles = [
+        ...busRoles,
+        ...busAgents
+          .filter((a) => a.id.startsWith("BaP"))
+          .map((a) => auto(a, a.state === "away")),
+      ];
+    }
+  }
   if (opts.awayName && busRoles[0]) {
     const role = busRoles[0];
     busRoles[0] = {
@@ -816,6 +897,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
           : a.owner.id === owner || a.owner.email === owner)) &&
+      (!q.get("owners") || q.get("owners")?.split(",").includes(a.owner.id)) &&
+      (!q.get("updatedSince") ||
+        Date.parse(a.updatedAt) >= Date.parse(q.get("updatedSince") ?? "")) &&
+      (!q.get("updatedBefore") ||
+        Date.parse(a.updatedAt) < Date.parse(q.get("updatedBefore") ?? "")) &&
+      (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
       (!needle ||
@@ -930,7 +1017,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
+    seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedMatrix: opts.commentMatrix,
+    seedBarsAs: opts.commentBarsAs,
+    seedSignoffWaiting: opts.commentSignoffWaiting,
+    seedSignoffViewers: opts.commentSignoffViewers,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
     passkeyMode: opts.commentPasskey,
@@ -1331,9 +1424,23 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }),
     http.get(
       A,
-      withArt((a, { request }) =>
-        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
-      ),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        return HttpResponse.json({
+          ...out,
+          ...(isAnon(request)
+            ? {}
+            : { can: { ...can, chat: mayChat(a, request) } }),
+          chat: chatOn(a),
+        });
+      }),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1424,12 +1531,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat/pictures`,
       withArt((a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const pictureId = newId();
         chatPhotos.set(pictureId, { page: a.id });
         return HttpResponse.json(
@@ -1477,12 +1579,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat`,
       withArt(async (a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const r = await body(ctx.request, ChatPostBodySchema);
         if (r.error) return r.error;
         const text = r.data.text.trim();
@@ -1520,6 +1617,26 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           inReplyTo: null,
           done: false,
           suggestedByPage: r.data.text === r.data.suggested,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
+    // Mock only (#3821): a stand-in for the page's agent calling post_chat, so
+    // a spec can have an agent reply arrive while a person has Chat open.
+    http.post(
+      `${A}/chat/__mock-agent`,
+      withArt(async (a, ctx) => {
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const message: ChatMessage = {
+          id: newId(),
+          text: r.data.text,
+          author: { kind: "agent", id: "mock-agent", name: "manager" },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: true,
+          suggestedByPage: false,
         };
         chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
         return HttpResponse.json(message, { status: 201 });
@@ -1922,6 +2039,40 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     }),
     http.put("*/api/v1/uploads/:uploadId", () => noContent()),
+    http.get(`*${R.searchOwners}`, ({ request }) => {
+      if (isAnon(request))
+        return err("unauthorized", "Authentication required");
+      const parsed = OwnerCandidateQuerySchema.safeParse(
+        params(new URL(request.url).searchParams),
+      );
+      if (!parsed.success) return badRequest("Invalid owner query");
+      const needle = (parsed.data.q ?? "").replace(/^@/, "").toLowerCase();
+      const selected = parsed.data.owners?.split(",");
+      const visible = new Map(
+        artifacts
+          .filter((a) => !h?.hidden(a.id) && !a.deletedAt && !a.archived)
+          .map((a) => [a.owner.id, a.owner]),
+      );
+      const items = [...visible.values()]
+        .map((o) => ({
+          id: o.id,
+          name: o.name ?? "Member",
+          handle: members.find((m) => m.id === o.id)?.handle ?? null,
+        }))
+        .filter(
+          (o) =>
+            (!selected || selected.includes(o.id)) &&
+            (o.name.toLowerCase().includes(needle) ||
+              o.handle?.startsWith(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.id === me.user.id) - Number(a.id === me.user.id) ||
+            a.name.localeCompare(b.name),
+        )
+        .slice(0, 16);
+      return HttpResponse.json({ items });
+    }),
     http.get("*/api/v1/search", ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
@@ -1945,12 +2096,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             !h?.hidden(a.id) &&
             (!inSpace || inSpace(a.space)) &&
             (!inScope || inScope(a.space)) &&
-            matches(a, criteria) &&
-            (!filters.madeByAgent || !!a.lastAgent) &&
-            (!filters.updatedSince ||
-              Date.parse(a.updatedAt) >= Date.parse(filters.updatedSince)) &&
-            (!filters.updatedBefore ||
-              Date.parse(a.updatedAt) < Date.parse(filters.updatedBefore)),
+            matches(a, criteria),
         )
         .map((a) => ({
           ...withShareCount(a, request),
@@ -1996,14 +2142,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
       return noContent();

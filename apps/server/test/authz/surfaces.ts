@@ -1660,6 +1660,11 @@ export const SURFACES: readonly Surface[] = [
     "publish",
     tool("remove_ask_slot", (id) => ({ id, key: "probe-none" })),
   ),
+  mcp(
+    "list_user_decisions",
+    "reach",
+    tool("list_user_decisions", (artifactId) => ({ artifactId })),
+  ),
   // Not artifact-scoped (the caller's publishable spaces).
   mcp(
     "list_spaces",
@@ -2098,13 +2103,8 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
-  // Refuse: the caller themself (the owner can't be removed, 400; an admin
-  // is the owner's to manage, 403 owner_only).
+  // An owner can leave. Exercise deletion only on a per-cell throwaway.
   "DELETE /api/v1/members/:id": {
-    refuse: {
-      req: async (c) => ({ path: `${MEMBERS}/${await c.self()}` }),
-      allow: code("owner_only", "bad_request"),
-    },
     real: {
       needs: ["memberId"],
       req: (r) => ({ path: `${MEMBERS}/${r.memberId}` }),
@@ -2152,7 +2152,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   // Refuse would be the caller themself, but the owner's own link is never
   // resettable (404, like no access): real only.
-  "DELETE /api/v1/members/:id/identities/google": {
+  "DELETE /api/v1/members/:id/identities/:provider": {
     real: {
       needs: ["linkedId"],
       req: (r) => ({ path: `${MEMBERS}/${r.linkedId}/identities/google` }),
@@ -2897,6 +2897,8 @@ function orgProbe(
     if (!w) throw new Unexpected(`${route}: no ORG_WRITES entry`);
     if (!cred.cookie && cred.token && !cred.bearerWrites)
       throw new Unexpected("this write probe needs a session cookie");
+    if (!t.real && route === "DELETE /api/v1/members/:id")
+      throw new Unexpected(`${route}: requires a throwaway member`);
     const c: Ctx = { t, self: () => selfId(io, base, cred) };
     let req: Req;
     let allow: (r: Answer) => boolean;
@@ -2934,6 +2936,7 @@ const HOSTED_ONLY = { hostedOnly: true } as const;
 const MANAGER = { user: true, space: "manager" } as const;
 const ADMIN = { user: true, space: "admin" } as const;
 const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
+  ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],
   ["GET /api/v1/me/inbox", U, [200]],
@@ -2963,7 +2966,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // 409 member_active is past the guard: redline's target is an active member.
   ["GET /api/v1/members/:id/transfer", org("transfer.departed"), [200, 409]],
   ["POST /api/v1/members/:id/transfer", org("transfer.departed")],
-  ["DELETE /api/v1/members/:id/identities/google", org("members.manage")],
+  ["DELETE /api/v1/members/:id/identities/:provider", org("members.manage")],
   ["PUT /api/v1/members/:id/restricted", org("restricted.member")],
   ["DELETE /api/v1/members/:id/restricted", org("restricted.member")],
   ["GET /api/v1/settings", org("settings.read"), [200]],

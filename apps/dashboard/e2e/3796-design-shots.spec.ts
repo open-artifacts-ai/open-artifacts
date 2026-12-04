@@ -39,7 +39,7 @@ for (const w of [1280, 390]) {
       await shot(card, `product-weighing-before-${w}-${theme}`);
       // After weighing in: still none, not even greyed.
       await card
-        .getByRole("button", { name: /B: two columns/ })
+        .getByRole("button", { name: /B\s*two columns/ })
         .first()
         .click();
       await expect(card.getByText("Your view is in")).toBeVisible();

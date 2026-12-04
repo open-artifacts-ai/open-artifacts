@@ -1,3 +1,7 @@
+import { isSendingAnswer, myPickOf, needsMe } from "./askState";
+
+export { isSendingAnswer, needsMe } from "./askState";
+
 import type {
   ArtifactAgent,
   CommentAuthor,
@@ -9,7 +13,11 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import { ASK_PASS_REASON_MAX, viewerPath } from "@oa/shared";
+import {
+  ASK_PASS_REASON_MAX,
+  PRESENCE_PALETTE_SIZE,
+  viewerPath,
+} from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
@@ -33,8 +41,8 @@ import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
-import { exactDate, versionDate } from "../versionDate";
-import { AuthorFace, AuthorSub, PartyFace } from "./AuthorFace";
+import { clockTime, exactDate, versionDate } from "../versionDate";
+import { AuthorFace, AuthorSub, initials, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
 import { lastWasTouch, useInputKind } from "./inputKind";
 import { Markdown, MarkdownInline } from "./Markdown";
@@ -56,6 +64,8 @@ const MUTED = "text-muted-foreground";
 
 /** What the composer sends beyond the text. */
 export type Extras = {
+  personAsk?: import("@oa/shared").PersonAsk;
+  recordDecision?: true;
   mentions: KeyRef[];
   /** The people @mentioned, by user id. */
   people?: string[];
@@ -66,20 +76,15 @@ export type Extras = {
 };
 
 export const extrasBody = (x: Extras) => ({
+  ...(x.personAsk ? { personAsk: x.personAsk } : {}),
+  ...(x.recordDecision ? { recordDecision: true as const } : {}),
   ...(x.mentions.length ? { mentions: x.mentions } : {}),
   ...(x.people?.length ? { people: x.people } : {}),
   ...(x.sharePeople ? { sharePeople: x.sharePeople } : {}),
   ...(x.pictures?.length ? { pictures: x.pictures } : {}),
 });
 
-/** An answer that is only the pick on its way (the optimistic one), not yet the server's record. */
-export const isSendingAnswer = (a: object | undefined) =>
-  !!a && (a as { sending?: boolean }).sending === true;
-
 type AskT = NonNullable<CommentT["ask"]>;
-
-/** #2381: the viewer's own current pick on an ask, if they have weighed in. */
-const myPickOf = (ask: AskT) => ask.picks?.find((p) => p.by.me);
 
 export function SignoffSummary({ ask }: { ask: AskT }) {
   const picks = ask.picks ?? [];
@@ -113,17 +118,161 @@ export function SignoffSummary({ ask }: { ask: AskT }) {
   );
 }
 
-/** An ask that still waits for the viewer: their decision, or (weighing in) their view. */
-export const needsMe = (ask: AskT): boolean => {
-  // A withdrawn or replaced card waits for no one (#2511).
-  if (ask.withdrawn || ask.replacedBy) return false;
-  if (ask.shape) return !!ask.canSignOff && !myPickOf(ask);
-  if (ask.role === "decide") return !ask.answer || isSendingAnswer(ask.answer);
-  if (ask.role === "weigh") return !myPickOf(ask) && !ask.answer;
+const COUNT_WORD = [
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+];
+
+/** Design 72J9, "2 Shapes": the small mono tag at the right of a header or a person's row. */
+function SignoffTag({
+  tone,
+  children,
+}: {
+  tone: "ok" | "warn" | "quiet";
+  children: ReactNode;
+}) {
   return (
-    (!ask.answer || isSendingAnswer(ask.answer)) && ask.to.some((a) => a.me)
+    <span
+      data-signoff-tag=""
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] leading-normal font-medium ${
+        tone === "ok"
+          ? "bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]"
+          : tone === "warn"
+            ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
+            : "bg-[var(--oa-chrome)] text-muted-foreground"
+      }`}
+    >
+      {children}
+    </span>
   );
-};
+}
+
+/**
+ * #3798, mock 72J9 ".av": a sign-off row's face is a 22px filled round avatar
+ * with one white letter, coloured from the presence palette, stable per person.
+ * An agent keeps its tile.
+ */
+function SignoffFace({ a }: { a: CommentAuthor }) {
+  if (a.kind === "agent") return <AuthorFace a={a} />;
+  const key = String(a.id ?? a.name);
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      style={{
+        backgroundColor: `var(--oa-presence-${h % PRESENCE_PALETTE_SIZE})`,
+      }}
+      className="flex size-[22px] shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white"
+    >
+      {Array.from(a.name.trim())[0]?.toUpperCase() ?? "?"}
+    </span>
+  );
+}
+
+/** Design 72J9, "2 Shapes", "Everyone signs off": the header, one row per person, and a split's "Not decided" line. */
+export function SignoffRows({
+  ask,
+  reask,
+}: {
+  ask: AskT;
+  /** The asker's way out of a split: "Close and ask one person". */
+  reask?: ReactNode;
+}) {
+  const picks = ask.picks ?? [];
+  const n = ask.to.length;
+  const ready = picks.filter((p) => p.optionId === "ready").length;
+  const split = ask.signoffState === "split";
+  const word = n === 2 ? "Both" : `All ${COUNT_WORD[n] ?? n}`;
+  const names = ask.to
+    .filter(
+      (person) =>
+        picks.find((p) => p.by.id === person.id)?.optionId === "not_yet",
+    )
+    .map((person) => person.name);
+  const pending = ask.to
+    .filter((person) => !picks.some((p) => p.by.id === person.id))
+    .map((person) => person.name);
+  const list = (xs: string[]) =>
+    xs.length > 1
+      ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`
+      : (xs[0] ?? "");
+  // v13's sentence when every other signer is Ready; otherwise it also names
+  // each signer who has not answered, since the split is not decided until
+  // they sign too.
+  const who =
+    pending.length === 0
+      ? `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready`
+      : `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready and ${list(pending)} ${pending.length > 1 ? "sign" : "signs"} off`;
+  return (
+    <div className="flex flex-col" data-signoff="">
+      <div
+        data-signoff-head=""
+        className={`mb-[10px] flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
+      >
+        <span className="inline-flex items-center gap-[5px]">
+          <b className="font-semibold text-foreground">{word}</b> sign off
+        </span>
+        <SignoffTag tone={split ? "warn" : "quiet"}>
+          {split ? "Split" : `${ready} of ${n}`}
+        </SignoffTag>
+      </div>
+      <ul className="m-0 list-none p-0">
+        {ask.to.map((person) => {
+          const pick = picks.find((p) => p.by.id === person.id);
+          return (
+            <li
+              key={person.id}
+              data-signoff-row=""
+              className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
+            >
+              <SignoffFace a={person} />
+              <span className="min-w-0 flex-1 break-words">
+                {person.name}
+                {person.me ? " (you)" : ""}
+                {pick?.optionId === "not_yet" && pick.reason && (
+                  <small
+                    data-signoff-reason=""
+                    className="block text-[12.5px] text-muted-foreground"
+                  >
+                    "{pick.reason}"
+                  </small>
+                )}
+              </span>
+              {pick?.optionId === "ready" ? (
+                <SignoffTag tone="ok">✓ Ready</SignoffTag>
+              ) : pick?.optionId === "not_yet" ? (
+                <SignoffTag tone="warn">Not yet</SignoffTag>
+              ) : (
+                // Every signer without a pick is still Waiting, split or not.
+                <SignoffTag tone="quiet">Waiting</SignoffTag>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {split && names.length > 0 && (
+        <div
+          data-signoff-undecided=""
+          className={`mt-[10px] flex flex-wrap items-center gap-2 ${TXT} text-[var(--oa-text-2)]`}
+        >
+          <span>Not decided. It's decided when {who}.</span>
+          {reask}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** A risky ask: any option with an `action`. It is only answered in the pane. A passkey is never asked for (#2864). */
 export const isRiskyAsk = (ask: AskT): boolean =>
@@ -207,6 +356,29 @@ export const factProblemLine = (
 export const HELD_AFTER_MS = 30_000;
 
 /** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
+/**
+ * #3801: how the chosen-decider line names the asker's own agent. The card
+ * header names an agent by its `name` (the server's agentFace: the bus name,
+ * the client's own name, or "Agent" when nothing is known), so this uses the
+ * same name; a known product ("Claude Code", "Codex") wins so the line reads
+ * "Your Claude" or "Your Codex" like the mock.
+ */
+function ownAgentLabel(a: {
+  name?: string;
+  product?: string;
+  appKind?: string;
+}): string {
+  const product = (a.product ?? a.appKind ?? "").trim();
+  if (product)
+    return /^claude/i.test(product)
+      ? "Claude"
+      : (product.split(/\s+/)[0] ?? "");
+  const name = (a.name ?? "").trim().replace(/^your\s+/i, "");
+  if (/\bclaude\b/i.test(name)) return "Claude";
+  // The header's neutral name is "Agent"; the line reads "Your agent".
+  return !name || /^agent$/i.test(name) ? "agent" : name;
+}
+
 function busyDuration(
   busySince?: string,
   now = Date.now(),
@@ -768,7 +940,9 @@ export function AskHeader({ c }: { c: CommentT }) {
       <AuthorFace a={c.author} />
       <div className="flex min-w-0 flex-col self-center">
         <p className={`m-0 min-w-0 ${TXT} ${MUTED}`} data-ask-from="">
-          <b className="text-foreground">{c.author.name}</b> asks{who}
+          <b className="text-foreground">{c.author.name}</b>{" "}
+          {ask.answer && !isSendingAnswer(ask.answer) ? "asked" : "asks"}
+          {who}
           <span title={exactDate(c.createdAt)}>
             {" "}
             · {versionDate(c.createdAt)}
@@ -856,71 +1030,205 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
 }
 
 /**
- * #2381: who weighed in on an option, as names (3 people or fewer) or a bar and
- * a count (4 or more), and the decider's tick on the chosen one. No vote total.
+ * The mock's face under a bar (72J9 .av.sm): a solid colored circle, one white initial. Agents keep their tile.
+ * The mock fixes a colour per person (Maya purple, Sam teal, Priya orange, Lee green) and draws a guest grey.
+ */
+const OPTION_FACE_COLORS = ["#7a4bd1", "#0f7c86", "#c2512e", "#4a6a1f"];
+const OPTION_FACE_GUEST = "#6b7280";
+const OPTION_FACE_BY_NAME: Record<string, string> = {
+  maya: OPTION_FACE_COLORS[0],
+  sam: OPTION_FACE_COLORS[1],
+  priya: OPTION_FACE_COLORS[2],
+  lee: OPTION_FACE_COLORS[3],
+};
+function optionFaceColor(a: CommentAuthor, guest: boolean): string {
+  if (guest) return OPTION_FACE_GUEST;
+  const named =
+    OPTION_FACE_BY_NAME[(a.name.trim().split(/\s+/)[0] ?? "").toLowerCase()];
+  if (named) return named;
+  const key = a.id ?? a.name;
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return OPTION_FACE_COLORS[h % 4] as string;
+}
+function OptionFace({ a, guest }: { a: CommentAuthor; guest: boolean }) {
+  if (a.kind === "agent") return <AuthorFace a={a} small />;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      title={a.handle ? `${a.name} @${a.handle}` : undefined}
+      style={{ backgroundColor: optionFaceColor(a, guest) }}
+      className="grid size-[18px] shrink-0 place-items-center rounded-full text-[9px] font-semibold leading-none text-white"
+    >
+      {Array.from(initials(a.name))[0]}
+    </span>
+  );
+}
+
+/**
+ * #2381: the bar and count under an option (4 people or more). No vote total. Up to 3 weigh-ins are named
+ * inside the option's own box (OptionWeighIns), not here.
  */
 function OptionViews({
   views,
   total,
   bars,
-  decided,
 }: {
   views: NonNullable<AskT["picks"]>;
   total: number;
   bars: boolean;
-  decided: string | null;
 }) {
-  if (views.length === 0 && !decided && !bars) return null;
+  if (!bars) return null;
   return (
     <div
       data-option-views=""
       className={`flex flex-col gap-0.5 px-2 pt-0.5 ${TXT} ${MUTED}`}
     >
-      {decided && (
-        <span className="font-medium text-[var(--oa-success-fg)]">
-          ✓ {decided} decided
-        </span>
-      )}
       {bars ? (
-        <span className="flex items-center gap-2" data-option-bar="">
-          <span
-            aria-hidden="true"
-            className="h-1.5 rounded bg-[var(--oa-accent)]"
-            style={{
-              width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
-              opacity: views.length ? 1 : 0.25,
-            }}
-          />
-          <span className="font-medium text-foreground">{views.length}</span>
-        </span>
-      ) : (
-        views.map((p, i) => (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
-            key={`${p.by.id ?? p.by.name}-${i}`}
-            data-view-by={p.by.id ?? p.by.name}
-            className="inline-flex items-center gap-1"
-          >
-            <FaceStack
-              faces={[
-                {
-                  key: String(p.by.id ?? p.by.name),
-                  round: p.by.kind !== "agent",
-                  el: <AuthorFace a={p.by} small />,
-                },
-              ]}
+        <>
+          <span className="flex items-center gap-2" data-option-bar="">
+            <span
+              aria-hidden="true"
+              data-option-meter=""
+              className="h-1.5 rounded bg-[var(--oa-accent)]"
+              style={{
+                width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
+                opacity: views.length ? 1 : 0.25,
+              }}
             />
-            {p.by.me ? "You" : p.by.name}
-            {p.guest ? " (guest)" : ""} weighed in
-            {textOf(p) && (
-              <q data-own-words-text="" className="whitespace-pre-wrap">
-                {textOf(p)}
-              </q>
-            )}
+            <span className="font-medium text-foreground">{views.length}</span>
           </span>
-        ))
-      )}
+          {views.length > 0 && (
+            // 3800: the mock's faces row: 18px faces, 4px apart, 6px below the PAINTED bar. The bar is
+            // centred in a row as tall as one line (1lh), and the column gap is 2px, so pull the row up by the rest.
+            <span
+              data-option-faces=""
+              className="mt-[calc(6px-(1lh-6px)/2-2px)] flex flex-wrap items-center gap-1 [&>*]:size-[18px] [&>*]:text-[9px]"
+            >
+              <span className="sr-only">
+                Picked by{" "}
+                {views
+                  .map((p) => `${p.by.name}${p.guest ? " (guest)" : ""}`)
+                  .join(", ")}
+              </span>
+              {views.map((p, i) => (
+                <OptionFace
+                  // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+                  key={`${p.by.id ?? p.by.name}-${i}`}
+                  a={p.by}
+                  guest={!!p.guest}
+                />
+              ))}
+            </span>
+          )}
+        </>
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * #3794, mock 72J9 ".av.sm": a weigh-in face is an 18px filled round avatar
+ * with one white letter. People have no colour of their own, so it comes from
+ * the presence palette, stable per person. An agent keeps its tile.
+ */
+function WeighFace({ a }: { a: CommentAuthor }) {
+  if (a.kind === "agent") {
+    return (
+      <FaceStack
+        faces={[
+          {
+            key: String(a.id ?? a.name),
+            round: false,
+            el: <AuthorFace a={a} small />,
+          },
+        ]}
+      />
+    );
+  }
+  const key = String(a.id ?? a.name);
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      style={{
+        backgroundColor: `var(--oa-presence-${h % PRESENCE_PALETTE_SIZE})`,
+      }}
+      className="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-semibold text-white"
+    >
+      {Array.from(a.name.trim())[0]?.toUpperCase() ?? "?"}
+    </span>
+  );
+}
+
+/**
+ * #3794, mock 72J9 "1 Decider" (".faces"): who weighed in on an option, as one
+ * flex row inside that option's box: every face first, then the names joined
+ * by ", ". Once it is decided the text ends " weighed in". Four or more people
+ * draw bars instead.
+ */
+function OptionWeighIns({
+  views,
+  decided,
+}: {
+  views: NonNullable<AskT["picks"]>;
+  decided: boolean;
+}) {
+  if (views.length === 0) return null;
+  const name = (p: (typeof views)[number]) =>
+    `${p.by.me ? "You" : p.by.name}${p.guest ? " (guest)" : ""}`;
+  // The mock draws only ordinary picks. A weigh-in in own words keeps its
+  // author with the typed response, one row each, as it shipped before.
+  const plain = views.filter((p) => !textOf(p));
+  const typed = views.filter((p) => textOf(p));
+  return (
+    <>
+      {plain.length > 0 && (
+        <span
+          data-weigh-ins=""
+          data-faces={plain.length}
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+        >
+          {plain.map((p, i) => (
+            <span
+              // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+              key={`${p.by.id ?? p.by.name}-${i}`}
+              data-view-by={p.by.id ?? p.by.name}
+              className="flex"
+            >
+              <WeighFace a={p.by} />
+            </span>
+          ))}
+          <span data-weigh-names="">
+            {plain.map(name).join(", ")}
+            {decided ? " weighed in" : ""}
+          </span>
+        </span>
+      )}
+      {typed.map((p, i) => (
+        <span
+          // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+          key={`${p.by.id ?? p.by.name}-${i}`}
+          data-weigh-ins=""
+          data-own-words-row=""
+          data-faces={1}
+          data-view-by={p.by.id ?? p.by.name}
+          className={`mt-1.5 flex items-center gap-1 text-[12.5px] font-normal ${MUTED}`}
+        >
+          <WeighFace a={p.by} />
+          <span data-weigh-names="">
+            {name(p)}
+            {decided ? " weighed in" : ""}
+          </span>
+          <q data-own-words-text="" className="whitespace-pre-wrap">
+            {textOf(p)}
+          </q>
+        </span>
+      ))}
+    </>
   );
 }
 
@@ -942,6 +1250,18 @@ function Fold({
       </summary>
       <div className="mt-1">{children}</div>
     </details>
+  );
+}
+
+/** #3794, mock 72J9 ".tag.ok": the "✓ Maya decided" tag beside the chosen option's title. Same markup as #3797. */
+function DecidedTag({ by }: { by: string }) {
+  return (
+    <span
+      data-decided-tag=""
+      className="shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] leading-snug font-medium text-[var(--oa-success-fg)]"
+    >
+      ✓ {by} decided
+    </span>
   );
 }
 
@@ -967,13 +1287,17 @@ function ReaskSplit({
   );
   if (!open)
     return (
-      <Button size="xs" variant="link" onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[length:var(--oa-text-sm)] text-[var(--oa-accent-fg)] underline"
+        onClick={() => setOpen(true)}
+      >
         Close and ask one person
-      </Button>
+      </button>
     );
   return (
     <form
-      className="grid gap-1"
+      className="grid w-full gap-1"
       onSubmit={(e) => {
         e.preventDefault();
         if (decider) reask.mutate({ thread, comment, decider });
@@ -1165,7 +1489,6 @@ export function AskBlock({
   thread,
   c,
   next,
-  reply,
   guest = false,
   outsider = false,
   body,
@@ -1188,8 +1511,6 @@ export function AskBlock({
   c: CommentT;
   /** Jump to the next unanswered ask, when there is one. */
   next?: () => void;
-  /** Open this thread's reply composer, when the viewer may comment. */
-  reply?: () => void;
   /** #2511: jump to and open the thread of the card that replaced this one (a withdrawn card's link). */
   openCard?: (commentId: string) => void;
 }) {
@@ -1201,7 +1522,6 @@ export function AskBlock({
   const answer = plain;
   const [err, setErr] = useState<unknown>(null);
   const errCtx = useCommentErrorCtx();
-  const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
   const [showUnpicked, setShowUnpicked] = useState(false);
   // the own-words box under "Something else".
@@ -1311,16 +1631,24 @@ export function AskBlock({
           <Markdown body={ask.question} />
         </div>
         {body && <AskContext c={c} body={body} />}
-        <SignoffSummary ask={ask} />
-        {ask.canReask && (
-          <ReaskSplit
-            artifactId={artifactId}
-            thread={thread.id}
-            comment={c.id}
+        {ask.signoffState === "ready" ? (
+          <SignoffSummary ask={ask} />
+        ) : (
+          <SignoffRows
+            ask={ask}
+            reask={
+              ask.canReask && (
+                <ReaskSplit
+                  artifactId={artifactId}
+                  thread={thread.id}
+                  comment={c.id}
+                />
+              )
+            }
           />
         )}
         {ask.canSignOff && (
-          <div className="flex flex-col gap-2">
+          <div className="mt-0.5 flex flex-col gap-2" data-signoff-actions="">
             <div className="flex gap-2">
               <Button
                 size="sm"
@@ -1398,7 +1726,14 @@ export function AskBlock({
           </div>
         )}
         {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
-        <small>Sign-off records readiness. Actions need a separate ask.</small>
+        {ask.signoffState !== "split" && (
+          <p
+            data-signoff-footnote=""
+            className={`m-0 mt-0.5 text-[13px] ${MUTED}`}
+          >
+            Sign-off records readiness. Actions need a separate ask.
+          </p>
+        )}
       </section>
     );
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
@@ -1427,7 +1762,9 @@ export function AskBlock({
     !isRiskyAsk(ask) &&
     (!ask.answer || isSendingAnswer(ask.answer) || changing);
   const options =
-    offerOwn || textOf(ask.answer) !== undefined
+    offerOwn ||
+    textOf(ask.answer) !== undefined ||
+    (ask.picks ?? []).some((p) => textOf(p))
       ? optionsWithOwn(ask)
       : ask.options;
   const pickedIdx = options.findIndex((o) => o.id === picked);
@@ -1445,14 +1782,36 @@ export function AskBlock({
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
-  const deciderLine =
+  const deciderLine0 =
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
       : null;
+  // #3801: who named the decider, shown only when someone other than the
+  // asker's own user was chosen (the server sets chosenBy only then).
+  const chosenBy = ask.chosenBy;
+  const chosenWho = chosenBy
+    ? chosenBy.me
+      ? chosenBy.kind === "agent"
+        ? `Your ${ownAgentLabel(chosenBy)}`
+        : "You"
+      : chosenBy.name
+    : "";
+  const viewerDecides = !!decider?.me || ask.role === "decide";
+  const chosenLine =
+    chosenBy && decider && !risky && (deciderLine0 || viewerDecides)
+      ? chosenWho
+      : null;
+  // One who-decides line: the chosen line replaces the plain one (the mock).
+  const deciderLine = chosenLine ? null : deciderLine0;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
+  // With the chosen line the viewer is named in the weigh-in span, as in the
+  // mock ("You and Priya weigh in"); without it the deciderLine says so.
   const weighers = ask.to
     .filter(
-      (p) => p.kind !== "agent" && p.id !== decider?.id && !(weighing && p.me),
+      (p) =>
+        p.kind !== "agent" &&
+        p.id !== decider?.id &&
+        !(weighing && p.me && !chosenLine),
     )
     .sort((x, y) => Number(y.me) - Number(x.me));
   const names = weighers.map((p) => (p.me ? "You" : p.name));
@@ -1480,6 +1839,32 @@ export function AskBlock({
     !isSendingAnswer(ask.answer) &&
     !answer.isPending &&
     !changing;
+  // A team ask keeps its options, weigh-ins inside, above the green box (the mock's Try it); a personal ask folds them.
+  const teamOwn = ownDecided && views.some((p) => optionIdOf(p) !== ownId);
+  const ownBox =
+    ownDecided && ask.answer ? (
+      <div
+        data-own-decided=""
+        className={`flex flex-col gap-0.5 rounded-md bg-[var(--oa-success-soft)] p-2 ring-2 ring-[var(--oa-success-fg)] ${TXT}`}
+      >
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span
+            data-own-words-text=""
+            className="font-semibold break-words whitespace-pre-wrap"
+          >
+            {answerWords}
+          </span>
+          <DecidedTag by={actor(ask.answer.by, "You")} />
+        </span>
+        <span className={MUTED}>
+          {startingOption
+            ? `Started from: ${startingOption.label}`
+            : ask.answer.by.me
+              ? "Your own words, not one of the options."
+              : `${ask.answer.by.name}'s own words, not one of the options.`}
+        </span>
+      </div>
+    ) : null;
   const sendOwn = () => {
     const words = ownText.trim();
     if (!words) return;
@@ -1505,66 +1890,123 @@ export function AskBlock({
     !risky &&
     !ask.confirm &&
     ask.options.some((o) => o.picture);
-  const decided = ask.closed && decisionOpt && !picturedDecision;
-  const line = decided && (
+  // #3797: a decided ask stays a card: no summary bar, no "weigh in" prompt, no "Something else" row.
+  // A pictured decision (#3804) keeps its own card and footer.
+  const decided =
+    !!decisionOpt &&
+    !!ask.answer &&
+    !isSendingAnswer(ask.answer) &&
+    !answer.isPending &&
+    !changing &&
+    !picturedDecision;
+  // The decided footer carries Change and Add to your answer inline for the decider (#3797).
+  const inFoot = decided && !!ask.decider && !risky;
+  // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
+  const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
+  // The "Not picked" line names the asked options; the own-words row is an affordance, not one of them.
+  const notPicked = options.flatMap((o) =>
+    o.id === decisionOpt?.id || o.id === ownId
+      ? []
+      : [`${letters ? `${letter(options.indexOf(o))} ` : ""}${o.label}`],
+  );
+  // Weigh-ins in own words keep their author and quote beside the written decision (#3796 review).
+  const ownWeighIns = ownDecided && (
+    <OptionWeighIns
+      views={views.filter((p) => optionIdOf(p) === ownId && textOf(p))}
+      decided
+    />
+  );
+  const addBlock = (
     <>
-      <button
-        type="button"
-        data-ask-decided=""
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className={`flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-[var(--oa-success-soft)] px-2 py-1 text-left font-medium text-[var(--oa-success-fg)] ${TXT}`}
-      >
-        <span className="min-w-0 flex-1 break-words">
-          {!open &&
-            (ask.question.trimEnd().endsWith("?")
-              ? `${ask.question} `
-              : `${ask.question}: `)}
-          {answerWords
-            ? `"${answerWords}"`
-            : `${letters && decisionIdx < ask.options.length ? `${letter(decisionIdx)}, ` : ""}${decisionOpt.label}`}{" "}
-          · {ask.answer ? actor(ask.answer.by, "you") : ""},{" "}
-          {versionDate(ask.answer?.at ?? "")}
-        </span>
-        <span className="shrink-0 font-semibold">
-          {open ? "Hide" : "Show"}{" "}
-          <span aria-hidden="true">{open ? "▴" : "▾"}</span>
-        </span>
-      </button>
-      {reply && (
-        <Button
-          size="xs"
-          variant="link"
-          className="h-auto self-start p-0"
-          onClick={reply}
-        >
-          Reply to ask for a change
-        </Button>
-      )}
+      {ask.canAddToAnswer &&
+        ask.answer &&
+        locked &&
+        remaining > 0 &&
+        (addendum && addendum.at === ask.answer.at ? (
+          <form
+            className="flex flex-col gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!addendum.text.trim() || answer.isPending) return;
+              setErr(null);
+              answer.mutate(
+                {
+                  thread: thread.id,
+                  comment: c.id,
+                  addToAnswer: addendum.at,
+                  ownWords: { text: addendum.text.trim() },
+                },
+                { onError: setErr, onSuccess: () => setAddendum(null) },
+              );
+            }}
+          >
+            <textarea
+              // biome-ignore lint/a11y/noAutofocus: the decider opened the field
+              autoFocus
+              aria-label="Add to your answer"
+              rows={3}
+              className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+              maxLength={remaining}
+              value={addendum.text}
+              disabled={answer.isPending}
+              onChange={(e) =>
+                setAddendum({ ...addendum, text: e.target.value })
+              }
+            />
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                type="submit"
+                disabled={!addendum.text.trim() || answer.isPending}
+              >
+                Add to my answer
+              </Button>
+              <Button
+                size="xs"
+                variant="link"
+                type="button"
+                disabled={answer.isPending}
+                onClick={() => setAddendum(null)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button
+            size="xs"
+            variant="link"
+            className="h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+            disabled={sendingPick}
+            onClick={() => setAddendum({ at: ask.answer?.at ?? "", text: "" })}
+          >
+            Add to your answer
+          </Button>
+        ))}
     </>
   );
   return (
     <div className="flex flex-col gap-1">
-      {line}
-      {(!decided || open) && (
-        <div
-          // Amber only while it needs this reader: an ask for you with no pick yet.
-          className={`flex flex-col gap-2 rounded-md ${
-            !boxed
-              ? ""
-              : waiting
-                ? "p-2 ring-1 ring-[var(--oa-warning)]"
-                : "p-2 ring-1 ring-border"
-          }`}
-          data-ask=""
-          data-needs-you={waiting ? "" : undefined}
-        >
-          {from && <AskHeader c={c} />}
-          <div id={qid} className={`${TXT} font-semibold break-words`}>
-            <Markdown body={ask.question} />
-          </div>
-          {body && <AskContext c={c} body={body} />}
-          {decider && !risky && (deciderLine || weighers.length > 0) && (
+      <div
+        // Amber only while it needs this reader: an ask for you with no pick yet.
+        className={`flex flex-col gap-2 rounded-md ${
+          !boxed
+            ? ""
+            : waiting
+              ? "p-2 ring-1 ring-[var(--oa-warning)]"
+              : "p-2 ring-1 ring-border"
+        }`}
+        data-ask=""
+        data-needs-you={waiting ? "" : undefined}
+      >
+        {from && <AskHeader c={c} />}
+        <div id={qid} className={`${TXT} font-semibold break-words`}>
+          <Markdown body={ask.question} />
+        </div>
+        {body && <AskContext c={c} body={body} />}
+        {decider &&
+          !risky &&
+          (deciderLine || chosenLine || weighers.length > 0) && (
             <div
               data-ask-decider=""
               className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
@@ -1582,6 +2024,30 @@ export function AskBlock({
                   />
                   <span className="font-medium text-foreground">
                     {deciderLine}
+                  </span>
+                </span>
+              )}
+              {chosenLine && decider && (
+                <span data-ask-chosen="" className="flex items-center gap-1.5">
+                  <FaceStack
+                    faces={[
+                      {
+                        key: `chosen-${decider.id ?? decider.name}`,
+                        round: decider.kind !== "agent",
+                        el: <AuthorFace a={decider} small />,
+                      },
+                    ]}
+                  />
+                  <span className="min-w-0">
+                    {chosenLine} asked{"\u00a0"}
+                    {viewerDecides ? (
+                      <b className="font-semibold text-foreground">you</b>
+                    ) : (
+                      <b className="font-semibold text-foreground">
+                        {decider.name}
+                      </b>
+                    )}
+                    {"\u00a0"}to decide
                   </span>
                 </span>
               )}
@@ -1608,309 +2074,406 @@ export function AskBlock({
               )}
             </div>
           )}
-          {ask.canTakeBack && !risky && (
-            <p className={TXT}>
-              <Button
-                size="xs"
-                variant="link"
-                className="h-auto p-0 font-normal text-primary underline"
-                disabled={takeBack.isPending}
-                onClick={() => {
-                  setErr(null);
-                  takeBack.mutate(
-                    { thread: thread.id, comment: c.id },
-                    { onError: setErr },
-                  );
-                }}
-              >
-                I'll decide this
-              </Button>
-            </p>
-          )}
-          {bars && !risky && (
-            <p data-ask-tally="" className={`${TXT} ${MUTED}`}>
-              {views.length} of {people} weighed in. The tally decides nothing.
-            </p>
-          )}
-          {ownDecided && ask.answer && (
-            <div
-              data-own-decided=""
-              className={`flex flex-col gap-0.5 rounded-md bg-[var(--oa-success-soft)] p-2 ring-2 ring-[var(--oa-success-fg)] ${TXT}`}
-            >
-              <span
-                data-own-words-text=""
-                className="font-semibold break-words whitespace-pre-wrap"
-              >
-                {answerWords}
-              </span>
-              <span className="font-medium text-[var(--oa-success-fg)]">
-                ✓ {actor(ask.answer.by, "You")} decided
-              </span>
-              <span className={MUTED}>
-                {startingOption
-                  ? `Started from: ${startingOption.label}`
-                  : ask.answer.by.me
-                    ? "Your own words, not one of the options."
-                    : `${ask.answer.by.name}'s own words, not one of the options.`}
-              </span>
-            </div>
-          )}
-          <Fold on={ownDecided} n={ask.options.length}>
-            <ul
-              ref={opts}
-              aria-labelledby={qid}
-              aria-busy={answer.isPending || undefined}
-              data-sending={answer.isPending ? "" : undefined}
-              className="m-0 flex list-none flex-col gap-1 p-0"
-            >
-              {options.map((o, i) => {
-                if (
-                  picturedDecision &&
-                  !showUnpicked &&
-                  o.id !== decisionOpt.id
-                )
-                  return null;
-                const isOwn = o.id === ownId;
-                const rec = ask.recommended?.optionId === o.id;
-                const why = rec ? ask.recommended?.why : undefined;
-                const whyId = why ? `${qid}-why` : undefined;
-                const sel = picked === o.id;
-                // The decision keeps full strength in green; only unpicked options fade.
-                const isDecision =
-                  optionIdOf(ask.answer) === o.id &&
-                  !isSendingAnswer(ask.answer);
-                return (
+        {bars && !risky && (
+          <p data-ask-tally="" className={`${TXT} ${MUTED}`}>
+            {views.length} of {people} weighed in. The tally decides nothing.
+          </p>
+        )}
+        {!teamOwn && ownBox}
+        {!teamOwn && ownWeighIns}
+        <Fold on={ownDecided && !teamOwn} n={ask.options.length}>
+          <ul
+            ref={opts}
+            aria-labelledby={qid}
+            aria-busy={answer.isPending || undefined}
+            data-sending={answer.isPending ? "" : undefined}
+            className={`m-0 flex list-none flex-col p-0 ${optBox ? "gap-[7px]" : "gap-1"}`}
+          >
+            {options.map((o, i) => {
+              if (picturedDecision && !showUnpicked && o.id !== decisionOpt.id)
+                return null;
+              const isOwn = o.id === ownId;
+              // The green box above is the written decision; the fold lists only the original options.
+              if (isOwn && ownDecided) return null;
+              // Not offered here (#3796), but weigh-ins in own words keep their author rows (#3794).
+              if (isOwn && !offerOwn && textOf(ask.answer) === undefined) {
+                const typed = views.filter(
+                  (p) => optionIdOf(p) === o.id && textOf(p),
+                );
+                return typed.length === 0 ? null : (
                   <li key={o.id}>
-                    <div
-                      className={
-                        o.picture ? "flex items-stretch gap-1" : undefined
-                      }
-                    >
-                      {o.picture && !ask.confirm && !risky && (
-                        <OptionPicture
-                          artifactId={artifactId}
-                          pictureId={o.picture.pictureId}
-                          description={o.detail || o.label}
-                          who={{
-                            name: c.author.name,
-                            when: versionDate(c.createdAt),
-                          }}
-                        />
-                      )}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className={`h-auto min-h-10 ${o.picture ? "min-w-0 flex-1" : "w-full"} items-center justify-start gap-2 py-1 text-left whitespace-normal ${
-                          isDecision
-                            ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
-                            : sel
-                              ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                              : ""
-                        }`}
-                        disabled={
-                          !canAnswer ||
-                          answer.isPending ||
-                          // Own words can be sent again once Change reopens the options.
-                          (isOwn ? locked : sel || (locked && !sel))
-                        }
-                        aria-describedby={whyId}
-                        aria-pressed={sel}
-                        aria-expanded={isOwn ? ownOpen : undefined}
-                        data-option={o.id}
-                        data-own-words={isOwn ? "" : undefined}
-                        onClick={() => {
-                          // "Something else" opens its box; Send records it.
-                          if (isOwn) {
-                            if (
-                              !ownOpen &&
-                              ownText === "" &&
-                              sel &&
-                              answerWords
-                            )
-                              setOwnText(answerWords);
-                            setOwnOpen((v) => !v);
-                            return;
-                          }
-                          setErr(null);
-                          const v = {
-                            thread: thread.id,
-                            comment: c.id,
-                            optionId: o.id,
-                          };
-                          const failed = (e: unknown) => {
-                            setErr(e);
-                            // Back to unanswered: focus returns to the option.
-                            setRefocus(o.id);
-                          };
-                          answer.mutate(v, { onError: failed });
-                        }}
-                      >
-                        {!isOwn && (
-                          <span
-                            data-option-key=""
-                            className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
-                          >
-                            {letter(i)}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <b>{isOwn ? `${o.label}…` : o.label}</b>
-                            {rec && (
-                              <span
-                                className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
-                              >
-                                Recommended
-                              </span>
-                            )}
-                          </span>
-                          {o.detail && (
-                            <span className={`block font-normal ${MUTED}`}>
-                              <MarkdownInline body={o.detail} links={false} />
-                            </span>
-                          )}
-                          {why && (
-                            <span
-                              id={whyId}
-                              aria-hidden="true"
-                              className={`mt-1 block font-normal ${MUTED}`}
-                            >
-                              Why: {why}
-                            </span>
-                          )}
-                        </span>
-                      </Button>
-                    </div>
-                    {isOwn && ownOpen && canAnswer && (
-                      <form
-                        data-own-words-box=""
-                        className="mt-1 flex flex-col gap-1 px-2"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          sendOwn();
-                        }}
-                      >
-                        <textarea
-                          // biome-ignore lint/a11y/noAutofocus: the box opens on the person's own click
-                          autoFocus
-                          aria-label={OWN_PLACEHOLDER}
-                          placeholder={OWN_PLACEHOLDER}
-                          maxLength={OWN_WORDS_MAX}
-                          rows={3}
-                          value={ownText}
-                          disabled={answer.isPending}
-                          onChange={(e) => setOwnText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setOwnOpen(false);
-                              setRefocus(o.id);
-                            }
-                          }}
-                          className={`w-full resize-y rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
-                        />
-                        <span className="flex items-center gap-2">
-                          <Button
-                            type="submit"
-                            size="xs"
-                            className="h-auto rounded-lg border border-[var(--oa-accent)] bg-[var(--oa-accent)] px-3 py-1.5 text-[13.5px] font-semibold text-white hover:bg-[var(--oa-accent)] hover:opacity-90 dark:text-[#0d1220]"
-                            disabled={!ownText.trim() || answer.isPending}
-                          >
-                            Decide: my own answer
-                          </Button>
-                          {ownText.length >= OWN_WORDS_COUNT_FROM && (
-                            <span
-                              data-own-words-count=""
-                              className={`${TXT} ${MUTED}`}
-                            >
-                              {ownText.length} / {OWN_WORDS_MAX}
-                            </span>
-                          )}
-                        </span>
-                      </form>
-                    )}
-                    {(!isOwn ||
-                      views.some((p) => optionIdOf(p) === o.id) ||
-                      optionIdOf(ask.answer) === o.id) && (
-                      <OptionViews
-                        views={views.filter((p) => optionIdOf(p) === o.id)}
-                        total={views.length}
-                        bars={bars}
-                        decided={
-                          !risky &&
-                          ask.answer &&
-                          optionIdOf(ask.answer) === o.id &&
-                          !isSendingAnswer(ask.answer)
-                            ? actor(ask.answer.by, "You")
-                            : null
-                        }
-                      />
-                    )}
+                    <OptionWeighIns
+                      views={typed}
+                      decided={!!ask.answer && !isSendingAnswer(ask.answer)}
+                    />
                   </li>
                 );
-              })}
-            </ul>
-          </Fold>
-          {picturedDecision && (
+              }
+              // A decided card draws no greyed "Something else" row (#3797).
+              if (isOwn && decided) return null;
+              const rec = ask.recommended?.optionId === o.id;
+              const why = rec ? ask.recommended?.why : undefined;
+              const whyId = why ? `${qid}-why` : undefined;
+              const sel = picked === o.id;
+              // The decision keeps full strength in green; only unpicked options fade.
+              const isDecision =
+                optionIdOf(ask.answer) === o.id && !isSendingAnswer(ask.answer);
+              // The pick's tag already says who decided: no "weighed in" beside it,
+              // in the faces and names (OptionWeighIns) or in OptionViews.
+              const isOwnDecisionPick = (
+                p: NonNullable<AskT["picks"]>[number],
+              ) =>
+                !!(
+                  optBox &&
+                  isDecision &&
+                  ask.answer?.by.me &&
+                  (p.by.id ?? p.by.name) ===
+                    (ask.answer.by.id ?? ask.answer.by.name)
+                );
+              return (
+                <li key={o.id}>
+                  <div
+                    data-option-box={optBox ? "" : undefined}
+                    className={
+                      optBox
+                        ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
+                            isDecision || sel
+                              ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
+                              : "border-[var(--oa-border)]"
+                          }${o.picture ? "" : " items-center px-[11px] py-[9px]"}`
+                        : undefined
+                    }
+                  >
+                    {o.picture && !ask.confirm && !risky && (
+                      <OptionPicture
+                        artifactId={artifactId}
+                        pictureId={o.picture.pictureId}
+                        description={o.detail || o.label}
+                        who={{
+                          name: c.author.name,
+                          when: versionDate(c.createdAt),
+                        }}
+                      />
+                    )}
+                    <Button
+                      variant={optBox ? "ghost" : "outline"}
+                      size="sm"
+                      className={
+                        optBox
+                          ? `static h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal before:absolute before:inset-0 before:rounded-[9px] before:content-[''] hover:bg-transparent dark:hover:bg-transparent ${
+                              isDecision || (sel && !answer.isPending)
+                                ? "disabled:opacity-100"
+                                : sel
+                                  ? "disabled:opacity-60"
+                                  : ""
+                            }`
+                          : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
+                              !sel && !isDecision
+                                ? "disabled:opacity-100"
+                                : isDecision
+                                  ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
+                                  : decided
+                                    ? "disabled:opacity-100"
+                                    : sel
+                                      ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                      : ""
+                            }`
+                      }
+                      disabled={
+                        !canAnswer ||
+                        answer.isPending ||
+                        // Own words can be sent again once Change reopens the options.
+                        (isOwn ? locked : sel || (locked && !sel))
+                      }
+                      aria-describedby={whyId}
+                      aria-pressed={sel}
+                      aria-expanded={isOwn ? ownOpen : undefined}
+                      data-option={o.id}
+                      data-own-words={isOwn ? "" : undefined}
+                      onClick={() => {
+                        // "Something else" opens its box; Send records it.
+                        if (isOwn) {
+                          if (!ownOpen && ownText === "" && sel && answerWords)
+                            setOwnText(answerWords);
+                          setOwnOpen((v) => !v);
+                          return;
+                        }
+                        setErr(null);
+                        const v = {
+                          thread: thread.id,
+                          comment: c.id,
+                          optionId: o.id,
+                        };
+                        const failed = (e: unknown) => {
+                          setErr(e);
+                          // Back to unanswered: focus returns to the option.
+                          setRefocus(o.id);
+                        };
+                        answer.mutate(v, { onError: failed });
+                      }}
+                    >
+                      {!isOwn && !optBox && (
+                        <span
+                          data-option-key=""
+                          className="mt-0.5 shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 font-mono text-[length:var(--oa-text-xs)] font-semibold"
+                        >
+                          {letter(i)}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                        <span
+                          className={`flex flex-wrap items-center gap-y-0.5 ${optBox ? "gap-x-[7px] text-[14.5px]" : "gap-x-2"}`}
+                        >
+                          {!isOwn && optBox && (
+                            <span
+                              data-option-key=""
+                              className="shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 py-px font-mono text-[11.5px] leading-normal font-semibold text-[var(--oa-accent-fg)]"
+                            >
+                              {letter(i)}
+                            </span>
+                          )}
+                          <b>{isOwn ? `${o.label}…` : o.label}</b>
+                          {optBox && isDecision && ask.answer?.by.me ? (
+                            <span
+                              data-option-pick=""
+                              className="shrink-0 text-[11.5px] font-semibold text-[var(--oa-accent-fg)]"
+                            >
+                              ✓ Your pick
+                            </span>
+                          ) : (
+                            !risky &&
+                            ask.answer &&
+                            optionIdOf(ask.answer) === o.id &&
+                            !isSendingAnswer(ask.answer) && (
+                              <DecidedTag by={actor(ask.answer.by, "You")} />
+                            )
+                          )}
+                          {rec && !decided && (
+                            <span
+                              className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
+                            >
+                              Recommended
+                            </span>
+                          )}
+                        </span>
+                        {o.detail && !decided && (
+                          <span
+                            className={`block font-normal ${MUTED} ${optBox ? "text-[13.5px]" : ""}`}
+                          >
+                            <MarkdownInline body={o.detail} links={false} />
+                          </span>
+                        )}
+                        {why && (
+                          <span
+                            id={whyId}
+                            aria-hidden="true"
+                            className={`mt-1 block font-normal ${MUTED}`}
+                          >
+                            Why: {why}
+                          </span>
+                        )}
+                        {!bars && (
+                          <OptionWeighIns
+                            views={views.filter(
+                              (p) =>
+                                optionIdOf(p) === o.id && !isOwnDecisionPick(p),
+                            )}
+                            decided={
+                              !!ask.answer && !isSendingAnswer(ask.answer)
+                            }
+                          />
+                        )}
+                      </span>
+                    </Button>
+                  </div>
+                  {isOwn && ownOpen && canAnswer && (
+                    <form
+                      data-own-words-box=""
+                      className="mt-1 flex flex-col gap-1 px-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        sendOwn();
+                      }}
+                    >
+                      <textarea
+                        // biome-ignore lint/a11y/noAutofocus: the box opens on the person's own click
+                        autoFocus
+                        aria-label={OWN_PLACEHOLDER}
+                        placeholder={OWN_PLACEHOLDER}
+                        maxLength={OWN_WORDS_MAX}
+                        rows={3}
+                        value={ownText}
+                        disabled={answer.isPending}
+                        onChange={(e) => setOwnText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setOwnOpen(false);
+                            setRefocus(o.id);
+                          }
+                        }}
+                        className={`w-full resize-y rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+                      />
+                      <span className="flex items-center gap-2">
+                        <Button
+                          type="submit"
+                          size="xs"
+                          className="h-auto rounded-lg border border-[var(--oa-accent)] bg-[var(--oa-accent)] px-3 py-1.5 text-[13.5px] font-semibold text-white hover:bg-[var(--oa-accent)] hover:opacity-90 dark:text-[#0d1220]"
+                          disabled={!ownText.trim() || answer.isPending}
+                        >
+                          Decide: my own answer
+                        </Button>
+                        {ownText.length >= OWN_WORDS_COUNT_FROM && (
+                          <span
+                            data-own-words-count=""
+                            className={`${TXT} ${MUTED}`}
+                          >
+                            {ownText.length} / {OWN_WORDS_MAX}
+                          </span>
+                        )}
+                      </span>
+                    </form>
+                  )}
+                  {(!isOwn || views.some((p) => optionIdOf(p) === o.id)) && (
+                    <OptionViews
+                      views={views.filter(
+                        (p) => optionIdOf(p) === o.id && !isOwnDecisionPick(p),
+                      )}
+                      total={views.length}
+                      bars={bars}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </Fold>
+        {teamOwn && ownBox}
+        {teamOwn && ownWeighIns}
+        {picturedDecision && (
+          <p
+            data-ask-not-picked=""
+            className="m-0 mt-0.5 text-[12.5px] text-muted-foreground"
+          >
+            Not picked: {notPicked.join(" · ")}{" "}
+            {!showUnpicked && (
+              <button
+                type="button"
+                aria-label="Show other options"
+                className="inline cursor-pointer border-0 bg-transparent p-0 text-inherit underline"
+                onClick={() => setShowUnpicked(true)}
+              >
+                Show
+              </button>
+            )}
+          </p>
+        )}
+        {ask.canTakeBack && !risky && (
+          <p className={`${TXT} mt-2.5 mb-0`}>
             <Button
               size="xs"
               variant="link"
-              className="self-start"
-              aria-expanded={showUnpicked}
-              onClick={() => setShowUnpicked((v) => !v)}
+              className="h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline"
+              disabled={takeBack.isPending}
+              onClick={() => {
+                setErr(null);
+                takeBack.mutate(
+                  { thread: thread.id, comment: c.id },
+                  { onError: setErr },
+                );
+              }}
             >
-              {showUnpicked ? "Hide other options" : "Show other options"}
+              I'll decide this
             </Button>
-          )}
-          {ask.handoffs?.map((move) => (
-            <div
-              key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
-              className={TXT}
-            >
-              {move.takeBack
-                ? `${move.to.name} took the decision back`
-                : `${move.from.name} passed this to ${move.to.name}`}{" "}
-              · {versionDate(move.at)}
-              {move.reason && <p>{move.reason}</p>}
-            </div>
-          ))}
-          {ask.canPass && !risky && (
-            <PassAsk
-              key={ask.handoffs?.length ?? 0}
-              artifactId={artifactId}
-              threadId={thread.id}
-              commentId={c.id}
-              ask={ask}
-            />
-          )}
-          {weighing && myPick && !answer.isPending && (
-            <p
-              className={`${TXT} flex flex-wrap items-center gap-2`}
-              data-ask-answer=""
-            >
-              <span>
-                Your view is in.{decider ? ` ${decider.name} decides.` : ""}
-                {outsider ? " As a guest you weigh in; you don't decide." : ""}
-              </span>
-              {canAnswer && locked && (
+          </p>
+        )}
+        {decided && ask.answer && !risky && (
+          // The client has no delivery fact for the decision notice to the asking agent, so no "was told" (#3797).
+          <div className="flex flex-col gap-1">
+            <p data-ask-decided-foot="" className={`m-0 ${TXT} ${MUTED}`}>
+              Decided {clockTime(ask.answer.at)}.
+            </p>
+            {inFoot && (
+              <div
+                data-ask-decided-links=""
+                className="flex flex-wrap items-center gap-x-3"
+              >
+                {!ownDecided && canAnswer && locked && !weighing && (
+                  <Button
+                    size="xs"
+                    variant="link"
+                    className="h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                    onClick={() => setChanging(true)}
+                  >
+                    Change
+                  </Button>
+                )}
+                {addBlock}
+              </div>
+            )}
+          </div>
+        )}
+        {ask.handoffs?.map((move) => (
+          <div
+            key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
+            className={TXT}
+          >
+            {move.takeBack
+              ? `${move.to.name} took the decision back`
+              : `${move.from.name} passed this to ${move.to.name}`}{" "}
+            · {versionDate(move.at)}
+            {move.reason && <p>{move.reason}</p>}
+          </div>
+        ))}
+        {ask.canPass && !risky && !ownDecided && (
+          <PassAsk
+            key={ask.handoffs?.length ?? 0}
+            artifactId={artifactId}
+            threadId={thread.id}
+            commentId={c.id}
+            ask={ask}
+          />
+        )}
+        {weighing && myPick && !answer.isPending && (
+          <p
+            className={`${TXT} flex flex-wrap items-center gap-2`}
+            data-ask-answer=""
+          >
+            <span>
+              Your view is in.{decider ? ` ${decider.name} decides.` : ""}
+              {outsider ? " As a guest you weigh in; you don't decide." : ""}
+            </span>
+            {canAnswer && locked && (
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto p-0 text-[length:inherit] text-[var(--oa-accent-fg)] underline"
+                onClick={() => setChanging(true)}
+              >
+                Change
+              </Button>
+            )}
+          </p>
+        )}
+        {!weighing &&
+          ask.answer &&
+          pickedOpt &&
+          !isSendingAnswer(ask.answer) &&
+          !answer.isPending && (
+            <>
+              {picturedDecision && canAnswer && locked ? (
                 <Button
-                  size="xs"
-                  variant="link"
-                  className="h-auto p-0 text-[length:inherit] text-[var(--oa-accent-fg)] underline"
+                  variant="outline"
+                  size="sm"
+                  data-ask-answer=""
+                  className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
                   onClick={() => setChanging(true)}
                 >
-                  Change
+                  Change my answer
                 </Button>
-              )}
-            </p>
-          )}
-          {!weighing &&
-            ask.answer &&
-            pickedOpt &&
-            !isSendingAnswer(ask.answer) &&
-            !answer.isPending && (
-              <>
+              ) : !(inFoot && !ownDecided) &&
+                !(ownDecided && !ask.answer.by.me) ? (
                 <p className={`${TXT} font-medium`} data-ask-answer="">
                   {answerWords && optionIdOf(ask.answer) === ownId
                     ? ask.answer.by.me
@@ -1925,7 +2488,7 @@ export function AskBlock({
                       <Button
                         size="xs"
                         variant="link"
-                        className="h-auto p-0"
+                        className="h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
                         onClick={() => setChanging(true)}
                       >
                         Change
@@ -1933,120 +2496,52 @@ export function AskBlock({
                     </>
                   )}
                 </p>
-                {ask.answer.verified === "passkey" && (
-                  <span
-                    data-ask-verified=""
-                    className={`inline-flex w-fit items-center gap-1 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
-                  >
-                    <ShieldCheck aria-hidden="true" className="size-3" />
-                    Verified with passkey
-                  </span>
-                )}
-              </>
-            )}
-          {ask.canAddToAnswer &&
-            ask.answer &&
-            locked &&
-            remaining > 0 &&
-            (addendum && addendum.at === ask.answer.at ? (
-              <form
-                className="flex flex-col gap-1"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!addendum.text.trim() || answer.isPending) return;
-                  setErr(null);
-                  answer.mutate(
-                    {
-                      thread: thread.id,
-                      comment: c.id,
-                      addToAnswer: addendum.at,
-                      ownWords: { text: addendum.text.trim() },
-                    },
-                    { onError: setErr, onSuccess: () => setAddendum(null) },
-                  );
-                }}
-              >
-                <textarea
-                  // biome-ignore lint/a11y/noAutofocus: the decider opened the field
-                  autoFocus
-                  aria-label="Add to your answer"
-                  rows={3}
-                  className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
-                  maxLength={remaining}
-                  value={addendum.text}
-                  disabled={answer.isPending}
-                  onChange={(e) =>
-                    setAddendum({ ...addendum, text: e.target.value })
-                  }
-                />
-                <div className="flex gap-2">
-                  <Button
-                    size="xs"
-                    type="submit"
-                    disabled={!addendum.text.trim() || answer.isPending}
-                  >
-                    Add to my answer
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    type="button"
-                    disabled={answer.isPending}
-                    onClick={() => setAddendum(null)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            ) : (
-              <Button
-                size="xs"
-                variant="link"
-                className="h-auto w-fit p-0"
-                disabled={sendingPick}
-                onClick={() =>
-                  setAddendum({ at: ask.answer?.at ?? "", text: "" })
-                }
-              >
-                Add to your answer
-              </Button>
-            ))}
-          {asked.length > 0 && (
-            <p
-              data-ask-to=""
-              className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${TXT} ${MUTED}`}
-            >
-              To
-              {asked.map((a, i) => (
+              ) : null}
+              {ask.answer.verified === "passkey" && (
                 <span
-                  key={a.id ?? `${a.name}-${i}`}
-                  className="inline-flex items-center gap-1"
+                  data-ask-verified=""
+                  className={`inline-flex w-fit items-center gap-1 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
                 >
-                  <PartyFace p={a} />
-                  {a.name}
+                  <ShieldCheck aria-hidden="true" className="size-3" />
+                  Verified with passkey
                 </span>
-              ))}
-            </p>
+              )}
+            </>
           )}
-          {!mine && !ask.closed && !ask.role && (
-            <p className={`${TXT} ${MUTED}`}>
-              Only the people asked can answer.
-            </p>
+        {!inFoot && addBlock}
+        {asked.length > 0 && (
+          <p
+            data-ask-to=""
+            className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${TXT} ${MUTED}`}
+          >
+            To
+            {asked.map((a, i) => (
+              <span
+                key={a.id ?? `${a.name}-${i}`}
+                className="inline-flex items-center gap-1"
+              >
+                <PartyFace p={a} />
+                {a.name}
+              </span>
+            ))}
+          </p>
+        )}
+        {!mine && !ask.closed && !ask.role && (
+          <p className={`${TXT} ${MUTED}`}>Only the people asked can answer.</p>
+        )}
+        {err != null && (
+          <p role="alert" className={`${TXT} text-destructive`}>
+            {answerError(err, errCtx)}
+          </p>
+        )}
+        <div className="flex gap-2">
+          {next && canAnswer && (
+            <Button size="xs" variant="outline" onClick={next}>
+              Next ask ↓
+            </Button>
           )}
-          {err != null && (
-            <p role="alert" className={`${TXT} text-destructive`}>
-              {answerError(err, errCtx)}
-            </p>
-          )}
-          <div className="flex gap-2">
-            {next && canAnswer && (
-              <Button size="xs" variant="outline" onClick={next}>
-                Next ask ↓
-              </Button>
-            )}
-          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }

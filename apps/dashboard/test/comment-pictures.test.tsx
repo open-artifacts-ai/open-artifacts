@@ -329,10 +329,13 @@ describe("in the viewer", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     return screen.findByRole("complementary", { name: "Comments" });
   };
-  const noteCard = (c: HTMLElement) =>
-    within(c)
+  const noteCard = (c: HTMLElement) => {
+    const card = within(c)
       .getByRole("textbox", { name: "Comment on the whole page" })
-      .closest("div.flex.flex-col.gap-2.rounded-lg") as HTMLElement;
+      .closest<HTMLElement>(".person-composer");
+    if (!card) throw new Error("Missing whole-page comment composer");
+    return card;
+  };
 
   it("a member attaches a picture and the new thread carries it", async () => {
     server.use(...uploads());

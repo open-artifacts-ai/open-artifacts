@@ -381,6 +381,8 @@ export const CommentSchema = z.object({
   author: CommentAuthorSchema,
   createdAt: z.string(),
   editedAt: z.string().nullable(),
+  /** The author recorded their own decision in this comment. Context for agents. */
+  recordedAt: z.string().optional(),
   /**
    * #1797: typed by a person in the web app (a browser session, no token, no
    * MCP). Set by the server from the credential; no client input can. Old
@@ -602,8 +604,23 @@ export const AskInputSchema = z
   );
 export type AskInput = z.infer<typeof AskInputSchema>;
 
-/** Shared by NewThreadBody and ReplyBody (no ask: MCP-only in v1). mentions: owner and editors only (403 forbidden). */
+const personRef = z.union([IdSchema, z.literal("me")]);
+const personAsk = z.union([
+  z.strictObject({
+    options: z.array(z.string().trim().min(1).max(ASK_LABEL_MAX)).min(2).max(4),
+    decider: personRef,
+    alsoAsk: z.array(personRef).max(ASK_TO_MAX).optional(),
+  }),
+  z.strictObject({
+    shape: z.literal("signoff"),
+    signers: z.array(personRef).min(1).max(ASK_TO_MAX),
+  }),
+]);
+export type PersonAsk = z.infer<typeof personAsk>;
+
 const extras = {
+  personAsk: personAsk.optional(),
+  recordDecision: z.literal(true).optional(),
   mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
   /**
    * #2770: people to @mention, by user id (R.artifactMentionCandidates lists them). Owner and
@@ -734,6 +751,7 @@ export const MENTION_CANDIDATES_MAX = 8;
 /** POST R.artifactMentionCandidates body (#2770): the search, in the body so a typed address never reaches a URL or a log. */
 export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().max(MENTION_CANDIDATES_Q_MAX),
+  decidersOnly: z.literal(true).optional(),
   passFor: z.object({ threadId: IdSchema, commentId: IdSchema }).optional(),
   threadId: z.string().min(1).max(64).optional(),
 });
@@ -752,6 +770,19 @@ export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
 
 /** MCP list_comments. Bounded like REST: at most 500 threads, 200 replies each (`truncated`). */
 const SinceIso = z.string().datetime({ offset: true });
+
+export const ListUserDecisionsInputSchema = z.strictObject({
+  artifactId: IdSchema.optional(),
+  agent: z.string().trim().min(1).max(256).optional(),
+  since: SinceIso.optional(),
+  before: SinceIso.optional(),
+  q: z.string().trim().min(1).max(256).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  cursor: z.string().max(512).optional(),
+});
+export type ListUserDecisionsInput = z.infer<
+  typeof ListUserDecisionsInputSchema
+>;
 
 /** #2688: the catch-up read. Timestamps are ISO 8601 with a zone (for example 2026-11-19T10:00:00Z). */
 export const ListCommentsInputSchema = z.strictObject({
