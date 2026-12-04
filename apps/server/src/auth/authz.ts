@@ -12,6 +12,7 @@ import {
   VisibilitySchema,
 } from "@oa/shared";
 import {
+  type AnyColumn,
   and,
   eq,
   inArray,
@@ -22,7 +23,7 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import { SQLiteAsyncDialect } from "drizzle-orm/sqlite-core";
+import { alias, SQLiteAsyncDialect } from "drizzle-orm/sqlite-core";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -389,6 +390,26 @@ function spaceRankSql(
     ${everyRankSql(userId)})`;
 }
 
+/** The tables levelOver reads: `artifacts`, its `spaces` row and the caller's `shares` row. */
+type LevelTables = {
+  a: Record<"id" | "spaceId" | "visibility" | "deletedAt", AnyColumn>;
+  s: Record<"id" | "kind" | "allMembersRole", AnyColumn>;
+  sh: Record<"artifactId" | "email" | "role", AnyColumn>;
+};
+const OUTER_TABLES: LevelTables = { a: artifacts, s: spaces, sh: shares };
+
+/** roleRankSql over a given `spaces.all_members_role` column. */
+function roleRankOver(
+  c: Caller,
+  spaceId: SQL,
+  allMembersRole: SQL,
+): SQL<number> {
+  if (c.kind !== "user" || !c.user.id) return sql<number>`0`;
+  return isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
+    ? sql<number>`max(${spaceRankSql(c.user.id, spaceId)}, ${rankSql(allMembersRole)})`
+    : spaceRankSql(c.user.id, spaceId);
+}
+
 /**
  * The caller's full role rank in a shared space (0 to 3): spaceRankSql plus
  * `spaces.all_members_role` for uncapped members (decide's allMembers). The
@@ -399,10 +420,7 @@ export function roleRankSql(
   c: Caller,
   spaceId: SQL = sql`${artifacts.spaceId}`,
 ): SQL<number> {
-  if (c.kind !== "user" || !c.user.id) return sql<number>`0`;
-  return isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
-    ? sql<number>`max(${spaceRankSql(c.user.id, spaceId)}, ${rankSql(sql`${spaces.allMembersRole}`)})`
-    : spaceRankSql(c.user.id, spaceId);
+  return roleRankOver(c, spaceId, sql`${spaces.allMembersRole}`);
 }
 
 /**
@@ -415,31 +433,44 @@ export function levelSql(
   c: Caller,
   opts: { allowDeleted?: boolean } = {},
 ): SQL<AccessLevel | null> {
+  return levelOver(c, OUTER_TABLES, opts);
+}
+
+/**
+ * levelSql over the given tables: the statement's own `artifacts`, `spaces`
+ * and `shares` (levelSql), or private aliases of them (pageCanSql), so the
+ * level never binds a name of an enclosing statement.
+ */
+function levelOver(
+  c: Caller,
+  t: LevelTables,
+  opts: { allowDeleted?: boolean } = {},
+): SQL<AccessLevel | null> {
   const user = c.kind === "user" && c.user.id ? c.user : null;
   const capped = capOfCaller(c) != null;
   const member = user !== null && isTeamRole(user.role);
   // The cap lowers every level to viewer (decide).
   const lv = (l: AccessLevel) => sql.raw(`'${capped ? "viewer" : l}'`);
-  const shared = sql`${spaces.kind} = 'shared'`;
-  const role = roleRankSql(c);
-  const share = sql`(case ${shares.role} when 'editor' then 2 when 'viewer' then 1 else 0 end)`;
+  const shared = sql`${t.s.kind} = 'shared'`;
+  const role = roleRankOver(c, sql`${t.a.spaceId}`, sql`${t.s.allMembersRole}`);
+  const share = sql`(case ${t.sh.role} when 'editor' then 2 when 'viewer' then 1 else 0 end)`;
   // No space role: a share, then team (uncapped members), then a public link.
   const rest = sql`case ${share} when 2 then ${lv("editor")} when 1 then ${lv("viewer")} else case
-    ${member && !capsReads(capOfCaller(c)) ? sql`when ${artifacts.visibility} = 'team' then 'viewer'` : sql``}
-    when ${artifacts.visibility} = 'public' then 'viewer'
+    ${member && !capsReads(capOfCaller(c)) ? sql`when ${t.a.visibility} = 'team' then 'viewer'` : sql``}
+    when ${t.a.visibility} = 'public' then 'viewer'
     end end`;
   // Trash: the personal owner, or a shared space's manager; never capped.
   const trash =
     opts.allowDeleted && user && !capped
       ? sql`case when ${shared} then (case when ${role} = 3 then 'manager' end)
-          when ${artifacts.spaceId} = ${user.id} then 'owner' end`
+          when ${t.a.spaceId} = ${user.id} then 'owner' end`
       : sql`null`;
   return sql<AccessLevel | null>`(case
-    when ${artifacts.deletedAt} is not null then ${trash}
+    when ${t.a.deletedAt} is not null then ${trash}
     when ${shared} then (case ${role} when 3 then ${lv("manager")} when 2 then ${lv("editor")}
       when 1 then (case when ${share} = 2 then ${lv("editor")} else ${lv("viewer")} end)
       else ${rest} end)
-    ${user ? sql`when ${artifacts.spaceId} = ${user.id} then ${lv("owner")}` : sql``}
+    ${user ? sql`when ${t.a.spaceId} = ${user.id} then ${lv("owner")}` : sql``}
     else ${rest} end)`;
 }
 
@@ -475,16 +506,44 @@ const READ_ACTIONS = [
 ] as const satisfies readonly PolicyAction[];
 export type PageReadAction = (typeof READ_ACTIONS)[number];
 
+/** The inner query's own table names: the guard never binds a name of its enclosing statement. */
+const GUARD_ALIASES = { a: "pc_a", s: "pc_s", sh: "pc_sh" } as const;
+const GUARD_TABLES: LevelTables = {
+  a: alias(artifacts, GUARD_ALIASES.a),
+  s: alias(spaces, GUARD_ALIASES.s),
+  sh: alias(shares, GUARD_ALIASES.sh),
+};
+/** One qualified column (`alias.col`, either part optionally quoted), nothing else. */
+const OUTER_COLUMN =
+  /^(?:"([^"]+)"|([a-z_][a-z0-9_]*))\.(?:"([^"]+)"|([a-z_][a-z0-9_]*))$/i;
+
+/**
+ * The outer page id as SQL text: one qualified column of the enclosing
+ * statement, no parameter, and neither part a private alias of the guard
+ * (`pc_*`). Anything else could resolve inside the guard's own query.
+ */
+function outerPageId(who: string, q: { sql: string; params: unknown[] }) {
+  const m = OUTER_COLUMN.exec(q.sql.trim());
+  const [table, column] = [m?.[1] ?? m?.[2], m?.[3] ?? m?.[4]];
+  if (!m || q.params.length > 0 || !table || !column)
+    throw new Error(`${who}: the page id must be one qualified column`);
+  if (/^pc_/i.test(table) || /^pc_/i.test(column))
+    throw new Error(`${who}: the page id names a private alias of the guard`);
+  return q.sql.trim();
+}
+
 /**
  * 1 when caller `c` may take read-type `action` on the page whose id is the
- * SQL expression `pageId`, exactly as authorize() decides (levelSql is
+ * SQL expression `pageId`, exactly as authorize() decides (levelOver is
  * decide() in SQL; can() allows every read at any level). A correlated
  * predicate for statements keyed by another table (asks, inbox, follows,
  * listens, versions): the guard and the words it releases then come from one
- * statement. `pageId` must be a column of the OUTER statement under an alias
- * (`a.id`, `k.artifact_id`): the inner unaliased `artifacts` shadows the
- * outer one, so `artifacts.id` would compare the page with itself and
- * always pass. Lists over `artifacts` itself use listFilterSql + levelSql.
+ * statement. The guard's own query reads only private aliases (`pc_a`,
+ * `pc_s`, `pc_sh`), so `pageId` is one qualified column of the OUTER
+ * statement under any of its names (`a.id`, `shares.artifact_id`,
+ * `artifacts.id`) and cannot resolve to the guard's own rows; an expression
+ * that is not a single column, or that names a private alias, is refused.
+ * Lists over `artifacts` itself use listFilterSql + levelSql.
  */
 export function pageCanSql(
   c: Caller,
@@ -493,26 +552,30 @@ export function pageCanSql(
 ): SQL<number> {
   if (!READ_ACTIONS.includes(action))
     throw new Error(`pageCanSql does not decide "${action}"`);
-  if (pageId.queryChunks.includes(artifacts.id))
-    throw new Error("pageCanSql: pageId must be an aliased outer column");
+  const outer = outerPageId(
+    "pageCanSql",
+    new SQLiteAsyncDialect().sqlToQuery(pageId),
+  );
+  const { a, s, sh } = GUARD_TABLES;
   const user = c.kind === "user" && c.user.id ? c.user : null;
   const email = user ? callerEmail(user) : null;
   // Wrapped once more: drizzle un-qualifies the columns it finds at the top
   // level of a single-table select field, and these must stay qualified.
-  const exists = sql`exists (select 1 from ${artifacts}
-    left join ${spaces} on ${spaces.id} = ${artifacts.spaceId}
-    left join ${shares} on ${shares.artifactId} = ${artifacts.id}
-      and ${email ? sql`${shares.email} = ${email}` : sql`0`}
-    where ${artifacts.id} = ${pageId} and ${levelSql(c)} is not null)`;
+  const exists = sql`exists (select 1 from artifacts ${sql.raw(GUARD_ALIASES.a)}
+    left join spaces ${sql.raw(GUARD_ALIASES.s)} on ${s.id} = ${a.spaceId}
+    left join shares ${sql.raw(GUARD_ALIASES.sh)} on ${sh.artifactId} = ${a.id}
+      and ${email ? sql`${sh.email} = ${email}` : sql`0`}
+    where ${a.id} = ${sql.raw(outer)} and ${levelOver(c, GUARD_TABLES)} is not null)`;
   return sql<number>`${exists}`;
 }
 
 /**
  * pageCanSql for env.DB.prepare statements: the predicate and its positional
- * (`?`) parameters. `pageIdSql` is trusted SQL text for an aliased outer
- * column (`k.artifact_id`), never user input. Statements that number their
- * own parameters (`?1`) must switch to positional ones: SQLite numbers a bare
- * `?` after the highest `?N` it has seen.
+ * (`?`) parameters. `pageIdSql` is trusted SQL text for one qualified column
+ * of the enclosing statement (`k.artifact_id`, `shares.artifact_id`), never
+ * user input. Statements that number their own parameters (`?1`) must switch
+ * to positional ones: SQLite numbers a bare `?` after the highest `?N` it has
+ * seen.
  */
 export function pageCanQuery(
   _env: Env,
@@ -520,12 +583,9 @@ export function pageCanQuery(
   pageIdSql: string,
   action: PageReadAction,
 ): { sql: string; params: unknown[] } {
-  if (!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/i.test(pageIdSql))
-    throw new Error("pageCanQuery: pageIdSql must be alias.column");
-  if (/^artifacts\./i.test(pageIdSql))
-    throw new Error("pageCanQuery: pageIdSql must be an aliased outer column");
+  const outer = outerPageId("pageCanQuery", { sql: pageIdSql, params: [] });
   const q = new SQLiteAsyncDialect().sqlToQuery(
-    pageCanSql(c, sql.raw(pageIdSql), action),
+    pageCanSql(c, sql.raw(outer), action),
   );
   return { sql: q.sql, params: q.params };
 }
