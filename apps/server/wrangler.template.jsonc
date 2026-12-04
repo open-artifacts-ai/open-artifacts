@@ -7,6 +7,10 @@
   "preview_urls": false,
   "browser": { "binding": "BROWSER" },
   "send_email": [{ "name": "EMAIL" }],
+  "ai": { "binding": "AI" },
+  "vectorize": [
+    { "binding": "RECALL_INDEX", "index_name": "{{RECALL_INDEX}}" }
+  ],
   "assets": {
     "directory": "./dist-assets",
     "binding": "ASSETS",

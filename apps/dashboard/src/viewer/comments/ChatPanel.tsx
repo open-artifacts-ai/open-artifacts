@@ -14,6 +14,7 @@ import {
   UploadStatus,
   usePictureDrawer,
 } from "./pictures/drawer";
+import "./chat/chat.css";
 import { chatKey, useChat } from "./useChat";
 import type { CommentsApi } from "./useComments";
 

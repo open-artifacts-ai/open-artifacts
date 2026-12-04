@@ -31,6 +31,7 @@ const SECRETS = [
 const ALL = [
   "prereqs",
   "resources",
+  "recall",
   "access",
   "secrets",
   "email",
@@ -388,7 +389,7 @@ describe("deploy, owner-token, selftest, agent-config", () => {
     w.lines.length = 0;
     const argv = [...HOSTS, "--upgrade", "--new-owner-token"];
     expect(await run(argv, w.deps, ROOT)).toBe(0);
-    expect(statuses(w).slice(5)).toEqual([
+    expect(statuses(w).slice(6)).toEqual([
       "deploy:ok",
       "healthcheck:ok",
       "owner-token:ok",
@@ -555,7 +556,7 @@ describe("deploy, owner-token, selftest, agent-config", () => {
     await run(HOSTS, w.deps, ROOT);
     await run(HOSTS, w.deps, ROOT);
     await run([...HOSTS, "--upgrade", "--new-owner-token"], w.deps, ROOT);
-    expect(w.lines.length).toBe(33); // + a final state line per run
+    expect(w.lines.length).toBe(36); // + a final state line per run
     for (const l of w.lines)
       expect(Object.keys(JSON.parse(l))).toEqual(
         expect.arrayContaining(["step", "status", "message"]),
