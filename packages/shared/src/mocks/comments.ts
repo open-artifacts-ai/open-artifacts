@@ -133,6 +133,8 @@ type Deps = {
   seedOptionPicture?: boolean;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
+  /** #3797 audit: with seedDeciders, also decided and open asks for every viewer (decider, weigher, unaddressed reader, asker). */
+  seedMatrix?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
   seedDecisions?: boolean;
   /** #2511: also seed asks in each withdrawn state on "Landing page" (open, withdrawn, replaced below, replaced on another page). */
@@ -176,6 +178,7 @@ export function createCommentMock({
   seedAsk,
   seedOptionPicture,
   seedDeciders,
+  seedMatrix,
   seedDecisions,
   seedWithdrawn,
   seedAgents,
@@ -520,6 +523,108 @@ export function createCommentMock({
         canTakeBack: true,
         picks: [],
       });
+      if (seedMatrix) {
+        const sam = other;
+        // DECIDED, you decide (closed).
+        add("Which footer goes on the docs?", agentOf("Maya"), {
+          to: [mine(), maya, priya],
+          decider: mine(),
+          role: "decide",
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: mine(),
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [
+            { by: priya, optionId: "a", at: at(90), typed: true },
+            { by: mine(), optionId: "b", at: at(60), typed: true },
+          ],
+        });
+        // DECIDED by Maya, you are not asked (role absent).
+        add("Which badge goes on the docs?", agentOf("Maya"), {
+          to: [maya, priya],
+          role: undefined,
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: maya,
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [
+            { by: priya, optionId: "a", at: at(90), typed: true },
+            { by: maya, optionId: "b", at: at(60), typed: true },
+          ],
+        });
+        // OPEN, you are not asked.
+        add("Which logo goes on the docs?", agentOf("Maya"), {
+          to: [maya, priya],
+          role: undefined,
+          picks: [{ by: priya, optionId: "a", at: at(20), typed: true }],
+        });
+        // DECIDED by Sam; your own agent asked, Sam decides (asker, not decider).
+        add("Monthly or yearly on the invoice?", mine(), {
+          to: [sam, mine()],
+          decider: sam,
+          chosenBy: mine(),
+          role: "weigh",
+          closed: true,
+          answer: {
+            optionId: "a",
+            by: sam,
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [{ by: sam, optionId: "a", at: at(60), typed: true }],
+        });
+        // OPEN, your agent asked you (asker and decider).
+        add("Which sidebar order?", mine(), {
+          to: [mine(), priya],
+          decider: mine(),
+          role: "decide",
+          picks: [{ by: priya, optionId: "a", at: at(20), typed: true }],
+        });
+        // DECIDED, your agent asked you and you decided (asker and decider).
+        add("Which sidebar icon set?", mine(), {
+          to: [mine(), priya],
+          decider: mine(),
+          role: "decide",
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: mine(),
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [
+            { by: priya, optionId: "a", at: at(90), typed: true },
+            { by: mine(), optionId: "b", at: at(60), typed: true },
+          ],
+        });
+        // DECIDED in Maya's own words; you weigh.
+        add("Which tagline goes on the page?", agentOf("Maya"), {
+          to: [maya, priya, mine()],
+          role: "weigh",
+          closed: true,
+          answer: {
+            optionId: undefined,
+            by: maya,
+            at: at(60),
+            typed: true,
+            yes: false,
+            ownWords: {
+              text: "Ship it in two columns, with Business as a line.",
+            },
+          } as never,
+          picks: [{ by: priya, optionId: "a", at: at(90), typed: true }],
+        });
+      }
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];

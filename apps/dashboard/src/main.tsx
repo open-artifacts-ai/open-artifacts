@@ -897,7 +897,9 @@ async function startMocks() {
     // ?mock=askslots (#2426 B): asks in the page's data-oa-ask slots (the page is dev/mock-askslots.html).
     askSlots: params.get("mock") === "askslots",
     // ?mock=deciders (#2381): asks in each decider state.
-    commentDeciders: params.get("mock") === "deciders",
+    commentDeciders:
+      params.get("mock") === "deciders" || params.get("matrix") === "1",
+    commentMatrix: params.get("matrix") === "1",
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
     // ?mock=withdrawn (#2511): asks in each withdrawn state.

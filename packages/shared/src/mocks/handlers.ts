@@ -141,6 +141,7 @@ export type MockOptions = {
   optionPicture?: boolean;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentMatrix?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
@@ -931,6 +932,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
     seedDeciders: opts.commentDeciders,
+    seedMatrix: opts.commentMatrix,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
     passkeyMode: opts.commentPasskey,
