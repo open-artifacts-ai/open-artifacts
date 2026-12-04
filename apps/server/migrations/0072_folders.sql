@@ -124,3 +124,9 @@ CREATE TABLE confirm_effect_members (
 ) WITHOUT ROWID;
 --> statement-breakpoint
 CREATE INDEX confirm_effect_members_created ON confirm_effect_members (created_at);
+--> statement-breakpoint
+-- Member erase claims the erase before it purges anything (members.ts
+-- eraseMember). Restore, directory revive and a guest's share revive refuse a
+-- claimed row, so a person who comes back keeps their Memory; a retry resumes
+-- the purge from the claim. Null = no erase under way.
+ALTER TABLE users ADD erase_claimed_at INTEGER;

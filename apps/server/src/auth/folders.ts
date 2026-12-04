@@ -1,7 +1,7 @@
-import type { AccessLevel, SpaceRole } from "@oa/shared";
-import { eq, sql } from "drizzle-orm";
+import type { AccessLevel, Role, SpaceRole } from "@oa/shared";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.js";
-import { folders, spaces } from "../db/schema.js";
+import { artifacts, folderPaths, folders, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import {
   type Caller,
@@ -42,6 +42,51 @@ export async function folderLevel(
   opts: { allowDeleted?: boolean } = {},
 ): Promise<FolderAccess | null> {
   return (await readFolder(env, c, folderId, opts))?.access ?? null;
+}
+
+/** What the level of a folder reads: its space and the caller's rank in it and on its rows. */
+export type FolderLevelInput = {
+  kind: string | null;
+  publicLinks: number | null;
+  spaceRank: number;
+  rowRank: number | null;
+};
+
+/**
+ * The caller's level on a folder row from the inputs one statement read (rule
+ * 9): decide() on a private page standing where the folder stands, with a
+ * sealed folder its personal owner's alone. The one place both a folder read
+ * and a snapshot of a page's ancestors take that decision.
+ */
+export function openLevel(
+  c: Caller,
+  user: { id: string; role: Role },
+  f: Pick<FolderRow, "spaceId" | "kind" | "deletedAt">,
+  inp: FolderLevelInput,
+  allowDeleted = false,
+): AccessLevel | null {
+  const shared = inp.kind === "shared";
+  const spaceRole: SpaceRole | null = RANK_ROLE[inp.spaceRank] ?? null;
+  const level = decide({
+    caller: { id: user.id, orgRole: user.role },
+    cap: capOfCaller(c),
+    // A folder is private: nothing but the owner, a role or a row opens it.
+    artifact: {
+      spaceId: f.spaceId,
+      spaceKind: shared ? "shared" : "personal",
+      visibility: "private",
+      deleted: f.deletedAt != null,
+    },
+    space: { publicLinks: inp.publicLinks === 1, allMembersRole: null },
+    spaceRole,
+    shareRole: shareWordOf(inp.rowRank),
+    allowDeleted,
+  });
+  if (!level) return null;
+  // Memory is its owner's alone: a row or role on a sealed folder is
+  // inconsistent data and fails closed for anyone else (#1499).
+  if (f.kind === "sealed" && (shared || f.spaceId !== user.id)) return null;
+  return level;
 }
 
 type TrailRow = FolderRef & { held: number };
@@ -91,26 +136,8 @@ async function readFolder(
   if (!row) return null;
   const shared = row.kind === "shared";
   const spaceRole: SpaceRole | null = RANK_ROLE[row.spaceRank] ?? null;
-  const level = decide({
-    caller: { id: user.id, orgRole: user.role },
-    cap: capOfCaller(c),
-    // A folder is private: nothing but the owner, a role or a row opens it.
-    artifact: {
-      spaceId: row.f.spaceId,
-      spaceKind: shared ? "shared" : "personal",
-      visibility: "private",
-      deleted: row.f.deletedAt != null,
-    },
-    space: { publicLinks: row.publicLinks === 1, allMembersRole: null },
-    spaceRole,
-    shareRole: shareWordOf(row.rowRank),
-    allowDeleted: opts.allowDeleted === true,
-  });
+  const level = openLevel(c, user, row.f, row, opts.allowDeleted === true);
   if (!level) return null;
-  const ownPersonal = !shared && row.f.spaceId === user.id;
-  // Memory is its owner's alone: a row or role on a sealed folder is
-  // inconsistent data and fails closed for anyone else (#1499).
-  if (row.f.kind === "sealed" && !ownPersonal) return null;
   return {
     access: {
       level,
@@ -176,4 +203,53 @@ export async function pageFolderRefs(
 ): Promise<FolderRefs | null> {
   if (!page.folderId) return null;
   return folderRefs(env, c, page.folderId, page.spaceId);
+}
+
+/**
+ * The live folders above a page (its own folder included, in the page's
+ * space), each with the inputs of the caller's level on it, as ONE statement a
+ * caller batches with its other reads: one snapshot then answers the page's
+ * location, the caller's authority and which source folders they may name.
+ * Read the rows with `openedAncestors`.
+ */
+export function ancestorLevelsQuery(env: Env, c: Caller, artifactId: string) {
+  const user = c.kind === "user" && c.user.id ? c.user : null;
+  const email = user ? callerEmail(user) || null : null;
+  return getDb(env)
+    .select({
+      f: folders,
+      kind: spaces.kind,
+      publicLinks: spaces.publicLinks,
+      spaceRank: sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c, sql`${folders.spaceId}`)} else 0 end`,
+      rowRank: folderRankSql(email, {
+        space: sql`${folders.spaceId}`,
+        folder: sql`${folders.id}`,
+      }),
+    })
+    .from(artifacts)
+    .innerJoin(folderPaths, eq(folderPaths.folderId, artifacts.folderId))
+    .innerJoin(
+      folders,
+      and(
+        eq(folders.id, folderPaths.ancestorId),
+        isNull(folders.deletedAt),
+        eq(folders.spaceId, artifacts.spaceId),
+      ),
+    )
+    .leftJoin(spaces, eq(spaces.id, folders.spaceId))
+    .where(eq(artifacts.id, artifactId));
+}
+
+/** The ids of the folders `ancestorLevelsQuery` returned that the caller may open. */
+export function openedAncestors(
+  c: Caller,
+  rows: Awaited<ReturnType<typeof ancestorLevelsQuery>>,
+): Set<string> {
+  const user = c.kind === "user" && c.user.id ? c.user : null;
+  const out = new Set<string>();
+  if (!user) return out;
+  for (const r of rows)
+    if (openLevel(c, user, r.f, { ...r, rowRank: r.rowRank ?? null }))
+      out.add(r.f.id);
+  return out;
 }

@@ -296,6 +296,80 @@ describe("the outbox and its drain", () => {
     );
   });
 
+  // An idle drainer (no marker, no alarm) whose marker cannot be recorded:
+  // the write must not be sent, because nothing would wake the outbox.
+  const brokenMarker = () => {
+    const calls = { mark: 0, clear: 0 };
+    const e = {
+      ...(env as object),
+      USER_PRESENCE: {
+        idFromName: () => "x",
+        get: () => ({
+          markPending: async () => {
+            calls.mark++;
+            throw new Error("marker down");
+          },
+          clearPending: async () => {
+            calls.clear++;
+          },
+        }),
+      },
+    } as unknown as Env;
+    return { e, calls };
+  };
+
+  it("a failed marker on an idle drainer refuses the write with a retryable error and sends nothing", async () => {
+    const { e, calls } = brokenMarker();
+    let sent = 0;
+    const err = await withRevokeDrain(e, undefined, async () => {
+      sent++;
+      return 1;
+    }).catch((x: unknown) => x);
+    expect(err).toMatchObject({ code: "storage_unavailable" });
+    expect(sent).toBe(0);
+    expect(calls.mark).toBe(1);
+  });
+
+  it("a folder trash with a failed marker changes nothing: the folder stays live and no outbox row exists", async () => {
+    const f = await makeFolder(env, own, { name: `no marker ${newId()}` });
+    const before = await outboxCount();
+    const { e } = brokenMarker();
+    await expect(trashFolder(e, own, f.id)).rejects.toMatchObject({
+      code: "storage_unavailable",
+    });
+    const row = await env.DB.prepare(
+      "select deleted_at d from folders where id = ?",
+    )
+      .bind(f.id)
+      .first<{ d: number | null }>();
+    expect(row?.d).toBeNull();
+    expect(await outboxCount()).toBe(before);
+  });
+
+  it("without a context the request awaits its own drain; with one it is left to waitUntil", async () => {
+    const real = requestDrainer.run;
+    let finished = 0;
+    requestDrainer.run = async () => {
+      await Promise.resolve();
+      finished++;
+      return { closed: 0, failed: 0, remaining: false };
+    };
+    onTestFinished(() => {
+      requestDrainer.run = real;
+    });
+    await withRevokeDrain(env, undefined, async () => 1);
+    expect(finished).toBe(1);
+    const jobs: Promise<unknown>[] = [];
+    await withRevokeDrain(
+      env,
+      { waitUntil: (p: Promise<unknown>) => void jobs.push(p) },
+      async () => 1,
+    );
+    expect(jobs).toHaveLength(1);
+    await Promise.all(jobs);
+    expect(finished).toBe(2);
+  });
+
   it("an alarm run does not delete the alarm that clearPending set for entries committed during its drain", async () => {
     const [page] = await mkPages(1);
     await inDrainer(async (p) => {

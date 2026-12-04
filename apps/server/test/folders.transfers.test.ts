@@ -10,11 +10,7 @@ import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { captureMovedPages } from "../src/runtime/revoke-outbox.js";
 import { undelete } from "../src/services/artifacts.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
-import {
-  eraseMember,
-  SEALED_PURGE_MAX,
-  SYSTEM_ACTOR,
-} from "../src/services/members.js";
+import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import {
   moveArtifact,
   transferArtifact,
@@ -245,6 +241,57 @@ describe("a page that leaves a space leaves its folder", () => {
     expect(await outbox("user", gp.id)).toBe(1);
   });
 
+  it("a bulk transfer whose source was restored since the read captures and closes nobody (the gate is per page)", async () => {
+    const gone = await person("bulk-gone");
+    const admin = await person("bulk-adm", "owner");
+    const f = await makeFolder(ON, gone.m, { name: "Bulk gate" });
+    const gp = await person("bulk-grantee");
+    await insertShareRow({
+      resourceId: f.id,
+      granteeId: gp.email,
+      role: "viewer",
+      createdBy: gone.id,
+    });
+    const pages = [await mkPage(gone.id, f.id), await mkPage(gone.id, null)];
+    await env.DB.prepare("update users set status = 'suspended' where id = ?")
+      .bind(gone.id)
+      .run();
+    // Between the read of the departed member's pages and the batch, they are
+    // restored: the guarded update moves no row, so nothing may be captured.
+    let fired = false;
+    const DB = new Proxy(ON.DB, {
+      get(t, k) {
+        if (k === "batch")
+          return async (st: unknown[]) => {
+            if (!fired) {
+              fired = true;
+              await env.DB.prepare(
+                "update users set status = 'active' where id = ?",
+              )
+                .bind(gone.id)
+                .run();
+            }
+            return t.batch(st as never);
+          };
+        const v = Reflect.get(t, k) as unknown;
+        return typeof v === "function"
+          ? (v as (...a: unknown[]) => unknown).bind(t)
+          : v;
+      },
+    });
+    const racing = { ...(ON as object), DB } as unknown as Env;
+    await expect(
+      transferPersonal(racing, admin.m, gone.id, {
+        to: { kind: "user", userId: successor.id },
+      } as never),
+    ).rejects.toBeInstanceOf(ApiError);
+    for (const p of pages) {
+      expect(await pageOf(p)).toMatchObject({ s: gone.id, o: gone.id });
+      expect(await outbox("artifact", p)).toBe(0);
+    }
+    expect(await outbox("user", gp.id)).toBe(0);
+  });
+
   it("transferArtifact captures a former grantee of the old grandparent", async () => {
     const top = await makeFolder(ON, own.m, { name: "Grand" });
     const mid = await makeFolder(ON, own.m, {
@@ -259,9 +306,11 @@ describe("a page that leaves a space leaves its folder", () => {
       createdBy: own.id,
     });
     const p = await mkPage(own.id, mid.id);
-    await transferArtifact(ON, own.m, p, successor.id);
+    const h = held();
+    await transferArtifact(ON, own.m, p, successor.id, h.ctx);
     expect(await outbox("artifact", p)).toBe(1);
     expect(await outbox("user", gp.id)).toBe(1);
+    await h.run();
   });
 
   it("a departed member's transfer clears folder_id and deleted_via, leaves sealed pages, reaches remaining 0; the trashed page restores alone", async () => {
@@ -339,118 +388,4 @@ describe("a page that leaves a space leaves its folder", () => {
     expect(left?.n).toBe(0);
     expect(await closureProblems()).toEqual([]);
   });
-});
-
-describe("erase takes a bounded share of sealed pages per call", () => {
-  /** An env whose DB counts every query (a batch is one). */
-  function counted(base: Env) {
-    let n = 0;
-    const DB = new Proxy(base.DB, {
-      get(t, k) {
-        const v = Reflect.get(t, k) as unknown;
-        if (k === "batch")
-          return (...a: unknown[]) => {
-            n++;
-            return (v as (...x: unknown[]) => unknown).apply(t, a);
-          };
-        if (k === "prepare")
-          return (sql: string) => {
-            const st = t.prepare(sql);
-            return new Proxy(st, {
-              get(s, kk) {
-                const f = Reflect.get(s, kk) as unknown;
-                if (typeof f !== "function") return f;
-                if (kk === "bind")
-                  return (...a: unknown[]) => {
-                    const b = (f as (...x: unknown[]) => unknown).apply(s, a);
-                    return new Proxy(b as object, {
-                      get(bs, bk) {
-                        const g = Reflect.get(bs, bk) as unknown;
-                        if (typeof g !== "function") return g;
-                        return (...ga: unknown[]) => {
-                          if (
-                            ["first", "all", "run", "raw"].includes(String(bk))
-                          )
-                            n++;
-                          return (g as (...x: unknown[]) => unknown).apply(
-                            bs,
-                            ga,
-                          );
-                        };
-                      },
-                    });
-                  };
-                return f.bind(s);
-              },
-            });
-          };
-        return typeof v === "function"
-          ? (v as (...a: unknown[]) => unknown).bind(t)
-          : v;
-      },
-    });
-    return {
-      env: { ...(base as object), DB } as unknown as Env,
-      count: () => n,
-      reset: () => {
-        n = 0;
-      },
-    };
-  }
-  const FREE = {
-    ...(env as object),
-    FEATURES: "spaces",
-  } as unknown as Env;
-
-  it("on Free a person with more sealed pages than the share finishes on retries, each a retryable 409 inside the query budget, never a 500", async () => {
-    const gone = await person("erase-many");
-    const root = await createSealedFolder(FREE, gone.id, null, "Memory");
-    const n = SEALED_PURGE_MAX.free * 2 + 5;
-    for (let i = 0; i < n; i++) await mkPage(gone.id, root.id);
-    await env.DB.prepare("update users set status = 'removed' where id = ?")
-      .bind(gone.id)
-      .run();
-    const c = counted(FREE);
-    const outcomes: string[] = [];
-    for (let i = 0; i < 4 && outcomes.at(-1) !== "ok"; i++) {
-      c.reset();
-      try {
-        await eraseMember(c.env, gone.id, SYSTEM_ACTOR);
-        outcomes.push("ok");
-      } catch (e) {
-        if (!(e instanceof ApiError)) throw e;
-        outcomes.push(e.code);
-      }
-      // One call stays under the 50 queries a Free invocation has.
-      expect(c.count()).toBeLessThan(50);
-    }
-    expect(outcomes).toEqual([
-      "member_owns_artifacts",
-      "member_owns_artifacts",
-      "ok",
-    ]);
-    const left = await env.DB.prepare(
-      "select (select count(*) from artifacts where space_id = ?1) + (select count(*) from folders where space_id = ?1) as n",
-    )
-      .bind(gone.id)
-      .first<{ n: number }>();
-    expect(left?.n).toBe(0);
-  }, 60_000);
-
-  it("a person with exactly the share still gets their sealed folders removed in the same call", async () => {
-    const gone = await person("erase-exact");
-    const root = await createSealedFolder(FREE, gone.id, null, "Memory");
-    for (let i = 0; i < SEALED_PURGE_MAX.free; i++)
-      await mkPage(gone.id, root.id);
-    await env.DB.prepare("update users set status = 'removed' where id = ?")
-      .bind(gone.id)
-      .run();
-    await eraseMember(FREE, gone.id, SYSTEM_ACTOR);
-    const left = await env.DB.prepare(
-      "select count(*) n from folders where space_id = ?",
-    )
-      .bind(gone.id)
-      .first<{ n: number }>();
-    expect(left?.n).toBe(0);
-  }, 60_000);
 });
