@@ -44,6 +44,7 @@ async function defaultCandidateOrder(
   const threadList: string[] = [];
   if (threadId) {
     try {
+      // page-read-ok: after-authorize orders candidates by a thread's authors, after authorize(comments.write)
       const thread = await runtimeStub(env, artifactId).commentsGet(threadId);
       for (const c of thread.comments) {
         if (c.author.kind === "user" && c.author.ref !== me.id)

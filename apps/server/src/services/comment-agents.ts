@@ -367,6 +367,7 @@ export async function agentRoster(
   online: boolean,
   withOwn = false,
 ): Promise<RosterAgent[]> {
+  // page-read-ok: after-authorize the roster of a page the caller was authorized on, after accessLevel per follower
   const { results } = await stmt(
     env.DB,
     `select user_id as userId, namespace, agent_name as name from follows

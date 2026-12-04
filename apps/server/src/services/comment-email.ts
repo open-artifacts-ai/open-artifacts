@@ -81,6 +81,7 @@ async function recipients(
   if (c.author.kind !== "guest")
     for (const id of c.people ?? []) by.get("mention")?.add(id);
   if (j.reply) {
+    // page-read-ok: per-recipient who to email; each recipient gets accessLevel before any title or excerpt
     const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
     for (const x of t.comments)
       if (x.author.kind === "user" && !x.author.agent)

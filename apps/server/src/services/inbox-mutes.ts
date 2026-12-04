@@ -37,6 +37,7 @@ export const MUTE_WRITES_PER_DAY = 200;
  * item they received.
  */
 export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
+  // page-read-ok: own-rows the caller's own mutes; titles are read under listFilterSql
   const { results } = await stmt(
     env.DB,
     `select kind, target_id, name from inbox_mutes
@@ -168,6 +169,7 @@ export async function addMute(
       "Too many changes today. Try again tomorrow.",
     );
   // One statement: the cap and the insert can't be split by a second request.
+  // page-read-ok: writer mute writer, after access checks
   const r = await stmt(
     env.DB,
     `insert into inbox_mutes (user_id, kind, target_id, name, created_at)
@@ -179,6 +181,7 @@ export async function addMute(
     .bind(user.id, t.kind, t.id, t.name, Date.now(), MUTES_MAX)
     .run();
   if ((r.meta.changes ?? 0) === 0) {
+    // page-read-ok: writer mute writer, after access checks
     const had = await stmt(
       env.DB,
       "select 1 as x from inbox_mutes where user_id = ?1 and kind = ?2 and target_id = ?3",
@@ -226,6 +229,7 @@ export async function mutedSet(
   env: Env,
   userId: string,
 ): Promise<{ agents: Set<string>; pages: Set<string> }> {
+  // page-read-ok: own-rows the caller's own mute ids
   const { results } = await stmt(
     env.DB,
     "select kind, target_id from inbox_mutes where user_id = ?1",

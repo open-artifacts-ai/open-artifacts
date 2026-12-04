@@ -996,6 +996,7 @@ const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW})
   and ${NOTHING_LEFT}`;
 // Shares are keyed by address only (email-move.ts): the shares a person
 // holds are those on their current address, read before it changes.
+// page-read-ok: writer member erase deletes held requests; emits nothing
 const ERASE_WIPES = [
   `delete from shares where email = (select email from users where id = ?1)
     and ${ERASABLE}`,

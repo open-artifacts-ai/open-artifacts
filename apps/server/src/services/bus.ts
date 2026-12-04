@@ -2770,6 +2770,7 @@ async function transferCountsFor(
     : null;
 
   // Read open, non-held asks on live artifacts once for all pending cards.
+  // page-read-ok: own-rows counts of the member's own agents' asks; the pages count passes pageCanQuery
   const { results: askRows } = await stmt(
     env.DB,
     `select distinct k.artifact_id, k.comment_id, k.asker, k.asked_at

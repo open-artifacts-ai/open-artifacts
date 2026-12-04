@@ -235,6 +235,7 @@ function accessQuery(env: Env, c: Caller, artifactId: string) {
   const db = getDb(env);
   const user = c.kind === "user" ? c.user : null;
   const email = user ? callerEmail(user) : null;
+  // page-read-ok: system the access check itself: reads the row, the caller's share and space rank that decide() turns into a level; it is how every other guard is built
   return db
     .select({
       a: artifacts,

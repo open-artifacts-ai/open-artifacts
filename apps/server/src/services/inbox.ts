@@ -627,6 +627,7 @@ async function tellAsker(
       .bind(commentId, caller.user.id, ...guard.params)
       .first<{ artifact_id: string; thread_id: string; version: number }>();
     if (!row) return;
+    // page-read-ok: after-guard the ids statement carries pageCanQuery; the thread read follows it in the same call
     const t = await runtimeStub(env, row.artifact_id).commentsGet(
       row.thread_id,
     );

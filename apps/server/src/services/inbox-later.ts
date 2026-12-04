@@ -44,6 +44,7 @@ export async function laterRows(
   env: Env,
   userId: string,
 ): Promise<Map<string, number>> {
+  // page-read-ok: own-rows the caller's own Later rows: ids and times
   const { results } = await env.DB.prepare(
     "select item_id, until from inbox_later where user_id = ?",
   )
@@ -82,6 +83,7 @@ export async function recordLater(
  * held request gone) go. One statement.
  */
 export async function sweepInboxLater(env: Env, _now: number): Promise<number> {
+  // page-read-ok: system the Later sweep cron
   const r = await env.DB.prepare(
     `delete from inbox_later where
        (item_id like 'ask:%' and not exists (

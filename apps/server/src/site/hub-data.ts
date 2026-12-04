@@ -369,6 +369,7 @@ export async function pageMarkdown(
   if (!v) return null;
   const e = v.files.get(a.format === "doc" ? DOC_ENTRY : v.entry);
   if (!e) return null;
+  // page-read-ok: public bytes of a version versionFiles read under publicServableRaw
   const obj = await env.FILES.get(e.key);
   if (!obj) return null;
   return { text: await obj.text(), files: v };

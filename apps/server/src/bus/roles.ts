@@ -798,6 +798,7 @@ export function foldAutoRoleInto(
     `:${targetRole.id}`,
     false,
   );
+  // page-read-ok: own-rows the member's own role follows
   sql.exec(
     "insert or ignore into role_follows (role_id, artifact_id) select ?, artifact_id from role_follows where role_id = ?",
     targetRole.id,

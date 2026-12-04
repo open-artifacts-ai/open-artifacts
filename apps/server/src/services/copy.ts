@@ -145,6 +145,7 @@ export async function copyArtifact(
 
   // Resolve requested version (default: currentVersion); missing -> 404.
   const srcVersionNum = input.version ?? orig.currentVersion;
+  // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
   const srcVersion = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
@@ -197,9 +198,11 @@ export async function copyArtifact(
         const mdEntry = srcManifest.find((f) => f.path === DOC_ENTRY);
         let fallbackMd = "";
         if (mdEntry) {
+          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
           const obj = await env.FILES.get(mdEntry.key);
           if (obj) fallbackMd = await obj.text();
         }
+        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
         const liveMd = await env.DOC_ROOM.get(env.DOC_ROOM.idFromName(orig.id))
           .markdown()
           .catch(() => fallbackMd);
@@ -229,6 +232,7 @@ export async function copyArtifact(
         totalBytes = list.reduce((s, f) => s + f.size, 0);
         await requireFreeStorage(env, Math.max(1, totalBytes));
         for (const f of list) {
+          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
           const obj = await env.FILES.get(f.key);
           if (!obj) throw notFound();
           const data = new Uint8Array(await obj.arrayBuffer());
@@ -250,6 +254,7 @@ export async function copyArtifact(
       totalBytes = srcManifest.reduce((s, f) => s + f.size, 0);
       await requireFreeStorage(env, Math.max(1, totalBytes));
       for (const f of srcManifest) {
+        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
         const obj = await env.FILES.get(f.key);
         if (!obj) throw notFound();
         const data = new Uint8Array(await obj.arrayBuffer());
@@ -271,6 +276,7 @@ export async function copyArtifact(
     // Best-effort thumbnail copy when copying the current version.
     let copiedThumb = false;
     if (srcVersionNum === orig.currentVersion && orig.hasThumbnail === 1) {
+      // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
       const thumbObj = await env.FILES.get(`thumbs/${orig.id}.webp`).catch(
         () => null,
       );
@@ -493,6 +499,7 @@ async function copyComments(
   toId: string,
   now: number,
 ): Promise<void> {
+  // page-read-ok: after-authorize copies threads after authorize(copy)
   const listed = await runtimeStub(env, fromId).commentsList("all");
   const srcThreads = listed.threads.filter((t) => t.comments.length > 0);
   if (srcThreads.length === 0) return;
@@ -542,6 +549,7 @@ async function copyComments(
   const picRows: PictureRow[] = [];
   for (let i = 0; i < oldCommentIds.length; i += 50) {
     const chunk = oldCommentIds.slice(i, i + 50);
+    // page-read-ok: after-authorize copies threads after authorize(copy)
     const { results } = await stmt(
       env.DB,
       `select id, user_id, type, r2_key, bytes, w, h, alt, comment_id
@@ -559,6 +567,7 @@ async function copyComments(
   for (const p of picRows) {
     const mapped = commentMap.get(p.comment_id);
     if (!mapped) continue;
+    // page-read-ok: after-authorize copies threads after authorize(copy)
     const obj = await env.FILES.get(p.r2_key).catch(() => null);
     if (!obj) continue;
     const data = new Uint8Array(await obj.arrayBuffer());

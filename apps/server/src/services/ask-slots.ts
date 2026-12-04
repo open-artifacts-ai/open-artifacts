@@ -58,6 +58,7 @@ export async function slotsOfPage(
   env: Env,
   artifactId: string,
 ): Promise<StoredSlot[]> {
+  // page-read-ok: after-authorize the route authorizes the page first; the 5 s slot cache is the contract's bound
   const { results } = await stmt(
     env.DB,
     `select slot_key, home_artifact_id, thread_id, comment_id, note, placed_by, placed_agent
@@ -177,6 +178,7 @@ export async function placeAskSlot(
   if (comment.ask.replacedBy)
     throw new ApiError("already_replaced", "Cannot place a replaced ask.");
 
+  // page-read-ok: writer slot write after authorize on both pages
   const existing = await stmt(
     env.DB,
     "select slot_key from artifact_ask_slots where artifact_id = ?",

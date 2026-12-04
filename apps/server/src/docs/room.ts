@@ -1501,6 +1501,7 @@ export class DocRoom extends DurableObject<Env> {
           auto: true,
         });
       await this.ensureSeeded();
+      // page-read-ok: system the doc room restores its own saved state; no caller
       const row = await this.env.DB.prepare(
         "select manifest from versions where artifact_id = ? and version = ?",
       )
@@ -1510,6 +1511,7 @@ export class DocRoom extends DurableObject<Env> {
       const files = JSON.parse(row.manifest) as { path: string; key: string }[];
       const read = async (path: string) => {
         const f = files.find((e) => e.path === path);
+        // page-read-ok: system the doc room reads its own files; the socket was authorized at connect and the revoke outbox bounds it
         const obj = f ? await this.env.FILES.get(f.key) : null;
         return obj ? await obj.text() : null;
       };
@@ -1685,6 +1687,7 @@ export class DocRoom extends DurableObject<Env> {
     md: string;
     json: unknown | null;
   } | null> {
+    // page-read-ok: system the doc room reads its own saved version
     const row = await this.env.DB.prepare(
       `select v.manifest from versions v join artifacts a
          on a.id = v.artifact_id and a.current_version = v.version
@@ -1696,6 +1699,7 @@ export class DocRoom extends DurableObject<Env> {
     const files = JSON.parse(row.manifest) as { path: string; key: string }[];
     const read = async (path: string) => {
       const f = files.find((e) => e.path === path);
+      // page-read-ok: system the doc room reads its own files; the socket was authorized at connect and the revoke outbox bounds it
       const o = f ? await this.env.FILES.get(f.key) : null;
       return o ? await o.text() : null;
     };

@@ -915,6 +915,7 @@ async function enrichEvents(
     tags.push({ kind: "users", ids });
   }
   for (const ids of chunked([...artifactIds])) {
+    // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
     stmts.push(
       stmt(
         env.DB,
@@ -1098,6 +1099,7 @@ async function enrichEvents(
     await Promise.all(
       [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
         try {
+          // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
           const t = await runtimeStub(env, artifactId).commentsGet(threadId);
           const map = new Map<string, string>();
           for (const c of t?.comments ?? []) {
