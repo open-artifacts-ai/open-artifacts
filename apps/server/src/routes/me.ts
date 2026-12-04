@@ -26,6 +26,7 @@ import {
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
+import { requireFreshReauth } from "../auth/reauth.js";
 import { clearSessionCookie } from "../auth/session.js";
 import { instanceFeatures, instanceSignIn } from "../auth/sign-in.js";
 import { creatorCount, monthOf } from "../billing/creators.js";
@@ -290,16 +291,25 @@ export function mountMe(app: AppType): void {
   app.get(R.meSignInMethods, async (c) => {
     const user = requireUser(c);
     return c.json(
-      await listSignInMethods(c.env, authConfig(c.env), user, c.var.authMethod),
+      await listSignInMethods(c.env, authConfig(c.env), user, {
+        method: c.var.authMethod,
+      }),
     );
   });
   app.delete("/api/v1/me/sign-in-methods/:provider", async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
+    // #3774: changing how you sign in needs a fresh sign-in.
+    requireFreshReauth(c);
     const out = await removeSignInMethod(
       c.env,
       authConfig(c.env),
       user,
+      {
+        method: c.var.authMethod,
+        epoch: c.var.sessionEpoch,
+        generation: c.var.sessionGeneration ?? null,
+      },
       c.req.param("provider"),
       execCtx(c),
     );

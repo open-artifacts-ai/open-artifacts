@@ -4,7 +4,6 @@ import {
   type Member,
   type Role,
   type SignInMethod,
-  type SignInMethodProvider,
   SignInMethodProviderSchema,
   type SignInMethodRemoved,
   type SignInMethods,
@@ -688,41 +687,37 @@ export async function resetIdentity(
 }
 
 // ------------------------------------------------ Me › Sign-in methods (#3087 slice 7)
+//
+// Every way a person can sign in on an instance, and whether it counts:
+//
+// | Way in              | Usable when                                                        | Removable from Me          |
+// |---------------------|--------------------------------------------------------------------|----------------------------|
+// | Google link         | Google is configured (cfg.google)                                  | yes, unless directory-bound |
+// | Directory-bound     | as Google; it carries the Workspace binding every linked sign-in   | no: 409 directory_managed  |
+// |   Google link       |   is checked against (directoryAllowsLinkedSignIn, #3774)          |   (admin reset only)       |
+// | Microsoft, GitHub,  | the provider has a sign-in entry point (LINK_ONLY_SIGN_IN, none    | yes                        |
+// |   Apple link        |   yet) and its generation is set (switched on, #3774)              |                            |
+// | Access link row     | Access is offered (AUTH_PROVIDERS has access)                      | yes                        |
+// | Access, no row      | Access is offered and this person has signed in with it: the       | no (nothing to remove)     |
+// |                     |   current session, or an auth.signin audit row, within 30 days     |                            |
+// | Email code          | codes are offered and can be sent (hosted: Turnstile configured,   | no (not a link)            |
+// |                     |   as the code request requires) and codeEligibility allows them;   |                            |
+// |                     |   after a removal, also as if the removed link were gone           |                            |
+// | Passkey             | never: passkeys approve actions (#2263), they do not sign in       | n/a                        |
+// | dev / test sessions | never: dev and test environments only                              | n/a                        |
+//
+// A removal must leave at least one usable way in other than the removed link.
 
 /**
  * Link-only providers with a sign-in entry point (a start route and a
  * callback). None yet: each provider slice adds its own here with its
  * callback. Until then such a link cannot sign anyone in, so it is never a
- * remaining method, whatever its generation says.
+ * usable method, whatever its generation says.
  */
 const LINK_ONLY_SIGN_IN: readonly LinkOnlyProvider[] = [];
 
-/**
- * Providers a link can sign in with whenever the install is configured for
- * them: Google once fully configured, Access when offered. Microsoft, GitHub
- * and Apple count only with an entry point (LINK_ONLY_SIGN_IN) and while
- * their generation is set (USABLE_OTHER).
- */
-function alwaysUsableProviders(cfg: AuthConfig): string[] {
-  const out: string[] = [];
-  if (cfg.google) out.push("google");
-  if (cfg.providers.has("access")) out.push("access");
-  return out;
-}
-
-/**
- * Whether user ?1 keeps another link, besides provider ?2, that can sign in
- * now: a provider in ?3 (JSON, alwaysUsableProviders), or a link-only
- * provider in LINK_ONLY_SIGN_IN whose generation is set
- * (auth/provider-sessions.ts). Evaluated in the delete itself, so a provider
- * switched off before commit is respected.
- */
-const USABLE_OTHER = `exists (select 1 from identities i2
-  where i2.user_id = ?1 and i2.provider <> ?2
-    and (i2.provider in (select value from json_each(?3))
-      or (i2.provider in (${LINK_ONLY_SIGN_IN.map((p) => `'${p}'`).join(", ") || "null"})
-        and coalesce((select value from settings
-          where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
+/** Evidence of an Access sign-in counts this long (auth.signin audit rows). */
+export const ACCESS_EVIDENCE_MS = 30 * 86_400_000;
 
 const REMOVABLE_PROVIDERS: ReadonlySet<string> = new Set<IdentityProvider>([
   "google",
@@ -732,27 +727,59 @@ const REMOVABLE_PROVIDERS: ReadonlySet<string> = new Set<IdentityProvider>([
   "access",
 ]);
 
-/** Maps a request's session authMethod (`SessionPayload.p` or `"pat"`) to its SignInMethodProvider. */
-function sessionProviderToMethod(
-  authMethod: AuthMethod | null,
-): SignInMethodProvider | null {
-  if (!authMethod) return null;
-  if (authMethod === "code") return "email";
-  const parsed = SignInMethodProviderSchema.safeParse(authMethod);
-  return parsed.success ? parsed.data : null;
+/** The cookie session a request came with: what list and remove need from it. */
+export type MethodsSession = {
+  /** SessionPayload.p (or "pat"); null when not a cookie session. */
+  method: AuthMethod | null;
+  /** The session's epoch, checked again in the removal itself. */
+  epoch?: number | null;
+  /** A link-only session's provider generation (SessionPayload.g). */
+  generation?: string | null;
+};
+
+/** Whether this install can send a sign-in code at all (the code request's own rule). */
+export function codesAvailable(env: Env, cfg: AuthConfig): boolean {
+  if (!cfg.emailCodes) return false;
+  return !(env.HOSTED === "1" && !cfg.turnstile);
 }
 
 /**
- * Whether `user` would still be eligible to sign in by email code if they had
- * no linked identities (used to decide if removing their last linked identity
- * would lock them out). Reuses `codeRule` with `linked: false`.
+ * Whether a link to `provider` can sign in now (see the table above).
+ * Link-only providers read their generation from `gens`.
  */
-async function emailCodeEligibleIfUnlinked(
+function linkUsable(
+  cfg: AuthConfig,
+  provider: string,
+  gens: ReadonlyMap<string, string | null>,
+): boolean {
+  if (provider === "google") return cfg.google !== null;
+  if (provider === "access") return cfg.providers.has("access");
+  return (
+    isLinkOnlyProvider(provider) &&
+    LINK_ONLY_SIGN_IN.includes(provider) &&
+    Boolean(gens.get(provider))
+  );
+}
+
+/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: google/access usable, JSON). */
+const USABLE_OTHER_LINK = `exists (select 1 from identities i2
+  where i2.user_id = ?1 and i2.provider <> ?2
+    and (i2.provider in (select value from json_each(?3))
+      or (i2.provider in (${LINK_ONLY_SIGN_IN.map((p) => `'${p}'`).join(", ") || "null"})
+        and coalesce((select value from settings
+          where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
+
+/** Email-code eligibility of `user` now (codeEligibility), or as if their links were gone. */
+async function emailUsable(
   env: Env,
   cfg: AuthConfig,
   user: Member,
+  asIfUnlinked: boolean,
 ): Promise<boolean> {
-  if (!cfg.emailCodes) return false;
+  if (!codesAvailable(env, cfg)) return false;
+  if ((await codeEligibility(env, cfg, user.email)).kind === "none")
+    return false;
+  if (!asIfUnlinked) return true;
   const email = normalizeEmail(user.email);
   if (!email) return false;
   const row = await stmt(env.DB, ELIGIBILITY)
@@ -776,46 +803,111 @@ async function emailCodeEligibleIfUnlinked(
   return true;
 }
 
+/** Whether `user` has signed in with Access: this session, or a recent auth.signin row. */
+async function accessEvidence(
+  env: Env,
+  user: Member,
+  session: MethodsSession,
+  now: number,
+): Promise<boolean> {
+  if (session.method === "access") return true;
+  return Boolean(
+    await stmt(
+      env.DB,
+      `select 1 as x from audit_events where action = 'auth.signin'
+        and target_id = ?1 and at >= ?2
+        and json_extract(detail, '$.provider') = 'access' limit 1`,
+    )
+      .bind(user.id, now - ACCESS_EVIDENCE_MS)
+      .first(),
+  );
+}
+
+type Method = SignInMethod & { bound: boolean };
+
 /**
- * Lists the caller's linked identities plus "email" when the install offers
- * email codes and the user is currently eligible to sign in by code.
+ * #3087 slice 7: every way `user` can sign in on this instance (the table
+ * above), for both the list and the removal. `without`: the link being
+ * removed, so the result is what would remain (email judged as if unlinked).
  */
+export async function signInMethodsFor(
+  env: Env,
+  cfg: AuthConfig,
+  user: Member,
+  session: MethodsSession,
+  without?: string,
+  now = Date.now(),
+): Promise<Method[]> {
+  const { results: links } = await stmt(
+    env.DB,
+    `select provider, created_at as createdAt, directory_bound as bound
+       from identities where user_id = ?1 order by created_at asc, provider asc`,
+  )
+    .bind(user.id)
+    .all<{ provider: string; createdAt: number; bound: number }>();
+  const gens = new Map<string, string | null>();
+  for (const l of links)
+    if (isLinkOnlyProvider(l.provider))
+      gens.set(l.provider, await providerGeneration(env, l.provider));
+  const current =
+    session.method === "code"
+      ? "email"
+      : SignInMethodProviderSchema.safeParse(session.method).data;
+  const out: Method[] = [];
+  for (const l of links) {
+    if (l.provider === without) continue;
+    const provider = SignInMethodProviderSchema.safeParse(l.provider);
+    if (!provider.success) continue;
+    const usable = linkUsable(cfg, l.provider, gens);
+    out.push({
+      provider: provider.data,
+      linkedAt: new Date(l.createdAt).toISOString(),
+      current: current === provider.data,
+      usable,
+      removable: l.bound !== 1,
+      bound: l.bound === 1,
+    });
+  }
+  if (
+    !out.some((m) => m.provider === "access") &&
+    cfg.providers.has("access") &&
+    (await accessEvidence(env, user, session, now))
+  )
+    out.push({
+      provider: "access",
+      linkedAt: null,
+      current: current === "access",
+      usable: true,
+      removable: false,
+      bound: false,
+    });
+  if (await emailUsable(env, cfg, user, without !== undefined))
+    out.push({
+      provider: "email",
+      linkedAt: null,
+      current: current === "email",
+      usable: true,
+      removable: false,
+      bound: false,
+    });
+  return out;
+}
+
+/** GET R.meSignInMethods: signInMethodsFor, as the API shows it. */
 export async function listSignInMethods(
   env: Env,
   cfg: AuthConfig,
   user: Member,
-  authMethod: AuthMethod | null,
+  session: MethodsSession,
 ): Promise<SignInMethods> {
-  const { results } = await stmt(
-    env.DB,
-    "select provider, created_at as createdAt from identities where user_id = ?1 order by created_at asc, provider asc",
-  )
-    .bind(user.id)
-    .all<{ provider: string; createdAt: number }>();
-  const current = sessionProviderToMethod(authMethod);
-  const methods: SignInMethod[] = [];
-  for (const r of results) {
-    const parsed = SignInMethodProviderSchema.safeParse(r.provider);
-    if (!parsed.success) continue;
-    methods.push({
-      provider: parsed.data,
-      linkedAt: new Date(r.createdAt).toISOString(),
-      current: current === parsed.data,
-    });
-  }
-  if (cfg.emailCodes) {
-    const elig = await codeEligibility(env, cfg, user.email);
-    if (elig.kind !== "none") {
-      methods.push({
-        provider: "email",
-        linkedAt: null,
-        current: current === "email",
-      });
-    }
-  }
-  return { methods };
+  const methods = await signInMethodsFor(env, cfg, user, session);
+  return { methods: methods.map(({ bound: _b, ...m }) => m) };
 }
 
+const lastMethod = () =>
+  new ApiError("conflict", "You cannot remove your only sign-in method", {
+    reason: "last_method",
+  });
 const directoryManaged = () =>
   new ApiError(
     "conflict",
@@ -824,64 +916,77 @@ const directoryManaged = () =>
   );
 
 /**
- * Removes one linked identity for the caller only (#3087 slice 7). Refuses
- * with 409 conflict (`{ reason: "last_method" }`) if removing it would leave
- * the caller with no other linked identity and no email-code eligibility.
- * One D1 batch deletes the row, bumps `users.session_epoch` (there is no
- * per-provider session epoch, so this ends all of the user's browser sessions,
- * including the caller's own), and writes `auth.method_removed` (provider only,
- * never the subject).
+ * Removes one link for the caller only (#3087 slice 7). Refused with 409
+ * `directory_managed` for a directory-bound Google link, and 409
+ * `last_method` unless signInMethodsFor(without: provider) keeps a usable
+ * way in. The delete re-checks at commit what it can: the link unbound, the
+ * session still current (epoch, and a link-only session's generation), and
+ * the remaining way in (another usable link, or the account unchanged since
+ * the email and Access checks). One D1 batch deletes the row, bumps
+ * `users.session_epoch` (every browser session ends) and writes
+ * `auth.method_removed` (provider only, never the subject). The route also
+ * requires a fresh sign-in (requireFreshReauth), as #3774's settings do.
  */
 export async function removeSignInMethod(
   env: Env,
   cfg: AuthConfig,
   user: Member,
+  session: MethodsSession,
   rawProvider: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<SignInMethodRemoved> {
   if (!REMOVABLE_PROVIDERS.has(rawProvider))
     throw new ApiError("not_found", "Not found");
   const provider = rawProvider as IdentityProvider;
+  if (typeof session.epoch !== "number")
+    throw new ApiError("not_found", "Not found");
 
-  const { results: existing } = await stmt(
-    env.DB,
-    "select provider, directory_bound as bound from identities where user_id = ?1",
-  )
-    .bind(user.id)
-    .all<{ provider: string; bound: number }>();
-  const target = existing.find((r) => r.provider === provider);
+  const all = await signInMethodsFor(env, cfg, user, session);
+  const target = all.find((m) => m.provider === provider && m.linkedAt);
   if (!target) throw new ApiError("not_found", "Not found");
-  // #3774: the directory-bound Google link carries the Workspace binding
-  // that every linked sign-in is checked against (directoryAllowsLinkedSignIn).
-  // Only an admin may change it (DELETE R.memberIdentity).
-  if (target.bound === 1) throw directoryManaged();
-
-  const canUseEmailCode = await emailCodeEligibleIfUnlinked(env, cfg, user);
-  // Only another link the caller can sign in with counts (#3774 keeps a
-  // disabled provider's link but refuses sign-in with it).
-  const always = JSON.stringify(alwaysUsableProviders(cfg));
-  const hasOtherIdentity =
-    (
-      await stmt(env.DB, `select ${USABLE_OTHER} as x`)
-        .bind(user.id, provider, always)
-        .first<{ x: number }>()
-    )?.x === 1;
-  if (!hasOtherIdentity && !canUseEmailCode) {
-    throw new ApiError(
-      "conflict",
-      "You cannot remove your only sign-in method",
-      { reason: "last_method" },
-    );
-  }
+  if (target.bound) throw directoryManaged();
+  const rest = (
+    await signInMethodsFor(env, cfg, user, session, provider)
+  ).filter((m) => m.usable);
+  if (rest.length === 0) throw lastMethod();
+  // A way in that is not another link (email code, Access evidence) holds
+  // only while the account is as it was read: same address, still active,
+  // same epoch (any role or status change bumps it).
+  const accountKept = rest.some(
+    (m) => m.provider === "email" || (m.provider === "access" && !m.linkedAt),
+  );
+  const always = JSON.stringify(
+    [
+      ...(cfg.google ? ["google"] : []),
+      ...(cfg.providers.has("access") ? ["access"] : []),
+    ].filter((p) => p !== provider),
+  );
+  const sessionGen =
+    isLinkOnlyProvider(session.method ?? "") && session.generation
+      ? session.generation
+      : null;
 
   const results = await env.DB.batch([
     stmt(
       env.DB,
       `delete from identities
        where user_id = ?1 and provider = ?2 and directory_bound = 0
-         and (?4 = 1 or ${USABLE_OTHER})
+         and exists (select 1 from users u where u.id = ?1 and u.status = 'active'
+           and u.session_epoch = ?5 and u.email = ?6)
+         and (?7 is null or coalesce((select value from settings
+           where key = 'auth.provider-generation.' || ?8), '') = ?7)
+         and (?4 = 1 or ${USABLE_OTHER_LINK})
        returning 1`,
-    ).bind(user.id, provider, always, canUseEmailCode ? 1 : 0),
+    ).bind(
+      user.id,
+      provider,
+      always,
+      accountKept ? 1 : 0,
+      session.epoch,
+      user.email,
+      sessionGen,
+      session.method,
+    ),
     // There is no per-provider session epoch; bumping users.session_epoch ends
     // all of the user's browser sessions (including the caller's own).
     stmt(
@@ -901,21 +1006,25 @@ export async function removeSignInMethod(
   ]);
 
   if (!results[0]?.results.length) {
-    const stillThere = await stmt(
+    const now = await stmt(
       env.DB,
-      "select directory_bound as bound from identities where user_id = ?1 and provider = ?2 limit 1",
+      `select i.directory_bound as bound, u.session_epoch as epoch
+         from identities i join users u on u.id = i.user_id
+        where i.user_id = ?1 and i.provider = ?2 limit 1`,
     )
       .bind(user.id, provider)
-      .first<{ bound: number }>();
-    if (stillThere?.bound === 1) throw directoryManaged();
-    if (stillThere) {
-      throw new ApiError(
-        "conflict",
-        "You cannot remove your only sign-in method",
-        { reason: "last_method" },
-      );
-    }
-    throw new ApiError("not_found", "Not found");
+      .first<{ bound: number; epoch: number }>();
+    if (!now) throw new ApiError("not_found", "Not found");
+    if (now.bound === 1) throw directoryManaged();
+    // The session ended while this request ran (another removal, an admin
+    // reset, a role or status change): it changes nothing more.
+    const genNow =
+      sessionGen !== null
+        ? await providerGeneration(env, session.method as LinkOnlyProvider)
+        : null;
+    if (now.epoch !== session.epoch || genNow !== sessionGen)
+      throw new ApiError("unauthorized", "Your session ended. Sign in again.");
+    throw lastMethod();
   }
 
   // Sessions ended by the epoch bump: close live sockets now (P3 T7).

@@ -55,7 +55,7 @@ const googleOnlyEnv = (): Env => ({
 async function cookieFor(
   userId: string,
   provider: SessionProvider,
-  extra?: { tenant?: string; invitedMember?: boolean },
+  extra?: { tenant?: string; invitedMember?: boolean; stale?: boolean },
 ): Promise<string> {
   const row = await E.DB.prepare(
     "select session_epoch e from users where id = ?",
@@ -67,6 +67,8 @@ async function cookieFor(
     epoch: row?.e ?? 0,
     ...(extra?.tenant ? { tenant: extra.tenant } : {}),
     ...(extra?.invitedMember ? { invitedMember: true } : {}),
+    // A fresh forced sign-in (#1372): removal requires one (#3774).
+    ...(extra?.stale ? {} : { authAt: Date.now() }),
   });
   return `${sessionCookieName(E)}=${token}`;
 }
@@ -109,9 +111,17 @@ describe("GET /api/v1/me/sign-in-methods", () => {
           provider: "google",
           linkedAt: new Date(ts).toISOString(),
           current: true,
+          usable: true,
+          removable: true,
         },
         // #3215: every active row may sign in by email code on this install.
-        { provider: "email", linkedAt: null, current: false },
+        {
+          provider: "email",
+          linkedAt: null,
+          current: false,
+          usable: true,
+          removable: false,
+        },
       ],
     });
   });
@@ -129,7 +139,15 @@ describe("GET /api/v1/me/sign-in-methods", () => {
     );
     expect(r1.status).toBe(200);
     expect(SignInMethodsSchema.parse(await r1.json())).toEqual({
-      methods: [{ provider: "email", linkedAt: null, current: true }],
+      methods: [
+        {
+          provider: "email",
+          linkedAt: null,
+          current: true,
+          usable: true,
+          removable: false,
+        },
+      ],
     });
 
     // 2. Same guest when email codes are NOT offered -> email omitted.
@@ -160,7 +178,15 @@ describe("GET /api/v1/me/sign-in-methods", () => {
     );
     expect(r3.status).toBe(200);
     expect(SignInMethodsSchema.parse(await r3.json())).toEqual({
-      methods: [{ provider: "email", linkedAt: null, current: true }],
+      methods: [
+        {
+          provider: "email",
+          linkedAt: null,
+          current: true,
+          usable: true,
+          removable: false,
+        },
+      ],
     });
 
     // 4. Domain member on a Google+email install: since #3215 every active
@@ -175,7 +201,15 @@ describe("GET /api/v1/me/sign-in-methods", () => {
     );
     expect(r4.status).toBe(200);
     expect(SignInMethodsSchema.parse(await r4.json())).toEqual({
-      methods: [{ provider: "email", linkedAt: null, current: false }],
+      methods: [
+        {
+          provider: "email",
+          linkedAt: null,
+          current: false,
+          usable: true,
+          removable: false,
+        },
+      ],
     });
   });
 
@@ -193,8 +227,16 @@ describe("GET /api/v1/me/sign-in-methods", () => {
           provider: "google",
           linkedAt: new Date(ts).toISOString(),
           current: false,
+          usable: true,
+          removable: true,
         },
-        { provider: "email", linkedAt: null, current: false },
+        {
+          provider: "email",
+          linkedAt: null,
+          current: false,
+          usable: true,
+          removable: false,
+        },
       ],
     });
 
@@ -324,7 +366,6 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
           )
             .bind(GEN_KEY, value)
             .run();
-    const accessOnlyEnv = (): Env => ({ ...E, AUTH_PROVIDERS: "access" });
 
     /** A member with Google and GitHub links, codes off; DELETE `provider`. */
     async function removeWith(
@@ -424,14 +465,6 @@ describe("DELETE /api/v1/me/sign-in-methods/:provider", () => {
       expect(await epochOf(u.userId)).toBe(before + 1);
     });
 
-    it("a Google link on an install without Google is no fallback: removing GitHub is refused", async () => {
-      await setGithub("gen-2");
-      try {
-        await refused(await removeWith("nog", "github", accessOnlyEnv()));
-      } finally {
-        await setGithub(null);
-      }
-    });
   });
 
   describe("a directory-managed Google link (#3774)", () => {

@@ -252,6 +252,10 @@ export const SignInMethodSchema = z.object({
   linkedAt: z.string().nullable(),
   /** True when the current request's session signed in with this provider. */
   current: z.boolean(),
+  /** True when this method can sign in now (provider on, entry point, codes sendable). */
+  usable: z.boolean(),
+  /** True when Me may remove it: a link that is not directory-managed. */
+  removable: z.boolean(),
 });
 export type SignInMethod = z.infer<typeof SignInMethodSchema>;
 
