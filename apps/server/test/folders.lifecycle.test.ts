@@ -544,13 +544,12 @@ describe("statement counts", () => {
     expect(n).toEqual({ pages: 20_000, outbox: 20_000 });
     // Rows read and written grow with the rows touched and no faster: per
     // page, an outbox row, an FTS delete, a follow delete and a page update,
-    // with their index entries, and the memory scope trigger's one lookup of the
-    // folder's kind (#1218). Measured at 16 read and 11 written per page;
+    // with their index entries. Measured at 15 read and 11 written per page;
     // the bounds sit just above, so a scan of the space or a second pass over
     // the pages fails here.
     expect(t.meta.written).toBeGreaterThanOrEqual(20_000 * 8);
     expect(t.meta.written).toBeLessThanOrEqual(20_000 * 12);
-    expect(t.meta.read).toBeLessThanOrEqual(20_000 * 17);
+    expect(t.meta.read).toBeLessThanOrEqual(20_000 * 16);
     const rs = counting(OFF);
     await restoreFolder(rs.env, own.m, f.id);
     expect(rs.batches).toEqual([7]);
@@ -561,9 +560,9 @@ describe("statement counts", () => {
       search: 20_000,
       follows: 0,
     });
-    // Measured at 9 read (with the memory scope trigger's folder lookup, #1218) and 6 written per page.
+    // Measured at 8 read and 6 written per page.
     expect(rs.meta.written).toBeLessThanOrEqual(20_000 * 7);
-    expect(rs.meta.read).toBeLessThanOrEqual(20_000 * 10);
+    expect(rs.meta.read).toBeLessThanOrEqual(20_000 * 9);
   }, 240_000);
 
   it("a wide tree (500 folders): one batch each, every folder stamped and brought back, rows pinned", async () => {
