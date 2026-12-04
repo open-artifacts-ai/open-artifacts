@@ -24,6 +24,12 @@ Revised a fifth time after the read of f548629a
 one rule, the effect, defines the preview and the commit check, over
 folders and pages and every person counted once. The stored effect
 replaces the access revision.
+Revised a sixth time after the read of 6573d027
+(https://github.com/open-artifacts-ai/open-artifacts/pull/3815#issuecomment-7398856734):
+the resources are exactly what the mutation rewrites, trashed ones
+included; a folder carries the grant it passes to its contents; pending
+email grantees and account effects are principals; and a coverage table
+maps every `can()` action and every written column to the effect.
 Spec: the folders page (https://artifacts.leourbina.com/a/cqhtKqDRUgMrSivB, v11),
 "Ready to build" picked by Leo on 2026-12-04 01:27Z. Mockups of record:
 https://artifacts.leourbina.com/a/e9DBUcdnK6MVTVUm.
@@ -510,32 +516,104 @@ and pages, for every person with any path to it before or after, explicit
 or implicit. Each person appears once per resource. The preview, the token
 and the commit check all derive from this set, and nothing else is bound.
 
-- **Affected resources.** A folder share or role change: the folder, its
-  live descendant folders and every live page in them. A move: the moved
-  folder or page, its live descendants and their pages, plus the folder
-  itself even when it holds no page.
-- **Capabilities.** On a page: the level and each action `can()` reports
-  (read, comment, live-data write, edit, manage), with the page's effective
-  `dataWriters`, anonymous writes and the plan, as a request would see
-  them. On a folder: the folder level (How access resolves) and what it
-  allows (see the folder and its name, file into it, manage it).
-- **People.** Every user with any path before or after: a row of their own
-  (`shares`, share rows, `space_members`) on the resource or an ancestor at
-  either end, the grantee, and every member who reaches it with no row of
-  their own (`all_members_role`, the Every-space rank). The anonymous
-  public reader is one more principal on pages whose public link changes.
+- **Affected resources** are exactly the rows the mutation writes or
+  re-parents, found by the same subtree query the mutation runs
+  (`folder_paths` from the item), **live and trashed alike**. A move: the
+  moved folder or page and every descendant folder and page. A folder share
+  or role change: the folder and every descendant folder and page. The
+  moved folder counts even when it holds no page.
+- **Capabilities of a page** are `can(level, action, ctx)` for **every**
+  `PolicyAction`, not a chosen few. The action list is generated from the
+  `PolicyAction` type, and a test fails when an action is added without
+  entering the list. `ctx` is what a request on that page would build: the
+  page's effective `dataWriters`, anonymous writes, `personal`, `sealed`,
+  `firstThumbnail`, the plan and suspension, the merged share word and
+  `commenterPath`. A trashed page is evaluated as Trash sees it: the level
+  `decide()` gives with `allowDeleted`, each action from that level, and
+  whether the page is **listed in the person's Trash** (`listTrash`: their
+  own personal space, or a shared space where their full role rank is
+  Manager). Restore authority is `undelete` in that vector. A trashed
+  resource also carries a second vector, **as if restored**: the same
+  evaluation with `deleted` false. Restore needs no token, so what a trashed
+  page or folder will open to people on restore is part of what the
+  operation grants, and the preview reports it ("3 trashed pages open to
+  them if restored").
+- **Capabilities of a folder** are its folder level (How access resolves),
+  each folder action (see it and its name, list it, file into it, make
+  inside, rename, move, trash, restore, share, unshare), whether it is
+  listed in the person's Trash, and the **grant it passes to its
+  contents**: the inputs the folder's location gives any page filed in it,
+  for this person. Those are the space and its kind, the person's full
+  space role rank (`space_members`, `all_members_role`, the Every-space
+  rank), the space's public-links setting, the merged word over the rows on
+  the folder and its ancestors, `commenterPath`, and `sealed`. These are
+  all of `decide()`'s and `can()`'s inputs that come from where a page sits,
+  so two folders with the same contents grant give any future page the same
+  access. A change of that grant (Viewer to Commenter on the destination)
+  is a changed tuple even with no page inside.
+- **Account effects** are one more resource per person, kind `account`:
+  whether the person or address may sign in through a grant (the `SHARED`
+  query, first-login guest creation) and their guest status (a lapsed guest
+  that a new row reactivates).
+- **People.** Every user with any path before or after: the owner of a
+  personal space at either end (owner level, `transfer`, `data.seed` and
+  the personal Trash come from `space_id = caller.id`, not from a row), a
+  row of their own (`shares`, share rows, `space_members`) on the resource
+  or an ancestor at either end, the grantee, and every member who reaches it with no row of
+  their own (`all_members_role`, the Every-space rank). A **pending email
+  grantee**, a canonical address in a row with no user yet, is a principal
+  keyed by that address. The anonymous public reader is one principal on
+  pages whose public link changes.
 - **The same resolver as the read path.** `effectSql` computes the set
   from `capsSql` (the SQL form of `decide()` then `can()`) and the folder
   level SQL that `accessQuery` and the folder routes use. The preview and
   the commit run the same statement, so they cannot disagree on method.
   `capsSql` is held to `can()` by a parity test (One function, two forms,
   below).
-- **Grouping is storage only.** Members with no row of their own and
-  identical inputs (cap state, and Every-space rank in every space
-  involved) have identical before and after authority on every affected
-  resource, so `effectSql` stores them as one class row and lists the
-  member ids in `confirm_effect_members`. Members with different inputs
-  are never grouped. Every count the preview shows is of distinct people.
+- **Grouping is storage only.** `effectSql` groups people only by their
+  **full input tuple**: cap state, guest status, whether they own each
+  personal space involved, their full role rank in each space involved,
+  and the word of each row they hold on an affected resource or ancestor.
+  `decide()` and `can()` read nothing else about a person, so people with
+  one tuple have identical before and after authority on every affected
+  resource. Each class is stored once, with its member ids in
+  `confirm_effect_members`. People with different tuples are never
+  grouped. Every count the preview shows is of distinct people.
+
+**Coverage.** Every capability `can()` decides, and every column a widening
+write writes, with where it enters the effect or why it cannot change. A
+capability or column missing from these tables is a finding, and a test
+holds the first table to the `PolicyAction` type.
+
+| `can()` action or other capability | Where it enters the effect |
+|---|---|
+| `view`, `versions`, `version.file`, `thumbnail.read`, `content.mint`, `data.read`, `events`, `subscribe`, `comments.read` (READ) | Page vector, from the level. |
+| Every non-READ action below | Also plan, suspension and `personal`, through `planRefuses()`. |
+| `data.write` | Page vector: level, cap, `commenterPath`, effective `dataWriters`, anonymous. |
+| `anonId` | Page vector of the anonymous principal: `dataWriters`, visibility. |
+| `comments.write` | Page vector: level, cap, share word, `commenterPath`, `inheritedCommentAccess`. |
+| `comments.moderate`, `storage`, `copy`, `thumbnail.write` | Page vector: level, cap, anonymous, `firstThumbnail`. |
+| `version.text`, `publish`, `restore`, `upload` (EDIT) | Page vector: level, cap. |
+| `share`, `unshare`, `visibility`, `delete`, `undelete`, `data.reset`, `move` (FULL) | Page vector: level, cap, `sealed`. `undelete` on a trashed page is restore authority. |
+| `transfer`, `data.seed` | Page vector: level, cap, anonymous, owner of the personal space. |
+| Level on a trashed page (`allowDeleted`) | Page vector of a trashed page. |
+| Listed in Trash (`listTrash`) | Page and folder vectors of trashed resources. |
+| Folder level and folder actions | Folder vector. |
+| What a folder passes to future contents | Folder vector, contents grant. |
+| Sign-in through a grant, guest status | Account resource. |
+| What a trashed resource opens on restore | Its as-if-restored vector. |
+| Agent requests held or not (`pageIsOpen`, `spaceHasGuest`) | Page vector: a page-level `open` flag (public, shared with a guest, or in a space with a guest member) and its space, both computed from inputs above. Which senders a receiver listens to is the receiver's own setting, read at delivery; the operation never writes it. |
+
+| Column written | Write | Where it enters the effect |
+|---|---|---|
+| `folders.parent_id`, `folder_paths` rows | move | Ancestors change the merged word, `commenterPath` and `sealed` of every resource in the subtree, and each folder's contents grant. |
+| `folders.space_id`, `artifacts.space_id` (live and trashed) | cross-space move | Space, `personal`, space role rank, public links, plan and Trash listing for every resource in the subtree. |
+| `artifacts.visibility` (public to team) | cross-space move | Page vectors, including the anonymous principal. |
+| `artifacts.folder_id` | page move into or out of a folder | Same as `parent_id`, for that page. |
+| `share_rows` insert, `share_rows.role` | share, role change | Merged word and `commenterPath` of every resource in the folder's subtree, contents grant, and account (pending address, sign-in). |
+| `users.status` (`REACTIVATE_GUEST`) | share to a lapsed guest | Account resource. |
+| `folders.depth`, `folders.updated_at`, `artifacts.updated_at`, `share_rows.id`, `created_by`, `created_at` | all | Read by no access rule. |
+| `revoke_outbox`, audit rows, `confirm_effects` rows | all | Read by no access rule. |
 
 1. **Preview.** A request without a token makes every check the write
    makes, in the same order: rule 11 first, then authority at both ends,
@@ -563,10 +641,11 @@ and the commit check all derive from this set, and nothing else is bound.
    **One function, two forms.** The read path decides with `can()`. D1 has
    no interactive transactions, so the effect is computed in SQL with
    `capsSql`. `levelSql` is held to `decide()` the same way today. A parity
-   test runs both over every combination of cap state, level, share word,
-   `commenterPath`, `inheritedCommentAccess`, effective `dataWriters`,
-   anonymous and plan state. It fails on any difference, so a rule added to
-   `can()` without its twin fails CI.
+   test runs both over every combination of every field of `DecisionInput`
+   and `CanCtx` (including `personal`, `suspended`, `firstThumbnail`,
+   `sealed`, plan and anonymous) and every `PolicyAction`. The fields and
+   actions are read from the types, so a new field or action without its
+   twin fails CI, as does any difference in result.
 3. **Commit.** The write requires the `confirmToken`.
    - The batch's first statement recomputes the effect with `effectSql`
      **inside the D1 batch** and compares it with the stored set, both
@@ -650,9 +729,9 @@ someone removing access.
 
 - **Widening operations are bounded.** A folder share, a widening role
   change or a move needs its exact effect, so in slice 1 each covers at
-  most 2,000 pages and 500 folders. Past that it is refused with
-  `folder_too_large` (after rule 11), which says to share or move a smaller
-  folder. Raising the bound is #3827 (Calls made).
+  most 2,000 pages and 500 folders, live and trashed counted together.
+  Past that it is refused with `folder_too_large` (after rule 11), which
+  says to share or move a smaller folder. Raising the bound is #3827 (Calls made).
 - **Narrowing and lifecycle operations have no bound.** Unshare and a
   narrowing role change (Previews and confirmation) narrow access. Trash
   and restore are lifecycle operations, in neither class: trash removes
@@ -665,7 +744,10 @@ someone removing access.
 - Each operation is one D1 batch, so it fails whole or not at all.
 - Tests pin rows read, rows written and statement counts for a wide
   (500 folders) and 20-deep fixture at the bound, and for trash, restore
-  and unshare at 20,000 pages.
+  and unshare at 20,000 pages. They also pin `effectSql` and its `EXCEPT`
+  check at the bound with 5,000 synced space members and 200 row holders.
+  If that pin does not fit D1's limits, the bound is lowered before the
+  code merges, never raised past what the pin proves.
 - Raising the widening bound later needs only a new constant and new pins.
 
 ## Trash and restore
@@ -1025,6 +1107,27 @@ shared, and no folder stops inheritance from its parent.
     a space with none, with two uncapped members who have no row of their
     own, one with Every-space Editor through a directory group: the preview
     reports exactly one person losing access, and the other keeps edit;
+  - a move of a folder across spaces, where a child folder holding a
+    private page is made and trashed inside the moving tree between preview
+    and commit: the old commit answers 409 `preview_stale` and nothing
+    moves, and a fresh preview shows the destination Manager gaining the
+    page in Trash and its restore;
+  - an empty folder previewed for a move under a destination shared with a
+    member as Viewer; before commit the destination Manager changes that
+    member to Commenter: the old commit is `preview_stale`, and a fresh
+    preview shows the inherited Commenter grant with 0 pages;
+  - a pending email grantee (no user yet) on the destination: adding or
+    changing that row between preview and commit makes the commit stale;
+  - a share to a lapsed guest shows their reactivation in the preview;
+  - pages trashed inside a folder before a share or move preview are
+    reported as opening to the grantee on restore; restoring them after
+    the commit opens nothing the preview did not show;
+  - a folder moved from My Artifacts to a shared space where its owner is
+    Manager through the Every-space rank: the owner is counted on their
+    own, not with the other Every-space Managers;
+  - the parity test's input fields equal the keys of `DecisionInput` and
+    `CanCtx`;
+  - the page vector's action list equals the `PolicyAction` type;
   - two members swap Every-space rank between preview and commit (same
     counts, different people): the commit is `preview_stale`;
   - the effect is stored and compared, never trusted from the client;
