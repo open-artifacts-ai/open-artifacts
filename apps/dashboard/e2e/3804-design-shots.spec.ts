@@ -50,6 +50,12 @@ for (const width of [1280, 390]) {
         );
         expect(p && t && p.x + p.width <= t.x + 1).toBe(true);
       }
+      // Boxes sit 7px apart, as in the mock.
+      for (const i of [0, 1, 2]) {
+        const a = await boxes.nth(i).boundingBox();
+        const n = await boxes.nth(i + 1).boundingBox();
+        expect(a && n && Math.round(n.y - (a.y + a.height))).toBe(7);
+      }
       await expect(boxes.nth(0)).toContainText("A");
       await expect(boxes.nth(0)).toContainText("Split");
       await expect(boxes.nth(0)).toContainText("Recommended");
@@ -104,6 +110,31 @@ for (const width of [1280, 390]) {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
+    });
+  }
+}
+
+for (const width of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`a picture that is gone at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await open(page, width, theme);
+      const asked = cards(page)
+        .filter({ hasNot: page.locator("[data-ask-not-picked]") })
+        .first();
+      const first = asked.locator("[data-option-box]").first();
+      await first.locator("button[data-picture] img").dispatchEvent("error");
+      const gone = first.locator("[data-picture=gone]");
+      await expect(gone).toHaveText("Picture not available");
+      // A 92px 4:3 dashed tile with the text centred, as in the mock.
+      const g = await gone.boundingBox();
+      expect(g && Math.round(g.width)).toBe(92);
+      expect(g && Math.round(g.height)).toBe(69);
+      await expect(gone).toHaveCSS("border-top-style", "dashed");
+      await expect(gone).toHaveCSS("text-align", "center");
+      await expect(first).toContainText("Split");
+      await shot(asked, `product-gone-${width}-${theme}`);
     });
   }
 }

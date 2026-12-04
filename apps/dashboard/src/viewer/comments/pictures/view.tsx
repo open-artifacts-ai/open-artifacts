@@ -132,7 +132,10 @@ export function OptionPicture({
   return (
     <>
       {gone ? (
-        <span className="w-[92px] shrink-0 text-xs text-muted-foreground">
+        <span
+          data-picture="gone"
+          className="grid aspect-[4/3] w-[92px] flex-none place-items-center rounded-md border border-dashed border-border bg-muted text-center text-[11px] text-muted-foreground"
+        >
           Picture not available
         </span>
       ) : (
