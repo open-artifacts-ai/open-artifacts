@@ -969,6 +969,8 @@ async function startMocks() {
     // ?mock=bus (#1293): the bus is on, with machines and agents.
     bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
     awayName: params.get("mock") === "bus" && params.has("awayName"),
+    // &chatPicker (#3829): gone sessions and auto-name roles, for the chat's agent picker.
+    chatPicker: params.get("mock") === "bus" && params.has("chatPicker"),
     handoverAfter:
       params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's
