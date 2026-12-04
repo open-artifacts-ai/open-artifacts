@@ -37,8 +37,6 @@ import { closeMatchQuery } from "./search.js";
 type Ctx = Pick<ExecutionContext, "waitUntil"> | undefined;
 
 export const MEMORY_ROOT_NAME = "Memory";
-/** The root's name when a normal top folder already holds "Memory". */
-export const MEMORY_ROOT_FALLBACK = "Agent memory";
 export const MEMORY_FILE = "memory.md";
 export const SAVE_MESSAGE = "save_memory";
 export const CLOSE_MATCHES = 3;
@@ -78,24 +76,20 @@ export async function ensureMemoryRoot(
 ): Promise<FolderRow> {
   const have = await sealedRoot(env, userId);
   if (have) return have;
-  for (const name of [MEMORY_ROOT_NAME, MEMORY_ROOT_FALLBACK]) {
-    try {
-      return await createSealedFolder(env, userId, null, name);
-    } catch (e) {
-      // A normal folder holds the name: the next name. A racing create under
-      // another name leaves a root there to read.
-      if (code(e) === "folder_name_taken") continue;
-      const raced = await sealedRoot(env, userId);
-      if (raced) return raced;
-      throw e;
-    }
+  try {
+    return await createSealedFolder(env, userId, null, MEMORY_ROOT_NAME);
+  } catch (e) {
+    // A racing create leaves a root to read. A normal top folder holding the
+    // name stays a folder_name_taken refusal: no silent fallback name.
+    const raced = await sealedRoot(env, userId);
+    if (raced) return raced;
+    if (code(e) === "folder_name_taken")
+      throw new ApiError(
+        "folder_name_taken",
+        `A folder named "${MEMORY_ROOT_NAME}" already exists, so memory cannot be saved until that is resolved. Rename or move that folder, then try again.`,
+      );
+    throw e;
   }
-  const raced = await sealedRoot(env, userId);
-  if (raced) return raced;
-  throw new ApiError(
-    "folder_name_taken",
-    `A folder named "${MEMORY_ROOT_NAME}" or "${MEMORY_ROOT_FALLBACK}" already exists`,
-  );
 }
 
 export async function projectFolder(

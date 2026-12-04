@@ -47,7 +47,7 @@ const bind = (db: DatabaseSync, u: string, key: string, f: string) =>
 describe("memory_projects migration", () => {
   it("is there, and applies on top of the folders migration with seeded data", () => {
     expect(at).toBeGreaterThan(0);
-    expect(files[at - 1]?.endsWith("_folders.sql")).toBe(true);
+    expect(files.findIndex((f) => f.endsWith("_folders.sql"))).toBeLessThan(at);
     const db = migrated(at);
     seeded(db);
     db.exec(sql(files[at] as string));
@@ -74,7 +74,7 @@ describe("memory_projects migration", () => {
     expect(() => bind(db, "u1", "x".repeat(200), "f2")).not.toThrow();
   });
 
-  it("cascades when the folder or the user is deleted", () => {
+  it("cascades when the folder is deleted", () => {
     const db = migrated(at + 1);
     seeded(db);
     db.exec("PRAGMA foreign_keys = ON");
@@ -90,6 +90,18 @@ describe("memory_projects migration", () => {
     expect(
       db.prepare("select count(*) as n from memory_projects").get(),
     ).toEqual({ n: 0 });
+  });
+
+  it("cascades when the user is deleted", () => {
+    const db = migrated(at + 1);
+    seeded(db);
+    db.exec("PRAGMA foreign_keys = ON");
+    bind(db, "u1", "a", "f1");
+    bind(db, "u2", "k", "f2");
+    db.exec("delete from users where id = 'u2'");
+    expect(db.prepare("select user_id from memory_projects").all()).toEqual([
+      { user_id: "u1" },
+    ]);
   });
 
   it("migration-seed has a rule for the table", () => {

@@ -832,7 +832,8 @@ export const RULES: Record<string, Rule> = {
         space_id: u.id,
         parent_id: depth > 1 ? `fld-${i - 1}` : null,
         name: `folder ${i}`,
-        kind: "normal",
+        // The depth-2 folder of each chain is sealed, as memory_projects binds only those (#1218).
+        kind: depth === 2 ? "sealed" : "normal",
         depth,
         created_by: u.id,
         created_at: at,
@@ -855,16 +856,19 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
-  // #1218: a project key per folder, bound to the folder's own owner.
+  // #1218: a project key per sealed folder (the depth-2 folder of each chain),
+  // bound to the folder's own owner.
   memory_projects: {
-    rows: (c) => Math.min(c.count("memory_projects"), c.count("folders")),
+    rows: (c) =>
+      Math.min(c.count("memory_projects"), Math.floor(c.count("folders") / 4)),
     row(i, c) {
-      const u = c.users[Math.floor(i / 4) % c.users.length];
-      if (!u || i >= c.count("folders")) return null;
+      const f = i * 4 + 1;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
       return {
         user_id: u.id,
         key: `github.com/seed/project-${i}`,
-        folder_id: `fld-${i}`,
+        folder_id: `fld-${f}`,
         created_at: c.time(),
       };
     },

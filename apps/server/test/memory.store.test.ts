@@ -203,12 +203,21 @@ describe("first saves make the folders", () => {
     ]);
   });
 
-  it("a normal top folder named Memory moves the sealed root to Agent memory", async () => {
+  it("a normal top folder named Memory refuses the first save and creates nothing", async () => {
     const u = await person("taken");
     await makeFolder(ON, u, { name: "Memory" });
-    const root = await ensureMemoryRoot(ON, u.id);
-    expect(root.name).toBe("Agent memory");
-    expect((await ensureMemoryRoot(ON, u.id)).id).toBe(root.id);
+    const e = await err(ensureMemoryRoot(ON, u.id));
+    expect(e.code).toBe("folder_name_taken");
+    expect(e.message).toMatch(/folder named "Memory" already exists/);
+    expect(e.message).toMatch(/cannot be saved/);
+    const rows = await ON.DB.prepare(
+      "select kind from folders where space_id = ?1",
+    )
+      .bind(u.id)
+      .all<{ kind: string }>();
+    expect(rows.results.map((r) => r.kind)).toEqual(["normal"]);
+    const saved = await err(save(u, { ...uniq(9) }));
+    expect(saved.code).toBe("folder_name_taken");
   });
 });
 
@@ -221,6 +230,8 @@ describe("update and its refusals", () => {
       project: "github.com/o/r",
     });
     const glob = await save(a, { ...uniq(3) });
+    // b has its own item under the same key, so the refusal comes from the item lookup.
+    await save(b, { title: "Theirs one", project: "github.com/o/r" });
     expect(
       (
         await err(
@@ -385,7 +396,10 @@ describe("close matches", () => {
   it("never matches another scope, another member's memory or a normal page", async () => {
     const a = await person("scopeA");
     const b = await person("scopeB");
-    await save(a, { title: "Quokka habitat notes", summary: "quokka habitat" });
+    const aFirst = await save(a, {
+      title: "Quokka habitat notes",
+      summary: "quokka habitat",
+    });
     await save(b, { title: "Quokka habitat notes", summary: "quokka habitat" });
     await save(a, {
       title: "Quokka habitat notes",
@@ -415,7 +429,7 @@ describe("close matches", () => {
       save(a, { title: "Quokka habitat notes", summary: "quokka habitat" }),
     );
     const ids = (e.details as { closeMatches: { id: string }[] }).closeMatches;
-    expect(ids).toHaveLength(1);
+    expect(ids.map((i) => i.id)).toEqual([aFirst.id]);
   });
 
   it("confirmNew creates the item and still returns closeMatches; stop words only matches nothing", async () => {
@@ -603,6 +617,31 @@ describe("load", () => {
       "updatedAt",
       "version",
     ]);
+  });
+
+  it("a version with no agent loads as dashboard; the global index is newest first", async () => {
+    const u = await person("ld4");
+    const key = "github.com/o/ld4";
+    const p = await save(u, { ...uniq(1), project: key });
+    await env.DB.prepare(
+      "update versions set agent_name = null where artifact_id = ?",
+    )
+      .bind(p.id)
+      .run();
+    const old = await save(u, { ...uniq(2) });
+    const mid = await save(u, { ...uniq(3) });
+    const fresh = await save(u, { ...uniq(4) });
+    for (const [id, at] of [
+      [old.id, 1000],
+      [mid.id, 2000],
+      [fresh.id, 3000],
+    ] as const)
+      await env.DB.prepare("update artifacts set updated_at = ? where id = ?")
+        .bind(at, id)
+        .run();
+    const r = await loadMemory(ON, u, { project: key });
+    expect(r.project?.items[0]?.agent).toBe("dashboard");
+    expect(r.global.index.map((i) => i.id)).toEqual([fresh.id, mid.id, old.id]);
   });
 
   it("lastChanged moves on save and on forget", async () => {
