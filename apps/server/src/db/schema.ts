@@ -1487,6 +1487,29 @@ export const folders = sqliteTable(
   ],
 );
 
+/**
+ * #1218: one project key is one sealed folder under the person's Memory root.
+ * The migration declares this table WITHOUT ROWID, which Drizzle cannot express.
+ */
+export const memoryProjects = sqliteTable(
+  "memory_projects",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    folderId: text("folder_id")
+      .notNull()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.key] }),
+    uniqueIndex("memory_projects_folder").on(t.folderId),
+    check("memory_projects_key_check", sql`length(${t.key}) between 1 and 200`),
+  ],
+);
+
 /** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
 export const folderPaths = sqliteTable(
   "folder_paths",

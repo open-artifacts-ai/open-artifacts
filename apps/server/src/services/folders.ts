@@ -21,6 +21,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
 import { requestDrain, withRevokeDrain } from "../runtime/revoke-outbox.js";
+import type { AgentAttr } from "./agent-usage.js";
 import { enqueueIndex, publish, purgeNow } from "./artifacts.js";
 import { invalidateAskSlotsCacheAll } from "./ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "./audit.js";
@@ -958,6 +959,19 @@ export async function createSealedFolder(
   return (await readFolder(env, id)) as FolderRow;
 }
 
+/** The owner's live Memory root (the one top-level sealed folder of their space), or null. */
+export function sealedRoot(
+  env: Env,
+  spaceId: string,
+): Promise<FolderRow | null> {
+  return env.DB.prepare(
+    `select ${COLS} from folders where space_id = ? and kind = 'sealed'
+       and parent_id is null and deleted_at is null`,
+  )
+    .bind(spaceId)
+    .first<FolderRow>();
+}
+
 function findSibling(
   env: Env,
   spaceId: string,
@@ -983,6 +997,8 @@ export async function createSealedPage(
   folderId: string,
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
+  /** The agent that makes the page (save_memory), so the version carries it. */
+  opts?: { agent?: AgentAttr | null },
 ): Promise<PublishResult> {
   const f = await readFolder(env, folderId);
   if (!f || f.spaceId !== owner.id) throw notFound();
@@ -992,7 +1008,7 @@ export async function createSealedPage(
     env,
     owner,
     { ...input, visibility: "private" } as PublishInput,
-    null,
+    opts?.agent ?? null,
     ctx,
     "create",
     { noCreator: true, sealedFolderId: folderId },

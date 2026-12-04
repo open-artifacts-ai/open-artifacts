@@ -57,6 +57,7 @@ export const SHAPE = {
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
+  memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -851,6 +852,20 @@ export const RULES: Record<string, Rule> = {
         folder_id: `fld-${f}`,
         ancestor_id: `fld-${f - k}`,
         distance: k,
+      };
+    },
+  },
+  // #1218: a project key per folder, bound to the folder's own owner.
+  memory_projects: {
+    rows: (c) => Math.min(c.count("memory_projects"), c.count("folders")),
+    row(i, c) {
+      const u = c.users[Math.floor(i / 4) % c.users.length];
+      if (!u || i >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        key: `github.com/seed/project-${i}`,
+        folder_id: `fld-${i}`,
+        created_at: c.time(),
       };
     },
   },
