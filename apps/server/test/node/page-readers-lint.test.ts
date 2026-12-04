@@ -15,6 +15,7 @@ const SRC = join(import.meta.dirname, "../../src");
 const FIXTURES = join(import.meta.dirname, "fixtures/page-readers");
 
 type Class =
+  | "access-source"
   | "after-authorize"
   | "after-guard"
   | "fragment"
@@ -28,6 +29,139 @@ type Class =
   | "writer";
 
 const ALLOWED: Readonly<Record<string, readonly [Class, string]>> = {
+  // ---- the folders model (#1499): the access resolution and the share readers
+  "auth/authz.ts:accessQuery": [
+    "access-source",
+    "the one statement authorize() reads: page, space, the caller's share, merged level inputs; it returns the Access that Authorized<A> brands",
+  ],
+  "auth/authz.ts:sharedIds": [
+    "fragment",
+    "the page-row half of listFilterSql, inside the guarded list statement",
+  ],
+  "auth/folders.ts:readFolder": [
+    "access-source",
+    "reads one folder's row for its level (rule 10) and names nothing of a page; a sealed folder answers no one but its owner",
+  ],
+  "auth/folders.ts:ancestorLevelsQuery": [
+    "access-source",
+    "the ancestors' levels for the visible trail (rule 10); built beside accessQuery and run in the same D1 batch (inheritedShares)",
+  ],
+  "auth/grants.ts:WALK": [
+    "fragment",
+    "the closure walk every merged-grant fragment composes; no words",
+  ],
+  "auth/grants.ts:folderSharedIdsSql": [
+    "fragment",
+    "the folder half of listFilterSql: yields page ids inside the guarded list statement",
+  ],
+  "auth/grants.ts:FOLDER_ROW_HELD": [
+    "fragment",
+    "existence only (does an address hold a live folder row); no words",
+  ],
+  "auth/grants.ts:NOT_SEALED_PAGE": [
+    "fragment",
+    "the sealed rule for the grant fragments; existence only",
+  ],
+  "auth/grants.ts:HOLDS_LIVE_GRANT": [
+    "fragment",
+    "existence only: the guest rules' held-grant test; no words",
+  ],
+  "auth/grants.ts:HOLDS_GRANT_ANY_PAGE": [
+    "fragment",
+    "existence only: the guest lapse rule's held-grant test; no words",
+  ],
+  "auth/grants.ts:anyOutsideGrantRaw": [
+    "fragment",
+    "existence only: an outside grant for the default-role rule; no words",
+  ],
+  "auth/grants.ts:distinctGranteeCountSql": [
+    "fragment",
+    "a count of distinct grantees (no addresses): a number inside a guarded statement",
+  ],
+  "auth/grants.ts:ABOVE_VIEWER_GRANTS": [
+    "fragment",
+    "the guest-share notice's grant list; embedded in notices statements that carry readsSharesSql and the sealed rule",
+  ],
+  "auth/grants.ts:pageGranteesRaw": [
+    "fragment",
+    "the page's grantees as a subquery of a guest check (existence); embedded, no words",
+  ],
+  "auth/sealed.ts:sealedSql": [
+    "fragment",
+    "the sealed rule itself: reads folders.kind for one page; no words",
+  ],
+  "auth/sealed.ts:notSealedPageSql": [
+    "fragment",
+    "the sealed rule for lists; reads the set of sealed folder ids, no words",
+  ],
+  "auth/sealed.ts:notSealedRaw": [
+    "fragment",
+    "the sealed rule for raw SQL; no words",
+  ],
+  "auth/sealed.ts:sealedRaw": [
+    "fragment",
+    "the sealed rule for raw SQL; no words",
+  ],
+  "onboarding/untouched.ts:untouchedWelcomeSql": [
+    "fragment",
+    "existence only: has any share touched the seeded Welcome; embedded in counts, no words",
+  ],
+  "services/artifacts.ts:sharedByName": [
+    "after-guard",
+    "called by getSummary only after accessLevel passed; names the sharer to a guest who holds that share, folder row as the fallback",
+  ],
+  "services/artifacts.ts:inTrashedFolder": [
+    "writer",
+    "undelete's check after authorize(undelete): a boolean about the page's own folder",
+  ],
+  "services/artifacts.ts:undelete": [
+    "writer",
+    "restores after authorize(undelete); reads the page's own folder state",
+  ],
+  "services/audit.ts:buildFilterWhere": [
+    "oversight",
+    "the audit reader: rows about a sealed page are excluded in VALID_EVENT_SQL; the share filter reads shares to match a logged share row by id",
+  ],
+  "services/email-move.ts:COPY_SHARES": [
+    "system",
+    "an address change re-keys the address's own rows; emits nothing",
+  ],
+  "services/email-move.ts:COPY_ROWS": [
+    "system",
+    "an address change re-keys the address's own folder rows; emits nothing",
+  ],
+  "services/email-move.ts:moveUserEmail": [
+    "system",
+    "an address change re-keys and deletes the address's own rows; emits nothing",
+  ],
+  "services/members.ts:removeMember": [
+    "writer",
+    "closes the removed member's sockets over their page shares; accessLevel rechecks every read",
+  ],
+  "services/members.ts:purgeSealed": [
+    "writer",
+    "member erase, after the erase claim: purges the erased person's sealed pages and folders; emits nothing",
+  ],
+  "services/notices.ts:ownerGrants": [
+    "fragment",
+    "the owner's guest-share list, embedded in myGuestShares and GUEST_SHARE statements that carry readsSharesSql; sealed pages excluded",
+  ],
+  "services/shares.ts:inheritedShares": [
+    "after-authorize",
+    "one D1 batch: accessQuery (the sharing caller's Access, 404 unless the owner or manager can share), then the ancestors' grants and levels, all single-snapshot; the source folder is named only when the viewer can open it",
+  ],
+  "services/shares.ts:listShares": [
+    "after-authorize",
+    "after ownerOnly (authorize share); lists the page's own rows",
+  ],
+  "services/shares.ts:SAME_SHARE": [
+    "writer",
+    "putShare's no-change test on the page's own row, after authorize(share)",
+  ],
+  "services/shares.ts:putShare": [
+    "writer",
+    "writes the page's own share row after authorize(share)",
+  ],
   // ---- fragments: SQL pieces composed into a statement that carries levelSql + listFilterSql
   "services/artifacts.ts:listQuery": [
     "fragment",

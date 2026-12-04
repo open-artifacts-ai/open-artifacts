@@ -17,6 +17,7 @@ import {
 } from "../src/services/comments.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { insertFolder, strayOnSealed } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
 
@@ -174,5 +175,98 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
         await close(c);
       }
     }
+  });
+  it("a page that is now in a sealed folder (Memory) names nothing to anyone but its owner", async () => {
+    const page = async (title: string, visibility: "public" | "private") =>
+      (
+        await publish(
+          E,
+          owner.member,
+          {
+            title,
+            format: "html",
+            content: "<p>x</p>",
+            comments: "everyone",
+            visibility,
+          } as never,
+          null,
+          undefined,
+          "create",
+        )
+      ).id;
+    const old2 = await page("Old page two", "public");
+    const memory = await page("Memory page", "private");
+    for (const id of [old2, memory])
+      await putShare(E, owner.member, id, {
+        email: both.email,
+        role: "viewer",
+      });
+    const v: CommentViewer = {
+      userId: owner.userId,
+      short: null,
+      moderator: true,
+      agent: bot.kind === "user" ? bot.agent : undefined,
+    };
+    const ask = async (id: string, extra: object = {}) =>
+      (await addThread(
+        E,
+        art(id),
+        bot,
+        v,
+        {
+          anchor: { kind: "note" },
+          body: "Which?",
+          ask: {
+            question: "Which one?",
+            options: OPTS,
+            to: [{ key: both.userId }],
+            ...extra,
+          },
+        },
+        { moderator: true },
+      )) as Thread;
+    const old = await ask(old2);
+    await ask(memory, {
+      replaces: {
+        artifactId: old2,
+        threadId: old.id,
+        commentId: old.comments[0]?.id,
+      },
+    });
+    const refOf = async (cookie: string) => {
+      const r = await api(app, R.comments(old2), cookie);
+      expect(r.status).toBe(200);
+      const t = ((await r.json()) as { threads: Thread[] }).threads;
+      return t.find((x) => x.id === old.id)?.comments[0]?.ask?.withdrawn;
+    };
+    // Before it is sealed, a reader of both pages sees the ref (the control).
+    expect((await refOf(both.cookie))?.replacedBy?.title).toBe("Memory page");
+    // Sealed, with the stray rows no writer makes (a folder row, a page share
+    // and a public visibility): Memory is its owner's alone.
+    const sealedId = await insertFolder({
+      spaceId: owner.userId,
+      createdBy: owner.userId,
+      kind: "sealed",
+    });
+    await E.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(sealedId, memory)
+      .run();
+    await strayOnSealed({
+      sealedId,
+      pageId: memory,
+      ownerId: owner.userId,
+      folderEditor: both.email,
+      folderViewer: onlyOld.email,
+      pageEditor: onlyOld.email,
+    });
+    const theirs = await refOf(both.cookie);
+    expect(theirs?.at).toBeTruthy();
+    expect(theirs?.replacedBy).toBeUndefined();
+    const text = JSON.stringify(
+      await (await api(app, R.comments(old2), both.cookie)).json(),
+    );
+    expect(text).not.toContain(memory);
+    expect(text).not.toContain("Memory page");
+    expect((await refOf(owner.cookie))?.replacedBy?.artifactId).toBe(memory);
   });
 });

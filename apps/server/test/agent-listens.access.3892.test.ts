@@ -6,6 +6,7 @@ import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { insertFolder, strayOnSealed } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
 
 // #3892: the "listens to" list shows a page's current title only while the
@@ -129,5 +130,52 @@ describe("listens list names follow the owner's access now", () => {
     expect(lost?.space).toBeNull();
     await setRole(true);
     expect((await find())?.space?.name).toBe("Hidden space");
+  });
+
+  it("a page that is now in a sealed folder (Memory): its title is null for the listener, the entry stays", async () => {
+    const memory = (
+      await publish(
+        E,
+        author.member,
+        { title: "Memory notes", format: "html", content: "<p>x</p>" } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    await putShare(E, author.member, memory, {
+      email: listener.email,
+      role: "editor",
+    });
+    await putShare(E, author.member, memory, {
+      email: mate.email,
+      role: "editor",
+    });
+    const added = await add({ scope: "page", artifactId: memory });
+    expect(added.status).toBe(200);
+    const find = async () =>
+      (await entries()).find((e) => e.artifact?.id === memory);
+    expect((await find())?.artifact?.title).toBe("Memory notes");
+    const sealedId = await insertFolder({
+      spaceId: author.userId,
+      createdBy: author.userId,
+      kind: "sealed",
+    });
+    await E.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(sealedId, memory)
+      .run();
+    await strayOnSealed({
+      sealedId,
+      pageId: memory,
+      ownerId: author.userId,
+      folderEditor: listener.email,
+      folderViewer: mate.email,
+      pageEditor: author.email,
+    });
+    const text = JSON.stringify(await entries());
+    expect(text).not.toContain("Memory notes");
+    // The entry itself stays: two page entries, one of them now untitled.
+    const pages = (await entries()).filter((e) => e.scope === "page");
+    expect(pages.some((e) => e.artifact === null)).toBe(true);
   });
 });

@@ -28,7 +28,7 @@ import {
 import { sql } from "drizzle-orm";
 import { type Cred, currentCred } from "../auth/cred.js";
 import { deriveKey } from "../auth/keys.js";
-import { notSealedSql } from "../auth/sealed.js";
+import { notSealedSql, sealedRaw } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { auditEvents } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -365,14 +365,7 @@ const TARGETS = new Set([
 const sqlEnumList = (vals: Iterable<string>) =>
   `(${[...vals].map((v) => `'${v}'`).join(", ")})`;
 
-/**
- * Only contract rows (matches toEvent() exactly): P2's test-hook rows
- * (actor_kind 'test_hook'), unknown actions/targets, and null target_id rows
- * stay out of pages, counts, and exports alike so counts never diverge from
- * what is written.
- */
-const VALID_EVENT_SQL = `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null`;
-
+/** Actions whose row names its page in `detail.artifactId`, not as its target. */
 const ARTIFACT_DETAIL_ACTIONS = sqlEnumList([
   "ask.approve",
   "ask.withdraw",
@@ -384,6 +377,42 @@ const ARTIFACT_DETAIL_ACTIONS = sqlEnumList([
   "agent_listens.remove",
   "agent_listens.shorten",
 ]);
+
+/**
+ * The audit log shows nothing about Memory (a sealed folder's pages, #1218):
+ * no row for any event on a sealed page, so no title, label, count or action
+ * about it reaches an audit reader (Leo's pick: the stricter side). The row is
+ * hidden by the page it is about: its own target, or the page an ask or
+ * listen row names in its detail. Applied in VALID_EVENT_SQL, so pages,
+ * counts, exports and the "has any" probe agree. A purged sealed page's rows
+ * go with it (purgeSealed), since a page that no longer exists cannot say it
+ * was sealed.
+ */
+const ABOUT_SEALED_SQL = `(e.target_type = 'artifact' and exists (select 1 from artifacts sa where sa.id = e.target_id and ${sealedRaw("sa")}))
+  or (e.action in ${ARTIFACT_DETAIL_ACTIONS} and exists (select 1 from artifacts sd where sd.id = json_extract(e.detail, '$.artifactId') and ${sealedRaw("sd")}))`;
+
+/**
+ * Only contract rows (matches toEvent() exactly): P2's test-hook rows
+ * (actor_kind 'test_hook'), unknown actions/targets, and null target_id rows
+ * stay out of pages, counts, and exports alike so counts never diverge from
+ * what is written.
+ */
+const VALID_EVENT_SQL = `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null and not (${ABOUT_SEALED_SQL})`;
+
+/**
+ * Deletes every audit row about the page (its own, and the asks and listens
+ * that name it): what a sealed page's purge does, so Memory leaves no trace
+ * once it is gone. Idempotent; for the purge's own batch.
+ */
+export const dropAuditOfPage = (
+  env: Env,
+  artifactId: string,
+): D1PreparedStatement =>
+  stmt(
+    env.DB,
+    `delete from audit_events where (target_type = 'artifact' and target_id = ?1)
+      or (action in ${ARTIFACT_DETAIL_ACTIONS} and json_extract(detail, '$.artifactId') = ?1)`,
+  ).bind(artifactId);
 
 /** Validated server-side audit log filters (#2458). */
 export type AuditFilterQuery = {

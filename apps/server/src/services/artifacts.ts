@@ -67,6 +67,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
+import { sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -113,7 +114,7 @@ import {
 import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
-import { audit, userActor } from "./audit.js";
+import { audit, dropAuditOfPage, userActor } from "./audit.js";
 import { deliverUnanswered, resolveChatBinding } from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
@@ -3117,7 +3118,15 @@ async function purgeOne(
     if (!page.truncated) break;
   }
   await destroyRuntime(env, id);
+  // Memory leaves no trace in the audit log (#1499): a sealed page's purge
+  // writes no row and drops the rows it had. Read before the page goes.
+  const sealed = !!(await env.DB.prepare(
+    `select 1 as x from artifacts a where a.id = ? and ${sealedRaw("a")}`,
+  )
+    .bind(id)
+    .first());
   await env.DB.batch([
+    ...(sealed ? [dropAuditOfPage(env, id)] : []),
     env.DB.prepare("delete from artifact_search where rowid = ?").bind(rid),
     env.DB.prepare("delete from uploads where artifact_id = ?").bind(id),
     // #2508: the comment pictures' rows; their bytes sit under files/<id>/ and
@@ -3132,14 +3141,19 @@ async function purgeOne(
     env.DB.prepare(
       "delete from artifacts where id = ? and deleted_at is not null and deleted_at < ?",
     ).bind(id, cutoff),
-    // The trash sweep's own row, only when this run removed it (#824).
-    audit(
-      env,
-      "artifact.purge",
-      { type: "artifact", id },
-      { kind: "system", id: null },
-      { when: { sql: "changes() > 0", args: [] } },
-    ),
+    // The trash sweep's own row, only when this run removed it (#824), and
+    // never for a sealed page.
+    ...(sealed
+      ? []
+      : [
+          audit(
+            env,
+            "artifact.purge",
+            { type: "artifact", id },
+            { kind: "system", id: null },
+            { when: { sql: "changes() > 0", args: [] } },
+          ),
+        ]),
   ]);
   return true;
 }

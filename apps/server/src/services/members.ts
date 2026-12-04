@@ -31,7 +31,7 @@ import {
 import { isGuestInvite, managesAdmins, planOfMember } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
 import { isGuestRole, isOrgAdmin } from "../auth/policy.js";
-import { notSealedSql } from "../auth/sealed.js";
+import { notSealedSql, sealedRaw } from "../auth/sealed.js";
 import {
   type EffectivePlan,
   effectivePlan,
@@ -81,9 +81,10 @@ import {
 import { directoryMode } from "./spaces.js";
 import { insertUser, toMember } from "./users.js";
 
-/** A guest with a live artifact in their personal space (notices' guestOwners). */
+/** A guest with a live artifact in their personal space (notices' guestOwners); Memory (a sealed folder's pages) does not count: an admin is not told it is there. */
 const GUEST_OWNS_SQL = `(users.role = 'guest' and exists (select 1 from artifacts a
-  where a.space_id = users.id and a.owner_id = users.id and a.deleted_at is null))`;
+  where a.space_id = users.id and a.owner_id = users.id and a.deleted_at is null
+    and ${notSealedSql("a")}))`;
 
 /**
  * Member.transferable: a suspended or removed person (any status but active,
@@ -1143,11 +1144,12 @@ export async function purgeSealed(
   const { results } = await stmt(
     env.DB,
     `select a.id from artifacts a where a.space_id = ?1
-      and exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')
+      and ${sealedRaw("a")}
       limit ?2`,
   )
     .bind(userId, limits.pages)
     .all<{ id: string }>();
+  // purgeNow leaves no audit row of a sealed page, and drops its earlier ones.
   for (const r of results) if (!(await purgeNow(env, r.id))) return false;
   // A full batch may have left pages behind: folders wait for them.
   if (results.length >= limits.pages) return false;

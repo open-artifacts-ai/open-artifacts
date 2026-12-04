@@ -24,6 +24,12 @@ const TABLES = [
   "artifact_search",
   "user_words",
   "artifact_ask_slots",
+  // The folders model (#1499): who may reach a page, and by what path.
+  "share_rows",
+  "shares",
+  "folders",
+  "folder_paths",
+  "artifacts_folder_live",
 ];
 const DRIZZLE = [
   "artifactAsks",
@@ -39,6 +45,10 @@ const DRIZZLE = [
   "pushPending",
   "follows",
   "versions",
+  "shareRows",
+  "shares",
+  "folders",
+  "folderPaths",
 ];
 
 const RAW_TABLE = new RegExp(

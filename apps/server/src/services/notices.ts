@@ -155,7 +155,7 @@ const SUMMARY_COUNTS = `select count(*) as shares, count(distinct a.owner_id) as
 /** Guests (any status) with live artifacts in their personal space. */
 const GUEST_OWNERS = `select u.id as userId, u.email as email, u.status as status, count(*) as artifacts
   from users u join artifacts a on a.space_id = u.id and a.owner_id = u.id
-  where u.role = 'guest' and a.deleted_at is null
+  where u.role = 'guest' and a.deleted_at is null and ${notSealedSql("a")}
   group by u.id
   order by artifacts desc, u.email
   limit ?1`;
