@@ -1871,16 +1871,14 @@ export function AskBlock({
                 Your view is in.{decider ? ` ${decider.name} decides.` : ""}
               </span>
               {canAnswer && locked && (
-                <>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    className="h-auto p-0"
-                    onClick={() => setChanging(true)}
-                  >
-                    Change
-                  </Button>
-                </>
+                <Button
+                  size="xs"
+                  variant="link"
+                  className="h-auto p-0 text-[length:inherit] text-[var(--oa-accent-fg)] underline"
+                  onClick={() => setChanging(true)}
+                >
+                  Change
+                </Button>
               )}
             </p>
           )}
