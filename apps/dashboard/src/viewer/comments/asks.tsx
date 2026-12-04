@@ -1167,6 +1167,7 @@ export function AskBlock({
   next,
   reply,
   guest = false,
+  outsider = false,
   body,
   from = true,
   boxed = true,
@@ -1181,6 +1182,8 @@ export function AskBlock({
   body?: React.ReactNode;
   /** A guest sees the masked name and no tile (#1890). */
   guest?: boolean;
+  /** A signed-in guest (outside the team): weighs in, never decides (72J9). */
+  outsider?: boolean;
   thread: CommentThread;
   c: CommentT;
   /** Jump to the next unanswered ask, when there is one. */
@@ -1888,6 +1891,7 @@ export function AskBlock({
             >
               <span>
                 Your view is in.{decider ? ` ${decider.name} decides.` : ""}
+                {outsider ? " As a guest you weigh in; you don't decide." : ""}
               </span>
               {canAnswer && locked && (
                 <Button

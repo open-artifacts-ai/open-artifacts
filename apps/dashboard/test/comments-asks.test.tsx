@@ -1010,6 +1010,44 @@ describe("#2381 deciders on the card", () => {
     noDecisionAction();
   });
 
+  it("#3795: a named guest who weighed in reads the guest clause, a member does not", async () => {
+    const weighed = () =>
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            to: [maya, priya, me],
+            decider: maya,
+            role: "weigh",
+            picks: [pick(me, "b")],
+          },
+        ),
+      ]);
+    weighed();
+    mount(viewerPath(OWNED));
+    let c = await col();
+    const line = () => c.querySelector("[data-ask-answer]")?.textContent ?? "";
+    await waitFor(() => expect(line()).toMatch(/^Your view is in\./));
+    expect(line()).not.toMatch(/guest/);
+    cleanup();
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          user: { ...fixtures.me.user, role: "guest" },
+        }),
+      ),
+    );
+    weighed();
+    mount(viewerPath(OWNED));
+    c = await col();
+    await waitFor(() =>
+      expect(line()).toMatch(
+        /^Your view is in\..*decides\. As a guest you weigh in; you don't decide\./,
+      ),
+    );
+  });
+
   it("#3795: an unaddressed reader never sees the decision action", async () => {
     serveThreads(() => [
       askThread({}, { to: [maya, priya], decider: maya, picks: [] }),
