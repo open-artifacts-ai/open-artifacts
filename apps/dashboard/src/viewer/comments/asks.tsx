@@ -34,7 +34,7 @@ import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
-import { AuthorFace, AuthorSub, PartyFace } from "./AuthorFace";
+import { AuthorFace, AuthorSub, initials, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
 import { lastWasTouch, useInputKind } from "./inputKind";
 import { Markdown, MarkdownInline } from "./Markdown";
@@ -855,6 +855,26 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
   );
 }
 
+/** The mock's face under a bar (72J9 .av.sm): a solid colored circle, one white initial. Agents keep their tile. */
+const OPTION_FACE_COLORS = ["#7a4bd1", "#0f7c86", "#c2512e", "#4a6a1f"];
+function OptionFace({ a }: { a: CommentAuthor }) {
+  if (a.kind === "agent") return <AuthorFace a={a} small />;
+  const key = a.id ?? a.name;
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      title={a.handle ? `${a.name} @${a.handle}` : undefined}
+      style={{ backgroundColor: OPTION_FACE_COLORS[h % 4] }}
+      className="grid size-[18px] shrink-0 place-items-center rounded-full text-[9px] font-semibold leading-none text-white"
+    >
+      {Array.from(initials(a.name))[0]}
+    </span>
+  );
+}
+
 /**
  * #2381: who weighed in on an option, as names (3 people or fewer) or a bar and
  * a count (4 or more), and the decider's tick on the chosen one. No vote total.
@@ -901,11 +921,10 @@ function OptionViews({
               className="mt-1 flex flex-wrap items-center gap-1 [&>*]:size-[18px] [&>*]:text-[9px]"
             >
               {views.map((p, i) => (
-                <AuthorFace
+                <OptionFace
                   // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
                   key={`${p.by.id ?? p.by.name}-${i}`}
                   a={p.by}
-                  small
                 />
               ))}
             </span>
