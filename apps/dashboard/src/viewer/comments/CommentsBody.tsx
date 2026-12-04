@@ -2295,7 +2295,7 @@ function ThreadCard({
           <>
             {api.guest && <GuestName api={api} />}
             {!api.guest && !api.capped && <ThreadAgents t={t} api={api} />}
-            <Composer
+            <CommentComposer
               label="Reply"
               focusKey={replyWanted}
               actions={ACTIONS_PLAIN}
