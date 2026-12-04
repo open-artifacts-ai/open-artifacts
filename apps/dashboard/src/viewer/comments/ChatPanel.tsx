@@ -2,8 +2,9 @@ import { ChatMessageSchema, R } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { api } from "../../api/client";
+import { ApiClientError, api } from "../../api/client";
 import { useBusAgents, useBusRoles, usePatchArtifact } from "../../api/queries";
+import { ChatReadOnly } from "./chat/ChatReadOnly";
 import {
   AttachButton,
   AttachedThumbs,
@@ -90,6 +91,12 @@ function AgentPicker({ id, onSaved }: { id: string; onSaved: () => void }) {
     </form>
   );
 }
+
+/** A refused Send reads as what it means, never a bare "Not found" (#3825). */
+const sayError = (e: Error) =>
+  e instanceof ApiClientError && e.status === 404
+    ? "You can't message this page's agent."
+    : e.message;
 
 export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const id = comments.artifactId;
@@ -231,7 +238,10 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           )}
         </>
       )}
-      {!comments.guest && !comments.outsider && !comments.capped && (
+      {!comments.guest && !comments.outsider && !comments.chatCanWrite && (
+        <ChatReadOnly />
+      )}
+      {comments.chatCanWrite && (
         <form
           className="flex flex-col items-start gap-2"
           onPaste={(e) => {
@@ -308,7 +318,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
           <Button size="sm" disabled={!canSend}>
             Send
           </Button>
-          {say.error && <p role="alert">{say.error.message}</p>}
+          {say.error && <p role="alert">{sayError(say.error)}</p>}
         </form>
       )}
     </div>

@@ -49,6 +49,7 @@ import {
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -438,6 +439,25 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
+  /**
+   * #3825: the caller may write in the page's chat. Mirrors the server's
+   * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
+   * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
+   * "viewer" share is refused unless the page also gives them inherited access:
+   * a role in the page's shared space (spaceRank > 0), a public page, or a team
+   * page for a team member (guests are refused above).
+   */
+  const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
+      return false;
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      a.visibility === "team"
+    );
+  };
+
   const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
   if (opts.events)
     opts.events.currentVersion = (id) =>
@@ -1388,9 +1408,23 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }),
     http.get(
       A,
-      withArt((a, { request }) =>
-        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
-      ),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        return HttpResponse.json({
+          ...out,
+          ...(isAnon(request)
+            ? {}
+            : { can: { ...can, chat: mayChat(a, request) } }),
+          chat: chatOn(a),
+        });
+      }),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1481,12 +1515,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat/pictures`,
       withArt((a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const pictureId = newId();
         chatPhotos.set(pictureId, { page: a.id });
         return HttpResponse.json(
@@ -1534,12 +1563,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat`,
       withArt(async (a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const r = await body(ctx.request, ChatPostBodySchema);
         if (r.error) return r.error;
         const text = r.data.text.trim();
