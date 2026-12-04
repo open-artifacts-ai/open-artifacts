@@ -135,6 +135,7 @@ import {
   planFiles,
 } from "./manifest.js";
 import { getSettings } from "./members.js";
+import { isScopeCap, scopeFullRefusal } from "./memory-cap.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
@@ -659,6 +660,8 @@ export async function publish(
   } catch (e) {
     await cleanup();
     const msg = String((e as Error)?.message);
+    // #1218: a version that would push a sealed memory scope past its cap.
+    if (isScopeCap(e)) throw scopeFullRefusal("this version");
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",
@@ -2409,20 +2412,26 @@ export async function restoreVersion(
     }>();
   if (!src) throw notFound();
   const now = Date.now();
-  const res = await env.DB.batch<{ current_version: number }>([
-    ...allocateVersion(env.DB, {
-      id,
-      now,
-      agent,
-      userId: user.id,
-      format: src.format,
-      entry: src.entry,
-      manifest: src.manifest,
-      language: src.language,
-      message: `Restored v${v}`,
-    }),
-    seedSearchStmt(env.DB, id),
-  ]);
+  let res: D1Result<{ current_version: number }>[];
+  try {
+    res = await env.DB.batch<{ current_version: number }>([
+      ...allocateVersion(env.DB, {
+        id,
+        now,
+        agent,
+        userId: user.id,
+        format: src.format,
+        entry: src.entry,
+        manifest: src.manifest,
+        language: src.language,
+        message: `Restored v${v}`,
+      }),
+      seedSearchStmt(env.DB, id),
+    ]);
+  } catch (e) {
+    if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
+    throw e;
+  }
   const version = res[0]?.results[0]?.current_version;
   if (version === undefined) throw notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
@@ -2622,8 +2631,13 @@ export async function patch(
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
       batch.push(syncTitleStmt(env, id));
-    const res =
-      batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+    let res: D1Result | undefined;
+    try {
+      res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+    } catch (e) {
+      if (isScopeCap(e)) throw scopeFullRefusal("this change");
+      throw e;
+    }
     if (p.chatAgent !== undefined && !res?.meta.changes) throw changed();
     if (cas && !res?.meta.changes) {
       const live = await env.DB.prepare(
@@ -2899,27 +2913,33 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
-    const [r] = await env.DB.batch([
-      env.DB.prepare(
-        `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
+    let r: D1Result | undefined;
+    try {
+      [r] = await env.DB.batch([
+        env.DB.prepare(
+          `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
           where id = ? and deleted_at >= ?
             and (folder_id is null or exists (select 1 from folders f
               where f.id = artifacts.folder_id and f.deleted_at is null))`,
-      ).bind(Date.now(), id, cutoff),
-      // Only when this call restored it (#824).
-      audit(
-        env,
-        "artifact.undelete",
-        { type: "artifact", id },
-        userActor(user.id),
-        { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
-      ),
-      env.DB.prepare(
-        `update versions set text_indexed = 0, index_failed = 0
+        ).bind(Date.now(), id, cutoff),
+        // Only when this call restored it (#824).
+        audit(
+          env,
+          "artifact.undelete",
+          { type: "artifact", id },
+          userActor(user.id),
+          { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
+        ),
+        env.DB.prepare(
+          `update versions set text_indexed = 0, index_failed = 0
          where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
-      ).bind(id),
-      seedSearchStmt(env.DB, id),
-    ]);
+        ).bind(id),
+        seedSearchStmt(env.DB, id),
+      ]);
+    } catch (e) {
+      if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
+      throw e;
+    }
     if (!r?.meta.changes) {
       if (await inTrashedFolder(env, id)) throw parentInTrash();
       throw notFound();

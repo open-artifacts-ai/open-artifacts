@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
-import { publish, undelete } from "../src/services/artifacts.js";
+import {
+  publish,
+  restoreVersion,
+  undelete,
+} from "../src/services/artifacts.js";
 import { folderName, makeFolder } from "../src/services/folders.js";
 import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import {
@@ -861,6 +865,97 @@ describe("scope cap at commit", () => {
     await forgetMemory(ON, u, { id: ids[0] as string, expectedVersion: 1 });
     await save(u, { ...uniq(9), body });
     expect(await scopeBytes(await root(u))).toBeLessThanOrEqual(25600);
+  });
+});
+
+// ------------------------------------------- the cap on every write path
+
+describe("the scope cap holds on every write path", () => {
+  const app = createApp();
+  const body = "x".repeat(3000);
+  const root = async (u: Member) =>
+    (await ensureMemoryRoot(ON, u.id)).id as string;
+  const live = (id: string) =>
+    n("select 1 from artifacts where id = ? and deleted_at is null", id);
+
+  it("undelete of a forgotten item into a scope that filled up is refused, and the item stays in the trash", async () => {
+    const u = await person("undel");
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i++)
+      ids.push((await save(u, { ...uniq(i), body })).id);
+    await forgetMemory(ON, u, { id: ids[0] as string, expectedVersion: 1 });
+    await save(u, { ...uniq(9), body });
+    const e = await err(undelete(ON, u, ids[0] as string));
+    expect(e.code).toBe("memory_full");
+    expect(await live(ids[0] as string)).toBe(0);
+    const f = await root(u);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
+    expect(await scopeBytes(f)).toBeLessThanOrEqual(25600);
+    // With room again, the same undelete works.
+    await forgetMemory(ON, u, { id: ids[1] as string, expectedVersion: 1 });
+    await undelete(ON, u, ids[0] as string);
+    expect(await live(ids[0] as string)).toBe(1);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
+  });
+
+  it("restoring a larger old version past the cap is refused and adds no version", async () => {
+    const u = await person("restore");
+    const big = await save(u, { ...uniq(0), body: "b".repeat(3900) });
+    for (let i = 1; i < 7; i++) await save(u, { ...uniq(i), body });
+    await save(u, {
+      ...uniq(0),
+      id: big.id,
+      expectedVersion: 1,
+      body: "tiny",
+    });
+    for (let i = 7; i < 9; i++) await save(u, { ...uniq(i), body });
+    const f = await root(u);
+    const before = await scopeBytes(f);
+    const e = await err(restoreVersion(ON, u, big.id, 1, null));
+    expect(e.code).toBe("memory_full");
+    expect(
+      await n("select 1 from versions where artifact_id = ?", big.id),
+    ).toBe(2);
+    expect(await scopeBytes(f)).toBe(before);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
+  });
+
+  it("a session REST version write and a PATCH on a memory page past the cap are refused", async () => {
+    const { cookie, userId } = await login(`rest-${tag}@x.com`, "member");
+    const u = (await getUser(env, userId)) as Member;
+    const ids: string[] = [];
+    // 8 * ~3166 = ~25330 of 25600: one item growing to 4000 passes the cap.
+    for (let i = 0; i < 8; i++)
+      ids.push((await save(u, { ...uniq(i), body: "x".repeat(3150) })).id);
+    const f = await root(u);
+    const before = await scopeBytes(f);
+    const v = await api(
+      app,
+      R.versions(ids[0] as string),
+      cookie,
+      {
+        method: "POST",
+        body: { files: { "memory.md": "z".repeat(4000) } },
+      },
+      ON,
+    );
+    expect(v.status).toBe(409);
+    expect(((await v.json()) as { error: { code: string } }).error.code).toBe(
+      "memory_full",
+    );
+    expect(
+      await n("select 1 from versions where artifact_id = ?", ids[0]),
+    ).toBe(1);
+    const p = await api(
+      app,
+      R.artifact(ids[0] as string),
+      cookie,
+      { method: "PATCH", body: { description: "d".repeat(400) } },
+      ON,
+    );
+    expect(p.status).toBe(409);
+    expect(await scopeBytes(f)).toBe(before);
+    expect(await scopeBytes(f)).toBe(await liveBytes(f));
   });
 });
 

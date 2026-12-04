@@ -34,6 +34,7 @@ import {
   folderName,
   sealedRoot,
 } from "./folders.js";
+import { isScopeCap } from "./memory-cap.js";
 import { closeMatchQuery } from "./search.js";
 
 // The memory store (#1218): items are private pages in sealed folders. The
@@ -214,40 +215,6 @@ type ScopeItem = {
 const ITEM_BYTES_SQL = `length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
               + coalesce((select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e
                            where json_extract(e.value, '$.path') = '${MEMORY_FILE}'), 0)`;
-
-/**
- * The cap at commit (#1218): added to a save's own batch, after its page and
- * version rows. It recomputes the folder's byte total from the live rows, so
- * memory_scopes' CHECK aborts the whole batch (page and version included)
- * when the total would pass 25,600. D1 runs batches one at a time, so of two
- * saves that fit alone but not together the second recomputes over the first.
- * Both scopes (global, project) share the one limit.
- */
-function scopeCapStatements(
-  env: Env,
-  userId: string,
-  folderId: string,
-): D1PreparedStatement[] {
-  return [
-    env.DB.prepare(
-      `insert into memory_scopes (folder_id, bytes)
-       select ?1, 0 where exists (select 1 from folders where id = ?1)
-       on conflict (folder_id) do nothing`,
-    ).bind(folderId),
-    env.DB.prepare(
-      `update memory_scopes set bytes = coalesce((
-         select sum(${ITEM_BYTES_SQL})
-           from artifacts a join versions v on v.artifact_id = a.id and v.version = a.current_version
-          where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null), 0)
-        where folder_id = ?1`,
-    ).bind(folderId, userId),
-  ];
-}
-
-const isScopeCap = (e: unknown) =>
-  /CHECK constraint failed:?\s*(memory_scope_cap|bytes)/i.test(
-    String((e as Error)?.message),
-  );
 
 async function scopeItems(
   env: Env,
@@ -431,20 +398,16 @@ export async function saveMemory(
     entry: MEMORY_FILE,
     message: SAVE_MESSAGE,
   };
-  /** The memory_full a lost cap race at commit reports, from the rows now. */
+  /** The refusal a lost cap race at commit reports, from the rows now. */
   const fullNow = async (folderId: string): Promise<ApiError> => {
     const items = await scopeItems(env, user.id, folderId);
     const r = checkMemoryCaps(capItems(items), { title, bytes, scope }, id);
     if (!r.ok && r.code === "memory_full") return memFull(r);
-    const limit = MEMORY_LIMITS.projectBytes;
-    const others = items.filter((i) => i.id !== id);
-    return memFull({
-      totalBytes: others.reduce((t, i) => t + i.bytes, 0) + bytes,
-      limit,
-      largest: capItems(others)
-        .sort((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id))
-        .slice(0, 3),
-    });
+    // The scope fits again: the winner was forgotten in the meantime.
+    return new ApiError(
+      "conflict",
+      "This memory changed while you saved, and now has room. Save again.",
+    );
   };
   const caps = (items: ScopeItem[]) => {
     const r = checkMemoryCaps(capItems(items), { title, bytes, scope }, id);
@@ -474,7 +437,6 @@ export async function saveMemory(
         agent,
         ctx,
         "version",
-        { extraStatements: scopeCapStatements(env, user.id, folderId) },
       );
       return {
         id,
@@ -490,7 +452,8 @@ export async function saveMemory(
         ),
       };
     } catch (e) {
-      if (isScopeCap(e)) throw await fullNow(folderId);
+      if (isScopeCap(e) || code(e) === "memory_full")
+        throw await fullNow(folderId);
       if (code(e) !== "version_conflict") throw e;
       const cur = (await scopeItems(env, user.id, folderId)).find(
         (i) => i.id === id,
@@ -530,10 +493,10 @@ export async function saveMemory(
   try {
     made = await createSealedPage(env, user, folderId, content as never, ctx, {
       agent,
-      extraStatements: scopeCapStatements(env, user.id, folderId),
     });
   } catch (e) {
-    if (isScopeCap(e)) throw await fullNow(folderId);
+    if (isScopeCap(e) || code(e) === "memory_full")
+      throw await fullNow(folderId);
     throw e;
   }
   return {

@@ -10,10 +10,13 @@ CREATE TABLE memory_projects (
 --> statement-breakpoint
 CREATE UNIQUE INDEX memory_projects_folder ON memory_projects(folder_id);
 --> statement-breakpoint
--- The scope byte total (25,600) enforced at commit: one row per sealed folder
--- that holds memory. A save recomputes `bytes` from the folder's live rows in
--- the same batch as its page write, so the CHECK aborts the whole batch when
--- two saves together would pass the cap.
+-- The scope byte total (25,600) enforced at commit, on every write path: one
+-- row per sealed folder that holds memory. The triggers below recompute
+-- `bytes` from the folder's live rows whenever a page in a sealed folder is
+-- created, trashed, restored, retitled, moved or gets a new version, in the
+-- same statement or batch as that write. The CHECK then aborts the whole
+-- statement (batch) when two writes together would pass the cap, so save,
+-- undelete, restore version and any version write share the one limit.
 CREATE TABLE memory_scopes (
   folder_id TEXT NOT NULL PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
   bytes     INTEGER NOT NULL,
@@ -32,3 +35,52 @@ CREATE TABLE memory_forgets (
 ) WITHOUT ROWID;
 --> statement-breakpoint
 CREATE INDEX memory_forgets_user ON memory_forgets(user_id);
+--> statement-breakpoint
+CREATE TRIGGER memory_scope_artifact_insert AFTER INSERT ON artifacts WHEN NEW.folder_id IS NOT NULL AND EXISTS (SELECT 1 FROM folders WHERE id = NEW.folder_id AND kind = 'sealed') BEGIN
+  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES (NEW.folder_id, 0);
+  UPDATE memory_scopes SET bytes = coalesce((
+    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
+      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
+                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
+      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
+     WHERE a.folder_id = NEW.folder_id AND a.deleted_at IS NULL), 0)
+   WHERE folder_id = NEW.folder_id;
+END;
+--> statement-breakpoint
+CREATE TRIGGER memory_scope_artifact_update AFTER UPDATE OF deleted_at, current_version, title, description, folder_id ON artifacts
+WHEN NEW.folder_id IS NOT NULL AND EXISTS (SELECT 1 FROM folders WHERE id = NEW.folder_id AND kind = 'sealed') BEGIN
+  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES (NEW.folder_id, 0);
+  UPDATE memory_scopes SET bytes = coalesce((
+    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
+      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
+                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
+      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
+     WHERE a.folder_id = NEW.folder_id AND a.deleted_at IS NULL), 0)
+   WHERE folder_id = NEW.folder_id;
+END;
+--> statement-breakpoint
+CREATE TRIGGER memory_scope_artifact_left AFTER UPDATE OF folder_id ON artifacts
+WHEN OLD.folder_id IS NOT NULL AND OLD.folder_id IS NOT NEW.folder_id AND EXISTS (SELECT 1 FROM folders WHERE id = OLD.folder_id AND kind = 'sealed') BEGIN
+  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES (OLD.folder_id, 0);
+  UPDATE memory_scopes SET bytes = coalesce((
+    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
+      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
+                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
+      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
+     WHERE a.folder_id = OLD.folder_id AND a.deleted_at IS NULL), 0)
+   WHERE folder_id = OLD.folder_id;
+END;
+--> statement-breakpoint
+CREATE TRIGGER memory_scope_version_insert AFTER INSERT ON versions
+WHEN EXISTS (SELECT 1 FROM artifacts a JOIN folders f ON f.id = a.folder_id
+              WHERE a.id = NEW.artifact_id AND a.current_version = NEW.version AND f.kind = 'sealed')
+BEGIN
+  INSERT OR IGNORE INTO memory_scopes (folder_id, bytes) VALUES ((SELECT folder_id FROM artifacts WHERE id = NEW.artifact_id), 0);
+  UPDATE memory_scopes SET bytes = coalesce((
+    SELECT sum(length(cast(a.title AS blob)) + length(cast(coalesce(a.description, '') AS blob))
+      + coalesce((SELECT sum(json_extract(e.value, '$.size')) FROM json_each(v.manifest) e
+                   WHERE json_extract(e.value, '$.path') = 'memory.md'), 0))
+      FROM artifacts a JOIN versions v ON v.artifact_id = a.id AND v.version = a.current_version
+     WHERE a.folder_id = (SELECT folder_id FROM artifacts WHERE id = NEW.artifact_id) AND a.deleted_at IS NULL), 0)
+   WHERE folder_id = (SELECT folder_id FROM artifacts WHERE id = NEW.artifact_id);
+END;
