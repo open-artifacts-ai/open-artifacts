@@ -658,7 +658,7 @@ describe("an ask opened in the panel", () => {
   it("a closed ask shows its decision", async () => {
     const { panel } = await openAsk("Which plan card is shown first?");
     expect(
-      panel.querySelector("[data-for-you-ask] [data-ask-decided]"),
+      panel.querySelector("[data-for-you-ask] [data-ask-decided-foot]"),
     ).not.toBeNull();
   });
 
