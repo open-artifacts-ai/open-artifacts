@@ -559,6 +559,90 @@ export function createCommentMock({
         role: "decide",
         picks: [],
       });
+      // #3801 viewer matrix: each viewer of a chosen decider, open and decided.
+      const decidedBy = (by: CommentAuthor, at0: number) => ({
+        closed: true,
+        canTakeBack: false,
+        answer: {
+          optionId: "yearly",
+          by,
+          at: at(at0),
+          typed: true,
+          yes: false,
+        },
+        picks: [{ by, optionId: "yearly", at: at(at0), typed: true }],
+      });
+      // The asker's own user (a chosen decider), decided.
+      add("Yearly or monthly on the checkout page?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myClaude,
+        role: "weigh",
+        ...decidedBy(other, 15),
+      });
+      // The decider, decided.
+      add("Monthly or yearly on the invoice?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        chosenBy: agentOf("Maya"),
+        role: "decide",
+        ...decidedBy(mine(), 15),
+      });
+      // An invited weigher, decided.
+      add("Monthly or yearly in the footer?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        role: "weigh",
+        ...decidedBy(other, 15),
+      });
+      // An unaddressed reader (not asked, role absent), open and decided.
+      add("Monthly or yearly on the enterprise page?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, priya],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        picks: [],
+      });
+      add("Monthly or yearly on the blog?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, priya],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        ...decidedBy(other, 15),
+      });
+      // The default decider (the asker's own user): no chosenBy, no take back.
+      add("Which sidebar goes in the app?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        role: "decide",
+        picks: [],
+      });
+      add("Which sidebar goes in the mobile app?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        role: "decide",
+        ...decidedBy(mine(), 15),
+      });
+      add("Which sidebar goes in the docs?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [maya, priya],
+        decider: maya,
+        picks: [],
+      });
     }
     // #2511: one card per withdrawn state, as the viewer sees it.
     const withdrawnAsks: CommentThread[] = [];

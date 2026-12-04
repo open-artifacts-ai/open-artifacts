@@ -1,0 +1,112 @@
+// #3801 viewer matrix: every viewer x state of the chosen-decider card.
+// Shots and facts only when DESIGN_SHOTS_DIR is set.
+import { appendFileSync, mkdirSync } from "node:fs";
+import { test } from "@playwright/test";
+
+const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
+const OUT = process.env.DESIGN_SHOTS_DIR;
+
+const D = "mock=deciders";
+const CASES = [
+  // [viewer, state, question, query]
+  ["asker-chosen", "open", "Monthly or yearly shown first?", D],
+  ["asker-chosen", "decided", "Yearly or monthly on the checkout page?", D],
+  ["decider-chosen", "open", "Monthly or yearly on the pricing table?", D],
+  ["decider-chosen", "decided", "Monthly or yearly on the invoice?", D],
+  ["weigher-chosen", "open", "Monthly or yearly on the annual plan page?", D],
+  ["weigher-chosen", "decided", "Monthly or yearly in the footer?", D],
+  ["reader-chosen", "open", "Monthly or yearly on the enterprise page?", D],
+  ["reader-chosen", "decided", "Monthly or yearly on the blog?", D],
+  ["asker-default", "open", "Which sidebar goes in the app?", D],
+  ["asker-default", "decided", "Which sidebar goes in the mobile app?", D],
+  ["reader-default", "open", "Which sidebar goes in the docs?", D],
+  [
+    "signedout-chosen",
+    "open",
+    "Monthly or yearly on the enterprise page?",
+    "mock=signed-out&deciders=1",
+  ],
+  [
+    "signedout-chosen",
+    "decided",
+    "Monthly or yearly on the blog?",
+    "mock=signed-out&deciders=1",
+  ],
+  [
+    "guest-chosen",
+    "open",
+    "Monthly or yearly on the enterprise page?",
+    "mock=deciders&role=guest",
+  ],
+  [
+    "guest-chosen",
+    "decided",
+    "Monthly or yearly on the blog?",
+    "mock=deciders&role=guest",
+  ],
+] as const;
+
+for (const w of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`${w} ${theme}: viewer matrix`, async ({ page }) => {
+      test.setTimeout(180000);
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
+      let last = "";
+      for (const [viewer, state, q, query] of CASES) {
+        if (last !== query) {
+          await page.goto(`/a/${ID}?${query}`);
+          await test.step("open comments", async () => {
+            for (let i = 0; i < 30; i++) {
+              try {
+                await page
+                  .getByRole("button", { name: /^Comments|asks? for you/ })
+                  .first()
+                  .click({ timeout: 3000 });
+                await page
+                  .locator("[data-comment]")
+                  .first()
+                  .waitFor({ timeout: 3000 });
+                break;
+              } catch {}
+            }
+          });
+          last = query;
+        }
+        const card = page.locator("[data-comment]").filter({ hasText: q });
+        await card.first().waitFor({ timeout: 20000 });
+        await card.first().scrollIntoViewIfNeeded();
+        const snap = async (st: string) => {
+          const f = await card.first().evaluate((el) => ({
+            who: (el.querySelector("[data-ask-decider]") as HTMLElement | null)
+              ?.innerText,
+            buttons: [...el.querySelectorAll("button")].map(
+              (b) =>
+                `${b.innerText.trim()}${(b as HTMLButtonElement).disabled ? " [disabled]" : ""}`,
+            ),
+            text: (el as HTMLElement).innerText,
+          }));
+          if (OUT) {
+            mkdirSync(OUT, { recursive: true });
+            appendFileSync(
+              `${OUT}/facts.jsonl`,
+              `${JSON.stringify({ viewer, state: st, w, theme, ...f })}\n`,
+            );
+            await card.first().screenshot({
+              path: `${OUT}/product-${viewer}-${st}-${w}-${theme}.png`,
+            });
+          }
+        };
+        await snap(state);
+        if (state === "decided") {
+          const show = card.first().locator('button:has-text("Show ▾")');
+          if (await show.count()) {
+            await show.first().click();
+            await snap("decided-expanded");
+          }
+        }
+      }
+    });
+  }
+}
