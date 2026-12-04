@@ -2157,7 +2157,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   // Refuse would be the caller themself, but the owner's own link is never
   // resettable (404, like no access): real only.
-  "DELETE /api/v1/members/:id/identities/google": {
+  "DELETE /api/v1/members/:id/identities/:provider": {
     real: {
       needs: ["linkedId"],
       req: (r) => ({ path: `${MEMBERS}/${r.linkedId}/identities/google` }),
@@ -2969,7 +2969,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // 409 member_active is past the guard: redline's target is an active member.
   ["GET /api/v1/members/:id/transfer", org("transfer.departed"), [200, 409]],
   ["POST /api/v1/members/:id/transfer", org("transfer.departed")],
-  ["DELETE /api/v1/members/:id/identities/google", org("members.manage")],
+  ["DELETE /api/v1/members/:id/identities/:provider", org("members.manage")],
   ["PUT /api/v1/members/:id/restricted", org("restricted.member")],
   ["DELETE /api/v1/members/:id/restricted", org("restricted.member")],
   ["GET /api/v1/settings", org("settings.read"), [200]],

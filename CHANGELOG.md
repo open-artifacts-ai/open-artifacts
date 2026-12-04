@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.335.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.334.0...v0.335.0) (2026-12-04)
+
+
+### Features
+
+* **decisions:** search the calling user's recorded words across pages ([#3809](https://github.com/open-artifacts-ai/open-artifacts/issues/3809)) ([f8bfedc](https://github.com/open-artifacts-ai/open-artifacts/commit/f8bfedc0d1e350b9c3d5767351557d07fb66dba0))
+
+## [0.334.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.333.0...v0.334.0) (2026-12-04)
+
+
+### Features
+
+* **memory:** pure contracts for the memory tools; design doc decisions since 11-03 ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3858](https://github.com/open-artifacts-ai/open-artifacts/issues/3858)) ([f6b697f](https://github.com/open-artifacts-ai/open-artifacts/commit/f6b697f4fe239b795f8ba8c27b575dae9a91e481))
+* **server:** expectedVersion and reason on softDelete ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3845](https://github.com/open-artifacts-ai/open-artifacts/issues/3845)) ([3969cff](https://github.com/open-artifacts-ai/open-artifacts/commit/3969cffa8659b29c20a9a00065d7fc2932b50d61))
+* **setup:** optional recall index and bindings, doctor shows recall mode (Part C) ([#3857](https://github.com/open-artifacts-ai/open-artifacts/issues/3857)) ([7abb594](https://github.com/open-artifacts-ai/open-artifacts/commit/7abb5940e7b74f9f9b6325b4d2a4073f97bf19a7))
+
+
+### Bug Fixes
+
+* **chat:** port the mock's chat styles as one stylesheet ([#3810](https://github.com/open-artifacts-ai/open-artifacts/issues/3810)) ([#3841](https://github.com/open-artifacts-ai/open-artifacts/issues/3841)) ([db1a5ae](https://github.com/open-artifacts-ai/open-artifacts/commit/db1a5ae99f63100a28d70742dd2a0b2e179c3915))
+
+## [0.333.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.2...v0.333.0) (2026-12-04)
+
+
+### Features
+
+* **memory:** classify every write tool and route for the memory guard ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3844](https://github.com/open-artifacts-ai/open-artifacts/issues/3844)) ([4fa28b1](https://github.com/open-artifacts-ai/open-artifacts/commit/4fa28b1e38546bc4ae4c3452992075823b575e19))
+
+## [0.332.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.1...v0.332.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **auth:** enforce provider link and session safeguards ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#3774](https://github.com/open-artifacts-ai/open-artifacts/issues/3774)) ([264d8fe](https://github.com/open-artifacts-ai/open-artifacts/commit/264d8fe40bec14cd81f109d914d637cd43957abf))
+
 ## [0.332.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.0...v0.332.1) (2026-12-04)
 
 
