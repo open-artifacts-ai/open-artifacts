@@ -71,6 +71,14 @@ type ChatRow = {
 /** How many messages one page keeps listed in one read. */
 export const CHAT_LIST_MAX = 500;
 
+/** #3910: page chat runs only when the install sets PAGE_CHAT "on". */
+export const pageChatOn = (env: Pick<Env, "PAGE_CHAT">): boolean =>
+  env.PAGE_CHAT === "on";
+
+/** The plain line an agent gets from a chat tool when the install has chat off. */
+export const PAGE_CHAT_OFF_LINE =
+  "Page chat is not available on this instance yet.";
+
 /**
  * Whether this page has chat: its own setting when set, else its comments
  * setting (so an app page can have chat without comments).
@@ -101,7 +109,8 @@ export async function listChat(
   artifact: { id: string; chat: number | null; comments: number },
   messageId?: string,
 ): Promise<Chat> {
-  if (!chatOn(artifact)) return { messages: [], agent: null, answering: false };
+  if (!pageChatOn(env) || !chatOn(artifact))
+    return { messages: [], agent: null, answering: false };
   const { target: agent, storedName } = await chatAgentLookup(env, artifact.id);
   const { results } = await stmt(
     env.DB,
@@ -238,7 +247,7 @@ export async function postChat(
   body: ChatPostBody,
   now = Date.now(),
 ): Promise<ChatMessage | { skipped: "empty" }> {
-  if (!chatOn(artifact))
+  if (!pageChatOn(env) || !chatOn(artifact))
     throw new ApiError("chat_off", "Chat is off for this page");
   if (author.guest)
     throw new ApiError("forbidden", "Guests can read the chat but not write");
@@ -302,6 +311,7 @@ export async function deliverUnanswered(
   artifactId: string,
   ownerId: string,
 ): Promise<void> {
+  if (!pageChatOn(env)) return;
   try {
     const page = await stmt(
       env.DB,
@@ -354,6 +364,8 @@ export async function postAgentChat(
   identityId: string | undefined,
   body: { text?: string; data?: unknown; inReplyTo?: string; done?: boolean },
 ) {
+  if (!pageChatOn(env))
+    throw new ApiError("chat_off", "Chat is off for this page");
   const target = identityId ? await chatAgentOf(env, artifactId) : null;
   if (
     !target?.answering ||

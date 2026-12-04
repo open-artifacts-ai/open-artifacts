@@ -151,6 +151,12 @@ export interface Env {
    */
   SERVER_THUMBNAILS?: string;
   /**
+   * #3910: "on" turns page chat on for the whole install; anything else, unset
+   * included, is off (no chat in the viewer, chat routes and MCP chat tools
+   * refuse, no chat notices). Stored chat settings and messages are kept.
+   */
+  PAGE_CHAT?: string;
+  /**
    * The Workers plan: "paid", else free (unset or anything else; planOf).
    * Sets the data-doc limit and the /mcp body cap. Setup sets it from the
    * detected plan.

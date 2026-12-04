@@ -120,6 +120,8 @@
         "EMAIL_FROM": "noreply@mail.open-artifacts.com",
         // Staging is Workers Paid: server-side thumbnails on (BROWSER above).
         "SERVER_THUMBNAILS": "on",
+        // Page chat is on only here until it matches its design (#3910).
+        "PAGE_CHAT": "on",
         // Staging runs on Workers Paid: Paid data-doc and /mcp body limits.
         "PLAN": "paid",
         "AUDIT_TEAM_WINDOW_DAYS": "30",

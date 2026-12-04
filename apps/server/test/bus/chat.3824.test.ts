@@ -14,7 +14,7 @@ import {
 import { listChat } from "../../src/services/chat.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { api } from "../helpers.js";
-import { close, connect, tool } from "../mcp-helpers.js";
+import { close, connect, E, textOf, tool } from "../mcp-helpers.js";
 import {
   daemon,
   e,
@@ -311,6 +311,170 @@ describe("owner messages sent before an agent was picked (#3824)", () => {
       ).not.toEqual({ chat_agent: null });
     } finally {
       failing = false;
+      await close(s.client);
+    }
+  });
+});
+
+// #3910: the install-wide switch. The pool's env has PAGE_CHAT "on"; `off` is
+// the same env with it unset, as an install that never set it.
+describe("page chat is off unless the install sets PAGE_CHAT (#3910)", () => {
+  const off = E({ PAGE_CHAT: undefined });
+  const PLAIN = "Page chat is not available on this instance yet.";
+
+  it("refuses every chat route and MCP chat tool, sends no notice, keeps what is stored, and works again when on", async () => {
+    sent.length = 0;
+    const s = await scene();
+    const offClient = await connect(
+      (await createPat(e, s.owner.userId, "Off")).token,
+      { env: off },
+    );
+    try {
+      const stored = async () =>
+        await e.DB.prepare(
+          "select chat, chat_agent, (select count(*) from chat_messages where artifact_id = ?1) as n from artifacts where id = ?1",
+        )
+          .bind(s.id)
+          .first<{
+            chat: number | null;
+            chat_agent: string | null;
+            n: number;
+          }>();
+      // On: one message, an agent picked, and the notice for the pick is sent.
+      expect((await s.say("before")).status).toBe(201);
+      expect((await s.pick(s.live)).status).toBe(200);
+      const picked = await stored();
+      expect(picked?.n).toBe(1);
+      sent.length = 0;
+      const on = await api(app, R.artifact(s.id), s.owner.cookie);
+      expect(await on.json()).toMatchObject({
+        chat: true,
+        can: { chat: true },
+      });
+
+      // Off: each chat route is refused as chat off.
+      const refusedCode = async (r: Response) => {
+        expect(r.status).toBe(403);
+        return ((await r.json()) as { error: { code: string } }).error.code;
+      };
+      expect(
+        await refusedCode(
+          await api(app, R.chat(s.id), s.owner.cookie, {}, off),
+        ),
+      ).toBe("chat_off");
+      expect(
+        await refusedCode(
+          await api(
+            app,
+            R.chat(s.id),
+            s.owner.cookie,
+            { method: "POST", body: { text: "hello" } },
+            off,
+          ),
+        ),
+      ).toBe("chat_off");
+      expect(
+        await refusedCode(
+          await api(
+            app,
+            R.chatPictures(s.id),
+            s.owner.cookie,
+            { method: "POST", body: { type: "image/png", bytes: 10 } },
+            off,
+          ),
+        ),
+      ).toBe("chat_off");
+      expect(
+        await refusedCode(
+          await api(app, R.chatPicture(s.id, newId()), s.owner.cookie, {}, off),
+        ),
+      ).toBe("chat_off");
+      // Off: each MCP chat tool answers one plain line.
+      for (const [name, args] of [
+        ["list_chat", { id: s.id }],
+        ["post_chat", { id: s.id, text: "hi" }],
+        ["get_chat_picture", { id: s.id, pictureId: newId() }],
+      ] as const) {
+        const r = await tool(offClient, name, args);
+        expect(r.isError, name).toBe(true);
+        expect(textOf(r), name).toBe(PLAIN);
+      }
+      // Off: the artifact reports no chat; the stored column is untouched.
+      const json = await api(app, R.artifact(s.id), s.owner.cookie, {}, off);
+      expect(await json.json()).toMatchObject({
+        chat: false,
+        can: { chat: false },
+      });
+      // Off: a new pick sends no notice (messages waiting stay unsent).
+      await e.DB.prepare(
+        `insert into chat_messages (id, artifact_id, seq, author_kind, author_ref, author_name, text, done, suggested_by_page, created_at)
+         select ?, ?, coalesce(max(seq), 0) + 1, 'user', ?, 'x', 'waiting', 0, 0, ? from chat_messages where artifact_id = ?`,
+      )
+        .bind(newId(), s.id, s.owner.userId, Date.now(), s.id)
+        .run();
+      const repick = await api(
+        app,
+        R.artifact(s.id),
+        s.owner.cookie,
+        { method: "PATCH", body: { chatAgent: s.live } },
+        off,
+      );
+      expect(repick.status).toBe(200);
+      expect(sent).toHaveLength(0);
+      // Off: PATCH still stores a chat value, unchanged for the day it is on.
+      const patched = await api(
+        app,
+        R.artifact(s.id),
+        s.owner.cookie,
+        { method: "PATCH", body: { chat: true } },
+        off,
+      );
+      expect(patched.status).toBe(200);
+      const after = await stored();
+      expect(after?.chat).toBe(1);
+      expect(after?.n).toBe(2);
+      expect(after?.chat_agent).toBe(picked?.chat_agent);
+
+      // On again: the old messages show and a new one sends its notice.
+      const list = await api(app, R.chat(s.id), s.owner.cookie);
+      expect(list.status).toBe(200);
+      expect(
+        ((await list.json()) as { messages: unknown[] }).messages,
+      ).toHaveLength(2);
+      expect((await s.say("again")).status).toBe(201);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ kind: "chat", artifactId: s.id });
+    } finally {
+      await close(offClient);
+      await close(s.client);
+    }
+  });
+
+  it("an unset or other value is off; only on is on", async () => {
+    const s = await scene();
+    try {
+      for (const v of [undefined, "", "off", "ON", "1", "true"]) {
+        const r = await api(
+          app,
+          R.chat(s.id),
+          s.owner.cookie,
+          {},
+          E({ PAGE_CHAT: v }),
+        );
+        expect(r.status, String(v)).toBe(403);
+      }
+      expect(
+        (
+          await api(
+            app,
+            R.chat(s.id),
+            s.owner.cookie,
+            {},
+            E({ PAGE_CHAT: "on" }),
+          )
+        ).status,
+      ).toBe(200);
+    } finally {
       await close(s.client);
     }
   });
