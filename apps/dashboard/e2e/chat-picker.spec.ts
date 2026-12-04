@@ -43,7 +43,7 @@ for (const theme of ["light", "dark"] as const)
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await select.evaluate((el: HTMLSelectElement) => {
-          el.size = el.options.length;
+          el.size = el.options.length + el.querySelectorAll("optgroup").length;
         });
         await page
           .locator("#oa-panel-chat")
