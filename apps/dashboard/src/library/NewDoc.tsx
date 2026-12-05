@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { api } from "../api/client";
+import { useFlag } from "../api/useFlag";
 import { isSoloPaused } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
@@ -35,8 +36,14 @@ export function useCanCreate(): boolean {
 export function FullDocNewDoc({ spaceOf }: { spaceOf: string | undefined }) {
   const me = useMe();
   const canCreate = useCanCreate();
+  const rollout = useFlag("docs.enabled");
   const space = useUploadSpace(spaceOf);
-  if (!canCreate || me.status !== "authed" || me.me.instance.docs !== "on")
+  if (
+    !rollout ||
+    !canCreate ||
+    me.status !== "authed" ||
+    me.me.instance.docs !== "on"
+  )
     return null;
   return (
     <NewDocButton
@@ -86,6 +93,7 @@ export function NewDocButton({
   size?: "sm";
   variant?: "outline";
 }) {
+  const rollout = useFlag("docs.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -129,6 +137,7 @@ export function NewDocButton({
       setBusy(false);
     }
   };
+  if (!rollout && docs !== "needs_paid") return null;
   return (
     <Button
       size={size}

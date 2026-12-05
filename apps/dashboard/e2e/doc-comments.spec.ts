@@ -92,6 +92,23 @@ const open = async (
 const composer = (page: Page) =>
   page.getByRole("textbox", { name: "Comment on the whole page" });
 
+test("rollout off keeps selection-to-note and existing document editing", async ({
+  page,
+}, info) => {
+  await open(page, info, "&flags=docs.enabled=false");
+  const prose = page.locator(".ProseMirror");
+  await expect(prose).toHaveAttribute("contenteditable", "true");
+  await select(page, "We ship", "We ship", [16, 28]);
+  await page
+    .locator(".oa-doc-selcomment")
+    .getByRole("button", { name: "Comment" })
+    .click();
+  await expect(composer(page)).toHaveValue("> landing page\n\n");
+  await expect(
+    page.locator(".oa-doc-anchor, .oa-doc-agent-edit, .oa-doc-ask-popover"),
+  ).toHaveCount(0);
+});
+
 /** Selects from the start of block `from` to the end of block `to` (or part of one). */
 const select = (
   page: Page,

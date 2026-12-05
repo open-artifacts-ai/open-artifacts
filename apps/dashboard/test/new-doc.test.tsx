@@ -9,9 +9,33 @@ import { calls, events, installHarness, mount, server } from "./harness";
 installHarness();
 
 const useDocs = (docs?: "on" | "needs_paid") =>
-  server.use(...createHandlers({ events, docs }), ...events.handlers);
+  server.use(
+    ...createHandlers({
+      events,
+      docs,
+      flags: { "docs.enabled": docs === "on" },
+    }),
+    ...events.handlers,
+  );
 
 describe("New doc (#1100)", () => {
+  it("rollout off hides creation without suggesting an instance update", async () => {
+    server.use(
+      ...createHandlers({
+        events,
+        docs: "on",
+        flags: { "docs.enabled": false },
+      }),
+      ...events.handlers,
+    );
+    mount("/");
+    await screen.findByRole("link", { name: "Landing page" });
+    expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
+    expect(
+      screen.queryByText("Update this instance to enable Docs"),
+    ).toBeNull();
+  });
+
   it("is absent while docs are off", async () => {
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
@@ -64,7 +88,7 @@ describe("New doc (#1100)", () => {
     });
   });
 
-  it("on a free self-host shows the note, and the button points to it", async () => {
+  it("an older server capability shows the update note and the button points to it", async () => {
     useDocs("needs_paid");
     const router = mount("/");
     const note = await screen.findByRole("region", {

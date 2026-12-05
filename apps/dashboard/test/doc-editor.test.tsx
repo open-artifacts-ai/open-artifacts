@@ -606,6 +606,7 @@ describe("links never reach the Y.Doc unless allowed", () => {
 
 describe("DocEditor", () => {
   const base = {
+    enhancements: true,
     artifactId: "A1",
     title: "Plan",
     viewer: { name: "Leo" },
@@ -654,6 +655,21 @@ describe("DocEditor", () => {
     );
     await settle(0);
     expect(document.querySelectorAll(".oa-doc-anchor")).toHaveLength(10);
+    const prose = document.querySelector(".ProseMirror");
+    rerender(
+      <DocEditor
+        {...base}
+        enhancements={false}
+        canEdit
+        makeProvider={providers.make}
+        commentThreads={threads}
+      />,
+    );
+    await settle(0);
+    expect(document.querySelector(".oa-doc-anchor")).toBeNull();
+    expect(document.querySelector(".ProseMirror")).toBe(prose);
+    expect(prose).toHaveAttribute("contenteditable", "true");
+    expect(prose).toHaveTextContent("target-000");
     unmount();
     await settle(32);
     expect(document.querySelector(".oa-doc-anchor")).toBeNull();

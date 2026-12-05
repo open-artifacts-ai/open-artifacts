@@ -262,6 +262,7 @@ function agentEditHighlightExtension(
   ydoc: Y.Doc,
   subscribe: (cb: (e: AgentEditEvent) => void) => () => void,
   outsider: boolean,
+  enabled: () => boolean,
 ) {
   return Extension.create({
     name: "agentEditHighlight",
@@ -286,6 +287,7 @@ function agentEditHighlightExtension(
               }
             };
             const unsub = subscribe((ev) => {
+              if (!enabled()) return;
               const from = decodeRelPos(ev.from);
               const to = decodeRelPos(ev.to);
               if (!from || !to) return;
@@ -311,7 +313,7 @@ function agentEditHighlightExtension(
           },
           props: {
             decorations(state) {
-              if (active.size === 0) return null;
+              if (!enabled() || active.size === 0) return null;
               const frag = ydoc.getXmlFragment("default");
               const decos: Decoration[] = [];
               for (const entry of active.values()) {
@@ -350,6 +352,7 @@ export function collabExtensions(opts: {
   /** Inline comment & Ask anchor decorations (#2535). */
   commentAnchors?: () => CommentAnchorsConfig;
   /** Subscribe to transient agent edit range events (#2118 / #1100). */
+  highlightsEnabled?: () => boolean;
   onAgentEdit?: (cb: (e: AgentEditEvent) => void) => () => void;
 }): Extensions {
   const activity = new CaretActivity(opts.root ?? (() => document));
@@ -364,6 +367,7 @@ export function collabExtensions(opts: {
             opts.ydoc,
             opts.onAgentEdit,
             opts.outsider,
+            opts.highlightsEnabled ?? (() => true),
           ),
         ]
       : []),

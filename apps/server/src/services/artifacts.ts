@@ -131,7 +131,7 @@ import {
   refuseDocSettings,
   useEditDoc,
 } from "./doc-format.js";
-import { docsAvailable } from "./docs-available.js";
+import { docsCreationEnabled } from "./docs-available.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import {
@@ -309,7 +309,8 @@ export async function publish(
   // An edits publish plans from the current version, once it is known; a
   // doc (#1100) once it is known to be a create.
   const asDoc = input.format === "doc";
-  if (asDoc && !docsAvailable(env)) throw docsUnavailable();
+  if (asDoc && !input.id && !(await docsCreationEnabled(env, user, ctx)))
+    throw docsUnavailable();
   let plan: Plan | null = input.edits || asDoc ? null : planFiles(input);
   const db = env.DB;
   const now = Date.now();

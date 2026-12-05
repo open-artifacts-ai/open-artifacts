@@ -922,7 +922,7 @@ describe("GET /skill.md", () => {
     const etag = r.headers.get("etag");
     // Spaces off (the default test env), docs on: the no-spaces template's hash with -docs.
     expect(etag).toBe(
-      `"${VERSION}-free-docs-nospaces-${SKILL_HASH_NO_SPACES}"`,
+      `"${VERSION}-free-create-docs-docs-nospaces-${SKILL_HASH_NO_SPACES}"`,
     );
     const nm = await get(`${APP}/skill.md`, {
       headers: { "if-none-match": etag ?? "" },
@@ -1159,7 +1159,7 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
       expect(r.headers.get("x-content-type-options")).toBe("nosniff");
       expect(r.headers.get("set-cookie")).toBeNull();
       const etag = r.headers.get("etag") ?? "";
-      expect(etag).toBe(skillPartEtag(p, E()));
+      expect(etag).toBe(skillPartEtag(p, E(), true));
       const md = await r.text();
       expect(md.startsWith("# Open Artifacts (app.localhost): "), p).toBe(true);
       expect(md, p).toContain(`Back to core skill: ${ORIGIN}/skill.md`);

@@ -139,7 +139,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "publish_artifact",
-    toolConfig("publish_artifact", sp, docsAvailable(env)),
+    toolConfig("publish_artifact", sp, t.docsCreation === true),
     (input) =>
       guard(async () => {
         if (

@@ -27,6 +27,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -51,6 +52,7 @@ import {
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
+import { quoteLines, quoteToNote } from "./comments/noteQuote";
 import {
   CommentsColumn,
   CommentsDialog,
@@ -318,6 +320,7 @@ function Viewer({
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const docsRollout = useFlag("docs.enabled");
   const cmt = useCommentsController({
     artifact,
     version,
@@ -1082,10 +1085,15 @@ function Viewer({
                 onStatus={setDocStatus}
                 onVersion={onDocVersion}
                 onCurrentVersion={onDocCurrentVersion}
+                enhancements={docsRollout}
                 onCommentSelection={
                   cmt.canComment && commentsOn
                     ? (anchor) => {
-                        cmt.onSelect(anchor);
+                        if (docsRollout) cmt.onSelect(anchor);
+                        else {
+                          quoteToNote(artifact.id, quoteLines(anchor.exact));
+                          openSurface.current();
+                        }
                       }
                     : undefined
                 }

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { Client } from "@modelcontextprotocol/client";
-import { newId, R } from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -30,7 +30,9 @@ describe("doc creation switch", () => {
     expect(DOC_SWITCH.creation).toBe(true);
     for (const e of [{}, { PLAN: "free" }, { PLAN: "paid" }, { HOSTED: "1" }]) {
       expect(docsAvailable(e)).toBe(true);
-      expect(docsState(e)).toBe("on");
+      expect(
+        docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": true }),
+      ).toBe("on");
     }
   });
 
@@ -42,7 +44,12 @@ describe("doc creation switch", () => {
 
     DOC_SWITCH.creation = false;
     try {
-      expect(docsState({ HOSTED: "1" })).toBeUndefined();
+      expect(
+        docsState(
+          { HOSTED: "1" },
+          { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": true },
+        ),
+      ).toBeUndefined();
       const rOff = await api(app, R.me, cookie);
       expect(
         ((await rOff.json()) as { instance: object }).instance,

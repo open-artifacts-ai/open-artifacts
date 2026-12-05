@@ -138,6 +138,8 @@ export function DocState({
 }
 
 export interface DocEditorProps {
+  /** New anchored comments and transient highlights; legacy editing stays on. */
+  enhancements?: boolean;
   artifactId: string;
   title: string;
   /** artifact.can.edit: read-only viewers get no toolbar and no edits. */
@@ -252,6 +254,7 @@ export function DocEditor(props: DocEditorProps) {
 }
 
 function Loaded({
+  enhancements = false,
   room,
   snap,
   artifactId,
@@ -299,17 +302,19 @@ function Loaded({
     top: number;
     left: number;
   } | null>(null);
+  const enhancementsRef = useRef(enhancements);
+  enhancementsRef.current = enhancements;
   const anchorCfgRef = useRef<CommentAnchorsConfig>({
     ydoc: room.ydoc,
-    threads: commentThreads ?? [],
+    threads: enhancements ? (commentThreads ?? []) : [],
     selectedThreadId,
-    draftAnchor,
+    draftAnchor: enhancements ? draftAnchor : null,
   });
   anchorCfgRef.current = {
     ydoc: room.ydoc,
-    threads: commentThreads ?? [],
+    threads: enhancements ? (commentThreads ?? []) : [],
     selectedThreadId,
-    draftAnchor,
+    draftAnchor: enhancements ? draftAnchor : null,
     onSelectThread: (threadId, el) => {
       onSelectThread?.(threadId);
       const thread = (commentThreads ?? []).find((t) => t.id === threadId);
@@ -341,6 +346,7 @@ function Loaded({
         root: () => page.current,
         commentAnchors: () => anchorCfgRef.current,
         onAgentEdit: (cb) => room.onAgentEdit(cb),
+        highlightsEnabled: () => enhancementsRef.current,
       }),
     ],
     [room, user, outsider],
@@ -373,12 +379,12 @@ function Loaded({
     if (!editor || editor.isDestroyed) return;
     editor.view.dispatch(
       editor.state.tr.setMeta(COMMENT_ANCHORS_KEY, {
-        threads: commentThreads,
+        threads: enhancements ? commentThreads : [],
         selectedThreadId,
-        draftAnchor,
+        draftAnchor: enhancements ? draftAnchor : null,
       }),
     );
-  }, [editor, commentThreads, selectedThreadId, draftAnchor]);
+  }, [editor, commentThreads, selectedThreadId, draftAnchor, enhancements]);
   // Once the server has said what the doc holds: a new doc puts the cursor in
   // the title (selected), any other doc in the body.
   const titleInput = useRef<HTMLInputElement>(null);
@@ -475,7 +481,8 @@ function Loaded({
               }}
             />
           )}
-          {inlineAsk &&
+          {enhancements &&
+            inlineAsk &&
             (() => {
               const thread = (commentThreads ?? []).find(
                 (t) => t.id === inlineAsk.threadId,

@@ -10,6 +10,7 @@ import {
 describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag and compiles every default off", () => {
     expect(RUNTIME_FLAGS).toEqual([
+      "docs.enabled",
       "folders.enabled",
       "comments.page_chat",
       "comments.ask_cards_v2",

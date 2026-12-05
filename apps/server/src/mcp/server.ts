@@ -61,6 +61,8 @@ export type McpContext = {
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
+  /** Request-evaluated creation rollout; existing doc tools use their legacy gate. */
+  docsCreation?: boolean;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -230,7 +232,7 @@ export function createServer(ctx: McpContext): McpServer {
           {
             uri: uri.href,
             mimeType: "text/markdown",
-            text: await renderSkill(ctx.env),
+            text: await renderSkill(ctx.env, undefined, ctx.docsCreation),
           },
         ],
       }),
@@ -249,7 +251,7 @@ export function createServer(ctx: McpContext): McpServer {
           {
             uri: uri.href,
             mimeType: "text/markdown",
-            text: await renderSkillPart("import", ctx.env),
+            text: await renderSkillPart("import", ctx.env, ctx.docsCreation),
           },
         ],
       }),
