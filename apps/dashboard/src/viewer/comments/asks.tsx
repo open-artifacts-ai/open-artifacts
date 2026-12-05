@@ -3274,9 +3274,15 @@ export function MentionMenu({
           </span>,
         );
       }
+      const baseRoleName =
+        a.owner && a.name.endsWith(` (${a.owner})`)
+          ? a.name.slice(0, -(a.owner.length + 3))
+          : a.name;
+      const sessionKey = a.session?.trim().toLowerCase();
       const distinctSession =
         a.session &&
-        a.session.trim().toLowerCase() !== a.name.trim().toLowerCase()
+        sessionKey !== a.name.trim().toLowerCase() &&
+        sessionKey !== baseRoleName.trim().toLowerCase()
           ? a.session
           : null;
       if (distinctSession) {
