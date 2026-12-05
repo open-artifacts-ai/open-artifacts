@@ -128,6 +128,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // Move: also refused by the sealed-folder rule for every caller; this table
   // is the memory layer on top.
   "POST /api/v1/artifacts/:id/move": { targets: ID },
+  "POST /api/v1/artifacts/:id/folder": { targets: ID },
   "POST /api/v1/artifacts/:id/transfer": { targets: ID },
   // The source is the named artifact; a copy out of memory is a write of it.
   "POST /api/v1/artifacts/:id/copy": { targets: ID },
