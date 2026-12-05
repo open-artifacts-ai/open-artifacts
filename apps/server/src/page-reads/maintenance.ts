@@ -104,6 +104,7 @@ export async function runMaintenance(
   validateMaintenance(request);
   request = Object.freeze({ ...request });
   const budget = maintenanceBudget(raw.DB, 47);
+  const failures = new Set<unknown>();
   let r2Failures = 0;
   let emailFailures = 0;
   const delivery: ReminderProgress = {
@@ -121,6 +122,7 @@ export async function runMaintenance(
           return await v.apply(target, args);
         } catch (error) {
           r2Failures++;
+          failures.add(error);
           throw error;
         }
       };
@@ -137,6 +139,7 @@ export async function runMaintenance(
             return await v.apply(target, args);
           } catch (error) {
             emailFailures++;
+          failures.add(error);
             throw error;
           }
         };
@@ -145,7 +148,6 @@ export async function runMaintenance(
   const env = withRetries({ ...raw, DB: budget.DB, FILES, EMAIL });
   let progress = 0;
   let rejected = false;
-  let operationError: unknown;
   try {
     progress = await withMaintenanceBudget(budget, () =>
       withReadBudget(async () => {
@@ -208,7 +210,7 @@ export async function runMaintenance(
     );
   } catch (error) {
     rejected = true;
-    operationError = error;
+    failures.add(error);
   }
   return {
     boundary: request.job,
@@ -229,6 +231,13 @@ export async function runMaintenance(
     emailFailures,
     ...(request.job === "delivery" ? { delivery } : {}),
     progress,
-    ...(operationError === undefined ? {} : { error: operationError }),
+    ...(failures.size === 0
+      ? {}
+      : {
+          error:
+            failures.size === 1
+              ? [...failures][0]
+              : new AggregateError([...failures], "maintenance_effects_failed"),
+        }),
   };
 }
