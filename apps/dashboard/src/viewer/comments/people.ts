@@ -38,6 +38,7 @@ export type MentionEntry = ArtifactAgent & {
   personName?: string;
   canRead?: boolean;
   invited?: boolean;
+  me?: boolean;
 };
 
 /** A picked person as the entry the @-text matching works on (by name). */
@@ -47,6 +48,7 @@ export const personAsAgent = (p: MentionCandidate): MentionEntry => ({
   ...(p.handle ? { personName: p.name } : {}),
   ...(p.canRead === false ? { canRead: false } : {}),
   ...(p.invited ? { invited: true } : {}),
+  ...(p.me ? { me: true } : {}),
   online: false,
 });
 

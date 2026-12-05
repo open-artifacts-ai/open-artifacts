@@ -2336,7 +2336,9 @@ describe("comments: review round 1", () => {
     expect(line.className).not.toMatch(/flex-wrap/);
     expect(when.className).toMatch(/whitespace-nowrap/);
     expect(when.className).toMatch(/shrink-0/);
-    expect(line.querySelector("b")?.className).toMatch(/truncate/);
+    expect(line.querySelector("[data-author-name]")?.className).toMatch(
+      /truncate/,
+    );
     expect(forEl.className).toMatch(/truncate/);
     // #1789 (Design): "for <person>" is its own line under the name row.
     expect(line.contains(forEl)).toBe(false);

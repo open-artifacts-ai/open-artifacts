@@ -2119,7 +2119,7 @@ describe("@mentions in the composer", () => {
     expect(
       within(menu).queryByRole("option", { name: /OA Product/ }),
     ).toBeNull();
-    expect(opt.textContent).toBe("OA Design");
+    expect(opt.textContent).toContain("@OA Design");
     fireEvent.mouseDown(opt);
     expect(box).toHaveValue("@OA Design ");
     fireEvent.change(box, { target: { value: "@OA Design why B?" } });
@@ -2199,10 +2199,8 @@ describe("@mentions in the composer", () => {
       [...c.querySelectorAll("[data-mention-chip]")].find((e) =>
         e.textContent?.includes(n),
       ) as HTMLElement;
-    expect(
-      chip("OA Product").querySelector('[data-mark="wait"]'),
-    ).not.toBeNull();
-    expect(chip("OA Design").querySelector('[data-mark="ok"]')).not.toBeNull();
+    expect(chip("OA Product").hasAttribute("data-dashed")).toBe(true);
+    expect(chip("OA Design").hasAttribute("data-dashed")).toBe(false);
     expect(within(c).queryByText(/OA Design: Seen/)).toBeNull();
     expect(within(c).queryByText(/Assigned to/)).toBeNull();
   });
@@ -2481,29 +2479,25 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     const mgr = screen.getByRole("option", { name: /OA Manager L/ });
     expect(mgr).toHaveTextContent(/Claude Code/);
     expect(mgr).toHaveTextContent(/MacBook/);
-    expect(mgr).toHaveTextContent(/open-artifacts/);
-    expect(mgr).toHaveTextContent(/since 08:10/);
     expect(mgr.textContent).not.toMatch(/\bonline\b/i);
     expect(mgr.querySelector("[data-app-mark]")).toBeInTheDocument();
-    expect(mgr.querySelector("[data-machine-icon]")).toBeInTheDocument();
+    expect(
+      mgr.querySelector("[data-presence]")?.getAttribute("data-presence"),
+    ).toBe("on");
 
     const kiro = screen.getByRole("option", { name: /OA Kiro/ });
     expect(kiro).toHaveTextContent(/kiro/);
     expect(kiro).toHaveTextContent(/workstation/);
-    expect(kiro).toHaveTextContent(/subtitles/);
     expect(kiro.querySelector("[data-app-mark]")).toBeInTheDocument();
 
     const away = screen.getByRole("option", { name: /OA Backend.*away 19h/ });
     expect(away).toBeInTheDocument();
-    const dots = screen
-      .getAllByRole("option")
-      .map((o) => o.querySelector("span[aria-hidden]")?.className ?? "");
-    expect(dots[0]).toMatch(/bg-\[var\(--oa-success-fg/);
-    expect(dots[2]).toMatch(/border/);
-    expect(dots[2]).not.toMatch(/bg-\[var/);
+    expect(
+      away.querySelector("[data-presence]")?.getAttribute("data-presence"),
+    ).toBe("off");
   });
 
-  it("renders the linked holder's animal tile in @ menu options alongside the status dot, and omits it when unlinked/vacant (#3452)", () => {
+  it("renders the linked holder's animal tile in @ menu options alongside the status dot, and the dashed robot when unlinked/vacant (#3452)", () => {
     const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
     open([
       {
@@ -2540,20 +2534,24 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     ]);
 
     const mgr = screen.getByRole("option", { name: /OA Manager L/ });
-    expect(mgr.querySelector("span[aria-hidden]")?.className).toMatch(
-      /bg-\[var\(--oa-success-fg/,
-    );
+    expect(
+      mgr.querySelector("[data-presence]")?.getAttribute("data-presence"),
+    ).toBe("on");
     const parrot = mgr.querySelector<HTMLElement>('[data-avatar="agent"]');
     expect(parrot).toBeInTheDocument();
     expect(parrot?.dataset.linked).toBe("true");
     expect(parrot?.dataset.animal).toBe("parrot");
-    expect(parrot?.className).toMatch(/\bsize-4\b/);
+    expect(parrot?.className).toMatch(/\bsize-5\b/);
 
     const vacant = screen.getByRole("option", { name: /OA Vacant/ });
-    expect(vacant.querySelector("span[aria-hidden]")?.className).toMatch(
-      /border/,
+    expect(
+      vacant.querySelector("[data-presence]")?.getAttribute("data-presence"),
+    ).toBe("off");
+    // #3942: an unlinked/vacant agent still draws the dashed robot face.
+    const vacantFace = vacant.querySelector<HTMLElement>(
+      '[data-avatar="agent"]',
     );
-    expect(vacant.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(vacantFace?.dataset.linked).toBe("false");
     expect(vacant.querySelector("[data-animal]")).toBeNull();
 
     const design = screen.getByRole("option", { name: /OA Design/ });
@@ -2669,13 +2667,15 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
       ...MENU,
     ];
     open(matchAgents(theirs, "oa") ?? []);
-    const row = screen.getByRole("option", { name: /online · Sam's$/ });
-    // The owner shows once, in the status: the row's name is the bare agent name.
-    expect(row.querySelector("b")?.textContent).toBe("OA Manager");
-    const away = screen.getByRole("option", { name: /away · Sam's$/ });
-    expect(away.querySelector("b")?.textContent).toBe("OA Manager-2");
-    expect(away.textContent).not.toMatch(/\d+[mhd]|laptop|workstation/);
-    // Your own agent shows its machine; teammate's never does (#3143).
+    const row = screen.getByRole("option", { name: /OA Manager \(Sam\)/ });
+    expect(row.querySelector("b")?.textContent).toBe("@OA Manager (Sam)");
+    expect(row.textContent).toContain("for Sam");
+    const away = screen.getByRole("option", {
+      name: /OA Manager-2 \(Sam\)/,
+    });
+    expect(away.textContent).toContain("for Sam");
+    expect(away.textContent).not.toMatch(/laptop|workstation/);
+    // Your own agent shows its machine; a teammate's never does (#3143).
     expect(
       screen.getByRole("option", { name: /OA Comments/ }).textContent,
     ).toMatch(/laptop/);
@@ -2695,12 +2695,12 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
       { key: "u:3", name: "OA Theirs (Sam)", online: false, owner: "Sam" },
     ]);
     const unknown = screen.getByRole("option", { name: /OA Unknown/ });
-    expect(unknown.textContent).toBe("OA Unknown");
-    expect(unknown.querySelector("span[aria-hidden]")).toBeNull();
-    expect(unknown.querySelector("b")?.className).not.toMatch(/muted/);
-    expect(screen.getByRole("option", { name: /OA Theirs/ }).textContent).toBe(
-      "OA TheirsSam's",
-    );
+    expect(unknown.querySelector("b")?.textContent).toBe("@OA Unknown");
+    expect(unknown.querySelector("[data-presence]")).toBeNull();
+    expect(unknown.textContent).toContain("unknown");
+    expect(
+      screen.getByRole("option", { name: /OA Theirs/ }).textContent,
+    ).toContain("for Sam");
     expect(
       matchAgents(
         [
@@ -2711,10 +2711,9 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
         "",
       )?.map((a) => a.name),
     ).toEqual(["C Online", "B Away", "A Unknown"]);
-    expect(
-      screen.getByRole("option", { name: /OA Mine/ }).querySelector("b")
-        ?.className,
-    ).toMatch(/muted/);
+    expect(screen.getByRole("option", { name: /OA Mine/ }).textContent).toMatch(
+      /laptop.*away 3h/,
+    );
     expect(
       screen.getByRole("option", { name: /OA Theirs/ }).textContent,
     ).not.toMatch(/away|online/);
@@ -2725,12 +2724,8 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     const rows = screen.getAllByRole("option");
     expect(rows[1]?.getAttribute("aria-selected")).toBe("true");
     for (const r of rows) {
-      expect(r.className).toContain("border-l-[3px]");
-      expect(r.className).toContain("border-transparent");
-      expect(r.className).toContain("aria-selected:border-[var(--oa-accent)]");
       expect(r.className).toContain("aria-selected:bg-[var(--oa-accent-soft)]");
       expect(r.className).toContain("hover:bg-muted");
-      expect(r.className).not.toContain("aria-selected:bg-muted");
     }
   });
 });
@@ -2841,7 +2836,7 @@ describe("@ picker details", () => {
     expect(posts.filter((p) => p.path === R.comments(OWNED))).toHaveLength(0);
   });
 
-  it("lists who will be notified and removes chips", async () => {
+  it("lists who will be notified and unticking removes a mention", async () => {
     withAgents();
     const posts = calls("POST");
     const commentPosts = () =>
@@ -2860,14 +2855,23 @@ describe("@ picker details", () => {
     fireEvent.change(box, {
       target: { value: "@OA Design and @OA Product go", selectionStart: 29 },
     });
+    const trigger = c.querySelector("[data-notify-trigger]") as HTMLElement;
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    const menu = await screen.findByRole("menu");
     expect(
-      within(c).getByText("Will notify OA Product, OA Design"),
-    ).toBeTruthy();
+      within(menu)
+        .getByRole("menuitemcheckbox", { name: /OA Design/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(menu)
+        .getByRole("menuitemcheckbox", { name: /OA Product/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
     fireEvent.click(
-      within(c).getByRole("button", { name: "Remove mention of OA Product" }),
+      within(menu).getByRole("menuitemcheckbox", { name: /OA Product/ }),
     );
-    expect(box).toHaveValue("@OA Design and go");
-    expect(within(c).getByText("Will notify OA Design")).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(commentPosts().length).toBeGreaterThan(0));
     const sent = commentPosts()[0]?.body as Record<string, unknown>;
@@ -2908,13 +2912,13 @@ describe("@ picker details", () => {
       name: "Agents on this page",
     });
     const prod = within(menu).getByRole("option", { name: /OA Product/ });
-    expect(prod.querySelector("span[aria-hidden]")?.className).toMatch(
+    expect(prod.querySelector("[data-presence]")?.className).toMatch(
       /bg-\[var\(--oa-success-fg/,
     );
     expect(prod.textContent).not.toMatch(/\bonline\b/i);
     const design = within(menu).getByRole("option", { name: /OA Design/ });
-    expect(design.textContent).toBe("OA Design");
-    expect(design.querySelector("span[aria-hidden]")).toBeNull();
+    expect(design.textContent).toContain("@OA Design");
+    expect(design.querySelector("[data-presence]")).toBeNull();
   });
 
   it("does not resend the answer already picked", async () => {
@@ -3251,8 +3255,6 @@ describe("agent list loads on composer focus", () => {
     });
     expect(cedar).toHaveTextContent(/Codex/);
     expect(cedar).toHaveTextContent(/MacBook/);
-    expect(cedar).toHaveTextContent(/open-artifacts/);
-    expect(cedar).toHaveTextContent(/since 08:10/);
     expect(
       within(firstMenu).getByRole("option", { name: /Manager/ }),
     ).toBeInTheDocument();
@@ -3299,12 +3301,10 @@ describe("agent list loads on composer focus", () => {
     });
     expect(awayMgr).toHaveTextContent(/Claude Code/);
     expect(awayMgr).toHaveTextContent(/workstation/);
-    expect(awayMgr).toHaveTextContent(/open-artifacts/);
     expect(awayMgr.querySelector("[data-app-mark]")).toBeInTheDocument();
-    expect(awayMgr.querySelector("[data-machine-icon]")).toBeInTheDocument();
-    const dot = awayMgr.querySelector("span[aria-hidden]")?.className ?? "";
-    expect(dot).toMatch(/border/);
-    expect(dot).not.toMatch(/bg-\[var/);
+    expect(
+      awayMgr.querySelector("[data-presence]")?.getAttribute("data-presence"),
+    ).toBe("off");
   });
 
   it("keeps cached people selectable immediately on bare @ reopen while /agents refetches, hiding stale agents until settle (#3479, #3432)", async () => {
