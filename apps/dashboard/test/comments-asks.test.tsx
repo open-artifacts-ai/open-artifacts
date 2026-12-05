@@ -1,4 +1,10 @@
-import { type ArtifactAgent, R, viewerPath } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  type CommentThread,
+  DEFAULT_RUNTIME_FLAGS,
+  R,
+  viewerPath,
+} from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -22,7 +28,9 @@ import {
   it,
   vi,
 } from "vitest";
+import { qk } from "../src/api/queries";
 import {
+  AskBlock,
   actor,
   MentionMenu,
   matchAgents,
@@ -43,6 +51,7 @@ import {
   mount,
   server,
   wait,
+  wrapper,
 } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -1057,7 +1066,21 @@ describe("#2381 deciders on the card", () => {
     ).toBeTruthy();
   });
 
-  it("names the other decider and keeps the weighers on your own ask", async () => {
+  const enableAskCardsV2 = () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "comments.ask_cards_v2": true,
+          },
+        }),
+      ),
+    );
+  };
+
+  it("names the other decider and keeps the weighers on your own ask (flag off default)", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
       {
@@ -1067,6 +1090,7 @@ describe("#2381 deciders on the card", () => {
             to: [sam, me],
             decider: sam,
             chosenBy: me,
+            chosenReason: "Sam owns pricing.",
             role: "weigh",
             canTakeBack: true,
             picks: [],
@@ -1077,12 +1101,115 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
+    // Default prod (comments.ask_cards_v2: false) preserves pre-v2 rendering.
     expect(
       await within(c).findByText("Sam decides; you can weigh in"),
     ).toBeInTheDocument();
     expect(within(c).getByText("Sam weighs in")).toBeInTheDocument();
+    expect(c.querySelector("[data-ask-chosen]")).toBeNull();
+    expect(c.querySelector("[data-ask-chosen-reason]")).toBeNull();
+    expect(within(c).queryByText("Sam owns pricing.")).toBeNull();
+    // Pre-v2: "I'll decide this" sits before the options list.
+    const takeBackBtn = within(c).getByRole("button", {
+      name: "I'll decide this",
+    });
+    const twoCard = takeBackBtn.closest("[data-ask]");
+    const optsList = twoCard?.querySelector("ul");
+    expect(optsList).toBeTruthy();
+    expect(
+      takeBackBtn.compareDocumentPosition(optsList as Node) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(within(c).queryByText("You decide")).toBeNull();
     expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
+  });
+
+  it("#3801: comments.ask_cards_v2 renders single-row attribution, chosenReason beneath who-decides box, and take-back after options", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: me,
+          chosenReason: "Maya said Sam owns pricing.",
+          role: "weigh",
+          canTakeBack: true,
+          picks: [],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    // One who-decides line: your own user chose Sam, so no second "decides" row.
+    await waitFor(() =>
+      expect(
+        c
+          .querySelector("[data-ask-chosen]")
+          ?.textContent?.replace(/\u00a0/g, " "),
+      ).toMatch(/You asked Sam to decide$/),
+    );
+    expect(within(c).queryByText(/decides/)).toBeNull();
+    expect(within(c).getByText("You weigh in")).toBeInTheDocument();
+    // chosenReason renders once, directly beneath the who-decides box.
+    const reasons = c.querySelectorAll("[data-ask-chosen-reason]");
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]?.textContent).toBe("Maya said Sam owns pricing.");
+    const deciderBox = c.querySelector("[data-ask-decider]");
+    expect(deciderBox?.nextElementSibling).toBe(reasons[0]);
+    // v2: "I'll decide this" sits after the options list.
+    const takeBackBtn = within(c).getByRole("button", {
+      name: "I'll decide this",
+    });
+    const optsList = c.querySelector("[data-ask] ul");
+    expect(optsList).toBeTruthy();
+    expect(
+      (optsList as Node).compareDocumentPosition(takeBackBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("#3801: comments.ask_cards_v2 omits chosenReason cleanly when absent, null, or blank", async () => {
+    const mayaClaude = {
+      kind: "agent" as const,
+      id: "maya-claude",
+      name: "Maya's Claude",
+      me: false,
+    };
+    for (const bad of [undefined, null, "", "   "] as (
+      | string
+      | null
+      | undefined
+    )[]) {
+      enableAskCardsV2();
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            to: [sam, me],
+            decider: sam,
+            chosenBy: mayaClaude,
+            ...(bad !== undefined
+              ? { chosenReason: bad as unknown as string }
+              : {}),
+            role: "weigh",
+            picks: [],
+          },
+        ),
+      ]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() =>
+        expect(
+          c
+            .querySelector("[data-ask-chosen]")
+            ?.textContent?.replace(/\u00a0/g, " "),
+        ).toMatch(/Maya's Claude asked Sam to decide$/),
+      );
+      expect(c.querySelector("[data-ask-chosen-reason]")).toBeNull();
+      cleanup();
+    }
   });
 
   it("passes to an existing editor on a full ask with an optional reason", async () => {
@@ -1133,6 +1260,175 @@ describe("#2381 deciders on the card", () => {
       }),
     );
   });
+  const decidedCardLines = async (pick: RegExp) => {
+    const mayaClaude = {
+      kind: "agent" as const,
+      id: "maya-claude",
+      name: "Maya's Claude",
+      me: false,
+    };
+    const myClaude = {
+      kind: "agent" as const,
+      id: "me-claude",
+      name: "Me's Claude",
+      me: true,
+    };
+    const decided = (by: ReturnType<typeof person>) => ({
+      closed: true,
+      canTakeBack: false,
+      answer: {
+        optionId: "a",
+        by,
+        at: "2026-11-05T11:00:00Z",
+        typed: true,
+        yes: false,
+      },
+      picks: [{ by, optionId: "a", at: "2026-11-05T11:00:00Z", typed: true }],
+    });
+    const all: [string, object, string][] = [
+      [
+        "decider",
+        {
+          to: [me, sam, priya],
+          decider: me,
+          chosenBy: mayaClaude,
+          role: "decide",
+          ...decided(me),
+        },
+        "Maya's Claude asked you to decide",
+      ],
+      [
+        "weigher",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: mayaClaude,
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Maya's Claude asked Sam to decide",
+      ],
+      [
+        "reader",
+        {
+          to: [sam, priya],
+          decider: sam,
+          chosenBy: mayaClaude,
+          ...decided(sam),
+        },
+        "Maya's Claude asked Sam to decide",
+      ],
+      [
+        "asker's own user",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: myClaude,
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Claude asked Sam to decide",
+      ],
+      [
+        "asker's own user, whose agent is Codex",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: { ...myClaude, name: "Atlas", product: "Codex" },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Codex asked Sam to decide",
+      ],
+      [
+        "asker's own user, linked Codex",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: {
+            ...myClaude,
+            name: "Atlas",
+            product: "Codex",
+            linked: true,
+          },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Codex asked Sam to decide",
+      ],
+      [
+        "asker's own user, unlinked Codex (no product)",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: { ...myClaude, name: "Codex", linked: false },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your Codex asked Sam to decide",
+      ],
+      [
+        "asker's own user, unknown agent",
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: { ...myClaude, name: "Agent", linked: false },
+          role: "weigh",
+          ...decided(sam),
+        },
+        "Your agent asked Sam to decide",
+      ],
+    ];
+    const cases = all.filter(([who]) => pick.test(who));
+    expect(cases.length).toBeGreaterThan(0);
+    for (const [who, over, line] of cases) {
+      enableAskCardsV2();
+      serveThreads(() => [askThread({}, over)]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      fireEvent.click(
+        await waitFor(() => {
+          const t = c.querySelector("[data-ask-decided]");
+          if (!t) throw new Error(`${who}: no decided line`);
+          return t;
+        }),
+      );
+      const box = await waitFor(() => {
+        const el = c.querySelector("[data-ask-chosen]");
+        if (!el) throw new Error(`${who}: no chosen line`);
+        return el as HTMLElement;
+      });
+      expect(
+        box.textContent?.replace(/\u00a0/g, " ")?.endsWith(line),
+        who,
+      ).toBe(true);
+      // Exactly one who-decides line per viewer, then the weigh-in span.
+      const rows = [...c.querySelectorAll("[data-ask-decider] > span")].filter(
+        (e) => !e.hasAttribute("data-ask-weighers"),
+      );
+      expect(rows, who).toHaveLength(1);
+      expect(
+        c.querySelector("[data-ask-decider]")?.textContent,
+        who,
+      ).not.toMatch(/decides/);
+      expect(
+        within(c).queryByRole("button", { name: "I'll decide this" }),
+        who,
+      ).toBeNull();
+      cleanup();
+    }
+  };
+  it("#3801: a decided card keeps who asked whom, per viewer, with no take back", () =>
+    decidedCardLines(/^(decider|weigher|reader|asker's own user)$/));
+  it("#3801: a linked Codex is named Codex on the line", () =>
+    decidedCardLines(/^asker's own user, linked Codex$/));
+  it("#3801: an unlinked Codex with no product is named from its own name, not Claude", () =>
+    decidedCardLines(/unlinked Codex/));
+  it("#3801: an unknown agent gets the neutral label, not Claude", () =>
+    decidedCardLines(/unknown agent/));
+  it("#3801: a product on the agent wins over its own name", () =>
+    decidedCardLines(/whose agent is Codex/));
+
   it("'I'll decide this' shows only with canTakeBack and posts the take back", async () => {
     let body: unknown = null;
     serveThreads(() => [

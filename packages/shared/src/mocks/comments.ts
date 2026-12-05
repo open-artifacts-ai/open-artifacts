@@ -529,12 +529,193 @@ export function createCommentMock({
         ],
       });
       // Your agent asked Sam to decide: take it back.
-      add("Monthly or yearly shown first?", mine(), {
+      const yearlyOpts = [
+        {
+          id: "yearly",
+          label: "Yearly first",
+          detail: "The lower monthly figure leads.",
+        },
+        {
+          id: "monthly",
+          label: "Monthly first",
+          detail: "The simpler number leads.",
+        },
+      ];
+      // #3801: your own agent chose Sam: the asker is your Claude, so take it back.
+      const myClaude: CommentAuthor = {
+        ...agentOf(mine().name),
+        me: true,
+      };
+      add("Monthly or yearly shown first?", myClaude, {
+        options: yearlyOpts,
+        recommended: { optionId: "yearly", why: "" },
         to: [other, mine()],
         decider: other,
-        chosenBy: mine(),
+        chosenBy: myClaude,
+        chosenReason: "Sam owns pricing.",
         role: "weigh",
         canTakeBack: true,
+        picks: [],
+      });
+      // #3801: your own Codex agent (not Claude) chose Sam.
+      const myCodex: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Atlas",
+        product: "Codex",
+        me: true,
+      };
+      add("Monthly or yearly on the team page?", myCodex, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myCodex,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: the server's owner-facing shape for an unlinked Codex: no product, no appKind.
+      const myUnlinkedCodex: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Codex",
+        product: undefined,
+        appKind: undefined,
+        linked: false,
+        me: true,
+      };
+      add("Monthly or yearly on the settings page?", myUnlinkedCodex, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myUnlinkedCodex,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: an agent the server could not name (neutral "Agent").
+      const myUnknownAgent: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Agent",
+        product: undefined,
+        appKind: undefined,
+        linked: false,
+        me: true,
+      };
+      add("Monthly or yearly on the status page?", myUnknownAgent, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myUnknownAgent,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: someone else's agent chose Sam, and you weigh in.
+      add("Monthly or yearly on the annual plan page?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said Sam owns pricing.",
+        role: "weigh",
+        picks: [],
+      });
+      // #3801: someone else's agent chose you to decide.
+      add("Monthly or yearly on the pricing table?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said you own pricing.",
+        role: "decide",
+        picks: [],
+      });
+      // #3801 viewer matrix: each viewer of a chosen decider, open and decided.
+      const decidedBy = (by: CommentAuthor, at0: number) => ({
+        closed: true,
+        canTakeBack: false,
+        answer: {
+          optionId: "yearly",
+          by,
+          at: at(at0),
+          typed: true,
+          yes: false,
+        },
+        picks: [{ by, optionId: "yearly", at: at(at0), typed: true }],
+      });
+      // The asker's own user (a chosen decider), decided.
+      add("Yearly or monthly on the checkout page?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myClaude,
+        role: "weigh",
+        ...decidedBy(other, 15),
+      });
+      // The decider, decided.
+      add("Monthly or yearly on the invoice?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        chosenBy: agentOf("Maya"),
+        role: "decide",
+        ...decidedBy(mine(), 15),
+      });
+      // An invited weigher, decided.
+      add("Monthly or yearly in the footer?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        role: "weigh",
+        ...decidedBy(other, 15),
+      });
+      // An unaddressed reader (not asked, role absent), open and decided.
+      add("Monthly or yearly on the enterprise page?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, priya],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        picks: [],
+      });
+      add("Monthly or yearly on the blog?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, priya],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        ...decidedBy(other, 15),
+      });
+      // The default decider (the asker's own user): no chosenBy, no take back.
+      add("Which sidebar goes in the app?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        role: "decide",
+        picks: [],
+      });
+      add("Which sidebar goes in the mobile app?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        role: "decide",
+        ...decidedBy(mine(), 15),
+      });
+      add("Which sidebar goes in the docs?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [maya, priya],
+        decider: maya,
         picks: [],
       });
       // #3794 viewer matrix. A reader: can read the page, was not asked, no role.
@@ -1924,6 +2105,7 @@ export function createCommentMock({
           c.ask.role = "weigh";
           c.ask.canPass = undefined;
           c.ask.chosenBy = undefined;
+          c.ask.chosenReason = undefined;
           emit(String(params.id), open(String(params.id)));
           return HttpResponse.json(c);
         }
@@ -1932,6 +2114,7 @@ export function createCommentMock({
         c.ask.decider = mine();
         c.ask.role = "decide";
         c.ask.chosenBy = undefined;
+        c.ask.chosenReason = undefined;
         c.ask.canTakeBack = undefined;
         emit(String(params.id), open(String(params.id)));
         return HttpResponse.json(c);

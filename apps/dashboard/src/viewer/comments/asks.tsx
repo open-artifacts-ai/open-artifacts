@@ -36,6 +36,7 @@ import {
   useReaskSplit,
   useTakeBackAsk,
 } from "../../api/comments";
+import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
@@ -196,6 +197,29 @@ export const factProblemLine = (
 export const HELD_AFTER_MS = 30_000;
 
 /** #3425: plain-English duration for how long a live agent has been busy ("25 min", "1 hr 15 min"). */
+/**
+ * #3801: how the chosen-decider line names the asker's own agent. The card
+ * header names an agent by its `name` (the server's agentFace: the bus name,
+ * the client's own name, or "Agent" when nothing is known), so this uses the
+ * same name; a known product ("Claude Code", "Codex") wins so the line reads
+ * "Your Claude" or "Your Codex" like the mock.
+ */
+function ownAgentLabel(a: {
+  name?: string;
+  product?: string;
+  appKind?: string;
+}): string {
+  const product = (a.product ?? a.appKind ?? "").trim();
+  if (product)
+    return /^claude/i.test(product)
+      ? "Claude"
+      : (product.split(/\s+/)[0] ?? "");
+  const name = (a.name ?? "").trim().replace(/^your\s+/i, "");
+  if (/\bclaude\b/i.test(name)) return "Claude";
+  // The header's neutral name is "Agent"; the line reads "Your agent".
+  return !name || /^agent$/i.test(name) ? "agent" : name;
+}
+
 function busyDuration(
   busySince?: string,
   now = Date.now(),
@@ -1193,6 +1217,7 @@ export function AskBlock({
   const ask = c.ask;
   const plain = useAnswerAsk(artifactId);
   const takeBack = useTakeBackAsk(artifactId);
+  const askCardsV2 = useFlag("comments.ask_cards_v2");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
   // server still marks the ask `confirm: "passkey"`.
   const answer = plain;
@@ -1444,14 +1469,47 @@ export function AskBlock({
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
-  const deciderLine =
+  const deciderLine0 =
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
       : null;
+  // #3801: who named the decider, shown only behind comments.ask_cards_v2 when
+  // someone other than the asker's own user was chosen (the server sets
+  // chosenBy only then).
+  const chosenBy = ask.chosenBy;
+  const chosenWho = chosenBy
+    ? chosenBy.me
+      ? chosenBy.kind === "agent"
+        ? `Your ${ownAgentLabel(chosenBy)}`
+        : "You"
+      : chosenBy.name
+    : "";
+  const viewerDecides = !!decider?.me || ask.role === "decide";
+  const chosenLine =
+    askCardsV2 &&
+    chosenBy &&
+    decider &&
+    !risky &&
+    (deciderLine0 || viewerDecides)
+      ? chosenWho
+      : null;
+  // #3801/#3869: why the asker named this decider, shown directly beneath the
+  // who-decides box only when both chosenLine and a non-empty chosenReason exist.
+  const chosenReason =
+    chosenLine && typeof ask.chosenReason === "string"
+      ? ask.chosenReason.trim() || null
+      : null;
+  // One who-decides line: the chosen line replaces the plain one (the mock).
+  const deciderLine = chosenLine ? null : deciderLine0;
   // Who was asked to weigh in (people, not the decider), shown before anyone picks.
+  // With the chosen line the viewer is named in the weigh-in span, as in the
+  // mock ("You and Priya weigh in"); without it the deciderLine says so.
   const weighers = ask.to
     .filter(
-      (p) => p.kind !== "agent" && p.id !== decider?.id && !(weighing && p.me),
+      (p) =>
+        p.kind !== "agent" &&
+        p.id !== decider?.id &&
+        !(weighing && p.me && !chosenLine),
     )
     .sort((x, y) => Number(y.me) - Number(x.me));
   const names = weighers.map((p) => (p.me ? "You" : p.name));
@@ -1571,51 +1629,88 @@ export function AskBlock({
             <Markdown body={ask.question} />
           </div>
           {body && <AskContext c={c} body={body} />}
-          {decider && !risky && (deciderLine || weighers.length > 0) && (
-            <div
-              data-ask-decider=""
-              className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
+          {decider &&
+            !risky &&
+            (deciderLine || chosenLine || weighers.length > 0) && (
+              <div
+                data-ask-decider=""
+                className={`flex flex-col gap-1 rounded-md bg-muted px-2 py-1.5 ${TXT}`}
+              >
+                {deciderLine && (
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <FaceStack
+                      faces={[
+                        {
+                          key: decider.id ?? decider.name,
+                          round: decider.kind !== "agent",
+                          el: <AuthorFace a={decider} small />,
+                        },
+                      ]}
+                    />
+                    <span className="font-medium text-foreground">
+                      {deciderLine}
+                    </span>
+                  </span>
+                )}
+                {chosenLine && decider && (
+                  <span
+                    data-ask-chosen=""
+                    className="flex items-center gap-1.5"
+                  >
+                    <FaceStack
+                      faces={[
+                        {
+                          key: `chosen-${decider.id ?? decider.name}`,
+                          round: decider.kind !== "agent",
+                          el: <AuthorFace a={decider} small />,
+                        },
+                      ]}
+                    />
+                    <span className="min-w-0">
+                      {chosenLine} asked{"\u00a0"}
+                      {viewerDecides ? (
+                        <b className="font-semibold text-foreground">you</b>
+                      ) : (
+                        <b className="font-semibold text-foreground">
+                          {decider.name}
+                        </b>
+                      )}
+                      {"\u00a0"}to decide
+                    </span>
+                  </span>
+                )}
+                {weighers.length > 0 && (
+                  <span
+                    data-ask-weighers=""
+                    className={`flex flex-wrap items-center gap-1.5 ${MUTED}`}
+                  >
+                    <FaceStack
+                      faces={weighers.map((p, i) => ({
+                        key: `${p.id ?? p.name}-${i}`,
+                        round: true,
+                        el: <AuthorFace a={p} small />,
+                      }))}
+                    />
+                    <span>
+                      {weighersText}{" "}
+                      {names.length === 1 && !weighers[0]?.me
+                        ? "weighs"
+                        : "weigh"}{" "}
+                      in
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+          {chosenReason && (
+            <p
+              data-ask-chosen-reason=""
+              className={`m-0 ${TXT} ${MUTED} break-words`}
             >
-              {deciderLine && (
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <FaceStack
-                    faces={[
-                      {
-                        key: decider.id ?? decider.name,
-                        round: decider.kind !== "agent",
-                        el: <AuthorFace a={decider} small />,
-                      },
-                    ]}
-                  />
-                  <span className="font-medium text-foreground">
-                    {deciderLine}
-                  </span>
-                </span>
-              )}
-              {weighers.length > 0 && (
-                <span
-                  data-ask-weighers=""
-                  className={`flex flex-wrap items-center gap-1.5 ${MUTED}`}
-                >
-                  <FaceStack
-                    faces={weighers.map((p, i) => ({
-                      key: `${p.id ?? p.name}-${i}`,
-                      round: true,
-                      el: <AuthorFace a={p} small />,
-                    }))}
-                  />
-                  <span>
-                    {weighersText}{" "}
-                    {names.length === 1 && !weighers[0]?.me
-                      ? "weighs"
-                      : "weigh"}{" "}
-                    in
-                  </span>
-                </span>
-              )}
-            </div>
+              {chosenReason}
+            </p>
           )}
-          {ask.canTakeBack && !risky && (
+          {!askCardsV2 && ask.canTakeBack && !risky && (
             <p className={TXT}>
               <Button
                 size="xs"
@@ -1962,6 +2057,25 @@ export function AskBlock({
                   Show
                 </button>
               )}
+            </p>
+          )}
+          {askCardsV2 && ask.canTakeBack && !risky && (
+            <p className={`${TXT} mt-2.5 mb-0`}>
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline"
+                disabled={takeBack.isPending}
+                onClick={() => {
+                  setErr(null);
+                  takeBack.mutate(
+                    { thread: thread.id, comment: c.id },
+                    { onError: setErr },
+                  );
+                }}
+              >
+                I'll decide this
+              </Button>
             </p>
           )}
           {ask.handoffs?.map((move) => (
