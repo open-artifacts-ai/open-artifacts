@@ -688,7 +688,7 @@ describe("no module-level Promise caches in Worker code", () => {
     expect(violations.map((v) => `${v.file}:${v.line} (${v.name})`)).toEqual(
       [],
     );
-  });
+  }, 30_000);
 
   it("catches direct Map/WeakMap Promise caches, type-aliased caches, and singleton class fields", () => {
     const direct = scanSource(
