@@ -120,6 +120,14 @@ it("atomically queues overlapping targets and converges sequential producers wit
   // B shares A's user, but must not hold g's client while waiting. C can
   // obtain both of its targets: this is not merely a pair-specific lock.
   expect((await claim(c)).claimed).toBe(true);
+  for (let n = 0; n < 3; n++) {
+    const scan = await withMaintenanceBudget(
+      maintenanceBudget(f.e.DB, 47),
+      () => maintainAuthorizationReceipts(f.e),
+    );
+    expect(scan.complete).toBe(false);
+    expect(scan.outcome).toBe("retained");
+  }
   const queued = JSON.parse(
     (await env.DB.prepare(
       "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.userId')=? and json_extract(value,'$.clientId')=?",
@@ -221,7 +229,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(41);
+  expect(budget.census.statements).toBe(48);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
@@ -589,8 +597,13 @@ it("charges cached marker and provider statements to the admitted effect reserva
     return reserve(size);
   });
   const e = withRetries({ ...f.e, DB: budget.DB });
+  const receipt = await beginAuthorizationReceipt(e, f.user, f.approved);
+  // Producer admission is now its own complete durable stage. The original
+  // effect invocation retains its47 limit and cached-statement assertions.
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    claimAuthorizationProducer(receipt),
+  );
   await withMaintenanceBudget(budget, async () => {
-    const receipt = await beginAuthorizationReceipt(e, f.user, f.approved);
     await completeAuthorizationWithReceipt(receipt, {
       request: f.approved.request,
       userId: f.user.id,
@@ -604,7 +617,7 @@ it("charges cached marker and provider statements to the admitted effect reserva
     });
     await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   });
-  expect(budget.census.statements).toBe(41);
+  expect(budget.census.statements).toBe(42);
   expect(admitted).toContainEqual({ size: 22, submitted: 25 });
   expect(budget.census.rejected).toBe(0);
   expect(budget.census.deferred).toBe(0);
@@ -1083,7 +1096,7 @@ it("seals all canonical replacement members across bounded pages and retires the
       maintainAuthorizationReceipts(f.e),
     );
     retired.push(result.outcome);
-    expect(budget.census.statements).toBeLessThanOrEqual(32);
+    expect(budget.census.statements).toBeLessThanOrEqual(33);
     expect(budget.census.rejected).toBe(0);
     expect(budget.held).toBe(0);
   }
@@ -1493,7 +1506,7 @@ it("meters a fixed positive recovery and its own terminal collection without los
     checkpointed: true,
     complete: false,
   });
-  expect(budget.census.statements).toBe(12);
+  expect(budget.census.statements).toBe(13);
   expect(budget.held).toBe(0);
   expect(
     await withMaintenanceBudget(budget, () =>
@@ -1503,7 +1516,7 @@ it("meters a fixed positive recovery and its own terminal collection without los
     outcome: "effect-collected",
     checkpointed: true,
   });
-  expect(budget.census.statements).toBe(21);
+  expect(budget.census.statements).toBe(22);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
   const final = maintenanceBudget(f.e.DB);

@@ -57,6 +57,7 @@ type RecordValue = {
   /** Claimed atomically on both controls before any provider-writing state. */
   producer?: true;
   producerClaim?: string;
+  queued?: true;
   grantId?: string;
   clientName?: string;
   lastDefinitivePhase?: Exclude<Phase, "unknown">;
@@ -242,11 +243,17 @@ export async function claimAuthorizationProducer(
       .bind(...policyArgs)
       .first<string>("stamp");
     const user = await getUserWithEpoch(r.env, r.record.userId);
-    if (!stamp || !user || !canConnect(user.user)) throw unavailable();
+    if (!stamp || !user || !canConnect(user.user)) {
+      // This exact admitted state cannot enter the provider. A failed CAS
+      // never authorizes release of a possibly different persisted owner.
+      await abortNoEffects(r);
+      throw unavailable();
+    }
     const next: RecordValue = {
       ...r.record,
       producer: true,
       producerClaim: newId(),
+      queued: undefined,
     };
     const value = JSON.stringify(next);
     // The first statement checks both targets. All later statements depend
@@ -282,6 +289,17 @@ export async function claimAuthorizationProducer(
     if (result[0]?.meta.changes !== 1) {
       if (result.slice(1).some((part) => part.meta.changes !== 0))
         throw unavailable();
+      const queued: RecordValue = { ...r.record, queued: true };
+      const queuedValue = JSON.stringify(queued);
+      const saved = await r.env.DB.prepare(
+        "update settings set value=? where key=? and value=? and json_extract(value,'$.phase')='admitted' and json_type(value,'$.producer') is null",
+      )
+        .bind(queuedValue, r.key, r.value)
+        .run();
+      if (saved.meta.changes !== 1) throw unavailable();
+      r.record = queued;
+      r.value = queuedValue;
+      r.possibleValues = new Set([queuedValue]);
       return { claimed: false as const, outcome: "queued" as const };
     }
     if (result.slice(1).some((part) => part.meta.changes !== 1))
@@ -1930,7 +1948,7 @@ export async function cancelAdmittedAuthorizationReceipt(
   const row = await env.DB.prepare(
     `select key,value from settings where key like 'oauth:receipt:%'
      and json_valid(value) and json_extract(value,'$.v')=1
-     and json_extract(value,'$.phase')='admitted' order by key limit 1`,
+     and json_extract(value,'$.phase')='admitted' and json_type(value,'$.producer') is null and json_type(value,'$.queued') is null order by key limit 1`,
   ).first<{ key: string; value: string }>();
   if (!row) return { examined: false, cancelled: false };
   return cancelReceiptRow(env, row);
@@ -1991,6 +2009,7 @@ async function cancelReceiptRow(env: Env, row: ReceiptRow) {
     record.phase !== "admitted" ||
     record.operation !== undefined ||
     record.producer !== undefined ||
+    record.queued !== undefined ||
     !record.userId ||
     !record.clientId ||
     !canonicalId(record.userGeneration) ||
@@ -2096,9 +2115,9 @@ const recoveryReference = (owner: string) => ({
 });
 const RECOVERY_CURSOR = "oauth:receipt-maintenance:recovery-cursor";
 const CLOSING_TARGETS = `exists(select 1 from settings where key=? and json_extract(value,'$.generation')=?
-  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closer')=?)
+  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.producer')=json_extract(value,'$.closer') and json_extract(value,'$.closer')=?)
   and exists(select 1 from settings where key=? and json_extract(value,'$.generation')=?
-  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closer')=?)`;
+  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.producer')=json_extract(value,'$.closer') and json_extract(value,'$.closer')=?)`;
 const closingArgs = (close: RecoveryClose) => [
   controlKey("user", close.userId),
   close.userGeneration,
@@ -2360,6 +2379,7 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
                   control.v === 1 &&
                   control.generation === generation &&
                   control.phase === "closing" &&
+                  control.producer === close.owner &&
                   control.closer === close.owner
                 );
               }),
@@ -2815,11 +2835,12 @@ export async function maintainAuthorizationReceipts(
   env: Env,
 ): Promise<ReceiptMaintenanceReport> {
   // Cold envelope: cursor init/read/reset5 + forward/wrap6 + authority9 +
-  // commit4 + positive readback3 + finish/ref4 + checkpoint1 =32. The
+  // commit5 (including atomic two-control release) + positive readback3 +
+  // finish/ref4 + checkpoint1 =33. The
   // unknown-label1 branch excludes finish/ref4, so is smaller. Every batch
   // member is charged; the owned commit proof does not raise this ceiling.
   // This is reserved in full before any processing/checkpoint side effect.
-  const unit = await maintenanceUnit(env, 32, async (e) => {
+  const unit = await maintenanceUnit(env, 33, async (e) => {
     const initial = JSON.stringify({ v: 1, after: "" });
     await e.DB.prepare(INIT_CONTROL).bind(RECEIPT_CURSOR, initial).run();
     let cursor = await e.DB.prepare("select value from settings where key=?")
@@ -2876,7 +2897,11 @@ export async function maintainAuthorizationReceipts(
       outcome = "retained";
       if (record) {
         try {
-          if (record.phase === "admitted") {
+          if (
+            record.phase === "admitted" &&
+            !record.queued &&
+            !record.producer
+          ) {
             if ((await cancelReceiptRow(e, row)).cancelled)
               outcome = "cancelled";
           } else if (record.phase === "provider") {
