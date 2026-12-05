@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.345.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.344.0...v0.345.0) (2026-12-05)
+
+
+### Features
+
+* **comments:** mentions redesign v10 — quiet tokens, profile card, picker, and Who is notified ([#3939](https://github.com/open-artifacts-ai/open-artifacts/issues/3939)) ([#3942](https://github.com/open-artifacts-ai/open-artifacts/issues/3942)) ([1ddf258](https://github.com/open-artifacts-ai/open-artifacts/commit/1ddf258f148cf1afbed5c5f4e4181b9fe72b9e3d))
+
 ## [0.344.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.2...v0.344.0) (2026-12-05)
 
 
