@@ -4282,7 +4282,8 @@ for (const mode of ["d1", "dual"])
   });
 
 async function userTerminal(e: Env, gc = false) {
-  const budget = maintenanceBudget(e.DB, 30);
+  const limit = gc ? 30 : 33;
+  const budget = maintenanceBudget(e.DB, limit);
   const out = await withMaintenanceBudget(budget, () =>
     gc ? collectTerminalUserGrantRetirement(e) : advanceUserGrantTerminal(e),
   );
@@ -4293,7 +4294,7 @@ async function userTerminal(e: Env, gc = false) {
   expect(out.value.complete).toBe(false);
   expect(out.value.checkpointed).toBe(true);
   expect(out.value.census).toEqual(budget.census);
-  expect(budget.census.statements).toBeLessThanOrEqual(30);
+  expect(budget.census.statements).toBeLessThanOrEqual(limit);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
   return out.value;
@@ -4528,3 +4529,109 @@ for (const family of ["receipt", "writer"] as const)
     expect(after.legacyAllowed).toBe(false);
     Object.assign(context.task.meta, { userTerminalCensus: histogram });
   });
+
+it("hands off an incoming CIMD receipt through its exact encoded client control", async (context) => {
+  const f = await consent(),
+    cimd = `https://incoming-cimd.example/${"a".repeat(300)}/metadata.json`,
+    realFetch = globalThis.fetch;
+  const spy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      return url === cimd
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                client_id: cimd,
+                client_name: "Incoming CIMD",
+                redirect_uris: [REDIRECT],
+                grant_types: ["authorization_code", "refresh_token"],
+                response_types: ["code"],
+                token_endpoint_auth_method: "none",
+              }),
+              { headers: { "content-type": "application/json" } },
+            ),
+          )
+        : realFetch(input, init);
+    });
+  try {
+    const url = new URL(`${APP}/oauth/authorize`);
+    url.search = new URLSearchParams({
+      client_id: cimd,
+      redirect_uri: REDIRECT,
+      response_type: "code",
+      code_challenge: f.proof.challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    const request = await oauthApi(f.e).parseAuthRequest(new Request(url)),
+      receipt = await beginAuthorizationReceipt(f.e, f.user, {
+        request,
+        headers: new Headers(),
+      });
+    expect(await claimAuthorizationProducer(receipt)).toMatchObject({
+      claimed: true,
+    });
+    await suspendForUserRetirement(f.e, f.user.id);
+    const admitted = await cutoffAdmission(f.e, f.user.id, "status");
+    expect((await userDrain(f.e)).outcome).toBe(
+      "producer-never-entered-cancelled",
+    );
+    expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+    expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+    const encodedKey = `oauth:control:client:${encodeURIComponent(cimd)}`,
+      clientBefore = await env.DB.prepare(
+        "select value from settings where key=?",
+      )
+        .bind(encodedKey)
+        .first<string>("value");
+    expect(clientBefore).not.toBeNull();
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:control:client:${cimd}`)
+        .first<string>("value"),
+    ).toBeNull();
+    let clean = false;
+    for (let n = 0; n < 32; n++)
+      if ((await userEffects(f.e)).outcome === "cleanup-complete") {
+        clean = true;
+        break;
+      }
+    expect(clean).toBe(true);
+    const histogram: Record<string, number[]> = {};
+    let released = false;
+    for (let n = 0; n < 32; n++) {
+      const stage = await userTerminal(f.e);
+      if (!stage.census) throw new Error("missing CIMD census");
+      histogram[stage.outcome] ??= [];
+      histogram[stage.outcome].push(stage.census.statements);
+      if (stage.outcome === "handoff-released") {
+        released = true;
+        break;
+      }
+    }
+    expect(released).toBe(true);
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(encodedKey)
+        .first<string>("value"),
+    ).toBe(clientBefore);
+    const parent = JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:user-retirement:${admitted.owner}`)
+        .first<string>("value")) as string,
+    );
+    expect(parent).toMatchObject({
+      phase: "terminal",
+      parentHandoff: { state: "released" },
+      producerProof: { family: "receipt", phase: "aborted" },
+    });
+    Object.assign(context.task.meta, { userTerminalCensus: histogram });
+  } finally {
+    spy.mockRestore();
+  }
+});

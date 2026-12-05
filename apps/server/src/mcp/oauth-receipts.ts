@@ -9551,7 +9551,6 @@ type UserTerminalMetadata = {
   reference: string | null;
   producer: string | null;
   producerRef: string | null;
-  clientControl: string | null;
   effect: string | null;
   effectMember: string | null;
   member: string | null;
@@ -9624,7 +9623,6 @@ async function readUserTerminalMetadata(
     (select value from settings where key=json_extract(f,'$.reference')) reference,
     (select value from settings where key=json_extract(f,'$.producer')) producer,
     (select value from settings where key=json_extract(f,'$.producerRef')) producerRef,
-    (select c.value from settings p join settings c on c.key='oauth:control:client:'||case when json_valid(p.value) then json_extract(p.value,'$.clientId') end where p.key=json_extract(f,'$.producer')) clientControl,
     (select json_object('key',key,'value',value) from nextEffect) effect,
     (select s.value from settings s,nextEffect t where s.key=json_extract(f,'$.members')||case when json_valid(t.value) then json_extract(t.value,'$.grantId') end) effectMember,
     (select json_object('key',key,'value',value) from nextMember) member,
@@ -9896,6 +9894,7 @@ async function advanceUserTerminalVerification(
 }
 /** Retained original producer, never a new invocation's tracker or KV absence. */
 async function userTerminalProducer(
+  env: OAuthEnv,
   r: UserGrantRetirementRoot,
   m: UserTerminalMetadata,
 ) {
@@ -9916,8 +9915,7 @@ async function userTerminalProducer(
     m.producerRef !== reference.value ||
     !r.producerProof ||
     !("phase" in r.producerProof) ||
-    (await digestText(m.producer)) !== r.producerProof.proof ||
-    m.clientControl === null
+    (await digestText(m.producer)) !== r.producerProof.proof
   )
     throw unavailable();
   const key =
@@ -9940,7 +9938,14 @@ async function userTerminalProducer(
     !canonicalId(p.clientGeneration)
   )
     throw unavailable();
-  const cc = JSON.parse(m.clientControl);
+  const clientKey = controlKey("client", p.clientId);
+  const clientControl = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(clientKey)
+    .first<string>("value");
+  if (clientControl === null) throw unavailable();
+  const cc = JSON.parse(clientControl);
   if (
     cc.v !== 1 ||
     !canonicalId(cc.generation) ||
@@ -9979,8 +9984,8 @@ async function userTerminalProducer(
       m.producer,
       reference.key,
       reference.value,
-      controlKey("client", p.clientId),
-      m.clientControl,
+      clientKey,
+      clientControl,
       ...proofArgs,
     ],
   };
@@ -10000,196 +10005,211 @@ async function runUserRetirementTerminalFrame(
 ) {
   assertRawAuthorizationBindings(env);
   if (!maintenanceCensus()) throw unavailable();
-  // Cold authority9 + fair cursor10 + fixed metadata3 + fresh authority3 +
-  // max3 guarded batch members + cursor/error1 =29. All suffix held first.
-  return maintenanceUnit(env, 30, async (reserved) => {
-    const before = maintenanceCensus(),
-      e = oauthEnv(reserved),
-      authority = (await oauthStoreAuthority(e)).authority;
-    const cursor = `oauth:receipt-maintenance:user-${stage}-cursor`;
-    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
-    const after = await e.DB.prepare("select value from settings where key=?")
-      .bind(cursor)
-      .first<string>("value");
-    if (
-      after === null ||
-      (after && !after.startsWith("oauth:user-retirement:"))
-    )
-      throw unavailable();
-    const select = (from: string) =>
-      e.DB.prepare(
-        `select key,value from settings where key>? and key>='oauth:user-retirement:' and key<'oauth:user-retirement;' and case when json_valid(value) then ${stage === "terminal" ? "(json_extract(value,'$.phase')='cleanup-complete' or (json_extract(value,'$.phase')='terminal' and coalesce(json_extract(value,'$.parentHandoff.state'),'')<>'released'))" : "json_extract(value,'$.phase')='terminal' and json_extract(value,'$.parentHandoff.state')='released'"} else 1 end order by key limit 1`,
+  // GC: cold authority9 + fair cursor10 + fixed metadata3 + fresh authority3
+  // + max3 batch members + cursor/error1 =29, hold30. Terminal additionally
+  // reads the exact canonical encoded client control (retry3): source32/hold33.
+  // No SQL outside the full selected stage reservation.
+  return maintenanceUnit(
+    env,
+    stage === "terminal" ? 33 : 30,
+    async (reserved) => {
+      const before = maintenanceCensus(),
+        e = oauthEnv(reserved),
+        authority = (await oauthStoreAuthority(e)).authority;
+      const cursor = `oauth:receipt-maintenance:user-${stage}-cursor`;
+      await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+      const after = await e.DB.prepare("select value from settings where key=?")
+        .bind(cursor)
+        .first<string>("value");
+      if (
+        after === null ||
+        (after && !after.startsWith("oauth:user-retirement:"))
       )
-        .bind(from)
-        .first<ReceiptRow>();
-    const row = (await select(after)) ?? (after ? await select("") : null);
-    const report: {
-      outcome: string;
-      complete: false;
-      checkpointed: boolean;
-      operationFailed: boolean;
-      owner?: string;
-      error?: unknown;
-      errors?: unknown[];
-      census?: MaintenanceCensus;
-    } = {
-      outcome: "empty",
-      complete: false,
-      checkpointed: true,
-      operationFailed: false,
-    };
-    if (row)
-      try {
-        const r = await parseUserGrantRetirement(row, authority),
-          m = await readUserTerminalMetadata(e, r),
-          guard = userTerminalGuard(row, r, m);
-        report.owner = r.owner;
-        report.outcome = "retained";
-        let writes: D1PreparedStatement[] = [];
-        if (stage === "terminal") {
-          closedUserRetirementControl(r, m.control);
-          await completeUserSnapshot(r, m);
-          const producer = await userTerminalProducer(r, m);
-          if (
-            r.phase === "cleanup-complete" &&
-            r.parentHandoff.state === "pending"
-          ) {
-            if (r.verification?.phase !== "complete") {
-              const verification = await advanceUserTerminalVerification(r, m);
-              writes = [
-                e.DB.prepare(
-                  `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
-                ).bind(
-                  JSON.stringify({ ...r, verification }),
-                  row.key,
-                  row.value,
-                  ...guard.args,
-                  ...producer.args,
-                ),
-              ];
-              report.outcome = "terminal-verifying";
-            } else {
-              const next: UserGrantRetirementRoot = {
-                ...r,
-                phase: "terminal",
-                terminal: {
-                  v: 1,
-                  proof: await digestText(
-                    JSON.stringify([
-                      "oa.user-terminal.v1",
-                      row.value,
-                      m.header,
-                      m.seal,
-                      m.reference,
-                      r.verification.proof,
-                    ]),
+        throw unavailable();
+      const select = (from: string) =>
+        e.DB.prepare(
+          `select key,value from settings where key>? and key>='oauth:user-retirement:' and key<'oauth:user-retirement;' and case when json_valid(value) then ${stage === "terminal" ? "(json_extract(value,'$.phase')='cleanup-complete' or (json_extract(value,'$.phase')='terminal' and coalesce(json_extract(value,'$.parentHandoff.state'),'')<>'released'))" : "json_extract(value,'$.phase')='terminal' and json_extract(value,'$.parentHandoff.state')='released'"} else 1 end order by key limit 1`,
+        )
+          .bind(from)
+          .first<ReceiptRow>();
+      const row = (await select(after)) ?? (after ? await select("") : null);
+      const report: {
+        outcome: string;
+        complete: false;
+        checkpointed: boolean;
+        operationFailed: boolean;
+        owner?: string;
+        error?: unknown;
+        errors?: unknown[];
+        census?: MaintenanceCensus;
+      } = {
+        outcome: "empty",
+        complete: false,
+        checkpointed: true,
+        operationFailed: false,
+      };
+      if (row)
+        try {
+          const r = await parseUserGrantRetirement(row, authority),
+            m = await readUserTerminalMetadata(e, r),
+            guard = userTerminalGuard(row, r, m);
+          report.owner = r.owner;
+          report.outcome = "retained";
+          let writes: D1PreparedStatement[] = [];
+          if (stage === "terminal") {
+            closedUserRetirementControl(r, m.control);
+            await completeUserSnapshot(r, m);
+            const producer = await userTerminalProducer(e, r, m);
+            if (
+              r.phase === "cleanup-complete" &&
+              r.parentHandoff.state === "pending"
+            ) {
+              if (r.verification?.phase !== "complete") {
+                const verification = await advanceUserTerminalVerification(
+                  r,
+                  m,
+                );
+                writes = [
+                  e.DB.prepare(
+                    `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
+                  ).bind(
+                    JSON.stringify({ ...r, verification }),
+                    row.key,
+                    row.value,
+                    ...guard.args,
+                    ...producer.args,
                   ),
-                },
-              };
+                ];
+                report.outcome = "terminal-verifying";
+              } else {
+                const next: UserGrantRetirementRoot = {
+                  ...r,
+                  phase: "terminal",
+                  terminal: {
+                    v: 1,
+                    proof: await digestText(
+                      JSON.stringify([
+                        "oa.user-terminal.v1",
+                        row.value,
+                        m.header,
+                        m.seal,
+                        m.reference,
+                        r.verification.proof,
+                      ]),
+                    ),
+                  },
+                };
+                writes = [
+                  e.DB.prepare(
+                    `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
+                  ).bind(
+                    JSON.stringify(next),
+                    row.key,
+                    row.value,
+                    ...guard.args,
+                    ...producer.args,
+                  ),
+                ];
+                report.outcome = "terminal-checkpointed";
+              }
+            } else if (
+              r.phase === "terminal" &&
+              r.terminal &&
+              r.parentHandoff.state === "pending"
+            ) {
+              const next = JSON.stringify({
+                ...r,
+                parentHandoff: { state: "released", proof: r.terminal.proof },
+              });
+              const checkpoint = userCleanupCheckpoint(r),
+                control = JSON.stringify({
+                  v: 1,
+                  generation: r.generation,
+                  phase: "retired",
+                  legacyAllowed: false,
+                  userCleanup: checkpoint,
+                });
               writes = [
                 e.DB.prepare(
                   `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
                 ).bind(
-                  JSON.stringify(next),
+                  next,
                   row.key,
                   row.value,
                   ...guard.args,
                   ...producer.args,
                 ),
-              ];
-              report.outcome = "terminal-checkpointed";
-            }
-          } else if (
-            r.phase === "terminal" &&
-            r.terminal &&
-            r.parentHandoff.state === "pending"
-          ) {
-            const next = JSON.stringify({
-              ...r,
-              parentHandoff: { state: "released", proof: r.terminal.proof },
-            });
-            const checkpoint = userCleanupCheckpoint(r),
-              control = JSON.stringify({
-                v: 1,
-                generation: r.generation,
-                phase: "retired",
-                legacyAllowed: false,
-                userCleanup: checkpoint,
-              });
-            writes = [
-              e.DB.prepare(
-                `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
-              ).bind(next, row.key, row.value, ...guard.args, ...producer.args),
-              e.DB.prepare(
-                "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
-              ).bind(
-                control,
-                controlKey("user", r.userId),
-                m.control,
-                row.key,
-                next,
-              ),
-            ];
-            const ref = userRetirementReference(r);
-            if (ref)
-              writes.push(
                 e.DB.prepare(
-                  "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+                  "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
                 ).bind(
-                  ref.key,
-                  ref.value,
+                  control,
+                  controlKey("user", r.userId),
+                  m.control,
                   row.key,
                   next,
-                  controlKey("user", r.userId),
-                  control,
                 ),
-              );
-            report.outcome = "handoff-released";
+              ];
+              const ref = userRetirementReference(r);
+              if (ref)
+                writes.push(
+                  e.DB.prepare(
+                    "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+                  ).bind(
+                    ref.key,
+                    ref.value,
+                    row.key,
+                    next,
+                    controlKey("user", r.userId),
+                    control,
+                  ),
+                );
+              report.outcome = "handoff-released";
+            }
+          } else {
+            const gc = await userTerminalCollection(e, row, r, m, guard);
+            writes = gc.writes;
+            report.outcome = gc.outcome;
           }
-        } else {
-          const gc = await userTerminalCollection(e, row, r, m, guard);
-          writes = gc.writes;
-          report.outcome = gc.outcome;
+          if (writes.length) {
+            if ((await oauthStoreAuthority(e)).authority !== authority)
+              throw unavailable();
+            const out = await e.DB.batch(writes);
+            if (out.every((v) => v.meta.changes === 0))
+              report.outcome = "retained";
+            else if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+          }
+        } catch (error) {
+          report.outcome = "pending-error";
+          report.operationFailed = true;
+          report.error = error;
+          report.errors = [error];
         }
-        if (writes.length) {
-          if ((await oauthStoreAuthority(e)).authority !== authority)
-            throw unavailable();
-          const out = await e.DB.batch(writes);
-          if (out.every((v) => v.meta.changes === 0))
-            report.outcome = "retained";
-          else if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+      if (row)
+        try {
+          const out = await e.DB.prepare(
+            "update settings set value=? where key=? and value=?",
+          )
+            .bind(row.key, cursor, after)
+            .run();
+          report.checkpointed = out.meta.changes === 1;
+        } catch (error) {
+          throw Object.assign(
+            new AggregateError(
+              [...(report.errors ?? []), error],
+              "user_terminal_and_cursor_failed",
+            ),
+            { progress: { ...report, checkpointed: false } },
+          );
         }
-      } catch (error) {
-        report.outcome = "pending-error";
-        report.operationFailed = true;
-        report.error = error;
-        report.errors = [error];
+      const now = maintenanceCensus();
+      if (before && now) {
+        report.census = { ...now };
+        for (const key of Object.keys(now) as (keyof MaintenanceCensus)[])
+          report.census[key] -= before[key];
       }
-    if (row)
-      try {
-        const out = await e.DB.prepare(
-          "update settings set value=? where key=? and value=?",
-        )
-          .bind(row.key, cursor, after)
-          .run();
-        report.checkpointed = out.meta.changes === 1;
-      } catch (error) {
-        throw Object.assign(
-          new AggregateError(
-            [...(report.errors ?? []), error],
-            "user_terminal_and_cursor_failed",
-          ),
-          { progress: { ...report, checkpointed: false } },
-        );
-      }
-    const now = maintenanceCensus();
-    if (before && now) {
-      report.census = { ...now };
-      for (const key of Object.keys(now) as (keyof MaintenanceCensus)[])
-        report.census[key] -= before[key];
-    }
-    return report;
-  });
+      return report;
+    },
+  );
 }
 
 async function userTerminalCollection(
