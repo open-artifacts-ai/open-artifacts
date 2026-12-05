@@ -12,6 +12,7 @@ import {
 } from "../src/mcp/oauth-receipts.js";
 import {
   BACKFILLED_KEY,
+  COPY_GEN_KEY,
   KV_WRITES_OFF_KEY,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
@@ -215,6 +216,10 @@ it("recovers a definite handoff and recognizes the same live owner's committed r
       issuedAt: Date.now(),
     },
   });
+  expect(await cancelAdmittedAuthorizationReceipt(f.e)).toEqual({
+    examined: false,
+    cancelled: false,
+  });
   expect(await recoverAuthorizationHandoff(f.e)).toEqual({
     examined: true,
     committed: true,
@@ -236,6 +241,43 @@ it("recovers a definite handoff and recognizes the same live owner's committed r
   expect(JSON.parse(audits.results[0]?.detail as string)).toEqual({
     clientId: f.client.clientId,
     clientName: "Receipt Agent",
+  });
+});
+
+it("retains a definite handoff when the canonical store authority changed", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  await env.DB.prepare(
+    "insert into settings(key,value) values (?,?) on conflict(key) do update set value=excluded.value",
+  )
+    .bind(COPY_GEN_KEY, newId())
+    .run();
+  await expect(recoverAuthorizationHandoff(f.e)).rejects.toThrow(
+    "Try connecting",
+  );
+  const value = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(f.client.clientId)
+    .first<string>("value");
+  const record = JSON.parse(value as string);
+  expect(record.phase).toBe("unknown");
+  expect(record.lastDefinitivePhase).toBe("provider");
+  expect(record.operation.stage).toBe("provider-returned");
+  expect(await cancelAdmittedAuthorizationReceipt(f.e)).toEqual({
+    examined: false,
+    cancelled: false,
   });
 });
 
