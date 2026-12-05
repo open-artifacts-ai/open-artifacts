@@ -1081,6 +1081,198 @@ describe("#2381 deciders on the card", () => {
     );
   };
 
+  it("#3795: default prod (comments.ask_cards_v2: false) keeps legacy after-weigh-in line and Send button", async () => {
+    const weighed = () =>
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            to: [maya, priya, me],
+            decider: maya,
+            role: "weigh",
+            picks: [pick(me, "b")],
+          },
+        ),
+      ]);
+    weighed();
+    mount(viewerPath(OWNED));
+    let c = await col();
+    const line = () => c.querySelector("[data-ask-answer]")?.textContent ?? "";
+    await waitFor(() => expect(line()).toBe("Your view is in. · Change"));
+    expect(line()).not.toContain("Maya");
+    expect(line()).not.toContain("guest");
+    const changeBtn = within(c).getByRole("button", { name: "Change" });
+    expect(changeBtn.classList.contains("underline")).toBe(false);
+    cleanup();
+
+    // Named guest with flag OFF also sees legacy line (no guest clause).
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          user: { ...fixtures.me.user, role: "guest" },
+        }),
+      ),
+    );
+    weighed();
+    mount(viewerPath(OWNED));
+    c = await col();
+    await waitFor(() => expect(line()).toBe("Your view is in. · Change"));
+    expect(line()).not.toContain("guest");
+    cleanup();
+
+    // Decider with flag OFF sees legacy "Send" button on own-words form.
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    expect(
+      await within(c).findByRole("button", { name: "Send" }),
+    ).toBeDisabled();
+    expect(
+      within(c).queryByRole("button", { name: "Decide: my own answer" }),
+    ).toBeNull();
+  });
+
+  it("#3795: behind comments.ask_cards_v2, after-weigh-in line names decider, underlines Change, and adds guest clause only for named guests", async () => {
+    const weighed = () =>
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            to: [maya, priya, me],
+            decider: maya,
+            role: "weigh",
+            picks: [pick(me, "b")],
+          },
+        ),
+      ]);
+    enableAskCardsV2();
+    weighed();
+    mount(viewerPath(OWNED));
+    let c = await col();
+    const line = () => c.querySelector("[data-ask-answer]")?.textContent ?? "";
+    await waitFor(() =>
+      expect(line()).toBe("Your view is in. Maya decides.Change"),
+    );
+    expect(line()).not.toMatch(/guest/);
+    const changeBtn = within(c).getByRole("button", { name: "Change" });
+    expect(changeBtn.classList.contains("underline")).toBe(true);
+    cleanup();
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          user: { ...fixtures.me.user, role: "guest" },
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "comments.ask_cards_v2": true,
+          },
+        }),
+      ),
+    );
+    weighed();
+    mount(viewerPath(OWNED));
+    c = await col();
+    await waitFor(() =>
+      expect(line()).toBe(
+        "Your view is in. Maya decides. As a guest you weigh in; you don't decide.Change",
+      ),
+    );
+  });
+
+  it("#3795: behind comments.ask_cards_v2, decider own-words submit reads 'Decide: my own answer' and submits trimmed text", async () => {
+    let sent: unknown = null;
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    const submit = await within(c).findByRole("button", {
+      name: "Decide: my own answer",
+    });
+    expect(submit).toBeDisabled();
+    expect(within(c).queryByRole("button", { name: "Send" })).toBeNull();
+    expect(submit.className).toContain("bg-[var(--oa-accent)]");
+    const box = await within(c).findByPlaceholderText(
+      "Say what you'd like instead",
+    );
+    fireEvent.change(box, { target: { value: "   " } });
+    expect(submit).toBeDisabled();
+    fireEvent.change(box, { target: { value: "  1 + 3 + 5  " } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(sent).toEqual({ ownWords: { text: "1 + 3 + 5" } }),
+    );
+  });
+
+  it("#3795: behind comments.ask_cards_v2, a person weighing in never sees the decision action, before or after their pick", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, priya, me],
+          decider: maya,
+          role: "weigh",
+          picks: [pick(priya, "b")],
+        },
+      ),
+    ]);
+    server.use(
+      http.post(`*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`, async () =>
+        HttpResponse.json({}),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Maya decides; you can weigh in");
+    const noDecisionAction = () => {
+      expect(
+        within(c).queryByRole("button", { name: "Decide: my own answer" }),
+      ).toBeNull();
+      expect(within(c).queryByText(/Something else/)).toBeNull();
+      expect(c.querySelector("[data-own-words-box]")).toBeNull();
+    };
+    noDecisionAction();
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    await waitFor(() => expect(within(c).queryByText(/decided/)).toBeNull());
+    noDecisionAction();
+  });
+
+  it("#3795: behind comments.ask_cards_v2, an unaddressed reader never sees the decision action", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread({}, { to: [maya, priya], decider: maya, picks: [] }),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(
+      within(c).queryByRole("button", { name: "Decide: my own answer" }),
+    ).toBeNull();
+    expect(c.querySelector("[data-own-words-box]")).toBeNull();
+  });
+
   it("names the other decider and keeps the weighers on your own ask (flag off default)", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
@@ -1741,7 +1933,7 @@ describe("#2381 deciders on the card", () => {
       "✓ You decided",
     );
     const changeBtn = within(c).getByRole("button", { name: "Change" });
-    expect(changeBtn.className).toContain("underline");
+    expect(changeBtn.classList.contains("underline")).toBe(true);
     expect(changeBtn.className).toContain("text-[var(--oa-accent-fg)]");
   });
 

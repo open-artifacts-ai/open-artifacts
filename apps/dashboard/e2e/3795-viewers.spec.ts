@@ -14,7 +14,7 @@ type Row = {
   // Whether the card offers the row: the decider keeps it after a pick (to change it); an own-words decision is not an offer.
   offer: boolean;
 };
-const DEC = "mock=deciders&viewers=1&ownwords=1";
+const DEC = "mock=deciders&viewers=1&ownwords=1&flags=comments.ask_cards_v2";
 const rows: Row[] = [
   {
     viewer: "decider",

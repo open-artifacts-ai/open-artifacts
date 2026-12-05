@@ -1881,6 +1881,7 @@ function CommentRow({
               if (to) api.reveal(to.id);
             }}
             guest={api.guest}
+            outsider={api.outsider && !api.guest}
             from={false}
             boxed={false}
             body={
