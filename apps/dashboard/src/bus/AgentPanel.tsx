@@ -4,6 +4,7 @@
 // Stop are out of this slice by Leo's pick ("drop", 2026-12-04, ask thread
 // Zttzn6fdwi9c12nU) until the bus has routes to a session's process.
 import { Button } from "@oa/ui/shadcn";
+import { useFlag } from "../api/useFlag";
 import { muted } from "../settings/ui";
 import { AppMark, MachineIcon } from "./AgentApp";
 import type { AgentRow, PanelInfo } from "./agentRows";
@@ -38,6 +39,7 @@ export function AgentPanel({
   info: PanelInfo | null;
   onClose: () => void;
 }) {
+  const consolidated = useFlag("agents.consolidated_view");
   if (!row || !info)
     return (
       <aside aria-label="Agent details" className="grid min-w-0 content-start">
@@ -82,6 +84,13 @@ export function AgentPanel({
             <MachineIcon machine={info.machine} />
             <span className="truncate">{info.machine}</span>
           </span>
+          {/* #3533 option C: the short name is the label, and the bus's full
+              host sits under it, so a tailnet name is one quiet line. */}
+          {info.machineFull !== info.machine && (
+            <span className={`block text-[length:var(--oa-text-xs)] ${muted}`}>
+              {info.machineFull}
+            </span>
+          )}
         </Row>
         <Row label="Folder">
           <span
@@ -93,6 +102,15 @@ export function AgentPanel({
           >
             {info.folder}
           </span>
+          {/* #3533 option C: the short folder is the label; the path the bus
+              records sits under it, so a repository is one quiet line. */}
+          {info.folderFull !== info.folder && (
+            <span
+              className={`block font-mono text-[length:var(--oa-text-xs)] ${muted}`}
+            >
+              {info.folderFull}
+            </span>
+          )}
         </Row>
         <Row label="Project">{info.project}</Row>
         <Row label="Started">{info.started || "—"}</Row>
@@ -112,8 +130,8 @@ export function AgentPanel({
             <>
               <span className={muted}>None. </span>
               <BusLink
-                to="/settings/agents"
-                hash="roles"
+                to={consolidated ? "/agents/roles" : "/settings/agents"}
+                hash={consolidated ? undefined : "roles"}
                 className="underline underline-offset-2"
               >
                 Give a role
@@ -126,8 +144,8 @@ export function AgentPanel({
         {info.app} runs {info.appAgents}{" "}
         {info.appAgents === 1 ? "agent" : "agents"} now.{" "}
         <BusLink
-          to="/settings/agents"
-          hash="apps"
+          to={consolidated ? "/settings/connections" : "/settings/agents"}
+          hash={consolidated ? undefined : "apps"}
           className="underline underline-offset-2"
         >
           See the app

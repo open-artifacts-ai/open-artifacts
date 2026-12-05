@@ -167,9 +167,11 @@ const idLines = (t: Thread, id: string, words?: string) => [
         `Their words: ${JSON.stringify(words)}`,
         `Reply: add_comment ${JSON.stringify({ id, threadId: t.id, body: "..." })}`,
         `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
+        "Reply in the thread only; say nothing about it in your chat.",
       ]
     : [
         `Read just this thread: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
+        "Reply in the thread only; say nothing about it in your chat.",
       ]),
 ];
 
@@ -457,7 +459,7 @@ describe("notice tier", () => {
     expect(n).toHaveLength(1);
     expect(n[0]?.text).toBe(
       [
-        "Open Artifacts: a question you asked on an artifact has an answer (version 1).",
+        "Open Artifacts: someone weighed in on your question. The ask still needs a decision (version 1).",
         url(s.id),
         ...idLines(t, s.id),
         OTHERS,

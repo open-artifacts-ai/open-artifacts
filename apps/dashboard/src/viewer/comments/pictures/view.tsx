@@ -3,7 +3,7 @@
 // the full-size view over the page with "Open original".
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@oa/ui/shadcn";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   type CommentPicture,
   PICTURE_ROUTES,
@@ -20,18 +20,26 @@ function Thumb({
   label,
   onOpen,
   onGone,
+  size = "size-14",
+  shape = "rounded-lg border-border",
+  corner,
 }: {
   src: string;
   label: string;
   onOpen: () => void;
   onGone: () => void;
+  size?: string;
+  /** Radius and border colour; an option's picture is 6px with the divider. */
+  shape?: string;
+  /** A mark in the bottom-right corner (an option's ⤢). */
+  corner?: ReactNode;
 }) {
   const [state, setState] = useState<"loading" | "ok" | "gone">("loading");
   if (state === "gone")
     return (
       <span
         data-picture="gone"
-        className="block size-14 flex-none rounded-lg border border-dashed border-border bg-muted"
+        className={`block ${size} flex-none ${shape} border border-dashed bg-muted`}
       />
     );
   return (
@@ -40,7 +48,7 @@ function Thumb({
       aria-label={label}
       data-picture={state}
       onClick={onOpen}
-      className="block size-14 flex-none cursor-zoom-in overflow-hidden rounded-lg border border-border bg-muted p-0"
+      className={`relative block ${size} flex-none cursor-zoom-in overflow-hidden ${shape} border bg-muted p-0`}
     >
       <img
         src={src}
@@ -53,6 +61,7 @@ function Thumb({
           onGone();
         }}
       />
+      {corner}
     </button>
   );
 }
@@ -107,6 +116,61 @@ export function CommentPictures({
   );
 }
 
+export function OptionPicture({
+  artifactId,
+  pictureId,
+  description,
+  who,
+}: {
+  artifactId: string;
+  pictureId: string;
+  description: string;
+  who: Who;
+}) {
+  const [open, setOpen] = useState(false);
+  const [gone, setGone] = useState(false);
+  return (
+    <>
+      {gone ? (
+        <span
+          data-picture="gone"
+          className="grid aspect-[4/3] w-[92px] flex-none place-items-center rounded-md border border-dashed border-border bg-muted text-center text-[11px] text-muted-foreground"
+        >
+          Picture not available
+        </span>
+      ) : (
+        <Thumb
+          src={PICTURE_ROUTES.view(artifactId, pictureId)}
+          label={`Enlarge picture: ${description}`}
+          size="z-10 aspect-[4/3] w-[92px]"
+          shape="rounded-md border-[var(--oa-divider)]"
+          corner={
+            <span
+              aria-hidden="true"
+              data-picture-enlarge=""
+              className="absolute right-[3px] bottom-[3px] grid size-[18px] place-items-center rounded-[5px] bg-[rgba(15,18,24,.72)] text-[11px] leading-none text-white not-italic dark:bg-[rgba(0,0,0,.78)]"
+            >
+              ⤢
+            </span>
+          }
+          onOpen={() => setOpen(true)}
+          onGone={() => setGone(true)}
+        />
+      )}
+      {open && (
+        <Lightbox
+          artifactId={artifactId}
+          pics={[{ id: pictureId, alt: description }]}
+          at={0}
+          who={who}
+          onAt={() => {}}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
 /** Full size over the page. Arrow keys move through this comment's pictures. */
 export function Lightbox({
   artifactId,
@@ -117,7 +181,7 @@ export function Lightbox({
   onClose,
 }: {
   artifactId: string;
-  pics: CommentPicture[];
+  pics: Pick<CommentPicture, "id" | "alt">[];
   at: number;
   who: Who;
   onAt: (i: number) => void;

@@ -2,12 +2,13 @@
 // Hosted Team and the Team trial hide the Directory tab (#2113) but the server
 // keeps the binding (mode "frozen"), so a Team that synced on Business has no
 // other way to disconnect. Removals pass the plan gate (#2146).
-import { BUSINESS_CONTACT_URL } from "@oa/shared";
+
 import { Button } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useDisconnectDirectory } from "../api/queries";
 import { useMe } from "../auth/useMe";
 import { groupSyncHidden } from "../layout/SyncBanner";
+import { businessContactHref } from "./businessContact";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { muted, SettingsCard } from "./ui";
 
@@ -35,7 +36,7 @@ export function GoogleWorkspaceRow() {
       <p className={`m-0 ${muted}`}>
         Open Artifacts is still connected to your Google Workspace directory,
         but group sync is on the Business plan. Disconnect it, or move to{" "}
-        <a href={BUSINESS_CONTACT_URL} className="underline">
+        <a href={businessContactHref(me)} className="underline">
           Business
         </a>{" "}
         to sync again.

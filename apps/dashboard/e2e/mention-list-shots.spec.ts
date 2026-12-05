@@ -167,11 +167,10 @@ for (const theme of ["light", "dark"] as const)
       const menu = page.getByRole("listbox", { name: "Agents on this page" });
       await expect(menu).toBeVisible();
       await expect(menu.locator("[data-app-mark]").first()).toBeVisible();
-      await expect(menu.locator("[data-machine-icon]").first()).toBeVisible();
-      await expect(menu.getByText(/open-artifacts/).first()).toBeVisible();
-      await expect(menu.getByText(/since \d{2}:\d{2}/).first()).toBeVisible();
+      await expect(menu.locator("[data-presence]").first()).toBeVisible();
       await expect(menu.getByText(/2 agents not named yet/)).toBeVisible();
       await expect(menu.getByRole("link", { name: "Name them" })).toBeVisible();
+      await expect(menu.locator("[data-oa-picker-keys]")).toBeVisible();
       const box = await menu.evaluate((el) => {
         const r = el.getBoundingClientRect();
         return {

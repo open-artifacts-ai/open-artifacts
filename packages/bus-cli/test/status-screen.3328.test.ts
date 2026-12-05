@@ -135,6 +135,20 @@ describe("oa-bus status default screen (#3328 S1)", () => {
                 machine: "Leo-Workstation",
                 state: "live",
               },
+              {
+                name: "claude-2",
+                kind: "claude-code",
+                name_chosen: true,
+                machine: "Leo-Workstation",
+                state: "live",
+              },
+              {
+                name: "proj-43",
+                kind: "claude-code",
+                name_chosen: false,
+                machine: "Leo-Workstation",
+                state: "live",
+              },
               // Unnamed hidden: default names with starting or no status
               {
                 name: "agy",
@@ -185,7 +199,7 @@ describe("oa-bus status default screen (#3328 S1)", () => {
     expect(lines[0]).toBe("oa-bus 0.262.0 · ● working · this MacBook");
     expect(lines[1]).toBe("  ✓ bus.example.com    ✓ mit-ai.open-artifacts.app");
     expect(joined).toContain(
-      "Agents  7 named · 2 unnamed hidden · this project",
+      "Agents  8 named · 3 unnamed hidden · this project",
     );
     expect(joined).toContain("NEEDS YOU");
     expect(joined).toContain("WORKING");
@@ -195,7 +209,11 @@ describe("oa-bus status default screen (#3328 S1)", () => {
     expect(joined).not.toContain("Leo-Works");
     expect(joined).toContain("agy-5");
     expect(joined).toContain("agy");
-    expect(joined).toContain("IDLE OVER A DAY (2)  Fix Pi Config, OA Bus Pi");
+    expect(joined).toContain("IDLE OVER A DAY (3)");
+    expect(joined).toContain("claude-2");
+    expect(joined).toContain("Fix Pi Config");
+    expect(joined).toContain("OA Bus Pi");
+    expect(joined).not.toContain("proj-43");
     expect(joined).toContain("Other projects: mit-ai (1)");
     expect(joined).toContain(
       "More: --agents · --messages · --instances · --json   or https://bus.example.com/settings/agents",

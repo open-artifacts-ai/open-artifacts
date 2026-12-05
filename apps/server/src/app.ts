@@ -37,6 +37,7 @@ import {
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { VERSION } from "./version.gen.js";
 
@@ -120,7 +121,8 @@ const SESSION_PATHS = [
 // PUT R.upload(id) is authorized by its signature: no session, no CSRF.
 const SIGNED_UPLOAD = /^\/api\/v1\/uploads\/[^/]+$/;
 // PUT R.commentPicture(id, pictureId) likewise (#2508): the reservation's signature.
-const SIGNED_PICTURE = /^\/api\/v1\/artifacts\/[^/]+\/pictures\/[^/]+$/;
+const SIGNED_PICTURE =
+  /^\/api\/v1\/artifacts\/[^/]+\/(?:chat\/)?pictures\/[^/]+$/;
 const isSignedUpload = (c: Context<AppEnv>) =>
   c.req.method === "PUT" &&
   (SIGNED_UPLOAD.test(c.req.path) || SIGNED_PICTURE.test(c.req.path));
@@ -203,6 +205,8 @@ export function createApp(
       plan: planOf(c.env.PLAN),
       version: VERSION,
       oauthStore,
+      // Whether list_user_decisions can match by meaning right now.
+      recall: await recallMode(c.env),
       // Only where hooks are on (the redline bundle); absent means off, so
       // production's /healthz bytes are unchanged.
       ...(hooks && hooks.testHooksOn(c.env) ? { testHooks: true } : {}),

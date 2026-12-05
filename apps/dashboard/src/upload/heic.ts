@@ -78,3 +78,21 @@ export async function convertHeicPhotos(
   const converted = [...done.keys()].map((f) => pathOf(f));
   return { files: files.map((f) => done.get(f) ?? f), converted };
 }
+
+/** Picture attachments also decode HEIF on browsers without native support. Load the fallback on demand. */
+export async function decodePictureHeic(file: File): Promise<File | null> {
+  const native = await heicToJpeg(file);
+  if (native) return native;
+  try {
+    const { default: decode } = await import("heic2any");
+    const result = await decode({
+      blob: file,
+      toType: "image/jpeg",
+      quality: 0.9,
+    });
+    const blob = Array.isArray(result) ? result[0] : result;
+    return blob ? renamed(blob, file, jpegPath(pathOf(file))) : null;
+  } catch {
+    return null;
+  }
+}

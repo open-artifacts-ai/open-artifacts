@@ -259,6 +259,89 @@ describe("summary, patch, delete", () => {
     expect((await api(app, R.artifact(id), null)).status).toBe(404);
   });
 
+  it("chat follows the comments setting until comments go off or the page sets its own (#3624, #3828)", async () => {
+    const a = await api(app, R.artifact(id), owner.cookie);
+    const summary = (x: unknown) =>
+      ArtifactSummarySchema.parse(x) as { chat?: boolean; comments?: boolean };
+    // No choice made: the page follows its comments setting (on by default).
+    expect(summary(await a.json())).toMatchObject({
+      comments: true,
+      chat: true,
+    });
+    // Comments off and no own setting: chat stays on, pinned to its value (#3828).
+    const off = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    expect(summary(await off.json())).toMatchObject({
+      comments: false,
+      chat: true,
+    });
+    // Its own switch: off, with comments still off.
+    const own = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: false },
+    });
+    expect(summary(await own.json())).toMatchObject({
+      comments: false,
+      chat: false,
+    });
+    // Its own switch: on, with comments still off.
+    const on = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: true },
+    });
+    expect(summary(await on.json())).toMatchObject({
+      comments: false,
+      chat: true,
+    });
+    // Changing comments alone after that keeps the override.
+    const back = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: true },
+    });
+    expect(summary(await back.json())).toMatchObject({
+      comments: true,
+      chat: true,
+    });
+    const stored = await env.DB.prepare(
+      "select chat, comments from artifacts where id = ?",
+    )
+      .bind(id)
+      .first<{ chat: number | null; comments: number }>();
+    expect(stored).toEqual({ chat: 1, comments: 1 });
+    // The summary is what the chat route serves: chat is on for this page.
+    expect((await api(app, R.chat(id), owner.cookie)).status).toBe(200);
+  });
+
+  it("the chat switch is a sharing change: an editor is refused, the value stands (#3624)", async () => {
+    const before = (await (
+      await api(app, R.artifact(id), owner.cookie)
+    ).json()) as { chat?: boolean };
+    const refused = await api(app, R.artifact(id), editor.cookie, {
+      method: "PATCH",
+      body: { chat: !before.chat },
+    });
+    expect(refused.status).toBe(400);
+    expect(
+      ((await refused.json()) as { error: { message: string } }).error.message,
+    ).toMatch(/only the owner can change sharing/);
+    expect(
+      (
+        (await (await api(app, R.artifact(id), owner.cookie)).json()) as {
+          chat?: boolean;
+        }
+      ).chat,
+    ).toBe(before.chat);
+    // An owner may switch it either way.
+    const own = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: !before.chat },
+    });
+    expect(own.status).toBe(200);
+    expect(((await own.json()) as { chat?: boolean }).chat).toBe(!before.chat);
+  });
+
   it("PATCH: unknown field → 400; editor may retitle but not change sharing", async () => {
     const bad = await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",

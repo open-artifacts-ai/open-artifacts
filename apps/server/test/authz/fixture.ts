@@ -20,6 +20,7 @@ import { oauthApi } from "../../src/mcp/oauth-api.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
+import { makeFolder, trashFolder } from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
@@ -89,7 +90,7 @@ const STAGING_SETTINGS: Partial<Env> = {
   ENVIRONMENT: "production",
   HOSTED: "1",
   AUTH_DOMAIN_JOIN: "invite",
-  FEATURES: "spaces,sync_google,content_revocation,usage_off",
+  FEATURES: "spaces,sync_google,content_revocation,usage_off,page_chat",
   AUTH_BROKER_URL: "https://auth.h.test",
   OPTOUT_PLATFORM: "on",
   OPTOUT_HASH_KEY: "authz-hosted-test-key",
@@ -103,7 +104,10 @@ const STAGING_SETTINGS: Partial<Env> = {
  */
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
-  FEATURES: "spaces,sync_google,content_revocation",
+  FEATURES: "spaces,sync_google,content_revocation,page_chat",
+  // #1499: the folder surfaces are runtime-flagged off in production; the
+  // authz matrix proves every folder route's policy with the flag on.
+  FLAG_OVERRIDES: "folders.enabled=true,slides.enabled=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -790,6 +794,25 @@ export async function buildWorld(): Promise<World> {
     },
     email: async () => uniq("mx-invite"),
     successorId: async () => u("otherMember"),
+    // #3313: the world's public html artifact, for a site put.
+    publicArtifactId: async () => ids.personalPublic,
+    // #1499: a folder of the caller's own in My Artifacts. Callers who cannot
+    // make one (no session, or the cap refuses) hold a placeholder: their
+    // writes stop at the gate or the folder's 404.
+    folderId: (who) => makeOwnFolder(who, false),
+    trashedFolderId: (who) => makeOwnFolder(who, true),
+  };
+  const makeOwnFolder = async (who: CallerName, trashed: boolean) => {
+    if (!TRAITS[who].session) return "AAAAAAAAAAAAAAAA";
+    const member = await getUser(E, u(who));
+    if (!member) return "AAAAAAAAAAAAAAAA";
+    try {
+      const f = await makeFolder(E, member, { name: uniq("mx-folder") });
+      if (trashed) await trashFolder(E, member, f.id);
+      return f.id;
+    } catch {
+      return "AAAAAAAAAAAAAAAA";
+    }
   };
   const orgReal = async (
     who: CallerName,

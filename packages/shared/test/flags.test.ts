@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  isRuntimeFlagKey,
+  parseFlagOverrides,
+  RUNTIME_FLAGS,
+  RuntimeFlagsSchema,
+} from "../src/flags.js";
+
+describe("runtime flag registry (#3947)", () => {
+  it("names every runtime flag and compiles every default off", () => {
+    expect(RUNTIME_FLAGS).toEqual([
+      "slides.enabled",
+      "folders.enabled",
+      "comments.page_chat",
+      "comments.ask_cards_v2",
+      "agents.consolidated_view",
+    ]);
+    expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
+      [...RUNTIME_FLAGS].sort(),
+    );
+    for (const key of RUNTIME_FLAGS)
+      expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(false);
+  });
+
+  it("isRuntimeFlagKey accepts only runtime flag keys", () => {
+    expect(isRuntimeFlagKey("folders.enabled")).toBe(true);
+    expect(isRuntimeFlagKey("comments.page_chat")).toBe(true);
+    expect(isRuntimeFlagKey("usage_off")).toBe(false);
+    expect(isRuntimeFlagKey("")).toBe(false);
+  });
+
+  it("RuntimeFlagsSchema parses the full set and never keeps a leaked extra", () => {
+    expect(RuntimeFlagsSchema.safeParse(DEFAULT_RUNTIME_FLAGS).success).toBe(
+      true,
+    );
+    // An extra key (a rule, segment or secret) is stripped, never kept.
+    const leaked = RuntimeFlagsSchema.parse({
+      ...DEFAULT_RUNTIME_FLAGS,
+      sdkKey: "qf_sk_leak",
+    });
+    expect(leaked).toEqual(DEFAULT_RUNTIME_FLAGS);
+    expect("sdkKey" in leaked).toBe(false);
+    expect(
+      RuntimeFlagsSchema.safeParse({
+        ...DEFAULT_RUNTIME_FLAGS,
+        "folders.enabled": "true",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("parseFlagOverrides", () => {
+  it("is empty on unset, blank and unknown keys", () => {
+    expect(parseFlagOverrides(undefined)).toEqual({});
+    expect(parseFlagOverrides("")).toEqual({});
+    expect(parseFlagOverrides("   ")).toEqual({});
+    expect(parseFlagOverrides("bogus, usage_off, page_chat")).toEqual({});
+  });
+
+  it("turns a bare key on and honours explicit values", () => {
+    expect(parseFlagOverrides("folders.enabled")).toEqual({
+      "folders.enabled": true,
+    });
+    expect(
+      parseFlagOverrides("folders.enabled=true, comments.page_chat=false"),
+    ).toEqual({
+      "folders.enabled": true,
+      "comments.page_chat": false,
+    });
+    expect(
+      parseFlagOverrides("folders.enabled=0, agents.consolidated_view=on"),
+    ).toEqual({
+      "folders.enabled": false,
+      "agents.consolidated_view": true,
+    });
+    expect(parseFlagOverrides("folders.enabled=TRUE, x=off, y=no")).toEqual({
+      "folders.enabled": true,
+    });
+  });
+
+  it("drops unknown keys but keeps the known ones, and trims", () => {
+    expect(
+      parseFlagOverrides(
+        " folders.enabled = true , junk , comments.ask_cards_v2 ",
+      ),
+    ).toEqual({
+      "folders.enabled": true,
+      "comments.ask_cards_v2": true,
+    });
+  });
+
+  it("reads a bare key with an empty value as on", () => {
+    expect(parseFlagOverrides("folders.enabled=")).toEqual({
+      "folders.enabled": true,
+    });
+  });
+});

@@ -1,13 +1,15 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type Format,
+  hasSearchCriteria,
   LIMITS,
   type Page,
   type SearchHit,
+  type SearchQuery,
   SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
@@ -15,21 +17,25 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
+  sealedSql,
 } from "../auth/authz.js";
+import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
+import { folderSubtreeSql, readSlidesManifest } from "../page-reads/index.js";
+import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
-  agentViaSql,
+  artifactFilterConditions,
   decorate,
   lastAgentFaces,
   lastPublisherSql,
+  matchesAgentFilter,
   redact,
   resolveCopiedDescriptions,
   shareCountSql,
@@ -37,8 +43,10 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
+import { isPageChatEnabled } from "./chat.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
-import { readSlidesManifest } from "./slides.js";
+import { isSlidesEnabled } from "./slides.js";
 import { imageThumbnail } from "./thumbs.js";
 
 /**
@@ -91,6 +99,33 @@ export function sanitizeQuery(q: string): string | null {
   if (!toks.length) return null;
   toks[toks.length - 1] += "*";
   return toks.join(" AND ");
+}
+
+/** Common English words that would match almost every item. */
+const STOP_WORDS = new Set(
+  "a an and are as at be but by for from has have i if in into is it its of on or that the their then there these they this to was we were will with you your".split(
+    " ",
+  ),
+);
+
+/**
+ * Title + summary → FTS5 MATCH expression that finds close matches: the
+ * distinct lower-cased words of both, each a quoted phrase, ORed, at most
+ * MAX_TOKENS, no prefix star. Stop words and unsearchable words are dropped.
+ * Null if nothing is left.
+ */
+export function closeMatchQuery(title: string, summary: string): string | null {
+  const seen = new Set<string>();
+  for (const raw of `${title} ${summary}`.split(/\s+/)) {
+    const t = raw.replace(CONTROLS, "").toLowerCase();
+    if (!t || !WORDY.test(t)) continue;
+    if (STOP_WORDS.has(t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")))
+      continue;
+    seen.add(t);
+    if (seen.size === MAX_TOKENS) break;
+  }
+  if (!seen.size) return null;
+  return [...seen].map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
 }
 
 /** The list `q` filter: artifacts whose FTS row matches. 400 if empty/too long. */
@@ -347,6 +382,7 @@ export async function indexVersionOrThrow(
   artifactId: string,
   version: number,
 ): Promise<void> {
+  // page-read-ok: system FTS indexing job
   const row = await env.DB.prepare(
     `select a.rowid as rid, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
@@ -363,7 +399,7 @@ export async function indexVersionOrThrow(
   if (row.format === "slides") {
     const manifest = files.find((file) => file.path === SLIDES_MANIFEST_PATH);
     if (!manifest) throw new Error("The Slides version has no slides.json.");
-    const deck = await readSlidesManifest(env.FILES, manifest.key);
+    const deck = await readSlidesManifest(env, manifest.key);
     body = stripMarks(
       deck.slides
         .flatMap(({ title, text, alt }) => [title, text, ...alt])
@@ -375,6 +411,7 @@ export async function indexVersionOrThrow(
     if (entry) await imageThumbnail(env, artifactId, version, entry);
   } else if (pdf) {
     if (row.text_indexed === 1) {
+      // page-read-ok: system FTS indexing job
       const old = await env.DB.prepare(
         "select body from artifact_search where rowid = ?",
       )
@@ -384,6 +421,7 @@ export async function indexVersionOrThrow(
     }
   } else {
     // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
+    // page-read-ok: system FTS indexing job
     const obj = entry
       ? await env.FILES.get(
           entry.key,
@@ -395,6 +433,7 @@ export async function indexVersionOrThrow(
     if (obj) body = await extractText(row.format, obj.body);
   }
   const guard = [artifactId, version] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     // One FTS write instead of delete + insert (#248: each bills a row), and
     // none when the row already holds this text and title/description.
@@ -419,6 +458,7 @@ export async function indexVersionOrThrow(
  * empty body (searchable by title before its body is indexed). A no-op when a
  * row exists; joins the publish/undelete batch.
  */
+// page-read-ok: system FTS indexing job
 export const seedSearchStmt = (db: D1Database, id: string) =>
   db
     .prepare(
@@ -429,24 +469,8 @@ export const seedSearchStmt = (db: D1Database, id: string) =>
     )
     .bind(id);
 
-/** Runs immediately after inserting a version, before its index job. */
-export const clearPreviousSlidesBodyStmt = (db: D1Database, id: string) =>
-  db
-    .prepare(
-      `update artifact_search set body = ''
-       where changes() = 1 and body <> '' and rowid = (
-         select a.rowid from artifacts a
-         where a.id = ? and (
-           a.slides = 1 or exists (
-             select 1 from versions v where v.artifact_id = a.id
-               and v.version = a.current_version - 1 and v.slides = 1
-           )
-         )
-       )`,
-    )
-    .bind(id);
-
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
+// page-read-ok: system FTS indexing job
 export const syncTitleStmt = (env: Env, id: string) =>
   env.DB.prepare(
     `update artifact_search set
@@ -475,9 +499,11 @@ export async function putExtractedText(
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, LIMITS.searchBodyChars);
+  // page-read-ok: system FTS indexing job
   const ok = `exists (select 1 from versions where artifact_id = ? and version = ? and text_indexed = 0)
     and exists (select 1 from artifacts where id = ? and current_version = ? and format = 'pdf' and deleted_at is null)`;
   const args = [id, v, id, v] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     env.DB.prepare(
       `delete from artifact_search where rowid = (select rowid from artifacts where id = ?) and ${ok}`,
@@ -493,6 +519,33 @@ export async function putExtractedText(
 }
 
 // ------------------------------------------------------------------- search
+
+/** Owner suggestions only exist while at least one live artifact is list-visible. */
+export async function searchOwners(
+  env: Env,
+  who: Caller & { kind: "user" },
+  query = "",
+  selected?: string,
+) {
+  const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
+  const needle = query.replace(/^@/, "").toLowerCase();
+  return getDb(env)
+    .selectDistinct({ id: users.id, name, handle: users.handle })
+    .from(artifacts)
+    .innerJoin(users, eq(users.id, artifacts.ownerId))
+    .where(
+      and(
+        listFilterSql(who, "all"),
+        eq(artifacts.archived, 0),
+        selected ? inArray(users.id, selected.split(",")) : undefined,
+        needle
+          ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(eq(users.id, who.user.id)), sql`lower(${name})`, users.id)
+    .limit(16);
+}
 
 /** Deepest offset a search cursor may reach (bm25 order isn't keyset-stable). */
 export const MAX_OFFSET = 1000;
@@ -537,7 +590,7 @@ const snip = (col: 1 | 2 | 3) =>
 const HIT = new RegExp(
   `${SNIPPET_MARK.open}[^${SNIPPET_MARK.open}${SNIPPET_MARK.close}]+${SNIPPET_MARK.close}`,
 );
-function pickSnippet(body: string, desc: string, title: string): string {
+export function pickSnippet(body: string, desc: string, title: string): string {
   for (const s of [body, desc, title]) if (HIT.test(s)) return s;
   // No real hit: never pass through stray markers.
   return stripMarks(body || desc || title);
@@ -552,17 +605,25 @@ function pickSnippet(body: string, desc: string, title: string): string {
 export function searchQuery(
   env: Env,
   caller: Caller & { kind: "user" },
-  m: string,
+  m: string | null,
   offset: number,
   limit: number,
   spaceId?: string,
   agentVia?: string,
+  /**
+   * `folderSpaceId`: the space of `folderId`, set with it. The space check
+   * goes inside the subtree set, not the outer filter, so the set drives the
+   * query (a space equality outside makes the planner read every live page of
+   * the space instead).
+   */
+  filters: Partial<SearchQuery> & { folderSpaceId?: string } = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
-  return getDb(env)
+  // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
+  const base = getDb(env)
     .select({
       a: artifacts,
       ownerEmail: users.email,
@@ -570,16 +631,17 @@ export function searchQuery(
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
-      shareRole: shareRoleSql(),
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
+      sealed: sealedSql(),
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
-      sb: snip(3),
-      sd: snip(2),
-      st: snip(1),
+      sb: m ? snip(3) : sql<string>`''`,
+      sd: m ? snip(2) : sql<string>`''`,
+      st: m ? snip(1) : sql<string>`''`,
     })
-    .from(artifactSearch)
-    .innerJoin(artifacts, sql`${artifacts}.rowid = ${artifactSearch.rowid}`)
+    .from(artifacts)
     .innerJoin(users, eq(users.id, artifacts.ownerId))
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(
@@ -589,16 +651,30 @@ export function searchQuery(
         email ? eq(shares.email, email) : sql`0`,
       ),
     )
+    .$dynamic();
+  const query = m
+    ? base.innerJoin(
+        artifactSearch,
+        sql`${artifacts}.rowid = ${artifactSearch.rowid}`,
+      )
+    : base;
+  return query
     .where(
       and(
-        sql`${artifactSearch} match ${m}`,
+        m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
-        listFilterSql(caller, "all", false, spaceId),
-        agentVia === undefined ? undefined : agentViaSql(caller, agentVia),
+        listFilterSql(caller, filters.scope ?? "all", false, spaceId),
+        // #1499: the whole subtree, by the closure table (one uncorrelated set).
+        filters.folderId === undefined
+          ? undefined
+          : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
+        ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
     .orderBy(
-      sql`bm25(${artifactSearch}, 0, 10, 5, 1)`,
+      ...(m && filters.sort !== "updated"
+        ? [sql`bm25(${artifactSearch}, 0, 10, 5, 1)`]
+        : []),
       desc(artifacts.updatedAt),
       artifacts.id,
     )
@@ -621,25 +697,51 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: { maxBytes?: number },
+  opts?: Partial<SearchQuery> & { maxBytes?: number; folderSpaceId?: string },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  if (opts?.format === "slides" && !(await isSlidesEnabled(env, caller)))
+    throw new ApiError("not_found", "Not found");
   const m = sanitizeQuery(q);
-  if (!m) throw bad("q has no searchable words", "q");
+  if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
+    throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
-  if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The search route and MCP tool gate earlier; this is the last line.
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, caller)))
+      throw new ApiError("not_found", "Not found");
+    // #1499: the folder level decides (rule 9); 404 for a folder the caller
+    // cannot open. The folder fixes the space, and the search covers its subtree.
+    const access = await openFolder(env, caller, opts.folderId);
+    await checkFolderSpace(env, caller, access, spaceId);
+    // The folder's space is checked inside the subtree set (searchQuery), not
+    // as a space filter on every page of the space.
+    spaceId = undefined;
+    opts = { ...opts, scope: "all", folderSpaceId: access.folder.spaceId };
+  } else if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.scope === "space" && !spaceId)
+    throw bad("space scope requires spaceId", "spaceId");
+  if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)
+    throw bad('scope "mine" is the personal space; use owner=me', "spaceId");
+  // Named-agent matches depend on resolved live names. Keep this page within
+  // the existing per-request owner lookup budget and resume at the next row.
+  const pageSize =
+    opts?.agent === undefined ? limit : Math.min(limit, NAMES_OWNERS_MAX);
   const rows = await searchQuery(
     env,
     caller,
     m,
     offset,
-    limit,
+    pageSize,
     spaceId,
     agentVia,
+    opts,
   );
-  const page = rows.slice(0, limit);
-  const next = offset + limit;
+  const page = rows.slice(0, pageSize);
+  const next = offset + pageSize;
   const lastFaces = await lastAgentFaces(
     env,
     caller,
@@ -651,6 +753,8 @@ export async function search(
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
+  // #3947: page chat is a runtime flag; resolve it once for every hit.
+  const pageChat = await isPageChatEnabled(env, caller);
   for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
@@ -667,8 +771,14 @@ export async function search(
         caller,
       ),
       level,
+      pageChat,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
+    if (
+      opts?.agent !== undefined &&
+      !matchesAgentFilter(r.lastPub, out.lastAgent, opts.agent)
+    )
+      continue;
     const decorated = decorate(
       env,
       caller,
@@ -677,6 +787,10 @@ export async function search(
       r.a.spaceId,
       r.space,
       r.shareRole,
+      r.space?.rank ?? 0,
+      r.commenterPath === 1,
+      r.sealed === 1,
+      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {
@@ -702,7 +816,7 @@ export async function search(
           ? nextOff <= MAX_OFFSET
             ? encodeOffset(nextOff)
             : null
-          : rows.length > limit && next <= MAX_OFFSET
+          : rows.length > pageSize && next <= MAX_OFFSET
             ? encodeOffset(next)
             : null,
       };
@@ -714,6 +828,6 @@ export async function search(
     // Rows the policy denies are dropped (belt and braces with listFilterSql).
     items,
     nextCursor:
-      rows.length > limit && next <= MAX_OFFSET ? encodeOffset(next) : null,
+      rows.length > pageSize && next <= MAX_OFFSET ? encodeOffset(next) : null,
   };
 }

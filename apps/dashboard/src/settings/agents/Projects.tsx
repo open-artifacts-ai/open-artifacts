@@ -53,11 +53,14 @@ function NamespacePage({
   agents,
   roles,
   links,
+  base,
 }: {
   ns: string;
   agents: BusAgent[];
   roles: BusRole[] | undefined;
   links: BusLinkRow[];
+  /** The page the Projects list lives on (Settings › Agents, or the consolidated Agents view). */
+  base: string;
 }) {
   const all = [...new Set(agents.map((a) => a.namespace))];
   const here = agents.filter((a) => a.namespace === ns && !a.global);
@@ -72,7 +75,7 @@ function NamespacePage({
   return (
     <div className={STACK}>
       <p className="m-0 text-[length:var(--oa-text-sm)]">
-        <BusLink to="/settings/agents" className={LINK}>
+        <BusLink to={base} className={LINK}>
           All namespaces
         </BusLink>
       </p>
@@ -113,7 +116,7 @@ function NamespacePage({
           <p className="m-0 text-[length:var(--oa-text-sm)]">
             Linked with{" "}
             {listOf(linked.map((n) => shortName(n, [...all, ...linked])))}.{" "}
-            <BusLink to="/settings/agents" className={LINK}>
+            <BusLink to={base} className={LINK}>
               Manage links
             </BusLink>
           </p>
@@ -157,7 +160,13 @@ function NamespacePage({
   );
 }
 
-export function Projects({ ns }: { ns?: string }) {
+export function Projects({
+  ns,
+  base = "/settings/agents",
+}: {
+  ns?: string;
+  base?: string;
+}) {
   const agents = useBusAgents();
   const roles = useBusRoles();
   const links = useBusLinks();
@@ -181,6 +190,7 @@ export function Projects({ ns }: { ns?: string }) {
         agents={list}
         roles={roles.data?.live ? roles.data.roles : undefined}
         links={links.data?.live ? links.data.links : []}
+        base={base}
       />
     );
   const rail = buildRail(list);
@@ -216,7 +226,7 @@ export function Projects({ ns }: { ns?: string }) {
               >
                 <span className="min-w-0">
                   <BusLink
-                    to="/settings/agents"
+                    to={base}
                     search={{ ns: n.ns }}
                     title={n.ns}
                     className={`${LINK} font-medium`}
@@ -249,7 +259,7 @@ export function Projects({ ns }: { ns?: string }) {
                 <TableRow key={n.ns}>
                   <TableCell className="font-medium">
                     <BusLink
-                      to="/settings/agents"
+                      to={base}
                       search={{ ns: n.ns }}
                       title={n.ns}
                       className={LINK}

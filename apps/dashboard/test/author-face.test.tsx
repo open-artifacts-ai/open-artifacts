@@ -1,7 +1,12 @@
 import { type CommentAuthor, PRESENCE_PALETTE_SIZE } from "@oa/shared";
 import { render, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { AuthorFace, AuthorSub } from "../src/viewer/comments/AuthorFace";
+import {
+  AuthorFace,
+  AuthorSub,
+  PartyFace,
+  PresenceDot,
+} from "../src/viewer/comments/AuthorFace";
 
 const base = { me: false } as const;
 const linked: CommentAuthor = {
@@ -196,5 +201,59 @@ describe("#3132 an agent shown as its role", () => {
     expect(
       absent.container.querySelector("[data-for]")?.textContent,
     ).not.toContain("asked by");
+  });
+});
+
+describe("#3942 PartyFace, PresenceDot and medium faces", () => {
+  const party = (p: {
+    linked?: boolean;
+    animal?: { id: string; color: number };
+  }) => render(<PartyFace p={p} />).container;
+
+  it("an unlinked party draws nothing by default (legacy delivery rows)", () => {
+    const c = party({});
+    expect(c.querySelector("[data-avatar]")).toBeNull();
+  });
+  it("with `robot`, an unlinked or unknown party draws the dashed robot", () => {
+    const c = render(<PartyFace p={{ linked: false }} robot />).container;
+    const f = c.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(f?.dataset.linked).toBe("false");
+    expect(f?.className).toMatch(/border-dashed/);
+
+    const unknown = render(<PartyFace p={{}} robot />).container;
+    expect(
+      unknown.querySelector<HTMLElement>('[data-avatar="agent"]')?.dataset
+        .linked,
+    ).toBe("false");
+  });
+  it("with `robot`, a linked party keeps its animal tile", () => {
+    const c = render(
+      <PartyFace p={{ linked: true, animal: { id: "fox", color: 2 } }} robot />,
+    ).container;
+    const f = c.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(f?.dataset.linked).toBe("true");
+    expect(f?.dataset.animal).toBe("fox");
+  });
+  it("a medium person face is 20px", () => {
+    const c = render(
+      <AuthorFace a={{ kind: "user", name: "Maya Singh", me: false }} medium />,
+    ).container;
+    const f = c.querySelector<HTMLElement>("[data-avatar]");
+    expect(f?.className).toMatch(/\bsize-5\b/);
+  });
+  it("a medium agent face forwards medium to the tile", () => {
+    const c = render(<AuthorFace a={linked} medium />).container;
+    const f = c.querySelector<HTMLElement>('[data-avatar="agent"]');
+    expect(f?.className).toMatch(/\bsize-5\b/);
+  });
+  it("PresenceDot reports live and away", () => {
+    const on = render(<PresenceDot on />).container.querySelector<HTMLElement>(
+      "[data-presence]",
+    );
+    expect(on?.dataset.presence).toBe("on");
+    const off = render(
+      <PresenceDot on={false} />,
+    ).container.querySelector<HTMLElement>("[data-presence]");
+    expect(off?.dataset.presence).toBe("off");
   });
 });

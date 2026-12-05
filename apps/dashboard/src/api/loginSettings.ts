@@ -21,6 +21,7 @@ import { ApiClientError, api } from "./client";
 export const LOGIN_SETTINGS = "/api/v1/settings/login";
 export const MEMBERS_REACH = "/api/v1/members/reach";
 export const FIRST_INVITE_SEEN = "/api/v1/settings/login/first-invite-seen";
+export const LOGIN_SEAT_LIMIT = "/api/v1/settings/login/seat-limit";
 
 export const LoginWaySchema = z.enum([
   "google",
@@ -53,9 +54,18 @@ export const LoginSettingsSchema = z.object({
   firstInviteSeen: z.boolean(),
   /** An accepted change is still being applied (a hosted redeploy, about a minute). */
   applying: z.boolean().optional(),
+  /** #2580: the most members the join fills; null when none is set yet. */
+  seatLimit: z.number().int().positive().nullable(),
+  /** #2580: members billed now. */
+  members: z.number().int().nonnegative(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
-export type LoginSettingsPut = { autoJoin: boolean; domains: string[] };
+export type LoginSettingsPut = {
+  autoJoin: boolean;
+  domains: string[];
+  /** #2580: sent when turning the join on. */
+  seatLimit?: number;
+};
 
 export const qkLogin = ["settings-login"] as const;
 
@@ -70,6 +80,10 @@ export const useLoginSettings = (enabled = true) =>
 
 export const putLoginSettings = (body: LoginSettingsPut) =>
   api.send("PUT", LOGIN_SETTINGS, body, LoginSettingsSchema);
+
+/** #2580: the owner changes the domain join's seat limit. */
+export const putSeatLimit = (seatLimit: number) =>
+  api.send("PUT", LOGIN_SEAT_LIMIT, { seatLimit }, LoginSettingsSchema);
 
 export const useSetLoginSettings = () => {
   const qc = useQueryClient();

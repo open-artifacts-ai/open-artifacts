@@ -20,7 +20,9 @@ export const TOO_MANY_MENTIONS =
   "That's a lot of mentions. Try again in a few minutes.";
 
 /** The guest role, or a guest cap (not a restricted or plan cap). */
-const guestLike = (user: Awaited<ReturnType<typeof getUser>>): boolean =>
+export const isGuestUser = (
+  user: Awaited<ReturnType<typeof getUser>>,
+): boolean =>
   !!user && (isGuestRole(user.role) || capOfCaller(callerOf(user)) === "guest");
 
 /**
@@ -32,7 +34,7 @@ export async function isGuestMember(
   env: Env,
   userId: string,
 ): Promise<boolean> {
-  return guestLike(await getUser(env, userId));
+  return isGuestUser(await getUser(env, userId));
 }
 
 /**
@@ -44,7 +46,7 @@ export function isOutsideUser(
   env: Env,
   user: NonNullable<Awaited<ReturnType<typeof getUser>>>,
 ): boolean {
-  if (guestLike(user)) return true;
+  if (isGuestUser(user)) return true;
   const domains = authConfig(env).domains;
   if (domains.length === 0 || isInstanceOwner(user) || isOrgAdmin(user.role))
     return false;

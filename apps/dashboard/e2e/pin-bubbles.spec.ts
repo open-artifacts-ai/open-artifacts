@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROTOCOL_VERSION } from "@oa/shared";
-import { expect, type Page, test } from "@playwright/test";
+import { devices, expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, an image or a pdf under ?mock=pins
 const DIST = join(process.cwd(), "../../packages/runtime/dist");
@@ -26,24 +26,33 @@ const CHART = `data:image/svg+xml;utf8,${encodeURIComponent(
     .join("")}</svg>`,
 )}`;
 
-function frameHtml(kind: "image" | "pdf", schemas: string) {
+function frameHtml(
+  kind: "html" | "image" | "pdf",
+  schemas: string,
+  htmlBody?: string,
+) {
   const body =
-    kind === "image"
-      ? `<div class="oa-image" style="padding:16px"><img alt="chart" src="${CHART}" style="display:block;max-width:100%;margin:auto"></div>`
-      : `<div class="page" data-page-number="1" style="width:560px;height:720px;margin:16px auto;background:#fff;box-shadow:0 2px 10px #0003;padding:32px;font:16px system-ui"><h2>Q4 revenue</h2><img alt="" src="${CHART}" style="width:100%"></div>`;
+    kind === "html"
+      ? (htmlBody ??
+        '<h2 id="revenue" style="margin:100px 20px">Q4 revenue</h2>')
+      : kind === "image"
+        ? `<div class="oa-image" style="padding:16px"><img alt="chart" src="${CHART}" style="display:block;max-width:100%;margin:auto"></div>`
+        : `<div class="page" data-page-number="1" style="width:560px;height:720px;margin:16px auto;background:#fff;box-shadow:0 2px 10px #0003;padding:32px;font:16px system-ui"><h2>Q4 revenue</h2><img alt="" src="${CHART}" style="width:100%"></div>`;
   // The runtime clears the nonce from the address, so it is read first.
   // The renderer says hello once the runtime's comments chunk is up; so does this
   // stand-in (the same module, already loaded by the runtime, so its handlers
   // are registered by the time this resolves).
   const hello = `import("/_oa/${schemas}").then(()=>setTimeout(()=>parent.postMessage({oa:1,type:"hello",protocol:${PROTOCOL_VERSION},kind:"${kind}",nonce:window.__nonce},"*"),0))`;
-  return `<!doctype html><meta name="oa-format" content="${kind}"><body style="margin:0;background:#eceef1">${body}<div style="height:900px"></div><script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script><script src="/_oa/runtime.js"></script><script>${hello}</script>`;
+  return `<!doctype html><meta name="oa-format" content="${kind}"><body style="margin:0;background:#eceef1">${body}<div style="height:900px"></div><script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script><script src="/_oa/runtime.js"></script><script>${kind === "html" ? "" : hello}</script>`;
 }
 
 async function open(
   page: Page,
-  kind: "image" | "pdf",
+  kind: "html" | "image" | "pdf",
   w: number,
   theme = process.env.PINS_THEME ?? "light",
+  htmlBody?: () => string,
+  guestShare?: "commenter" | "viewer",
 ) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
@@ -61,7 +70,7 @@ async function open(
     }
     return r.fulfill({
       contentType: "text/html",
-      body: frameHtml(kind, manifest["src/schemas.ts"].file),
+      body: frameHtml(kind, manifest["src/schemas.ts"].file, htmlBody?.()),
     });
   });
   // The overlay is a closed shadow root; open it for the test so roles can be read.
@@ -73,7 +82,9 @@ async function open(
   });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
   await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
-  await page.goto(`/a/${ID}?mock=${kind === "image" ? "pins" : "pins-pdf"}`);
+  await page.goto(
+    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}${guestShare ? `&role=guest&share=${guestShare}` : ""}`,
+  );
   return page.frameLocator("iframe.oa-vframe");
 }
 async function shot(page: Page, name: string) {
@@ -239,4 +250,239 @@ test("phone: the flag drops and the box is in the comments sheet", async ({
   await expect(textbox).toBeVisible();
   await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
   await shot(page, "390-image-sheet");
+});
+
+for (const width of [1280, 720, 390] as const) {
+  test(`HTML comments composer and text selection have no Pin/Record controls and zero clipping at ${width}px`, async ({
+    page,
+  }) => {
+    const frame = await open(
+      page,
+      "html",
+      width,
+      "light",
+      () =>
+        "<style>body{font:16px/1.6 system-ui;padding:24px}</style><article><h1>Review notes</h1><p>Select this sentence to comment on it.</p></article>",
+    );
+    await expect(frame.locator("h1")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Comment on an element" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: /^Comments/ }).click();
+    await expect(
+      page.getByRole("button", { name: "Pin", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("checkbox", { name: "Record as a decision" }),
+    ).toHaveCount(0);
+    const noteBox = page.getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    await expect(noteBox).toBeVisible();
+    await noteBox.click();
+    const noteSubmit = page.getByRole("button", {
+      name: "Comment",
+      exact: true,
+    });
+    await expect(noteSubmit).toBeVisible();
+    const noteBounds = await noteSubmit.boundingBox();
+    expect(noteBounds).not.toBeNull();
+    expect((noteBounds?.x ?? 0) + (noteBounds?.width ?? 0)).toBeLessThanOrEqual(
+      width + 1,
+    );
+    if (width >= 720) {
+      if (width < 960)
+        await page.getByRole("button", { name: "Close panel" }).click();
+      await frame.locator("p").evaluate((el) => {
+        getSelection()?.selectAllChildren(el);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      const bubble = frame.getByRole("button", {
+        name: "Comment",
+        exact: true,
+      });
+      await expect(bubble).toBeVisible();
+      await bubble.click();
+      const draftBox = page.getByRole("textbox", { name: "Add a comment" });
+      await expect(draftBox).toBeVisible();
+      await expect(
+        page.getByRole("checkbox", { name: "Record as a decision" }),
+      ).toHaveCount(0);
+      const cancelBtn = page.getByRole("button", {
+        name: "Cancel",
+        exact: true,
+      });
+      const commentBtn = page.getByRole("button", {
+        name: "Comment",
+        exact: true,
+      });
+      for (const btn of [cancelBtn, commentBtn]) {
+        const b = await btn.boundingBox();
+        expect(b).not.toBeNull();
+        expect((b?.x ?? 0) + (b?.width ?? 0)).toBeLessThanOrEqual(width + 1);
+      }
+      await cancelBtn.click();
+      await expect(noteBox).toBeVisible();
+    }
+  });
+}
+
+for (const size of [
+  { width: 1280, device: undefined },
+  { width: 390, device: devices["iPhone 13"] },
+  { width: 820, device: devices["iPad (gen 7)"] },
+]) {
+  test.describe(`HTML selection at ${size.width}px`, () => {
+    test.use({
+      hasTouch: !!size.device,
+      isMobile: !!size.device,
+      deviceScaleFactor: size.device?.deviceScaleFactor ?? 1,
+      userAgent: size.device?.userAgent,
+    });
+    for (const theme of ["light", "dark"] as const) {
+      test(`selection controls clear the selected line in ${theme}`, {
+        tag: "@smoke",
+      }, async ({ page }) => {
+        await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
+        const frame = await open(
+          page,
+          "html",
+          size.width,
+          theme,
+          () =>
+            `<meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:${theme};background:Canvas;color:CanvasText;font:16px system-ui}body{background:Canvas!important;min-height:180vh}article{padding:24px;max-width:38em}p{position:absolute;right:16px;bottom:18px;margin:0}</style><article><h1>Review notes</h1><div>Select the closing line to leave a comment.</div></article><p>Review the selected paragraph</p>`,
+        );
+        await expect(frame.locator("h1")).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Comment on an element" }),
+        ).toHaveCount(0);
+        if (size.device)
+          await page.setViewportSize({
+            width: size.width,
+            height: size.width === 390 ? 844 : 1180,
+          });
+        const line = frame.locator("p");
+        const bubble = frame.getByRole("button", {
+          name: "Comment",
+          exact: true,
+        });
+        const bar = page
+          .locator("[data-oa-keep-selection] button")
+          .filter({ hasText: "Comment on selection" });
+        for (const position of ["bottom", "zoomed", "top"] as const) {
+          await line.evaluate((el, pos) => {
+            el.style.top = pos === "top" ? "2px" : "auto";
+            el.style.bottom = pos === "top" ? "auto" : "18px";
+            document.documentElement.style.zoom =
+              pos === "bottom" ? "1" : "1.5";
+            getSelection()?.selectAllChildren(el);
+            document.dispatchEvent(new Event("selectionchange"));
+          }, position);
+          if (size.device) {
+            await expect(bar).toBeVisible();
+            await expect(bubble).toHaveCount(0);
+            if (position === "bottom") {
+              await expect
+                .poll(async () => {
+                  const [selected, action] = await Promise.all([
+                    line.boundingBox(),
+                    bar.boundingBox(),
+                  ]);
+                  return (
+                    !!selected &&
+                    !!action &&
+                    selected.y + selected.height < action.y
+                  );
+                })
+                .toBe(true);
+            }
+          } else {
+            await expect(bubble).toBeVisible();
+            await expect(bubble.locator("svg")).toBeVisible();
+            await expect
+              .poll(() =>
+                bubble.evaluate((el) => {
+                  const range = getSelection()
+                    ?.getRangeAt(0)
+                    .getBoundingClientRect();
+                  if (!range) return null;
+                  const pill = el.getBoundingClientRect();
+                  const below = el.classList.contains("below");
+                  const pointer = getComputedStyle(el, "::after");
+                  return {
+                    below,
+                    centered:
+                      Math.abs(
+                        (range.left + range.right - pill.left - pill.right) / 2,
+                      ) < 2,
+                    radius: getComputedStyle(el).borderRadius,
+                    pointerSize: pointer.width,
+                    clear:
+                      (below
+                        ? pill.top - range.bottom
+                        : range.top - pill.bottom) > 5,
+                  };
+                }),
+              )
+              .toEqual({
+                below: position === "top",
+                centered: true,
+                radius: "9px",
+                pointerSize: "10px",
+                clear: true,
+              });
+          }
+          if (position === "bottom") {
+            const name = `selection-${size.width}-${theme}.png`;
+            if (OUT) mkdirSync(OUT, { recursive: true });
+            await test.info().attach(name, {
+              body: await page.screenshot({
+                path: OUT ? join(OUT, name) : undefined,
+                animations: "disabled",
+              }),
+              contentType: "image/png",
+            });
+          }
+        }
+        await line.evaluate(() => getSelection()?.removeAllRanges());
+      });
+    }
+  });
+}
+
+test("a visible bubble moves with the selection before the next paint at 150% zoom", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
+  const frame = await open(
+    page,
+    "html",
+    1280,
+    "dark",
+    () =>
+      "<style>html{font:16px/1.6 system-ui;color-scheme:dark}article{padding:24px;max-width:38em}</style><article><h1>Review notes</h1><p>Your agents put their work in an artifact. Your team reads it, comments and decides, right where the work is. Works with Claude, Codex, Gemini and any agent that can publish a page.</p></article>",
+  );
+  await expect(frame.locator("h1")).toBeVisible();
+  await frame
+    .locator("h1")
+    .evaluate((el) => getSelection()?.selectAllChildren(el));
+  const bubble = frame.getByRole("button", { name: "Comment", exact: true });
+  await expect(bubble).toHaveClass(/below/);
+  const gap = await bubble.evaluate((el) => {
+    document.documentElement.style.zoom = "1.5";
+    const text = document.querySelector("p")?.firstChild;
+    const selection = getSelection();
+    if (!text || !selection) throw new Error("Missing selectable paragraph");
+    const range = document.createRange();
+    range.setStart(text, 5);
+    range.setEnd(text, 150);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    // Read in the same event turn: polling would miss the stale heading position.
+    return (
+      range.getBoundingClientRect().top - el.getBoundingClientRect().bottom
+    );
+  });
+  expect(gap).toBeCloseTo(15, 0);
 });

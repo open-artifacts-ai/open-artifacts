@@ -18,7 +18,7 @@ import {
   PICTURE_TYPES,
 } from "../../../api/commentPictures";
 
-/** iPhone photos saved as HEIC (or HEIF): refused with Product's message. */
+/** iPhone photos saved as HEIC (or HEIF): convert before upload. */
 export const isHeic = (f: File) =>
   /^image\/hei[cf]/i.test(f.type) || /\.(heic|heif)$/i.test(f.name);
 

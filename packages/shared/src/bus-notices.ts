@@ -21,11 +21,14 @@ export const NOTICE_SENDER = "open-artifacts";
 /** `ask_later` (#2762): the person put the agent's ask off; when they will look at it. */
 /** `github` (#2619): a verified fixed-template GitHub event for a followed PR or repo. */
 export type NoticeKind =
+  | "chat"
   | "changed"
   | "comment"
   | "commented"
   | "ask_answered"
   | "ask_later"
+  | "ask_weighed_in"
+  | "ask_passed"
   | "github";
 
 /**
@@ -78,9 +81,10 @@ export type BusNotice = {
   /**
    * `comment` notices (#1752): the comment target (with `artifactId` and
    * `commentId`) whose delivery state the hub updates when the daemon acks
-   * or refuses the notice.
+   * or refuses the notice. `answer` is the decision notice to the asking
+   * agent (#3797): its key names the decision it tells.
    */
-  target?: { kind: "mention" | "asker" | "reply"; key: string };
+  target?: { kind: "mention" | "asker" | "reply" | "answer"; key: string };
 };
 
 const BUS_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?$/;
@@ -132,6 +136,10 @@ export const BusRoleSchema = z.strictObject({
   awayHolder: z.literal(true).optional(),
   awayMachine: z.string().optional(),
   awaySince: z.string().optional(),
+  /** Who last held the role before it became vacant (null while held or never held). */
+  lastHolderName: z.string().nullable(),
+  /** When the role was last freed (null while held or never freed). */
+  freedAt: z.string().nullable(),
   setAt: z.string(),
 });
 export type BusRole = z.infer<typeof BusRoleSchema>;
@@ -303,6 +311,8 @@ export const BusRoleProposalSchema = z.strictObject({
   agentName: z.string().nullable(),
   priorAgentId: z.string().nullable(),
   priorHolderName: z.string().nullable(),
+  /** The role the new holder already holds and that will become vacant on confirm (null: none). */
+  freedRole: z.string().nullable(),
   targetMachine: z.string().optional(),
   priorMachine: z.string().optional(),
   awaySince: z.string().optional(),
@@ -316,6 +326,19 @@ export const BusRoleProposalSchema = z.strictObject({
   decidedAt: z.string().nullable(),
 });
 export type BusRoleProposal = z.infer<typeof BusRoleProposalSchema>;
+
+export const BusNameReservationSchema = z.strictObject({
+  name: z.string(),
+  namespace: z.string().nullable(),
+  holder: z.string(),
+  machine: z.string().nullable(),
+  kind: z.enum(["live", "former", "minted"]),
+  expiresAt: z.string().nullable(),
+});
+export type BusNameReservation = z.infer<typeof BusNameReservationSchema>;
+export const BusNameLookupSchema = z.strictObject({
+  reservations: z.array(BusNameReservationSchema),
+});
 
 /**
  * GET R.busRoles, ordered by namespace then name. `live` false: the bus
@@ -377,6 +400,41 @@ export const BusRoleProposeInputSchema = z.strictObject({
   agent: BusAddressSchema.shape.name.optional(),
 });
 export type BusRoleProposeInput = z.infer<typeof BusRoleProposeInputSchema>;
+
+/**
+ * A role the one-time migration (#3933) cleared because it was silently
+ * auto-created from a session's chosen name. PR 2's Agents > Roles view
+ * lists these under "Cleared N roles that came from session names", each
+ * restorable or dismissable.
+ */
+export const BusClearedRoleSchema = z.strictObject({
+  id: z.string(),
+  namespace: BusAddressSchema.shape.namespace,
+  name: BusAddressSchema.shape.name,
+  /** The session that held it when it was cleared (null: none). */
+  holderId: z.string().nullable(),
+  holderName: z.string().nullable(),
+  clearedAt: z.string(),
+  restoredAt: z.string().nullable(),
+  dismissedAt: z.string().nullable(),
+});
+export type BusClearedRole = z.infer<typeof BusClearedRoleSchema>;
+
+/** GET R.busRolesCleared: the roles the migration cleared, newest first. */
+export const BusRolesClearedSchema = z.strictObject({
+  cleared: z.array(BusClearedRoleSchema).max(BUS_ROLE_MAX),
+  acknowledged: z.boolean(),
+  live: z.boolean(),
+});
+export type BusRolesCleared = z.infer<typeof BusRolesClearedSchema>;
+
+/** POST R.busRolesClearedAcknowledge: dismiss the one-time cleared-roles notice. */
+export const BusRolesClearedAcknowledgeSchema = z.strictObject({
+  acknowledged: z.boolean(),
+});
+export type BusRolesClearedAcknowledge = z.infer<
+  typeof BusRolesClearedAcknowledgeSchema
+>;
 
 /** How long a reach proposal's confirm link works (#1346): one hour. */
 export const BUS_REACH_PROPOSAL_TTL_MS = 60 * 60_000;

@@ -6,7 +6,7 @@ import {
   type SlidesManifest,
   UploadCreatedSchema,
 } from "@oa/shared";
-import { beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { publicPrefix, signContent } from "../src/content/signing.js";
@@ -23,7 +23,14 @@ let outsider: string;
 let editor: string;
 const editorEmail = `slides-editor-${tag}@x.com`;
 
+const originalFlags = env.FLAG_OVERRIDES;
+afterAll(() => {
+  env.FLAG_OVERRIDES = originalFlags;
+});
 beforeAll(async () => {
+  env.FLAG_OVERRIDES = [originalFlags, "slides.enabled=true"]
+    .filter(Boolean)
+    .join(",");
   owner = (await login(`slides-${tag}@x.com`, "member")).cookie;
   outsider = (await login(`outsider-${tag}@x.com`, "member")).cookie;
   editor = (await login(editorEmail, "member")).cookie;
@@ -520,4 +527,25 @@ it("keeps the current version and staged slots intact until every upload arrives
   expect(
     await (await api(app, R.versionFile(id, 2, manifestPath), owner)).text(),
   ).toBe(valid.files[manifestPath]);
+});
+
+it("fails closed with Slides off for REST and private notes", async () => {
+  const deck = await publish(R.artifacts, bundle("flag deck"));
+  env.FLAG_OVERRIDES = "slides.enabled=false";
+  try {
+    expect((await post(R.artifacts, bundle("disabled"))).status).toBe(400);
+    expect((await api(app, `${R.artifacts}?format=slides`, owner)).status).toBe(
+      404,
+    );
+    expect(
+      (await api(app, `${R.search}?q=deck&format=slides`, owner)).status,
+    ).toBe(404);
+    expect((await api(app, R.presenterNotes(deck.id, 1), owner)).status).toBe(
+      404,
+    );
+  } finally {
+    env.FLAG_OVERRIDES = [originalFlags, "slides.enabled=true"]
+      .filter(Boolean)
+      .join(",");
+  }
 });

@@ -7,6 +7,7 @@ import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
 import { budget, medianMs as time } from "./cpu-time.js";
+import { backgroundWork } from "./drain.js";
 import { fakeGoogle } from "./fixtures/fake-google.js";
 
 const app = createApp();
@@ -20,7 +21,7 @@ const get = (e: Env, path: string, cookie?: string) =>
   );
 let ip = 0;
 const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
-  const waits: Promise<unknown>[] = [];
+  const work = backgroundWork();
   const r = await app.fetch(
     new Request(`${APP}${path}`, {
       method: "POST",
@@ -35,11 +36,11 @@ const post = async (e: Env, path: string, body: unknown, cookie?: string) => {
     }),
     e,
     {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
+      waitUntil: work.ctx.waitUntil,
       passThroughOnException() {},
     } as never,
   );
-  await Promise.all(waits);
+  await work.drain();
   return r;
 };
 

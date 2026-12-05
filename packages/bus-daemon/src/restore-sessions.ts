@@ -9,7 +9,11 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { type RestorableKind, RestorableKindSchema } from "@oa/bus-ipc";
+import {
+  type RestorableKind,
+  type StartableKind,
+  StartableKindSchema,
+} from "@oa/bus-ipc";
 import { AgentRefSchema, isFallbackName } from "@oa/bus-protocol";
 import { z } from "zod";
 import { findTranscript } from "./claude-guests.ts";
@@ -27,7 +31,7 @@ export const PENDING_LAUNCH_MAX = 32;
 
 export const SavedSessionSchema = z.strictObject({
   ref: AgentRefSchema,
-  kind: RestorableKindSchema,
+  kind: StartableKindSchema,
   name: z.string().min(1).max(64),
   cwd: z
     .string()
@@ -41,6 +45,8 @@ export const SavedSessionSchema = z.strictObject({
     .regex(/^[a-z0-9-]{1,32}$/)
     .optional(),
   nameChosen: z.literal(true).optional(),
+  /** Local title superseded by a hub rename. A later change is a new choice. */
+  sessionName: z.string().optional(),
   savedAt: z.number().int().nonnegative(),
 });
 export type SavedSession = z.infer<typeof SavedSessionSchema>;
@@ -52,6 +58,10 @@ const FileSchema = z.strictObject({
 
 export function isRestorableKind(kind: string): kind is RestorableKind {
   return kind === "claude-code" || kind === "codex" || kind === "pi";
+}
+
+export function isStartableKind(kind: string): kind is StartableKind {
+  return kind === "opencode" || isRestorableKind(kind);
 }
 
 /** Scope + lowercased role name key so restore shows one line per role. */
@@ -132,6 +142,8 @@ export type LiveSessionSnapshot = {
   ref: string;
   kind: string;
   busName: string;
+  proposedName?: string;
+  sessionName?: string;
   cwd: string;
   namespace: string;
   global: boolean;
@@ -163,9 +175,12 @@ export function mergeRestoreSessions(
   }
 
   for (const a of liveAgents) {
-    if (!a.live || a.starting || !isRestorableKind(a.kind)) continue;
+    if (!a.live || a.starting || !isStartableKind(a.kind)) continue;
+    if (a.kind === "opencode" && !a.nameChosen) {
+      byRef.delete(a.ref);
+      continue;
+    }
     if (!isAbsolute(a.cwd) || !a.busName) continue;
-    const prev = byRef.get(a.ref)?.entry;
     const entry: SavedSession = {
       ref: a.ref,
       kind: a.kind,
@@ -174,9 +189,12 @@ export function mergeRestoreSessions(
       namespace: a.namespace,
       global: a.global,
       ...(a.instance !== undefined ? { instance: a.instance } : {}),
-      ...(a.nameChosen || prev?.nameChosen
-        ? { nameChosen: true as const }
+      ...(a.sessionName &&
+      a.sessionName !== a.busName &&
+      a.proposedName === a.busName
+        ? { sessionName: a.sessionName }
         : {}),
+      ...(a.nameChosen ? { nameChosen: true as const } : {}),
       savedAt: now,
     };
     byRef.set(a.ref, { entry, live: true });
@@ -201,7 +219,7 @@ export function mergeRestoreSessions(
 
 export type PendingLaunchInput = {
   mode: "replace" | "start";
-  kind: RestorableKind;
+  kind: StartableKind;
   roleName: string;
   cwd: string;
   namespace: string;
@@ -269,7 +287,7 @@ export class PendingLaunches {
   }
 
   /** True when an unexpired launch waits for `(kind, cwd)`. */
-  hasFor(kind: RestorableKind, cwd: string, now = Date.now()): boolean {
+  hasFor(kind: StartableKind, cwd: string, now = Date.now()): boolean {
     this.#prune(now);
     const canon = canonicalFolder(cwd);
     return this.#items.some((x) => x.kind === kind && x.canonicalCwd === canon);
@@ -279,10 +297,10 @@ export class PendingLaunches {
    * Matches and consumes one pending launch for a newly joined session.
    * 1) Exact match on `(kind, canonicalCwd, lower(roleName))`.
    * 2) Fallback FIFO match on `(kind, canonicalCwd)` when the harness has no
-   *    CLI name flag (`codex`) or reported a fallback/ref/empty name.
+   *    CLI name flag (`codex`, `opencode`) or reported a fallback/ref/empty name.
    */
   claim(
-    kind: RestorableKind,
+    kind: StartableKind,
     cwd: string,
     proposedName: string | undefined,
     now = Date.now(),
@@ -303,6 +321,7 @@ export class PendingLaunches {
 
     const canFallback =
       kind === "codex" ||
+      kind === "opencode" ||
       !asked ||
       isFallbackName(proposedName ?? "", kind) ||
       asked === kind;
@@ -395,6 +414,8 @@ export function checkSavedSessionAvailable(
       return true;
     return false;
   }
+
+  if (session.kind !== "pi") return false;
 
   // Pi: `<piAgentDir>/sessions/--<encoded-cwd>--/*_<ref>.jsonl` (or `<ref>.jsonl`)
   const piDir =

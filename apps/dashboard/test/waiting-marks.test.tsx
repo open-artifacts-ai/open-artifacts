@@ -2,7 +2,7 @@ import type { ArtifactSummary, Comment } from "@oa/shared";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { LibraryAsks, LibraryWaiting } from "../src/foryou/waiting";
-import { AskFrom } from "../src/viewer/comments/asks";
+import { AskHeader } from "../src/viewer/comments/asks";
 
 const NOW = Date.parse("2026-11-18T12:00:00Z");
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
@@ -94,11 +94,11 @@ describe("asks and waiting chips on the Library card (#1910)", () => {
 
 describe("waiting mark on the page's ask card (#1910)", () => {
   it("shows waiting with the age when waitingSince is present", () => {
-    render(<AskFrom c={ask(new Date(Date.now() - 4 * MIN).toISOString())} />);
+    render(<AskHeader c={ask(new Date(Date.now() - 4 * MIN).toISOString())} />);
     expect(screen.getByText(/waiting 4 min/)).toBeInTheDocument();
   });
   it("shows no mark when waitingSince is absent", () => {
-    render(<AskFrom c={ask()} />);
+    render(<AskHeader c={ask()} />);
     expect(screen.queryByText(/waiting/)).toBeNull();
     expect(screen.getByText(/OA Manager/)).toBeInTheDocument();
   });

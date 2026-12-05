@@ -142,7 +142,10 @@ export interface BridgeOptions {
   /** #2426 B: where the page's `[data-oa-ask]` slots are, in frame-viewport pixels (a frame that said protocol 8 or more). */
   onAskSlots?: (slots: { key: string; rect: AskSlotRect }[]) => void;
   onCommentPin?: (
-    pin: Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+    pin: Exclude<
+      Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+      { kind: "element" }
+    >,
     /** #2019: where the click landed, in frame-viewport pixels. */
     at?: { x: number; y: number },
   ) => void;
@@ -704,6 +707,7 @@ export function createBridge(opts: BridgeOptions) {
         opts.onCommentAway?.();
         break;
       case "comment.pin":
+        if ("kind" in m.pin) break;
         opts.onCommentPin?.(m.pin, m.at);
         break;
     }
@@ -743,6 +747,9 @@ export function createBridge(opts: BridgeOptions) {
       if (disposed || !isSlides()) return;
       postSlideFrameCommand(iframe, command, target);
     },
+    print() {
+      reply({ oa: 1, type: "print" });
+    },
     requestThumbnail(): boolean {
       if (disposed) return false;
       thumbPending = true;
@@ -770,6 +777,7 @@ export function createBridge(opts: BridgeOptions) {
         x: number;
         y: number;
         page?: number;
+        path?: string;
         badge?: Extract<
           ShellToArtifact,
           { type: "comments.set" }
@@ -786,6 +794,7 @@ export function createBridge(opts: BridgeOptions) {
         // over one field it does not know, and every pin would vanish. Leave
         // out what that runtime cannot read; it draws the pins unmarked.
         threads: threads
+          .filter((t) => t.anchor.kind !== "element")
           .map((t) => {
             if (frameProtocol >= PROTOCOL_PIN_BADGE) return t;
             const { badge: _b, ...rest } = t;
@@ -801,7 +810,7 @@ export function createBridge(opts: BridgeOptions) {
             const { changed: _c, ...rest } = t;
             return rest;
           }),
-        ...(ghost
+        ...(ghost && !ghost.path
           ? {
               ghost:
                 frameProtocol >= PROTOCOL_PIN_BADGE

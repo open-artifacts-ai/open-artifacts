@@ -293,7 +293,9 @@ export const reconcileAsks = (
       for (const c of t.comments) {
         // A withdrawn or replaced ask is gone from the index and the inbox (#2511).
         if (!c.ask || c.ask.withdrawn || c.ask.replacedBy) continue;
-        const decider = c.ask.decider ?? c.author.ref;
+        const decider = c.ask.shape
+          ? undefined
+          : (c.ask.decider ?? c.author.ref);
         const info = askInfo(c);
         const heldOwners = new Set(
           (c.held ?? []).filter((h) => h.state === "held").map((h) => h.owner),
@@ -305,7 +307,8 @@ export const reconcileAsks = (
           }
           // The decision closes it for all; a weigh-in only for the one who made it (#2381).
           const answered =
-            c.ask.answer || c.ask.history?.some((p) => p.by.ref === who)
+            c.ask.answer ||
+            (who !== decider && c.ask.history?.some((p) => p.by.ref === who))
               ? 1
               : 0;
           const open = t.status === "open" && !answered ? 1 : 0;

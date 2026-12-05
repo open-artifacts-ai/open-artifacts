@@ -1,18 +1,29 @@
 import type { Comment, CommentThread } from "@oa/shared";
+import { needsMe } from "./askState";
 import { optionIdOf } from "./ownWords";
 
-/** #2381 S2: one decided ask on the page, as the Decisions tab lists it. */
-export type Decision = {
+/** A row in the page’s Decisions tab. */
+type DecisionBase = {
   /** The ask's comment id. */
   id: string;
   thread: CommentThread;
   comment: Comment;
   ask: NonNullable<Comment["ask"]>;
-  answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+  at: string;
 };
 
+export type Decision = DecisionBase &
+  (
+    | {
+        kind: "decision";
+        answer: NonNullable<NonNullable<Comment["ask"]>["answer"]>;
+      }
+    | { kind: "signoff" }
+    | { kind: "waiting" }
+  );
+
 /**
- * Every decided ask of the threads, newest decision first. A decision still on
+ * Waiting and split rows first, then settled asks. A decision still on
  * its way (the optimistic pick) is not one yet, and a thread that is resolved
  * keeps its decisions.
  */
@@ -22,19 +33,65 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
     for (const comment of thread.comments) {
       const ask = comment.ask;
       const answer = ask?.answer;
-      if (!ask || !answer) continue;
+      if (!ask) continue;
+      if (
+        thread.status === "open" &&
+        !ask.closed &&
+        !answer &&
+        needsMe(ask) &&
+        (!ask.shape || ask.signoffState === "waiting")
+      ) {
+        out.push({
+          kind: "waiting",
+          id: comment.id,
+          thread,
+          comment,
+          ask,
+          at: ask.handoffs?.at(-1)?.at ?? comment.createdAt,
+        });
+        continue;
+      }
+      if (ask.shape === "signoff") {
+        if (ask.signoffState === "ready" || ask.signoffState === "split")
+          out.push({
+            id: comment.id,
+            thread,
+            comment,
+            ask,
+            kind: "signoff",
+            at: answer?.at ?? ask.picks?.at(-1)?.at ?? comment.createdAt,
+          });
+        continue;
+      }
+      if (!answer) continue;
       if ((answer as { sending?: boolean }).sending === true) continue;
-      out.push({ id: comment.id, thread, comment, ask, answer });
+      out.push({
+        id: comment.id,
+        thread,
+        comment,
+        ask,
+        answer,
+        kind: "decision",
+        at: answer.at,
+      });
     }
-  return out.sort((a, b) => b.answer.at.localeCompare(a.answer.at));
+  const open = (d: Decision) =>
+    d.kind === "waiting" ||
+    (d.kind === "signoff" && d.ask.signoffState === "split" && !d.ask.closed);
+  return out.sort(
+    (a, b) => Number(open(b)) - Number(open(a)) || b.at.localeCompare(a.at),
+  );
 }
 
 /** Weigh-ins on a decision: everyone's latest pick but the decider's own, and how many differed. */
-export function weighIns(d: Decision): { n: number; differed: number } {
+export function weighIns(d: Extract<Decision, { kind: "decision" }>): {
+  n: number;
+  differed: number;
+} {
   const views = (d.ask.picks ?? []).filter((p) => p.by.id !== d.answer.by.id);
+  const choice = d.answer.startedFromOptionId ?? optionIdOf(d.answer);
   return {
     n: views.length,
-    differed: views.filter((p) => optionIdOf(p) !== optionIdOf(d.answer))
-      .length,
+    differed: views.filter((p) => optionIdOf(p) !== choice).length,
   };
 }

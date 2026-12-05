@@ -660,3 +660,64 @@ describe("asks and mentions (#1535)", () => {
     ).toBe(201);
   });
 });
+
+it("keeps one picture on a described work option and rejects pictures on action asks", () => {
+  const picture = { pictureId: "Pc5mXc7KpR4tWbZ2" };
+  const pictured = {
+    id: "split",
+    label: "Split",
+    detail: "Headline on the left",
+    picture,
+  };
+  const plain = { id: "keep", label: "Keep it" };
+  const ask = {
+    question: "Which layout?",
+    to: [{ key: "me" }],
+    options: [pictured, plain],
+  };
+  expect(AskInputSchema.parse(ask).options).toEqual(ask.options);
+  for (const options of [
+    [{ ...pictured, detail: " " }, plain],
+    [{ ...pictured, picture: [picture] }, plain],
+    [pictured, { ...plain, action: "command" }],
+  ])
+    expect(AskInputSchema.safeParse({ ...ask, options }).success).toBe(false);
+});
+
+describe("ask.decider reason (#3801)", () => {
+  const base = {
+    question: "Which?",
+    options: [
+      { id: "a", label: "A" },
+      { id: "b", label: "B" },
+    ],
+    to: [{ key: "me" }],
+  };
+  const parse = (decider: unknown) =>
+    AskInputSchema.safeParse({ ...base, decider });
+  it("trims a one-line reason of 1 to 280 characters", () => {
+    const r = parse({ key: "sam", reason: "  Sam owns pricing.  " });
+    expect(r.success && r.data.decider?.reason).toBe("Sam owns pricing.");
+    expect(parse({ key: "sam" }).success).toBe(true);
+    expect(parse({ key: "sam", reason: "x".repeat(280) }).success).toBe(true);
+  });
+  it("refuses empty, long and multi-line reasons", () => {
+    for (const reason of ["", "  ", "x".repeat(281), "a\nb", "a\rb", 3])
+      expect(parse({ key: "sam", reason }).success).toBe(false);
+  });
+});
+
+it("drops a person ask from the browser comment bodies (asks are agent-only)", () => {
+  const body = "Which plan?";
+  const personAsk = { decider: "me", options: ["First", "Second"] };
+  expect(ReplyBodySchema.parse({ body, personAsk })).not.toHaveProperty(
+    "personAsk",
+  );
+  const thread = NewThreadBodySchema.parse({
+    anchor: { kind: "note" },
+    body,
+    personAsk,
+  });
+  expect(thread).not.toHaveProperty("personAsk");
+  expect(thread).not.toHaveProperty("ask");
+});

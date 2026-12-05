@@ -9,17 +9,15 @@ interface Props {
 }
 const { signup } = Astro.props;
 
-// Business is "Contact us" (#2404), a mailto until the contact form is live.
+const contact = new URL(
+  "/contact",
+  import.meta.env.HOSTED_SIGNUP_URL?.trim() || BUSINESS_CONTACT_URL,
+).href;
 const CTAS = ["Sign up", "Sign up", "Contact us", "Self-host it"];
 const plans = PLAN_LIST.map((p, i) => ({
   ...p,
   cta: CTAS[i],
-  href:
-    p.name === "Business"
-      ? BUSINESS_CONTACT_URL
-      : p.monthly
-        ? signup
-        : "#self-host",
+  href: p.name === "Business" ? contact : p.monthly ? signup : "#self-host",
   strings: p.monthly ? priceStrings(p) : null,
 }));
 
@@ -57,6 +55,7 @@ const groups: {
   {
     name: "Admin and security",
     rows: [
+      ["Outside-sharing controls", [Y, Y, Y, Y]],
       ["Google group sync", [N, N, Y, Y]],
       ["Audit log", [N, "30 days", "400 days", "400 days"]],
       ["Custom domain", [N, N, S, Y]],

@@ -113,6 +113,7 @@ const call = (
 const admitGoogle = (e: Env, subject: string, email: string) =>
   admit(e, authConfig(e), {
     provider: "google",
+    emailVerified: true,
     subject,
     email,
     name: null,
@@ -909,6 +910,25 @@ describe("during customer_mismatch", () => {
     await env.DB.prepare(UPSERT).bind(HK.state, "customer_mismatch").run();
     expect((await call(e, "POST", { cookie: owner.cookie })).status).toBe(200);
   }
+
+  it("retiring a Workspace drops a bound co-owner and preserves the billing contact", async () => {
+    const person = await boundUser("retired-owner");
+    const payer = await boundUser("retired-payer");
+    await env.DB.prepare("update users set role = 'owner' where id in (?, ?)")
+      .bind(person.userId, payer.userId)
+      .run();
+    await retireTenant(
+      { ...e, HOSTED: "1", OWNER_EMAIL: payer.email },
+      g.customerId,
+    );
+    expect(await statusOf(person.userId)).toBe("suspended");
+    expect(await statusOf(payer.userId)).toBe("active");
+    expect(
+      await env.DB.prepare("select role from users where id = ?")
+        .bind(person.userId)
+        .first("role"),
+    ).toBe("member");
+  });
 
   it("P2.5 #16: reconnect to customer B and confirm: A's users' sessions, PATs and grants stay dead once the tombstone lifts; login refused", async () => {
     const a = await boundUser("ws-a");

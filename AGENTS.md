@@ -44,6 +44,30 @@ advice for contributors.
   live, and merges once CI is green on that exact SHA
   (`gh pr merge <n> --match-head-commit <sha>`). Merging needs no human pick;
   tests and CI stop a bad merge. Never push to a queued PR.
+- **Live proof when a PR cannot run live before it merges** (Leo's pick of
+  2026-12-03): merge on cross-model review and green CI on the exact SHA; then
+  prove the issue's live lines on staging at the released version before the
+  issue closes, and reopen or revert if a line fails. Changes that can run live
+  before merge (the bus) still get proven first.
+
+**Review of anything a person sees.** Before merging a PR that changes UI, or that touches a file that draws UI, the reviewer, not the builder:
+
+1. **Finds the design of record** for every surface the changed files draw: the issue, design page or prototype where it was decided. Not only the surface the PR is about. Names each one in the review.
+2. **Looks at the real thing.** Runs the PR and compares each of those surfaces with its design, side by side, at desktop and 390px, in light and dark, including states (empty, long text, selected, error). Reading the diff or the builder's shots is not enough.
+3. **Refuses on any difference the design does not call for**, however small, and on any regression in a surface the PR did not mean to change.
+4. **Refuses UI that has no design of record.** It goes to OA Design for a design first. A builder's own judgment is not a design.
+5. **Writes it down** in the review: "Matches <design link> for <surfaces>, checked at <SHA>", with the reviewer's own shots.
+
+A builder's PR for UI names the design of record for what it changes and lists every other surface drawn by the files it touched.
+
+**Building UI from a mock.**
+1. Open the mock as a rendered page and as HTML, not as extracted text. Start from the mock's own markup and styles for that piece and port them into the product's components.
+2. Before opening the PR, take a shot of the running work next to the mock at the same width (desktop and 390px, light and dark), look at both, and put the pairs in the PR body.
+3. Anything the mock does not draw (more items than fit, long names, empty, error) is a stop and a question to OA Design through the lead. Never fill it with a guess or a stock control.
+
+- Database migrations are additive. To remove or rename a column or table,
+  first ship a release that no longer reads or writes it, then drop it in a
+  later release.
 - **Quote the decision.** Before building or calling work done, read the
   user's decisions on the plan page (answered asks, typed comments) and quote
   the one the work meets.
@@ -65,3 +89,11 @@ advice for contributors.
   open-artifacts-ai/open-artifacts-cloud --body-file <file>`. Run it as one
   plain command, with no `cd`, so the allow rule matches it (#3283, Leo's pick
   of 2026-11-26).
+- **Gate major features behind a Quonfig feature flag.** Ship new user-facing
+  features, major UI redesigns, and new API/MCP surfaces behind a Quonfig
+  feature flag (default `false` in production) using `runtimeFlags()` on the
+  server and `useFlag()` in the dashboard (#3947, #3948). Fail closed when off
+  (404 on routes, clean disabled error on MCP tools, existing UI path), and
+  ship tests covering both flag-off and flag-on behavior. Staging/dev flag
+  toggles are autonomous; production flag flips require Leo's explicit pick on
+  an ask card (Leo's directive of 2026-12-05).

@@ -57,8 +57,11 @@ export const SELF_TIMEOUT_MS = 2_000;
 export const WARM_MS = 500;
 /** Link proof registration timeout; late answers leave the call unlinked. */
 export const PROOF_MS = 2_000;
-/** Minimum interval between link_proof retries on an open link. */
+/** Minimum interval between per-turn link_proof retries on an open link. */
 export const PROOF_RETRY_MS = 60_000;
+/** #3593: timer-driven retries of an offer the daemon did not take: 1 s, 2 s, 4 s, 8 s, then the cap. */
+export const PROOF_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000];
+export const PROOF_BACKOFF_CAP_MS = 15_000;
 /** Base reconnect delay after a socket close or refusal. */
 export const RECONNECT_MS = 3_000;
 /** Cap for exponential backoff when the daemon refuses hello. */
@@ -97,6 +100,11 @@ class SessionBox {
   /** #1822/#1856: in-memory link proof, set only after daemon confirms bound. */
   proof?: { client: DaemonClient; value: string };
   offer?: { client: DaemonClient; value: string; at: number; busy?: boolean };
+  /** #3593: this session's proof value, kept across link flaps; memory only, never logged. */
+  proofValue?: string;
+  /** #3593: cancels the pending backoff retry. */
+  proofCancel?: () => void;
+  proofTries = 0;
   /** msg_id -> delivery state for dedup across hub retries. */
   shown = new Map<string, "delivering" | "done">();
   /** Serializes promptAsync injections so deliveries stay in arrival order. */
@@ -124,6 +132,8 @@ export type V1BusDeps = {
   warmMs?: number;
   /** Test seam: link_proof timeout. */
   proofMs?: number;
+  /** Test seam: runs `fn` after `ms`; returns a canceller. Default: unref'd setTimeout. */
+  schedule?: (fn: () => void, ms: number) => () => void;
   /** Test seam: reconnect base delay (0 disables background reconnect timer). */
   reconnectMs?: number;
 };
@@ -242,8 +252,9 @@ export class V1Bus {
         client.onClose(() => {
           if (b.client === client) {
             b.client = undefined;
-            b.proof = undefined;
+            // #3593: the proof value survives a transient close.
             b.offer = undefined;
+            this.disarmProof(b);
           }
           if (!b.deleted) this.scheduleReconnect(b, RECONNECT_MS);
         });
@@ -321,13 +332,17 @@ export class V1Bus {
   }
 
   private async proveLink(b: SessionBox, client: DaemonClient): Promise<void> {
-    b.proof = undefined;
     b.offer = undefined;
+    this.disarmProof(b);
     const caps = client.welcome.caps;
     if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) return;
-    const value = (this.deps.random?.() ?? randomBytes(32)).toString(
-      "base64url",
-    );
+    // #3593: the same session re-offers the same value on a new link.
+    if (b.proofValue === undefined) {
+      b.proofValue = (this.deps.random?.() ?? randomBytes(32)).toString(
+        "base64url",
+      );
+    }
+    const value = b.proofValue;
     b.offer = { client, value, at: this.now() };
     await this.offerProof(b, b.offer);
   }
@@ -365,13 +380,62 @@ export class V1Bus {
       clearTimeout(timer);
       offer.busy = false;
     }
+    if (b.offer !== offer) return;
+    if (b.proof?.client === offer.client) this.disarmProof(b);
+    else this.armProof(b, offer);
+  }
+
+  private disarmProof(b: SessionBox): void {
+    b.proofCancel?.();
+    b.proofCancel = undefined;
+    b.proofTries = 0;
+  }
+
+  /** #3593: retries an untaken offer on the same open link: 1, 2, 4, 8 s, then every 15 s. */
+  private armProof(
+    b: SessionBox,
+    offer: NonNullable<SessionBox["offer"]>,
+  ): void {
+    // A stale offer settling late never touches the current offer's timer.
+    if (
+      b.deleted ||
+      b.offer !== offer ||
+      b.client !== offer.client ||
+      offer.client.state !== "open"
+    ) {
+      return;
+    }
+    b.proofCancel?.();
+    b.proofCancel = undefined;
+    const ms = PROOF_BACKOFF_MS[b.proofTries] ?? PROOF_BACKOFF_CAP_MS;
+    b.proofTries++;
+    const run = () => {
+      b.proofCancel = undefined;
+      if (
+        b.deleted ||
+        b.offer !== offer ||
+        b.client !== offer.client ||
+        offer.client.state !== "open" ||
+        b.proof?.client === offer.client
+      ) {
+        return;
+      }
+      void this.offerProof(b, offer);
+    };
+    b.proofCancel =
+      this.deps.schedule?.(run, ms) ??
+      (() => {
+        const t = setTimeout(run, ms);
+        t.unref?.();
+        return () => clearTimeout(t);
+      })();
   }
 
   private retryProof(b: SessionBox): void {
     const offer = b.offer;
     if (
       !offer ||
-      b.proof ||
+      b.proof?.client === offer.client ||
       b.client !== offer.client ||
       offer.client.state !== "open" ||
       this.now() - offer.at < PROOF_RETRY_MS
@@ -527,6 +591,7 @@ export class V1Bus {
       const b = this.boxes.get(info.id);
       if (!b) return;
       b.deleted = true;
+      this.disarmProof(b);
       if (b.reconnectTimer) {
         clearTimeout(b.reconnectTimer);
         b.reconnectTimer = undefined;
@@ -595,13 +660,11 @@ export class V1Bus {
         this.touch(root);
         return;
       }
-      if (b.client?.state !== "open") {
-        this.touch(b.root);
-        return;
-      }
-      this.retryProof(b);
+      // #3593: a closed link keeps attaching the last bound proof while it reconnects.
+      if (b.client?.state !== "open") this.touch(b.root);
+      else this.retryProof(b);
       const p = b.proof;
-      if (!p || p.client !== b.client || p.client.state !== "open") return;
+      if (!p) return;
       (output.args as Record<string, unknown>)[LINK_PROOF_ARG] = p.value;
     } catch {}
   }
@@ -687,6 +750,7 @@ export class V1Bus {
   closeAll(): void {
     for (const b of this.boxes.values()) {
       b.deleted = true;
+      this.disarmProof(b);
       if (b.reconnectTimer) {
         clearTimeout(b.reconnectTimer);
         b.reconnectTimer = undefined;

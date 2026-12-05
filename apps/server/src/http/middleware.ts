@@ -32,6 +32,7 @@ import { type Cap, refundAll, sendEmail, takeAll } from "../email/send.js";
 import { directoryAlertEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
+import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { audit, userActor } from "../services/audit.js";
 import { getSettings } from "../services/members.js";
 import {
@@ -45,6 +46,11 @@ import { ApiError, appOrigin, toErrorResponse } from "./errors.js";
 /** Hono Variables set by `session()`; use as `Hono<{ Bindings: Env; Variables: AppVariables }>`. */
 export type AppVariables = {
   user: Member | null;
+  /**
+   * The same person as `user`, as the page-reads module's caller: minted only
+   * here, by setUser (docs/design/page-reads.md). Read it with requestCaller.
+   */
+  caller?: RequestCaller;
   /** PAT label when authenticated by Bearer token (agent attribution), else null. */
   tokenLabel: string | null;
   tokenId: string | null;
@@ -58,6 +64,8 @@ export type AppVariables = {
   sessionIat?: number | null;
   /** A Google session's forced re-authentication time (ms, P3 T18); null otherwise. */
   sessionAuthAt?: number | null;
+  /** A link-only cookie session's provider generation (SessionPayload.g); null otherwise. */
+  sessionGeneration?: string | null;
   /** A cookie session's verified Google token hd (SessionPayload.h): the proof of a domain, never access; null otherwise (#2520). */
   sessionHd?: string | null;
   /** The user's session_epoch, read with the user row (content-url binds it, P3 T11); null when anonymous. */
@@ -247,6 +255,18 @@ export function sessionStillValid(
  * `X-OA-Embed: 1` or `?embed=1` (isEmbedRequest) forces anonymous.
  */
 /** A guest while the guest cap is on, however they authenticated (session or PAT). */
+/** The request's user, and the page-reads caller minted for it (the only place one is minted for REST). */
+function setUser(c: Context<AppEnv>, user: Member | null): void {
+  c.set("user", user);
+  c.set("caller", mintRequestCaller(callerOf(user)));
+}
+
+const ANONYMOUS = mintRequestCaller({ kind: "anonymous" });
+
+/** This request's caller for the page-reads module; signed out before the session is read. */
+export const requestCaller = (c: Context<AppEnv>): RequestCaller =>
+  c.var.caller ?? ANONYMOUS;
+
 export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   await resolveSession(c);
   await next();
@@ -256,13 +276,14 @@ export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
 export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   if (c.get("sessionResolved")) return;
   c.set("sessionResolved", true);
-  c.set("user", null);
+  setUser(c, null);
   c.set("tokenLabel", null);
   c.set("tokenId", null);
   c.set("authMethod", null);
   c.set("sessionExp", null);
   c.set("sessionIat", null);
   c.set("sessionAuthAt", null);
+  c.set("sessionGeneration", null);
   c.set("sessionHd", null);
   c.set("sessionEpoch", null);
   // Embed mode: anonymous regardless of cookie or Bearer (a downgrade only).
@@ -281,7 +302,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     // /mcp. Only restricted: a guest's PAT keeps today's capped, read-only
     // REST access (#609 is a post-M1 product call).
     if (pat && row && capOfCaller(callerOf(row.user)) !== "restricted") {
-      c.set("user", row.user);
+      setUser(c, row.user);
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
       c.set("authMethod", "pat");
@@ -312,8 +333,8 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       // A row's code session (m) passed sessionStillValid: the owner, admin
       // or member, uncapped, as a domain member's code session is.
       if (s.p === "code" && s.t === undefined && s.m !== 1)
-        c.set(
-          "user",
+        setUser(
+          c,
           withCap(
             row.user,
             capOfCaller(callerOf(row.user)) === "restricted"
@@ -321,12 +342,13 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
               : "guest",
           ),
         );
-      else c.set("user", row.user);
+      else setUser(c, row.user);
       c.set("authMethod", s.p);
       setCred({ kind: "session", id: sessionCredId(s) });
       c.set("sessionExp", s.exp);
       c.set("sessionIat", s.iat);
       c.set("sessionAuthAt", s.a ?? null);
+      c.set("sessionGeneration", s.g ?? null);
       c.set("sessionHd", s.h ?? null);
       c.set("sessionEpoch", row.sessionEpoch);
     }
@@ -489,12 +511,13 @@ async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
 }
 
 function setCookieUser(c: Context<AppEnv>, s: Session, row: UserWithEpoch) {
-  c.set("user", row.user);
+  setUser(c, row.user);
   c.set("authMethod", s.p);
   setCred({ kind: "session", id: sessionCredId(s) });
   c.set("sessionExp", s.exp);
   c.set("sessionIat", s.iat);
   c.set("sessionAuthAt", s.a ?? null);
+  c.set("sessionGeneration", s.g ?? null);
   c.set("sessionHd", s.h ?? null);
   c.set("sessionEpoch", row.sessionEpoch);
 }
@@ -509,6 +532,8 @@ export const CSRF_HEADER = "X-OA-Request";
  */
 const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/me$/],
+  // #3087 slice 7: removing one's own sign-in method (guests and capped callers keep managing their own account).
+  ["DELETE", /^\/api\/v1\/me\/sign-in-methods\/[^/]+$/],
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/data\/[^/]+\/query$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],
@@ -542,6 +567,20 @@ const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/artifacts\/[^/]+$/],
 ];
 
+/**
+ * #1499: make, rename, trash and restore of a folder are the owner's own page
+ * edits in My Artifacts, so a plan lock leaves them (the share-row contract,
+ * "Who can do what with folders"). Only the plan cap, and not under a
+ * suspension. The route is the same for every caller: the service decides
+ * personal versus shared (a shared space stays refused under the cap), so
+ * REST, PAT and MCP answer alike.
+ */
+const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
+  ["POST", /^\/api\/v1\/folders$/],
+  ["PATCH", /^\/api\/v1\/folders\/[^/]+$/],
+  ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore)$/],
+];
+
 /** The billing routes a plan-capped owner or admin may still POST. */
 const BILLING_POSTS: ReadonlySet<string> = new Set([
   R.billingCheckout,
@@ -564,6 +603,14 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
     m !== "GET" && m !== "HEAD" ? capOfCaller(callerOf(c.var.user)) : null;
   if (cap) {
     const path = c.req.path;
+    if (
+      cap === "guest" &&
+      (m === "PATCH" || m === "DELETE") &&
+      /^\/api\/v1\/artifacts\/[^/]+\/comments\/[^/]+\/comments\/[^/]+$/.test(
+        path,
+      )
+    )
+      return next();
     if (CAPPED_ALLOWED.some(([am, re]) => am === m && re.test(path)))
       return next();
     // Not under a suspension (an operator's stop, not a payment state), where
@@ -576,6 +623,12 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
           re.test(path) &&
           (m === "DELETE" || !suspendedMember(c.var.user)),
       )
+    )
+      return next();
+    if (
+      cap === "plan" &&
+      !suspendedMember(c.var.user) &&
+      PLAN_CAP_FOLDERS.some(([am, re]) => am === m && re.test(path))
     )
       return next();
     // Hosted billing's plan cap: the owner and admins can still pay

@@ -183,13 +183,12 @@ async function fenceCaps(d: Daemon): Promise<void> {
 
 describe("bus /clear continuity for role holders (#3424)", () => {
   it.each([
-    { away: false, global: false, assignedRole: false },
-    { away: true, global: false, assignedRole: false },
-    { away: false, global: false, assignedRole: true },
-    { away: false, global: true, assignedRole: true },
+    { away: false, global: false },
+    { away: true, global: false },
+    { away: false, global: true },
   ])(
-    "same-machine /clear (away: $away, global: $global, assignedRole: $assignedRole) keeps row, role, name, mail, and notices with no -2 or handover card",
-    async ({ away, global, assignedRole }) => {
+    "same-machine /clear (away: $away, global: $global) keeps row, role, name, mail, and notices with no -2 or handover card",
+    async ({ away, global }) => {
       await setClock(base());
       const n = ns("clr");
       const m = await machine("Laptop");
@@ -204,10 +203,9 @@ describe("bus /clear continuity for role holders (#3424)", () => {
       const hub = await hubOf();
       const priorId = await agentIdOf(oldRef);
 
-      const roleName = assignedRole ? uniq("Manager") : name;
-      if (assignedRole) {
-        expect((await hub.putRole(n, roleName, priorId)).ok).toBe(true);
-      }
+      // #3933: a chosen session name makes no role; assign one explicitly.
+      const roleName = uniq("Manager");
+      expect((await hub.putRole(n, roleName, priorId)).ok).toBe(true);
       expect(await roleOf(n, roleName)).toEqual([{ ref: oldRef }]);
 
       if (away) await close(d, oldRef);
@@ -330,10 +328,8 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     const ok = await waitFor(d2, "agent_ok");
     expect(ok.bus_name).toBe(`${name}-2`);
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
-    expect(await asks(attackerRef)).toEqual([
-      { name, action: "repoint", credential: null },
-    ]);
+    expect(await roleOf(n, name)).toEqual([]);
+    expect(await asks(attackerRef)).toEqual([]);
 
     d1.close();
     d2.close();
@@ -353,10 +349,8 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     const otherRef = uniq("other");
     expect(await reg(d, otherRef, name, n)).toBe(`${name}-2`);
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
-    expect(await asks(otherRef)).toEqual([
-      { name, action: "repoint", credential: null },
-    ]);
+    expect(await roleOf(n, name)).toEqual([]);
+    expect(await asks(otherRef)).toEqual([]);
 
     d.close();
   });
@@ -385,7 +379,7 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     } as ClientFrame);
     await waitFor(d, "agent_ok");
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
+    expect(await roleOf(n, name)).toEqual([]);
 
     // 2. Different harness kind (codex claiming to replace claude-code)
     const codexRef = uniq("codex");
@@ -397,10 +391,8 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     const codexOk = await waitFor(d, "agent_ok");
     expect(codexOk.bus_name).toMatch(new RegExp(`^${name}-\\d+$`));
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
-    expect(await asks(codexRef)).toEqual([
-      { name, action: "repoint", credential: null },
-    ]);
+    expect(await roleOf(n, name)).toEqual([]);
+    expect(await asks(codexRef)).toEqual([]);
 
     // 3. Different namespace
     const otherNsRef = uniq("ns");
@@ -410,7 +402,7 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     } as ClientFrame);
     await waitFor(d, "agent_ok");
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
+    expect(await roleOf(n, name)).toEqual([]);
 
     // 4. Different person-chosen name (e.g. agy switching to another pre-named conversation)
     const otherChosen = uniq("OtherRole");
@@ -422,8 +414,8 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     const switchOk = await waitFor(d, "agent_ok");
     expect(switchOk.bus_name).toBe(otherChosen);
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
-    expect(await roleOf(n, otherChosen)).toEqual([{ ref: otherChosenRef }]);
+    expect(await roleOf(n, name)).toEqual([]);
+    expect(await roleOf(n, otherChosen)).toEqual([]);
 
     d.close();
   });
@@ -447,12 +439,10 @@ describe("bus /clear continuity for role holders (#3424)", () => {
       ...up(id("u"), afterGone, goneName, n),
       replaces: goneRef,
     } as ClientFrame);
-    expect((await waitFor(d, "agent_ok")).bus_name).toBe(`${goneName}-2`);
-    expect(await agentIdOf(goneRef)).toBe(goneId);
-    expect(await roleOf(n, goneName)).toEqual([{ ref: goneRef }]);
-    expect(await asks(afterGone)).toEqual([
-      { name: goneName, action: "repoint", credential: null },
-    ]);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(goneName);
+    expect(await agentIdOf(goneRef)).toBe("");
+    expect(await roleOf(n, goneName)).toEqual([]);
+    expect(await asks(afterGone)).toEqual([]);
 
     // Case 2: away reservation expired (> MAILBOX_RETAIN_MS)
     const expName = uniq("ExpLead");
@@ -467,12 +457,10 @@ describe("bus /clear continuity for role holders (#3424)", () => {
       ...up(id("u"), afterExp, expName, n),
       replaces: expRef,
     } as ClientFrame);
-    expect((await waitFor(d, "agent_ok")).bus_name).toBe(`${expName}-2`);
-    expect(await agentIdOf(expRef)).toBe(expId);
-    expect(await roleOf(n, expName)).toEqual([{ ref: expRef }]);
-    expect(await asks(afterExp)).toEqual([
-      { name: expName, action: "repoint", credential: null },
-    ]);
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(expName);
+    expect(await agentIdOf(expRef)).toBe("");
+    expect(await roleOf(n, expName)).toEqual([]);
+    expect(await asks(afterExp)).toEqual([]);
 
     d.close();
   });
@@ -502,15 +490,13 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     } as ClientFrame);
     expect((await waitFor(d2, "agent_ok")).bus_name).toBe(`${name}-2`);
     expect(await agentIdOf(holderRef)).toBe(priorId);
-    expect(await roleOf(n, name)).toEqual([{ ref: holderRef }]);
-    expect(await asks(freshRef)).toEqual([
-      { name, action: "repoint", credential: null },
-    ]);
+    expect(await roleOf(n, name)).toEqual([]);
+    expect(await asks(freshRef)).toEqual([]);
 
     d2.close();
   });
 
-  it("antigravity replaces never transfers a role or pending mail and preserves #3132 consent", async () => {
+  it("antigravity replaces transfers a roleless session's row and mail, and preserves #3132 consent for an explicit role", async () => {
     await setClock(base());
     const n = ns("clr");
     const m = await machine("Laptop");
@@ -520,74 +506,35 @@ describe("bus /clear continuity for role holders (#3424)", () => {
     const peer = uniq("peer");
     expect(await reg(peerSock, peer, uniq("Peer"), n)).toBeTruthy();
 
-    // Case 1: Antigravity conversation with a person-chosen name-role.
+    // Case 1: a roleless Antigravity conversation (chosen name, no role).
     const leadName = uniq("AgyLead");
     const leadRef = uniq("agy-a");
     expect(await reg(d, leadRef, leadName, n, { kind: "antigravity" })).toBe(
       leadName,
     );
-    const leadId = await agentIdOf(leadRef);
-
-    // Queue mail while away so we also verify pending mail stays on the holder.
     await close(d, leadRef);
     const mailBody = `for-agy-lead-${id("m")}`;
     await sendMail(peerSock, peer, leadName, mailBody);
 
-    // Subcase 1a: another Antigravity conversation with the SAME chosen name sends replaces.
+    // Same-name antigravity replaces transfers the row and its queued mail
+    // (there is no role to protect).
     const sameNameRef = uniq("agy-same");
     d.send({
       ...up(id("u"), sameNameRef, leadName, n),
       kind: "antigravity",
       replaces: leadRef,
     } as ClientFrame);
-    expect((await waitFor(d, "agent_ok")).bus_name).toBe(`${leadName}-2`);
-    expect(await agentIdOf(leadRef)).toBe(leadId);
-    expect(await roleOf(n, leadName)).toEqual([{ ref: leadRef }]);
-    expect(await asks(sameNameRef)).toEqual([
-      { name: leadName, action: "repoint", credential: null },
-    ]);
-    await fenceCaps(d);
-    expect(
-      framesSeen(d).some(
-        (f) =>
-          f.type === "deliver" &&
-          f.to_ref === sameNameRef &&
-          f.body === mailBody,
-      ),
-    ).toBe(false);
-
-    // Subcase 1b: an unnamed Antigravity conversation sends replaces for the holder.
-    const unnamedRef = uniq("agy-unnamed");
-    d.send({
-      ...plainUp(id("u"), unnamedRef, "agy", n),
-      kind: "antigravity",
-      replaces: leadRef,
-    } as ClientFrame);
-    const unnamedOk = await waitFor(d, "agent_ok");
-    expect(unnamedOk.bus_name).not.toBe(leadName);
-    expect(await agentIdOf(leadRef)).toBe(leadId);
-    expect(await roleOf(n, leadName)).toEqual([{ ref: leadRef }]);
-    await fenceCaps(d);
-    expect(
-      framesSeen(d).some(
-        (f) =>
-          f.type === "deliver" &&
-          f.to_ref === unnamedRef &&
-          f.body === mailBody,
-      ),
-    ).toBe(false);
-
-    // Reopening the original Antigravity holder still flushes its preserved mail.
-    expect(await reg(d, leadRef, leadName, n, { kind: "antigravity" })).toBe(
-      leadName,
-    );
+    expect((await waitFor(d, "agent_ok")).bus_name).toBe(leadName);
+    expect(await agentIdOf(leadRef)).toBe("");
+    expect(await roleOf(n, leadName)).toEqual([]);
+    expect(await asks(sameNameRef)).toEqual([]);
     await eventually(() => {
-      expect(deliversTo(d, leadRef).some((f) => f.body === mailBody)).toBe(
+      expect(deliversTo(d, sameNameRef).some((f) => f.body === mailBody)).toBe(
         true,
       );
     });
 
-    // Case 2: Antigravity conversation with a manually assigned role (`putRole`).
+    // Case 2: an explicit role is still protected from antigravity replaces.
     const opsRef = uniq("agy-ops");
     d.send({
       ...plainUp(id("u"), opsRef, "agy", n),
@@ -685,7 +632,7 @@ describe("bus /clear continuity for role holders (#3424)", () => {
       expect(ok.bus_name).toBe(roleName);
       expect(await agentIdOf(clearedRef)).toBe(holderId);
       expect(await agentIdOf(holderRef)).toBe("");
-      expect(await roleOf(n, roleName)).toEqual([{ ref: clearedRef }]);
+      expect(await roleOf(n, roleName)).toEqual([]);
       expect(await liveOnMachine()).toBe(LIMITS.maxAgentsPerMachine);
 
       // 4. Away-to-live replacement STILL needs capacity: close ONLY the holder
@@ -732,7 +679,7 @@ describe("bus /clear continuity for role holders (#3424)", () => {
       // Away row must remain intact and unmutated on refusal.
       expect(await agentIdOf(clearedRef)).toBe(holderId);
       expect(await agentIdOf(awayClearRef)).toBe("");
-      expect(await roleOf(n, roleName)).toEqual([{ ref: clearedRef }]);
+      expect(await roleOf(n, roleName)).toEqual([]);
     } finally {
       await inHub((_, s) => {
         s.storage.sql.exec(

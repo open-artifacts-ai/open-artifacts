@@ -7,6 +7,7 @@ import {
   type CommentThread,
   MENTIONS_MAX,
   type MentionCandidate,
+  type PageAgent,
   viewerPath,
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
@@ -46,7 +47,7 @@ import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
 import { useActionRowSlot } from "./actionRow";
 import {
   AskBlock,
-  AskFrom,
+  AskHeader,
   actor,
   asksForMe,
   atomicBackspace,
@@ -54,7 +55,6 @@ import {
   DeliveryFaces,
   type Extras,
   extrasBody,
-  MentionChips,
   MentionedText,
   MentionMenu,
   matchAgents,
@@ -63,10 +63,10 @@ import {
   newProblems,
   nextAskFor,
   removeMention,
-  showsAskBody,
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
+import { ChatPanel } from "./ChatPanel";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   focusRow,
@@ -87,9 +87,12 @@ import {
 import { MentionMirror } from "./MentionMirror";
 import { pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
-import { NotifyChip, usePageAgentChip } from "./notifyChip";
+import { usePageAgentChip } from "./notifyChip";
+import { type NotifyRecipient, WhoIsNotified } from "./notifyMenu";
+import { PersonCard } from "./PersonCard";
 import {
   isPersonKey,
+  isRoleKey,
   mentionsWithPeople,
   peopleIds,
   personAsAgent,
@@ -108,7 +111,8 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
-import { ThreadAgents } from "./threadAgents";
+import { signInHref } from "./signInHref";
+import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
 import {
@@ -234,9 +238,7 @@ function SignInLink({ box = false }: { box?: boolean }) {
           ? `${TXT} flex min-h-9 w-full items-center justify-center rounded-md border border-[var(--oa-border)] px-3 text-[var(--oa-accent-fg)] underline focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]`
           : `${TXT} text-[var(--oa-accent-fg)] underline`
       }
-      href={`/sign-in?next=${encodeURIComponent(
-        `${window.location.pathname}${window.location.search}`,
-      )}`}
+      href={signInHref()}
       target={isEmbed() ? "_blank" : undefined}
       rel="noopener noreferrer"
     >
@@ -261,7 +263,9 @@ function SendHint({ id }: { id?: string }) {
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   return (
-    <span id={id} data-send-hint="" className={`${TXT} ${MUTED}`}>
+    // #3942: read by screen readers only; it must take no horizontal space
+    // in the action row or the bar wraps onto a second line.
+    <span id={id} data-send-hint="" className="sr-only">
       {mac ? "⌘ Enter" : "Ctrl Enter"} to send
     </span>
   );
@@ -470,8 +474,31 @@ function threadHasOtherPeople(t: CommentThread): boolean {
   );
 }
 
+/** #3939: the page agent as one who-is-notified recipient. */
+const pageAgentRecipient = (a: PageAgent): NotifyRecipient => ({
+  key: a.key,
+  name: a.name,
+  sub: "page agent",
+  kind: "agent",
+  a: {
+    kind: "agent",
+    name: a.name,
+    for: a.for,
+    linked: a.linked,
+    product: a.product,
+    appKind: a.appKind,
+    animal: a.animal,
+    me: a.me,
+  },
+  canTick: true,
+});
+
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
-function Composer({
+function Composer(props: React.ComponentProps<typeof CommentComposer>) {
+  return <CommentComposer {...props} />;
+}
+
+function CommentComposer({
   placeholder,
   mentionPlaceholder,
   label,
@@ -490,7 +517,6 @@ function Composer({
   mentionable = false,
   actions = ACTIONS,
   float = false,
-  buttonsRight = false,
   lead,
   card = false,
   flat = false,
@@ -502,7 +528,17 @@ function Composer({
   collapse = false,
   pictures = false,
   mentionThreadId,
+  notifyBase,
+  pageAgentKey,
 }: {
+  /** #3939: the key of the page agent in `notifyBase`, hidden from the dropdown when it won't be added (a picture-only note, or an agent @mention). */
+  pageAgentKey?: string;
+  /** #3939: the base recipients shown in the who-is-notified dropdown (page agent, or thread followers), with their unticked keys and a toggle. */
+  notifyBase?: {
+    recipients: readonly NotifyRecipient[];
+    excluded: ReadonlySet<string>;
+    onToggle: (key: string) => void;
+  };
   /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
   mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
@@ -535,8 +571,6 @@ function Composer({
   actions?: string;
   /** Let the sheet's outlet take the row while it is short (#1711). */
   float?: boolean;
-  /** The new-comment layout: Cancel and the accent submit at the right. */
-  buttonsRight?: boolean;
   /**
    * Shown at the left of the button row (a guest's Sign in link). A function
    * is told whether an agent is @mentioned in the box (people don't count).
@@ -724,15 +758,109 @@ function Composer({
   );
   const unreadableNonInvited = unreadablePicked.filter((p) => !p.invited);
   const atCap = mentionedNow.length >= MENTIONS_MAX;
+  // #3939: the @mentioned people and agents, as who-is-notified recipients.
+  const [mentionExcluded, setMentionExcluded] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const mentionRecipients: NotifyRecipient[] = (() => {
+    const out: NotifyRecipient[] = [];
+    for (const k of mentionedNow) {
+      const agent = pool.find((a) => a.key === k);
+      const person = picked.find((p) => personAsAgent(p).key === k);
+      if (person) {
+        const entry = personAsAgent(person);
+        // #3942: an invited member who can read the page is ticked and enabled
+        // ("by email, not signed in"); only `canRead === false` is untickable.
+        const canTick = person.canRead !== false;
+        out.push({
+          key: k,
+          name: `@${entry.name}`,
+          sub: person.invited
+            ? "by email, not signed in"
+            : person.canRead === false
+              ? "can't see this page"
+              : "mentioned",
+          kind: "person",
+          a: {
+            kind: "user",
+            name: person.name,
+            me: person.me,
+            ...(person.invited ? { invited: true as const } : {}),
+          },
+          canTick,
+        });
+      } else if (agent) {
+        const away = agent.state === "away";
+        out.push({
+          key: k,
+          name: agent.name,
+          sub: away ? "away, gets it later" : "mentioned",
+          kind: "agent",
+          a: {
+            kind: "agent",
+            name: agent.name,
+            for: agent.owner ?? undefined,
+            linked: agent.linked,
+            product: agent.product,
+            appKind: agent.appKind,
+            animal: agent.animal,
+            me: false,
+          },
+          canTick: true,
+          away,
+        });
+      }
+    }
+    return out;
+  })();
+  // Unticking keeps a mention in the list; leaving the text drops it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mentionedNow is derived from text and pool
+  const mentionExcludedActive = useMemo(
+    () => new Set([...mentionExcluded].filter((k) => mentionedNow.includes(k))),
+    [mentionExcluded, text],
+  );
+  const baseRecipients = (notifyBase?.recipients ?? []).filter((r) => {
+    if (r.key !== pageAgentKey) return true;
+    // The server adds the page agent only when there are words and no agent
+    // @mention, so the dropdown omits it for a picture-only note or an agent mention.
+    const picturesOnly = attach && pics.items.length > 0 && text.trim() === "";
+    const agentMentionedNow = mentionedNow.some((k) => !isPersonKey(k));
+    return !picturesOnly && !agentMentionedNow;
+  });
+  const notifyRecipients: NotifyRecipient[] = [
+    ...baseRecipients,
+    ...mentionRecipients.filter(
+      (m) => !baseRecipients.some((b) => b.key === m.key),
+    ),
+  ];
+  const notifyExcluded: ReadonlySet<string> = new Set([
+    ...(notifyBase?.excluded ?? []),
+    ...mentionExcludedActive,
+  ]);
+  const toggleNotify = (key: string) => {
+    if (notifyBase && baseRecipients.some((r) => r.key === key)) {
+      notifyBase.onToggle(key);
+      return;
+    }
+    setMentionExcluded((cur) => {
+      const next = new Set(cur);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const found = (() => {
     if (query === null || menuOff) return null;
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
+    const agentMatches = matchAgents(pickerAgents, query) ?? [];
     const list = [
-      ...(matchAgents(pickerAgents, query) ?? []),
       ...candidates
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
+      // #3933: Roles first (live / away / vacant), then sessions without a role.
+      ...agentMatches.filter((a) => isRoleKey(a.key)),
+      ...agentMatches.filter((a) => !isRoleKey(a.key)),
     ];
     if (list.length > 0) return list;
     // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
@@ -905,7 +1033,9 @@ function Composer({
         list === agents
           ? pool
           : [...(list ?? []), ...picked.map(personAsAgent)];
-      const keys = mentionedKeys(body, sendPool);
+      const keys = mentionedKeys(body, sendPool).filter(
+        (k) => !mentionExcluded.has(k),
+      );
       if (keys.length > MENTIONS_MAX) throw new TooManyMentions();
       const mentions = keys
         .filter((k) => !isPersonKey(k))
@@ -931,6 +1061,8 @@ function Composer({
             ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
+          // #3942: a fresh comment starts with no one unticked.
+          setMentionExcluded(new Set());
         } catch (e) {
           // Never lose typed text: it goes back in front of anything typed since.
           if (mounted.current) {
@@ -949,6 +1081,8 @@ function Composer({
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText((cur) => (cur === rawAtSubmit ? "" : cur));
+      // #3942: a fresh comment starts with no one unticked.
+      setMentionExcluded(new Set());
       setListFailed(false);
       if (withPictures) pics.take();
       if (!alwaysOpen) setOpen(false);
@@ -1007,6 +1141,7 @@ function Composer({
           : "flex flex-col gap-2"
       }
       ref={wrap}
+      data-oa-composer=""
       data-oa-composing={composing ? "" : undefined}
       data-collapsed={collapse ? (shut ? "" : undefined) : undefined}
       onDragEnter={
@@ -1063,7 +1198,7 @@ function Composer({
           maxLength={COMMENT_BODY_MAX}
           rows={1}
           data-oa-field=""
-          className={`${CTXT} ${FIELD} relative z-[1] bg-transparent`}
+          className={`${CTXT} ${FIELD} relative z-[1] bg-transparent${pool.length > 0 ? " text-transparent caret-[var(--oa-text)]" : ""}`}
           onPaste={
             attach
               ? (e) => {
@@ -1212,17 +1347,6 @@ function Composer({
           Remove one to add another.
         </p>
       )}
-      {pool.length > 0 && (
-        <MentionChips
-          text={text}
-          agents={pool}
-          onRemove={(a) => {
-            if (waitingSubmit) return;
-            setShareConfirm(false);
-            setText((t) => removeMention(t, a.name, pool));
-          }}
-        />
-      )}
       {heldOwners.length > 0 && (
         <p
           role="status"
@@ -1352,54 +1476,50 @@ function Composer({
           // Portaled into the sheet's outlet, the row keeps its layout and
           // drops its own surface: the outlet is the surface (#1711).
           const surface = slot ? "" : actions;
-          const row = buttonsRight ? (
-            <div
-              data-oa-actions=""
-              className={`flex flex-col gap-2 ${surface}`}
+          const leadEl =
+            typeof lead === "function"
+              ? lead({
+                  agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                  picturesOnly:
+                    text.trim() === "" && attach && pics.items.length > 0,
+                })
+              : lead;
+          const submitBtn = (
+            <Button
+              size="xs"
+              className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+              disabled={!canSend || busy || waitingSubmit}
+              onClick={() => void go()}
             >
-              <div className="flex flex-wrap items-center gap-2">
-                {attach && <AttachButton d={pics} />}
-                {typeof lead === "function"
-                  ? lead({
-                      agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
-                      picturesOnly:
-                        text.trim() === "" && attach && pics.items.length > 0,
-                    })
-                  : lead}
-                {attach && <UploadStatus d={pics} />}
-                {card && !(attach && pics.uploading > 0) && (
-                  <SendHint id={hintId} />
-                )}
-                <div className="ml-auto flex items-center gap-2">
-                  {extra}
-                  {cancelBtn}
-                  <Button
-                    size="xs"
-                    className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                    disabled={!canSend || busy || waitingSubmit}
-                    onClick={() => void go()}
-                  >
-                    {checking || waitingSubmit ? "Checking names…" : submit}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          ) : (
+              {checking || waitingSubmit ? "Checking names…" : submit}
+            </Button>
+          );
+          const notify = mentionOk && (
+            <WhoIsNotified
+              recipients={notifyRecipients}
+              excluded={notifyExcluded}
+              onToggle={toggleNotify}
+              onShare={api.canShare ? () => setShareConfirm(true) : undefined}
+            />
+          );
+          // #3942: one bar — [picture][trigger] on the left, then a spacer,
+          // then Resolve (replies only), Cancel and the primary submit last.
+          const row = (
             <div
               data-oa-actions=""
               className={`flex flex-wrap items-center gap-2 ${surface}`}
             >
               {attach && <AttachButton d={pics} />}
+              {notify}
+              {leadEl}
               {attach && <UploadStatus d={pics} />}
-              <Button
-                size="xs"
-                disabled={!canSend || busy || waitingSubmit}
-                onClick={() => void go()}
-              >
-                {checking || waitingSubmit ? "Checking names…" : submit}
-              </Button>
+              {card && !(attach && pics.uploading > 0) && (
+                <SendHint id={hintId} />
+              )}
+              <span className="min-w-0 flex-1" />
               {extra}
               {cancelBtn}
+              {submitBtn}
             </div>
           );
           return slot ? createPortal(row, slot) : row;
@@ -1489,17 +1609,31 @@ function Who({
   const isAgent = a.kind === "agent";
   return (
     <div className="flex min-w-0 items-start gap-2">
-      <AuthorFace a={a} />
+      <PersonCard
+        a={a}
+        trigger={(open, props) => (
+          <span {...props} className="inline-block">
+            <AuthorFace a={a} />
+          </span>
+        )}
+      />
       <div className="flex min-w-0 flex-col self-center">
         <p className={`m-0 flex min-w-0 items-baseline gap-x-1 ${CTXT}`}>
-          <b
-            data-author-name=""
-            className="min-w-0 truncate"
-            title={hideTime ? `${a.name}, ${exactDate(at)}` : a.name}
-          >
-            {a.name}
-            {a.handle && ` @${a.handle}`}
-          </b>
+          <PersonCard
+            a={a}
+            trigger={(open, props) => (
+              <button
+                type="button"
+                data-author-name=""
+                aria-expanded={open}
+                className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left font-[inherit] font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]"
+                title={hideTime ? `${a.name}, ${exactDate(at)}` : a.name}
+                {...props}
+              >
+                {a.name}
+              </button>
+            )}
+          />
           {isAgent && (
             <span
               data-agent-tag=""
@@ -1559,7 +1693,8 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
-  const del = useDeleteComment(api.artifactId, api.guest);
+  const guestShare = api.outsider && !api.guest;
+  const del = useDeleteComment(api.artifactId, api.guest, guestShare);
   const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
@@ -1567,6 +1702,8 @@ function CommentRow({
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
   const marks = !api.guest && !api.capped && c.author.kind !== "agent";
   const problems = allProblems.get(c.id);
+  // #3939: a comment that mentions the viewer gets the yellow row.
+  const mentionsMe = mentionsWithPeople(c).some((m) => m.person?.me === true);
   // The mentions (each with its delivery) and the thread agents told by a reply, together.
   const mentioned = (c.mentions ?? []).filter(
     (m): m is typeof m & { delivery: NonNullable<typeof m.delivery> } =>
@@ -1577,15 +1714,18 @@ function CommentRow({
     marks && (mentioned.length > 0 || told.length > 0),
   );
   const roving = useRoving<HTMLParagraphElement>();
-  // #2486: in the compact panel an open ask's own line is the header ("X asks
-  // you · yesterday", with the face and an agent's identity line) and its text
-  // takes the full width; replies and a closed ask keep the usual header.
-  const askHead =
-    useContext(Compact) && root && !!c.ask && !c.ask.closed && mode !== "edit";
+  const askHead = !!c.ask && mode !== "edit";
   return (
     <li
-      className={`flex flex-col gap-1 transition-opacity${isSending(c.id) ? " opacity-60" : ""}`}
+      className={`flex flex-col gap-1 transition-opacity${
+        isSending(c.id) ? " opacity-60" : ""
+      }${
+        mentionsMe
+          ? " -mx-2 rounded-md bg-[var(--oa-highlight)] px-2 py-1.5 shadow-[inset_3px_0_0_var(--oa-highlight-bar)]"
+          : ""
+      }`}
       data-comment={c.id}
+      data-mentions-me={mentionsMe ? "" : undefined}
       data-sending={isSending(c.id) ? "" : undefined}
       aria-busy={isSending(c.id) || undefined}
       data-live={api.live.tint.has(c.id) ? "" : undefined}
@@ -1596,14 +1736,7 @@ function CommentRow({
         className="flex items-start justify-between gap-2"
       >
         {askHead ? (
-          <div className="flex min-w-0 items-start gap-2" data-ask-head="">
-            <AuthorFace a={c.author} />
-            <div className="flex min-w-0 flex-col self-center">
-              <AskFrom c={c} when className="m-0 min-w-0" />
-              {/* #1789/#1822: "not linked" and "for <person>" stay with the ask. */}
-              <AuthorSub a={c.author} askedBy={c.askedBy?.name} />
-            </div>
-          </div>
+          <AskHeader c={c} />
         ) : (
           <Who
             a={c.author}
@@ -1678,7 +1811,9 @@ function CommentRow({
           >
             <p className={TXT}>
               {root
-                ? "Delete this thread? Its replies go too."
+                ? guestShare
+                  ? "Delete this comment?"
+                  : "Delete this thread? Its replies go too."
                 : "Delete this reply?"}
             </p>
             {delError != null && (
@@ -1695,7 +1830,7 @@ function CommentRow({
                   setDelError(null);
                   del.mutate(
                     { thread: thread.id, comment: c.id },
-                    { onError: setDelError },
+                    { onError: setDelError, onSuccess: () => setMode("view") },
                   );
                 }}
               >
@@ -1746,25 +1881,19 @@ function CommentRow({
               if (to) api.reveal(to.id);
             }}
             guest={api.guest}
-            from={!askHead}
-            boxed={!askHead}
+            from={false}
+            boxed={false}
             body={
-              showsAskBody(c.body, c.ask.question) ? (
-                <div
-                  className={`break-words ${CTXT}`}
-                  data-ask-body=""
-                  {...roving}
-                >
-                  <MentionedText
-                    body={c.body}
-                    mentions={mentionsWithPeople(c)}
-                    requestFacts={c.requestFacts}
-                    guest={api.guest}
-                    marks={marks}
-                    createdAt={c.createdAt}
-                  />
-                </div>
-              ) : undefined
+              <div className={`break-words ${CTXT}`} {...roving}>
+                <MentionedText
+                  body={c.body}
+                  mentions={mentionsWithPeople(c)}
+                  requestFacts={c.requestFacts}
+                  guest={api.guest}
+                  marks={marks}
+                  createdAt={c.createdAt}
+                />
+              </div>
             }
           />
         ) : (
@@ -1844,6 +1973,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
       </div>
     );
   }
+  if (a.kind === "element") return <QuoteBar>{a.label}</QuoteBar>;
   const where = a.block?.page
     ? `Page ${a.block.page}`
     : a.block?.line
@@ -1870,7 +2000,6 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
 function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
-  const compact = useContext(Compact);
   const reply = useReply(api.artifactId, api.guest);
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
@@ -1891,6 +2020,42 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const canAct = api.canComment && !isSending(t.id);
   const [first, ...rest] = t.comments;
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
+  // #3939: the thread's followers as who-is-notified recipients (the old
+  // "Notifying" row folded into the dropdown).
+  const rm = useAgentRemoval(t, api);
+  const notifyBase =
+    !api.guest && !api.capped
+      ? {
+          recipients: (t.agents ?? []).map<NotifyRecipient>((a) => ({
+            key: a.key,
+            name: a.name,
+            sub: "gets replies",
+            kind: "agent",
+            a: {
+              kind: "agent",
+              name: a.name,
+              for: a.for,
+              linked: a.linked,
+              product: a.product,
+              appKind: a.appKind,
+              animal: a.animal,
+              me: false,
+            },
+            canTick: true,
+          })),
+          excluded: new Set<string>(
+            (t.agents ?? [])
+              .filter((a) => a.removed === true || a.key === rm.gone?.key)
+              .map((a) => a.key),
+          ),
+          onToggle: (key: string) => {
+            const a = (t.agents ?? []).find((x) => x.key === key);
+            if (!a) return;
+            const removed = a.removed === true || a.key === rm.gone?.key;
+            rm.run(a, !removed);
+          },
+        }
+      : undefined;
   const expanded = isActive || rest.length === 0;
   // #2179: a folded thread keeps its first comment and its latest reply in
   // view, and nothing the reader saw folds away mid-visit: the latest reply on
@@ -1973,6 +2138,12 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
     if (!isActive) setReplyWanted(0);
   }, [isActive]);
   if (!first) return null;
+  const anchorLabel =
+    t.anchor.kind === "text"
+      ? t.anchor.exact
+      : t.anchor.kind === "element"
+        ? t.anchor.label
+        : "comment";
   const toggle = () => {
     setStatusErr(null);
     status.mutate(
@@ -1986,7 +2157,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
       data-thread={t.id}
       data-active={isActive ? "" : undefined}
       tabIndex={-1}
-      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring${compact ? " has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]" : ""}`}
+      className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]`}
     >
       <div className="flex flex-col gap-2">
         <div className="flex items-start gap-2">
@@ -1996,12 +2167,16 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `Show in page: ${t.anchor.kind === "text" ? t.anchor.exact : "comment"}`
+                : `Show in page: ${anchorLabel}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
           >
-            <Quote t={t} api={api} />
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <Quote t={t} api={api} />
+              </div>
+            </div>
           </button>
           <ThreadParticipants t={t} api={api} />
         </div>
@@ -2089,8 +2264,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
         {canAct && isActive ? (
           <>
             {api.guest && <GuestName api={api} />}
-            {!api.guest && !api.capped && <ThreadAgents t={t} api={api} />}
-            <Composer
+            <CommentComposer
               label="Reply"
               focusKey={replyWanted}
               actions={ACTIONS_PLAIN}
@@ -2099,6 +2273,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
               submit="Reply"
               mentionable
               mentionThreadId={threadHasOtherPeople(t) ? t.id : undefined}
+              notifyBase={notifyBase}
               pictures
               float
               instant
@@ -2131,9 +2306,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
         ) : (
           canAct && (
             // #2486: under a compact ask the row lines up with the ask's full-width text.
-            <div
-              className={`flex gap-2 ${compact && first.ask && !first.ask.closed ? "" : "pl-8"}`}
-            >
+            <div className={`flex gap-2 ${first.ask ? "" : "pl-8"}`}>
               <Button size="xs" variant="outline" onClick={replyHere}>
                 Reply
               </Button>
@@ -2222,6 +2395,17 @@ function NewThread({
   const draft = api.draft;
   if (!draft) return null;
   const guest = api.guest ? { guestName: api.guestName.trim() } : {};
+  const notifyBase = notify.agent
+    ? {
+        recipients: [pageAgentRecipient(notify.agent)],
+        excluded: new Set(notify.shown ? [] : [notify.agent.key]),
+        onToggle: (key: string) => {
+          if (key !== notify.agent?.key) return;
+          if (notify.shown) notify.remove();
+          else notify.reset();
+        },
+      }
+    : undefined;
   return (
     <div className="flex flex-col gap-2" data-oa-composing="">
       {api.older && (
@@ -2236,7 +2420,6 @@ function NewThread({
         mentionPlaceholder="Add a comment. Type @ to mention an agent or a person."
         submit="Comment"
         autoFocus
-        buttonsRight
         card
         flat={flat}
         actions={ACTIONS_PLAIN}
@@ -2249,13 +2432,9 @@ function NewThread({
           )
         }
         // The server adds the page agent only when no other agent is named.
-        lead={({ agentMentioned, picturesOnly }) =>
-          api.guest ? (
-            <SignInLink />
-          ) : notify.shown && !agentMentioned && !picturesOnly ? (
-            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
-          ) : undefined
-        }
+        lead={api.guest ? <SignInLink /> : undefined}
+        notifyBase={notifyBase}
+        pageAgentKey={notify.agent?.key}
         mentionable
         instant
         seed={api.draftSeed}
@@ -2273,7 +2452,7 @@ function NewThread({
           const done = create.mutateAsync({
             anchor:
               "pin" in draft
-                ? { kind: "pin", version: api.version, ...draft.pin }
+                ? { kind: "pin", ...draft.pin, version: api.version }
                 : { ...draft.anchor, kind: "text", version: api.version },
             body,
             ...extrasBody(x),
@@ -2346,6 +2525,17 @@ function NoteComposer({ api }: { api: CommentsApi }) {
   const compact = useContext(Compact);
   // #2610: the page's agent this thread will notify, removable.
   const notify = usePageAgentChip(api);
+  const notifyBase = notify.agent
+    ? {
+        recipients: [pageAgentRecipient(notify.agent)],
+        excluded: new Set(notify.shown ? [] : [notify.agent.key]),
+        onToggle: (key: string) => {
+          if (key !== notify.agent?.key) return;
+          if (notify.shown) notify.remove();
+          else notify.reset();
+        },
+      }
+    : undefined;
   return (
     <div className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
@@ -2354,19 +2544,14 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         placeholder="Comment on the whole page"
         mentionPlaceholder="Add a comment. Type @ to mention an agent or a person."
         submit="Comment"
-        buttonsRight
         card
         keepOnEsc
         pictures
         actions={ACTIONS_PLAIN}
         // The server adds the page agent only when no other agent is named.
-        lead={({ agentMentioned, picturesOnly }) =>
-          api.guest ? (
-            <SignInLink />
-          ) : notify.shown && !agentMentioned && !picturesOnly ? (
-            <NotifyChip agent={notify.shown} onRemove={notify.remove} />
-          ) : undefined
-        }
+        lead={api.guest ? <SignInLink /> : undefined}
+        notifyBase={notifyBase}
+        pageAgentKey={notify.agent?.key}
         mentionable
         instant
         collapse={compact}
@@ -2457,6 +2642,22 @@ export function CommentsBody({
   const draftOpen = api.draft != null && api.canComment;
   const box = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(box, api.live.arrived);
+  const tabsHeader = heading && (
+    <div
+      key="tabs"
+      data-comments-header=""
+      className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
+    >
+      <CommentsTabs api={api} />
+    </div>
+  );
+  if (api.view === "chat")
+    return (
+      <div className="flex min-w-0 flex-1 flex-col gap-4 p-4">
+        {tabsHeader}
+        <ChatPanel key={api.artifactId} comments={api} />
+      </div>
+    );
   return (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after
@@ -2480,14 +2681,7 @@ export function CommentsBody({
         {api.live.announce.text}
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
-      {heading && (
-        <div
-          data-comments-header=""
-          className="sticky top-0 z-20 -mx-4 -mt-4 flex items-baseline justify-between gap-2 border-b border-b-border bg-[var(--oa-bg)] px-4 pt-4"
-        >
-          <CommentsTabs api={api} />
-        </div>
-      )}
+      {tabsHeader}
       {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.

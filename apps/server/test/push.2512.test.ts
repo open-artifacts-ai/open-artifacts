@@ -10,6 +10,7 @@ import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   forgetCommentItems,
+  recordCommentItems,
   recordShareItem,
   refreshCommentItems,
   writeInboxItems,
@@ -1269,12 +1270,7 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
       [true, false],
       [true, false],
     ]);
-    // Even a member who has Updates saved on (an old row) sees it off, and a new device is not on for it.
-    await env.DB.prepare(
-      "update notification_prefs set updates_browser = 1 where user_id = ?",
-    )
-      .bind(u.userId)
-      .run();
+    // Updates read off, and a new device is not on for them.
     await subscribe(E, u.cookie, (await browser()).body);
     expect((await prefsOf(u.cookie)).updates.browser).toBe(false);
     expect((await subsOf(E, u.cookie)).every((i) => !i.updates)).toBe(true);
@@ -1346,12 +1342,6 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
       updates: { inApp: true, browser: true },
     });
     expect((await prefsOf(u.cookie)).updates.browser).toBe(false);
-    // An old stored value is no switch either.
-    await env.DB.prepare(
-      "update notification_prefs set updates_browser = 1 where user_id = ?",
-    )
-      .bind(u.userId)
-      .run();
     const { sent } = fakePush();
     // Writing an Update item for them: written and visible, nothing queued.
     const owner = await mk("upd-owner");
@@ -2399,6 +2389,45 @@ describe("a person's @-mention of the member (#2781)", () => {
     b: Awaited<ReturnType<typeof browser>>,
     n = 0,
   ) => JSON.parse(await decrypt((mineOf(sent, b)[n] as Sent).body, b));
+
+  it.each([true, false])(
+    "a personal mention with the recipient's author ref (agent=%s) delivers only for the agent",
+    async (byAgent) => {
+      const { E } = await world();
+      const { u, b } = await enroll(E);
+      const { sent } = fakePush();
+      const id = newId();
+      await recordCommentItems(E, {
+        artifactId: PUB,
+        threadId: id,
+        reply: false,
+        comment: {
+          id,
+          body: "Please take a look",
+          author: {
+            kind: "user",
+            ref: u.userId,
+            ...(byAgent
+              ? { agent: { name: "Builder", via: null } }
+              : { typed: true }),
+          },
+          createdAt: new Date(T0).toISOString(),
+          editedAt: null,
+          people: [u.userId],
+        },
+      });
+      const row = await E.DB.prepare(
+        "select key, level from inbox_items where user_id = ? and comment_id = ?",
+      )
+        .bind(u.userId, id)
+        .first();
+      expect(row).toEqual(
+        byAgent ? { key: `person:${id}`, level: "needs_you" } : null,
+      );
+      expect(mineOf(sent, b)).toHaveLength(byAgent ? 1 : 0);
+      expect(await pendingCount(u.userId)).toBe(0);
+    },
+  );
 
   it("writing the item queues a Needs-you push; the lock screen says only that someone mentioned you", async () => {
     const { E } = await world();

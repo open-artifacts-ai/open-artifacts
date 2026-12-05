@@ -77,6 +77,7 @@ export function devConfig(): Record<string, unknown> {
     ACCESS_TEAM_DOMAIN,
     ACCESS_CLIENT_ID: "e2e-client",
     CF_ACCOUNT_ID: "e2e-account",
+    RECALL_INDEX: "oa-e2e-recall",
   };
   const raw = readFileSync(join(SERVER, "wrangler.template.jsonc"), "utf8");
   const filled = raw.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
@@ -88,6 +89,9 @@ export function devConfig(): Record<string, unknown> {
   // Custom-domain routes would make wrangler dev rewrite the request host.
   delete cfg.routes;
   delete cfg.triggers;
+  // Workers AI and Vectorize have no local simulation: the suite runs keyword-only.
+  delete cfg.ai;
+  delete cfg.vectorize;
   cfg.main = join(SERVER, cfg.main);
   cfg.assets.directory = join(SERVER, cfg.assets.directory);
   for (const db of cfg.d1_databases)
@@ -106,11 +110,25 @@ export function devConfig(): Record<string, unknown> {
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
-    // The spaces suite (playwright.spaces.config.ts): a direct-sign-in install
-    // (only those report features in Me) with hosted features on.
-    ...(process.env.OA_E2E_FEATURES
-      ? { FEATURES: process.env.OA_E2E_FEATURES, AUTH_PROVIDERS: "email" }
-      : {}),
+    // Page chat is off by default on an install; the chat specs need it (#3910).
+    // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
+    // for a direct-sign-in install with hosted features on.
+    FLAG_OVERRIDES: [
+      typeof cfg.vars?.FLAG_OVERRIDES === "string"
+        ? cfg.vars.FLAG_OVERRIDES
+        : "",
+      process.env.OA_E2E_FLAG_OVERRIDES ?? "",
+    ]
+      .filter(Boolean)
+      .join(","),
+    FEATURES: [
+      typeof cfg.vars?.FEATURES === "string" ? cfg.vars.FEATURES : "",
+      process.env.OA_E2E_FEATURES ?? "",
+      "page_chat",
+    ]
+      .filter(Boolean)
+      .join(","),
+    ...(process.env.OA_E2E_FEATURES ? { AUTH_PROVIDERS: "email" } : {}),
     ACCESS_CLIENT_SECRET: secret(),
     // Random per run. globalSetup puts it in the env first, so a spec can mint
     // a signed link the way the server does (share-optout.spec.ts).

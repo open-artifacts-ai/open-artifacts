@@ -12,13 +12,13 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   writeFileSync(
     join(root, "wrangler.json"),
     JSON.stringify({
-      name: "slides-0066-rehearsal",
+      name: "slides-0075-rehearsal",
       compatibility_date: "2026-01-01",
       d1_databases: [
         {
           binding: "DB",
           database_name: "rehearsal",
-          database_id: "00000000-0000-0000-0000-000000000066",
+          database_id: "00000000-0000-0000-0000-000000000075",
         },
       ],
     }),
@@ -38,13 +38,13 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   };
   try {
     const names = readdirSync(migrations)
-      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0066_slides_format.sql")
+      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0075_slides_format.sql")
       .sort();
     for (const name of names.filter((n) => n.endsWith(".sql")))
       await apply(readFileSync(join(migrations, name), "utf8"));
     const seeds = [
       "insert into users (id,email,name,role,created_at) values ('owner','owner@example.test','Owner','member',1)",
-      "insert into notification_prefs (user_id,needs_you_browser,interrupt,paused_until,updated_at) values ('owner',1,'mentions',12345,1)",
+      "insert into notification_prefs (user_id,interrupt,paused_until,updated_at) values ('owner','mentions',12345,1)",
       ...["html", "markdown", "code", "pdf", "image"].flatMap((format, i) => [
         `insert into artifacts (rowid,id,owner_id,title,format,current_version,created_at,updated_at,comments,comment_access,archived,copied_from_id,doc) values (${50 * (i + 1)},'${format}','owner','Title','${format}',1,1,1,0,'signed-in',1,'source',${format === "markdown" ? 1 : 0})`,
         `insert into versions (rowid,artifact_id,version,entry,created_by,created_at,format,agent_identity,doc_save) values (${50 * (i + 1)},'${format}',1,'entry','owner',1,${format === "html" ? "null" : `'${format}'`},'{"namespace":"local"}','{"kind":"named"}')`,
@@ -60,6 +60,18 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       "insert into held_request_items (id,request_id,thread_id,comment_id,agent_key,way,created_at,expires_at) values ('held-item','held','thread','comment','agent','ask',1,100)",
       "insert into listed_deliveries (id,receiver_id,sender_id,artifact_id,comment_id,agent_key,created_at) values ('listed','owner','owner','html','comment','agent',1)",
     ];
+    seeds.push(
+      "update artifacts set chat=1, chat_agent='role:deck', chat_agent_name='Deck agent' where id='html'",
+      "insert into chat_messages (id,artifact_id,seq,author_kind,author_ref,author_name,text,data,in_reply_to,done,suggested_by_page,created_at,notice_outcome,read_at,delivered_at) values ('chat','html',1,'agent','agent','Agent','Kept chat','{\"keep\":true}','reply',1,1,1,'delivered',2,3)",
+      "insert into sites (host,artifact_id,mode,robots_index,created_by,created_at,updated_at) values ('deck.example.test','html','single',0,'owner',1,2)",
+      "insert into chat_pictures (id,artifact_id,user_id,type,r2_key,bytes,w,h,created_at) values ('picture','html','owner','image/png','kept',17,2,3,1)",
+      "insert into folders (id,space_id,name,depth,created_by,created_at,updated_at) values ('folder','owner','Kept folder',1,'owner',1,2)",
+      "insert into folder_paths (folder_id,ancestor_id,distance) values ('folder','folder',0)",
+      "update artifacts set folder_id='folder' where id='html'",
+      "insert into share_rows (id,resource_kind,resource_id,grantee_kind,grantee_id,role,created_by,created_at) values ('folder-share','folder','folder','email','reader@example.test','editor','owner',1)",
+      "insert into user_words (artifact_id,thread_id,comment_id,kind,user_id,at,text,guest_text,eligible,keywords,guest_keywords) values ('html','thread','comment','comment','owner','2026-12-05','Kept words','Public words',1,'[\"kept\"]','[\"public\"]')",
+      "insert into user_word_vectors (vector_id,artifact_id,comment_id,user_id,kind,at,model) values ('vector','html','comment','owner','comment','2026-12-05','test')",
+    );
     await db.batch(seeds.map((s) => db.prepare(s)));
     const tables = (
       await query(
@@ -95,7 +107,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     for (const table of ["artifacts", "versions"])
       for (const row of before[table] ?? []) row.slides = 0;
     await apply(
-      readFileSync(join(migrations, "0066_slides_format.sql"), "utf8"),
+      readFileSync(join(migrations, "0075_slides_format.sql"), "utf8"),
     );
     assert.deepEqual(await snapshot(), before);
     const afterSchema = await query(
@@ -142,7 +154,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       /CHECK constraint/,
     );
     await apply(
-      readFileSync(join(migrations, "0067_presenter_notes.sql"), "utf8"),
+      readFileSync(join(migrations, "0076_presenter_notes.sql"), "utf8"),
     );
     assert.deepEqual(
       await query(
@@ -200,7 +212,7 @@ it("applies the complete clean migration chain and rejects duplicate raw ALTERs"
           return c.name === "presenter_notes" && c.notnull === 0;
         }),
     );
-    for (const name of ["0066_slides_format.sql", "0067_presenter_notes.sql"])
+    for (const name of ["0075_slides_format.sql", "0076_presenter_notes.sql"])
       assert.throws(
         () => db.exec(readFileSync(join(migrations, name), "utf8")),
         /duplicate column name/,

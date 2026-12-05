@@ -84,6 +84,9 @@ const RPC_ALLOWLIST = [
   "awaitProofLink",
   // #3425: read-only; returns live connected agent ids/roles/names and working start times.
   "busyOf",
+  "chatBinding",
+  "chatTarget",
+  "clearedRolesAcknowledged",
   "closeAll",
   "codexCallCheck",
   "codexCallDecision",
@@ -97,6 +100,7 @@ const RPC_ALLOWLIST = [
   "deleteReach",
   "deleteRole",
   "deliverNotice",
+  "dismissClearedRole",
   "expireLinkProposalsOf",
   "expireRoleProposalsOf",
   // #3132: the holder hands its role on (only from MCP bus_role_propose by the linked holder).
@@ -104,10 +108,14 @@ const RPC_ALLOWLIST = [
   "identityOf",
   // #2552: a fieldless frame to one machine of the member; the named version changed.
   "installNow",
+  "linkReport",
+  "linkVerdict",
+  "listClearedRoles",
   "listLinks",
   "listReach",
   "listRoleProposals",
   "listRoles",
+  "nameReservations",
   "namesOf",
   "observeRelease",
   "ownerAwayChanged",
@@ -122,12 +130,14 @@ const RPC_ALLOWLIST = [
   "putLink",
   "putReach",
   "putRole",
+  "restoreClearedRole",
   "revokeMachine",
   // #3132: read-only; the live holder a moved role names, as an address.
   "roleHolderFor",
   // #3335: read-only; current role name and holder for role-keyed comment views.
   "rolesOf",
   "runVersionChanged",
+  "setClearedRolesAcknowledged",
   "settleRoleMoveAudits",
   "snapshot",
   "viewLinkProposal",

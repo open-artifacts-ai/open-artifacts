@@ -1,4 +1,5 @@
-import type { NoticeId } from "./hosted/core.js";
+import type { SignInMethodProvider } from "./hosted/auth.js";
+import type { IdentityProvider, NoticeId } from "./hosted/core.js";
 
 const A = "/api/v1/artifacts";
 // "." and ".." segments (even percent-encoded) are collapsed by URL parsers, so they cannot be
@@ -12,6 +13,11 @@ const seg = (s: string): string => {
 export const R = {
   /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. */
   me: "/api/v1/me",
+  /** GET -> SignInMethods (#3087 slice 7): the caller's linked identities plus "email" when eligible. Any signed-in user, guests included. */
+  meSignInMethods: "/api/v1/me/sign-in-methods",
+  /** DELETE -> SignInMethodRemoved (`{ signedOut }`) (#3087 slice 7): removes one linked identity for the caller (409 conflict `{ reason: "last_method" }` if no other way in remains; 404 for unknown/unlinked provider or non-interactive token). Audited auth.method_removed. */
+  meSignInMethod: (provider: SignInMethodProvider) =>
+    `/api/v1/me/sign-in-methods/${seg(provider)}`,
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
@@ -50,6 +56,16 @@ export const R = {
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
+  /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
+  folders: "/api/v1/folders",
+  /** GET -> FolderDetail (the folder, the caller's level, the visible breadcrumb); PATCH RenameFolderInput -> Folder. 404 when the caller has no level on it. */
+  folder: (id: string) => `/api/v1/folders/${seg(id)}`,
+  /** GET (FolderChildrenQuery) -> FolderChildren: direct children, folders then pages. */
+  folderChildren: (id: string) => `/api/v1/folders/${seg(id)}/children`,
+  /** POST -> 200 { pages }: trashes the folder and everything live in it, in one batch. Manager of a shared space, or the owner of My Artifacts. */
+  trashFolder: (id: string) => `/api/v1/folders/${seg(id)}/trash`,
+  /** POST -> Folder: brings back what that trash took, together. 409 parent_in_trash / folder_name_taken. */
+  restoreFolder: (id: string) => `/api/v1/folders/${seg(id)}/restore`,
   /**
    * GET TrashQuery (?spaceId=&cursor=&limit=) -> Page<TrashItem>, newest
    * deletedAt first. The caller's personal trash plus, with spaces on, the
@@ -139,6 +155,7 @@ export const R = {
    * (LIMITS.indexTextBytes). Slides index the current version's slides.json.
    */
   search: "/api/v1/search",
+  searchOwners: "/api/v1/search/owners",
   /** GET -> Member[]; POST MemberInvite -> Member. Uncapped org owner or admin only (anyone else 404); space managers use spaceCandidates. */
   members: "/api/v1/members",
   /** GET ?email= -> InviteReach (#2520): the ways in for one address, for the invite box. Owner or admin. */
@@ -197,6 +214,15 @@ export const R = {
    * Send BUS_MACHINES_PAUSED_HEADER: 1 (#2552) to also receive `updatesPaused`;
    * without it the answer is exactly `{ machines }`.
    */
+  /**
+   * GET -> Site[] (#3313): the hostnames this install serves as sites, their
+   * artifact and mode. PUT SitePutSchema on R.site(host) -> Site; DELETE -> 204.
+   * Org owner/admin only (an org policy, `sites.manage`); a write needs an
+   * interactive cookie session, never a PAT. Audited site.upsert / site.delete.
+   */
+  sites: "/api/v1/sites",
+  /** PUT SitePutSchema { artifactId, mode } -> Site; DELETE -> 204, idempotent. */
+  site: (host: string) => `/api/v1/sites/${seg(host)}`,
   busMachines: "/api/v1/bus/machines",
   busPing: "/api/v1/bus/ping",
   /**
@@ -261,6 +287,12 @@ export const R = {
    * 404), so no AI agent can answer for the member.
    */
   busRoleProposal: (id: string) => `/api/v1/bus/roles/proposals/${seg(id)}`,
+  /** GET -> BusRolesCleared: the roles the #3933 migration cleared from session names. */
+  busRolesCleared: "/api/v1/bus/roles/cleared",
+  /** POST BusRolesClearedAcknowledge -> 204: dismiss or restore the cleared-roles notice. */
+  busRolesClearedAcknowledge: "/api/v1/bus/roles/cleared/acknowledge",
+  /** POST -> BusClearedRole: restore one cleared role. DELETE -> 204: dismiss it. */
+  busRoleCleared: (id: string) => `/api/v1/bus/roles/cleared/${seg(id)}`,
   /**
    * GET -> BusLinks: the member's links between namespaces (#1567). PUT
    * BusLinkPut -> { link: BusLink }: links two namespaces (idempotent: an
@@ -300,12 +332,16 @@ export const R = {
   busReachGrant: (id: string) => `/api/v1/bus/reach/${seg(id)}`,
   /** POST (a bus machine token only) -> { confirmUrl, expiresAt }: an agent asks that its role reach namespaces (#1346). Grants nothing until the member confirms the URL in a browser. 409 details.reason: no_role, ambiguous, rate_limited, proposal_limit, no_bus. */
   busReachProposals: "/api/v1/bus/reach/proposals",
+  /** GET (a bus machine token only) -> { creds: { cred, first_linked_at, last_linked_at, last_ref }[], misses: { at, cred, why }[] }: the member's hub link report (#3593), for `oa-bus doctor`. 404 while the bus is off. */
+  busLinkReport: "/api/v1/bus/link-report",
   /** GET -> Settings; PATCH SettingsPatch -> Settings (hosted: spaceManagerMappings, settings.manage, audited settings.space_manager_mappings) */
   settings: "/api/v1/settings",
-  /** GET -> LoginSettings (owner or admin); PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
+  /** GET -> LoginSettings (owner or admin); PUT LoginProviderPut { provider, enabled } updates one link-only provider and returns LoginSettings. PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
   loginSettings: "/api/v1/settings/login",
   /** POST -> 204: marks the first-invite question answered for the caller. #2520 */
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
+  /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
+  loginSeatLimit: "/api/v1/settings/login/seat-limit",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`
    * (invocations ending exceededCpu or exceededResources; limit 0) and
@@ -373,7 +409,12 @@ export const R = {
   docOps: (id: string) => `${A}/${seg(id)}/doc/ops`,
   /** GET ?status=open|resolved|all (default all) -> CommentList; POST NewThreadBody -> 201 CommentThread (#682). */
   comments: (id: string) => `${A}/${seg(id)}/comments`,
+  /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
+  chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
+  chatPictures: (id: string) => `${A}/${seg(id)}/chat/pictures`,
+  chatPicture: (id: string, pictureId: string) =>
+    `${A}/${seg(id)}/chat/pictures/${seg(pictureId)}`,
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */
   commentPicture: (id: string, pictureId: string) =>
@@ -403,7 +444,7 @@ export const R = {
    */
   commentAnswerChallenge: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/answer/challenge`,
-  /** POST TakeBackBody { takeBack: true } -> Comment (#2381). Only the ask's own asker (the person the asking agent acts for) while someone else decides; 409 already_decided / conflict once closed. */
+  /** POST TakeBackBody, PassAskBody, or { reaskTo: editorId } on a split sign-off -> Comment. The current decider can pass an open work ask to an eligible editor. expectedMoves is the length of the card's handoffs array (zero when absent). */
   commentAskDecider: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/ask/decider`,
   /** POST WithdrawBody { replacedBy? } -> Comment (#2511). The ask's own asker (the asking agent, or the person it acts for) while it has no decision; 409 already_answered once decided; 409 already_replaced when another card replaced it. Idempotent; a retry with replacedBy finishes a cross-page replace. */
@@ -550,7 +591,9 @@ export const R = {
    * admin target needs the owner (403 owner_only). 404 unknown; 409
    * member_active (not removed, the owner, or the owner's address); 409
    * member_owns_artifacts (details MemberOwnsArtifactsDetails: transfer
-   * them first). Idempotent: an erased row is 204 again, audited once
+   * them first); 409 erase_in_progress (a bounded batch of their Memory was
+   * purged and more is left: call again until 204; restore is refused
+   * meanwhile). Idempotent: an erased row is 204 again, audited once
    * (user.erased). Erased rows leave GET R.members?status=removed.
    */
   memberErase: (id: string) => `/api/v1/members/${seg(id)}/erase`,
@@ -561,8 +604,8 @@ export const R = {
    * Org owners and admins can't be restricted: PUT on one is 400 restrict_admin.
    */
   memberRestricted: (id: string) => `/api/v1/members/${seg(id)}/restricted`,
-  /** DELETE -> 204: reset a member's Google link (owner, admin; never the owner's link). */
-  memberIdentity: (id: string, provider: "google") =>
+  /** DELETE -> 204: reset a member's provider link (owner, admin; never the owner's link). */
+  memberIdentity: (id: string, provider: IdentityProvider) =>
     `/api/v1/members/${seg(id)}/identities/${seg(provider)}`,
   /**
    * POST -> 200 { auth, directory }, each { ok, reached, status, ms,

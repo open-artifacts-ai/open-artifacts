@@ -196,7 +196,21 @@ describe("Library", () => {
     );
   });
 
+  it("hides the Slides filter when its runtime flag is off", async () => {
+    mount("/");
+    await link("Landing page");
+    expect(screen.queryByRole("radio", { name: "Slides" })).toBeNull();
+  });
+
   it("offers a Slides filter and labels the matching deck", async () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...fixtures.me.flags, "slides.enabled": true },
+        }),
+      ),
+    );
     const deck = {
       ...arts[0],
       title: "Demo deck",

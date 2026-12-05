@@ -23,13 +23,10 @@ import {
 import { putIdempotent } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { readSlidesManifest } from "../page-reads/index.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
-import {
-  checkSlidesManifestSize,
-  parseSlidesManifest,
-  readSlidesManifest,
-} from "./slides.js";
+import { checkSlidesManifestSize, parseSlidesManifest } from "./slides.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -698,9 +695,9 @@ async function checkSlidesBundle(
     const row = rows.get(source.uploadId);
     if (!row) throw bad(SLIDES_MANIFEST_PATH, "invalid_upload");
     checkSlidesManifestSize(row.size);
-    manifest = await readSlidesManifest(env.FILES, row.r2_key);
+    manifest = await readSlidesManifest(env, row.r2_key);
   } else if ("keep" in source) {
-    manifest = await readSlidesManifest(env.FILES, source.keep.key);
+    manifest = await readSlidesManifest(env, source.keep.key);
   } else {
     checkSlidesManifestSize(inlineSize(source));
     manifest = parseSlidesManifest(

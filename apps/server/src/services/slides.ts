@@ -5,6 +5,9 @@ import {
   type SlidesManifest,
   SlidesManifestSchema,
 } from "@oa/shared";
+import type { Caller } from "../auth/authz.js";
+import type { Env } from "../env.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 
 const invalid = (message: string, reason: string, details?: unknown) =>
@@ -71,16 +74,9 @@ export function parseSlidesManifest(
   return parsed.data;
 }
 
-export async function readSlidesManifest(
-  files: R2Bucket,
-  key: string,
-): Promise<SlidesManifest> {
-  const obj = await files.get(key);
-  if (!obj)
-    throw invalid(
-      "The slides.json upload is missing. Upload it again before publishing.",
-      "upload_incomplete",
-    );
-  checkSlidesManifestSize(obj.size);
-  return parseSlidesManifest(await obj.arrayBuffer());
-}
+export const isSlidesEnabled = async (
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> =>
+  (await runtimeFlags(env, flagUserOf(caller), ctx))["slides.enabled"];

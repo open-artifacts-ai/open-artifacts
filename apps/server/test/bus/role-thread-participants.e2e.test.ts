@@ -727,12 +727,20 @@ describe("a role is one thread participant (#3335)", () => {
 
     const space = ns("private-suffix");
     const role = uniq("Lead");
-    // First chosen name creates the role held by Laptop.
+    const holderName = uniq("Holder");
+    // A chosen session name, then an explicitly created role (#3933).
     dL.send({
-      ...up(`uL-${++seq}`, "refL", role, space),
+      ...up(`uL-${++seq}`, "refL", holderName, space),
       name_chosen: true,
     } as never);
-    expect((await waitFor(dL, "agent_ok")).bus_name).toBe(role);
+    expect((await waitFor(dL, "agent_ok")).bus_name).toBe(holderName);
+    const hub = await hubOf(m.userId);
+    const idL =
+      (await hub.snapshot()).agents.find((a) => a.name === holderName)?.id ??
+      "";
+    expect(idL).toBeTruthy();
+    expect((await hub.putRole(space, role, idL)).ok).toBe(true);
+    await waitFor(dL, "renamed");
     // Bind a proof so Laptop has a real identity for the legacy moved-row check.
     dL.send({
       v: 1,
@@ -777,7 +785,6 @@ describe("a role is one thread participant (#3335)", () => {
     ).id;
 
     // Seed a legacy agent:<hash> participant written while Laptop held the role.
-    const hub = await hubOf(m.userId);
     const identityL = await hub.identityOf(space, role);
     expect(identityL?.identityId).toBeTruthy();
     const legacyKey = await agentKey(id, m.userId, {

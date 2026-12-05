@@ -205,7 +205,22 @@ export async function shareReach(
       role,
       ways,
     };
-  if (row && row.status !== "active") return { methods: [], role, ways };
+  // A removed or suspended person (#3620): no offered method admits them
+  // until an admin restores them, so say which, and the panel says how
+  // (Settings, Members) instead of "share with another address".
+  if (row && row.status !== "active")
+    return {
+      methods: [],
+      recipient: {
+        canSignIn: false,
+        reason: "no_sign_in_method",
+        // An unknown stored status reads as suspended, as members.ts statusOf
+        // fails closed (not imported: members.ts imports this file).
+        status: row.status === "removed" ? "removed" : "suspended",
+      },
+      role,
+      ways,
+    };
   // In a verified domain: an invite as a member would let them in, unless
   // no offered method admits a member there either.
   // No domains at all: nothing is "outside" them, only an invite admits.

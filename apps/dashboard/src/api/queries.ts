@@ -17,6 +17,8 @@ import {
   BusMachinesSchema,
   type BusRolePut,
   BusRoleSchema,
+  type BusRolesClearedAcknowledge,
+  BusRolesClearedSchema,
   BusRolesSchema,
   type CopyArtifactInput,
   DocVersionResultSchema,
@@ -125,6 +127,7 @@ export const qk = {
   busMachines: ["bus", "machines"] as const,
   busAgents: ["bus", "agents"] as const,
   busRoles: ["bus", "roles"] as const,
+  busRolesCleared: ["bus", "roles", "cleared"] as const,
   busLinks: ["bus", "links"] as const,
   settings: ["settings"] as const,
   onboarding: ["onboarding"] as const,
@@ -571,6 +574,49 @@ export const useBusRoles = (enabled = true) =>
     queryFn: ({ signal }) => api.get(R.busRoles, BusRolesSchema, signal),
     refetchInterval: BUS_POLL_MS,
   });
+/** The roles the #3933 migration cleared from session names (GET R.busRolesCleared); polled while visible. */
+export const useBusRolesCleared = (enabled = true) =>
+  useQuery({
+    enabled,
+    queryKey: qk.busRolesCleared,
+    queryFn: ({ signal }) =>
+      api.get(R.busRolesCleared, BusRolesClearedSchema, signal),
+    refetchInterval: BUS_POLL_MS,
+  });
+/** Restore one cleared role (POST R.busRoleCleared(id)). */
+export const useRestoreClearedRole = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.send(
+        "POST",
+        R.busRoleCleared(id),
+        undefined,
+        z.object({ role: BusRoleSchema }),
+      ),
+    onSettled: () =>
+      Promise.all(
+        [qk.busRolesCleared, qk.busRoles, qk.busAgents].map((queryKey) =>
+          qc.invalidateQueries({ queryKey }),
+        ),
+      ),
+  });
+};
+/** Dismiss one cleared role (DELETE R.busRoleCleared(id)). */
+export const useDismissClearedRole = () =>
+  useInvalidating(
+    (id: string) => api.send("DELETE", R.busRoleCleared(id), undefined),
+    () => [qk.busRolesCleared],
+    "Couldn't dismiss the cleared role.",
+  );
+/** Dismiss or restore the one-time cleared-roles notice (POST R.busRolesClearedAcknowledge). */
+export const useAcknowledgeClearedRoles = () =>
+  useInvalidating(
+    (acknowledged: BusRolesClearedAcknowledge["acknowledged"]) =>
+      api.send("POST", R.busRolesClearedAcknowledge, { acknowledged }),
+    () => [qk.busRolesCleared],
+    "Couldn't update the cleared roles.",
+  );
 /** Set, re-point or vacate a role (PUT R.busRoles). Refusals (409) are the dialog's to show. */
 export const usePutBusRole = () => {
   const qc = useQueryClient();
@@ -595,7 +641,7 @@ export const useAwayRoleAction = () =>
 export const useDeleteBusRole = () =>
   useInvalidating(
     (id: string) => api.send("DELETE", R.busRole(id), undefined),
-    () => [qk.busRoles],
+    () => [qk.busRoles, qk.busAgents],
     "Couldn't remove the role.",
   );
 /** #1567: the member's namespace links (GET R.busLinks); polled while visible. */

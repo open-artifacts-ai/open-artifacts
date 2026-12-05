@@ -775,6 +775,26 @@ describe("comments (#682)", () => {
     );
   });
 
+  it("omits legacy element threads and element draft paths from frame messages", () => {
+    const b = mk();
+    const anchor = {
+      kind: "element",
+      version: 1,
+      path: "#heading",
+      label: "heading",
+      x: 0.2,
+      y: 0.3,
+    } as const;
+    const threads = [{ id: "p", anchor, n: 1 }];
+    const ghost = { path: anchor.path, x: anchor.x, y: anchor.y };
+    send({ oa: 1, type: "hello", protocol: 10, kind: "html" });
+    b.setComments(threads, ghost);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "comments.set", threads: [] },
+      "*",
+    );
+  });
+
   it("sends the mode, the threads and a focus to the frame", () => {
     const b = mk();
     b.setCommentsMode("select");
@@ -1539,6 +1559,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "commentOnSelection",
         "dispose",
         "focusComment",
+        "print",
         "requestThumbnail",
         "scrollTo",
         "setAskSlotSize",
