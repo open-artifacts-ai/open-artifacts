@@ -4317,7 +4317,7 @@ function writerGuard(
   let sql = targets
     .map(
       () =>
-        "exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.producer')=?)",
+        "exists(select 1 from settings where key=? and json_valid(value) and json_extract(value,'$.v')=1 and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.producer')=?)",
     )
     .join(" and ");
   const args: unknown[] = targets.flatMap((target) => [
@@ -4553,12 +4553,12 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         ),
         request.env.DB.prepare(`update settings set value=json_set(value,'$.phase','writing','$.claim',?) where key=?
           and json_extract(value,'$.digest')=? and json_extract(value,'$.authority')=? and json_extract(value,'$.phase')='admitted'
-          and exists(select 1 from settings c where c.key=? and json_valid(c.value)
+          and exists(select 1 from settings c where c.key=? and json_valid(c.value) and json_extract(c.value,'$.v')=1
             and json_extract(c.value,'$.generation')=json_extract(settings.value,'$.clientGeneration')
             and json_extract(c.value,'$.phase')='open' and json_type(c.value,'$.producer') is null)
           ${
             userKey
-              ? `and (${PRODUCER_POLICY.replaceAll("?1", "?6").replaceAll("?2", "?7")})=? and exists(select 1 from settings u where u.key=? and json_valid(u.value)
+              ? `and (${PRODUCER_POLICY.replaceAll("?1", "?6").replaceAll("?2", "?7")})=? and exists(select 1 from settings u where u.key=? and json_valid(u.value) and json_extract(u.value,'$.v')=1
             and json_extract(u.value,'$.generation')=json_extract(settings.value,'$.userGeneration')
             and json_extract(u.value,'$.phase')='open' and json_type(u.value,'$.producer') is null)`
               : ""
