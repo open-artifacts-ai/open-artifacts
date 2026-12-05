@@ -8,6 +8,7 @@ import { canConnect } from "../auth/agents.js";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import type { GrantIdentity } from "../services/agent-usage.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import {
   type MaintenanceCensus,
@@ -376,10 +377,39 @@ const replyReference = (owner: string, grantId: string) => ({
 });
 
 /** Only the original live capability may produce material for a sealed ID. */
+export type LiveAuthorizationInput = {
+  request: ApprovedConsent["request"];
+  userId: string;
+  scope: string[];
+  props: { userId: string; clientName: string; issuedAt: number };
+  metadata: { clientName?: string } & Partial<GrantIdentity>;
+};
 export async function producePreparedAuthorization(
   receipt: AuthorizationReceipt,
-  options: CompleteAuthorizationOptions,
+  input: LiveAuthorizationInput,
 ): Promise<void> {
+  // The original request/props remain in this live flow only. Snapshot once
+  // before awaits; never persist them or accept a mutable generic callback DTO.
+  const options = JSON.parse(JSON.stringify(input)) as LiveAuthorizationInput;
+  if (
+    !options ||
+    Object.keys(options).sort().join(",") !==
+      "metadata,props,request,scope,userId" ||
+    !options.props ||
+    Object.keys(options.props).sort().join(",") !==
+      "clientName,issuedAt,userId" ||
+    !options.metadata ||
+    Object.keys(options.metadata).some(
+      (key) =>
+        ![
+          "clientName",
+          "redirectKind",
+          "redirectHost",
+          "approvedFrom",
+        ].includes(key),
+    )
+  )
+    throw unavailable();
   const r = owned(receipt);
   if (
     !r.rawBindings ||
@@ -391,8 +421,7 @@ export async function producePreparedAuthorization(
     JSON.stringify(options.scope) !== JSON.stringify(options.request.scope) ||
     options.props?.userId !== r.record.userId ||
     typeof options.props.clientName !== "string" ||
-    !Number.isSafeInteger(options.props.issuedAt) ||
-    options.revokeExistingGrants === false
+    !Number.isSafeInteger(options.props.issuedAt)
   )
     throw unavailable();
   const hold = reserveMaintenanceUnit(47);
