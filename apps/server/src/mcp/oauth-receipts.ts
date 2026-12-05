@@ -8057,7 +8057,7 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                 throw unavailable();
               const out = await e.DB.batch([
                 e.DB.prepare(
-                  `update settings set value=? where key=? and value=? and ${ownGuard} and exists(select 1 from settings where key=? and value=?)`,
+                  `update settings set value=? where key=? and value=? and ${ownGuard} and exists(select 1 from settings where key=? and value=?) and not exists(select 1 from settings where key=?) and not exists(select 1 from settings where key>=? and key<?)`,
                 ).bind(
                   aborted,
                   producer.key,
@@ -8065,11 +8065,16 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                   ...ownArgs,
                   ref?.key,
                   ref?.value,
+                  manifestKey(value.owner),
+                  `oauth:effect:${value.owner}:`,
+                  `oauth:effect:${value.owner};`,
                 ),
                 releaseHandoffReference(e, value.owner, producer.key, aborted),
               ]);
-              if (out[0]?.meta.changes !== 1) throw unavailable();
-              report.outcome = "producer-never-entered-cancelled";
+              report.outcome =
+                out[0]?.meta.changes === 1
+                  ? "producer-never-entered-cancelled"
+                  : "pending";
             } else if (value.phase === "provider") {
               // Positive durable provider-returned record, not a replay of the
               // original consent or a freshly invented store/lifetime witness.
@@ -8266,6 +8271,20 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                   throw unavailable();
                 const noProducer =
                   "not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)";
+                const neverEnteredStorage =
+                  "not exists(select 1 from settings where key=?) and not exists(select 1 from settings where key>=? and key<?)";
+                const neverEnteredArgs =
+                  queued.family === "writer"
+                    ? [
+                        `oauth:writer-ref:${q.owner}:request`,
+                        `oauth:writer-effect:${q.owner}:`,
+                        `oauth:writer-effect:${q.owner};`,
+                      ]
+                    : [
+                        manifestKey(q.owner),
+                        `oauth:effect:${q.owner}:`,
+                        `oauth:effect:${q.owner};`,
+                      ];
                 const aborted = JSON.stringify({ ...q, phase: "aborted" });
                 if (queued.family === "writer")
                   parseTerminalSDKRecord(
@@ -8277,7 +8296,7 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                   throw unavailable();
                 const out = await e.DB.batch([
                   e.DB.prepare(
-                    `update settings set value=? where key=? and value=? and ${baseSQL} and ${noProducer}`,
+                    `update settings set value=? where key=? and value=? and ${baseSQL} and ${noProducer} and ${neverEnteredStorage}`,
                   ).bind(
                     aborted,
                     queued.key,
@@ -8286,13 +8305,16 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                     userKey,
                     controlKey("client", q.clientId),
                     q.owner,
+                    ...neverEnteredArgs,
                   ),
                   ...(queued.family === "receipt"
                     ? [releaseHandoffReference(e, q.owner, queued.key, aborted)]
                     : []),
                 ]);
-                if (out[0]?.meta.changes !== 1) throw unavailable();
-                report.outcome = "queued-ticket-cancelled";
+                report.outcome =
+                  out[0]?.meta.changes === 1
+                    ? "queued-ticket-cancelled"
+                    : "pending";
               } else report.outcome = "pending-unresolved-ticket";
             } else {
               if ((await oauthStoreAuthority(e)).authority !== authority)

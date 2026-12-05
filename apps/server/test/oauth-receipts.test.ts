@@ -742,6 +742,18 @@ async function suspendForUserRetirement(e: Env, userId: string) {
 
 it("cancels only never-entered user tickets and keeps their incoming reference after known writer drain", async () => {
   const f = await consent();
+  const issued = await oauthApi(f.e).completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: { userId: f.user.id },
+    metadata: {},
+    revokeExistingGrants: false,
+  });
+  const grantId = (
+    new URL(issued.redirectTo).searchParams.get("code") as string
+  ).split(":")[1];
+
   const first = await beginAuthorizationReceipt(f.e, f.user, f.approved),
     second = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   expect(await claimAuthorizationProducer(first)).toMatchObject({
@@ -751,6 +763,16 @@ it("cancels only never-entered user tickets and keeps their incoming reference a
     claimed: false,
     outcome: "queued",
   });
+  const queuedSDK = prepareOAuthWriterEnv(f.e);
+  await expect(
+    oauthApi(queuedSDK).revokeGrant(grantId, f.user.id),
+  ).rejects.toThrow();
+  expect(await finishOAuthWriterRequest(queuedSDK)).toMatchObject({
+    complete: false,
+  });
+  expect(
+    await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${grantId}`),
+  ).not.toBeNull();
   const before = JSON.parse(
     (await env.DB.prepare("select value from settings where key=?")
       .bind(`oauth:control:user:${f.user.id}`)
@@ -768,6 +790,7 @@ it("cancels only never-entered user tickets and keeps their incoming reference a
     "producer-never-entered-cancelled",
   );
   expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+  expect((await userDrain(f.e)).outcome).toBe("queued-ticket-cancelled");
   expect((await userDrain(f.e)).outcome).toBe("queued-ticket-cancelled");
   expect((await userDrain(f.e)).outcome).toBe("writers-drained");
   await expect(claimAuthorizationProducer(second)).rejects.toThrow();
@@ -798,6 +821,14 @@ it("cancels only never-entered user tickets and keeps their incoming reference a
       .bind(`oauth:user-retirement:${admission.owner}`)
       .first<string>("value"),
   ).toBe(parentValue);
+  const sdkTicket = JSON.parse(
+    (await env.DB.prepare(
+      "select value from settings where key>='oauth:writer:' and key<'oauth:writer;' order by key limit 1",
+    ).first<string>("value")) as string,
+  );
+  expect(sdkTicket).toMatchObject({ phase: "aborted", count: 0 });
+  expect(sdkTicket.claim).toBeUndefined();
+  expect((await writerGC(f.e)).outcome).toBe("root-collected");
   expect((await retirementHandoff(f.e)).outcome).toBe("empty");
   expect(await oauthApi(f.e).listUserGrants(f.user.id)).toMatchObject({
     items: [],
