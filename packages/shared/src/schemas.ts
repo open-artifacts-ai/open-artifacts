@@ -657,10 +657,27 @@ export const TrashItemSchema = ArtifactSummarySchema.extend({
 });
 export type TrashItem = z.infer<typeof TrashItemSchema>;
 
+/** #1499: a trashed folder shown as a single row in Trash with Restore. */
+export const TrashFolderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  spaceId: z.string(),
+  parentId: z.string().nullable(),
+  deletedAt: z.string(),
+  purgeAt: z.string(),
+  space: z.object({
+    id: z.string(),
+    name: z.string(),
+    personal: z.boolean(),
+  }),
+});
+export type TrashFolder = z.infer<typeof TrashFolderSchema>;
+
 /** GET R.trash query: newest deletedAt first; limit 1 to 100 (default 25). */
 export const TrashQuerySchema = z.object({
   spaceId: z.string().optional(),
   cursor: z.string().optional(),
+  folderCursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type TrashQuery = z.infer<typeof TrashQuerySchema>;
@@ -728,12 +745,25 @@ export const FolderSummarySchema = z.object({
 });
 export type FolderSummary = z.infer<typeof FolderSummarySchema>;
 
+/** Explicit folder action permissions computed from server authority rules. */
+export const FolderCanSchema = z.object({
+  rename: z.boolean(),
+  move: z.boolean(),
+  share: z.boolean(),
+  trash: z.boolean(),
+  createFolder: z.boolean(),
+  createPage: z.boolean(),
+});
+export type FolderCan = z.infer<typeof FolderCanSchema>;
+
 /** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
 export const FolderDetailSchema = FolderSchema.extend({
   /** The caller's level on the folder (rule 9). */
   access: z.enum(["viewer", "editor", "manager", "owner"]),
   /** From the highest folder the caller can open, down to this one. */
   breadcrumb: z.array(FolderSummarySchema),
+  /** Explicit action permissions computed from server authority rules. */
+  can: FolderCanSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
 

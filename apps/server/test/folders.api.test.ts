@@ -907,3 +907,90 @@ describe("MCP parity", () => {
     }
   });
 });
+
+describe("Trash folders pagination and ancestor filtering", () => {
+  it("paginates trashed folders via folderCursor / nextFolderCursor and omits them when folders.enabled is false", async () => {
+    const p = await person("trashpg");
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const f = await mkOk(p, { name: `tp-${i}-${tag}` });
+      const tr = await call(p, R.trashFolder(f.id), { method: "POST" });
+      expect(tr.status).toBe(200);
+      ids.push(f.id);
+    }
+
+    const seen: string[] = [];
+    let folderCursor: string | null = null;
+    let rounds = 0;
+    do {
+      const qs: string = `limit=2${folderCursor ? `&folderCursor=${encodeURIComponent(folderCursor)}` : ""}`;
+      const r = await json<{
+        items: unknown[];
+        nextCursor: string | null;
+        folders?: { id: string }[];
+        nextFolderCursor?: string | null;
+      }>(await call(p, `${R.trash}?${qs}`));
+      expect(r.folders?.length ?? 0).toBeLessThanOrEqual(2);
+      seen.push(...(r.folders ?? []).map((f) => f.id));
+      folderCursor = r.nextFolderCursor ?? null;
+      rounds++;
+    } while (folderCursor && rounds < 10);
+
+    expect(rounds).toBeGreaterThanOrEqual(3);
+    expect(new Set(seen).size).toBe(5);
+    expect(seen.sort()).toEqual(ids.sort());
+
+    // Flag off: folders and nextFolderCursor are both omitted.
+    const OFF = {
+      ...(env as object),
+      PLAN: "paid",
+      FEATURES: "spaces",
+      FLAG_OVERRIDES: "folders.enabled=false",
+    } as Env;
+    const offRes = await json<Record<string, unknown>>(
+      await call(p, `${R.trash}?limit=2`, {}, OFF),
+    );
+    expect(offRes.folders).toBeUndefined();
+    expect(offRes.nextFolderCursor).toBeUndefined();
+  });
+
+  it("hides a trashed child folder from Trash once its parent is also trashed", async () => {
+    const p = await person("trashanc");
+    const parent = await mkOk(p, { name: `parent-${tag}` });
+    const child = await mkOk(p, {
+      name: `child-${tag}`,
+      parentId: parent.id,
+    });
+
+    // Trash child first: child appears in Trash.
+    expect(
+      (await call(p, R.trashFolder(child.id), { method: "POST" })).status,
+    ).toBe(200);
+    const afterChild = await json<{ folders?: { id: string }[] }>(
+      await call(p, R.trash),
+    );
+    expect((afterChild.folders ?? []).map((f) => f.id)).toContain(child.id);
+
+    // Then trash parent: only parent is directly restorable; child must not be listed.
+    expect(
+      (await call(p, R.trashFolder(parent.id), { method: "POST" })).status,
+    ).toBe(200);
+    const afterParent = await json<{ folders?: { id: string }[] }>(
+      await call(p, R.trash),
+    );
+    const ids = (afterParent.folders ?? []).map((f) => f.id);
+    expect(ids).toContain(parent.id);
+    expect(ids).not.toContain(child.id);
+
+    // Restoring parent makes the still-trashed child directly restorable again.
+    expect(
+      (await call(p, R.restoreFolder(parent.id), { method: "POST" })).status,
+    ).toBe(200);
+    const afterRestore = await json<{ folders?: { id: string }[] }>(
+      await call(p, R.trash),
+    );
+    const idsAfterRestore = (afterRestore.folders ?? []).map((f) => f.id);
+    expect(idsAfterRestore).not.toContain(parent.id);
+    expect(idsAfterRestore).toContain(child.id);
+  });
+});

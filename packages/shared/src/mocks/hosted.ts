@@ -1256,7 +1256,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     spacesOn,
     space: (id) => {
       const s = findSpace(id);
-      return s ? { id: s.id, kind: s.kind } : undefined;
+      return s ? { id: s.id, kind: s.kind, name: s.name } : undefined;
     },
     roleIn: (id) => {
       const s = findSpace(id);

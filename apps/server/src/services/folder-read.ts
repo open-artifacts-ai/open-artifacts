@@ -66,6 +66,7 @@ export function folderDetail(read: FolderRead): FolderDetail {
     }),
     access: access.level,
     breadcrumb: trail,
+    can: access.can,
   };
 }
 

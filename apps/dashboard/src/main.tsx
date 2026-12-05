@@ -1254,6 +1254,14 @@ async function startMocks() {
       ),
     );
   }
+  // Native <img> requests (such as artifact thumbnails) bypass window.fetch,
+  // so attach the mock bearer token here when signed in (never on credentials:"omit").
+  extra.push(
+    ...(await import("./mockThumbnail")).thumbnailAuthHandlers(
+      mainHandlers,
+      signedOut,
+    ),
+  );
   await setupWorker(
     ...extra,
     ...mainHandlers,
