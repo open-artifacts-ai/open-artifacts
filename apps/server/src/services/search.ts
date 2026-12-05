@@ -42,6 +42,7 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
+import { isPageChatEnabled } from "./chat.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
 import { imageThumbnail } from "./thumbs.js";
@@ -735,6 +736,8 @@ export async function search(
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
+  // #3947: page chat is a runtime flag; resolve it once for every hit.
+  const pageChat = await isPageChatEnabled(env, caller);
   for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
@@ -751,6 +754,7 @@ export async function search(
         caller,
       ),
       level,
+      pageChat,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
     if (
@@ -769,6 +773,7 @@ export async function search(
       r.space?.rank ?? 0,
       r.commenterPath === 1,
       r.sealed === 1,
+      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {

@@ -50,7 +50,7 @@ async function checkAxe(page: Page) {
       ...opts,
       rules: { "label-content-name-mismatch": { enabled: false } },
     });
-    const chips = document.querySelectorAll("[data-notify-chip]");
+    const chips = document.querySelectorAll("[data-notify-trigger]");
     const own = chips.length
       ? (await axe.run([...chips], opts)).violations
       : [];
@@ -64,7 +64,7 @@ async function checkAxe(page: Page) {
   });
   expect(v).toEqual([]);
 }
-const chip = (page: Page) => page.locator("[data-notify-chip]");
+const chip = (page: Page) => page.locator("[data-notify-trigger]");
 // #2622: on a phone with unanswered asks, the Comments button reads "N ask(s) for you".
 // On desktop the ask pill and the Comments button appear side by side, so scope to Comments there.
 const commentsButton = (page: Page, width: number) =>
@@ -137,37 +137,28 @@ for (const scheme of ["light", "dark"] as const)
         viewport: { width, height: width === 390 ? 844 : 800 },
       });
 
-      test("a plain note: Notifying {agent} ✕, with its tooltip", async ({
+      test("a plain note: the page agent's face in the dropdown trigger", async ({
         page,
       }, info) => {
         await openComments(page, "mock=agents&pageagent=own", width);
         await expect(chip(page)).toBeVisible();
-        await expect(chip(page)).toContainText("Notifying");
-        await expect(chip(page)).toContainText("OA Design");
         await expect(
           chip(page).locator('[data-avatar="agent"][data-linked="true"]'),
         ).toHaveAttribute("data-animal", "fox");
-        const x = chip(page).getByRole("button", {
-          name: "Stop notifying OA Design",
-        });
-        await x.hover();
-        await expect(
-          page.getByRole("tooltip", {
-            name: "Stop notifying OA Design in this thread",
-          }),
-        ).toBeVisible();
         await shot(page, info, `notify-note-${scheme}-${width}.png`);
         await checkAxe(page);
       });
 
-      test("removed: no chip, and the thread opts out", async ({
+      test("removed: unticking the page agent opts the thread out", async ({
         page,
       }, info) => {
         await openComments(page, "mock=agents&pageagent=own", width);
-        await chip(page)
-          .getByRole("button", { name: "Stop notifying OA Design" })
-          .click();
-        await expect(chip(page)).toHaveCount(0);
+        await chip(page).click();
+        await page.getByRole("menuitemcheckbox", { name: /OA Design/ }).click();
+        await expect(chip(page)).toHaveAttribute(
+          "aria-label",
+          "No one is notified",
+        );
         await page
           .getByRole("textbox", { name: "Comment on the whole page" })
           .fill("Just a note for people");
@@ -187,11 +178,14 @@ for (const scheme of ["light", "dark"] as const)
         });
       });
 
-      test("a teammate's agent: {agent} · {person}'s agent", async ({
+      test("a teammate's agent: the page agent's face", async ({
         page,
       }, info) => {
         await openComments(page, "mock=agents&pageagent=teammate", width);
-        await expect(chip(page)).toContainText("OA Design · Leo's agent");
+        await expect(chip(page)).toBeVisible();
+        await expect(
+          chip(page).locator('[data-avatar="agent"][data-linked="true"]'),
+        ).toHaveAttribute("data-animal", "fox");
         await shot(page, info, `notify-teammate-${scheme}-${width}.png`);
         await checkAxe(page);
       });
@@ -202,7 +196,7 @@ for (const scheme of ["light", "dark"] as const)
         const box = page.getByRole("textbox", { name: "Add a comment" });
         await box.fill("Shorter?");
         const card = page.locator("[data-oa-composing]", { has: box });
-        await expect(card.locator("[data-notify-chip]")).toBeVisible();
+        await expect(card.locator("[data-notify-trigger]")).toBeVisible();
         await shot(page, info, `notify-selection-${scheme}-${width}.png`);
         await checkAxe(page);
       });
@@ -220,12 +214,12 @@ for (const scheme of ["light", "dark"] as const)
         const box = page.getByRole("textbox", { name: "Add a comment" });
         await expect(box).toBeVisible();
         const card = page.locator("[data-oa-composing]", { has: box });
-        await expect(card.locator("[data-notify-chip]")).toBeVisible();
+        await expect(card.locator("[data-notify-trigger]")).toBeVisible();
         await shot(page, info, `notify-pin-${scheme}-${width}.png`);
         await checkAxe(page);
       });
 
-      test("a guest: no chip", async ({ page }, info) => {
+      test("a guest: no trigger", async ({ page }, info) => {
         const loaded = page.waitForResponse(
           (r) => new URL(r.url()).pathname === `/api/v1/artifacts/${ID}`,
         );

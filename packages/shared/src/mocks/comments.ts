@@ -31,6 +31,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     product: "Claude Code",
     folder: "open-artifacts",
     startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    // #3942: linked with an animal so the picker and menu draw the tile.
+    linked: true,
+    animal: { id: "fox", color: 2 },
   },
   {
     key: "agent:manager-2",
@@ -42,6 +45,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     product: "Claude Code",
     folder: "open-artifacts",
     startedAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
+    linked: true,
+    animal: { id: "parrot", color: 3 },
   },
   {
     key: "agent:codex",
@@ -52,6 +57,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     machine: "laptop",
     product: "Codex",
     folder: "open-artifacts",
+    linked: true,
+    animal: { id: "owl", color: 4 },
   },
   {
     key: "agent:sam-bot",
@@ -65,6 +72,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     startedAt: null,
     owner: "Sam",
     askState: "held",
+    // Unlinked: the dashed robot face (#3942).
+    linked: false,
   },
   {
     key: "agent:manager",
@@ -75,6 +84,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     machine: "workstation",
     product: "Claude Code",
     folder: "open-artifacts",
+    linked: true,
+    animal: { id: "otter", color: 5 },
   },
 ];
 
