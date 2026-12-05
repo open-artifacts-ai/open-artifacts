@@ -11,6 +11,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { withCred } from "../src/auth/cred.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
@@ -26,7 +27,7 @@ import {
 } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
-import { callWorker, oauthToken } from "./mcp-helpers.js";
+import { APP, callWorker, MCP_URL, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
 const ON = {
@@ -831,7 +832,7 @@ describe("same-space page-into-folder move", () => {
     }
   });
 
-  it("refuses OAuth bearer token commits on folder move and page move (401 on REST, 403 confirm_in_app for non-interactive caller)", async () => {
+  it("verifies real authenticated OAuth & PAT bearer contract on folder move and page move (preview -> 200, commit -> 403 confirm_in_app)", async () => {
     const ownerEmail = `fmove-owner-${tag}@x.com`;
     const { accessToken } = await oauthToken(
       ownerEmail,
@@ -839,86 +840,145 @@ describe("same-space page-into-folder move", () => {
       { cookie: ownerCookie, userId: ownerId },
       ON,
     );
-    const oauthHdr = {
-      "content-type": "application/json",
-      authorization: `Bearer ${accessToken}`,
-    };
+    const grantId = accessToken.split(":")[1] ?? "grant";
 
+    // Prove the issued OAuth bearer token is genuinely authenticated against /mcp.
+    const mcpCheck = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+      ON,
+    );
+    expect(mcpCheck.status).toBe(200);
+
+    const patHdr = {
+      "content-type": "application/json",
+      authorization: `Bearer ${ownerPat}`,
+    };
     const dest = await makeFolderApi(ownerCookie, { name: `oa-dest-${tag}` });
     const src = await makeFolderApi(ownerCookie, { name: `oa-src-${tag}` });
     const page = await makePage(ownerCookie, `oa-pg-${tag}`);
-
-    // Obtain valid confirmTokens via browser preview.
-    const fp = await api(
-      app,
-      R.moveFolder(src.id),
-      ownerCookie,
-      { method: "POST", body: { parentId: dest.id } },
-      ON,
-    );
-    expect(fp.status).toBe(200);
-    const fPrev = (await fp.json()) as AccessChangePreview;
-    expect(fPrev.confirmToken).toBeTruthy();
-
-    // OAuth bearer token on REST is refused (401) even with a valid confirmToken.
-    const fc = await callWorker(
-      new Request(`http://localhost${R.moveFolder(src.id)}`, {
-        method: "POST",
-        headers: oauthHdr,
-        body: JSON.stringify({
-          parentId: dest.id,
-          confirmToken: fPrev.confirmToken,
-        }),
-      }),
-      ON,
-    );
-    expect(fc.status).toBe(401);
-
     const ownerMember = await getUser(ON, ownerId);
     expect(ownerMember).toBeTruthy();
     if (!ownerMember) throw new Error("ownerMember missing");
-    await expect(
-      moveFolder(
-        ON,
-        ownerMember,
-        src.id,
-        { parentId: dest.id, confirmToken: fPrev.confirmToken ?? undefined },
-        { interactive: false },
-      ),
-    ).rejects.toMatchObject({ code: "confirm_in_app" });
 
-    // Same for page move.
-    const pp = await api(
-      app,
-      R.moveArtifactFolder(page.id),
-      ownerCookie,
-      { method: "POST", body: { folderId: dest.id } },
+    // 1. Folder move: PAT preview -> 200, PAT commit -> 403 confirm_in_app.
+    const fpPat = await app.fetch(
+      new Request(`${APP}${R.moveFolder(src.id)}`, {
+        method: "POST",
+        headers: patHdr,
+        body: JSON.stringify({ parentId: dest.id }),
+      }),
       ON,
     );
-    expect(pp.status).toBe(200);
-    const pPrev = (await pp.json()) as AccessChangePreview;
-    expect(pPrev.confirmToken).toBeTruthy();
+    expect(fpPat.status).toBe(200);
+    const fPrevPat = (await fpPat.json()) as AccessChangePreview;
+    expect(fPrevPat.confirmToken).toBeTruthy();
 
-    const pc = await callWorker(
-      new Request(`http://localhost${R.moveArtifactFolder(page.id)}`, {
+    const fcPat = await app.fetch(
+      new Request(`${APP}${R.moveFolder(src.id)}`, {
         method: "POST",
-        headers: oauthHdr,
+        headers: patHdr,
         body: JSON.stringify({
-          folderId: dest.id,
-          confirmToken: pPrev.confirmToken,
+          parentId: dest.id,
+          confirmToken: fPrevPat.confirmToken,
         }),
       }),
       ON,
     );
-    expect(pc.status).toBe(401);
+    expect(fcPat.status).toBe(403);
+    expect((await errOf(fcPat)).code).toBe("confirm_in_app");
+
+    // 2. Folder move: authenticated OAuth caller preview -> succeeds, commit -> 403 confirm_in_app.
+    const fPrevOAuth = (await withCred(
+      { kind: "oauth_grant", id: grantId },
+      () =>
+        moveFolder(
+          ON,
+          ownerMember,
+          src.id,
+          { parentId: dest.id },
+          { interactive: false },
+        ),
+    )) as AccessChangePreview;
+    expect(fPrevOAuth.preview).toBe(true);
+    expect(fPrevOAuth.confirmToken).toBeTruthy();
 
     await expect(
-      moveArtifactFolder(
-        ON,
-        ownerMember,
-        page.id,
-        { folderId: dest.id, confirmToken: pPrev.confirmToken ?? undefined },
-        { interactive: false },
+      withCred({ kind: "oauth_grant", id: grantId }, () =>
+        moveFolder(
+          ON,
+          ownerMember,
+          src.id,
+          {
+            parentId: dest.id,
+            confirmToken: fPrevOAuth.confirmToken ?? undefined,
+          },
+          { interactive: false },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "confirm_in_app" });
+
+    // 3. Page move: PAT preview -> 200, PAT commit -> 403 confirm_in_app.
+    const ppPat = await app.fetch(
+      new Request(`${APP}${R.moveArtifactFolder(page.id)}`, {
+        method: "POST",
+        headers: patHdr,
+        body: JSON.stringify({ folderId: dest.id }),
+      }),
+      ON,
+    );
+    expect(ppPat.status).toBe(200);
+    const pPrevPat = (await ppPat.json()) as AccessChangePreview;
+    expect(pPrevPat.confirmToken).toBeTruthy();
+
+    const pcPat = await app.fetch(
+      new Request(`${APP}${R.moveArtifactFolder(page.id)}`, {
+        method: "POST",
+        headers: patHdr,
+        body: JSON.stringify({
+          folderId: dest.id,
+          confirmToken: pPrevPat.confirmToken,
+        }),
+      }),
+      ON,
+    );
+    expect(pcPat.status).toBe(403);
+    expect((await errOf(pcPat)).code).toBe("confirm_in_app");
+
+    // 4. Page move: authenticated OAuth caller preview -> succeeds, commit -> 403 confirm_in_app.
+    const pPrevOAuth = (await withCred(
+      { kind: "oauth_grant", id: grantId },
+      () =>
+        moveArtifactFolder(
+          ON,
+          ownerMember,
+          page.id,
+          { folderId: dest.id },
+          { interactive: false },
+        ),
+    )) as AccessChangePreview;
+    expect(pPrevOAuth.preview).toBe(true);
+    expect(pPrevOAuth.confirmToken).toBeTruthy();
+
+    await expect(
+      withCred({ kind: "oauth_grant", id: grantId }, () =>
+        moveArtifactFolder(
+          ON,
+          ownerMember,
+          page.id,
+          {
+            folderId: dest.id,
+            confirmToken: pPrevOAuth.confirmToken ?? undefined,
+          },
+          { interactive: false },
+        ),
       ),
     ).rejects.toMatchObject({ code: "confirm_in_app" });
   });

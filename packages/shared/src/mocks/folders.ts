@@ -79,16 +79,45 @@ export type FolderPageRules = {
 };
 
 const DEPTH = 20;
+const MAX_INHERITED_SHARES = 200;
 const RANK = { viewer: 1, editor: 2, manager: 3 } as const;
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+type InhCursor = { e: string; i: string };
+const encodeInhCursor = (c: InhCursor): string =>
+  btoa(JSON.stringify(c))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+function decodeInhCursor(raw: string): InhCursor | null {
+  try {
+    const pad = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const v = JSON.parse(
+      atob(pad + "=".repeat((4 - (pad.length % 4)) % 4)),
+    ) as unknown;
+    if (
+      typeof v === "object" &&
+      v !== null &&
+      typeof (v as InhCursor).e === "string" &&
+      typeof (v as InhCursor).i === "string"
+    )
+      return { e: (v as InhCursor).e, i: (v as InhCursor).i };
+  } catch {
+    // malformed cursor
+  }
+  return null;
+}
+const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+type MockShareRow = Share & { id: string };
 
 export function createFolderMock(d: FolderMockDeps) {
   let rules: FolderPageRules = { decorate: (a) => a, filter: () => true };
   const folders: Rec[] = [];
   /** Page id -> the folder it sits in. */
   const pageFolder = new Map<string, string>();
-  /** Folder id -> (canonical email -> Share). */
-  const folderShares = new Map<string, Map<string, Share>>();
+  /** Folder id -> (canonical email -> MockShareRow). */
+  const folderShares = new Map<string, Map<string, MockShareRow>>();
   const notFound = () => d.err("not_found", "Not found");
   const iso = () => new Date().toISOString();
   const byId = (id: string) => folders.find((f) => f.id === id);
@@ -530,7 +559,12 @@ export function createFolderMock(d: FolderMockDeps) {
         if (refused) return refused;
         const url = new URL(request.url);
         if (url.searchParams.get("inherited") === "1") {
-          const inherited: {
+          const rawCursor = url.searchParams.get("cursor");
+          const after = rawCursor !== null ? decodeInhCursor(rawCursor) : null;
+          if (rawCursor !== null && !after)
+            return d.err("bad_request", "Invalid cursor");
+          const all: {
+            id: string;
             email: string;
             role: ShareRole;
             createdAt: string;
@@ -539,7 +573,8 @@ export function createFolderMock(d: FolderMockDeps) {
           let cur = o.f.parentId ? byId(o.f.parentId) : undefined;
           while (cur && cur.deletedAt === null && cur.spaceId === o.f.spaceId) {
             for (const s of folderShares.get(cur.id)?.values() ?? []) {
-              inherited.push({
+              all.push({
+                id: s.id,
                 email: s.email,
                 role: s.role,
                 createdAt: s.createdAt,
@@ -548,10 +583,26 @@ export function createFolderMock(d: FolderMockDeps) {
             }
             cur = cur.parentId ? byId(cur.parentId) : undefined;
           }
-          inherited.sort((a, b) => a.email.localeCompare(b.email));
-          return HttpResponse.json({ inherited, nextCursor: null });
+          all.sort((a, b) => cmpStr(a.email, b.email) || cmpStr(a.id, b.id));
+          const filtered = after
+            ? all.filter(
+                (r) =>
+                  r.email > after.e || (r.email === after.e && r.id > after.i),
+              )
+            : all;
+          const page = filtered.slice(0, MAX_INHERITED_SHARES);
+          const last = page[page.length - 1];
+          return HttpResponse.json({
+            inherited: page.map(({ id: _id, ...rest }) => rest),
+            nextCursor:
+              filtered.length > MAX_INHERITED_SHARES && last
+                ? encodeInhCursor({ e: last.email, i: last.id })
+                : null,
+          });
         }
-        const rows = [...(folderShares.get(o.f.id)?.values() ?? [])];
+        const rows = [...(folderShares.get(o.f.id)?.values() ?? [])].map(
+          ({ id: _id, ...rest }) => rest,
+        );
         return HttpResponse.json(rows);
       }),
     ),
@@ -572,8 +623,10 @@ export function createFolderMock(d: FolderMockDeps) {
           folderShares.set(o.f.id, map);
         }
         const existing = map.get(email);
-        if (existing && existing.role === role)
-          return HttpResponse.json(existing);
+        if (existing && existing.role === role) {
+          const { id: _id, ...share } = existing;
+          return HttpResponse.json(share);
+        }
         const widening = !existing || role !== "viewer";
         if (widening && !b.data.confirmToken) {
           const sub = subtree(o.f.id);
@@ -607,7 +660,7 @@ export function createFolderMock(d: FolderMockDeps) {
           role,
           createdAt: existing?.createdAt ?? iso(),
         };
-        map.set(email, share);
+        map.set(email, { ...share, id: existing?.id ?? newId() });
         return HttpResponse.json(share);
       }),
     ),

@@ -10,6 +10,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { withCred } from "../src/auth/cred.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
@@ -24,7 +25,7 @@ import {
 import { createSealedFolder } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
-import { callWorker, oauthToken } from "./mcp-helpers.js";
+import { APP, callWorker, MCP_URL, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
 const ON = {
@@ -1190,7 +1191,339 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     );
   });
 
-  it("refuses widening folder share commit over OAuth bearer token (401 on REST, 403 confirm_in_app for non-interactive caller)", async () => {
+  it("binds previewed direct share row state (absence or id:role) in confirmToken so concurrent direct editor is never overwritten by empty-effect viewer token", async () => {
+    const parent = await makeFolderApi(ownerCookie, {
+      name: `cas-par-${tag}`,
+    });
+    const child = await makeFolderApi(ownerCookie, {
+      name: `cas-ch-${tag}`,
+      parentId: parent.id,
+    });
+    await makePage(ownerCookie, `cas-pg-${tag}`, child.id);
+
+    // Grantee already inherits `editor` from parent.
+    const pp = await api(
+      app,
+      R.folderShares(parent.id),
+      ownerCookie,
+      { method: "PUT", body: { email: memberEmail, role: "editor" } },
+      ON,
+    );
+    expect(pp.status).toBe(200);
+    const pPrev = (await pp.json()) as AccessChangePreview;
+    const ps = await api(
+      app,
+      R.folderShares(parent.id),
+      ownerCookie,
+      {
+        method: "PUT",
+        body: {
+          email: memberEmail,
+          role: "editor",
+          confirmToken: pPrev.confirmToken,
+        },
+      },
+      ON,
+    );
+    expect(ps.status).toBe(200);
+
+    // Preview adding a new direct `viewer` row on child: effective access is
+    // unchanged (empty effect), because grantee already inherits `editor`.
+    const prevRes = await api(
+      app,
+      R.folderShares(child.id),
+      ownerCookie,
+      { method: "PUT", body: { email: memberEmail, role: "viewer" } },
+      ON,
+    );
+    expect(prevRes.status).toBe(200);
+    const prev = (await prevRes.json()) as AccessChangePreview;
+    expect(prev.confirmToken).toBeTruthy();
+    expect(prev.gains).toEqual([]);
+    expect(prev.roleChanges).toEqual([]);
+
+    // Concurrently, a direct `editor` row lands on child before commit.
+    const concId = newId();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(concId, child.id, memberEmail, ownerId, Date.now())
+      .run();
+
+    // Committing with the stale token MUST return 409 preview_stale and leave
+    // the concurrent direct `editor` row intact!
+    const commitRes = await api(
+      app,
+      R.folderShares(child.id),
+      ownerCookie,
+      {
+        method: "PUT",
+        body: {
+          email: memberEmail,
+          role: "viewer",
+          confirmToken: prev.confirmToken,
+        },
+      },
+      ON,
+    );
+    expect(commitRes.status).toBe(409);
+    expect((await errOf(commitRes)).code).toBe("preview_stale");
+
+    const row = await env.DB.prepare(
+      "select id, role from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+    )
+      .bind(child.id, memberEmail)
+      .first<{ id: string; role: string }>();
+    expect(row).toEqual({ id: concId, role: "editor" });
+  });
+
+  it("guards outside-sharing on pending outside recipient role upgrade and preserves token & outbox on 403 outside_sharing_off", async () => {
+    const OUT_ON = {
+      ...ON,
+      AUTH_DOMAINS: "x.com",
+    } as Env;
+    const f = await makeFolderApi(ownerCookie, { name: `out-upd-${tag}` });
+    const pendingOut = `pending-out-${tag}@external.test`;
+
+    // Ensure outside_sharing is on initially.
+    await env.DB.prepare(
+      "insert or replace into settings (key, value) values ('outside_sharing', 'true')",
+    ).run();
+
+    // Share with pending outside recipient as viewer.
+    const p1 = await api(
+      app,
+      R.folderShares(f.id),
+      ownerCookie,
+      { method: "PUT", body: { email: pendingOut, role: "viewer" } },
+      OUT_ON,
+    );
+    expect(p1.status).toBe(200);
+    const prev1 = (await p1.json()) as AccessChangePreview;
+    const c1 = await api(
+      app,
+      R.folderShares(f.id),
+      ownerCookie,
+      {
+        method: "PUT",
+        body: {
+          email: pendingOut,
+          role: "viewer",
+          confirmToken: prev1.confirmToken,
+        },
+      },
+      OUT_ON,
+    );
+    expect(c1.status).toBe(200);
+
+    // Preview upgrading pending outside recipient from viewer -> editor.
+    const p2 = await api(
+      app,
+      R.folderShares(f.id),
+      ownerCookie,
+      { method: "PUT", body: { email: pendingOut, role: "editor" } },
+      OUT_ON,
+    );
+    expect(p2.status).toBe(200);
+    const prev2 = (await p2.json()) as AccessChangePreview;
+    expect(prev2.confirmToken).toBeTruthy();
+
+    // Disable outside_sharing between preview and commit.
+    await env.DB.prepare(
+      "insert or replace into settings (key, value) values ('outside_sharing', 'false')",
+    ).run();
+
+    try {
+      const c2 = await api(
+        app,
+        R.folderShares(f.id),
+        ownerCookie,
+        {
+          method: "PUT",
+          body: {
+            email: pendingOut,
+            role: "editor",
+            confirmToken: prev2.confirmToken,
+          },
+        },
+        OUT_ON,
+      );
+      expect(c2.status).toBe(403);
+      expect((await errOf(c2)).code).toBe("outside_sharing_off");
+
+      // Role remains viewer.
+      const row = await env.DB.prepare(
+        "select role from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+      )
+        .bind(f.id, pendingOut)
+        .first<{ role: string }>();
+      expect(row?.role).toBe("viewer");
+
+      // Re-enabling outside_sharing lets the unconsumed token commit cleanly!
+      await env.DB.prepare(
+        "insert or replace into settings (key, value) values ('outside_sharing', 'true')",
+      ).run();
+      const c3 = await api(
+        app,
+        R.folderShares(f.id),
+        ownerCookie,
+        {
+          method: "PUT",
+          body: {
+            email: pendingOut,
+            role: "editor",
+            confirmToken: prev2.confirmToken,
+          },
+        },
+        OUT_ON,
+      );
+      expect(c3.status).toBe(200);
+      const afterRow = await env.DB.prepare(
+        "select role from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+      )
+        .bind(f.id, pendingOut)
+        .first<{ role: string }>();
+      expect(afterRow?.role).toBe("editor");
+    } finally {
+      await env.DB.prepare(
+        "delete from settings where key = 'outside_sharing'",
+      ).run();
+    }
+  });
+
+  it("same-snapshot authority check on inherited shares refuses revoked Manager with zero leaked rows, and paginates across 200-row boundary with duplicate emails", async () => {
+    const sp = newId();
+    await env.DB.prepare(
+      "insert into spaces (id, name, kind, created_at) values (?, ?, 'shared', ?)",
+    )
+      .bind(sp, `inh-sp-${tag}`, Date.now())
+      .run();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', ?)",
+    )
+      .bind(sp, ownerId, Date.now())
+      .run();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', ?)",
+    )
+      .bind(sp, memberId, Date.now())
+      .run();
+
+    const gp = await makeFolderApi(ownerCookie, {
+      name: `inh-gp-${tag}`,
+      spaceId: sp,
+    });
+    const par = await makeFolderApi(ownerCookie, {
+      name: `inh-par-${tag}`,
+      parentId: gp.id,
+      spaceId: sp,
+    });
+    const ch = await makeFolderApi(ownerCookie, {
+      name: `inh-ch-${tag}`,
+      parentId: par.id,
+      spaceId: sp,
+    });
+
+    // Seed 205 inherited share rows across gp and par, with a duplicate email
+    // ("m199@dup.test") spanning the 200/201 page boundary!
+    const now = Date.now();
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < 199; i++) {
+      const e = `m${String(i).padStart(3, "0")}@dup.test`;
+      stmts.push(
+        env.DB.prepare(
+          "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+        ).bind(`sr-${String(i).padStart(3, "0")}`, gp.id, e, ownerId, now),
+      );
+    }
+    // Two rows for the SAME email across gp and par right at index 199 & 200!
+    stmts.push(
+      env.DB.prepare(
+        "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+      ).bind("sr-dup-a", gp.id, "m199@dup.test", ownerId, now),
+      env.DB.prepare(
+        "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+      ).bind("sr-dup-b", par.id, "m199@dup.test", ownerId, now),
+    );
+    for (let i = 200; i < 204; i++) {
+      const e = `m${String(i).padStart(3, "0")}@dup.test`;
+      stmts.push(
+        env.DB.prepare(
+          "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+        ).bind(`sr-${String(i).padStart(3, "0")}`, par.id, e, ownerId, now),
+      );
+    }
+    await env.DB.batch(stmts);
+
+    // Manager paginates cleanly across 200-row boundary including duplicate email.
+    const page1Res = await api(
+      app,
+      `${R.folderShares(ch.id)}?inherited=1`,
+      memberCookie,
+      {},
+      ON,
+    );
+    expect(page1Res.status).toBe(200);
+    const page1 = InheritedSharesSchema.parse(await page1Res.json());
+    expect(page1.inherited).toHaveLength(200);
+    expect(page1.nextCursor).toBeTruthy();
+    expect(page1.inherited[199]?.email).toBe("m199@dup.test");
+    expect(page1.inherited[199]?.from?.id).toBe(gp.id);
+
+    const page2Res = await api(
+      app,
+      `${R.folderShares(ch.id)}?inherited=1&cursor=${encodeURIComponent(page1.nextCursor as string)}`,
+      memberCookie,
+      {},
+      ON,
+    );
+    expect(page2Res.status).toBe(200);
+    const page2 = InheritedSharesSchema.parse(await page2Res.json());
+    expect(page2.inherited).toHaveLength(5);
+    expect(page2.nextCursor).toBeNull();
+    expect(page2.inherited[0]?.email).toBe("m199@dup.test");
+    expect(page2.inherited[0]?.from?.id).toBe(par.id);
+
+    const seenKeys = new Set(
+      [...page1.inherited, ...page2.inherited].map(
+        (x) => `${x.email}|${x.from?.id}`,
+      ),
+    );
+    expect(seenKeys.size).toBe(205);
+
+    // Demoting Manager to viewer -> 403 space_forbidden with zero leaked rows.
+    await env.DB.prepare(
+      "update space_members set role = 'viewer' where space_id = ? and user_id = ?",
+    )
+      .bind(sp, memberId)
+      .run();
+    const demotedRes = await api(
+      app,
+      `${R.folderShares(ch.id)}?inherited=1`,
+      memberCookie,
+      {},
+      ON,
+    );
+    expect(demotedRes.status).toBe(403);
+    expect((await errOf(demotedRes)).code).toBe("space_forbidden");
+
+    // Removing from space -> 404 not_found with zero leaked rows.
+    await env.DB.prepare(
+      "delete from space_members where space_id = ? and user_id = ?",
+    )
+      .bind(sp, memberId)
+      .run();
+    const removedRes = await api(
+      app,
+      `${R.folderShares(ch.id)}?inherited=1`,
+      memberCookie,
+      {},
+      ON,
+    );
+    expect(removedRes.status).toBe(404);
+  });
+
+  it("verifies real authenticated OAuth bearer contract: preview -> 200, narrowing -> 200/204, widening commit -> 403 confirm_in_app", async () => {
     const ownerEmail = `fshare-owner-${tag}@x.com`;
     const { accessToken } = await oauthToken(
       ownerEmail,
@@ -1198,57 +1531,113 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
       { cookie: ownerCookie, userId: ownerId },
       ON,
     );
-    const f = await makeFolderApi(ownerCookie, { name: `oauth-f-${tag}` });
+    const grantId = accessToken.split(":")[1] ?? "grant";
 
-    // Obtain a valid confirmToken via browser preview.
-    const p = await api(
-      app,
-      R.folderShares(f.id),
-      ownerCookie,
-      { method: "PUT", body: { email: memberEmail, role: "viewer" } },
+    // Prove the issued OAuth bearer token is genuinely authenticated against /mcp.
+    const mcpCheck = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
       ON,
     );
-    expect(p.status).toBe(200);
-    const prev = (await p.json()) as AccessChangePreview;
-    expect(prev.confirmToken).toBeTruthy();
+    expect(mcpCheck.status).toBe(200);
 
-    // OAuth bearer token on REST is refused (401) even with a valid confirmToken.
-    const c = await callWorker(
-      new Request(`http://localhost${R.folderShares(f.id)}`, {
+    const f = await makeFolderApi(ownerCookie, { name: `oauth-f-${tag}` });
+    const ownerMember = await getUser(ON, ownerId);
+    expect(ownerMember).toBeTruthy();
+    if (!ownerMember) throw new Error("ownerMember missing");
+
+    // 1. Authenticated OAuth caller: preview succeeds (returns confirmToken).
+    const oauthPrev = (await withCred(
+      { kind: "oauth_grant", id: grantId },
+      () =>
+        putFolderShare(
+          ON,
+          ownerMember,
+          f.id,
+          { email: memberEmail, role: "editor" },
+          { interactive: false },
+        ),
+    )) as AccessChangePreview;
+    expect(oauthPrev.preview).toBe(true);
+    expect(oauthPrev.confirmToken).toBeTruthy();
+
+    // 2. Authenticated OAuth caller: widening commit with valid token is refused 403 confirm_in_app.
+    await expect(
+      withCred({ kind: "oauth_grant", id: grantId }, () =>
+        putFolderShare(
+          ON,
+          ownerMember,
+          f.id,
+          {
+            email: memberEmail,
+            role: "editor",
+            confirmToken: oauthPrev.confirmToken ?? undefined,
+          },
+          { interactive: false },
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "confirm_in_app" });
+
+    // OAuth bearer token sent directly to REST /api/v1/* (even with a session cookie)
+    // is refused 401 because OAuth tokens are MCP-scoped, never REST credentials.
+    const restOAuth = await callWorker(
+      new Request(`${APP}${R.folderShares(f.id)}`, {
         method: "PUT",
         headers: {
           "content-type": "application/json",
           authorization: `Bearer ${accessToken}`,
+          cookie: ownerCookie,
         },
         body: JSON.stringify({
           email: memberEmail,
-          role: "viewer",
-          confirmToken: prev.confirmToken,
+          role: "editor",
+          confirmToken: oauthPrev.confirmToken,
         }),
       }),
       ON,
     );
-    expect(c.status).toBe(401);
+    expect(restOAuth.status).toBe(401);
 
-    // Non-interactive service invocation (as an OAuth/MCP grant) is refused with 403 confirm_in_app.
-    const ownerMember = await getUser(ON, ownerId);
-    expect(ownerMember).toBeTruthy();
-    if (!ownerMember) throw new Error("ownerMember missing");
-    await expect(
+    // Browser commits the share so we can verify narrowing writes over OAuth.
+    const committed = await api(
+      app,
+      R.folderShares(f.id),
+      ownerCookie,
+      {
+        method: "PUT",
+        body: {
+          email: memberEmail,
+          role: "editor",
+          confirmToken: oauthPrev.confirmToken,
+        },
+      },
+      ON,
+    );
+    expect(committed.status).toBe(200);
+
+    // 3. Authenticated OAuth caller: narrowing downgrade (editor -> viewer) succeeds without token.
+    const narrowed = (await withCred({ kind: "oauth_grant", id: grantId }, () =>
       putFolderShare(
         ON,
         ownerMember,
         f.id,
-        {
-          email: memberEmail,
-          role: "viewer",
-          confirmToken: prev.confirmToken ?? undefined,
-        },
+        { email: memberEmail, role: "viewer" },
         { interactive: false },
       ),
-    ).rejects.toMatchObject({ code: "confirm_in_app" });
+    )) as Share;
+    expect(narrowed.role).toBe("viewer");
 
-    // Nothing was written.
+    // 4. Authenticated OAuth caller: narrowing unshare succeeds.
+    await withCred({ kind: "oauth_grant", id: grantId }, () =>
+      deleteFolderShare(ON, ownerMember, f.id, memberEmail),
+    );
     const row = await env.DB.prepare(
       "select id from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
     )

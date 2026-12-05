@@ -10,13 +10,14 @@ import {
   type Caller,
   callerOf,
   capOfCaller,
+  planOfMember,
   RANK_ROLE,
   roleRankQuery,
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { orgCan } from "../auth/policy.js";
 import { isSealedKind } from "../auth/sealed.js";
-import { featuresOf } from "../billing/features.js";
+import { featuresOf, scopedPlan } from "../billing/features.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
@@ -283,6 +284,7 @@ export async function moveFolder(
     oldParentId: folder.parentId,
     newParentId: destId,
     now,
+    plan: planOfMember(user) ?? scopedPlan(),
   });
 
   // Step 1: Preview (no confirmToken). Accepts every credential.
@@ -499,6 +501,7 @@ export async function moveArtifactFolder(
     oldFolderId: artifact.folderId ?? null,
     newFolderId: destId,
     now,
+    plan: planOfMember(user) ?? scopedPlan(),
   });
 
   // Step 1: Preview (no confirmToken). Accepts every credential.

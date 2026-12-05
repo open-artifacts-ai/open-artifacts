@@ -9,9 +9,10 @@ import {
   type Share,
   type ShareRole,
 } from "@oa/shared";
-import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import {
   type Caller,
+  callerEmail,
   callerOf,
   capOfCaller,
   planOfMember,
@@ -24,9 +25,9 @@ import { authConfig } from "../auth/config.js";
 import { capOf, isCommenterRole, orgCan } from "../auth/policy.js";
 import { isSealedKind } from "../auth/sealed.js";
 import { isTeammateRow } from "../auth/teammates.js";
-import { featuresOf } from "../billing/features.js";
+import { featuresOf, scopedPlan } from "../billing/features.js";
 import { requireTeamPlan } from "../billing/plan.js";
-import { folderPaths, folders, shareRows, users } from "../db/schema.js";
+import { shareRows, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -292,6 +293,10 @@ export async function listFolderShares(
 /**
  * GET /api/v1/folders/:id/shares?inherited=1 — lists email share rows inherited
  * from live strict ancestor folders above `folderId`, paginated by (email, id).
+ *
+ * Verifies the caller's current share authority inside the SAME D1 read
+ * snapshot (and inside the inherited-rows SQL query itself) so revoking
+ * Manager authority can never leak ancestor rows in a second query.
  */
 export async function listFolderInheritedShares(
   env: Env,
@@ -300,45 +305,91 @@ export async function listFolderInheritedShares(
   cursor?: string,
 ): Promise<InheritedShares> {
   const after = cursor === undefined ? null : decodeInhCursor(cursor);
-  const { folder } = await authorizeFolderShare(env, user, folderId, "share");
-  // page-read-ok: after authorizeFolderShare (share authority on the folder's space); lists inherited ancestor rows
-  const grants = await pageDb(env)
-    .select({
-      rowId: shareRows.id,
-      email: shareRows.granteeId,
-      role: shareRows.role,
-      createdAt: shareRows.createdAt,
-      folderId: shareRows.resourceId,
-      folderName: folders.name,
-    })
-    .from(folderPaths)
-    .innerJoin(
-      folders,
-      and(
-        eq(folders.id, folderPaths.ancestorId),
-        isNull(folders.deletedAt),
-        eq(folders.spaceId, folder.spaceId),
-      ),
-    )
-    .innerJoin(
-      shareRows,
-      and(
-        eq(shareRows.resourceKind, "folder"),
-        eq(shareRows.resourceId, folderPaths.ancestorId),
-        eq(shareRows.granteeKind, "email"),
-      ),
-    )
-    .where(
-      and(
-        eq(folderPaths.folderId, folderId),
-        gt(folderPaths.distance, 0),
-        after
-          ? sql`(${shareRows.granteeId}, ${shareRows.id}) > (${after.e}, ${after.i})`
-          : undefined,
-      ),
-    )
-    .orderBy(asc(shareRows.granteeId), asc(shareRows.id))
-    .limit(MAX_INHERITED_SHARES + 1);
+  const { who, access, folder } = await authorizeFolderShare(
+    env,
+    user,
+    folderId,
+    "share",
+  );
+  const right = shareRightFrag(env, who, user.id, folder.spaceId);
+  const r = roleRankQuery(env, who, folder.spaceId);
+  const rank: Frag = { sql: r.sql, params: r.params };
+  const email = callerEmail(user);
+  const afterCond = after
+    ? q`and (sr.grantee_id, sr.id) > (${after.e}, ${after.i})`
+    : q``;
+
+  // page-read-ok: same-snapshot authority check + inherited ancestor rows list inside one D1 batch
+  const [authRes, grantsRes] = await env.DB.batch([
+    prepFrag(
+      env,
+      q`select
+          f.deleted_at as deletedAt,
+          f.kind as kind,
+          case when ${right} then 1 else 0 end as hasRight,
+          case when (sp.kind <> 'shared' and sp.id = ${user.id})
+            or (sp.kind = 'shared' and ${rank} > 0)
+            or exists (
+              select 1 from folder_paths fp
+              join folders af on af.id = fp.ancestor_id and af.deleted_at is null and af.space_id = f.space_id
+              join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id
+                and sr.grantee_kind = 'email' and sr.grantee_id = ${email}
+              where fp.folder_id = f.id
+            )
+            then 1 else 0 end as canSee
+        from folders f
+        join spaces sp on sp.id = f.space_id and sp.deleted_at is null
+        where f.id = ${folderId} and f.space_id = ${folder.spaceId}
+        limit 1`,
+    ),
+    prepFrag(
+      env,
+      q`select
+          sr.id as rowId,
+          sr.grantee_id as email,
+          sr.role as role,
+          sr.created_at as createdAt,
+          sr.resource_id as folderId,
+          af.name as folderName
+        from folder_paths fp
+        join folders tf on tf.id = fp.folder_id and tf.deleted_at is null and tf.kind = 'normal' and tf.space_id = ${folder.spaceId}
+        join folders af on af.id = fp.ancestor_id and af.deleted_at is null and af.space_id = ${folder.spaceId}
+        join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
+        where fp.folder_id = ${folderId}
+          and fp.distance > 0
+          and ${right}
+          ${afterCond}
+        order by sr.grantee_id asc, sr.id asc
+        limit ${MAX_INHERITED_SHARES + 1}`,
+    ),
+  ]);
+
+  const authRow = (
+    authRes?.results as
+      | {
+          deletedAt: number | null;
+          kind: string;
+          hasRight: number;
+          canSee: number;
+        }[]
+      | undefined
+  )?.[0];
+  if (!authRow || authRow.deletedAt !== null || !authRow.canSee)
+    throw notFound();
+  if (!authRow.hasRight) throw access.personal ? ownerOnly() : spaceForbidden();
+  if (isSealedKind(authRow.kind)) throw sealedRefusal();
+
+  const grants =
+    (grantsRes?.results as
+      | {
+          rowId: string;
+          email: string;
+          role: string;
+          createdAt: number;
+          folderId: string;
+          folderName: string;
+        }[]
+      | undefined) ?? [];
 
   const rows = grants.slice(0, MAX_INHERITED_SHARES);
   const last = rows[rows.length - 1];
@@ -453,6 +504,10 @@ export async function putFolderShare(
     const size = await countSubtreeSize(env, folderId, folder.spaceId);
     if (size.overBound) throw folderTooLarge();
 
+    // Bind the exact previewed direct share row state ("none" or `${id}:${role}`)
+    // into the confirmation token so a concurrent insert/update cannot slip past
+    // an empty effective-access delta (e.g. when a higher role is already inherited).
+    const priorRow = existing ? `${existing.id}:${existing.role}` : "none";
     const op: ConfirmOp = {
       action: "folder.share",
       actorId: user.id,
@@ -462,6 +517,7 @@ export async function putFolderShare(
       granteeKind: "email",
       granteeId: email,
       role: nextRole,
+      priorRow,
     };
     const effectFrag = folderShareEffectSql({
       env,
@@ -470,6 +526,7 @@ export async function putFolderShare(
       email,
       nextRole,
       now,
+      plan: planOfMember(user) ?? scopedPlan(),
     });
 
     // Step 1: Preview (no confirmToken). Accepts every credential.
@@ -511,16 +568,25 @@ export async function putFolderShare(
           end`,
           args: [email, email],
         },
-        when: { sql: "changes() > 0", args: [] },
       },
     );
 
-    // Recheck outside-sharing eligibility inside the guarded INSERT so an
-    // owner disabling outside sharing while a commit is in-flight blocks it.
+    // Recheck outside-sharing eligibility inside BOTH the guarded INSERT and
+    // guarded UPDATE so an owner disabling outside sharing while a commit is
+    // in-flight blocks pending outside recipients atomically.
     const outsideOkFrag = isOutside
       ? q`(exists (select 1 from users ou where ou.email = ${email})
           or coalesce((select st.value from settings st where st.key = ${OUTSIDE_SHARING_KEY}), 'true') = 'true')`
       : q`1 = 1`;
+
+    // Abort the entire D1 batch if the guarded INSERT/UPDATE matched 0 rows
+    // (rolling back token consumption and revoke_outbox capture).
+    const abortIfZeroChanges = prepFrag(
+      env,
+      q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+        select '__write_aborted', '__write_aborted', '__STALE__', '__write_aborted', '', '', ${now}
+        where changes() = 0`,
+    );
 
     let written: { email: string; role: string; createdAt: number } | undefined;
     try {
@@ -535,6 +601,7 @@ export async function putFolderShare(
                 from users u where u.email = ${email}
                   and exists (select 1 from share_rows sr where sr.id = ${existing.id} and sr.role = ${existing.role})
                   and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+                  and ${outsideOkFrag}
                   and ${right}`,
             ),
             prepFrag(
@@ -542,9 +609,11 @@ export async function putFolderShare(
               q`update share_rows set role = ${nextRole}
                 where id = ${existing.id} and role = ${existing.role}
                   and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+                  and ${outsideOkFrag}
                   and ${right}
                 returning grantee_id as email, role, created_at as createdAt`,
             ),
+            abortIfZeroChanges,
             shareAuditStmt,
           ]),
         );
@@ -574,6 +643,7 @@ export async function putFolderShare(
                 and ${right}
               returning grantee_id as email, role, created_at as createdAt`,
           ),
+          abortIfZeroChanges,
           shareAuditStmt,
           prepFrag(
             env,
@@ -592,31 +662,32 @@ export async function putFolderShare(
       }
     } catch (e) {
       if (isFolderTooLargeError(e)) throw folderTooLarge();
-      if (isPreviewStaleError(e)) throw previewStale();
+      if (isPreviewStaleError(e)) {
+        if (
+          isOutside &&
+          !(await stmt(env.DB, IS_USER).bind(email).first()) &&
+          !(await outsideSharingOn(env))
+        ) {
+          throw outsideOffError();
+        }
+        if (!existing) {
+          const cnt = await env.DB.prepare(
+            "select count(*) as n from share_rows where resource_kind = 'folder' and resource_id = ?",
+          )
+            .bind(folderId)
+            .first<{ n: number }>();
+          if ((cnt?.n ?? 0) >= MAX_SHARES) {
+            throw new ApiError(
+              "bad_request",
+              `At most ${MAX_SHARES} shares per folder`,
+            );
+          }
+        }
+        throw previewStale();
+      }
       throw e;
     }
-    if (!written) {
-      if (
-        !existing &&
-        isOutside &&
-        !(await stmt(env.DB, IS_USER).bind(email).first()) &&
-        !(await outsideSharingOn(env))
-      ) {
-        throw outsideOffError();
-      }
-      const cnt = await env.DB.prepare(
-        "select count(*) as n from share_rows where resource_kind = 'folder' and resource_id = ?",
-      )
-        .bind(folderId)
-        .first<{ n: number }>();
-      if (!existing && (cnt?.n ?? 0) >= MAX_SHARES) {
-        throw new ApiError(
-          "bad_request",
-          `At most ${MAX_SHARES} shares per folder`,
-        );
-      }
-      throw previewStale();
-    }
+    if (!written) throw previewStale();
 
     return toShare(written);
   }
@@ -640,6 +711,7 @@ export async function putFolderShare(
       email,
       nextRole,
       now,
+      plan: planOfMember(user) ?? scopedPlan(),
     });
     const results = await runEffectParts(env, effectParts);
     return summarizeEffect(results, { confirmToken: null, expiresAt: null });

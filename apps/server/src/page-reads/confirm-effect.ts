@@ -5,9 +5,20 @@ import {
   newId,
   type ShareRole,
 } from "@oa/shared";
+import { isSuspended } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { deriveKey } from "../auth/keys.js";
-import { SHARE_ROLE_CASE } from "../db/share-role.js";
+import {
+  type CanCtx,
+  type PolicyAction,
+  planRefuses,
+  SEALED_REFUSED,
+  SHARING_ACTIONS,
+} from "../auth/policy.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
+import { scopedPlan } from "../billing/features.js";
+import type { EffectivePlan } from "../billing/plan.js";
+import { LEGACY_COMMENT } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
@@ -92,6 +103,8 @@ export type ConfirmOp =
       granteeKind: "email";
       granteeId: string;
       role: ShareRole;
+      /** Previewed direct share row state: `"none"` when absent, or `${id}:${role}` when present. */
+      priorRow: string;
     }
   | {
       action: "folder.move";
@@ -145,6 +158,7 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.granteeKind,
       op.granteeId,
       op.role,
+      op.priorRow,
     ]);
   }
   return JSON.stringify([
@@ -307,13 +321,23 @@ const ROLE_RANK_CASE = (col: string) =>
 const SPACE_ROLE_RANK_CASE = (col: string) =>
   `case ${col} when 'manager' then 3 when 'editor' then 2 when 'viewer' then 1 else 0 end`;
 
-const DIRECT_SHARE_RANK_CASE = `case (${SHARE_ROLE_CASE}) when 'editor' then 3 when 'commenter' then 2 when 'viewer' then 1 else 0 end`;
+const DIRECT_SHARE_ROLE = `case when s.role = 'viewer' and (s.can_comment = 1 or ${LEGACY_COMMENT.replaceAll("shares.", "s.")}) then 'commenter' else s.role end`;
+const DIRECT_SHARE_RANK_CASE = `case (${DIRECT_SHARE_ROLE}) when 'editor' then 3 when 'commenter' then 2 when 'viewer' then 1 else 0 end`;
 
 const USER_STATE_EXPR = (alias: string) =>
   `coalesce(${alias}.role || ':' || ${alias}.status || ':' || ${alias}.restricted_manual || ':' || ${alias}.restricted_sync, 'pending')`;
 
-const CAP_EXPR = (u: string, guestsRo: number) =>
-  `case when ${u}.id is null then null when ${u}.restricted_manual <> 0 or ${u}.restricted_sync <> 0 then 'restricted' when ${u}.role = 'guest' and ${guestsRo} = 1 then 'guest' else null end`;
+const CAP_EXPR = (
+  u: string,
+  guestsRo: number,
+  hasPlanLock: boolean,
+  ownerEmailCol: string,
+) =>
+  `case when ${u}.id is null then null when ${u}.restricted_manual <> 0 or ${u}.restricted_sync <> 0 then 'restricted' when ${u}.role = 'guest' and ${guestsRo} = 1 then 'guest'${
+    hasPlanLock
+      ? ` when not (${u}.role = 'owner' and ${u}.id is ${contactIdSql(ownerEmailCol)}) then 'plan'`
+      : ""
+  } else null end`;
 
 /**
  * Effective space role rank (0..3) in `sp` for user `u`: max of
@@ -327,65 +351,226 @@ const SPACE_RANK_EXPR = (u: string, sp: string) =>
     case when ${u}.role in ('owner','admin','member') and ${u}.restricted_manual = 0 and ${u}.restricted_sync = 0 then ${SPACE_ROLE_RANK_CASE(`${sp}.all_members_role`)} else 0 end
   ) end`;
 
-const LEVEL_OVER_COLS = (rCol: string, vExpr: string, tmExpr: string) =>
-  `case when cap is not null then (case when (${vExpr} = 'public' or (sl = 0 and (own = 1 or sr > 0 or ${rCol} > 0)) or (sl = 1 and own = 1)) then 'viewer' else null end)
-   when sl = 1 and own = 0 then null
+const UNCAPPED_LEVEL_OVER_COLS = (
+  rCol: string,
+  vExpr: string,
+  tmExpr: string,
+) =>
+  `case when sl = 1 and own = 0 then null
    when own = 1 then 'owner'
    when sr = 3 then 'manager'
    when max(sr, case when ${rCol} = 3 then 2 when ${rCol} in (1,2) then 1 else 0 end) = 2 then 'editor'
    when max(sr, case when ${rCol} = 3 then 2 when ${rCol} in (1,2) then 1 else 0 end) = 1 then 'viewer'
-   when ${vExpr} = 'team' and ${tmExpr} = 1 then 'viewer'
+   when ${vExpr} = 'team' and ${tmExpr} = 1 and (cap is null or cap = 'plan') then 'viewer'
    when ${vExpr} = 'public' then 'viewer'
    else null end`;
 
-const TRASH_LEVEL_OVER_COLS = `case when d = 0 or cap is not null then null when own = 1 then 'owner' when sr = 3 then 'manager' else null end`;
+const CAPPED_LEVEL_EXPR = (ulvlCol: string) =>
+  `case when ${ulvlCol} is null then null when cap is not null then 'viewer' else ${ulvlCol} end`;
 
-const WRAP_FOLDER_VECTORS = (ctePrefix: Frag, innerSql: string): Frag =>
+const TRASH_LEVEL_OVER_COLS = `case when d = 0 or cap is not null or (sl = 1 and own = 0) then null when own = 1 then 'owner' when sr = 3 then 'manager' else null end`;
+
+type PlanSqlCtx = {
+  planMode: CanCtx["plan"];
+  suspended: boolean;
+  hasPlanLock: boolean;
+  ownerEmail: string;
+};
+
+const planSqlCtxOf = (
+  env: Env,
+  plan: EffectivePlan | null | undefined,
+): PlanSqlCtx => {
+  const p = plan === undefined ? scopedPlan() : plan;
+  const planMode = p?.lock?.mode ?? null;
+  return {
+    planMode,
+    suspended: isSuspended(p),
+    hasPlanLock: planMode !== null,
+    ownerEmail: configuredOwnerEmail(env),
+  };
+};
+
+const WRAP_FOLDER_VECTORS = (
+  ctePrefix: Frag,
+  innerSql: string,
+  planCtx: PlanSqlCtx,
+): Frag =>
   q`${ctePrefix},
   fr1 as materialized (${raw(innerSql)}),
   fr2 as materialized (select *,
-    ${raw(LEVEL_OVER_COLS("r_b", "'private'", "0"))} as lvl_b,
-    ${raw(LEVEL_OVER_COLS("r_a", "'private'", "0"))} as lvl_a,
+    ${raw(UNCAPPED_LEVEL_OVER_COLS("r_b", "'private'", "0"))} as ulvl_b,
+    ${raw(UNCAPPED_LEVEL_OVER_COLS("r_a", "'private'", "0"))} as ulvl_a,
     ${raw(TRASH_LEVEL_OVER_COLS)} as tlvl
     from fr1),
+  fr3 as materialized (select *,
+    ${raw(CAPPED_LEVEL_EXPR("ulvl_b"))} as lvl_b,
+    ${raw(CAPPED_LEVEL_EXPR("ulvl_a"))} as lvl_a
+    from fr2),
   fe as materialized (select principal, 'folder' as resource_kind, rid as resource_id,
-    json_object('d',d,'sr',sr,'r',r_b,'c',c_b,'lvl',lvl_b,'tlvl',tlvl,'cap',cap,'sealed',sl,'pl',pl,'u',u) as before,
-    json_object('d',d,'sr',sr,'r',r_a,'c',c_a,'lvl',lvl_a,'tlvl',tlvl,'cap',cap,'sealed',sl,'pl',pl,'u',u) as after
-    from fr2)
+    json_object('d',d,'sr',sr,'r',r_b,'c',c_b,'lvl',lvl_b,'ulvl',ulvl_b,'tlvl',tlvl,'cap',cap,'sealed',sl,'pl',pl,'pm',${planCtx.planMode},'sus',${planCtx.suspended ? 1 : 0},'u',u) as before,
+    json_object('d',d,'sr',sr,'r',r_a,'c',c_a,'lvl',lvl_a,'ulvl',ulvl_a,'tlvl',tlvl,'cap',cap,'sealed',sl,'pl',pl,'pm',${planCtx.planMode},'sus',${planCtx.suspended ? 1 : 0},'u',u) as after
+    from fr3)
   select principal, resource_kind, resource_id, before, after from fe where before <> after`;
 
 /**
- * Compact page capability JSON object over short column aliases:
- * `acts` is a 7-char bitstring: read, comment, liveWrite, edit, thumbWrite,
- * full, transfer/dataSeed — matching `can()` in policy.ts and `capsActionSql()`.
+ * Ordered list of PolicyActions encoded in `acts` on page effect vectors.
+ * Covers every distinct signed-in equivalence class across `can()`,
+ * `planRefuses()`, `SEALED_REFUSED`, and `sharingCaller()` (`liftsPlanCap`).
+ * Indices 0..3 are read, comment, liveWrite, edit.
  */
-const PAGE_JSON_SIDE = (r: string, c: string, lvl: string) =>
-  `json_object(
-    'd',d,'sr',sr,'r',${r},'c',${c},'lvl',${lvl},'tlvl',tlvl,
-    'acts',
-      (case when ${lvl} is not null then '1' else '0' end) ||
-      (case when ${lvl} is null then '0' when cap='guest' then (case when ${c}=1 then '1' else '0' end) when cap is not null then '0' when ${lvl}<>'viewer' or ${r}<>1 or inh=1 then '1' else '0' end) ||
-      (case when ${lvl} is null then '0' when cap='guest' then (case when ${c}=1 and dw='viewers' then '1' else '0' end) when cap is not null then '0' when dw='viewers' or ${lvl}<>'viewer' then '1' else '0' end) ||
-      (case when ${lvl} is not null and cap is null and ${lvl}<>'viewer' then '1' else '0' end) ||
-      (case when ${lvl} is not null and cap is null and (${lvl}<>'viewer' or ${r}>0 or (v='team' and tm=1)) then '1' else '0' end) ||
-      (case when ${lvl} in ('manager','owner') and cap is null and sl=0 then '1' else '0' end) ||
-      (case when ${lvl}='owner' and cap is null and ps=1 and sl=0 then '1' else '0' end),
-    'cap',cap,'w',dw,'v',v,'u',u
-  )`;
+export const PAGE_EFFECT_ACTIONS: readonly PolicyAction[] = [
+  "view",
+  "comments.write",
+  "data.write",
+  "publish",
+  "version.text",
+  "thumbnail.write",
+  "storage",
+  "copy",
+  "share",
+  "unshare",
+  "visibility",
+  "delete",
+  "data.reset",
+  "move",
+  "transfer",
+  "data.seed",
+] as const;
 
-const WRAP_PAGE_VECTORS = (ctePrefix: Frag, innerSql: string): Frag =>
+function pageActionBitExpr(
+  action: PolicyAction,
+  r: string,
+  c: string,
+  lvl: string,
+  ulvl: string,
+  planMode: CanCtx["plan"],
+  suspended: boolean,
+): string {
+  const pOk = !planRefuses(action, {
+    cap: null,
+    personal: true,
+    anonymous: false,
+    plan: planMode,
+    suspended,
+  });
+  const sOk = !planRefuses(action, {
+    cap: null,
+    personal: false,
+    anonymous: false,
+    plan: planMode,
+    suspended,
+  });
+  if (!pOk && !sOk) return "'0'";
+  const planCond = pOk && sOk ? "" : pOk ? " and ps = 1" : " and ps = 0";
+  const sealedCond = SEALED_REFUSED.has(action) ? " and sl = 0" : "";
+  const canLiftPlan =
+    SHARING_ACTIONS.has(action) && (action === "unshare" || !suspended);
+  const effCap = canLiftPlan
+    ? "(case when cap = 'plan' then null else cap end)"
+    : "cap";
+  const effLvl = canLiftPlan
+    ? `(case when cap = 'plan' then ${ulvl} else ${lvl} end)`
+    : lvl;
+  let rule: string;
+  switch (action) {
+    case "view":
+    case "versions":
+    case "version.file":
+    case "thumbnail.read":
+    case "content.mint":
+    case "data.read":
+    case "events":
+    case "subscribe":
+    case "comments.read":
+      rule = "1 = 1";
+      break;
+    case "comments.write":
+      rule = `(case when ${effCap} is not null then (${effCap} = 'guest' and ${c} = 1) else (${effLvl} <> 'viewer' or ${r} <> 1 or inh = 1) end)`;
+      break;
+    case "data.write":
+      rule = `(case when ${effCap} is not null then (${effCap} = 'guest' and ${c} = 1 and dw = 'viewers') else (dw = 'viewers' or ${effLvl} <> 'viewer') end)`;
+      break;
+    case "comments.moderate":
+    case "version.text":
+    case "publish":
+    case "restore":
+    case "upload":
+      rule = `(${effCap} is null and ${effLvl} <> 'viewer')`;
+      break;
+    case "storage":
+    case "copy":
+      rule = `(${effCap} is null)`;
+      break;
+    case "thumbnail.write":
+      rule = `(${effCap} is null and (${effLvl} <> 'viewer' or ${r} > 0 or (v = 'team' and tm = 1)))`;
+      break;
+    case "transfer":
+      rule = `(${effCap} is null and ${effLvl} = 'owner' and ps = 1)`;
+      break;
+    case "data.seed":
+      rule = `(${effCap} is null and ${effLvl} = 'owner')`;
+      break;
+    case "share":
+    case "unshare":
+    case "visibility":
+    case "delete":
+    case "undelete":
+    case "data.reset":
+    case "move":
+      rule = `(${effCap} is null and ${effLvl} in ('manager','owner'))`;
+      break;
+    case "anonId":
+      return "'0'";
+  }
+  return `(case when ${effLvl} is not null${planCond}${sealedCond} and ${rule} then '1' else '0' end)`;
+}
+
+/**
+ * Compact page capability JSON object over short column aliases:
+ * `acts` is a 16-char bitstring matching `PAGE_EFFECT_ACTIONS` — factoring in
+ * `can()`, `planRefuses()`, `SEALED_REFUSED`, and per-action `sharingCaller()`
+ * normalization (`liftsPlanCap`).
+ */
+const PAGE_JSON_SIDE = (
+  r: string,
+  c: string,
+  lvl: string,
+  ulvl: string,
+  planCtx: PlanSqlCtx,
+) => {
+  const bits = PAGE_EFFECT_ACTIONS.map((a) =>
+    pageActionBitExpr(a, r, c, lvl, ulvl, planCtx.planMode, planCtx.suspended),
+  ).join(" || ");
+  const pmSql = planCtx.planMode ? `'${planCtx.planMode}'` : "null";
+  return `json_object(
+    'd',d,'sr',sr,'r',${r},'c',${c},'lvl',${lvl},'ulvl',${ulvl},'tlvl',tlvl,
+    'acts',${bits},
+    'cap',cap,'w',dw,'v',v,'pm',${pmSql},'sus',${planCtx.suspended ? 1 : 0},'u',u
+  )`;
+};
+
+const WRAP_PAGE_VECTORS = (
+  ctePrefix: Frag,
+  innerSql: string,
+  planCtx: PlanSqlCtx,
+): Frag =>
   q`${ctePrefix},
   ar1 as materialized (${raw(innerSql)}),
   ar2 as materialized (select *,
-    ${raw(LEVEL_OVER_COLS("r_b", "v", "tm"))} as lvl_b,
-    ${raw(LEVEL_OVER_COLS("r_a", "v", "tm"))} as lvl_a,
+    ${raw(UNCAPPED_LEVEL_OVER_COLS("r_b", "v", "tm"))} as ulvl_b,
+    ${raw(UNCAPPED_LEVEL_OVER_COLS("r_a", "v", "tm"))} as ulvl_a,
     ${raw(TRASH_LEVEL_OVER_COLS)} as tlvl,
     case when sr > 0 or v = 'public' or (v = 'team' and tm = 1) then 1 else 0 end as inh
     from ar1),
+  ar3 as materialized (select *,
+    ${raw(CAPPED_LEVEL_EXPR("ulvl_b"))} as lvl_b,
+    ${raw(CAPPED_LEVEL_EXPR("ulvl_a"))} as lvl_a
+    from ar2),
   ae as materialized (select principal, 'artifact' as resource_kind, rid as resource_id,
-    ${raw(PAGE_JSON_SIDE("r_b", "c_b", "lvl_b"))} as before,
-    ${raw(PAGE_JSON_SIDE("r_a", "c_a", "lvl_a"))} as after
-    from ar2)
+    ${raw(PAGE_JSON_SIDE("r_b", "c_b", "lvl_b", "ulvl_b", planCtx))} as before,
+    ${raw(PAGE_JSON_SIDE("r_a", "c_a", "lvl_a", "ulvl_a", planCtx))} as after
+    from ar3)
   select principal, resource_kind, resource_id, before, after from ae where before <> after`;
 
 const SENDER_INSIDE_EXPR = (su: string, domainsJson: string) =>
@@ -398,8 +583,14 @@ const SENDER_CAN_EDIT_EXPR = (
   sp: string,
   shareRankExpr: string,
   guestsRo: number,
+  hasPlanLock: boolean,
+  ownerEmailCol: string,
 ) =>
-  `(a.deleted_at is null and ${su}.status = 'active' and ${su}.restricted_manual = 0 and ${su}.restricted_sync = 0 and (${su}.role <> 'guest' or ${guestsRo} = 0)
+  `(a.deleted_at is null and ${su}.status = 'active' and ${su}.restricted_manual = 0 and ${su}.restricted_sync = 0 and (${su}.role <> 'guest' or ${guestsRo} = 0)${
+    hasPlanLock
+      ? ` and (${su}.role = 'owner' and ${su}.id is ${contactIdSql(ownerEmailCol)})`
+      : ""
+  }
     and not exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed' and not (${sp}.kind <> 'shared' and ${sp}.id = ${su}.id))
     and ((${sp}.kind <> 'shared' and ${sp}.id = ${su}.id) or ${SPACE_RANK_EXPR(su, sp)} >= 2 or ${shareRankExpr} = 3))`;
 
@@ -422,10 +613,12 @@ export function folderShareEffectSql(args: {
   email: string;
   nextRole: ShareRole;
   now?: number;
+  plan?: EffectivePlan | null;
 }): EffectParts {
   const { env, folderId, spaceId, email, nextRole } = args;
   const now = args.now ?? Date.now();
   const cfg = authConfig(env);
+  const planCtx = planSqlCtxOf(env, args.plan);
   const nextRank = ROLE_RANK[nextRole];
   const nextCommenter = nextRole === "commenter" ? 1 : 0;
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
@@ -447,17 +640,17 @@ export function folderShareEffectSql(args: {
     `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol}), 0)`;
 
   const directComm = (artIdCol: string, emailCol: string) =>
-    `exists (select 1 from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol} and (${SHARE_ROLE_CASE}) = 'commenter')`;
+    `exists (select 1 from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol} and (${DIRECT_SHARE_ROLE}) = 'commenter')`;
 
   const granteeCte = q`with cfg as (
     select ${folderId} as folder_id, ${spaceId} as space_id, ${email} as email,
-      ${nextRank} as next_rank, ${nextCommenter} as next_comm
+      ${nextRank} as next_rank, ${nextCommenter} as next_comm, ${planCtx.ownerEmail} as owner_email
   ),
   grantee as (
     select
       case when u.id is not null then 'u:' || u.id else 'e:' || cfg.email end as principal,
       ${raw(USER_STATE_EXPR("u"))} as user_state,
-      ${raw(CAP_EXPR("u", guestsRo))} as cap,
+      ${raw(CAP_EXPR("u", guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} as cap,
       case when u.role in ('owner','admin','member') then 1 else 0 end as is_team,
       case when sp.kind <> 'shared' and sp.id = u.id then 1 else 0 end as own_personal,
       case when sp.kind <> 'shared' then 1 else 0 end as personal,
@@ -513,16 +706,16 @@ export function folderShareEffectSql(args: {
 
   const deliveryFrag = q`with cfg as (
     select ${folderId} as folder_id, ${spaceId} as space_id, ${email} as email,
-      ${nextRank} as next_rank, ${now} as now_ms, ${domainsJson} as domains_json
+      ${nextRank} as next_rank, ${now} as now_ms, ${domainsJson} as domains_json, ${planCtx.ownerEmail} as owner_email
   )
   select principal, 'delivery' as resource_kind, resource_id, before, after from (
     select
       'u:' || al.owner_id as principal, al.member_id || '/' || a.id as resource_id,
       case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
-        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, ${senderFolderRankBefore})`, guestsRo))} and not ${raw(pageOpenBase)} then 'deliver'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, ${senderFolderRankBefore})`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not ${raw(pageOpenBase)} then 'deliver'
         else 'hold' end as before,
       case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
-        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, ${senderFolderRankAfter})`, guestsRo))} and not (${raw(pageOpenBase)} or exists (select 1 from users gu where gu.email = cfg.email and gu.role = 'guest')) then 'deliver'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, ${senderFolderRankAfter})`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenBase)} or exists (select 1 from users gu where gu.email = cfg.email and gu.role = 'guest')) then 'deliver'
         else 'hold' end as after
     from cfg
     join spaces sp on sp.id = cfg.space_id
@@ -536,8 +729,14 @@ export function folderShareEffectSql(args: {
   ) dl where dl.before <> dl.after`;
 
   return [
-    { kind: "folder", frag: WRAP_FOLDER_VECTORS(granteeCte, folderInner) },
-    { kind: "artifact", frag: WRAP_PAGE_VECTORS(granteeCte, pageInner) },
+    {
+      kind: "folder",
+      frag: WRAP_FOLDER_VECTORS(granteeCte, folderInner, planCtx),
+    },
+    {
+      kind: "artifact",
+      frag: WRAP_PAGE_VECTORS(granteeCte, pageInner, planCtx),
+    },
     { kind: "account", frag: accountFrag },
     { kind: "delivery", frag: deliveryFrag },
   ];
@@ -555,10 +754,12 @@ export function folderMoveEffectSql(args: {
   oldParentId: string | null;
   newParentId: string | null;
   now?: number;
+  plan?: EffectivePlan | null;
 }): EffectParts {
   const { env, folderId, spaceId, oldParentId, newParentId } = args;
   const now = args.now ?? Date.now();
   const cfg = authConfig(env);
+  const planCtx = planSqlCtxOf(env, args.plan);
   const oldP = oldParentId ?? "";
   const newP = newParentId ?? "";
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
@@ -580,10 +781,10 @@ export function folderMoveEffectSql(args: {
     `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol}), 0)`;
 
   const directComm = (artIdCol: string, emailCol: string) =>
-    `exists (select 1 from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol} and (${SHARE_ROLE_CASE}) = 'commenter')`;
+    `exists (select 1 from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol} and (${DIRECT_SHARE_ROLE}) = 'commenter')`;
 
   const pCte = q`with cfg as (
-    select ${folderId} as folder_id, ${spaceId} as space_id, ${oldP} as old_p, ${newP} as new_p
+    select ${folderId} as folder_id, ${spaceId} as space_id, ${oldP} as old_p, ${newP} as new_p, ${planCtx.ownerEmail} as owner_email
   ),
   p_emails as (
     select distinct sr.grantee_id as email from cfg
@@ -595,7 +796,7 @@ export function folderMoveEffectSql(args: {
     select pe.email,
       case when u.id is not null then 'u:' || u.id else 'e:' || pe.email end as principal,
       ${raw(USER_STATE_EXPR("u"))} as user_state,
-      ${raw(CAP_EXPR("u", guestsRo))} as cap,
+      ${raw(CAP_EXPR("u", guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} as cap,
       case when u.role in ('owner','admin','member') then 1 else 0 end as is_team,
       case when sp.kind <> 'shared' and sp.id = u.id then 1 else 0 end as own_personal,
       case when sp.kind <> 'shared' then 1 else 0 end as personal,
@@ -640,16 +841,16 @@ export function folderMoveEffectSql(args: {
 
   const deliveryFrag = q`with cfg as (
     select ${folderId} as folder_id, ${spaceId} as space_id, ${oldP} as old_p, ${newP} as new_p,
-      ${now} as now_ms, ${domainsJson} as domains_json
+      ${now} as now_ms, ${domainsJson} as domains_json, ${planCtx.ownerEmail} as owner_email
   )
   select principal, 'delivery' as resource_kind, resource_id, before, after from (
     select
       'u:' || al.owner_id as principal, al.member_id || '/' || a.id as resource_id,
       case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
-        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRank("a.folder_id", "su.email")}, ${parentRank("cfg.old_p", "su.email")}))`, guestsRo))} and not (${raw(pageOpenFixed)} or ${raw(guestInParent("cfg.old_p"))}) then 'deliver'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRank("a.folder_id", "su.email")}, ${parentRank("cfg.old_p", "su.email")}))`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInParent("cfg.old_p"))}) then 'deliver'
         else 'hold' end as before,
       case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
-        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRank("a.folder_id", "su.email")}, ${parentRank("cfg.new_p", "su.email")}))`, guestsRo))} and not (${raw(pageOpenFixed)} or ${raw(guestInParent("cfg.new_p"))}) then 'deliver'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRank("a.folder_id", "su.email")}, ${parentRank("cfg.new_p", "su.email")}))`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInParent("cfg.new_p"))}) then 'deliver'
         else 'hold' end as after
     from cfg
     join spaces sp on sp.id = cfg.space_id
@@ -663,8 +864,8 @@ export function folderMoveEffectSql(args: {
   ) dl where dl.before <> dl.after`;
 
   return [
-    { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner) },
-    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner) },
+    { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
+    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }
@@ -681,10 +882,12 @@ export function artifactMoveEffectSql(args: {
   oldFolderId: string | null;
   newFolderId: string | null;
   now?: number;
+  plan?: EffectivePlan | null;
 }): EffectParts {
   const { env, artifactId, spaceId, oldFolderId, newFolderId } = args;
   const now = args.now ?? Date.now();
   const cfg = authConfig(env);
+  const planCtx = planSqlCtxOf(env, args.plan);
   const oldF = oldFolderId ?? "";
   const newF = newFolderId ?? "";
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
@@ -700,10 +903,10 @@ export function artifactMoveEffectSql(args: {
     `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = a.id and s.email = ${emailCol}), 0)`;
 
   const directComm = (emailCol: string) =>
-    `exists (select 1 from shares s where s.artifact_id = a.id and s.email = ${emailCol} and (${SHARE_ROLE_CASE}) = 'commenter')`;
+    `exists (select 1 from shares s where s.artifact_id = a.id and s.email = ${emailCol} and (${DIRECT_SHARE_ROLE}) = 'commenter')`;
 
   const pCte = q`with cfg as (
-    select ${artifactId} as artifact_id, ${spaceId} as space_id, ${oldF} as old_f, ${newF} as new_f
+    select ${artifactId} as artifact_id, ${spaceId} as space_id, ${oldF} as old_f, ${newF} as new_f, ${planCtx.ownerEmail} as owner_email
   ),
   p_emails as (
     select distinct sr.grantee_id as email from cfg
@@ -715,7 +918,7 @@ export function artifactMoveEffectSql(args: {
     select pe.email,
       case when u.id is not null then 'u:' || u.id else 'e:' || pe.email end as principal,
       ${raw(USER_STATE_EXPR("u"))} as user_state,
-      ${raw(CAP_EXPR("u", guestsRo))} as cap,
+      ${raw(CAP_EXPR("u", guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} as cap,
       case when u.role in ('owner','admin','member') then 1 else 0 end as is_team,
       case when sp.kind <> 'shared' and sp.id = u.id then 1 else 0 end as own_personal,
       case when sp.kind <> 'shared' then 1 else 0 end as personal,
@@ -744,16 +947,16 @@ export function artifactMoveEffectSql(args: {
 
   const deliveryFrag = q`with cfg as (
     select ${artifactId} as artifact_id, ${spaceId} as space_id, ${oldF} as old_f, ${newF} as new_f,
-      ${now} as now_ms, ${domainsJson} as domains_json
+      ${now} as now_ms, ${domainsJson} as domains_json, ${planCtx.ownerEmail} as owner_email
   )
   select principal, 'delivery' as resource_kind, resource_id, before, after from (
     select
       'u:' || al.owner_id as principal, al.member_id || '/' || a.id as resource_id,
       case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
-        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("su.email")}, ${folderRank("cfg.old_f", "su.email")})`, guestsRo))} and not (${raw(pageOpenFixed)} or ${raw(guestInFolder("cfg.old_f"))}) then 'deliver'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("su.email")}, ${folderRank("cfg.old_f", "su.email")})`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInFolder("cfg.old_f"))}) then 'deliver'
         else 'hold' end as before,
       case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
-        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("su.email")}, ${folderRank("cfg.new_f", "su.email")})`, guestsRo))} and not (${raw(pageOpenFixed)} or ${raw(guestInFolder("cfg.new_f"))}) then 'deliver'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("su.email")}, ${folderRank("cfg.new_f", "su.email")})`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInFolder("cfg.new_f"))}) then 'deliver'
         else 'hold' end as after
     from cfg
     join spaces sp on sp.id = cfg.space_id
@@ -766,7 +969,7 @@ export function artifactMoveEffectSql(args: {
   ) dl where dl.before <> dl.after`;
 
   return [
-    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner) },
+    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }
@@ -814,7 +1017,7 @@ function effectiveRoleOf(
     if (kind === "artifact") return actBit(v, 1) === 1 ? "commenter" : "viewer";
     return v.c === 1 ? "commenter" : "viewer";
   }
-  if (v.cap === "restricted") return "viewer";
+  if (v.cap === "restricted" || v.cap === "plan") return "viewer";
   return v.r === 2 ? "commenter" : "viewer";
 }
 
