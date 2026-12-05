@@ -1375,7 +1375,7 @@ it("retains a positive receipt ref until an atomic terminal parent handoff survi
       );
     expect(out.admitted).toBe(true);
     if (!out.admitted) throw new Error("ordinary receipt close deferred");
-    expect(out.value.error).toBeUndefined();
+    expect("error" in out.value ? out.value.error : undefined).toBeUndefined();
     expect(budget.census.rejected).toBe(0);
     expect(budget.held).toBe(0);
     return out.value.outcome;

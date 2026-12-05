@@ -5416,6 +5416,14 @@ async function releaseRetirementConsumer(
       undefined;
     if (!producer) return false;
     if (incoming.family === "writer") {
+      const observed = (JSON.parse(producer.value) as { phase?: unknown })
+        ?.phase;
+      if (
+        observed === "admitted" ||
+        observed === "writing" ||
+        observed === "unknown"
+      )
+        return false;
       const root = parseTerminalSDKRecord(producer, authority);
       if (
         root.owner !== incoming.owner ||
