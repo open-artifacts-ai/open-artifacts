@@ -38,6 +38,7 @@ import {
   readThawNotice,
 } from "../directory/health.js";
 import { emailEnabled, takeAll } from "../email/send.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -92,6 +93,8 @@ async function toMe(
   const kv = await getSettingsKv(c.env);
   const s = toSettings(kv);
   const appUrl = appOrigin(c.env);
+  // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
+  const flags = await runtimeFlags(c.env, user, execCtx(c));
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {
@@ -114,6 +117,7 @@ async function toMe(
           : instanceUpdate(user.role, kv.get(RELEASE_KEY)),
     },
     ...profile,
+    flags,
   };
   // #2632: for a guest's "ask {owner} to make you a member"; nobody else gets the key.
   if (isGuestRole(user.role)) me.instanceOwner = await instanceOwnerName(c.env);

@@ -1,4 +1,5 @@
 import type { BusLink, BusRole, BusRoleProposal } from "../bus-notices.js";
+import { DEFAULT_RUNTIME_FLAGS } from "../flags.js";
 import type {
   ArtifactSummary,
   BusAgent,
@@ -193,6 +194,7 @@ export const fixtures: {
     suggestedName: null,
     needsDisplayName: false,
     nameHiddenAs: null,
+    flags: DEFAULT_RUNTIME_FLAGS,
   },
   artifacts: [
     art(ID.landing, "Landing page", "html", {

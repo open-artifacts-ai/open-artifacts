@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RuntimeFlagsSchema } from "./flags.js";
 import { FORMATS, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
 import {
@@ -1111,6 +1112,8 @@ export const MeSchema = z.object({
       unreadUpdates: z.number().int().min(0),
     })
     .optional(),
+  /** #3947: evaluated runtime rollout flags. Booleans only: never raw rules, segments or SDK keys. */
+  flags: RuntimeFlagsSchema,
 });
 export type Me = z.infer<typeof MeSchema>;
 
