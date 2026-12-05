@@ -21,7 +21,7 @@
     "typecheck": "pnpm run gen && pnpm --filter @oa/provisioning-contract build && tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.4.4",
+    "@cloudflare/vitest-plugin": "^1.4.11",
     "@cloudflare/workers-types": "^5.20261018.1",
     "@modelcontextprotocol/client": "2.3.1",
     "@oa/auth-broker": "workspace:*",
