@@ -1959,7 +1959,7 @@ export async function softDelete(
   const mineArgs = [id, now, ...heldArgs];
   const res = await env.DB.batch([
     env.DB.prepare(
-      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
+      `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
       }`,
     ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
@@ -2046,7 +2046,7 @@ export async function undelete(
     // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
     const [r] = await env.DB.batch([
       env.DB.prepare(
-        `update artifacts set deleted_at = null, updated_at = ?
+        `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
           where id = ? and deleted_at >= ?
             and (folder_id is null or exists (select 1 from folders f
               where f.id = artifacts.folder_id and f.deleted_at is null))`,

@@ -4,6 +4,29 @@
 // test/node/page-reads-module-lint.test.ts holds them to it. Import only
 // from this file; the others are private to the module.
 
+// biome-ignore assist/source/organizeImports: leaf sealed exports must evaluate before modules that import services/spaces.ts
+export {
+  ABOUT_SEALED_AUDIT_SQL,
+  AUDIT_ARTIFACT_DETAIL_ACTIONS,
+  checkNothingLeft,
+  dropAuditOfPage,
+  ERASE_COUNTS_TRANSFERABLE_SQL,
+  HUB_FTS_HITS_SQL,
+  notSealedPageSql,
+  notSealedRaw,
+  notSealedSql,
+  publicServableRaw,
+  publicServableSql,
+  purgeSealed,
+  SEALED_PURGE_LIMITS,
+  type SealedPurgeLimits,
+  sealedArtifactIds,
+  sealedOkRaw,
+  sealedOkSql,
+  sealedRaw,
+  sealedSql,
+} from "./sealed.js";
+
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {
@@ -80,29 +103,16 @@ export {
   type PageProof,
   pageOf,
 } from "./proof.js";
-// Leaf modules first (no dependency on auth/authz.ts) so top-level SQL
-// constants in callers never hit a TDZ cycle.
 export {
-  ABOUT_SEALED_AUDIT_SQL,
-  AUDIT_ARTIFACT_DETAIL_ACTIONS,
-  checkNothingLeft,
-  dropAuditOfPage,
-  ERASE_COUNTS_TRANSFERABLE_SQL,
-  HUB_FTS_HITS_SQL,
-  notSealedPageSql,
-  notSealedRaw,
-  notSealedSql,
-  publicServableRaw,
-  publicServableSql,
-  purgeSealed,
-  SEALED_PURGE_LIMITS,
-  type SealedPurgeLimits,
-  sealedArtifactIds,
-  sealedOkRaw,
-  sealedOkSql,
-  sealedRaw,
-  sealedSql,
-} from "./sealed.js";
+  captureMovedPages,
+  closeRuntimeTargets,
+  MAX_CLOSE,
+  type MoveGate,
+  moveArtifactGate,
+  type TargetResult,
+  TRANSFER_PERSONAL_REASON,
+  transferPersonalGate,
+} from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
   loadAuditAskThreads,
@@ -123,3 +133,23 @@ export {
   saveDocSnapshot,
 } from "./version-api.js";
 export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
+// biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
+export {
+  createSealedFolder,
+  createSealedPage,
+  type FolderLifecycleRow,
+  folderName,
+  MAX_FOLDER_DEPTH,
+  MAX_FOLDER_NAME,
+  type MakeFolderInput,
+  makeFolder,
+  PURGE_FOLDER_BATCH,
+  PURGE_PASS_QUERIES,
+  PURGE_QUERIES,
+  purgeFolders,
+  RESTORE_ENQUEUE_MAX,
+  renameFolder,
+  restoreFolder,
+  subtreePages,
+  trashFolder,
+} from "./folders-lifecycle.js";

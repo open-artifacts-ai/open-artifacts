@@ -65,12 +65,19 @@ import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
+  captureMovedPages,
+  moveArtifactGate,
+  TRANSFER_PERSONAL_REASON,
+  transferPersonalGate,
+} from "../page-reads/index.js";
+import {
   closeRuntimeSockets,
   MAX_CLOSE,
   revokeFanoutCap,
   revokeUserLive,
   revokeUsersLive,
 } from "../runtime/revoke.js";
+import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { getSummary } from "./artifacts.js";
 import { type AuditActor, audit, userActor } from "./audit.js";
 import { kickSync } from "./directory.js";
@@ -601,15 +608,19 @@ export async function deleteSpace(
   if (r.kind !== "shared") throw personalError("can't be deleted");
   if (!orgCan(u, "space.delete", { cap: capOfCaller(c) })) throw notFound();
   // Live rows on artifacts_space_live_idx, trash on artifacts_deleted_idx.
+  // A folder, live or trashed, also makes the space non-empty (#1499, invariant 7).
   // Plain `?` throughout: audit() appends these args to its own.
+  // page-read-ok: writer deleteSpace's emptiness test after the space.delete right check: counts folder rows, a boolean; no words
   const empty = `not exists (select 1 from artifacts where space_id = ? and deleted_at is null)
-    and not exists (select 1 from artifacts where deleted_at is not null and space_id = ?)`;
+    and not exists (select 1 from artifacts where deleted_at is not null and space_id = ?)
+    and not exists (select 1 from folders where space_id = ? and deleted_at is null)
+    and not exists (select 1 from folders where space_id = ? and deleted_at is not null)`;
   const out = await env.DB.batch([
     audit(env, "space.delete", { type: "space", id }, userActor(u.id), {
       spaceId: id,
       when: {
         sql: `exists (select 1 from spaces where id = ? and kind = 'shared') and ${empty}`,
-        args: [id, id, id],
+        args: [id, id, id, id, id],
       },
     }),
     // Gated as the delete below, before its cascade drops the mappings:
@@ -627,11 +638,11 @@ export async function deleteSpace(
             where rg.group_id = directory_members.group_id)
           and exists (select 1 from spaces where id = ? and kind = 'shared')
           and ${empty}`,
-    ).bind(id, id, id, id, id),
+    ).bind(id, id, id, id, id, id, id),
     stmt(
       env.DB,
       `delete from spaces where id = ? and kind = 'shared' and ${empty}`,
-    ).bind(id, id, id),
+    ).bind(id, id, id, id, id),
   ]);
   if (!out[2]?.meta.changes) {
     // Gone meanwhile (a concurrent delete): 404, not 409.
@@ -1930,38 +1941,44 @@ export async function moveArtifact(
   const target = roleRankQuery(env, who, to.id);
   const source = roleRankQuery(env, who, a.spaceId ?? "");
   const own = a.spaceId === user.id ? 1 : 0;
-  const out = await env.DB.batch([
-    env.DB.prepare(
-      `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
-        where id = ? and deleted_at is null and space_id is ? and visibility = ?
-          and folder_id is null
-          and exists (select 1 from spaces where id = ? and kind = 'shared'
-            and deleted_at is null and public_links = ?)
-          and ${target.sql} >= 2
-          and (? = 1 or ${source.sql} = 3)`,
-    ).bind(
-      to.id,
-      rewrite ? "team" : a.visibility,
-      id,
-      a.spaceId,
-      a.visibility,
-      to.id,
-      to.publicLinks ? 1 : 0,
-      ...target.params,
-      own,
-      ...source.params,
-    ),
-    audit(env, "artifact.move", { type: "artifact", id }, userActor(user.id), {
-      spaceId: to.id,
-      detail: {
-        from: a.spaceId,
-        to: to.id,
-        ...(rewrite ? { visibility: { from: "public", to: "team" } } : {}),
-      },
-      when: { sql: "changes() > 0", args: [] },
-    }),
-  ]);
-  if (!out[0]?.meta.changes) {
+  // The compare-and-set, once: the update's WHERE, and the gate on the capture.
+  const gate = moveArtifactGate({
+    id,
+    spaceId: a.spaceId,
+    visibility: a.visibility,
+    toId: to.id,
+    publicLinks: to.publicLinks,
+    target,
+    own,
+    source,
+  });
+  const out = await withRevokeDrain(env, ctx, () =>
+    env.DB.batch([
+      // #1499: who and what to close, captured before the page leaves its
+      // folder, and only when the update below would move it.
+      ...captureMovedPages(env, "artifact moved", [id], Date.now(), gate),
+      env.DB.prepare(
+        `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
+        where ${gate.sql}`,
+      ).bind(to.id, rewrite ? "team" : a.visibility, ...gate.params),
+      audit(
+        env,
+        "artifact.move",
+        { type: "artifact", id },
+        userActor(user.id),
+        {
+          spaceId: to.id,
+          detail: {
+            from: a.spaceId,
+            to: to.id,
+            ...(rewrite ? { visibility: { from: "public", to: "team" } } : {}),
+          },
+          when: { sql: "changes() > 0", args: [] },
+        },
+      ),
+    ]),
+  );
+  if (!out[2]?.meta.changes) {
     // #1499: a page in a folder leaves it only through the folder move (the
     // destination's sharing authority and a confirmation), so the write is
     // gated on folder_id is null and this route refuses it.
@@ -2011,38 +2028,47 @@ export async function transferArtifact(
   // the successor's (only its owner could have put it there).
   const theirs =
     "exists (select 1 from artifacts where id = ?1 and owner_id = ?2 and space_id = ?2)";
-  const out = await env.DB.batch([
-    stmt(
-      env.DB,
-      `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null
+  const out = await withRevokeDrain(env, ctx, () =>
+    env.DB.batch([
+      // #1499: who and what to close, captured before the page leaves its
+      // folder, and only when the update below would move it.
+      ...captureMovedPages(env, "artifact transferred", [id], Date.now(), {
+        sql: `id = ?4 and deleted_at is null and space_id = ?5 and owner_id = ?5
+          and ${SUCCESSOR(6)}`,
+        params: [id, user.id, toUserId],
+      }),
+      stmt(
+        env.DB,
+        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
-    ).bind(toUserId, id, user.id),
-    audit(
-      env,
-      "artifact.transfer",
-      { type: "artifact", id },
-      userActor(user.id),
-      {
-        spaceId: toUserId,
-        detail: { from: a.spaceId, to: toUserId },
-        when: { sql: "changes() > 0", args: [] },
-      },
-    ),
-    stmt(
-      env.DB,
-      `insert into shares (artifact_id, email, role, created_by, created_at)
+      ).bind(toUserId, id, user.id),
+      audit(
+        env,
+        "artifact.transfer",
+        { type: "artifact", id },
+        userActor(user.id),
+        {
+          spaceId: toUserId,
+          detail: { from: a.spaceId, to: toUserId },
+          when: { sql: "changes() > 0", args: [] },
+        },
+      ),
+      stmt(
+        env.DB,
+        `insert into shares (artifact_id, email, role, created_by, created_at)
         select ?1, ?3, 'editor', ?4, ?5 where ${theirs}
         on conflict (artifact_id, email) do update set role = 'editor'`,
-    ).bind(id, toUserId, email, user.id, Date.now()),
-    // The successor owns it now: their own share is redundant.
-    stmt(
-      env.DB,
-      `delete from shares where artifact_id = ?1
+      ).bind(id, toUserId, email, user.id, Date.now()),
+      // The successor owns it now: their own share is redundant.
+      stmt(
+        env.DB,
+        `delete from shares where artifact_id = ?1
         and email = (select email from users where id = ?2) and ${theirs}`,
-    ).bind(id, toUserId),
-  ]);
-  if (!out[0]?.meta.changes) {
+      ).bind(id, toUserId),
+    ]),
+  );
+  if (!out[2]?.meta.changes) {
     if (!(await isSuccessor(env, toUserId))) throw invalidSuccessor();
     throw (await isLive(env, id)) ? conflict() : notFound();
   }
@@ -2197,6 +2223,25 @@ export async function transferPersonal(
   // owner or admin, #475).
   // Into a space with public links off, public rows become team in the same
   // write.
+  // #1499: who and what to close, captured before pages leave their folders
+  // (the batch runs these first).
+  // Gated per page on the update's own WHERE, so a source restored or a
+  // target changed since the read captures, and so closes, nobody.
+  const capture = captureMovedPages(
+    env,
+    TRANSFER_PERSONAL_REASON,
+    results.map((r) => r.id),
+    Date.now(),
+    transferPersonalGate({
+      fromUserId,
+      spaceId,
+      publicLinks,
+      toUser: input.to.kind === "user",
+      ownerId,
+      admins,
+      successorSql: SUCCESSOR(8),
+    }),
+  );
   const move = stmt(
     env.DB,
     `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
@@ -2219,30 +2264,33 @@ export async function transferPersonal(
     input.to.kind === "user" ? 1 : 0,
     admins ? 1 : 0,
   );
-  const out = await env.DB.batch([
-    move,
-    // Right after the move: moved is its changes(); teamed counts the rows
-    // read as public that are now team in the target.
-    audit(
-      env,
-      "artifact.transfer",
-      { type: "user", id: fromUserId },
-      userActor(actor.id),
-      {
-        spaceId,
-        detail: { to: { kind: input.to.kind, id: spaceId } },
-        detailSql: {
-          sql: `json_object('moved', changes(), 'teamed', (select count(*) from artifacts
+  const out = await withRevokeDrain(env, ctx, () =>
+    env.DB.batch([
+      ...capture,
+      move,
+      // Right after the move: moved is its changes(); teamed counts the rows
+      // read as public that are now team in the target.
+      audit(
+        env,
+        "artifact.transfer",
+        { type: "user", id: fromUserId },
+        userActor(actor.id),
+        {
+          spaceId,
+          detail: { to: { kind: input.to.kind, id: spaceId } },
+          detailSql: {
+            sql: `json_object('moved', changes(), 'teamed', (select count(*) from artifacts
             where id in (select value from json_each(?)) and space_id = ? and visibility = 'team'))`,
-          args: [publicLinks ? "[]" : pub, spaceId],
+            args: [publicLinks ? "[]" : pub, spaceId],
+          },
+          when: { sql: "changes() > 0", args: [] },
         },
-        when: { sql: "changes() > 0", args: [] },
-      },
-    ),
-    stmt(env.DB, DEPARTED_COUNTS).bind(fromUserId),
-  ]);
-  const moved = out[0]?.meta.changes ?? 0;
-  const counts = out[2]?.results[0] as Counts | undefined;
+      ),
+      stmt(env.DB, DEPARTED_COUNTS).bind(fromUserId),
+    ]),
+  );
+  const moved = out[2]?.meta.changes ?? 0;
+  const counts = out[4]?.results[0] as Counts | undefined;
   const remaining = (counts?.live ?? 0) + (counts?.deleted ?? 0);
   // Nothing moved while rows remain: the source or target changed under us.
   if (!moved && remaining > 0) {
@@ -2260,11 +2308,11 @@ export async function transferPersonal(
     );
   }
   if (moved) {
-    await revokeUserLive(env, fromUserId, "artifacts transferred", ctx);
+    await revokeUserLive(env, fromUserId, TRANSFER_PERSONAL_REASON, ctx);
     // Public links off: every moved row may have been public (a page is at
     // most MAX_CLOSE), so all of them close.
     if (!publicLinks) {
-      const movedIds = ((out[0]?.results ?? []) as { id: string }[]).map(
+      const movedIds = ((out[2]?.results ?? []) as { id: string }[]).map(
         (r) => r.id,
       );
       await closeRuntimeSockets(env, movedIds, "access changed", ctx);

@@ -26,6 +26,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { can, dataWritersOf, isGuestRole } from "../auth/policy.js";
+import { sealedKindRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { planError, refuseViewOnly, requireTeamPlan } from "../billing/plan.js";
@@ -371,7 +372,11 @@ export async function publishNative(
   ctx?: Ctx,
   mode: PublishMode = "any",
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
-  opts: { noCreator?: boolean; design?: DesignWrite } = {},
+  opts: {
+    noCreator?: boolean;
+    sealedFolderId?: string;
+    design?: DesignWrite;
+  } = {},
 ): Promise<PublishResult> {
   const { design } = opts;
   if (design) {
@@ -716,10 +721,10 @@ export async function publishNative(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, created_at, updated_at)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, created_at, updated_at, folder_id)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
-           }${guard}${reservationGuard}`,
+           }${opts.sealedFolderId ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})` : ""}${guard}${reservationGuard}`,
         )
         .bind(
           id,
@@ -744,8 +749,10 @@ export async function publishNative(
           storage.nativeDesign,
           now,
           now,
+          opts.sealedFolderId ?? null,
           ...(links ? [spaceId] : []),
           ...role.params,
+          ...(opts.sealedFolderId ? [opts.sealedFolderId, spaceId] : []),
           ...guardArgs,
           ...(reservationGuard ? [id, user.id] : []),
         ),
@@ -1205,7 +1212,7 @@ export async function publishOrdinary(
   agent: AgentAttr | null,
   ctx?: Ctx,
   mode: PublishMode = "any",
-  opts: { noCreator?: boolean } = {},
+  opts: { noCreator?: boolean; sealedFolderId?: string } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);
 }

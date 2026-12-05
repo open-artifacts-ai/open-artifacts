@@ -13,6 +13,7 @@ import {
   SPACE_COVER_COUNT_SQL,
 } from "../src/services/agent-requests.js";
 import { encodeCursor, listQuery } from "../src/services/artifacts.js";
+import { subtreePages } from "../src/services/folders.js";
 import { myGuestShares } from "../src/services/notices.js";
 import { searchQuery } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
@@ -198,6 +199,20 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
       "SEARCH fp USING PRIMARY KEY \\(folder_id=\\?",
       SR_BY_KEY,
     ),
+  },
+  // #1499: a folder trash reads the pages under it through the closure and
+  // artifacts_folder_live, never by walking every live page of the space (its
+  // rows read then grow with the space, not with the folder).
+  "folder trash reaches its pages through the closure": {
+    q: () => {
+      const f = subtreePages("f", "s");
+      return { sql: `select a.id ${f.sql}`, params: f.params };
+    },
+    plan: s(
+      "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+      "SEARCH a USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
+    ),
+    not: /SEARCH a USING INDEX artifacts_space_live_idx/,
   },
   // #1499: the guest-share notice starts from the caller's own live pages and
   // walks to share rows by key; it never scans the shares or share_rows tables.
