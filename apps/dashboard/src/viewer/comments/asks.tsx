@@ -2699,14 +2699,23 @@ export function AskBlock({
   );
 }
 
-/** The @ picker's matches for the text before the caret, or null when no mention is being typed. */
-export function mentionQuery(before: string): string | null {
+/** The active `@`-mention token before the caret (`start` is the `@` offset), or null when none is being typed. */
+export function mentionToken(
+  before: string,
+): { query: string; start: number } | null {
   // A trailing "-" or "." is punctuation after the name ("@Bob-"), not part of it.
   // Also allow an email address after "@" ("@pablo.reyes@mit.edu") without swallowing prior "@Name " tokens.
   const m = /(?:^|\s)@((?:[\w.+-]+@[\w.-]+|[\w .-]{0,40}?))[.-]*$/.exec(before);
   if (!m) return null;
-  const q = m[1] ?? "";
-  return q.length <= 40 ? q : null;
+  const query = m[1] ?? "";
+  if (query.length > 40) return null;
+  const start = m.index + (m[0].startsWith("@") ? 0 : 1);
+  return { query, start };
+}
+
+/** The @ picker's matches for the text before the caret, or null when no mention is being typed. */
+export function mentionQuery(before: string): string | null {
+  return mentionToken(before)?.query ?? null;
 }
 
 /**
@@ -3251,13 +3260,7 @@ export function MentionMenu({
         return "vacant: saved until someone holds it";
       }
       const parts: ReactNode[] = [];
-      if (a.session) {
-        parts.push(
-          <span key="s" className="whitespace-nowrap">
-            {a.session}
-          </span>,
-        );
-      } else if (a.product || a.appKind) {
+      if (a.product || a.appKind) {
         const label = appName({ kind: a.appKind ?? "", product: a.product });
         parts.push(
           <span key="app" className="whitespace-nowrap">
@@ -3270,7 +3273,19 @@ export function MentionMenu({
             {label}
           </span>,
         );
-      } else if (status === "live") {
+      }
+      const distinctSession =
+        a.session &&
+        a.session.trim().toLowerCase() !== a.name.trim().toLowerCase()
+          ? a.session
+          : null;
+      if (distinctSession) {
+        parts.push(
+          <span key="s" className="whitespace-nowrap">
+            {distinctSession}
+          </span>,
+        );
+      } else if (!(a.product || a.appKind) && status === "live") {
         parts.push(
           <span key="s" className="whitespace-nowrap">
             active session

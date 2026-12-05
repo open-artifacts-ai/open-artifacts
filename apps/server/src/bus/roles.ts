@@ -189,13 +189,14 @@ type StoredRole = {
   awayHolder: number;
   awayMachine: string | null;
   awaySince: number | null;
+  awayKind: string | null;
   lastHolderId: string | null;
   lastHolderName: string | null;
   freedAt: number | null;
 };
 
 const ROLE_SELECT = `select r.id, r.namespace, r.name, r.agent_id as agentId, r.auto_name as autoName, r.set_at as setAt,
-    h.name as holderName, h.takeover_route = h.name as privateSessionName, m.label as awayMachine, h.away_since as awaySince,
+    h.name as holderName, h.takeover_route = h.name as privateSessionName, m.label as awayMachine, h.away_since as awaySince, h.kind as awayKind,
     r.last_holder_id as lastHolderId, r.last_holder_name as lastHolderName, r.freed_at as freedAt,
     (r.agent_id is not null and (h.id is null or h.live = 0)) as awayHolder,
     (h.id is not null and h.live = 1 and (h.namespace = r.namespace or h.global = 1)) as held
@@ -215,6 +216,7 @@ const roleDto = (r: StoredRole): BusRole => ({
         awayHolder: true as const,
         ...(r.awayMachine && { awayMachine: r.awayMachine }),
         ...(r.awaySince != null && { awaySince: iso(r.awaySince) }),
+        ...(r.awayKind && { awayKind: r.awayKind }),
       }
     : {}),
   lastHolderName: r.lastHolderName,

@@ -226,6 +226,7 @@ describe("roles REST (#1296)", () => {
       ).toMatchObject({
         awayHolder: true,
         awayMachine: "MacBook",
+        awayKind: "opencode",
         awaySince: expect.stringMatching(/^\d{4}-/),
       });
       expect((await act("missing")).status).toBe(409);

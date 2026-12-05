@@ -3959,6 +3959,86 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     expect(fox?.dataset.animal).toBe("fox");
   });
 
+  it("renders AppMark + harness label consistently on role rows without repeating the role name (#3984)", () => {
+    open([
+      {
+        key: "role:r1:same",
+        name: "Manager",
+        session: "Manager",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "leonardos-macbook-pro",
+      },
+      {
+        key: "role:r2:distinct",
+        name: "OA Design",
+        session: "claude-code-24e2",
+        online: true,
+        state: "online",
+        product: "Antigravity",
+        machine: "macbook",
+      },
+      {
+        key: "role:r3:away",
+        name: "Platform",
+        session: "Platform",
+        online: false,
+        state: "away",
+        vacant: false,
+        product: "Codex",
+        machine: "workstation",
+        lastActiveAt: hoursAgo(2),
+      },
+      {
+        key: "role:r4:omitted",
+        name: "Security",
+        online: true,
+        state: "online",
+        product: "pi",
+        machine: "laptop",
+      },
+      {
+        key: "role:r5:vacant",
+        name: "VacantRole",
+        online: false,
+        state: "away",
+        vacant: true,
+      },
+    ]);
+
+    const same = screen.getByRole("option", { name: /@Manager/ });
+    expect(same.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(same.textContent).toContain("Claude Code");
+    expect(same.textContent).toContain("leonardos-macbook-pro");
+    // Must not repeat "Manager" next to "@Manager".
+    expect(same.textContent?.match(/Manager/g)).toHaveLength(1);
+
+    const distinct = screen.getByRole("option", { name: /@OA Design/ });
+    expect(distinct.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(distinct.textContent).toContain("Antigravity");
+    expect(distinct.textContent).toContain("claude-code-24e2");
+    expect(distinct.textContent).toContain("macbook");
+
+    const away = screen.getByRole("option", { name: /@Platform/ });
+    expect(away.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(away.textContent).toContain("Codex");
+    expect(away.textContent).toContain("workstation");
+    expect(away.textContent).toContain("away 2h");
+    expect(away.textContent?.match(/Platform/g)).toHaveLength(1);
+
+    const omitted = screen.getByRole("option", { name: /@Security/ });
+    expect(omitted.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(omitted.textContent).toContain("pi");
+    expect(omitted.textContent).toContain("laptop");
+
+    const vacant = screen.getByRole("option", { name: /@VacantRole/ });
+    expect(vacant.textContent).toContain(
+      "vacant: saved until someone holds it",
+    );
+    expect(vacant.querySelector("[data-app-mark]")).toBeNull();
+  });
+
   it("shows 'N agents not named yet · Name them' footer linking to /agents when unnamedCount > 0 (#3143)", () => {
     const { rerender } = open(MENU, 0, 1);
     expect(screen.getByText(/1 agent not named yet/)).toBeInTheDocument();
@@ -4166,6 +4246,39 @@ describe("@ picker details", () => {
     fireEvent.keyDown(box, { key: "Escape" });
     expect(within(c).queryByRole("listbox")).toBeNull();
     expect(box).toHaveValue("@OA");
+  });
+
+  it("keeps @-mention picker dismissed after Escape while editing the same @-token, and reopens on a new @ (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    await within(c).findByRole("listbox");
+
+    // Pressing Escape dismisses the menu for this @-token.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Typing more characters, backspacing, or moving the caret inside the same @-token stays dismissed.
+    fireEvent.change(box, { target: { value: "@OA ", selectionStart: 4 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.change(box, { target: { value: "@O", selectionStart: 2 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, { target: { selectionStart: 1 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Starting a new @-token at a different offset opens the picker cleanly.
+    fireEvent.change(box, {
+      target: { value: "@O @OA", selectionStart: 6 },
+    });
+    await within(c).findByRole("listbox");
+
+    // Dismissing again, then deleting the @ completely and re-typing @ at the same offset reopens it.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    await within(c).findByRole("listbox");
   });
 
   it("mentions only whole @names after whitespace, longest first", async () => {

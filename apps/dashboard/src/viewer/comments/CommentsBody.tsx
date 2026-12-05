@@ -59,7 +59,7 @@ import {
   MentionMenu,
   matchAgents,
   mentionedKeys,
-  mentionQuery,
+  mentionToken,
   newProblems,
   nextAskFor,
   removeMention,
@@ -664,7 +664,7 @@ function CommentComposer({
   const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
-  const [menuOff, setMenuOff] = useState(false);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [activeOpt, setActiveOpt] = useState(0);
   const menuId = useId();
   const hintId = useId();
@@ -702,8 +702,13 @@ function CommentComposer({
   }, [agents]);
   const [picked, setPicked] = useState<MentionCandidate[]>([]);
   const [shareConfirm, setShareConfirm] = useState(false);
-  const query =
-    agents?.length || peopleOn ? mentionQuery(text.slice(0, caret)) : null;
+  const token =
+    agents?.length || peopleOn ? mentionToken(text.slice(0, caret)) : null;
+  const query = token?.query ?? null;
+  if (dismissedAt !== null && (token === null || token.start !== dismissedAt)) {
+    setDismissedAt(null);
+  }
+  const menuOff = dismissedAt !== null && token?.start === dismissedAt;
   const { items: candidates, settled: candidatesSettled } =
     useMentionCandidates(
       api.artifactId,
@@ -885,7 +890,7 @@ function CommentComposer({
   const activeIdx =
     matches[activeOpt]?.askState === "off" ? Math.max(firstOk, 0) : activeOpt;
   const pickedAt = useRef<number | null>(null);
-  const insertMention = (name: string, closeMenu: boolean) => {
+  const insertMention = (name: string) => {
     const el = ref.current;
     const focused = el !== null && document.activeElement === el;
     const startPos = focused ? el.selectionStart : caret;
@@ -899,7 +904,7 @@ function CommentComposer({
     setText(`${before}@${name} ${after}`);
     const at = before.length + name.length + 2;
     setCaret(at);
-    setMenuOff(closeMenu);
+    setDismissedAt(null);
     setActiveOpt(0);
     pickedAt.current = at;
   };
@@ -916,11 +921,11 @@ function CommentComposer({
           cur.some((p) => personAsAgent(p).key === a.key) ? cur : [...cur, who],
         );
     }
-    insertMention(a.name, true);
+    insertMention(a.name);
   };
   const mentionOwner = (owner: string) => {
     if (waitingSubmit) return;
-    insertMention(owner, false);
+    insertMention(owner);
   };
   // #2577 gap 2: owners whose agent will hold the mention until allowed.
   const heldOwners = useMemo(() => {
@@ -1049,6 +1054,7 @@ function CommentComposer({
         // Clear now; the empty box is what stops a double submit, so the next
         // post can start while this one is on its way.
         setText((cur) => (cur === rawAtSubmit ? "" : cur));
+        setDismissedAt(null);
         setListFailed(false);
         setBusy(false);
         handedOff = true;
@@ -1083,6 +1089,7 @@ function CommentComposer({
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText((cur) => (cur === rawAtSubmit ? "" : cur));
+      setDismissedAt(null);
       // #3942: a fresh comment starts with no one unticked.
       setMentionExcluded(new Set());
       setListFailed(false);
@@ -1128,6 +1135,7 @@ function CommentComposer({
     cancelEpoch.current++;
     setWaitingSubmit(false);
     setText(initial);
+    setDismissedAt(null);
     setError(null);
     setListFailed(false);
     setShareConfirm(false);
@@ -1221,7 +1229,6 @@ function CommentComposer({
             if (waitingSubmit) return;
             setText(e.target.value);
             setCaret(e.target.selectionStart);
-            setMenuOff(false);
             setShareConfirm(false);
             setActiveOpt(0);
           }}
@@ -1280,12 +1287,12 @@ function CommentComposer({
                 if (a) pick(a);
                 return;
               }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setMenuOff(true);
-                return;
-              }
+            }
+            if (found && e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setDismissedAt(token?.start ?? null);
+              return;
             }
             if (
               e.key === "Enter" &&
