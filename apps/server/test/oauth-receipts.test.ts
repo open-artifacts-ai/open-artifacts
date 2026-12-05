@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { withRetries } from "../src/db/retry.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
@@ -158,4 +158,58 @@ it("re-reads canonical user policy after admission and proves a no-effect abort"
     .first<string>("value");
   expect(JSON.parse(record as string).phase).toBe("aborted");
   expect((await oauthApi(f.e).listUserGrantsPage(f.user.id)).items).toEqual([]);
+});
+
+it("retains receipt ownership and the exact error after a canonical dual partial write", async () => {
+  const f = await consent();
+  const error = new Error("KV returned an unknown grant write result");
+  const put = vi.fn(async () => {
+    throw error;
+  });
+  const e = {
+    ...f.e,
+    OAUTH_STORE: "dual",
+    OAUTH_KV: {
+      list: async () => ({ keys: [], list_complete: true }),
+      get: async () => null,
+      put,
+    } as unknown as KVNamespace,
+  };
+  const receipt = await beginAuthorizationReceipt(e, f.user, f.approved);
+  await expect(
+    completeAuthorizationWithReceipt(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    }),
+  ).rejects.toBe(error);
+  expect(put).toHaveBeenCalledTimes(1);
+  const value = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(f.client.clientId)
+    .first<string>("value");
+  const record = JSON.parse(value as string);
+  expect(record.phase).toBe("unknown");
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from oauth_kv where key>=? and key<? and json_extract(value,'$.metadata.oaReceiptOwner')=?",
+    )
+      .bind(`grant:${f.user.id}:`, `grant:${f.user.id}:\uffff`, record.owner)
+      .first("n"),
+  ).toBe(1);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBeNull();
+  await expect(
+    commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" }),
+  ).rejects.toThrow("Try connecting");
 });
