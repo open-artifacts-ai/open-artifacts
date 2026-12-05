@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.349.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.348.0...v0.349.0) (2026-12-05)
+
+
+### Features
+
+* **bus:** consolidated Agents view (Sessions, Roles, Projects) behind agents.consolidated_view & @ mention ordering ([#3933](https://github.com/open-artifacts-ai/open-artifacts/issues/3933) PR 2) ([#3953](https://github.com/open-artifacts-ai/open-artifacts/issues/3953)) ([3690458](https://github.com/open-artifacts-ai/open-artifacts/commit/36904583069fd36a34a0dfcc71491bf69b6116b4))
+
 ## [0.348.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.347.0...v0.348.0) (2026-12-05)
 
 
