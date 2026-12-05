@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.351.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.0...v0.351.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** sign-off card matches the mock, one row per person ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3820](https://github.com/open-artifacts-ai/open-artifacts/issues/3820)) ([c4712eb](https://github.com/open-artifacts-ai/open-artifacts/commit/c4712eb794f0c80406a7ae06c216dde93ada81be))
+
+## [0.351.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.2...v0.351.0) (2026-12-05)
+
+
+### Features
+
+* **server:** add bindings manifest, minimal-env test, validateHostedEnv, and makeTestIdentity ([#3968](https://github.com/open-artifacts-ai/open-artifacts/issues/3968)) ([dcb8c8f](https://github.com/open-artifacts-ai/open-artifacts/commit/dcb8c8fc0daf17a80d77afa3e50b9de4c68a7fc1))
+
+## [0.350.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.1...v0.350.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** a decided ask stays a card, as the mock ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3839](https://github.com/open-artifacts-ai/open-artifacts/issues/3839)) ([a8d4282](https://github.com/open-artifacts-ai/open-artifacts/commit/a8d4282eb182c8e9f5f407b230627c5245120d5b))
+
+## [0.350.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.0...v0.350.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bundle:** unify string-aware stripJsonc and reuse in check-staging-secrets ([#3962](https://github.com/open-artifacts-ai/open-artifacts/issues/3962)) ([f488d04](https://github.com/open-artifacts-ai/open-artifacts/commit/f488d0483792c9a3ed22cff0a3bd14ff2c2ca445))
+
+## [0.350.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.2...v0.350.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder sharing and same-space move with preview/confirm behind folders.enabled ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499) PR 4) ([#3958](https://github.com/open-artifacts-ai/open-artifacts/issues/3958)) ([9d5cebe](https://github.com/open-artifacts-ai/open-artifacts/commit/9d5cebebab8fe176e30be548eed57ce64ef2a6cf))
+
 ## [0.349.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.1...v0.349.2) (2026-12-05)
 
 

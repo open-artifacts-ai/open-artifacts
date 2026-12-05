@@ -48,11 +48,12 @@ const FETCHES: Record<string, string> = {
 
 /** Identifiers only the helper (and env.ts, the declaration) may name. */
 const HELPER_ONLY = ["BROKER", "DIRECTORY_BROKER", "AUTH_BROKER"];
-/** The broker URL variables: read only where a transport is resolved. */
+/** The broker URL variables: read only where a transport is resolved or validated (no fetch). */
 const URL_READS = new Set([
   "auth/config.ts",
   "directory/transport.ts",
   "env.ts",
+  "hosted-env.ts",
 ]);
 
 function files(dir: string): string[] {

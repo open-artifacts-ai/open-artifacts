@@ -884,7 +884,8 @@ async function startMocks() {
   // Like the cookie it stands in for, it never rides on a credentials:"omit" request.
   const realFetch = window.fetch.bind(window);
   // ?mock=signed-out (#2080): no token, so every request is anonymous.
-  const signedOut = params.get("mock") === "signed-out";
+  const signedOut =
+    params.get("mock") === "signed-out" || params.get("as") === "signed-out";
   window.fetch = (input, init) => {
     const req = new Request(input, init);
     if (!signedOut && req.credentials !== "omit")
@@ -964,8 +965,17 @@ async function startMocks() {
     askSlots: params.get("mock") === "askslots",
     // ?mock=deciders (#2381): asks in each decider state.
     commentDeciders:
-      params.get("mock") === "deciders" || params.get("deciders") === "1",
+      params.get("mock") === "deciders" ||
+      params.get("matrix") === "1" ||
+      params.get("deciders") === "1",
+    commentMatrix: params.get("matrix") === "1",
     commentBarsAs: params.get("barsas") ?? undefined,
+    // &signoff=waiting (#3798): also the "everyone signs off: waiting" card.
+    commentSignoffWaiting:
+      params.get("signoff") === "waiting" ||
+      params.get("signoff") === "viewers",
+    // &signoff=viewers (#3798 audit): the sign-off card as each viewer sees it.
+    commentSignoffViewers: params.get("signoff") === "viewers",
     // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
@@ -984,7 +994,8 @@ async function startMocks() {
     // ?mock=markdown (#2338): agent comments with markdown and a hostile one.
     commentMarkdown: params.get("mock") === "markdown",
     // ?mock=signed-out (#2080): a signed-out viewer on the public "Landing page", where only signed-in people may comment.
-    commentersSignedIn: params.get("mock") === "signed-out",
+    commentersSignedIn:
+      params.get("mock") === "signed-out" || params.get("as") === "signed-out",
     // ?mock=bus (#1293): the bus is on, with machines and agents.
     bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
     awayName: params.get("mock") === "bus" && params.has("awayName"),

@@ -205,8 +205,8 @@ export interface Env {
   CONTENT_HOST: string;
   OWNER_EMAIL: string;
   ENVIRONMENT: "dev" | "production";
-  ACCESS_TEAM_DOMAIN: string;
-  ACCESS_CLIENT_ID: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_CLIENT_ID?: string;
   /**
    * Space-separated https origins allowed to frame /a/:id/full (and the
    * content host beneath it); unset/empty = none. Validated in http/embed.ts.
@@ -346,7 +346,7 @@ export interface Env {
   POSTHOG_KEY?: string;
   /** PostHog capture host (default https://us.i.posthog.com); a plain var, not secret. */
   POSTHOG_HOST?: string;
-  CF_ACCOUNT_ID: string;
+  CF_ACCOUNT_ID?: string;
   /** This Worker's script name (filters CPU analytics); unset -> no CPU metrics. */
   WORKER_NAME?: string;
   /** OAUTH_KV's namespace id (filters KV analytics); unset -> no kv_writes. */
