@@ -262,7 +262,9 @@ function SendHint({ id }: { id?: string }) {
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   return (
-    <span id={id} data-send-hint="" className={`${TXT} ${MUTED}`}>
+    // #3942: read by screen readers only; it must take no horizontal space
+    // in the action row or the bar wraps onto a second line.
+    <span id={id} data-send-hint="" className="sr-only">
       {mac ? "⌘ Enter" : "Ctrl Enter"} to send
     </span>
   );
@@ -514,7 +516,6 @@ function CommentComposer({
   mentionable = false,
   actions = ACTIONS,
   float = false,
-  buttonsRight = false,
   lead,
   card = false,
   flat = false,
@@ -569,8 +570,6 @@ function CommentComposer({
   actions?: string;
   /** Let the sheet's outlet take the row while it is short (#1711). */
   float?: boolean;
-  /** The new-comment layout: Cancel and the accent submit at the right. */
-  buttonsRight?: boolean;
   /**
    * Shown at the left of the button row (a guest's Sign in link). A function
    * is told whether an agent is @mentioned in the box (people don't count).
@@ -2417,7 +2416,6 @@ function NewThread({
         mentionPlaceholder="Add a comment. Type @ to mention an agent or a person."
         submit="Comment"
         autoFocus
-        buttonsRight
         card
         flat={flat}
         actions={ACTIONS_PLAIN}
@@ -2542,7 +2540,6 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         placeholder="Comment on the whole page"
         mentionPlaceholder="Add a comment. Type @ to mention an agent or a person."
         submit="Comment"
-        buttonsRight
         card
         keepOnEsc
         pictures

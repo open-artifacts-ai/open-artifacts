@@ -117,6 +117,20 @@ for (const theme of ["light", "dark"] as const)
         name: "Comment on the whole page",
       });
 
+      // 0. #3942: the new-comment card bar stays on one line — the picture
+      // button, who-is-notified trigger and Comment submit share one row.
+      const actions = page.locator("[data-oa-actions]");
+      const [pb, nb, cb] = await Promise.all([
+        actions.locator("[data-attach-picture]").boundingBox(),
+        actions.locator("[data-notify-trigger]").boundingBox(),
+        actions.getByRole("button", { name: "Comment" }).boundingBox(),
+      ]);
+      expect(pb).not.toBeNull();
+      expect(nb).not.toBeNull();
+      expect(cb).not.toBeNull();
+      expect(Math.abs(pb!.y - cb!.y)).toBeLessThan(12);
+      expect(Math.abs(nb!.y - cb!.y)).toBeLessThan(12);
+
       // 1. The picker: People (initials) then Agents (animal tiles, one
       // unlinked dashed robot).
       await composer.click();
@@ -180,6 +194,9 @@ for (const theme of ["light", "dark"] as const)
 
       // 4. The reply bar: [picture][trigger] … [Resolve][Reply].
       await composer.fill("");
+      // The who-is-notified click can leave the pointer over a mention chip;
+      // its hover card would then cover Reply. Move off it first (#3942).
+      await page.mouse.move(0, 0);
       await page.getByRole("button", { name: "Reply" }).first().click();
       const replyBox = page.getByRole("textbox", { name: "Reply" });
       await replyBox.waitFor({ state: "visible" });
