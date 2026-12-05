@@ -9685,12 +9685,59 @@ function userTerminalGuard(
     ],
   };
 }
+/** Unknown control fields may carry a future owner/reference: retain them. */
+function assertKnownUserControl(c: Record<string, unknown>, userId: string) {
+  if (
+    !c ||
+    Object.keys(c).some(
+      (k) =>
+        ![
+          "v",
+          "generation",
+          "phase",
+          "legacyAllowed",
+          "producer",
+          "producerKind",
+          "closer",
+          "closingPurpose",
+          "userCleanup",
+        ].includes(k),
+    ) ||
+    c.v !== 1 ||
+    !canonicalId(c.generation) ||
+    !["open", "closing", "retired"].includes(c.phase as string) ||
+    (c.legacyAllowed !== undefined && typeof c.legacyAllowed !== "boolean") ||
+    (c.producer !== undefined && !canonicalId(c.producer)) ||
+    (c.producerKind !== undefined &&
+      (c.producer === undefined || c.producerKind !== "writer")) ||
+    (c.phase === "closing"
+      ? !canonicalId(c.closer) ||
+        ![
+          "replacement",
+          "retirement",
+          "sdk-recovery",
+          "user-retirement",
+        ].includes(c.closingPurpose as string)
+      : c.closer !== undefined || c.closingPurpose !== undefined) ||
+    (c.phase === "retired" &&
+      (c.legacyAllowed !== false || c.producer !== undefined))
+  )
+    throw unavailable();
+  if (Object.hasOwn(c, "userCleanup")) {
+    const old = c.userCleanup as UserCleanupCheckpoint | undefined;
+    if (!old || typeof old.authority !== "string" || !old.authority)
+      throw unavailable();
+    // Structure only; reopen separately requires the CURRENT authority.
+    parseUserCleanupCheckpoint(old, userId, old.authority);
+  }
+}
 function closedUserRetirementControl(
   r: UserGrantRetirementRoot,
   value: string | null,
 ) {
   if (value === null) throw unavailable();
   const c = JSON.parse(value);
+  assertKnownUserControl(c, r.userId);
   if (
     c.v !== 1 ||
     c.phase !== "closing" ||
@@ -10235,6 +10282,7 @@ async function userTerminalCollection(
     return none;
   const control = JSON.parse(m.control),
     cp = userCleanupCheckpoint(r);
+  assertKnownUserControl(control, r.userId);
   if (
     control.v !== 1 ||
     !canonicalId(control.generation) ||
@@ -10480,8 +10528,13 @@ export async function reopenCompletedUserGrantRetirement(
           .bind(key)
           .first<string>("value");
       if (old === null) throw unavailable();
-      const control = JSON.parse(old),
-        cp = parseUserCleanupCheckpoint(control.userCleanup, userId, authority);
+      const control = JSON.parse(old);
+      assertKnownUserControl(control, userId);
+      const cp = parseUserCleanupCheckpoint(
+        control.userCleanup,
+        userId,
+        authority,
+      );
       if (
         control.v !== 1 ||
         !canonicalId(control.generation) ||
