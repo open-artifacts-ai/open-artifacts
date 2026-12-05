@@ -273,6 +273,14 @@ export async function viewerAgents(
     // purged), it leaves the @ picker instead of reappearing as Away.
     if (role.autoName && holder?.state !== "live") continue;
     const isVacant = !holder && role.vacant && !role.awayHolder;
+    const awayProduct =
+      !holder && !isVacant && role.awayKind
+        ? productOf(role.awayKind)
+        : undefined;
+    const awayAppKind =
+      !holder && !isVacant && !awayProduct
+        ? appKindOf(role.awayKind)
+        : undefined;
     unrepresentedRoles.push({
       key: await roleKey(artifactId, viewerId, role.namespace, role.id),
       name: role.name,
@@ -295,6 +303,8 @@ export async function viewerAgents(
               ...(role.awayMachine
                 ? { machine: shortMachine(role.awayMachine) }
                 : {}),
+              ...(awayProduct ? { product: awayProduct } : {}),
+              ...(awayAppKind ? { appKind: awayAppKind } : {}),
               ...(!role.privateSessionName && role.holderName
                 ? { session: role.holderName }
                 : {}),

@@ -136,6 +136,7 @@ export const BusRoleSchema = z.object({
   awayHolder: z.literal(true).optional(),
   awayMachine: z.string().optional(),
   awaySince: z.string().optional(),
+  awayKind: z.string().optional(),
   /** Who last held the role before it became vacant (null while held or never held). */
   lastHolderName: z.string().nullable(),
   /** When the role was last freed (null while held or never freed). */

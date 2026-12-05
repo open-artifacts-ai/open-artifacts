@@ -3959,6 +3959,102 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     expect(fox?.dataset.animal).toBe("fox");
   });
 
+  it("renders AppMark + harness label consistently on role rows without repeating the role name (#3984)", () => {
+    open([
+      {
+        key: "role:r1:same",
+        name: "Manager",
+        session: "Manager",
+        online: true,
+        state: "online",
+        product: "Claude Code",
+        machine: "leonardos-macbook-pro",
+      },
+      {
+        key: "role:r2:distinct",
+        name: "OA Design",
+        session: "claude-code-24e2",
+        online: true,
+        state: "online",
+        product: "Antigravity",
+        machine: "macbook",
+      },
+      {
+        key: "role:r3:away",
+        name: "Platform",
+        session: "Platform",
+        online: false,
+        state: "away",
+        vacant: false,
+        product: "Codex",
+        machine: "workstation",
+        lastActiveAt: hoursAgo(2),
+      },
+      {
+        key: "role:r4:omitted",
+        name: "Security",
+        online: true,
+        state: "online",
+        product: "pi",
+        machine: "laptop",
+      },
+      {
+        key: "role:r5:vacant",
+        name: "VacantRole",
+        online: false,
+        state: "away",
+        vacant: true,
+      },
+      {
+        key: "role:r6:other-owner",
+        name: "Manager (Leo)",
+        owner: "Leo",
+        session: "Manager",
+        online: true,
+        state: "online",
+        product: "Antigravity",
+      },
+    ]);
+
+    const same = screen.getByRole("option", { name: /@Manager(?! \()/ });
+    expect(same.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(same.textContent).toContain("Claude Code");
+    expect(same.textContent).toContain("leonardos-macbook-pro");
+    // Must not repeat "Manager" next to "@Manager".
+    expect(same.textContent?.match(/Manager/g)).toHaveLength(1);
+
+    const otherOwner = screen.getByRole("option", { name: /@Manager \(Leo\)/ });
+    expect(otherOwner.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(otherOwner.textContent).toContain("Antigravity");
+    expect(otherOwner.textContent).toContain("for Leo");
+    // Must not repeat "Manager" next to "@Manager (Leo)".
+    expect(otherOwner.textContent?.match(/Manager/g)).toHaveLength(1);
+
+    const distinct = screen.getByRole("option", { name: /@OA Design/ });
+    expect(distinct.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(distinct.textContent).toContain("Antigravity");
+    expect(distinct.textContent).toContain("claude-code-24e2");
+    expect(distinct.textContent).toContain("macbook");
+
+    const away = screen.getByRole("option", { name: /@Platform/ });
+    expect(away.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(away.textContent).toContain("Codex");
+    expect(away.textContent).toContain("workstation");
+    expect(away.textContent).toContain("away 2h");
+    expect(away.textContent?.match(/Platform/g)).toHaveLength(1);
+
+    const omitted = screen.getByRole("option", { name: /@Security/ });
+    expect(omitted.querySelector("[data-app-mark]")).toBeInTheDocument();
+    expect(omitted.textContent).toContain("pi");
+    expect(omitted.textContent).toContain("laptop");
+
+    const vacant = screen.getByRole("option", { name: /@VacantRole/ });
+    expect(vacant.textContent).toContain(
+      "vacant: saved until someone holds it",
+    );
+    expect(vacant.querySelector("[data-app-mark]")).toBeNull();
+  });
+
   it("shows 'N agents not named yet · Name them' footer linking to /agents when unnamedCount > 0 (#3143)", () => {
     const { rerender } = open(MENU, 0, 1);
     expect(screen.getByText(/1 agent not named yet/)).toBeInTheDocument();
@@ -4166,6 +4262,154 @@ describe("@ picker details", () => {
     fireEvent.keyDown(box, { key: "Escape" });
     expect(within(c).queryByRole("listbox")).toBeNull();
     expect(box).toHaveValue("@OA");
+  });
+
+  it("keeps @-mention picker dismissed after Escape while editing the same @-token, and reopens on a new @ (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    await within(c).findByRole("listbox");
+
+    // Pressing Escape dismisses the menu for this @-token at offset 0.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Typing more characters, backspacing to "@", or moving the caret inside the same @-token stays dismissed.
+    fireEvent.change(box, { target: { value: "@OA ", selectionStart: 4 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, { target: { selectionStart: 1 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Deleting the dismissed "@" at offset 0 completely and re-typing "@" at offset 0 reopens the picker.
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+    await within(c).findByRole("listbox");
+
+    // Dismissing again, then starting a new @-token at a different offset opens the picker cleanly.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.change(box, {
+      target: { value: "@OA @", selectionStart: 5 },
+    });
+    await within(c).findByRole("listbox");
+  });
+
+  it("keeps a dismissed @-token dismissed after a prefix edit shifts its offset (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    fireEvent.change(box, { target: { value: "x @OA", selectionStart: 5 } });
+    await within(c).findByRole("listbox");
+
+    // Dismiss at offset 2, move caret before "@", insert "x" (shifting "@" to offset 3), then return to end.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, { target: { selectionStart: 1 } });
+    fireEvent.change(box, { target: { value: "xx @OA", selectionStart: 2 } });
+    fireEvent.select(box, { target: { selectionStart: 6 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+  });
+
+  it("keeps a dismissed @-token dismissed after editing an earlier @-token shifts its offset (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    fireEvent.change(box, { target: { value: "@X @OA", selectionStart: 6 } });
+    await within(c).findByRole("listbox");
+
+    // Dismiss @OA at offset 3, move caret after X, type Y (@XY @OA), then return to end of @OA.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, { target: { selectionStart: 2 } });
+    fireEvent.change(box, { target: { value: "@XY @OA", selectionStart: 3 } });
+    fireEvent.select(box, { target: { selectionStart: 7 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+  });
+
+  it("shifts a dismissed @-token when inserting a new @-prefix at offset 0 (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    // Ensure React's SelectEventPlugin is not stuck in mouseDown from earlier mouseDown-only tests.
+    fireEvent.mouseUp(box);
+    box.focus();
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    await within(c).findByRole("listbox");
+
+    // Dismiss @OA at offset 0, move caret to offset 0, and paste "@ " before it ("@ @OA").
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, { target: { selectionStart: 0, selectionEnd: 0 } });
+    fireEvent.change(box, {
+      target: { value: "@ @OA", selectionStart: 2, selectionEnd: 2 },
+    });
+
+    // The new "@" at offset 0 is NOT suppressed: placing the caret at offset 1 opens the picker.
+    fireEvent.select(box, { target: { selectionStart: 1, selectionEnd: 1 } });
+    await within(c).findByRole("listbox");
+
+    // Moving the caret back to the end of the original "@OA" (shifted to offset 2) keeps it dismissed.
+    fireEvent.select(box, { target: { selectionStart: 5, selectionEnd: 5 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+  });
+
+  it("drops a dismissed @-token when its '@' is replaced by pasting a new '@' over a selection (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    // Ensure React's SelectEventPlugin is not stuck in mouseDown from earlier mouseDown-only tests.
+    fireEvent.mouseUp(box);
+    box.focus();
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    await within(c).findByRole("listbox");
+
+    // Dismiss @OA at offset 0, select "@O" ([0, 2]), and replace/paste "@ " ("@ A", caret at 2).
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, {
+      target: { selectionStart: 0, selectionEnd: 2 },
+    });
+    fireEvent.change(box, {
+      target: { value: "@ A", selectionStart: 2, selectionEnd: 2 },
+    });
+
+    // The newly pasted "@" at offset 0 is NOT suppressed: placing the caret at offset 1 opens the picker.
+    fireEvent.select(box, {
+      target: { selectionStart: 1, selectionEnd: 1 },
+    });
+    await within(c).findByRole("listbox");
+  });
+
+  it("does not reopen the picker after picking a mention name that is a prefix of another roster name (#3984)", async () => {
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () =>
+        HttpResponse.json([
+          { key: "agent:oa", name: "OA", online: true, state: "online" },
+          {
+            key: "agent:design",
+            name: "OA Design",
+            online: true,
+            state: "online",
+          },
+        ]),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    const menu = await within(c).findByRole("listbox");
+    fireEvent.mouseDown(
+      within(menu).getByRole("option", { name: /@OA(?! Design)/ }),
+    );
+    expect(box).toHaveValue("@OA ");
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Editing the picked mention back to "@O" reopens the picker.
+    fireEvent.change(box, { target: { value: "@O", selectionStart: 2 } });
+    await within(c).findByRole("listbox");
   });
 
   it("mentions only whole @names after whitespace, longest first", async () => {
