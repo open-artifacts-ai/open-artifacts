@@ -17,6 +17,7 @@ import {
 import { getUserWithEpoch } from "../services/users.js";
 import { oauthApi } from "./oauth-api.js";
 import {
+  assertRawAuthorizationBindings,
   drainOAuthEffects,
   type OAuthEnv,
   oauthEnv,
@@ -191,6 +192,7 @@ export async function beginAuthorizationReceipt(
   user: Member,
   approved: ApprovedConsent,
 ): Promise<AuthorizationReceipt> {
+  assertRawAuthorizationBindings(env);
   const clientId = approved.request.clientId;
   if (!user.id || !clientId) throw unavailable();
   // Only this private receipt store uses the routed DB. Ordinary oauthEnv

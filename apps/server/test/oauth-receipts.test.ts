@@ -138,6 +138,18 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   });
 });
 
+it("rejects a prewrapped canonical receipt input before SQL and preserves ordinary idempotence", async () => {
+  const f = await consent();
+  const budget = maintenanceBudget(f.e.DB);
+  const canonical = oauthEnv({ ...f.e, DB: budget.DB });
+  expect(oauthEnv(canonical)).toBe(canonical);
+  await expect(
+    beginAuthorizationReceipt(canonical, f.user, f.approved),
+  ).rejects.toThrow("authorization_receipt_requires_raw_oauth_bindings");
+  expect(budget.census.statements).toBe(0);
+  expect(budget.held).toBe(0);
+});
+
 it("charges cached marker and provider statements to the admitted effect reservation", async () => {
   const f = await consent();
   // The normal prefix is15 statements and the new-grant unit reserves22.

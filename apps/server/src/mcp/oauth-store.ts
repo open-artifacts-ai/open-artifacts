@@ -171,6 +171,12 @@ export function oauthEnv(env: Env): OAuthEnv {
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
 }
 
+/** Receipt-owned stores must be constructed from raw bindings, before SQL. */
+export function assertRawAuthorizationBindings(env: Env): void {
+  if (env.OAUTH_KV instanceof StoreBase)
+    throw new TypeError("authorization_receipt_requires_raw_oauth_bindings");
+}
+
 /** Internal receipt seam: drainage does not turn rejected writes into success. */
 export function drainOAuthEffects(env: OAuthEnv) {
   if (!(env.OAUTH_KV instanceof StoreBase))
