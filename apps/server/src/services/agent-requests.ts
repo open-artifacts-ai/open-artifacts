@@ -46,6 +46,7 @@ import { askInfo } from "./asks.js";
 import { audit, userActor } from "./audit.js";
 import { type CommentNoticeKind, notifyAgent } from "./comment-agents.js";
 import { HELD_EXCERPT, itemExcerpt } from "./inbox-items.js";
+import { maintenanceFailed, maintenanceUnit } from "./maintenance-budget.js";
 import {
   giveBackReceiverSlot,
   isOutsideMember,
@@ -54,7 +55,6 @@ import {
 import { getPrefs } from "./notification-prefs.js";
 import { listenChallenge } from "./passkeys.js";
 import { deliverPushEvent, HELD_PUSH_PREFIX } from "./push.js";
-import { maintenanceFailed, maintenanceUnit } from "./maintenance-budget.js";
 import { getUser, personName } from "./users.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the

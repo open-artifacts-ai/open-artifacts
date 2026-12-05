@@ -116,11 +116,6 @@ import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, dropAuditOfPage, userActor } from "./audit.js";
 import {
-  maintenanceFailed,
-  maintenanceUnit,
-  maintenanceUnitLimit,
-} from "./maintenance-budget.js";
-import {
   chatAgentName,
   deliverUnanswered,
   isPageChatEnabled,
@@ -141,6 +136,11 @@ import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
+import {
+  maintenanceFailed,
+  maintenanceUnit,
+  maintenanceUnitLimit,
+} from "./maintenance-budget.js";
 import {
   type ManifestEntry,
   materialize,

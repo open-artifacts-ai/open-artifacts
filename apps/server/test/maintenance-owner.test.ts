@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, it } from "vitest";
-import { maintenanceBudget } from "../src/services/maintenance-budget.js";
 import {
   claimMaintenanceDay,
   DAILY_CLAIM_STALE_MS,
@@ -9,6 +8,7 @@ import {
   finalizeMaintenanceDay,
   validateMaintenance,
 } from "../src/services/maintenance.js";
+import { maintenanceBudget } from "../src/services/maintenance-budget.js";
 
 const at = Date.UTC(2026, 11, 5, 3, 18);
 beforeEach(async () => {

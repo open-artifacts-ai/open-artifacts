@@ -10,7 +10,6 @@ import {
 import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { maintenanceFailed } from "./maintenance-budget.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import {
@@ -21,6 +20,7 @@ import {
   sha256Hex,
 } from "../util/crypto.js";
 import { audit, userActor } from "./audit.js";
+import { maintenanceFailed } from "./maintenance-budget.js";
 
 export const GITHUB_API_ORIGIN = "https://api.github.com";
 const GITHUB_WEB_ORIGIN = "https://github.com";

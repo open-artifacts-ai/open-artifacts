@@ -22,10 +22,10 @@ import { WELCOME_TITLE } from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import { isGuestRole } from "../auth/policy.js";
 import { billingOn, readPlan } from "../billing/plan.js";
-import { maintenanceFailed } from "./maintenance-budget.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import { maintenanceFailed } from "./maintenance-budget.js";
 import {
   NOT_A_WELCOME,
   SELF_TEST,
