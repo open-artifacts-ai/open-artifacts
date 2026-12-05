@@ -50,6 +50,8 @@ export interface MaintenanceReport {
   emailFailures: number;
   delivery?: ReminderProgress;
   progress: number;
+  /** Internal fixed child only; the owned caller preserves the original error. */
+  error?: unknown;
 }
 
 export function validateMaintenance(
@@ -101,7 +103,7 @@ export async function runMaintenance(
 ): Promise<MaintenanceReport> {
   validateMaintenance(request);
   request = Object.freeze({ ...request });
-  const budget = maintenanceBudget(raw.DB);
+  const budget = maintenanceBudget(raw.DB, 47);
   let r2Failures = 0;
   let emailFailures = 0;
   const delivery: ReminderProgress = {
@@ -143,6 +145,7 @@ export async function runMaintenance(
   const env = withRetries({ ...raw, DB: budget.DB, FILES, EMAIL });
   let progress = 0;
   let rejected = false;
+  let operationError: unknown;
   try {
     progress = await withMaintenanceBudget(budget, () =>
       withReadBudget(async () => {
@@ -203,8 +206,9 @@ export async function runMaintenance(
         }
       }),
     );
-  } catch {
+  } catch (error) {
     rejected = true;
+    operationError = error;
   }
   return {
     boundary: request.job,
@@ -212,6 +216,7 @@ export async function runMaintenance(
     complete:
       !rejected &&
       budget.census.rejected === 0 &&
+      budget.census.deferred === 0 &&
       budget.census.failedCalls === 0 &&
       budget.census.operationFailures === 0 &&
       budget.held === 0 &&
@@ -224,5 +229,6 @@ export async function runMaintenance(
     emailFailures,
     ...(request.job === "delivery" ? { delivery } : {}),
     progress,
+    ...(operationError === undefined ? {} : { error: operationError }),
   };
 }

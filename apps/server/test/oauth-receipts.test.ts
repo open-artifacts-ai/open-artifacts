@@ -629,7 +629,13 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
 it.each(["kv", "dual", "d1"])(
   "collects only settled SDK metadata while preserving the actual %s client",
   async (mode) => {
-    const raw = { ...env, OAUTH_STORE: mode };
+    const raw = {
+      ...env,
+      OAUTH_STORE: mode,
+      // Native D1 installation, not a KV-bound installation with an
+      // unproven copy. KV and dual exercise the real KV binding above.
+      OAUTH_KV: mode === "d1" ? undefined : env.OAUTH_KV,
+    };
     const e = prepareOAuthWriterEnv(raw);
     const client = await oauthApi(e).createClient({
       clientName: "GC ordinary mode",
