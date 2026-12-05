@@ -139,7 +139,7 @@ export async function runMaintenance(
             return await v.apply(target, args);
           } catch (error) {
             emailFailures++;
-          failures.add(error);
+            failures.add(error);
             throw error;
           }
         };
