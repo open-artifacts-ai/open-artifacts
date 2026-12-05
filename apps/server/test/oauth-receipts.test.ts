@@ -143,6 +143,10 @@ beforeEach(async () => {
   await env.DB.prepare(
     "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%'",
   ).run();
+  // The eligibility selector also owns this disposable file's client counters.
+  // Clearing protocol controls alone leaves prior scenarios' expired n=0
+  // clients eligible, so a later scenario could select a different producer.
+  await env.DB.prepare("delete from counters where key like 'client:%'").run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
     .run();
@@ -174,6 +178,32 @@ async function consent() {
   const approved = { request, headers: new Headers() };
   return { e, user, client, approved, proof };
 }
+
+it("admits both ordinary eligible clients through the fair global selector", async () => {
+  const a = await consent(),
+    b = await consent();
+  for (const f of [a, b])
+    await env.DB.prepare(
+      "insert into counters(key,n,day) values (?,0,'2000-01-01')",
+    )
+      .bind(`client:${f.client.clientId}`)
+      .run();
+  for (let n = 0; n < 2; n++) {
+    const budget = maintenanceBudget(a.e.DB, 47);
+    const result = await withMaintenanceBudget(budget, () =>
+      beginUngrantedClientRetirement(a.e),
+    );
+    expect(result.admitted && result.value.outcome).toBe("closed");
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+  }
+  const rows = await env.DB.prepare(
+    "select json_extract(value,'$.clientId') clientId from settings where key>='oauth:retirement:' and key<'oauth:retirement;' order by clientId",
+  ).all<{ clientId: string }>();
+  expect(rows.results.map((r) => r.clientId)).toEqual(
+    [a.client.clientId, b.client.clientId].sort(),
+  );
+});
 
 it("seals global client membership before bounded token grant and client retirement actions", async (context) => {
   const f = await consent(),
