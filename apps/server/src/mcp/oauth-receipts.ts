@@ -5684,6 +5684,7 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
       value = JSON.stringify(next);
     const effect: RetireEffect = {
       ...v,
+      v: 1,
       family: "client-retirement",
       owner: f.root.owner,
       generation: f.root.generation,
@@ -5718,7 +5719,7 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
       v.kind !== "replacement-token-page"
     )
       throw unavailable();
-    const effect = { ...f.effect.effect, ...v },
+    const effect = { ...f.effect.effect, ...v, v: 1 as const },
       value = JSON.stringify(effect);
     const result = await f.env.DB.prepare(
       `update settings set value=? where key=? and value=? and ${guard.sql} and exists(select 1 from settings where key=? and value=?)`,
