@@ -177,6 +177,47 @@ it("atomically queues overlapping targets and converges sequential producers wit
   ).toBe(0);
 });
 
+it("preserves a true retirement closer when a producer commits positively", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const before = await env.DB.prepare(
+    "select key,value from settings where key like 'oauth:control:%' order by key",
+  ).all<{ key: string; value: string }>();
+  const foreign = newId();
+  await env.DB.prepare(
+    "update settings set value=json_set(value,'$.phase','closing','$.closer',?) where key=?",
+  )
+    .bind(foreign, `oauth:control:user:${encodeURIComponent(f.user.id)}`)
+    .run();
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  const after = await env.DB.prepare(
+    "select key,value from settings where key like 'oauth:control:%' order by key",
+  ).all<{ key: string; value: string }>();
+  for (const row of after.results) {
+    const original = JSON.parse(
+      before.results.find((entry) => entry.key === row.key)!.value,
+    );
+    const current = JSON.parse(row.value);
+    expect(current.generation).toBe(original.generation);
+    expect(current.producer).toBe(original.producer);
+    if (row.key.includes(":user:")) {
+      expect(current.phase).toBe("closing");
+      expect(current.closer).toBe(foreign);
+    } else expect(current.phase).toBe("open");
+  }
+});
+
 it("keeps the admitted receipt through provider return and commits n1/audit once", async () => {
   const f = await consent();
   const budget = maintenanceBudget(f.e.DB);
@@ -784,10 +825,13 @@ it("executes member token and final stages under a real drained close and return
     await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
       advanceAuthorizationManifest(f.e),
     );
+  const preparedKey = await env.DB.prepare(
+    "select key from settings where key like 'oauth:receipt:%'",
+  ).first<string>("key");
   const getRoot = () =>
-    env.DB.prepare(
-      "select value from settings where key like 'oauth:receipt:%'",
-    ).first<string>("value");
+    env.DB.prepare("select value from settings where key=?")
+      .bind(preparedKey)
+      .first<string>("value");
   const prepared = JSON.parse((await getRoot()) as string);
   const stableId = prepared.operation.grantId;
   const mintBudget = maintenanceBudget(f.e.DB, 47);
@@ -830,6 +874,12 @@ it("executes member token and final stages under a real drained close and return
   expect(JSON.parse((await getRoot()) as string).operation.stage).toBe(
     "issued",
   );
+  const waiting = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect(
+    await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+      claimAuthorizationProducer(waiting),
+    ),
+  ).toEqual({ claimed: false, outcome: "queued" });
   await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
     retainAuthorizationHandoff(receipt),
   );
@@ -884,6 +934,15 @@ it("executes member token and final stages under a real drained close and return
     () => advanceAuthorizationRecoveryClose(f.e),
   );
   expect(tracked.admitted && tracked.value.outcome).toBe("committed");
+  // A queued call survives normal replacement close and acquires both
+  // controls after positive commit, before the original reply is consumed.
+  expect(
+    (
+      await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+        claimAuthorizationProducer(waiting),
+      )
+    ).claimed,
+  ).toBe(true);
   await sweepAuditEvents(f.e, Date.now() + 401 * 86_400_000);
   expect(
     await env.DB.prepare(
