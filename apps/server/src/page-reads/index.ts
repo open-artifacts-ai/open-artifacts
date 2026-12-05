@@ -155,12 +155,6 @@ export {
   RECONCILE_TARGETS,
 } from "./held-recovery.js";
 export {
-  claimMaintenanceDay,
-  DAILY_CLAIM_STALE_MS,
-  DAILY_RAN_KEY,
-  type DailyClaim,
-  drainMaintenance,
-  finalizeMaintenanceDay,
   type MaintenanceReport,
   type MaintenanceRequest,
   runMaintenance,

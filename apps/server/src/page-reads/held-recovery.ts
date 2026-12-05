@@ -51,6 +51,8 @@ export async function reconcileHeld(
   },
 ): Promise<number> {
   if (!limits.fair) return reconcileHeldUnit(env, now, limits);
+  if (limits.pages !== 1 || limits.targets !== 2)
+    throw new TypeError("invalid bounded held-recovery unit");
   const result = await maintenanceUnit(env, 47, (e) =>
     reconcileHeldUnit(e, now, limits),
   );
