@@ -8241,8 +8241,8 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
             if (user.producer !== undefined || user.producerKind !== undefined)
               throw unavailable();
             const queued = await e.DB.prepare(`select family,key,value from (
-            select 'receipt' family,key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and json_extract(value,'$.phase') not in ('committed','aborted') else 1 end
-            union all select 'writer' family,key,value from settings where key>='oauth:writer:' and key<'oauth:writer;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and json_extract(value,'$.phase') not in ('committed','aborted','interrupted') else 1 end
+            select 'receipt' family,key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and coalesce(json_extract(value,'$.phase') not in ('committed','aborted'),1) else 1 end
+            union all select 'writer' family,key,value from settings where key>='oauth:writer:' and key<'oauth:writer;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and coalesce(json_extract(value,'$.phase') not in ('committed','aborted','interrupted'),1) else 1 end
           ) order by key limit 1`)
               .bind(root.userId, root.generation, root.userId, root.generation)
               .first<ReceiptRow & { family: "writer" | "receipt" }>();
