@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.350.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.0...v0.350.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bundle:** unify string-aware stripJsonc and reuse in check-staging-secrets ([#3962](https://github.com/open-artifacts-ai/open-artifacts/issues/3962)) ([f488d04](https://github.com/open-artifacts-ai/open-artifacts/commit/f488d0483792c9a3ed22cff0a3bd14ff2c2ca445))
+
 ## [0.350.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.2...v0.350.0) (2026-12-05)
 
 
