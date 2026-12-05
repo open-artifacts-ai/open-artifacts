@@ -223,6 +223,49 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
     expect(box.selectionEnd).toBe(29);
   });
 
+  it("collapses multiple existing spaces after caret to a single trailing space and preserves newlines", async () => {
+    mount(viewerPath(OWNED));
+    const c = await openCol();
+    const box = (await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    })) as HTMLTextAreaElement;
+    box.focus();
+    fireEvent.focus(box);
+
+    fireEvent.change(box, {
+      target: {
+        value: "@Man  tomorrow",
+        selectionStart: 4,
+        selectionEnd: 4,
+      },
+    });
+    await within(c).findByRole("listbox");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(box.value).toBe("@Manager tomorrow");
+    expect(box.selectionStart).toBe(9);
+    expect(box.selectionEnd).toBe(9);
+
+    insertAtCaret(box, "by ");
+    expect(box.value).toBe("@Manager by tomorrow");
+    expect(box.selectionStart).toBe(12);
+    expect(box.selectionEnd).toBe(12);
+
+    // Leading newline after caret is preserved.
+    fireEvent.change(box, {
+      target: {
+        value: "@Man\ntomorrow",
+        selectionStart: 4,
+        selectionEnd: 4,
+      },
+    });
+    await within(c).findByRole("listbox");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box.value).toBe("@Manager \ntomorrow");
+    expect(box.selectionStart).toBe(9);
+    expect(box.selectionEnd).toBe(9);
+  });
+
   it("reply composer mid-sentence insertion via Enter avoids double space and preserves caret", async () => {
     const now = new Date().toISOString();
     server.use(

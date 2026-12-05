@@ -233,6 +233,28 @@ test("new-thread composer: Enter & click mention insertion, mid-sentence single 
     start: 24,
     end: 24,
   });
+
+  // 4. Mid-sentence insertion before multiple existing spaces collapses them to a single trailing space.
+  await composer.fill("  tomorrow");
+  await composer.evaluate((el) => {
+    const ta = el as HTMLTextAreaElement;
+    ta.focus();
+    ta.setSelectionRange(0, 0);
+  });
+  await page.keyboard.type("@Man");
+  await expect(menu.getByRole("option", { name: /@Manager/ })).toBeVisible();
+  await page.keyboard.press("Enter");
+  expect(await sel(composer)).toEqual({
+    value: "@Manager tomorrow",
+    start: 9,
+    end: 9,
+  });
+  await page.keyboard.type("by ");
+  expect(await sel(composer)).toEqual({
+    value: "@Manager by tomorrow",
+    start: 12,
+    end: 12,
+  });
 });
 
 test("reply composer: Enter & click mention insertion at end-of-text and mid-sentence", async ({

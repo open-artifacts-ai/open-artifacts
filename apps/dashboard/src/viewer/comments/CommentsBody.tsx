@@ -893,10 +893,10 @@ function CommentComposer({
     const before = text
       .slice(0, startPos)
       .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
-    const after = text.slice(endPos);
-    // #3974: avoid duplicating a trailing space when inserting mid-sentence.
-    const trailing = after.startsWith(" ") ? "" : " ";
-    setText(`${before}@${name}${trailing}${after}`);
+    // #3974: always emit exactly one trailing space after the mention,
+    // stripping any leading horizontal spaces from `after` while preserving newlines.
+    const after = text.slice(endPos).replace(/^ +/, "");
+    setText(`${before}@${name} ${after}`);
     const at = before.length + name.length + 2;
     setCaret(at);
     setMenuOff(closeMenu);
