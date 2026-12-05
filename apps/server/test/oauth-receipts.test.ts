@@ -5,6 +5,7 @@ import { withRetries } from "../src/db/retry.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
   beginAuthorizationReceipt,
+  cancelAdmittedAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
 } from "../src/mcp/oauth-receipts.js";
@@ -77,6 +78,13 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   const pending = JSON.parse((await read()) as string);
   expect(pending.phase).toBe("provider");
   expect(pending.grantId).toBe(result.grantId);
+  expect(pending.operation).toEqual({
+    v: 1,
+    kind: "authorization",
+    grantId: result.grantId,
+    revokeGrantIds: [],
+    stage: "provider-returned",
+  });
   expect(pending).not.toHaveProperty("redirectTo");
   expect(pending).not.toHaveProperty("code");
   expect(
@@ -86,7 +94,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(18);
+  expect(budget.census.statements).toBe(22);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
@@ -109,6 +117,77 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
     clientId: f.client.clientId,
     clientName: "Receipt Agent",
   });
+});
+
+it("cancels an exact admitted owner before it can enter the provider", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect(await cancelAdmittedAuthorizationReceipt(f.e)).toEqual({
+    examined: true,
+    cancelled: true,
+  });
+  await expect(
+    completeAuthorizationWithReceipt(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    }),
+  ).rejects.toThrow("Try connecting");
+  expect((await oauthApi(f.e).listUserGrants(f.user.id)).items).toEqual([]);
+  expect(await cancelAdmittedAuthorizationReceipt(f.e)).toEqual({
+    examined: false,
+    cancelled: false,
+  });
+});
+
+it("persists the canonical replacement grant set as nonsecret intent", async () => {
+  const f = await consent();
+  const api = oauthApi(f.e);
+  const old = await api.completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: { userId: f.user.id, clientName: "Receipt Agent" },
+  });
+  const oldId = new URL(old.redirectTo).searchParams.get("code")?.split(":")[1];
+  expect(oldId).toBeTruthy();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const result = await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const row = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(f.client.clientId)
+    .first<string>("value");
+  const record = JSON.parse(row as string);
+  expect(record.operation).toEqual({
+    v: 1,
+    kind: "authorization",
+    grantId: result.grantId,
+    revokeGrantIds: [oldId],
+    stage: "provider-returned",
+  });
+  expect(row).not.toContain(new URL(old.redirectTo).searchParams.get("code"));
+  expect(row).not.toContain(
+    new URL(result.redirectTo).searchParams.get("code"),
+  );
+  expect((await api.listUserGrants(f.user.id)).items.map((g) => g.id)).toEqual([
+    result.grantId,
+  ]);
 });
 
 it("refuses admission to a closed canonical client without provider mutations", async () => {

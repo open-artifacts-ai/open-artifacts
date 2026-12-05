@@ -7,9 +7,19 @@ together. It does not modify installed packages or replace the provider.
 
 `listUserGrantsPage` reads exactly one underlying store page. It preserves an
 empty filtered page's continuation. Existing `listUserGrants`, `revokeGrant`,
-`deleteClient`, issuance and access-token validation remain unchanged. A page's
+`deleteClient` and access-token validation remain unchanged. A page's
 end is **not** revocation completion, a concurrency fence or permission to ACK
 outbox/registration work. Those integration requirements remain open.
+
+The consent implementation also calls an optional, private canonical-store
+`oauthAuthorizationIntent` seam before its first mutation and after its
+existing replacement-grant work settles. It supplies only canonical user,
+client and stable new/old grant identities, never code/token or KV payloads.
+Only the inactive receipt adapter currently installs this fixed-domain seam;
+ordinary calls preserve their existing write/revocation behavior. This does
+not activate all-writer fencing or unknown recovery. Verify the installed
+JavaScript using `apps/server/test/oauth-receipts.test.ts` as well as the page
+test before any future activation.
 
 The server supplies a fixed-target page implementation on its OAuth store;
 there is no raw SQL callback. D1 and KV are separate phases in dual mode, with

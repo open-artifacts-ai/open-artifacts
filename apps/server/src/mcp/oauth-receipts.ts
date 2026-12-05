@@ -41,6 +41,15 @@ type RecordValue = {
   auditId: string;
   grantId?: string;
   clientName?: string;
+  lastDefinitivePhase?: Exclude<Phase, "unknown">;
+  operation?: AuthorizationOperation;
+};
+type AuthorizationOperation = {
+  v: 1;
+  kind: "authorization";
+  grantId: string;
+  revokeGrantIds: string[];
+  stage: "prepared" | "provider-returned";
 };
 type Receipt = {
   env: OAuthEnv;
@@ -194,11 +203,107 @@ async function abortNoEffects(r: Receipt) {
 async function retainUnknown(r: Receipt) {
   r.uncertain = true;
   try {
-    await transition(r, { ...r.record, phase: "unknown" });
+    await transition(r, {
+      ...r.record,
+      ...(r.record.phase === "unknown"
+        ? {}
+        : { lastDefinitivePhase: r.record.phase }),
+      phase: "unknown",
+    });
   } catch {
     // The original admitted/provider record still owns possible effects.
     // Failure to label it does not release it or replace the original error.
   }
+}
+
+const canonicalId = (id: unknown): id is string =>
+  typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+
+/**
+ * The pinned canonical provider supplies identities, never storage payloads.
+ * Capture the complete replace-grant set before its first mutation. The
+ * callback is private to this receipt's canonical store, not a public API
+ * accepting SQL, KV keys, arbitrary operations or a caller-chosen owner.
+ */
+function bindAuthorizationIntent(r: Receipt) {
+  Object.defineProperty(r.env.OAUTH_KV, "oauthAuthorizationIntent", {
+    value: async (input: unknown) => {
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        throw unavailable();
+      const v = input as Record<string, unknown>;
+      if (
+        Object.keys(v).sort().join(",") !==
+          "clientId,grantId,revokeGrantIds,stage,userId" ||
+        v.userId !== r.record.userId ||
+        v.clientId !== r.record.clientId ||
+        !canonicalId(v.grantId) ||
+        !Array.isArray(v.revokeGrantIds) ||
+        !v.revokeGrantIds.every(canonicalId) ||
+        new Set(v.revokeGrantIds).size !== v.revokeGrantIds.length ||
+        v.revokeGrantIds.includes(v.grantId) ||
+        (v.stage !== "prepared" && v.stage !== "provider-returned") ||
+        !r.busy ||
+        r.uncertain ||
+        r.record.phase !== "writing"
+      )
+        throw unavailable();
+      const operation: AuthorizationOperation = {
+        v: 1,
+        kind: "authorization",
+        grantId: v.grantId,
+        revokeGrantIds: [...v.revokeGrantIds],
+        stage: v.stage,
+      };
+      const old = r.record.operation;
+      if (
+        v.stage === "prepared"
+          ? old !== undefined
+          : old?.stage !== "prepared" ||
+            old.grantId !== operation.grantId ||
+            JSON.stringify(old.revokeGrantIds) !==
+              JSON.stringify(operation.revokeGrantIds)
+      )
+        throw unavailable();
+      await sameAuthority(r);
+      await transition(r, { ...r.record, operation });
+    },
+  });
+}
+
+/**
+ * One canonical admitted orphan, without a lease or process-liveness guess.
+ * The exact CAS also cancels a live caller: its first-effect writing CAS
+ * then loses. Writing, provider and unknown rows are never selected here.
+ */
+export async function cancelAdmittedAuthorizationReceipt(
+  env: Env,
+): Promise<{ examined: boolean; cancelled: boolean }> {
+  const row = await env.DB.prepare(
+    `select key,value from settings where key like 'oauth:receipt:%'
+     and json_valid(value) and json_extract(value,'$.v')=1
+     and json_extract(value,'$.phase')='admitted' order by key limit 1`,
+  ).first<{ key: string; value: string }>();
+  if (!row) return { examined: false, cancelled: false };
+  const record = JSON.parse(row.value) as RecordValue;
+  if (
+    !canonicalId(record.owner) ||
+    row.key !== `oauth:receipt:${record.owner}` ||
+    record.phase !== "admitted" ||
+    record.operation !== undefined ||
+    !record.userId ||
+    !record.clientId ||
+    !canonicalId(record.userGeneration) ||
+    !canonicalId(record.clientGeneration) ||
+    !canonicalId(record.auditId) ||
+    typeof record.authority !== "string"
+  )
+    throw unavailable();
+  const result = await env.DB.prepare(
+    "update settings set value=? where key=? and value=?",
+  )
+    .bind(JSON.stringify({ ...record, phase: "aborted" }), row.key, row.value)
+    .run();
+  return { examined: true, cancelled: result.meta.changes === 1 };
 }
 
 /** The caller must not issue the redirect until commitAuthorizationReceipt. */
@@ -242,6 +347,7 @@ export async function completeAuthorizationWithReceipt(
     // lookup/cache, decrypt or write is started from the admitted phase.
     await transition(r, { ...r.record, phase: "writing" });
     if (!(await r.api.lookupClient(r.record.clientId))) throw unavailable();
+    bindAuthorizationIntent(r);
     const result = await r.api.completeAuthorization({
       ...options,
       metadata: { ...options.metadata, oaReceiptOwner: r.record.owner },
@@ -257,6 +363,11 @@ export async function completeAuthorizationWithReceipt(
     const { uncertain } = await drainOAuthEffects(r.env);
     if (uncertain) throw unavailable();
     const grantId = parts[1] as string;
+    if (
+      r.record.operation?.stage !== "provider-returned" ||
+      r.record.operation.grantId !== grantId
+    )
+      throw unavailable();
     await transition(r, {
       ...r.record,
       phase: "provider",
