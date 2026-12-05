@@ -2519,6 +2519,8 @@ export async function advanceUngrantedClientRetirement(env: Env) {
     const report: {
       outcome:
         | "pending"
+        | "producer-committed"
+        | "producer-drained"
         | "queued-cancelled"
         | "cancelled"
         | "ready"
@@ -2601,8 +2603,16 @@ export async function advanceUngrantedClientRetirement(env: Env) {
             if (stopped[0]?.meta.changes !== 1) throw unavailable();
             writer = { ...writer, phase: "aborted" };
           }
-          if (
-            writer.phase === "provider" ||
+          if (writer.phase === "provider") {
+            // Commit/tracking is one complete stage. Do not append control
+            // release, queue cancellation and final eligibility to its suffix.
+            await recoverHandoffRow(
+              e,
+              { key: ownerKey, value: ownedValue },
+              true,
+            );
+            report.outcome = "producer-committed";
+          } else if (
             writer.phase === "committed" ||
             writer.phase === "aborted"
           ) {
@@ -2652,9 +2662,24 @@ export async function advanceUngrantedClientRetirement(env: Env) {
                 writer.owner,
               ),
             ]);
-            drained = result[1]?.meta.changes === 1;
+            if (result[1]?.meta.changes === 1)
+              report.outcome = "producer-drained";
+            // A new invocation performs the independent no-writer/queue/n1
+            // stage; there is no opaque continuation loop in this frame.
           }
         }
+      }
+      if (drained) {
+        const legacy =
+          await e.DB.prepare(`select key from settings where key>='oauth:receipt:' and key<'oauth:receipt;' and case when not json_valid(value) then 1
+          when json_extract(value,'$.v') is not 1 or json_type(value,'$.owner') is not 'text' or json_type(value,'$.userId') is not 'text'
+            or json_type(value,'$.clientId') is not 'text' or json_type(value,'$.clientGeneration') is not 'text' or json_type(value,'$.phase') is not 'text' then 1
+          else json_extract(value,'$.clientId')=? and json_extract(value,'$.clientGeneration')=?
+            and json_extract(value,'$.phase') not in ('committed','aborted')
+            and not (json_extract(value,'$.phase')='admitted' and json_type(value,'$.producer') is null and json_type(value,'$.operation') is null) end limit 1`)
+            .bind(r.clientId, r.generation)
+            .first();
+        if (legacy) drained = false;
       }
       if (drained) {
         const queued =

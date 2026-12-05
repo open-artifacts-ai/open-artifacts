@@ -309,7 +309,7 @@ it("closes real client retirement, drains a positive producer, cancels queued wo
     beginAuthorizationReceipt(f.e, f.user, f.approved),
   ).rejects.toThrow();
   const outcomes = [];
-  for (let n = 0; n < 2; n++) {
+  for (let n = 0; n < 4; n++) {
     resetOAuthStoreMarkers();
     const budget = maintenanceBudget(f.e.DB, 47);
     const step = await withMaintenanceBudget(budget, () =>
@@ -317,7 +317,9 @@ it("closes real client retirement, drains a positive producer, cancels queued wo
     );
     expect(step.admitted).toBe(true);
     if (!step.admitted) throw new Error("retirement not admitted");
-    expect("error" in step.value ? step.value.error : undefined).toBeUndefined();
+    expect(
+      "error" in step.value ? step.value.error : undefined,
+    ).toBeUndefined();
     expect(step.value.complete).toBe(false);
     expect(step.value.checkpointed).toBe(true);
     expect(budget.census.statements).toBeLessThanOrEqual(47);
@@ -325,7 +327,12 @@ it("closes real client retirement, drains a positive producer, cancels queued wo
     expect(budget.held).toBe(0);
     outcomes.push(step.value.outcome);
   }
-  expect(outcomes).toEqual(["queued-cancelled", "cancelled"]);
+  expect(outcomes).toEqual([
+    "producer-committed",
+    "producer-drained",
+    "queued-cancelled",
+    "cancelled",
+  ]);
   expect(await checkAuthorizationAccess(f.e, access)).toBe(true);
   const after = JSON.parse(
     (await env.DB.prepare("select value from settings where key=?")
@@ -377,6 +384,12 @@ it("cancels a never-producing admitted owner only under true retirement and leav
     () => beginUngrantedClientRetirement(f.e),
   );
   expect(started.admitted && started.value.outcome).toBe("closed");
+  const drainBudget = maintenanceBudget(f.e.DB, 47);
+  const drained = await withMaintenanceBudget(drainBudget, () =>
+    advanceUngrantedClientRetirement(f.e),
+  );
+  expect(drained.admitted && drained.value.outcome).toBe("producer-drained");
+  expect(drainBudget.census.rejected).toBe(0);
   const budget = maintenanceBudget(f.e.DB, 47);
   const ready = await withMaintenanceBudget(budget, () =>
     advanceUngrantedClientRetirement(f.e),
