@@ -12,7 +12,6 @@
 # package is absent from this workspace: those lines (the #1056 forbidden
 # lists) serve the cloud repo, which applies this file over its overlay.
 apps/dashboard/e2e/real/fixtures.ts @oa/server
-apps/server/test/node/test-hooks-strip.test.ts @oa/bundle
 packages/bundle/src/bundle.ts @oa/server
 packages/bundle/test/imports.test.ts @oa/admin  # forbidden-path list it must not import from, not a read (#1056)
 packages/bundle/test/imports.test.ts @oa/dispatch  # forbidden-path list it must not import from, not a read (#1056)
