@@ -374,15 +374,29 @@ it("collects only an exact reference-free terminal receipt and preserves audit a
     "select value from settings where key like 'oauth:receipt:%'",
   ).first<string>("value");
   const record = JSON.parse(value as string);
-  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+  const retained = maintenanceBudget(f.e.DB);
+  expect(
+    await withMaintenanceBudget(retained, () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toMatchObject({
     outcome: "retained",
     reason: "referenced",
   });
+  expect(retained.census.statements).toBe(5);
+  expect(retained.held).toBe(0);
   await finishAuthorizationHandoff(receipt);
-  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+  const collected = maintenanceBudget(f.e.DB);
+  expect(
+    await withMaintenanceBudget(collected, () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toMatchObject({
     outcome: "collected",
     checkpointed: true,
   });
+  expect(collected.census.statements).toBe(6);
+  expect(collected.held).toBe(0);
   expect(
     await env.DB.prepare("select value from settings where key=?")
       .bind(`oauth:receipt:${record.owner}`)
@@ -398,6 +412,45 @@ it("collects only an exact reference-free terminal receipt and preserves audit a
       "select count(*) as n from settings where key like 'oauth:control:%'",
     ).first("n"),
   ).toBe(2);
+});
+
+it("meters a fixed positive recovery and its own terminal collection without losing its suffix", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const budget = maintenanceBudget(f.e.DB);
+  expect(
+    await withMaintenanceBudget(budget, () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toMatchObject({
+    outcome: "committed",
+    checkpointed: true,
+    complete: false,
+  });
+  expect(budget.census.statements).toBe(11);
+  expect(budget.held).toBe(0);
+  expect(
+    await withMaintenanceBudget(budget, () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toMatchObject({
+    outcome: "collected",
+    checkpointed: true,
+  });
+  expect(budget.census.statements).toBe(17);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
 });
 
 it("refuses admission to a closed canonical client without provider mutations", async () => {
