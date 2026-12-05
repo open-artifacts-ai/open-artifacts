@@ -964,7 +964,10 @@ async function startMocks() {
     askSlots: params.get("mock") === "askslots",
     // ?mock=deciders (#2381): asks in each decider state.
     commentDeciders:
-      params.get("mock") === "deciders" || params.get("deciders") === "1",
+      params.get("mock") === "deciders" ||
+      params.get("matrix") === "1" ||
+      params.get("deciders") === "1",
+    commentMatrix: params.get("matrix") === "1",
     commentBarsAs: params.get("barsas") ?? undefined,
     // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),

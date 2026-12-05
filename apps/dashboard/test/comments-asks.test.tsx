@@ -42,6 +42,7 @@ import {
   unmatchedMentions,
   unmatchedMessage,
 } from "../src/viewer/comments/asks";
+import { clockTime } from "../src/viewer/versionDate";
 import { installClock, settle } from "./clock";
 import {
   calls,
@@ -1386,13 +1387,6 @@ describe("#2381 deciders on the card", () => {
       serveThreads(() => [askThread({}, over)]);
       mount(viewerPath(OWNED));
       const c = await col();
-      fireEvent.click(
-        await waitFor(() => {
-          const t = c.querySelector("[data-ask-decided]");
-          if (!t) throw new Error(`${who}: no decided line`);
-          return t;
-        }),
-      );
       const box = await waitFor(() => {
         const el = c.querySelector("[data-ask-chosen]");
         if (!el) throw new Error(`${who}: no chosen line`);
@@ -1565,11 +1559,6 @@ describe("#2381 deciders on the card", () => {
         ]);
         mount(viewerPath(OWNED));
         const c = await col();
-        if (decided) {
-          fireEvent.click(
-            await within(c).findByRole("button", { name: /Show$/ }),
-          );
-        }
         await waitFor(() =>
           expect(c.querySelectorAll("[data-option-faces]").length).toBe(2),
         );
@@ -1667,6 +1656,282 @@ describe("#2381 deciders on the card", () => {
         ?.closest("li")
         ?.querySelectorAll("[data-option-faces] [data-avatar]").length,
     ).toBe(1);
+  });
+
+  it("#3797: behind comments.ask_cards_v2, a decided ask stays a card with header 'asked', chosen tag, no Recommended chip, and no Reply link", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, me],
+          decider: maya,
+          role: "weigh",
+          closed: true,
+          recommended: { optionId: "a", why: "Cleaner layout" },
+          picks: [pick(me, "a"), pick(maya, "b")],
+          answer: {
+            optionId: "b",
+            by: maya,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const foot = await waitFor(() => {
+      const el = c.querySelector("[data-ask-decided-foot]");
+      if (!el) throw new Error("missing decided footer");
+      return el as HTMLElement;
+    });
+    expect(c.querySelector("[data-ask-from]")).toHaveTextContent(/\basked\b/);
+    expect(c.querySelector("[data-ask-from]")).not.toHaveTextContent(
+      /\basks\b/,
+    );
+    expect(c.querySelector("[data-ask-decided]")).toBeNull();
+    expect(within(c).queryByText("Reply to ask for a change")).toBeNull();
+    expect(within(c).queryByText("Recommended")).toBeNull();
+    expect(within(c).queryByText(/Something else/)).toBeNull();
+    expect(
+      c.querySelector('[data-option="b"] [data-decided-tag]'),
+    ).toHaveTextContent("✓ Maya decided");
+    expect(c.querySelector('[data-option="a"] [data-decided-tag]')).toBeNull();
+    expect(foot.textContent).toMatch(/^Decided \d{2}:\d{2}\.$/);
+  });
+
+  it("#3797: behind comments.ask_cards_v2, team ask decided in own words lists options above green box with underlined Change link; personal ask keeps fold", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [me, priya],
+          decider: me,
+          role: "decide",
+          closed: false,
+          picks: [pick(priya, "a")],
+          answer: {
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Ship two columns with Business inline." },
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      if (!el) throw new Error("missing own-words decided box");
+      return el as HTMLElement;
+    });
+    expect(c.querySelector("[data-unpicked]")).toBeNull();
+    const firstOpt = c.querySelector('[data-option="a"]');
+    expect(firstOpt).not.toBeNull();
+    expect(
+      (firstOpt as HTMLElement).compareDocumentPosition(box) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(box.querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
+    const changeBtn = within(c).getByRole("button", { name: "Change" });
+    expect(changeBtn.className).toContain("underline");
+    expect(changeBtn.className).toContain("text-[var(--oa-accent-fg)]");
+  });
+
+  it("#3797: behind comments.ask_cards_v2, personal ask decided in own words keeps 'N options not picked' fold", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [me],
+          decider: me,
+          role: "decide",
+          closed: false,
+          picks: [],
+          answer: {
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Keep it simple." },
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelector("[data-own-decided]")).not.toBeNull(),
+    );
+    expect(within(c).getByText("2 options not picked")).toBeInTheDocument();
+  });
+
+  it("#3797: behind comments.ask_cards_v2, team ask decided in own words with zero weigh-ins lists options above the green box", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [me, maya],
+          decider: me,
+          role: "decide",
+          closed: false,
+          picks: [],
+          answer: {
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Keep it simple." },
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const ownBox = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      if (!el) throw new Error("missing own-decided box");
+      return el as HTMLElement;
+    });
+    expect(c.querySelector("[data-unpicked]")).toBeNull();
+    expect(within(c).queryByText("2 options not picked")).toBeNull();
+    const firstOpt = c.querySelector("[data-option]");
+    expect(firstOpt).not.toBeNull();
+    expect(
+      (firstOpt as HTMLElement).compareDocumentPosition(ownBox) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  const answerAt = "2026-11-05T14:02:00Z";
+  const deliveryAt = "2026-11-05T14:09:05Z";
+  const decidedClock = clockTime(answerAt);
+  for (const [label, author, answerDelivery, expected] of [
+    [
+      "agent asker, answerDelivery absent -> Decided HH:MM. alone",
+      { kind: "agent", id: "a-maya", name: "Maya's Claude", me: false },
+      undefined,
+      `Decided ${decidedClock}.`,
+    ],
+    [
+      "teammate's agent asker, answerDelivery delivered -> appends agent name and uses answer.at",
+      { kind: "agent", id: "a-maya", name: "Maya's Claude", me: false },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Maya's Claude was told.`,
+    ],
+    [
+      "viewer's own agent asker, answerDelivery delivered -> reuses ownAgentLabel",
+      {
+        kind: "agent",
+        id: "a-me",
+        name: "Atlas",
+        product: "Codex",
+        me: true,
+      },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Your Codex was told.`,
+    ],
+    [
+      "viewer's own unnamed agent asker, answerDelivery delivered -> Your agent was told.",
+      { kind: "agent", id: "a-me-anon", name: "", me: true },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Your agent was told.`,
+    ],
+    [
+      "teammate's unnamed agent asker, answerDelivery delivered -> omits empty agent name",
+      { kind: "agent", id: "a-anon", name: "  ", me: false },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}.`,
+    ],
+    [
+      "person asker (no agent) -> Decided HH:MM. alone even if answerDelivery is present",
+      { kind: "user", id: "u-maya", name: "Maya", me: false },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}.`,
+    ],
+  ] as const) {
+    it(`#3797: behind comments.ask_cards_v2, footer (${label})`, async () => {
+      enableAskCardsV2();
+      serveThreads(() => {
+        const t = askThread(
+          {},
+          {
+            to: [maya, me],
+            decider: maya,
+            role: "weigh",
+            closed: true,
+            picks: [pick(maya, "b")],
+            answer: {
+              optionId: "b",
+              by: maya,
+              at: answerAt,
+              typed: true,
+              yes: false,
+            },
+            ...(answerDelivery ? { answerDelivery } : {}),
+          },
+        );
+        return [{ ...t, comments: [{ ...t.comments[0], author }] }];
+      });
+      mount(viewerPath(OWNED));
+      const c = await col();
+      const foot = await waitFor(() => {
+        const el = c.querySelector("[data-ask-decided-foot]");
+        if (!el) throw new Error("missing decided footer");
+        return el as HTMLElement;
+      });
+      expect(foot.textContent).toBe(expected);
+      expect(foot.textContent).not.toContain(clockTime(deliveryAt));
+    });
+  }
+
+  it("#3797: flag OFF (default prod) preserves legacy decided-ask fold bar and Reply link", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, me],
+          decider: maya,
+          role: "weigh",
+          closed: true,
+          recommended: { optionId: "a", why: "Cleaner layout" },
+          picks: [pick(me, "a"), pick(maya, "b")],
+          answer: {
+            optionId: "b",
+            by: maya,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const foldBar = await waitFor(() => {
+      const el = c.querySelector("[data-ask-decided]");
+      if (!el) throw new Error("missing legacy decided fold bar");
+      return el as HTMLElement;
+    });
+    expect(
+      within(c).getByRole("button", { name: "Reply to ask for a change" }),
+    ).toBeInTheDocument();
+    expect(c.querySelector("[data-ask-decided-foot]")).toBeNull();
+    fireEvent.click(foldBar);
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-from]")).toHaveTextContent(/\basks\b/),
+    );
+    expect(within(c).getByText("Recommended")).toBeInTheDocument();
+    expect(c.querySelector("[data-ask-decided-foot]")).toBeNull();
   });
 
   // #3794, mock 72J9 ".faces": everyone on one option shares one row, faces

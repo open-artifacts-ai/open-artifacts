@@ -42,7 +42,7 @@ import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
-import { exactDate, versionDate } from "../versionDate";
+import { clockTime, exactDate, versionDate } from "../versionDate";
 import {
   AuthorFace,
   AuthorSub,
@@ -694,6 +694,7 @@ export const askedWho = (to: { name: string }[], mine: boolean) => {
 
 /** The comment and For you share the asker's identity, addressee and timestamp. */
 export function AskHeader({ c }: { c: CommentT }) {
+  const askCardsV2 = useFlag("comments.ask_cards_v2");
   const ask = c.ask;
   if (!ask) return null;
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
@@ -706,7 +707,11 @@ export function AskHeader({ c }: { c: CommentT }) {
       <AuthorFace a={c.author} />
       <div className="flex min-w-0 flex-col self-center">
         <p className={`m-0 min-w-0 ${TXT} ${MUTED}`} data-ask-from="">
-          <b className="text-foreground">{c.author.name}</b> asks{who}
+          <b className="text-foreground">{c.author.name}</b>{" "}
+          {askCardsV2 && ask.answer && !isSendingAnswer(ask.answer)
+            ? "asked"
+            : "asks"}
+          {who}
           <span title={exactDate(c.createdAt)}>
             {" "}
             · {versionDate(c.createdAt)}
@@ -1649,7 +1654,146 @@ export function AskBlock({
     !risky &&
     !ask.confirm &&
     ask.options.some((o) => o.picture);
-  const decided = ask.closed && decisionOpt && !picturedDecision;
+  const decidedFold =
+    !askCardsV2 && ask.closed && decisionOpt && !picturedDecision;
+  // #3797 (behind comments.ask_cards_v2): a decided ask stays a card: no summary bar, no "weigh in" prompt, no "Something else" row.
+  // A pictured decision (#3804) keeps its own card and footer.
+  const decidedCard =
+    askCardsV2 &&
+    !!decisionOpt &&
+    !!ask.answer &&
+    !isSendingAnswer(ask.answer) &&
+    !answer.isPending &&
+    !changing &&
+    !picturedDecision;
+  // The decided footer carries Change and Add to your answer inline for the decider (#3797).
+  const inFoot = decidedCard && !!ask.decider && !risky;
+  // A team ask keeps its options, weigh-ins inside, above the green box (the mock's Try it); a personal ask folds them.
+  const teamOwn =
+    askCardsV2 &&
+    ownDecided &&
+    !risky &&
+    (ask.to.filter((p) => p.kind !== "agent").length > 1 ||
+      (!!decider && people > 0));
+  const askerAgentName =
+    c.author.kind === "agent"
+      ? c.author.me
+        ? `Your ${ownAgentLabel(c.author)}`
+        : (c.author.name ?? "").trim()
+      : "";
+  const ownBox =
+    ownDecided && ask.answer ? (
+      <div
+        data-own-decided=""
+        className={`flex flex-col gap-0.5 rounded-md bg-[var(--oa-success-soft)] p-2 ring-2 ring-[var(--oa-success-fg)] ${TXT}`}
+      >
+        {askCardsV2 ? (
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span
+              data-own-words-text=""
+              className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]"
+            >
+              {answerWords}
+            </span>
+            <DecidedTag by={actor(ask.answer.by, "You")} />
+          </span>
+        ) : (
+          <>
+            <span
+              data-own-words-text=""
+              className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]"
+            >
+              {answerWords}
+            </span>
+            <span className="font-medium text-[var(--oa-success-fg)]">
+              ✓ {actor(ask.answer.by, "You")} decided
+            </span>
+          </>
+        )}
+        <span className={MUTED}>
+          {startingOption
+            ? `Started from: ${startingOption.label}`
+            : ask.answer.by.me
+              ? "Your own words, not one of the options."
+              : `${ask.answer.by.name}'s own words, not one of the options.`}
+        </span>
+      </div>
+    ) : null;
+  // Weigh-ins in own words keep their author and quote beside the written decision (#3796 review).
+  const ownWeighIns = ownDecided ? (
+    <OptionWeighIns
+      views={views.filter((p) => optionIdOf(p) === ownId && textOf(p))}
+      decided
+    />
+  ) : null;
+  const addBlock =
+    ask.canAddToAnswer &&
+    ask.answer &&
+    locked &&
+    remaining > 0 &&
+    (addendum && addendum.at === ask.answer.at ? (
+      <form
+        className="flex flex-col gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!addendum.text.trim() || answer.isPending) return;
+          setErr(null);
+          answer.mutate(
+            {
+              thread: thread.id,
+              comment: c.id,
+              addToAnswer: addendum.at,
+              ownWords: { text: addendum.text.trim() },
+            },
+            { onError: setErr, onSuccess: () => setAddendum(null) },
+          );
+        }}
+      >
+        <textarea
+          // biome-ignore lint/a11y/noAutofocus: the decider opened the field
+          autoFocus
+          aria-label="Add to your answer"
+          rows={3}
+          className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
+          maxLength={remaining}
+          value={addendum.text}
+          disabled={answer.isPending}
+          onChange={(e) => setAddendum({ ...addendum, text: e.target.value })}
+        />
+        <div className="flex gap-2">
+          <Button
+            size="xs"
+            type="submit"
+            disabled={!addendum.text.trim() || answer.isPending}
+          >
+            Add to my answer
+          </Button>
+          <Button
+            size="xs"
+            variant="link"
+            type="button"
+            disabled={answer.isPending}
+            onClick={() => setAddendum(null)}
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    ) : (
+      <Button
+        size="xs"
+        variant="link"
+        className={
+          askCardsV2
+            ? "h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+            : "h-auto w-fit p-0"
+        }
+        disabled={sendingPick}
+        onClick={() => setAddendum({ at: ask.answer?.at ?? "", text: "" })}
+      >
+        Add to your answer
+      </Button>
+    ));
   // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
   const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
   // The "Not picked" line names the asked options; the own-words row is an affordance, not one of them.
@@ -1658,7 +1802,7 @@ export function AskBlock({
       ? []
       : [`${letters ? `${letter(options.indexOf(o))} ` : ""}${o.label}`],
   );
-  const line = decided && (
+  const line = decidedFold && (
     <>
       <button
         type="button"
@@ -1698,7 +1842,7 @@ export function AskBlock({
   return (
     <div className="flex flex-col gap-1">
       {line}
-      {(!decided || open) && (
+      {(!decidedFold || open) && (
         <div
           // Amber only while it needs this reader: an ask for you with no pick yet.
           className={`flex flex-col gap-2 rounded-md ${
@@ -1821,37 +1965,9 @@ export function AskBlock({
               {views.length} of {people} weighed in. The tally decides nothing.
             </p>
           )}
-          {ownDecided && ask.answer && (
-            <div
-              data-own-decided=""
-              className={`flex flex-col gap-0.5 rounded-md bg-[var(--oa-success-soft)] p-2 ring-2 ring-[var(--oa-success-fg)] ${TXT}`}
-            >
-              <span
-                data-own-words-text=""
-                className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]"
-              >
-                {answerWords}
-              </span>
-              <span className="font-medium text-[var(--oa-success-fg)]">
-                ✓ {actor(ask.answer.by, "You")} decided
-              </span>
-              <span className={MUTED}>
-                {startingOption
-                  ? `Started from: ${startingOption.label}`
-                  : ask.answer.by.me
-                    ? "Your own words, not one of the options."
-                    : `${ask.answer.by.name}'s own words, not one of the options.`}
-              </span>
-            </div>
-          )}
-          {ownDecided && (
-            // Weigh-ins in own words keep their author and quote beside the written decision (#3796 review).
-            <OptionWeighIns
-              views={views.filter((p) => optionIdOf(p) === ownId && textOf(p))}
-              decided
-            />
-          )}
-          <Fold on={ownDecided} n={ask.options.length}>
+          {!teamOwn && ownBox}
+          {!teamOwn && ownWeighIns}
+          <Fold on={ownDecided && !teamOwn} n={ask.options.length}>
             <ul
               ref={opts}
               aria-labelledby={qid}
@@ -1883,6 +1999,8 @@ export function AskBlock({
                     </li>
                   );
                 }
+                // A decided card draws no greyed "Something else" row (#3797).
+                if (isOwn && decidedCard) return null;
                 const rec = ask.recommended?.optionId === o.id;
                 const why = rec ? ask.recommended?.why : undefined;
                 const whyId = why ? `${qid}-why` : undefined;
@@ -2024,7 +2142,7 @@ export function AskBlock({
                                 <DecidedTag by={actor(ask.answer.by, "You")} />
                               )
                             )}
-                            {rec && (
+                            {rec && !decidedCard && (
                               <span
                                 className={`shrink-0 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
                               >
@@ -2032,7 +2150,7 @@ export function AskBlock({
                               </span>
                             )}
                           </span>
-                          {o.detail && (
+                          {o.detail && !decidedCard && (
                             <span
                               className={`block font-normal ${MUTED} ${optBox ? "text-[13.5px]" : ""}`}
                             >
@@ -2113,7 +2231,7 @@ export function AskBlock({
                     )}
                     {(!isOwn ||
                       views.some((p) => optionIdOf(p) === o.id) ||
-                      optionIdOf(ask.answer) === o.id) && (
+                      (!askCardsV2 && optionIdOf(ask.answer) === o.id)) && (
                       <OptionViews
                         views={views.filter(
                           (p) =>
@@ -2129,6 +2247,8 @@ export function AskBlock({
               })}
             </ul>
           </Fold>
+          {teamOwn && ownBox}
+          {teamOwn && ownWeighIns}
           {picturedDecision && (
             <p
               data-ask-not-picked=""
@@ -2166,6 +2286,34 @@ export function AskBlock({
               </Button>
             </p>
           )}
+          {decidedCard && ask.answer && !risky && (
+            <div className="flex flex-col gap-1">
+              <p data-ask-decided-foot="" className={`m-0 ${TXT} ${MUTED}`}>
+                Decided {clockTime(ask.answer.at)}.
+                {ask.answerDelivery?.state === "delivered" && askerAgentName
+                  ? ` ${askerAgentName} was told.`
+                  : ""}
+              </p>
+              {inFoot && (
+                <div
+                  data-ask-decided-links=""
+                  className="flex flex-wrap items-center gap-x-3"
+                >
+                  {!ownDecided && canAnswer && locked && !weighing && (
+                    <Button
+                      size="xs"
+                      variant="link"
+                      className="h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                      onClick={() => setChanging(true)}
+                    >
+                      Change
+                    </Button>
+                  )}
+                  {addBlock}
+                </div>
+              )}
+            </div>
+          )}
           {ask.handoffs?.map((move) => (
             <div
               key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
@@ -2178,7 +2326,7 @@ export function AskBlock({
               {move.reason && <p>{move.reason}</p>}
             </div>
           ))}
-          {ask.canPass && !risky && (
+          {ask.canPass && !risky && !(askCardsV2 && ownDecided) && (
             <PassAsk
               key={ask.handoffs?.length ?? 0}
               artifactId={artifactId}
@@ -2221,7 +2369,8 @@ export function AskBlock({
                   >
                     Change my answer
                   </Button>
-                ) : (
+                ) : !(inFoot && !ownDecided) &&
+                  !(askCardsV2 && ownDecided && !ask.answer.by.me) ? (
                   <p className={`${TXT} font-medium`} data-ask-answer="">
                     {answerWords && optionIdOf(ask.answer) === ownId
                       ? ask.answer.by.me
@@ -2236,7 +2385,11 @@ export function AskBlock({
                         <Button
                           size="xs"
                           variant="link"
-                          className="h-auto p-0"
+                          className={
+                            askCardsV2
+                              ? "h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                              : "h-auto p-0"
+                          }
                           onClick={() => setChanging(true)}
                         >
                           Change
@@ -2244,7 +2397,7 @@ export function AskBlock({
                       </>
                     )}
                   </p>
-                )}
+                ) : null}
                 {ask.answer.verified === "passkey" && (
                   <span
                     data-ask-verified=""
@@ -2256,73 +2409,7 @@ export function AskBlock({
                 )}
               </>
             )}
-          {ask.canAddToAnswer &&
-            ask.answer &&
-            locked &&
-            remaining > 0 &&
-            (addendum && addendum.at === ask.answer.at ? (
-              <form
-                className="flex flex-col gap-1"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!addendum.text.trim() || answer.isPending) return;
-                  setErr(null);
-                  answer.mutate(
-                    {
-                      thread: thread.id,
-                      comment: c.id,
-                      addToAnswer: addendum.at,
-                      ownWords: { text: addendum.text.trim() },
-                    },
-                    { onError: setErr, onSuccess: () => setAddendum(null) },
-                  );
-                }}
-              >
-                <textarea
-                  // biome-ignore lint/a11y/noAutofocus: the decider opened the field
-                  autoFocus
-                  aria-label="Add to your answer"
-                  rows={3}
-                  className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
-                  maxLength={remaining}
-                  value={addendum.text}
-                  disabled={answer.isPending}
-                  onChange={(e) =>
-                    setAddendum({ ...addendum, text: e.target.value })
-                  }
-                />
-                <div className="flex gap-2">
-                  <Button
-                    size="xs"
-                    type="submit"
-                    disabled={!addendum.text.trim() || answer.isPending}
-                  >
-                    Add to my answer
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    type="button"
-                    disabled={answer.isPending}
-                    onClick={() => setAddendum(null)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            ) : (
-              <Button
-                size="xs"
-                variant="link"
-                className="h-auto w-fit p-0"
-                disabled={sendingPick}
-                onClick={() =>
-                  setAddendum({ at: ask.answer?.at ?? "", text: "" })
-                }
-              >
-                Add to your answer
-              </Button>
-            ))}
+          {!inFoot && addBlock}
           {asked.length > 0 && (
             <p
               data-ask-to=""

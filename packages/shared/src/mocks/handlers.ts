@@ -150,6 +150,7 @@ export type MockOptions = {
   picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentMatrix?: boolean;
   /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
   commentBarsAs?: string;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -1065,6 +1066,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedPicturedAsks: opts.picturedAsks,
     seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedMatrix: opts.commentMatrix,
     seedBarsAs: opts.commentBarsAs,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
