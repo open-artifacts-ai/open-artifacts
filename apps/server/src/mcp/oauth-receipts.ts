@@ -4820,8 +4820,8 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
         request.env.DB.prepare(
           "update settings set value=? where key=? and value=?",
         ).bind(value, writer.key, writer.value),
-        request.env.DB.prepare(`with eligible as materialized(select count(*) as n from settings s where exists(select 1 from json_each(?) j where s.key=json_extract(j.value,'$.key') and json_extract(s.value,'$.generation')=json_extract(j.value,'$.generation')) and json_extract(value,'$.producer')=? and json_extract(value,'$.phase')='open')
-        update settings set value=json_remove(value,'$.producer','$.producerKind') where exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key') and json_extract(settings.value,'$.generation')=json_extract(j.value,'$.generation')) and (select n from eligible)=?
+        request.env.DB.prepare(`with eligible as materialized(select count(*) as n from settings s where case when json_valid(s.value) then exists(select 1 from json_each(?) j where s.key=json_extract(j.value,'$.key') and json_extract(s.value,'$.generation')=json_extract(j.value,'$.generation')) and json_extract(s.value,'$.producer')=? and json_extract(s.value,'$.phase')='open' else 0 end)
+        update settings set value=json_remove(value,'$.producer','$.producerKind') where case when json_valid(settings.value) then exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key') and json_extract(settings.value,'$.generation')=json_extract(j.value,'$.generation')) else 0 end and (select n from eligible)=?
           and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='committed')`).bind(
           JSON.stringify(targets),
           next.owner,
