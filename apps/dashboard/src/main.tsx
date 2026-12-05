@@ -1255,26 +1255,13 @@ async function startMocks() {
     );
   }
   // Native <img> requests (such as artifact thumbnails) bypass window.fetch,
-  // so attach the mock bearer token here when signed in; otherwise MSW treats
-  // them as anonymous and 404s private artifact thumbnails.
-  if (!signedOut) {
-    extra.push(
-      http.get("*/api/v1/artifacts/:id/thumbnail", async ({ request }) => {
-        if (
-          request.headers.has("authorization") ||
-          request.headers.get("x-oa-embed") === "1" ||
-          new URL(request.url).searchParams.get("embed") === "1"
-        )
-          return;
-        const headers = new Headers(request.headers);
-        headers.set("Authorization", "Bearer mock");
-        return getResponse(
-          mainHandlers,
-          new Request(request.url, { method: request.method, headers }),
-        );
-      }),
-    );
-  }
+  // so attach the mock bearer token here when signed in (never on credentials:"omit").
+  extra.push(
+    ...(await import("./mockThumbnail")).thumbnailAuthHandlers(
+      mainHandlers,
+      signedOut,
+    ),
+  );
   await setupWorker(
     ...extra,
     ...mainHandlers,
