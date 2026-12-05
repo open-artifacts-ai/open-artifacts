@@ -8421,7 +8421,7 @@ type UserRetireHeader = {
   generation: string;
   authority: string;
   cutoffDigest: string;
-  phase: "building" | "sealed" | "executing" | "complete";
+  phase: "building" | "members-sealed" | "executing" | "complete";
   pages: number;
   count: number;
   digest: string;
@@ -8512,7 +8512,9 @@ function parseUserRetireHeader(
     h.generation !== r.generation ||
     h.authority !== r.authority ||
     h.cutoffDigest !== r.cutoffDigest ||
-    !["building", "sealed", "executing", "complete"].includes(h.phase) ||
+    !["building", "members-sealed", "executing", "complete"].includes(
+      h.phase,
+    ) ||
     ![h.pages, h.count, h.completed, h.effects].every(
       (n) => Number.isSafeInteger(n) && n >= 0,
     ) ||
@@ -8890,7 +8892,7 @@ async function advanceUserRetireFrame(f: UserRetireFrame): Promise<string> {
     api = oauthApi(f.env);
   if (h.phase === "building") {
     if (h.pages > 0 && h.cursor === null) {
-      const next = { ...h, phase: "sealed" as const },
+      const next = { ...h, phase: "members-sealed" as const },
         value = JSON.stringify(next),
         seal = userRetireSeal(next);
       await userRetireAuthority(f);
@@ -9020,7 +9022,11 @@ async function advanceUserRetireFrame(f: UserRetireFrame): Promise<string> {
       )
         throw unavailable();
       if (effect.phase === "scan" && effect.kind === "replacement-token-page") {
-        const next = JSON.stringify({ ...h, phase: "sealed", attempt: null });
+        const next = JSON.stringify({
+          ...h,
+          phase: "members-sealed",
+          attempt: null,
+        });
         await userRetireAuthority(f);
         const out = await f.env.DB.batch([
           f.env.DB.prepare(
@@ -9045,7 +9051,8 @@ async function advanceUserRetireFrame(f: UserRetireFrame): Promise<string> {
     }
     return "pending-effect";
   }
-  if (h.phase !== "sealed" && h.phase !== "complete") throw unavailable();
+  if (h.phase !== "members-sealed" && h.phase !== "complete")
+    throw unavailable();
   if (!h.member) {
     const prefix = userRetireMemberPrefix(h.owner);
     const row = await f.env.DB.prepare(
@@ -9056,7 +9063,7 @@ async function advanceUserRetireFrame(f: UserRetireFrame): Promise<string> {
     if (row) {
       const m = JSON.parse(row.value) as UserRetireMember;
       if (
-        h.phase !== "sealed" ||
+        h.phase !== "members-sealed" ||
         Object.keys(m).sort().join(",") !==
           "authority,clientId,generation,grantId,owner,userId,v" ||
         m.v !== 1 ||
@@ -9178,7 +9185,7 @@ async function userRetirementEffect(f: UserRetireFrame, input: unknown) {
     key = effectKey(f.root.owner, v.kind, p.grantId, p.index);
   if (!f.effect) {
     if (
-      f.header.phase !== "sealed" ||
+      f.header.phase !== "members-sealed" ||
       v.phase === "definite" ||
       f.header.effects >= Number.MAX_SAFE_INTEGER
     )
@@ -9285,7 +9292,7 @@ async function userRetirementEffect(f: UserRetireFrame, input: unknown) {
   });
   const next: UserRetireHeader = {
     ...f.header,
-    phase: "sealed",
+    phase: "members-sealed",
     attempt: null,
     effects: f.header.effects + 1,
     member:

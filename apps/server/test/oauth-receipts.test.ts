@@ -3899,9 +3899,8 @@ async function userEffects(e: Env) {
   return out.value;
 }
 
-it.each(["d1", "dual"])(
-  "seals finite user membership before owned token and grant cleanup in %s without deleting clients",
-  async (mode) => {
+for (const mode of ["d1", "dual"])
+  it(`seals finite user membership before owned token and grant cleanup in ${mode} without deleting clients`, async (context) => {
     const f = await consent({
         OAUTH_STORE: mode,
         OAUTH_KV: mode === "dual" ? env.OAUTH_KV : undefined,
@@ -4090,9 +4089,9 @@ it.each(["d1", "dual"])(
         generation: root.generation,
         closer: owner,
       });
+      await context.annotate(JSON.stringify(histogram), "physical-sql-census");
       console.info("user_cleanup_census", mode, JSON.stringify(histogram));
     } finally {
       fetchSpy.mockRestore();
     }
-  },
-);
+  });
