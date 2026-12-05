@@ -5398,6 +5398,31 @@ export async function collectTerminalOAuthWriter(env: Env) {
           root.count < 0
         )
           throw unavailable();
+        const userKind = [
+          "authorization-code",
+          "refresh",
+          "token-revoke",
+          "grant-revoke",
+        ].includes(root.kind);
+        if (
+          !/^[a-f0-9]{64}$/.test(root.digest) ||
+          (root.claim !== undefined && !canonicalId(root.claim)) ||
+          (root.lifetimeSettled !== undefined &&
+            root.lifetimeSettled !== true) ||
+          (userKind
+            ? !canonicalId(root.userId) ||
+              !canonicalId(root.grantId) ||
+              !canonicalId(root.userGeneration)
+            : root.userId != null ||
+              root.grantId != null ||
+              root.userGeneration != null) ||
+          (root.phase === "interrupted"
+            ? !root.recovery ||
+              Object.keys(root.recovery).sort().join(",") !==
+                "checked,complete,count,v"
+            : root.recovery !== undefined)
+        )
+          throw unavailable();
         const terminal =
           root.phase === "committed"
             ? root.lifetimeSettled === true
