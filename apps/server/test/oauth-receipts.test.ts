@@ -709,18 +709,28 @@ it("executes member token and final stages under a real drained close and return
   const prepared = JSON.parse((await getRoot()) as string);
   const stableId = prepared.operation.grantId;
   const mintBudget = maintenanceBudget(f.e.DB, 47);
-  await withMaintenanceBudget(mintBudget, () =>
-    producePreparedAuthorization(receipt, {
-      request: f.approved.request,
+  const input = {
+    request: { ...f.approved.request, scope: [...f.approved.request.scope] },
+    userId: f.user.id,
+    scope: [...f.approved.request.scope],
+    metadata: { clientName: "Receipt Agent" },
+    props: {
       userId: f.user.id,
-      scope: f.approved.request.scope,
-      metadata: { clientName: "Receipt Agent" },
-      props: {
-        userId: f.user.id,
-        clientName: "Receipt Agent",
-        issuedAt: Date.now(),
-      },
-    }),
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  };
+  const producing = withMaintenanceBudget(mintBudget, () =>
+    producePreparedAuthorization(receipt, input),
+  );
+  // Deterministic caller-side mutation after the first await: the issued
+  // scope, attribution and redirect must still use the entry snapshot.
+  input.request.state = "unapproved-state";
+  input.scope.push("unapproved-scope");
+  input.props.clientName = "Unapproved attribution";
+  await producing;
+  expect(JSON.parse((await getRoot()) as string).clientName).toBe(
+    "Receipt Agent",
   );
   expect(mintBudget.census.statements).toBeLessThanOrEqual(47);
   expect(mintBudget.held).toBe(0);
@@ -804,6 +814,9 @@ it("executes member token and final stages under a real drained close and return
     takePreparedAuthorizationReply(receipt),
   );
   expect(reply.grantId).toBe(stableId);
+  expect(new URL(reply.redirectTo).searchParams.get("state")).not.toBe(
+    "unapproved-state",
+  );
   expect(
     new URL(reply.redirectTo).searchParams.get("code")?.split(":")[1],
   ).toBe(stableId);
@@ -819,6 +832,9 @@ it("executes member token and final stages under a real drained close and return
       (grant) => grant.id,
     ),
   ).toEqual([stableId]);
+  expect(
+    (await oauthApi(f.e).listUserGrants(f.user.id)).items[0].scope,
+  ).toEqual(f.approved.request.scope);
   const persisted = (
     await env.DB.prepare(
       "select value from settings where key like 'oauth:%'",
