@@ -372,7 +372,7 @@ function writerMutationKey(target: OAuthWriterMutation) {
     )
       throw new TypeError("invalid canonical grant effect");
     key = `grant:${target.userId}:${target.grantId}`;
-  } else {
+  } else if (target.kind === "token-put" || target.kind === "token-delete") {
     if (
       !["token-put", "token-delete"].includes(target.kind) ||
       Object.keys(target).sort().join(",") !== "grantId,kind,tokenId,userId" ||
@@ -382,7 +382,7 @@ function writerMutationKey(target: OAuthWriterMutation) {
     )
       throw new TypeError("invalid canonical token effect");
     key = `token:${target.userId}:${target.grantId}:${target.tokenId}`;
-  }
+  } else throw new TypeError("invalid canonical writer mutation");
   return key;
 }
 export function assertOAuthWriterMutation(target: OAuthWriterMutation): void {

@@ -119,6 +119,7 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
     request: f.approved.request,
     userId: f.user.id,
     scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
     props: {
       userId: f.user.id,
       clientName: "Receipt Agent",

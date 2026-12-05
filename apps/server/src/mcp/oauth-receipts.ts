@@ -4093,6 +4093,7 @@ type SDKWriter = {
   failed: boolean;
   error?: unknown;
   issuanceVerified?: true;
+  policyStamp?: string;
 };
 type SDKRequest = {
   raw: Env;
@@ -4208,22 +4209,47 @@ async function writerSerial<T>(
     release();
   }
 }
-function writerGuard(record: SDKWriterRecord) {
+function writerGuard(
+  record: SDKWriterRecord,
+  policy?: { stamp: string; ownerEmail: string },
+) {
   // Fixed domain cardinality: one client, optionally its authenticated user.
   const targets = writerTargets(record);
-  return {
-    sql: targets
-      .map(
-        () =>
-          "exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.producer')=?)",
-      )
-      .join(" and "),
-    args: targets.flatMap((target) => [
-      target.key,
-      target.generation,
-      record.owner,
-    ]),
-  };
+  let sql = targets
+    .map(
+      () =>
+        "exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.producer')=?)",
+    )
+    .join(" and ");
+  const args: unknown[] = targets.flatMap((target) => [
+    target.key,
+    target.generation,
+    record.owner,
+  ]);
+  if (record.userId) {
+    if (!policy) throw unavailable();
+    // Fixed canonical policy only. Expand its numbered parameters in order
+    // after the target-control parameters; no caller supplies SQL or args.
+    const stamp = PRODUCER_POLICY.replace(/\?([12])/g, (_match, index) => {
+      args.push(index === "1" ? record.userId : policy.ownerEmail);
+      return "?";
+    });
+    sql += ` and (${stamp})=?`;
+    args.push(policy.stamp);
+  }
+  return { sql, args };
+}
+
+function sdkWriterGuard(request: SDKRequest, writer: SDKWriter) {
+  return writerGuard(
+    writer.record,
+    writer.policyStamp === undefined
+      ? undefined
+      : {
+          stamp: writer.policyStamp,
+          ownerEmail: configuredOwnerEmail(request.env),
+        },
+  );
 }
 
 /** Fresh canonical request store; no live route calls this until integration. */
@@ -4351,7 +4377,7 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
             (!target.grantId || w.record.grantId === target.grantId))),
     );
     if (writer) {
-      const guard = writerGuard(writer.record);
+      const guard = sdkWriterGuard(request, writer);
       if (
         !(await request.env.DB.prepare(`select 1 where ${guard.sql}`)
           .bind(...guard.args)
@@ -4460,6 +4486,7 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         tail: Promise.resolve(),
         effects: new Set(),
         failed: false,
+        policyStamp: stamp ?? undefined,
       };
       request.writers.push(writer);
     }
@@ -4527,7 +4554,7 @@ async function prepareSDKMutation(
     )
       throw unavailable();
     const key = sdkEffectKey(writer.record.owner, index),
-      guard = writerGuard(writer.record);
+      guard = sdkWriterGuard(request, writer);
     const effect = {
       v: 1,
       owner: writer.record.owner,
@@ -4690,7 +4717,7 @@ export async function trackOAuthWriterRegistration(
   )
     throw unavailable();
   await writerSerial(writer, async () => {
-    const guard = writerGuard(writer.record);
+    const guard = sdkWriterGuard(request, writer);
     const proof = `oauth:writer-proof:${writer.record.owner}:registered`;
     const value = JSON.stringify({
       v: 1,
