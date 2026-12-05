@@ -137,6 +137,14 @@ const API = [
   "transferPersonalGate",
   "trashFolder",
   "unreadChatMessage",
+  "RECONCILE_PAGES",
+  "RECONCILE_PREFIX",
+  "RECONCILE_TARGETS",
+  "reconcileHeld",
+  "runMaintenance",
+  "sweepExpiredUploads",
+  "sweepPendingPictures",
+  "validateMaintenance",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */
