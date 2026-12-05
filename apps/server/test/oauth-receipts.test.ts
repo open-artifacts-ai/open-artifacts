@@ -381,6 +381,10 @@ it("seals all canonical replacement members across bounded pages and retires the
         ?.split(":")[1] as string,
     );
   }
+  // Pre-metadata canonical storage format: retain the actual grant value.
+  await env.DB.prepare("update oauth_kv set metadata=null where key=?")
+    .bind(`grant:${f.user.id}:${old[0]}`)
+    .run();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   await completeAuthorizationWithReceipt(receipt, {
     request: f.approved.request,
@@ -441,83 +445,99 @@ it("seals all canonical replacement members across bounded pages and retires the
   expect(retired.slice(-2)).toEqual(["manifest-collected", "collected"]);
 });
 
-it("preserves metadata-first selector semantics when a listed KV grant has no fetched value", async () => {
-  const f = await consent();
-  const values = new Map<string, string>();
-  const oldId = newId();
-  const oldKey = `grant:${f.user.id}:${oldId}`;
-  let clientId = "";
-  const get = vi.fn(async (key: string, options?: unknown) => {
-    const value = values.get(key) ?? null;
-    const json =
-      options === "json" ||
-      (!!options &&
-        typeof options === "object" &&
-        (options as { type?: string }).type === "json");
-    return json && value !== null ? JSON.parse(value) : value;
-  });
-  const kv = {
-    get,
-    put: async (key: string, value: string) => {
-      values.set(key, value);
-    },
-    delete: async (key: string) => {
-      values.delete(key);
-    },
-    list: async (options: { prefix?: string }) => ({
-      keys:
-        options.prefix === `grant:${f.user.id}:`
-          ? [
-              {
-                name: oldKey,
-                metadata: { clientId, resource: mcpResource(f.e) },
-              },
-            ]
-          : [],
-      list_complete: true,
-    }),
-  } as unknown as KVNamespace;
-  const e = { ...f.e, OAUTH_STORE: "kv", OAUTH_KV: kv };
-  const client = await oauthApi(e).createClient({
-    clientName: "Receipt Agent",
-    redirectUris: [REDIRECT],
-    grantTypes: ["authorization_code", "refresh_token"],
-    responseTypes: ["code"],
-    tokenEndpointAuthMethod: "none",
-  });
-  clientId = client.clientId;
-  const url = new URL(`${APP}/oauth/authorize`);
-  url.search = new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: REDIRECT,
-    response_type: "code",
-    code_challenge: f.proof.challenge,
-    code_challenge_method: "S256",
-  }).toString();
-  const request = await oauthApi(e).parseAuthRequest(new Request(url));
-  const receipt = await beginAuthorizationReceipt(e, f.user, {
-    request,
-    headers: new Headers(),
-  });
-  await completeAuthorizationWithReceipt(receipt, {
-    request,
-    userId: f.user.id,
-    scope: request.scope,
-    metadata: { clientName: "Receipt Agent" },
-    props: {
-      userId: f.user.id,
+it.each([false, true])(
+  "preserves metadata-first selector semantics and the bounded legacy branch=%s",
+  async (legacy) => {
+    const f = await consent();
+    const values = new Map<string, string>();
+    const oldId = newId();
+    const oldKey = `grant:${f.user.id}:${oldId}`;
+    let clientId = "";
+    const get = vi.fn(async (key: string, options?: unknown) => {
+      const value = values.get(key) ?? null;
+      const json =
+        options === "json" ||
+        (!!options &&
+          typeof options === "object" &&
+          (options as { type?: string }).type === "json");
+      return json && value !== null ? JSON.parse(value) : value;
+    });
+    const kv = {
+      get,
+      put: async (key: string, value: string) => {
+        values.set(key, value);
+      },
+      delete: async (key: string) => {
+        values.delete(key);
+      },
+      list: async (options: { prefix?: string }) => ({
+        keys:
+          options.prefix === `grant:${f.user.id}:`
+            ? [
+                {
+                  name: oldKey,
+                  ...(legacy
+                    ? {}
+                    : { metadata: { clientId, resource: mcpResource(f.e) } }),
+                },
+              ]
+            : [],
+        list_complete: true,
+      }),
+    } as unknown as KVNamespace;
+    const e = { ...f.e, OAUTH_STORE: "kv", OAUTH_KV: kv };
+    const client = await oauthApi(e).createClient({
       clientName: "Receipt Agent",
-      issuedAt: Date.now(),
-    },
-  });
-  expect(get.mock.calls.some(([key]) => key === oldKey)).toBe(false);
-  const member = await env.DB.prepare(
-    "select value from settings where key like ?",
-  )
-    .bind(`oauth:manifest:%:member:${oldId}`)
-    .first<string>("value");
-  expect(JSON.parse(member as string).grantId).toBe(oldId);
-});
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token"],
+      responseTypes: ["code"],
+      tokenEndpointAuthMethod: "none",
+    });
+    clientId = client.clientId;
+    if (legacy)
+      values.set(
+        oldKey,
+        JSON.stringify({
+          id: oldId,
+          userId: f.user.id,
+          clientId,
+          resource: mcpResource(e),
+          redirectUri: REDIRECT,
+        }),
+      );
+    const url = new URL(`${APP}/oauth/authorize`);
+    url.search = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      response_type: "code",
+      code_challenge: f.proof.challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    const request = await oauthApi(e).parseAuthRequest(new Request(url));
+    const receipt = await beginAuthorizationReceipt(e, f.user, {
+      request,
+      headers: new Headers(),
+    });
+    await completeAuthorizationWithReceipt(receipt, {
+      request,
+      userId: f.user.id,
+      scope: request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    });
+    expect(get.mock.calls.some(([key]) => key === oldKey)).toBe(legacy);
+    const member = await env.DB.prepare(
+      "select value from settings where key like ?",
+    )
+      .bind(`oauth:manifest:%:member:${oldId}`)
+      .first<string>("value");
+    expect(JSON.parse(member as string).grantId).toBe(oldId);
+  },
+);
 
 it("recovers a definite handoff and recognizes the same live owner's committed result", async () => {
   const f = await consent();
