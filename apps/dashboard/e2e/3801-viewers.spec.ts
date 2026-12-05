@@ -88,9 +88,12 @@ for (const w of [1280, 720, 390]) {
         await snap(state);
         if (state === "decided") {
           const fold = card.first().locator("[data-ask-decided]");
-          if ((await fold.count()) > 0) {
+          if (viewer === "signedout-chosen") {
+            await expect(fold).toBeVisible();
             await fold.click();
             await expect(card.first().locator("[data-ask]")).toBeVisible();
+          } else {
+            await expect(fold).toHaveCount(0);
           }
           if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
             // #3801: the who-asked-whom line stays on a decided card.
