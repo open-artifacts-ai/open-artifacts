@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.352.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.1...v0.352.0) (2026-12-05)
+
+
+### Features
+
+* **dashboard:** folders slice 1 UI behind folders.enabled ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499) PR 5) ([#3965](https://github.com/open-artifacts-ai/open-artifacts/issues/3965)) ([522dbd8](https://github.com/open-artifacts-ai/open-artifacts/commit/522dbd8de785f7d7d4cde2d3b273bd79138e0bd2))
+
 ## [0.351.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.0...v0.351.1) (2026-12-05)
 
 
