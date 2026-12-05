@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "title": "Unsafe style",
+  "sourceRepo": "example/repo",
+  "tokens": ["tokens.css"],
+  "components": [{ "id": "bad", "name": "Bad", "html": "inline-style.html" }]
+}

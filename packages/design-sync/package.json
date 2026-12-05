@@ -1,0 +1,18 @@
+{
+  "name": "@oa/design-sync",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "oa-design-sync": "./bin/oa-design-sync.mjs"
+  },
+  "scripts": {
+    "test": "vitest run --config vitest.config.mjs"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.12"
+  }
+}
