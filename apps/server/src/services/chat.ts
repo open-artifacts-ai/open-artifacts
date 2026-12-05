@@ -11,11 +11,14 @@ import {
   parseFeatures,
   viewerPath,
 } from "@oa/shared";
+import type { Caller } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import {
+  callerOfProof,
   markChatMessagesRead,
   type PageProof,
   recordChatNoticeOutcome,
@@ -86,6 +89,24 @@ export const CHAT_LIST_MAX = 500;
 export const pageChatOn = (env: Pick<Env, "FEATURES">): boolean =>
   parseFeatures(env.FEATURES).includes("page_chat");
 
+const flagUserOf = (caller: Caller): FlagUser =>
+  caller.kind === "user"
+    ? { id: caller.user.id, role: caller.user.role, email: caller.user.email }
+    : { id: "anon", role: "guest", email: "" };
+
+/**
+ * #3947: page chat is the runtime flag `comments.page_chat`, decided by the
+ * same Quonfig evaluator `/api/v1/me` uses (Quonfig, FLAG_OVERRIDES and the
+ * legacy FEATURES=page_chat fallback). Callers that can await use this
+ * instead of the sync `pageChatOn` so the two never disagree.
+ */
+export const isPageChatEnabled = async (
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> =>
+  (await runtimeFlags(env, flagUserOf(caller), ctx))["comments.page_chat"];
+
 /** The plain line an agent gets from a chat tool when the install has chat off. */
 export const PAGE_CHAT_OFF_LINE =
   "Page chat is not available on this instance yet.";
@@ -135,11 +156,15 @@ export async function listChat(
   messageId?: string,
   now = Date.now(),
   reader?: { userId: string; identityId?: string },
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Chat> {
   const proof = "artifact" in target ? target : null;
   const artifact: { id: string; chat: number | null; comments: number } =
     "artifact" in target ? target.artifact : target;
-  if (!pageChatOn(env) || !chatOn(artifact))
+  const caller: Caller = proof
+    ? callerOfProof(proof, "comments.read")
+    : { kind: "anonymous" };
+  if (!(await isPageChatEnabled(env, caller, ctx)) || !chatOn(artifact))
     return { messages: [], agent: null, answering: false, unread: null };
   const { target: agent, storedName } = await chatAgentLookup(env, artifact.id);
   const { results } = await stmt(
@@ -290,8 +315,10 @@ export async function postChat(
   author: { id: string; name: string; guest: boolean },
   body: ChatPostBody,
   now = Date.now(),
+  caller: Caller = { kind: "anonymous" },
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<ChatMessage | { skipped: "empty" }> {
-  if (!pageChatOn(env) || !chatOn(artifact))
+  if (!(await isPageChatEnabled(env, caller, ctx)) || !chatOn(artifact))
     throw new ApiError("chat_off", "Chat is off for this page");
   if (author.guest)
     throw new ApiError("forbidden", "Guests can read the chat but not write");
@@ -355,9 +382,11 @@ export async function deliverUnanswered(
   env: Env,
   artifactId: string,
   ownerId: string,
+  caller: Caller,
   now = Date.now(),
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<void> {
-  if (!pageChatOn(env)) return;
+  if (!(await isPageChatEnabled(env, caller, ctx))) return;
   try {
     const page = await stmt(
       env.DB,
@@ -415,8 +444,10 @@ export async function postAgentChat(
   userId: string,
   identityId: string | undefined,
   body: { text?: string; data?: unknown; inReplyTo?: string; done?: boolean },
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ) {
-  if (!pageChatOn(env))
+  if (!(await isPageChatEnabled(env, caller, ctx)))
     throw new ApiError("chat_off", "Chat is off for this page");
   const target = identityId ? await chatAgentOf(env, artifactId) : null;
   if (

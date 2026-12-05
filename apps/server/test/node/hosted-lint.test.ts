@@ -78,6 +78,8 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs do not run self-hosted GitHub App manifest setup or hold an App private key (#2619)",
   "services/github-app.ts: githubReadsConfigured":
     "type only + fails closed via githubAppSelfHostOnly: hosted installs do not mint self-hosted App tokens (#2619)",
+  "flags/index.ts: buildFlagContexts":
+    "reports: the install.hosted attribute of the Quonfig evaluation context (#3947); the flag evaluator never enables a feature or loosens a check from it",
 };
 
 function files(dir: string): string[] {

@@ -159,7 +159,7 @@ describe("@ lists people with the agents (#2770)", () => {
     expect(document.body.textContent).not.toContain("dana@acme.test");
     // An agent still matches by its name next to people.
     type(b, "@o");
-    expect(await within(c).findByText("OA Design")).toBeTruthy();
+    expect(await within(c).findByText("@OA Design")).toBeTruthy();
   });
 
   it("Enter never lands on an agent whose person turned asking off (#2577)", async () => {
@@ -228,18 +228,13 @@ describe("@ lists people with the agents (#2770)", () => {
       expect(within(c).getAllByRole("option")).toHaveLength(2),
     );
     expect(b.getAttribute("aria-activedescendant")).toMatch(/-0$/);
+    expect(within(c).getAllByRole("option")[1]).toHaveTextContent("@dan-o");
     expect(within(c).getAllByRole("option")[1]).toHaveTextContent(
-      "Danielle Okafor @dan-o",
+      "Danielle Okafor",
     );
     fireEvent.keyDown(b, { key: "ArrowDown" });
     fireEvent.keyDown(b, { key: "Enter" });
     expect((b as HTMLTextAreaElement).value).toBe("@dan-o ");
-    expect(
-      within(c).getByRole("button", {
-        name: "Remove mention of dan-o",
-      }),
-    ).toBeTruthy();
-    expect(within(c).getByText("Will notify dan-o")).toBeTruthy();
     expect(within(c).queryByRole("listbox")).toBeNull();
     type(b, "@dan-o can you check?");
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
@@ -511,7 +506,7 @@ describe("a posted comment that mentions people (#2770)", () => {
       return el as HTMLElement;
     });
     expect(chip.textContent).toContain("@Dana Whitfield");
-    expect(chip.querySelector("[data-avatar]")?.textContent).toBe("DW");
+    expect(chip.querySelector("[data-avatar]")).toBeNull();
     expect(document.body.textContent).not.toContain("dana@acme.test");
   });
 });
@@ -835,5 +830,92 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     type(replyBox, "@");
     await within(c).findByRole("option", { name: /E2E zzzoe/ });
     expect(emptyQueries).toEqual([{ q: "" }, { q: "", threadId: "t-bare-1" }]);
+  });
+});
+
+describe("#3942 who-is-notified recipient logic", () => {
+  const PABLO = {
+    kind: "user",
+    id: "usr_pablo",
+    name: "pablo.reyes@mit.edu",
+    me: false,
+    invited: true,
+    canRead: true,
+  };
+  const trigger = () =>
+    document.querySelector<HTMLElement>("[data-notify-trigger]") as HTMLElement;
+  const notifyItem = (name: RegExp) =>
+    within(screen.getByRole("menu")).getByRole("menuitemcheckbox", {
+      name,
+    });
+
+  it("a readable invited person is tickable and enabled (by email, not signed in)", async () => {
+    serve();
+    server.use(http.post(CAND, () => HttpResponse.json({ items: [PABLO] })));
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@pablo");
+    const opt = await within(c).findByRole("option", {
+      name: /pablo\.reyes@mit\.edu/i,
+    });
+    fireEvent.mouseDown(opt);
+    await waitFor(() => expect(b).toHaveValue("@pablo.reyes@mit.edu "));
+    fireEvent.pointerDown(trigger(), { button: 0, pointerType: "mouse" });
+    const item = await waitFor(() => notifyItem(/pablo\.reyes@mit\.edu/i));
+    expect(item.getAttribute("aria-checked")).toBe("true");
+    expect(item.getAttribute("aria-disabled")).not.toBe("true");
+    expect(item).toHaveTextContent("by email, not signed in");
+  });
+
+  it("clears mentionExcluded on submit: an unticked mention is ticked again next comment", async () => {
+    const all = calls("POST");
+    const posts = {
+      get list() {
+        return all.filter((c) => c.path === R.comments(OWNED));
+      },
+    };
+    serve();
+    server.use(http.post(CAND, () => HttpResponse.json({ items: [DANA] })));
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(b);
+    type(b, "@OA Design and @dana");
+    const opt = await within(c).findByRole("option", {
+      name: /Dana Whitfield/,
+    });
+    fireEvent.mouseDown(opt);
+    await waitFor(() =>
+      expect(b).toHaveValue("@OA Design and @Dana Whitfield "),
+    );
+    // Untick the agent.
+    fireEvent.pointerDown(trigger(), { button: 0, pointerType: "mouse" });
+    const design = await waitFor(() => notifyItem(/OA Design/));
+    expect(design.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(design);
+    expect(design.getAttribute("aria-checked")).toBe("false");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    // Post: the unticked agent is not in mentions.
+    fireEvent.click(await within(c).findByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(posts.list.length).toBeGreaterThan(0));
+    expect(posts.list[0]?.body).toMatchObject({ people: [DANA.id] });
+    expect(posts.list[0]?.body).not.toHaveProperty("mentions", [
+      { key: "agent:design" },
+    ]);
+    // The post lands, the box clears, and the exclusion resets.
+    await waitFor(() => expect(b).toHaveValue(""));
+    await settle(0);
+    // The next comment starts fresh: the same mention is ticked again.
+    type(b, "@OA Design again");
+    await waitFor(() => expect(trigger()).not.toBeNull());
+    fireEvent.pointerDown(trigger(), { button: 0, pointerType: "mouse" });
+    const again = await waitFor(() => notifyItem(/OA Design/));
+    expect(again.getAttribute("aria-checked")).toBe("true");
   });
 });

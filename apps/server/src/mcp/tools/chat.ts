@@ -5,9 +5,9 @@ import { authorizePage } from "../../page-reads/index.js";
 import {
   chatOn,
   getChatPicture,
+  isPageChatEnabled,
   listChat,
   PAGE_CHAT_OFF_LINE,
-  pageChatOn,
   postAgentChat,
 } from "../../services/chat.js";
 import { previewForAgent } from "../../services/comment-pictures.js";
@@ -32,18 +32,27 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
   }
   server.registerTool("list_chat", toolConfig("list_chat"), (i) =>
     guard(async () => {
-      if (!pageChatOn(t.env)) return chatOffResult();
+      if (!(await isPageChatEnabled(t.env, t.caller, t.exec)))
+        return chatOffResult();
       const proof = await open(i.id, "comments.read");
-      const chat = await listChat(t.env, proof, i.messageId, undefined, {
-        userId: t.user.id,
-        identityId: t.agentNow()?.identity?.identityId,
-      });
+      const chat = await listChat(
+        t.env,
+        proof,
+        i.messageId,
+        undefined,
+        {
+          userId: t.user.id,
+          identityId: t.agentNow()?.identity?.identityId,
+        },
+        t.exec,
+      );
       return ok(`Read ${chat.messages.length} chat messages.`, chat);
     }),
   );
   server.registerTool("get_chat_picture", toolConfig("get_chat_picture"), (i) =>
     guard(async () => {
-      if (!pageChatOn(t.env)) return chatOffResult();
+      if (!(await isPageChatEnabled(t.env, t.caller, t.exec)))
+        return chatOffResult();
       await open(i.id, "comments.read");
       const hit = await getChatPicture(t.env, i.id, i.pictureId);
       const preview = await previewForAgent(t.env, hit);
@@ -60,7 +69,8 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
   );
   server.registerTool("post_chat", toolConfig("post_chat"), (i) =>
     guard(async () => {
-      if (!pageChatOn(t.env)) return chatOffResult();
+      if (!(await isPageChatEnabled(t.env, t.caller, t.exec)))
+        return chatOffResult();
       await open(i.id, "comments.write");
       const message = await postAgentChat(
         t.env,
@@ -68,6 +78,8 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
         t.user.id,
         t.agentNow()?.identity?.identityId,
         i,
+        t.caller,
+        t.exec,
       );
       return ok("Posted a chat reply.", message);
     }),

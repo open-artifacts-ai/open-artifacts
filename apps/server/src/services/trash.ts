@@ -42,6 +42,7 @@ import {
   shownLastAgent,
   toSummary,
 } from "./artifacts.js";
+import { isPageChatEnabled } from "./chat.js";
 import { spacesOn } from "./spaces.js";
 
 const DAY = 86_400_000;
@@ -151,6 +152,8 @@ export async function listTrash(
     c,
     page.map((r) => r.lastPub),
   );
+  // #3947: page chat is a runtime flag; resolve it once for every row.
+  const pageChat = await isPageChatEnabled(env, c);
   const items = page.map((r): TrashItem => {
     const own = r.kind !== "shared";
     const level: AccessLevel = own ? "owner" : "manager";
@@ -168,6 +171,7 @@ export async function listTrash(
         c,
       ),
       level,
+      pageChat,
     );
     s.lastAgent = shownLastAgent(r.lastPub, c, lastFaces);
     return {
