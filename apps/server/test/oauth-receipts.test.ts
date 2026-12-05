@@ -626,6 +626,44 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
   ).toBe(0);
 });
 
+it.each(["kv", "dual", "d1"])(
+  "collects only settled SDK metadata while preserving the actual %s client",
+  async (mode) => {
+    const raw = { ...env, OAUTH_STORE: mode };
+    const e = prepareOAuthWriterEnv(raw);
+    const client = await oauthApi(e).createClient({
+      clientName: "GC ordinary mode",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code"],
+      responseTypes: ["code"],
+      tokenEndpointAuthMethod: "none",
+    });
+    const root = await env.DB.prepare(
+      "select value from settings where key>='oauth:writer:' and key<'oauth:writer;' and json_extract(value,'$.clientId')=?",
+    )
+      .bind(client.clientId)
+      .first<string>("value");
+    expect(JSON.parse(root as string)).toMatchObject({
+      kind: "client-create",
+      phase: "writing",
+      count: 1,
+    });
+    expect((await writerGC(raw)).outcome).toBe("empty");
+    expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+    expect((await writerGC(raw)).outcome).toBe("effect-collected");
+    expect((await writerGC(raw)).outcome).toBe("root-collected");
+    expect(await oauthApi(raw).lookupClient(client.clientId)).toMatchObject({
+      clientId: client.clientId,
+      clientName: "GC ordinary mode",
+    });
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:writer:${JSON.parse(root as string).owner}`)
+        .first(),
+    ).toBeNull();
+  },
+);
+
 it("recovers a settled DCR handoff from its exact positive effect without reminting", async () => {
   const f = await consent(),
     e = prepareOAuthWriterEnv(f.e),
