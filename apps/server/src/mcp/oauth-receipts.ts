@@ -8,6 +8,7 @@ import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { audit, auditText, userActor } from "../services/audit.js";
+import { maintenanceUnit } from "../services/maintenance-budget.js";
 import { getUserWithEpoch } from "../services/users.js";
 import { oauthApi } from "./oauth-api.js";
 import {
@@ -69,6 +70,10 @@ const unavailable = () =>
   new ApiError("storage_unavailable", "Try connecting this agent again.");
 const controlKey = (kind: "user" | "client", id: string) =>
   `oauth:control:${kind}:${encodeURIComponent(id)}`;
+const handoffReference = (owner: string) => ({
+  key: `oauth:receipt-ref:${owner}:handoff`,
+  value: JSON.stringify({ v: 1, kind: "handoff", owner }),
+});
 const INIT_CONTROL =
   "insert into settings(key,value) values (?,?) on conflict(key) do nothing";
 const ADMIT = `insert into settings(key,value)
@@ -137,6 +142,15 @@ export async function beginAuthorizationReceipt(
       userKey,
       clientKey,
     ),
+    e.DB.prepare(
+      `insert into settings(key,value) select ?,? where exists
+       (select 1 from settings where key=? and json_extract(value,'$.owner')=?)`,
+    ).bind(
+      handoffReference(owner).key,
+      handoffReference(owner).value,
+      key,
+      owner,
+    ),
   ]);
   const value = (result[2]?.results[0] as { value?: string } | undefined)
     ?.value;
@@ -189,12 +203,13 @@ async function abortNoEffects(r: Receipt) {
   // Both are abortable here only because the enclosing call has settled and
   // the canonical store started zero mutations. A late CAS still requires
   // the old value and cannot overwrite this terminal abort.
-  const result = await r.env.DB.prepare(
-    "update settings set value=? where key=? and value in (select value from json_each(?))",
-  )
-    .bind(value, r.key, JSON.stringify([...r.possibleValues]))
-    .run();
-  if (result.meta.changes !== 1) throw unavailable();
+  const result = await r.env.DB.batch([
+    r.env.DB.prepare(
+      "update settings set value=? where key=? and value in (select value from json_each(?))",
+    ).bind(value, r.key, JSON.stringify([...r.possibleValues])),
+    releaseHandoffReference(r.env, r.record.owner, r.key, value),
+  ]);
+  if (result[0]?.meta.changes !== 1) throw unavailable();
   r.record = record;
   r.value = value;
   r.possibleValues = new Set([value]);
@@ -284,6 +299,26 @@ export async function cancelAdmittedAuthorizationReceipt(
      and json_extract(value,'$.phase')='admitted' order by key limit 1`,
   ).first<{ key: string; value: string }>();
   if (!row) return { examined: false, cancelled: false };
+  return cancelReceiptRow(env, row);
+}
+
+type ReceiptRow = { key: string; value: string };
+
+function releaseHandoffReference(
+  env: Env,
+  owner: string,
+  key: string,
+  value: string,
+) {
+  const reference = handoffReference(owner);
+  return env.DB.prepare(
+    `delete from settings where key=? and value=? and exists
+     (select 1 from settings where key=? and value=?
+      and json_extract(value,'$.phase') in ('committed','aborted'))`,
+  ).bind(reference.key, reference.value, key, value);
+}
+
+async function cancelReceiptRow(env: Env, row: ReceiptRow) {
   const record = JSON.parse(row.value) as RecordValue;
   if (
     !canonicalId(record.owner) ||
@@ -298,12 +333,16 @@ export async function cancelAdmittedAuthorizationReceipt(
     typeof record.authority !== "string"
   )
     throw unavailable();
-  const result = await env.DB.prepare(
-    "update settings set value=? where key=? and value=?",
-  )
-    .bind(JSON.stringify({ ...record, phase: "aborted" }), row.key, row.value)
-    .run();
-  return { examined: true, cancelled: result.meta.changes === 1 };
+  const value = JSON.stringify({ ...record, phase: "aborted" });
+  const result = await env.DB.batch([
+    env.DB.prepare("update settings set value=? where key=? and value=?").bind(
+      value,
+      row.key,
+      row.value,
+    ),
+    releaseHandoffReference(env, record.owner, row.key, value),
+  ]);
+  return { examined: true, cancelled: result[0]?.meta.changes === 1 };
 }
 
 /** One definite provider handoff, recovered from owned durable state only. */
@@ -316,6 +355,10 @@ export async function recoverAuthorizationHandoff(
      and json_extract(value,'$.phase')='provider' order by key limit 1`,
   ).first<{ key: string; value: string }>();
   if (!row) return { examined: false, committed: false };
+  return recoverHandoffRow(env, row);
+}
+
+async function recoverHandoffRow(env: Env, row: ReceiptRow, finish = false) {
   const record = JSON.parse(row.value) as RecordValue;
   if (
     record.v !== 1 ||
@@ -355,7 +398,176 @@ export async function recoverAuthorizationHandoff(
     uncertain: false,
   });
   await commitAuthorizationReceipt(cap, { clientName: record.clientName });
+  if (finish) await finishAuthorizationHandoff(cap);
   return { examined: true, committed: true };
+}
+
+/** The caller has completed the fixed handoff; future work needs its own reference. */
+export async function finishAuthorizationHandoff(
+  receipt: AuthorizationReceipt,
+) {
+  const r = owned(receipt);
+  if (r.record.phase !== "committed" || !(await committedHandoff(r)))
+    throw unavailable();
+  await releaseHandoffReference(r.env, r.record.owner, r.key, r.value).run();
+}
+
+async function collectReceiptRow(env: Env, row: ReceiptRow): Promise<boolean> {
+  const r = JSON.parse(row.value) as RecordValue;
+  if (
+    r.v !== 1 ||
+    !canonicalId(r.owner) ||
+    row.key !== `oauth:receipt:${r.owner}` ||
+    (r.phase !== "committed" && r.phase !== "aborted")
+  )
+    throw unavailable();
+  const prefix = `oauth:receipt-ref:${r.owner}:`;
+  const result = await env.DB.prepare(
+    `delete from settings where key=?1 and value=?2
+     and not exists(select 1 from settings where key>=?3 and key<?4)
+     and (json_extract(?2,'$.phase')='aborted' or exists
+       (select 1 from audit_events a join counters c on c.key=?5 and c.n=1
+        where a.id=?6 and a.actor_kind='user' and a.actor_id=?7
+          and a.action='agent.grant' and a.target_type='agent_grant'
+          and a.target_id=?8 and json_extract(a.detail,'$.clientId')=?9
+          and json_extract(a.detail,'$.clientName')=?10))`,
+  )
+    .bind(
+      row.key,
+      row.value,
+      prefix,
+      `${prefix.slice(0, -1)};`,
+      `client:${r.clientId}`,
+      r.auditId,
+      r.userId,
+      r.grantId ?? null,
+      r.clientId,
+      r.clientName ?? null,
+    )
+    .run();
+  return result.meta.changes === 1;
+}
+
+type ReceiptMaintenanceOutcome =
+  | "empty"
+  | "cancelled"
+  | "committed"
+  | "collected"
+  | "retained"
+  | "deferred";
+export interface ReceiptMaintenanceReport {
+  outcome: ReceiptMaintenanceOutcome;
+  complete: boolean;
+  checkpointed: boolean;
+  reason?: "malformed" | "pending" | "referenced" | "operation_failed";
+}
+const RECEIPT_CURSOR = "oauth:receipt-maintenance:cursor";
+
+/**
+ * One fair, closed maintenance unit. Cursor state confers no authority over
+ * a receipt: every mutation still compares that exact receipt value. Scan
+ * hints may be reset, but no unresolved receipt or control is deleted.
+ */
+export async function maintainAuthorizationReceipts(
+  env: Env,
+): Promise<ReceiptMaintenanceReport> {
+  // Cold envelope: cursor init/read/reset 5 + forward/wrap selection 6 +
+  // recovery body 16 + positive finish/ref release 4 + checkpoint 1 = 32.
+  // This is reserved in full before any processing/checkpoint side effect.
+  const unit = await maintenanceUnit(env, 32, async (e) => {
+    const initial = JSON.stringify({ v: 1, after: "" });
+    await e.DB.prepare(INIT_CONTROL).bind(RECEIPT_CURSOR, initial).run();
+    let cursor = await e.DB.prepare("select value from settings where key=?")
+      .bind(RECEIPT_CURSOR)
+      .first<string>("value");
+    if (cursor === null) throw unavailable();
+    let after = "";
+    try {
+      const v = JSON.parse(cursor);
+      if (
+        !v ||
+        Object.keys(v).sort().join(",") !== "after,v" ||
+        v.v !== 1 ||
+        typeof v.after !== "string" ||
+        (v.after !== "" && !v.after.startsWith("oauth:receipt:"))
+      )
+        throw unavailable();
+      after = v.after;
+    } catch {
+      const reset = await e.DB.prepare(
+        "update settings set value=? where key=? and value=?",
+      )
+        .bind(initial, RECEIPT_CURSOR, cursor)
+        .run();
+      if (reset.meta.changes !== 1) throw unavailable();
+      cursor = initial;
+    }
+    const select = (from: string) =>
+      e.DB.prepare(
+        `select key,value from settings where key>?
+         and key>='oauth:receipt:' and key<'oauth:receipt;'
+         order by key limit 1`,
+      )
+        .bind(from)
+        .first<ReceiptRow>();
+    let row = await select(after);
+    if (!row && after) row = await select("");
+    let outcome: ReceiptMaintenanceOutcome = "empty";
+    let reason: ReceiptMaintenanceReport["reason"];
+    if (row) {
+      let record: RecordValue | undefined;
+      try {
+        record = JSON.parse(row.value) as RecordValue;
+        if (
+          record?.v !== 1 ||
+          !canonicalId(record.owner) ||
+          row.key !== `oauth:receipt:${record.owner}`
+        )
+          throw unavailable();
+      } catch {
+        record = undefined;
+        reason = "malformed";
+      }
+      outcome = "retained";
+      if (record) {
+        try {
+          if (record.phase === "admitted") {
+            if ((await cancelReceiptRow(e, row)).cancelled)
+              outcome = "cancelled";
+          } else if (record.phase === "provider") {
+            if ((await recoverHandoffRow(e, row, true)).committed)
+              outcome = "committed";
+          } else if (
+            record.phase === "committed" ||
+            record.phase === "aborted"
+          ) {
+            if (await collectReceiptRow(e, row)) outcome = "collected";
+            else reason = "referenced";
+          } else reason = "pending";
+        } catch {
+          // Preserve malformed/authority-failed work and move the scan hint
+          // forward. A retained result is never successful completion/ACK.
+          reason = "operation_failed";
+        }
+      }
+    }
+    const next = JSON.stringify({ v: 1, after: row?.key ?? "" });
+    const checkpoint = await e.DB.prepare(
+      "update settings set value=? where key=? and value=?",
+    )
+      .bind(next, RECEIPT_CURSOR, cursor)
+      .run();
+    const checkpointed = checkpoint.meta.changes === 1;
+    return {
+      outcome,
+      complete: checkpointed && outcome === "empty",
+      checkpointed,
+      ...(reason ? { reason } : {}),
+    };
+  });
+  return unit.admitted
+    ? unit.value
+    : { outcome: "deferred", complete: false, checkpointed: false };
 }
 
 /**

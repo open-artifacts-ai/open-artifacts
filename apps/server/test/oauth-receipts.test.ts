@@ -8,6 +8,8 @@ import {
   cancelAdmittedAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
+  finishAuthorizationHandoff,
+  maintainAuthorizationReceipts,
   recoverAuthorizationHandoff,
 } from "../src/mcp/oauth-receipts.js";
 import {
@@ -16,7 +18,10 @@ import {
   KV_WRITES_OFF_KEY,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
-import { maintenanceBudget } from "../src/services/maintenance-budget.js";
+import {
+  maintenanceBudget,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
@@ -27,7 +32,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:control:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:control:%'",
   ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
@@ -102,7 +107,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(22);
+  expect(budget.census.statements).toBe(23);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
@@ -275,10 +280,124 @@ it("retains a definite handoff when the canonical store authority changed", asyn
   expect(record.phase).toBe("unknown");
   expect(record.lastDefinitivePhase).toBe("provider");
   expect(record.operation.stage).toBe("provider-returned");
+  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+    outcome: "retained",
+    reason: "pending",
+    checkpointed: true,
+    complete: false,
+  });
   expect(await cancelAdmittedAuthorizationReceipt(f.e)).toEqual({
     examined: false,
     cancelled: false,
   });
+});
+
+it("reserves the complete receipt maintenance unit before touching cursor or receipts", async () => {
+  const f = await consent();
+  await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const short = maintenanceBudget(f.e.DB, 31);
+  expect(
+    await withMaintenanceBudget(short, () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toEqual({ outcome: "deferred", complete: false, checkpointed: false });
+  expect(short.census.statements).toBe(0);
+  expect(short.census.deferred).toBe(1);
+  expect(short.held).toBe(0);
+  const full = maintenanceBudget(f.e.DB);
+  expect(
+    await withMaintenanceBudget(full, () => maintainAuthorizationReceipts(f.e)),
+  ).toMatchObject({
+    outcome: "cancelled",
+    complete: false,
+    checkpointed: true,
+  });
+  expect(full.census.statements).toBe(6);
+  expect(full.census.rejected).toBe(0);
+  expect(full.held).toBe(0);
+});
+
+it("fairly advances past malformed work without deleting it or starving a valid owner", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const bad = "oauth:receipt:!malformed";
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(bad, "not-json")
+    .run();
+  expect(await maintainAuthorizationReceipts(f.e)).toEqual({
+    outcome: "retained",
+    reason: "malformed",
+    complete: false,
+    checkpointed: true,
+  });
+  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+    outcome: "cancelled",
+    complete: false,
+    checkpointed: true,
+  });
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(bad)
+      .first("value"),
+  ).toBe("not-json");
+  await expect(
+    completeAuthorizationWithReceipt(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    }),
+  ).rejects.toThrow("Try connecting");
+});
+
+it("collects only an exact reference-free terminal receipt and preserves audit and controls", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  const value = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%'",
+  ).first<string>("value");
+  const record = JSON.parse(value as string);
+  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+    outcome: "retained",
+    reason: "referenced",
+  });
+  await finishAuthorizationHandoff(receipt);
+  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+    outcome: "collected",
+    checkpointed: true,
+  });
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:receipt:${record.owner}`)
+      .first("value"),
+  ).toBeNull();
+  expect(
+    await env.DB.prepare("select id from audit_events where id=?")
+      .bind(record.auditId)
+      .first("id"),
+  ).toBe(record.auditId);
+  expect(
+    await env.DB.prepare(
+      "select count(*) as n from settings where key like 'oauth:control:%'",
+    ).first("n"),
+  ).toBe(2);
 });
 
 it("refuses admission to a closed canonical client without provider mutations", async () => {
