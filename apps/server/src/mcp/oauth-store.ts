@@ -2,6 +2,7 @@ import { retryingKv } from "../db/retry.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logError, logWarn } from "../log.js";
+import { OAuthEffects, settleOAuthBranches } from "./oauth-effects.js";
 
 // The OAuth provider's store, per install (post-M1 OAuth store move). The
 // library (@cloudflare/workers-oauth-provider, pinned) only ever reads
@@ -156,7 +157,25 @@ export function oauthEnv(env: Env): OAuthEnv {
     value: (target: OAuthPageTarget, cursor?: string) =>
       oauthMaintenancePage(env, target, cursor),
   });
+  // One tracker per canonical request store, not per isolate or binding.
+  // Keep the original operation start order; watch the actual returned work.
+  const put = store.put.bind(store);
+  const drop = store.delete.bind(store);
+  Object.defineProperty(store, "put", {
+    value: (key: string, value: string, options?: KVNamespacePutOptions) =>
+      store.effects.watch(put(key, value, options)),
+  });
+  Object.defineProperty(store, "delete", {
+    value: (key: string) => store.effects.watch(drop(key)),
+  });
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
+}
+
+/** Internal receipt seam: drainage does not turn rejected writes into success. */
+export function drainOAuthEffects(env: OAuthEnv) {
+  if (!(env.OAUTH_KV instanceof StoreBase))
+    throw new TypeError("OAuth effect drain requires the canonical store");
+  return env.OAUTH_KV.effects.drain();
 }
 
 type OAuthPageTarget = { kind: "user-grants"; userId: string };
@@ -445,7 +464,9 @@ export function mapStoreError(e: unknown): unknown {
   });
 }
 
-abstract class StoreBase {}
+abstract class StoreBase {
+  readonly effects = new OAuthEffects();
+}
 
 /** The KV binding under a store: dual, kv, and d1 when OAUTH_KV is bound. */
 const bindings = new WeakMap<StoreBase, KVNamespace>();
@@ -835,7 +856,7 @@ export class DualKvStore extends StoreBase {
 
   async put(key: string, value: unknown, opt?: PutOpt): Promise<void> {
     if (this.env) await checkMarkers(this.env, "dual");
-    await Promise.all([
+    await settleOAuthBranches([
       this.d1.put(key, value, opt),
       this.kv.put(key, value as string, opt as KVNamespacePutOptions),
     ]);
@@ -843,7 +864,7 @@ export class DualKvStore extends StoreBase {
 
   async delete(key: string): Promise<void> {
     if (this.env) await checkMarkers(this.env, "dual");
-    await Promise.all([this.d1.delete(key), this.kv.delete(key)]);
+    await settleOAuthBranches([this.d1.delete(key), this.kv.delete(key)]);
   }
 
   async list(opt?: ListOpt): Promise<ListResult> {
