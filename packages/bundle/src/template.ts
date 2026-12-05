@@ -12,7 +12,7 @@ function nextNonTrivia(text: string, i: number): number {
       k++;
     } else if (c === "/" && n === "/") {
       k += 2;
-      while (k < text.length && text[k] !== "\n") k++;
+      while (k < text.length && text[k] !== "\n" && text[k] !== "\r") k++;
     } else if (c === "/" && n === "*") {
       const end = text.indexOf("*/", k + 2);
       k = end < 0 ? text.length : end + 2;
@@ -37,9 +37,10 @@ export function stripJsonc(text: string): string {
       i = j + 1;
     } else if (c === "/" && n === "/") {
       i += 2;
-      while (i < text.length && text[i] !== "\n") i++;
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
     } else if (c === "/" && n === "*") {
       const end = text.indexOf("*/", i + 2);
+      out += " ";
       i = end < 0 ? text.length : end + 2;
     } else if (c === ",") {
       const next = text[nextNonTrivia(text, i + 1)];

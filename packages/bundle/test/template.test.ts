@@ -45,6 +45,18 @@ describe("stripJsonc", () => {
     expect(JSON.parse(stripJsonc('{"a": 1} /* unclosed'))).toEqual({ a: 1 });
   });
 
+  it("stops // line comments at bare CR so following tokens are preserved", () => {
+    const stripped = stripJsonc("[1,// comment\r]");
+    expect(stripped).toBe("[1\r]");
+    expect(JSON.parse(stripped)).toEqual([1]);
+  });
+
+  it("preserves token boundaries when stripping /* */ block comments", () => {
+    const stripped = stripJsonc("[1/*x*/2]");
+    expect(stripped).toBe("[1 2]");
+    expect(() => JSON.parse(stripped)).toThrow();
+  });
+
   it("removes trailing commas before } and ] outside strings", () => {
     const input = `{
       "arr": [1, 2, 3,],
