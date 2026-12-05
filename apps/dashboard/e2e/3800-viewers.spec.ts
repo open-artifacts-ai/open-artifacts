@@ -12,7 +12,7 @@ const VIEWERS: [string, string, string, boolean][] = [
   ["weigher", "weigher", "", true],
   ["reader", "reader", "", false],
   ["asker", "asker", "", false],
-  ["guest", "weigher", "&role=guest", true],
+  ["guest", "reader", "&role=guest", false],
 ];
 
 // Who picked what on the seeded card (packages/shared/src/mocks/comments.ts, seedBarsAs).
@@ -146,5 +146,4 @@ for (const [viewer, fixture, extra, mayPick] of VIEWERS) {
 
 const PICKER: Record<string, string> = {
   weigher: "Ada Lovelace",
-  guest: "Ada Lovelace",
 };
