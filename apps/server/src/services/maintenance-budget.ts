@@ -180,6 +180,17 @@ export function maintenanceFailed(): void {
 }
 
 /** Ordinary callers keep their path; maintenance admits the whole unit first. */
+export function reserveMaintenanceUnit(
+  statements: number,
+): MaintenanceReservation | undefined {
+  const budget = currentBudget.getStore();
+  if (!budget) return undefined;
+  const reservation = budget.reserve(statements);
+  if (!reservation) throw new MaintenanceBudgetError();
+  return reservation;
+}
+
+/** Ordinary callers keep their path; maintenance admits the whole unit first. */
 export async function maintenanceUnit<T>(
   env: Env,
   statements: number,

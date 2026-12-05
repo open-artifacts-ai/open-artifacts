@@ -5,10 +5,15 @@ import type {
 } from "@cloudflare/workers-oauth-provider";
 import { type Member, newId } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
+import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { audit, auditText, userActor } from "../services/audit.js";
-import { maintenanceUnit } from "../services/maintenance-budget.js";
+import {
+  type MaintenanceReservation,
+  maintenanceUnit,
+  reserveMaintenanceUnit,
+} from "../services/maintenance-budget.js";
 import { getUserWithEpoch } from "../services/users.js";
 import { oauthApi } from "./oauth-api.js";
 import {
@@ -52,6 +57,22 @@ type AuthorizationOperation = {
   revokeGrantIds: string[];
   stage: "prepared" | "provider-returned";
 };
+type AuthorizationEffect = {
+  v: 1;
+  kind: "new-grant-put" | "replacement-token-page" | "replacement-grant-delete";
+  grantId: string;
+  index: number;
+  tokenIds: string[];
+  cursor: string | null;
+  nextCursor: string | null;
+  phase: "scan" | "pending" | "definite";
+};
+type EffectScope = {
+  effect: AuthorizationEffect;
+  key: string;
+  value: string;
+  reservation?: MaintenanceReservation;
+};
 type Receipt = {
   env: OAuthEnv;
   api: OAuthHelpers;
@@ -64,6 +85,8 @@ type Receipt = {
   possibleValues: Set<string>;
   busy: boolean;
   uncertain: boolean;
+  route?: { DB?: D1Database };
+  effect?: EffectScope;
 };
 const receipts = new WeakMap<AuthorizationReceipt, Receipt>();
 const unavailable = () =>
@@ -111,6 +134,57 @@ function owned(receipt: AuthorizationReceipt): Receipt {
   return current;
 }
 
+function receiptDatabase(
+  source: D1Database,
+  route: { DB?: D1Database },
+): D1Database {
+  type Prepared = { sql: string; args: unknown[] };
+  const prepared = new WeakMap<D1PreparedStatement, Prepared>();
+  const actual = (db: D1Database, spec: Prepared) => {
+    const value = db.prepare(spec.sql);
+    return spec.args.length ? value.bind(...spec.args) : value;
+  };
+  const statement = (spec: Prepared): D1PreparedStatement => {
+    const value = {
+      bind: (...args: unknown[]) => statement({ ...spec, args }),
+    } as unknown as D1PreparedStatement;
+    for (const method of ["all", "first", "raw", "run"] as const) {
+      (value as unknown as Record<string, unknown>)[method] = (
+        ...args: unknown[]
+      ) => {
+        const current = actual(route.DB ?? source, spec);
+        return (current[method] as (...values: unknown[]) => unknown).apply(
+          current,
+          args,
+        );
+      };
+    }
+    prepared.set(value, spec);
+    return value;
+  };
+  // stmt.ts caches prepared statements by DB identity. Cache only these
+  // immutable SQL/bind descriptors, never a statement bound to a previous
+  // reservation; choose the actual metered DB at execution/submit time.
+  return new Proxy(source, {
+    get(_target, key) {
+      if (key === "prepare")
+        return (sql: string) => statement({ sql, args: [] });
+      if (key === "batch")
+        return (items: D1PreparedStatement[]) => {
+          const db = route.DB ?? source;
+          return db.batch(
+            items.map((item) => {
+              const spec = prepared.get(item);
+              if (!spec) throw unavailable();
+              return actual(db, spec);
+            }),
+          );
+        };
+      throw new Error("unsupported_receipt_database_operation");
+    },
+  });
+}
+
 /** Targets are the authenticated user and the canonical approved consent. */
 export async function beginAuthorizationReceipt(
   env: Env,
@@ -119,7 +193,12 @@ export async function beginAuthorizationReceipt(
 ): Promise<AuthorizationReceipt> {
   const clientId = approved.request.clientId;
   if (!user.id || !clientId) throw unavailable();
-  const e = oauthEnv(env);
+  // Only this private receipt store uses the routed DB. Ordinary oauthEnv
+  // and its per-binding cache policy are unchanged. Neither the router nor
+  // a raw reservation is exposed by the provider's closed effect method.
+  const route: { DB?: D1Database } = {};
+  const DB = receiptDatabase(env.DB, route);
+  const e = oauthEnv({ ...env, DB });
   const { authority } = await oauthStoreAuthority(e);
   const owner = newId();
   const key = `oauth:receipt:${owner}`;
@@ -168,6 +247,7 @@ export async function beginAuthorizationReceipt(
     possibleValues: new Set([value]),
     busy: false,
     uncertain: false,
+    route,
   });
   return cap;
 }
@@ -241,6 +321,9 @@ const canonicalId = (id: unknown): id is string =>
  * accepting SQL, KV keys, arbitrary operations or a caller-chosen owner.
  */
 function bindAuthorizationIntent(r: Receipt) {
+  Object.defineProperty(r.env.OAUTH_KV, "oauthAuthorizationEffect", {
+    value: (input: unknown) => authorizationEffect(r, input),
+  });
   Object.defineProperty(r.env.OAUTH_KV, "oauthAuthorizationIntent", {
     value: async (input: unknown) => {
       if (!input || typeof input !== "object" || Array.isArray(input))
@@ -262,6 +345,7 @@ function bindAuthorizationIntent(r: Receipt) {
         r.record.phase !== "writing"
       )
         throw unavailable();
+      if (r.effect) throw unavailable();
       const operation: AuthorizationOperation = {
         v: 1,
         kind: "authorization",
@@ -283,6 +367,181 @@ function bindAuthorizationIntent(r: Receipt) {
       await transition(r, { ...r.record, operation });
     },
   });
+}
+
+const effectKey = (
+  owner: string,
+  kind: AuthorizationEffect["kind"],
+  grantId: string,
+  index: number,
+) =>
+  `oauth:effect:${owner}:${kind}:${grantId}:${String(index).padStart(16, "0")}`;
+
+async function authorizationEffect(r: Receipt, input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw unavailable();
+  const v = input as AuthorizationEffect;
+  const operation = r.record.operation;
+  if (
+    Object.keys(v).sort().join(",") !==
+      "cursor,grantId,index,kind,nextCursor,phase,tokenIds,v" ||
+    v.v !== 1 ||
+    ![
+      "new-grant-put",
+      "replacement-token-page",
+      "replacement-grant-delete",
+    ].includes(v.kind) ||
+    !canonicalId(v.grantId) ||
+    !Number.isSafeInteger(v.index) ||
+    v.index < 0 ||
+    !Array.isArray(v.tokenIds) ||
+    v.tokenIds.length > 2 ||
+    !v.tokenIds.every(canonicalId) ||
+    new Set(v.tokenIds).size !== v.tokenIds.length ||
+    (v.cursor !== null && typeof v.cursor !== "string") ||
+    (v.nextCursor !== null && typeof v.nextCursor !== "string") ||
+    !["scan", "pending", "definite"].includes(v.phase) ||
+    (v.phase === "scan" &&
+      (v.kind !== "replacement-token-page" ||
+        v.tokenIds.length !== 0 ||
+        v.nextCursor !== null)) ||
+    !r.busy ||
+    r.uncertain ||
+    r.record.phase !== "writing" ||
+    operation?.stage !== "prepared" ||
+    !r.route ||
+    (v.kind === "new-grant-put"
+      ? v.grantId !== operation.grantId ||
+        v.index !== 0 ||
+        v.tokenIds.length !== 0 ||
+        v.cursor !== null ||
+        v.nextCursor !== null
+      : !operation.revokeGrantIds.includes(v.grantId)) ||
+    (v.kind === "replacement-grant-delete" &&
+      (v.tokenIds.length !== 0 || v.cursor !== null || v.nextCursor !== null))
+  )
+    throw unavailable();
+  const effect: AuthorizationEffect = {
+    v: 1,
+    kind: v.kind,
+    grantId: v.grantId,
+    index: v.index,
+    tokenIds: [...v.tokenIds],
+    cursor: v.cursor,
+    nextCursor: v.nextCursor,
+    phase: v.phase,
+  };
+  const key = effectKey(
+    r.record.owner,
+    effect.kind,
+    effect.grantId,
+    effect.index,
+  );
+  const data = (e: AuthorizationEffect) =>
+    JSON.stringify({
+      v: 1,
+      owner: r.record.owner,
+      userGeneration: r.record.userGeneration,
+      clientGeneration: r.record.clientGeneration,
+      authority: r.record.authority,
+      effect: e,
+    });
+  if (effect.phase === "pending" && effect.kind === "replacement-token-page") {
+    const scan = r.effect;
+    if (
+      !scan ||
+      scan.key !== key ||
+      scan.effect.phase !== "scan" ||
+      scan.effect.cursor !== effect.cursor
+    )
+      throw unavailable();
+    await sameAuthority(r);
+    const value = data(effect);
+    const result = await r.env.DB.prepare(
+      `update settings set value=? where key=? and value=? and ${OWNED}`,
+    )
+      .bind(value, key, scan.value, ...ownedArgs(r))
+      .run();
+    if (result.meta.changes !== 1) throw unavailable();
+    scan.effect = effect;
+    scan.value = value;
+    return;
+  }
+  if (effect.phase === "scan" || effect.phase === "pending") {
+    if (r.effect) throw unavailable();
+    // The private DB router covers the intent, canonical store branches,
+    // checkpoint and unknown suffix, not merely the callback's own SQL.
+    const reservation = reserveMaintenanceUnit(
+      effect.kind === "replacement-token-page" ? 30 : 22,
+    );
+    r.effect = { effect, key, value: data(effect), reservation };
+    if (reservation)
+      r.route.DB = withRetries({ ...r.env, DB: reservation.DB }).DB;
+    await sameAuthority(r);
+    let predecessor = "1";
+    const args: unknown[] = [];
+    if (effect.kind !== "new-grant-put") {
+      const previousKind =
+        effect.kind === "replacement-grant-delete" || effect.index > 0
+          ? "replacement-token-page"
+          : "new-grant-put";
+      const previousGrant =
+        previousKind === "new-grant-put" ? operation.grantId : effect.grantId;
+      const previousIndex =
+        effect.kind === "replacement-grant-delete"
+          ? effect.index
+          : Math.max(0, effect.index - 1);
+      predecessor = `exists(select 1 from settings where key=? and json_extract(value,'$.effect.phase')='definite'`;
+      args.push(
+        effectKey(r.record.owner, previousKind, previousGrant, previousIndex),
+      );
+      if (previousKind === "replacement-token-page") {
+        predecessor += " and json_extract(value,'$.effect.nextCursor') is ?";
+        args.push(
+          effect.kind === "replacement-grant-delete" ? null : effect.cursor,
+        );
+      } else if (effect.cursor !== null) throw unavailable();
+      predecessor += ")";
+    }
+    const ref = {
+      key: `oauth:receipt-ref:${r.record.owner}:effect:${effect.kind}:${effect.grantId}:${effect.index}`,
+      value: JSON.stringify({
+        v: 1,
+        kind: "effect",
+        owner: r.record.owner,
+        key,
+      }),
+    };
+    const result = await r.env.DB.batch([
+      r.env.DB.prepare(
+        `insert into settings(key,value) select ?,? where ${OWNED} and ${predecessor}`,
+      ).bind(key, r.effect.value, ...ownedArgs(r), ...args),
+      r.env.DB.prepare(
+        "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?)",
+      ).bind(ref.key, ref.value, key, r.effect.value),
+    ]);
+    if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1)
+      throw unavailable();
+    return;
+  }
+  const pending = { ...effect, phase: "pending" as const };
+  if (
+    !r.effect ||
+    r.effect.key !== key ||
+    JSON.stringify(r.effect.effect) !== JSON.stringify(pending)
+  )
+    throw unavailable();
+  if ((await drainOAuthEffects(r.env)).uncertain) throw unavailable();
+  await sameAuthority(r);
+  const result = await r.env.DB.prepare(
+    `update settings set value=? where key=? and value=? and ${OWNED}`,
+  )
+    .bind(data(effect), key, r.effect.value, ...ownedArgs(r))
+    .run();
+  if (result.meta.changes !== 1) throw unavailable();
+  r.route.DB = undefined;
+  r.effect.reservation?.release();
+  r.effect = undefined;
 }
 
 /**
@@ -412,7 +671,10 @@ export async function finishAuthorizationHandoff(
   await releaseHandoffReference(r.env, r.record.owner, r.key, r.value).run();
 }
 
-async function collectReceiptRow(env: Env, row: ReceiptRow): Promise<boolean> {
+async function collectReceiptRow(
+  env: Env,
+  row: ReceiptRow,
+): Promise<false | "receipt" | "effect"> {
   const r = JSON.parse(row.value) as RecordValue;
   if (
     r.v !== 1 ||
@@ -422,30 +684,85 @@ async function collectReceiptRow(env: Env, row: ReceiptRow): Promise<boolean> {
   )
     throw unavailable();
   const prefix = `oauth:receipt-ref:${r.owner}:`;
-  const result = await env.DB.prepare(
-    `delete from settings where key=?1 and value=?2
-     and not exists(select 1 from settings where key>=?3 and key<?4)
-     and (json_extract(?2,'$.phase')='aborted' or exists
-       (select 1 from audit_events a join counters c on c.key=?5 and c.n=1
-        where a.id=?6 and a.actor_kind='user' and a.actor_id=?7
+  const end = `${prefix.slice(0, -1)};`;
+  const effectPrefix = `oauth:effect:${r.owner}:`;
+  const effectRefPrefix = `${prefix}effect:`;
+  const proof = `(?='aborted' or exists
+       (select 1 from audit_events a join counters c on c.key=? and c.n=1
+        where a.id=? and a.actor_kind='user' and a.actor_id=?
           and a.action='agent.grant' and a.target_type='agent_grant'
-          and a.target_id=?8 and json_extract(a.detail,'$.clientId')=?9
-          and json_extract(a.detail,'$.clientName')=?10))`,
+          and a.target_id=? and json_extract(a.detail,'$.clientId')=?
+          and json_extract(a.detail,'$.clientName')=?))`;
+  const proofArgs = [
+    r.phase,
+    `client:${r.clientId}`,
+    r.auditId,
+    r.userId,
+    r.grantId ?? null,
+    r.clientId,
+    r.clientName ?? null,
+  ];
+  const child = await env.DB.prepare(
+    "select key,value from settings where key>=? and key<? order by key limit 1",
   )
-    .bind(
-      row.key,
-      row.value,
-      prefix,
-      `${prefix.slice(0, -1)};`,
-      `client:${r.clientId}`,
-      r.auditId,
-      r.userId,
-      r.grantId ?? null,
-      r.clientId,
-      r.clientName ?? null,
+    .bind(effectPrefix, `${effectPrefix.slice(0, -1)};`)
+    .first<ReceiptRow>();
+  if (child) {
+    const v = JSON.parse(child.value);
+    const effect = v.effect as AuthorizationEffect;
+    if (
+      v.v !== 1 ||
+      v.owner !== r.owner ||
+      v.userGeneration !== r.userGeneration ||
+      v.clientGeneration !== r.clientGeneration ||
+      v.authority !== r.authority ||
+      !effect ||
+      !canonicalId(effect.grantId) ||
+      !Number.isSafeInteger(effect.index) ||
+      effect.index < 0 ||
+      child.key !==
+        effectKey(r.owner, effect.kind, effect.grantId, effect.index) ||
+      (r.phase !== "aborted" && effect.phase !== "definite")
     )
+      return false;
+    const refKey = `${effectRefPrefix}${effect.kind}:${effect.grantId}:${effect.index}`;
+    const refValue = JSON.stringify({
+      v: 1,
+      kind: "effect",
+      owner: r.owner,
+      key: child.key,
+    });
+    const result = await env.DB.batch([
+      env.DB.prepare(`delete from settings where key=? and value=?
+        and exists(select 1 from settings where key=? and value=?)
+        and exists(select 1 from settings where key=? and value=?)
+        and not exists(select 1 from settings where key>=? and key<? and not (key>=? and key<?))
+        and ${proof}`).bind(
+        child.key,
+        child.value,
+        row.key,
+        row.value,
+        refKey,
+        refValue,
+        prefix,
+        end,
+        effectRefPrefix,
+        `${effectRefPrefix.slice(0, -1)};`,
+        ...proofArgs,
+      ),
+      env.DB.prepare(
+        "delete from settings where key=? and value=? and changes()=1",
+      ).bind(refKey, refValue),
+    ]);
+    return result[0]?.meta.changes === 1 ? "effect" : false;
+  }
+  const result = await env.DB.prepare(
+    `delete from settings where key=? and value=?
+     and not exists(select 1 from settings where key>=? and key<?) and ${proof}`,
+  )
+    .bind(row.key, row.value, prefix, end, ...proofArgs)
     .run();
-  return result.meta.changes === 1;
+  return result.meta.changes === 1 ? "receipt" : false;
 }
 
 type ReceiptMaintenanceOutcome =
@@ -453,6 +770,7 @@ type ReceiptMaintenanceOutcome =
   | "cancelled"
   | "committed"
   | "collected"
+  | "effect-collected"
   | "retained"
   | "deferred";
 export interface ReceiptMaintenanceReport {
@@ -541,7 +859,10 @@ export async function maintainAuthorizationReceipts(
             record.phase === "committed" ||
             record.phase === "aborted"
           ) {
-            if (await collectReceiptRow(e, row)) outcome = "collected";
+            const collected = await collectReceiptRow(e, row);
+            if (collected)
+              outcome =
+                collected === "effect" ? "effect-collected" : "collected";
             else reason = "referenced";
           } else reason = "pending";
         } catch {
@@ -689,6 +1010,11 @@ export async function completeAuthorizationWithReceipt(
   } finally {
     // This only excludes concurrent calls on the private capability. It
     // never releases persisted receipt/target ownership.
+    if (r.effect) {
+      if (r.route) r.route.DB = undefined;
+      r.effect.reservation?.release();
+      r.effect = undefined;
+    }
     r.busy = false;
   }
 }

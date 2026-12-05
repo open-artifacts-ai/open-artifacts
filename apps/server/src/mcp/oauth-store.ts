@@ -190,7 +190,9 @@ export async function oauthStoreAuthority(env: Env) {
   };
 }
 
-type OAuthPageTarget = { kind: "user-grants"; userId: string };
+type OAuthPageTarget =
+  | { kind: "user-grants"; userId: string }
+  | { kind: "grant-tokens"; userId: string; grantId: string };
 type OAuthPageCursor = {
   v: 1;
   target: OAuthPageTarget;
@@ -218,15 +220,22 @@ export async function oauthMaintenancePage(
 ): Promise<OAuthMaintenancePage> {
   if (
     !target ||
-    target.kind !== "user-grants" ||
+    (target.kind !== "user-grants" && target.kind !== "grant-tokens") ||
     typeof target.userId !== "string" ||
     !target.userId ||
     target.userId.includes(":") ||
-    Object.keys(target).some((k) => k !== "kind" && k !== "userId")
+    (target.kind === "grant-tokens" &&
+      (typeof target.grantId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(target.grantId))) ||
+    Object.keys(target).sort().join(",") !==
+      (target.kind === "user-grants" ? "kind,userId" : "grantId,kind,userId")
   )
     throw new TypeError("invalid OAuth maintenance target");
   const { mode, authority } = await oauthStoreAuthority(env);
-  const prefix = `grant:${target.userId}:`;
+  const prefix =
+    target.kind === "user-grants"
+      ? `grant:${target.userId}:`
+      : `token:${target.userId}:${target.grantId}:`;
   let state: OAuthPageCursor = {
     v: 1,
     target,

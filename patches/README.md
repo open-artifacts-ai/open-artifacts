@@ -21,6 +21,14 @@ not activate all-writer fencing or unknown recovery. Verify the installed
 JavaScript using `apps/server/test/oauth-receipts.test.ts` as well as the page
 test before any future activation.
 
+Managed consent also records fixed per-effect progress for the new grant,
+each two-record replacement token page, and the final replacement-grant
+delete. The private store callback reserves before page/branch work and
+checkpoints only after the original mutation/flush promises settle. Public
+unmanaged revocation retains its prior implementation. The managed path
+stops with retained ownership on failure; it is not arbitrary write replay,
+an all-writer generation fence, or a completed large-manifest staging path.
+
 The server supplies a fixed-target page implementation on its OAuth store;
 there is no raw SQL callback. D1 and KV are separate phases in dual mode, with
 tombstones still authoritative and duplicate records permitted. Cursors bind

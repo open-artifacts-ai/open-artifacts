@@ -1,7 +1,12 @@
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { withRetries } from "../src/db/retry.js";
+import { oauthProvider } from "../src/mcp/oauth.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
   beginAuthorizationReceipt,
@@ -16,6 +21,7 @@ import {
   BACKFILLED_KEY,
   COPY_GEN_KEY,
   KV_WRITES_OFF_KEY,
+  oauthEnv,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
 import {
@@ -32,7 +38,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:control:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:control:%'",
   ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
@@ -63,7 +69,7 @@ async function consent() {
   }).toString();
   const request = await api.parseAuthRequest(new Request(url));
   const approved = { request, headers: new Headers() };
-  return { e, user, client, approved };
+  return { e, user, client, approved, proof };
 }
 
 it("keeps the admitted receipt through provider return and commits n1/audit once", async () => {
@@ -107,7 +113,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(23);
+  expect(budget.census.statements).toBe(28);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
@@ -205,6 +211,96 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
   expect(
     (await oauthApi(f.e).listUserGrants(f.user.id)).items.map((g) => g.id),
   ).toEqual([result.grantId]);
+});
+
+it("checkpoints actual replacement token pages before retiring the exact old grant", async () => {
+  const f = await consent();
+  const api = oauthApi(f.e);
+  const old = await api.completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const code = new URL(old.redirectTo).searchParams.get("code") as string;
+  const oldId = code.split(":")[1];
+  const providerEnv = oauthEnv(f.e);
+  const provider = oauthProvider(providerEnv, {
+    fetch: () => new Response(null, { status: 404 }),
+  });
+  const token = async (body: Record<string, string>) => {
+    const ctx = createExecutionContext();
+    const response = await provider.fetch(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...body, client_id: f.client.clientId }),
+      }),
+      providerEnv,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(response.ok).toBe(true);
+    return (await response.json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+  };
+  let issued = await token({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT,
+    code_verifier: f.proof.verifier,
+  });
+  const tokens = [issued.access_token];
+  for (let n = 0; n < 2; n++) {
+    issued = await token({
+      grant_type: "refresh_token",
+      refresh_token: issued.refresh_token,
+    });
+    tokens.push(issued.access_token);
+  }
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const rows = await env.DB.prepare(
+    "select value from settings where key like 'oauth:effect:%' order by key",
+  ).all<{ value: string }>();
+  const effects = rows.results.map((row) => JSON.parse(row.value).effect);
+  expect(effects).toHaveLength(4);
+  expect(effects.every((effect) => effect.phase === "definite")).toBe(true);
+  const pages = effects
+    .filter((effect) => effect.kind === "replacement-token-page")
+    .sort((a, b) => a.index - b.index);
+  expect(pages.map((page) => page.tokenIds.length)).toEqual([2, 1]);
+  expect(pages[0].cursor).toBeNull();
+  expect(pages[0].nextCursor).toBe(pages[1].cursor);
+  expect(pages[1].nextCursor).toBeNull();
+  expect(
+    effects.find((effect) => effect.kind === "replacement-grant-delete")
+      .grantId,
+  ).toBe(oldId);
+  for (const value of tokens)
+    expect(await oauthApi(f.e).unwrapToken(value)).toBeNull();
+  expect(
+    rows.results.every((row) =>
+      tokens.every((value) => !row.value.includes(value)),
+    ),
+  ).toBe(true);
 });
 
 it("recovers a definite handoff and recognizes the same live owner's committed result", async () => {
@@ -449,7 +545,7 @@ it("collects only an exact reference-free terminal receipt and preserves audit a
     outcome: "retained",
     reason: "referenced",
   });
-  expect(retained.census.statements).toBe(5);
+  expect(retained.census.statements).toBe(7);
   expect(retained.held).toBe(0);
   await finishAuthorizationHandoff(receipt);
   const collected = maintenanceBudget(f.e.DB);
@@ -458,11 +554,14 @@ it("collects only an exact reference-free terminal receipt and preserves audit a
       maintainAuthorizationReceipts(f.e),
     ),
   ).toMatchObject({
-    outcome: "collected",
+    outcome: "effect-collected",
     checkpointed: true,
   });
-  expect(collected.census.statements).toBe(6);
+  expect(collected.census.statements).toBe(8);
   expect(collected.held).toBe(0);
+  expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
+    outcome: "collected",
+  });
   expect(
     await env.DB.prepare("select value from settings where key=?")
       .bind(`oauth:receipt:${record.owner}`)
@@ -511,12 +610,19 @@ it("meters a fixed positive recovery and its own terminal collection without los
       maintainAuthorizationReceipts(f.e),
     ),
   ).toMatchObject({
-    outcome: "collected",
+    outcome: "effect-collected",
     checkpointed: true,
   });
-  expect(budget.census.statements).toBe(17);
+  expect(budget.census.statements).toBe(19);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
+  const final = maintenanceBudget(f.e.DB);
+  expect(
+    await withMaintenanceBudget(final, () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toMatchObject({ outcome: "collected" });
+  expect(final.census.statements).toBe(7);
 });
 
 it("refuses admission to a closed canonical client without provider mutations", async () => {
