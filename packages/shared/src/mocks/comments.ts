@@ -2395,17 +2395,54 @@ export function createCommentMock({
       const bad = guard(params.id);
       if (bad) return bad;
       const s = new URL(request.url).searchParams.get("status") ?? "all";
-      // A signed-out caller (no session, no guest token) can edit or delete nothing (#2080).
+      // A signed-out caller (no session, no guest token) has no viewer identity or permissions (#2080, #3798).
       const anon =
         !request.headers.has("cookie") &&
         !/^bearer\s/i.test(request.headers.get("authorization") ?? "");
+      const stripMe = <T extends CommentAuthor>(a: T): T => ({
+        ...a,
+        me: false,
+      });
       const all = list(String(params.id)).map((t) =>
         anon
           ? {
               ...t,
+              resolvedBy: t.resolvedBy ? stripMe(t.resolvedBy) : null,
               comments: t.comments.map((c) => ({
                 ...c,
+                author: stripMe(c.author),
+                people: c.people?.map(stripMe),
                 can: { edit: false, delete: false },
+                ask: c.ask
+                  ? {
+                      ...c.ask,
+                      to: c.ask.to.map(stripMe),
+                      decider: c.ask.decider
+                        ? stripMe(c.ask.decider)
+                        : undefined,
+                      chosenBy: c.ask.chosenBy
+                        ? stripMe(c.ask.chosenBy)
+                        : undefined,
+                      picks: c.ask.picks?.map((p) => ({
+                        ...p,
+                        by: stripMe(p.by),
+                      })),
+                      answer: c.ask.answer
+                        ? { ...c.ask.answer, by: stripMe(c.ask.answer.by) }
+                        : undefined,
+                      handoffs: c.ask.handoffs?.map((h) => ({
+                        ...h,
+                        from: stripMe(h.from),
+                        to: stripMe(h.to),
+                      })),
+                      role: undefined,
+                      canSignOff: false,
+                      canReask: false,
+                      canPass: false,
+                      canTakeBack: false,
+                      canAddToAnswer: false,
+                    }
+                  : undefined,
               })),
             }
           : t,

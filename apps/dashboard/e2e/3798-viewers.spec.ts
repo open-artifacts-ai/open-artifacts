@@ -1,26 +1,35 @@
 // #3798 audit: the sign-off card as each viewer sees it. PNGs only when DESIGN_SHOTS_DIR is set.
 import { mkdirSync, writeFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const OUT = process.env.DESIGN_SHOTS_DIR;
 const Q = "Is the waitlist ready to open?";
 const FLAGS = "flags=comments.ask_cards_v2";
 
-// The viewer of a card, read from what it draws: who is asked, who asked, my row's tag.
-const nameOf = (txt: string): string => {
-  const split = txt.includes("| Split |");
+// The viewer of a card, read from semantic attributes and tags: who is asked, who asked, my row's tag.
+const nameOf = async (c: Locator): Promise<string> => {
+  const headTag = (
+    await c.locator("[data-signoff-head] [data-signoff-tag]").textContent()
+  )?.trim();
+  const split = headTag === "Split";
   const state = split ? "split" : "waiting";
-  const you = txt.match(/\(you\) \| (?:"[^"]*" \| )?(✓ Ready|Not yet|Waiting)/);
-  const asker = txt.startsWith("AL |");
-  const pend = split && txt.includes("Waiting") ? "-pending" : "";
-  if (you) {
+  const asker =
+    (await c.locator("[data-ask-head][data-ask-by-me]").count()) > 0;
+  const youRow = c.locator("[data-signoff-row][data-signoff-me]");
+  const pend =
+    split &&
+    (await c
+      .locator("[data-signoff-row] [data-signoff-tag]", { hasText: "Waiting" })
+      .count()) > 0
+      ? "-pending"
+      : "";
+  if ((await youRow.count()) > 0) {
+    const tag = (
+      await youRow.locator("[data-signoff-tag]").textContent()
+    )?.trim();
     const mine =
-      you[1] === "✓ Ready"
-        ? "signed"
-        : you[1] === "Not yet"
-          ? "notyet"
-          : "waiting";
+      tag === "✓ Ready" ? "signed" : tag === "Not yet" ? "notyet" : "waiting";
     return `signer-${mine}-${state}${asker ? "-asker" : ""}`;
   }
   return `${asker ? "asker" : "reader"}-${state}${pend}`;
@@ -48,7 +57,7 @@ test("viewer matrix shots", async ({ page }) => {
       for (let i = 0; i < n; i++) {
         const c = cards.nth(i);
         const txt = (await c.innerText()).replace(/\n+/g, " | ");
-        const name = nameOf(txt);
+        const name = await nameOf(c);
         facts.push(`${width}-${theme} ${name}: ${txt}`);
         if (OUT) {
           mkdirSync(OUT, { recursive: true });
@@ -78,21 +87,22 @@ test("viewer matrix shots", async ({ page }) => {
       await expect(cards.first()).toBeVisible();
       await expect(page.locator("[data-signoff-head]")).toHaveCount(0);
       await expect(page.locator("[data-signoff-row]")).toHaveCount(0);
-      let readers = 0;
-      for (let i = 0; i < (await cards.count()); i++) {
+      const count = await cards.count();
+      expect(count).toBeGreaterThanOrEqual(2);
+      for (let i = 0; i < count; i++) {
         const c = cards.nth(i);
         await expect(c).toContainText(/· \d+ of 3 Ready/);
-        const txt = await c.innerText();
-        if (txt.includes("You ·")) continue;
-        readers++;
+        await expect(c).not.toContainText("You ·");
         await expect(
           c.getByRole("button", { name: "Ready", exact: true }),
         ).toHaveCount(0);
         await expect(
           c.getByRole("button", { name: "Not yet", exact: true }),
         ).toHaveCount(0);
+        await expect(
+          c.getByRole("button", { name: "Close and ask one person" }),
+        ).toHaveCount(0);
       }
-      expect(readers).toBeGreaterThanOrEqual(2);
     }
   }
   if (OUT) writeFileSync(`${OUT}/facts.txt`, facts.join("\n"));
@@ -113,8 +123,7 @@ test("viewer actions", async ({ page }) => {
   await expect(cards.first()).toBeVisible();
   const by: Record<string, ReturnType<typeof cards.nth>> = {};
   for (let i = 0; i < (await cards.count()); i++)
-    by[nameOf((await cards.nth(i).innerText()).replace(/\n+/g, " | "))] =
-      cards.nth(i);
+    by[await nameOf(cards.nth(i))] = cards.nth(i);
   const acts: string[] = [];
   const disabled = await by["signer-signed-waiting"]
     .getByRole("button", { name: "Ready", exact: true })

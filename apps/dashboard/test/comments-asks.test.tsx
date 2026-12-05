@@ -2295,6 +2295,52 @@ describe("#2381 deciders on the card", () => {
       ).toBeInTheDocument();
       expect(tags(c)).toEqual(["✓ Ready", "Waiting", "Not yet"]);
     });
+    it("renders signoffAction in the waiting card footnote when present", async () => {
+      const c = await mountSignoff({
+        canSignOff: true,
+        signoffState: "waiting",
+        signoffAction: "open the waitlist",
+        picks: [ready(maya)],
+      });
+      expect(
+        within(c).getByText(
+          "Signing off is a record. It doesn't open the waitlist.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(c).queryByText(
+          "Sign-off records readiness. Actions need a separate ask.",
+        ),
+      ).toBeNull();
+    });
+    it("uses singular wording for a 1-signer waiting ask", async () => {
+      enableAskCardsV2();
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            shape: "signoff",
+            options: signoffOptions,
+            recommended: undefined,
+            to: [ada],
+            canSignOff: true,
+            signoffState: "waiting",
+            picks: [],
+          },
+        ),
+      ]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await within(c).findByText("Which layout?");
+      await waitFor(() =>
+        expect(c.querySelectorAll("[data-signoff-row]").length).toBe(1),
+      );
+      const head = c.querySelector("[data-signoff-head]");
+      expect(head).not.toBeNull();
+      expect(head?.textContent).toContain("One person signs off");
+      expect(head?.textContent).toContain("0 of 1");
+      expect(head?.textContent).not.toContain("All one");
+    });
   });
 
   // #3794, mock 72J9 ".faces": everyone on one option shares one row, faces

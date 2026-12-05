@@ -196,7 +196,8 @@ export function SignoffRows({
   const n = ask.to.length;
   const ready = picks.filter((p) => p.optionId === "ready").length;
   const split = ask.signoffState === "split";
-  const word = n === 2 ? "Both" : `All ${COUNT_WORD[n] ?? n}`;
+  const word =
+    n === 1 ? "One person" : n === 2 ? "Both" : `All ${COUNT_WORD[n] ?? n}`;
   const names = ask.to
     .filter(
       (person) =>
@@ -224,7 +225,8 @@ export function SignoffRows({
         className={`mb-[10px] flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
       >
         <span className="inline-flex items-center gap-[5px]">
-          <b className="font-semibold text-foreground">{word}</b> sign off
+          <b className="font-semibold text-foreground">{word}</b>{" "}
+          {n === 1 ? "signs off" : "sign off"}
         </span>
         <SignoffTag tone={split ? "warn" : "quiet"}>
           {split ? "Split" : `${ready} of ${n}`}
@@ -237,6 +239,7 @@ export function SignoffRows({
             <li
               key={person.id}
               data-signoff-row=""
+              data-signoff-me={person.me ? "" : undefined}
               className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
             >
               <SignoffFace a={person} />
@@ -859,7 +862,11 @@ export function AskHeader({ c }: { c: CommentT }) {
       ? askedWho([ask.decider], ask.role === "decide" || !!ask.decider.me)
       : askedWho(ask.to, mine);
   return (
-    <div className="flex min-w-0 items-start gap-2" data-ask-head="">
+    <div
+      className="flex min-w-0 items-start gap-2"
+      data-ask-head=""
+      data-ask-by-me={c.author.me ? "" : undefined}
+    >
       <AuthorFace a={c.author} />
       <div className="flex min-w-0 flex-col self-center">
         <p className={`m-0 min-w-0 ${TXT} ${MUTED}`} data-ask-from="">
@@ -1711,12 +1718,16 @@ export function AskBlock({
               data-signoff-footnote=""
               className={`m-0 mt-0.5 text-[13px] ${MUTED}`}
             >
-              Sign-off records readiness. Actions need a separate ask.
+              {ask.signoffAction
+                ? `Signing off is a record. It doesn't ${ask.signoffAction}.`
+                : "Sign-off records readiness. Actions need a separate ask."}
             </p>
           )
         ) : (
           <small>
-            Sign-off records readiness. Actions need a separate ask.
+            {ask.signoffAction
+              ? `Signing off is a record. It doesn't ${ask.signoffAction}.`
+              : "Sign-off records readiness. Actions need a separate ask."}
           </small>
         )}
       </section>

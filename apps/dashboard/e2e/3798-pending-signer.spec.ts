@@ -76,10 +76,27 @@ test("the asker closes and asks one person on a split with an unanswered signer"
     els.map((e) => e.querySelector("[data-signoff-tag]")?.textContent),
   );
   expect(tags).toEqual(["✓ Ready", "Waiting", "Not yet"]);
-  await card.getByRole("button", { name: "Close and ask one person" }).click();
+  const origId = await card.getAttribute("data-comment");
+  expect(origId).toBeTruthy();
+  const orig = page.locator(`[data-comment="${origId}"]`);
+  await orig.getByRole("button", { name: "Close and ask one person" }).click();
+  const select = orig.getByLabel("New decider");
   await expect(
-    card.getByRole("button", { name: "Close and ask one person" }),
-  ).toHaveCount(0);
+    select.locator("option", { hasText: "Sam Rivera" }),
+  ).toBeAttached();
+  await select.selectOption({ label: "Sam Rivera" });
+  await orig.getByRole("button", { name: "Close and re-ask" }).click();
+
+  await expect(orig.locator("[data-ask-withdrawn]")).toBeVisible();
+  const newCardLink = orig.locator("[data-ask-new-card]");
+  await expect(newCardLink).toBeVisible();
+  const href = await newCardLink.getAttribute("href");
+  expect(href).toMatch(/^#.+/);
+  const replacement = page.locator(`[data-comment="${href?.slice(1)}"]`);
+  await expect(replacement).toBeVisible();
+  await expect(replacement).toContainText("Is the waitlist ready to open?");
+  await expect(replacement).toContainText("Sam Rivera");
+  await expect(replacement.locator("[data-signoff-head]")).toHaveCount(0);
 });
 
 // Shots of the reviewer's scenario at each width and theme; PNGs only when DESIGN_SHOTS_DIR is set.
