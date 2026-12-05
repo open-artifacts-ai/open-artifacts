@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it } from "vitest";
+import { withRetries } from "../src/db/retry.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
   beginAuthorizationReceipt,
@@ -12,6 +13,7 @@ import {
   KV_WRITES_OFF_KEY,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
+import { maintenanceBudget } from "../src/services/maintenance-budget.js";
 import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
@@ -52,7 +54,9 @@ async function consent() {
 
 it("keeps the admitted receipt through provider return and commits n1/audit once", async () => {
   const f = await consent();
-  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const budget = maintenanceBudget(f.e.DB);
+  const e = withRetries({ ...f.e, DB: budget.DB });
+  const receipt = await beginAuthorizationReceipt(e, f.user, f.approved);
   const result = await completeAuthorizationWithReceipt(receipt, {
     request: f.approved.request,
     userId: f.user.id,
@@ -82,6 +86,8 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  expect(budget.census.statements).toBe(17);
+  expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
     await env.DB.prepare("select n from counters where key=?")
