@@ -29,6 +29,14 @@ unmanaged revocation retains its prior implementation. The managed path
 stops with retained ownership on failure; it is not arbitrary write replay,
 an all-writer generation fence, or a completed large-manifest staging path.
 
+The managed selector now stages a versioned replacement manifest rather
+than passing the complete ID array into a receipt row. Canonical key pages
+preserve metadata-first matching and bounded legacy reads; member inserts
+and an owned count/digest/cursor checkpoint precede a seal required by the
+first effect. The managed caller currently drives these bounded phases
+directly. Resumable child-invocation execution, all-writer generations and
+unknown-outcome recovery are still required before HTTP activation.
+
 The server supplies a fixed-target page implementation on its OAuth store;
 there is no raw SQL callback. D1 and KV are separate phases in dual mode, with
 tombstones still authoritative and duplicate records permitted. Cursors bind

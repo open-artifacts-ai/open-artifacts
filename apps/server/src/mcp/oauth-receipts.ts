@@ -17,8 +17,11 @@ import {
 import { getUserWithEpoch } from "../services/users.js";
 import { oauthApi } from "./oauth-api.js";
 import {
+  type AuthorizationStoreOutcome,
   assertRawAuthorizationBindings,
+  captureAuthorizationStoreOutcome,
   drainOAuthEffects,
+  finishAuthorizationStoreOutcome,
   type OAuthEnv,
   oauthEnv,
   oauthStoreAuthority,
@@ -52,11 +55,28 @@ type RecordValue = {
   operation?: AuthorizationOperation;
 };
 type AuthorizationOperation = {
-  v: 1;
+  v: 2;
   kind: "authorization";
   grantId: string;
-  revokeGrantIds: string[];
-  stage: "prepared" | "provider-returned";
+  manifest: string;
+  count: number;
+  digest: string;
+  stage: "building" | "prepared" | "provider-returned";
+};
+type Manifest = {
+  v: 1;
+  owner: string;
+  userGeneration: string;
+  clientGeneration: string;
+  authority: string;
+  requestDigest: string;
+  grantId: string;
+  phase: "building" | "scan" | "sealed";
+  pages: number;
+  count: number;
+  digest: string;
+  cursor: string | null;
+  remaining: number;
 };
 type AuthorizationEffect = {
   v: 1;
@@ -73,6 +93,7 @@ type EffectScope = {
   key: string;
   value: string;
   reservation?: MaintenanceReservation;
+  evidence?: AuthorizationStoreOutcome;
 };
 type Receipt = {
   env: OAuthEnv;
@@ -88,6 +109,11 @@ type Receipt = {
   uncertain: boolean;
   route?: { DB?: D1Database };
   effect?: EffectScope;
+  manifest?: { key: string; value: string; header: Manifest };
+  metadataHold?: MaintenanceReservation;
+  manifestAfter?: string;
+  manifestReturned?: number;
+  replacementsDone?: number;
 };
 const receipts = new WeakMap<AuthorizationReceipt, Receipt>();
 const unavailable = () =>
@@ -323,6 +349,9 @@ const canonicalId = (id: unknown): id is string =>
  * accepting SQL, KV keys, arbitrary operations or a caller-chosen owner.
  */
 function bindAuthorizationIntent(r: Receipt) {
+  Object.defineProperty(r.env.OAUTH_KV, "oauthAuthorizationManifest", {
+    value: (input: unknown) => authorizationManifest(r, input),
+  });
   Object.defineProperty(r.env.OAUTH_KV, "oauthAuthorizationEffect", {
     value: (input: unknown) => authorizationEffect(r, input),
   });
@@ -332,43 +361,348 @@ function bindAuthorizationIntent(r: Receipt) {
         throw unavailable();
       const v = input as Record<string, unknown>;
       if (
-        Object.keys(v).sort().join(",") !==
-          "clientId,grantId,revokeGrantIds,stage,userId" ||
+        Object.keys(v).sort().join(",") !== "clientId,grantId,stage,userId" ||
         v.userId !== r.record.userId ||
         v.clientId !== r.record.clientId ||
         !canonicalId(v.grantId) ||
-        !Array.isArray(v.revokeGrantIds) ||
-        !v.revokeGrantIds.every(canonicalId) ||
-        new Set(v.revokeGrantIds).size !== v.revokeGrantIds.length ||
-        v.revokeGrantIds.includes(v.grantId) ||
-        (v.stage !== "prepared" && v.stage !== "provider-returned") ||
+        v.stage !== "provider-returned" ||
         !r.busy ||
         r.uncertain ||
         r.record.phase !== "writing"
       )
         throw unavailable();
       if (r.effect) throw unavailable();
-      const operation: AuthorizationOperation = {
-        v: 1,
-        kind: "authorization",
-        grantId: v.grantId,
-        revokeGrantIds: [...v.revokeGrantIds],
-        stage: v.stage,
-      };
       const old = r.record.operation;
       if (
-        v.stage === "prepared"
-          ? old !== undefined
-          : old?.stage !== "prepared" ||
-            old.grantId !== operation.grantId ||
-            JSON.stringify(old.revokeGrantIds) !==
-              JSON.stringify(operation.revokeGrantIds)
+        old?.stage !== "prepared" ||
+        old.grantId !== v.grantId ||
+        r.manifest?.header.phase !== "sealed" ||
+        (r.replacementsDone ?? 0) !== old.count
       )
         throw unavailable();
       await sameAuthority(r);
-      await transition(r, { ...r.record, operation });
+      await transition(r, {
+        ...r.record,
+        operation: { ...old, stage: "provider-returned" },
+      });
     },
   });
+}
+
+const manifestKey = (owner: string) => `oauth:manifest:${owner}:header`;
+const memberPrefix = (owner: string) => `oauth:manifest:${owner}:member:`;
+const manifestRef = (owner: string) => ({
+  key: `oauth:receipt-ref:${owner}:manifest`,
+  value: JSON.stringify({
+    v: 1,
+    kind: "manifest",
+    owner,
+    key: manifestKey(owner),
+  }),
+});
+async function digestText(value: string) {
+  return [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    ),
+  ]
+    .map((v) => v.toString(16).padStart(2, "0"))
+    .join("");
+}
+function releaseMetadataHold(r: Receipt) {
+  if (r.route) r.route.DB = undefined;
+  r.metadataHold?.release();
+  r.metadataHold = undefined;
+}
+function holdMetadata(r: Receipt, n: number) {
+  if (!r.route || r.effect || r.metadataHold) throw unavailable();
+  r.metadataHold = reserveMaintenanceUnit(n);
+  if (r.metadataHold)
+    r.route.DB = withRetries({ ...r.env, DB: r.metadataHold.DB }).DB;
+}
+async function updateManifest(r: Receipt, header: Manifest) {
+  const state = r.manifest;
+  if (!state) throw unavailable();
+  const value = JSON.stringify(header);
+  const result = await r.env.DB.prepare(
+    `update settings set value=? where key=? and value=? and ${OWNED}`,
+  )
+    .bind(value, state.key, state.value, ...ownedArgs(r))
+    .run();
+  if (result.meta.changes !== 1) throw unavailable();
+  state.header = header;
+  state.value = value;
+}
+async function authorizationManifest(
+  r: Receipt,
+  input: unknown,
+): Promise<unknown> {
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    !r.busy ||
+    r.uncertain ||
+    r.record.phase !== "writing" ||
+    r.effect
+  )
+    throw unavailable();
+  const v = input as Record<string, unknown>;
+  const fields: Record<string, string> = {
+    start: "clientId,grantId,stage,userId",
+    scan: "cursor,grantId,index,stage",
+    page: "cursor,grantId,grantIds,index,nextCursor,stage",
+    seal: "grantId,stage",
+    next: "after,grantId,stage",
+  };
+  if (
+    typeof v.stage !== "string" ||
+    !fields[v.stage] ||
+    Object.keys(v).sort().join(",") !== fields[v.stage] ||
+    !canonicalId(v.grantId)
+  )
+    throw unavailable();
+  if (v.stage === "start") {
+    if (
+      r.record.operation ||
+      r.manifest ||
+      v.userId !== r.record.userId ||
+      v.clientId !== r.record.clientId
+    )
+      throw unavailable();
+    holdMetadata(r, 20);
+    try {
+      await sameAuthority(r);
+      const digest = await digestText(
+        JSON.stringify([
+          "oa.authorization.manifest.v1",
+          r.record.owner,
+          r.record.userGeneration,
+          r.record.clientGeneration,
+          r.record.authority,
+          r.request,
+        ]),
+      );
+      const header: Manifest = {
+        v: 1,
+        owner: r.record.owner,
+        userGeneration: r.record.userGeneration,
+        clientGeneration: r.record.clientGeneration,
+        authority: r.record.authority,
+        requestDigest: await digestText(r.request),
+        grantId: v.grantId,
+        phase: "building",
+        pages: 0,
+        count: 0,
+        digest,
+        cursor: null,
+        remaining: 0,
+      };
+      const key = manifestKey(r.record.owner);
+      await transition(r, {
+        ...r.record,
+        operation: {
+          v: 2,
+          kind: "authorization",
+          grantId: v.grantId,
+          manifest: key,
+          count: 0,
+          digest,
+          stage: "building",
+        },
+      });
+      const value = JSON.stringify(header);
+      const ref = manifestRef(r.record.owner);
+      const result = await r.env.DB.batch([
+        r.env.DB.prepare(
+          `insert into settings(key,value) select ?,? where ${OWNED}`,
+        ).bind(key, value, ...ownedArgs(r)),
+        r.env.DB.prepare(
+          "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?)",
+        ).bind(ref.key, ref.value, key, value),
+      ]);
+      if (result.some((part) => part.meta.changes !== 1)) throw unavailable();
+      r.manifest = { key, value, header };
+      return;
+    } finally {
+      releaseMetadataHold(r);
+    }
+  }
+  const state = r.manifest;
+  if (!state || v.grantId !== state.header.grantId) throw unavailable();
+  if (v.stage === "scan") {
+    if (
+      state.header.phase !== "building" ||
+      v.index !== state.header.pages ||
+      v.cursor !== state.header.cursor
+    )
+      throw unavailable();
+    holdMetadata(r, 28);
+    await sameAuthority(r);
+    await updateManifest(r, { ...state.header, phase: "scan" });
+    return;
+  }
+  if (v.stage === "page") {
+    if (
+      state.header.phase !== "scan" ||
+      v.index !== state.header.pages ||
+      v.cursor !== state.header.cursor ||
+      (v.nextCursor !== null && typeof v.nextCursor !== "string") ||
+      !Array.isArray(v.grantIds) ||
+      v.grantIds.length > 2 ||
+      !v.grantIds.every(canonicalId) ||
+      v.grantIds.includes(state.header.grantId)
+    )
+      throw unavailable();
+    try {
+      const ids = [...new Set(v.grantIds as string[])];
+      const digest = await digestText(
+        JSON.stringify([
+          "oa.authorization.page.v1",
+          state.header.digest,
+          state.header.pages,
+          v.cursor,
+          v.nextCursor,
+          ids,
+        ]),
+      );
+      const member = (id: string) =>
+        JSON.stringify({
+          v: 1,
+          owner: r.record.owner,
+          userGeneration: r.record.userGeneration,
+          clientGeneration: r.record.clientGeneration,
+          authority: r.record.authority,
+          grantId: id,
+        });
+      const entries = JSON.stringify(
+        ids.map((id) => ({
+          key: memberPrefix(r.record.owner) + id,
+          value: member(id),
+        })),
+      );
+      const consistent = `not exists(select 1 from json_each(?) j join settings s on s.key=json_extract(j.value,'$.key') where s.value!=json_extract(j.value,'$.value'))`;
+      const result = await r.env.DB.batch([
+        r.env.DB.prepare(`insert into settings(key,value) select json_extract(j.value,'$.key'),json_extract(j.value,'$.value') from json_each(?) j
+          where ${OWNED} and exists(select 1 from settings where key=? and value=?) and ${consistent}
+          on conflict(key) do nothing`).bind(
+          entries,
+          ...ownedArgs(r),
+          state.key,
+          state.value,
+          entries,
+        ),
+        r.env.DB.prepare(`update settings set value=json_set(value,'$.phase','building','$.pages',?,'$.cursor',json(?),'$.digest',?,'$.count',json_extract(value,'$.count')+changes(),'$.remaining',json_extract(value,'$.remaining')+changes())
+          where key=? and value=? and ${OWNED} and ${consistent} returning value`).bind(
+          state.header.pages + 1,
+          JSON.stringify(v.nextCursor),
+          digest,
+          state.key,
+          state.value,
+          ...ownedArgs(r),
+          entries,
+        ),
+      ]);
+      const value = (result[1]?.results[0] as { value?: string } | undefined)
+        ?.value;
+      if (result[1]?.meta.changes !== 1 || !value) throw unavailable();
+      const header = JSON.parse(value) as Manifest;
+      if (!Number.isSafeInteger(header.count) || header.count < 0)
+        throw unavailable();
+      state.value = value;
+      state.header = header;
+      return;
+    } finally {
+      releaseMetadataHold(r);
+    }
+  }
+  if (v.stage === "seal") {
+    if (
+      state.header.phase !== "building" ||
+      state.header.pages < 1 ||
+      state.header.cursor !== null ||
+      r.record.operation?.stage !== "building"
+    )
+      throw unavailable();
+    holdMetadata(r, 16);
+    try {
+      await sameAuthority(r);
+      const header: Manifest = { ...state.header, phase: "sealed" };
+      const value = JSON.stringify(header);
+      const record: RecordValue = {
+        ...r.record,
+        operation: {
+          ...r.record.operation,
+          count: header.count,
+          digest: header.digest,
+          stage: "prepared",
+        },
+      };
+      const root = JSON.stringify(record);
+      r.possibleValues.add(root);
+      const result = await r.env.DB.batch([
+        r.env.DB.prepare(
+          `update settings set value=? where key=? and value=? and ${OWNED}`,
+        ).bind(value, state.key, state.value, ...ownedArgs(r)),
+        r.env.DB.prepare(
+          `update settings set value=? where key=? and value=? and ${OWNED} and exists(select 1 from settings where key=? and value=?)`,
+        ).bind(root, r.key, r.value, ...ownedArgs(r), state.key, value),
+      ]);
+      if (result.some((part) => part.meta.changes !== 1)) throw unavailable();
+      state.header = header;
+      state.value = value;
+      r.record = record;
+      r.value = root;
+      r.possibleValues = new Set([root]);
+      return;
+    } finally {
+      releaseMetadataHold(r);
+    }
+  }
+  if (v.stage === "next") {
+    if (
+      state.header.phase !== "sealed" ||
+      v.after !== (r.manifestAfter ?? null) ||
+      (r.replacementsDone ?? 0) !== (r.manifestReturned ?? 0)
+    )
+      throw unavailable();
+    holdMetadata(r, 16);
+    try {
+      await sameAuthority(r);
+      const prefix = memberPrefix(r.record.owner);
+      const found = await r.env.DB.prepare(
+        `select value from settings where key>=? and key<? and key>? and ${OWNED} order by key limit 1`,
+      )
+        .bind(
+          prefix,
+          `${prefix.slice(0, -1)};`,
+          v.after ? prefix + v.after : "",
+          ...ownedArgs(r),
+        )
+        .first<string>("value");
+      if (found === null) {
+        if ((r.manifestReturned ?? 0) !== state.header.count)
+          throw unavailable();
+        return { grantId: null };
+      }
+      const member = JSON.parse(found);
+      if (
+        member.v !== 1 ||
+        member.owner !== r.record.owner ||
+        member.userGeneration !== r.record.userGeneration ||
+        member.clientGeneration !== r.record.clientGeneration ||
+        member.authority !== r.record.authority ||
+        !canonicalId(member.grantId)
+      )
+        throw unavailable();
+      r.manifestAfter = member.grantId;
+      r.manifestReturned = (r.manifestReturned ?? 0) + 1;
+      return { grantId: member.grantId };
+    } finally {
+      releaseMetadataHold(r);
+    }
+  }
+  throw unavailable();
 }
 
 const effectKey = (
@@ -418,7 +752,7 @@ async function authorizationEffect(r: Receipt, input: unknown) {
         v.tokenIds.length !== 0 ||
         v.cursor !== null ||
         v.nextCursor !== null
-      : !operation.revokeGrantIds.includes(v.grantId)) ||
+      : v.grantId !== r.manifestAfter) ||
     (v.kind === "replacement-grant-delete" &&
       (v.tokenIds.length !== 0 || v.cursor !== null || v.nextCursor !== null))
   )
@@ -439,7 +773,10 @@ async function authorizationEffect(r: Receipt, input: unknown) {
     effect.grantId,
     effect.index,
   );
-  const data = (e: AuthorizationEffect) =>
+  const data = (
+    e: AuthorizationEffect,
+    outcome?: ReturnType<typeof finishAuthorizationStoreOutcome>,
+  ) =>
     JSON.stringify({
       v: 1,
       owner: r.record.owner,
@@ -447,6 +784,7 @@ async function authorizationEffect(r: Receipt, input: unknown) {
       clientGeneration: r.record.clientGeneration,
       authority: r.record.authority,
       effect: e,
+      ...(outcome ? { outcome } : {}),
     });
   if (effect.phase === "pending" && effect.kind === "replacement-token-page") {
     const scan = r.effect;
@@ -467,6 +805,14 @@ async function authorizationEffect(r: Receipt, input: unknown) {
     if (result.meta.changes !== 1) throw unavailable();
     scan.effect = effect;
     scan.value = value;
+    scan.evidence = captureAuthorizationStoreOutcome(r.env, {
+      owner: r.record.owner,
+      effectId: key,
+      kind: effect.kind,
+      userId: r.record.userId,
+      grantId: effect.grantId,
+      tokenIds: effect.tokenIds,
+    });
     return;
   }
   if (effect.phase === "scan" || effect.phase === "pending") {
@@ -524,6 +870,15 @@ async function authorizationEffect(r: Receipt, input: unknown) {
     ]);
     if (result[0]?.meta.changes !== 1 || result[1]?.meta.changes !== 1)
       throw unavailable();
+    if (effect.phase === "pending")
+      r.effect.evidence = captureAuthorizationStoreOutcome(r.env, {
+        owner: r.record.owner,
+        effectId: key,
+        kind: effect.kind,
+        userId: r.record.userId,
+        grantId: effect.grantId,
+        tokenIds: effect.tokenIds,
+      });
     return;
   }
   const pending = { ...effect, phase: "pending" as const };
@@ -534,13 +889,21 @@ async function authorizationEffect(r: Receipt, input: unknown) {
   )
     throw unavailable();
   if ((await drainOAuthEffects(r.env)).uncertain) throw unavailable();
+  if (!r.effect.evidence) throw unavailable();
+  const outcome = finishAuthorizationStoreOutcome(r.env, r.effect.evidence);
+  r.effect.evidence = undefined;
+  if (outcome.method !== "settled") throw unavailable();
   await sameAuthority(r);
   const result = await r.env.DB.prepare(
     `update settings set value=? where key=? and value=? and ${OWNED}`,
   )
-    .bind(data(effect), key, r.effect.value, ...ownedArgs(r))
+    .bind(data(effect, outcome), key, r.effect.value, ...ownedArgs(r))
     .run();
   if (result.meta.changes !== 1) throw unavailable();
+  if (effect.kind === "new-grant-put" && outcome.authoritative !== "applied")
+    throw unavailable();
+  if (effect.kind === "replacement-grant-delete")
+    r.replacementsDone = (r.replacementsDone ?? 0) + 1;
   r.route.DB = undefined;
   r.effect.reservation?.release();
   r.effect = undefined;
@@ -635,12 +998,14 @@ async function recoverHandoffRow(env: Env, row: ReceiptRow, finish = false) {
     typeof record.authority !== "string" ||
     typeof record.clientName !== "string" ||
     auditText(record.clientName) !== record.clientName ||
-    record.operation?.v !== 1 ||
+    record.operation?.v !== 2 ||
     record.operation.kind !== "authorization" ||
     record.operation.stage !== "provider-returned" ||
     record.operation.grantId !== record.grantId ||
-    !Array.isArray(record.operation.revokeGrantIds) ||
-    !record.operation.revokeGrantIds.every(canonicalId)
+    record.operation.manifest !== manifestKey(record.owner) ||
+    !Number.isSafeInteger(record.operation.count) ||
+    record.operation.count < 0 ||
+    !/^[a-f0-9]{64}$/.test(record.operation.digest)
   )
     throw unavailable();
   const e = oauthEnv(env);
@@ -676,7 +1041,7 @@ export async function finishAuthorizationHandoff(
 async function collectReceiptRow(
   env: Env,
   row: ReceiptRow,
-): Promise<false | "receipt" | "effect"> {
+): Promise<false | "receipt" | "effect" | "manifest-member" | "manifest"> {
   const r = JSON.parse(row.value) as RecordValue;
   if (
     r.v !== 1 ||
@@ -704,6 +1069,30 @@ async function collectReceiptRow(
     r.clientId,
     r.clientName ?? null,
   ];
+  const manifest =
+    r.operation?.v === 2
+      ? await env.DB.prepare("select value from settings where key=?")
+          .bind(manifestKey(r.owner))
+          .first<string>("value")
+      : null;
+  const header = manifest ? (JSON.parse(manifest) as Manifest) : undefined;
+  if (
+    header &&
+    (header.v !== 1 ||
+      header.owner !== r.owner ||
+      header.userGeneration !== r.userGeneration ||
+      header.clientGeneration !== r.clientGeneration ||
+      header.authority !== r.authority ||
+      !Number.isSafeInteger(header.remaining) ||
+      header.remaining < 0 ||
+      header.remaining > header.count ||
+      (r.phase === "committed" &&
+        (header.phase !== "sealed" ||
+          header.count !== r.operation?.count ||
+          header.digest !== r.operation?.digest)))
+  )
+    return false;
+  const mref = manifestRef(r.owner);
   const child = await env.DB.prepare(
     "select key,value from settings where key>=? and key<? order by key limit 1",
   )
@@ -730,12 +1119,32 @@ async function collectReceiptRow(
       effect.index < 0 ||
       (effect.kind === "new-grant-put"
         ? effect.grantId !== r.operation?.grantId
-        : !r.operation?.revokeGrantIds.includes(effect.grantId)) ||
+        : false) ||
       child.key !==
         effectKey(r.owner, effect.kind, effect.grantId, effect.index) ||
       (r.phase !== "aborted" && effect.phase !== "definite")
     )
       return false;
+    if (!header) return false;
+    if (effect.kind !== "new-grant-put") {
+      const member = await env.DB.prepare(
+        "select value from settings where key=?",
+      )
+        .bind(memberPrefix(r.owner) + effect.grantId)
+        .first<string>("value");
+      if (
+        member !==
+        JSON.stringify({
+          v: 1,
+          owner: r.owner,
+          userGeneration: r.userGeneration,
+          clientGeneration: r.clientGeneration,
+          authority: r.authority,
+          grantId: effect.grantId,
+        })
+      )
+        return false;
+    }
     const refKey = `${effectRefPrefix}${effect.kind}:${effect.grantId}:${effect.index}`;
     const refValue = JSON.stringify({
       v: 1,
@@ -747,7 +1156,7 @@ async function collectReceiptRow(
       env.DB.prepare(`delete from settings where key=? and value=?
         and exists(select 1 from settings where key=? and value=?)
         and exists(select 1 from settings where key=? and value=?)
-        and not exists(select 1 from settings where key>=? and key<? and not (key>=? and key<?))
+        and not exists(select 1 from settings where key>=? and key<? and not (key>=? and key<?) and not (key=? and value=?))
         and ${proof}`).bind(
         child.key,
         child.value,
@@ -759,6 +1168,8 @@ async function collectReceiptRow(
         end,
         effectRefPrefix,
         `${effectRefPrefix.slice(0, -1)};`,
+        mref.key,
+        mref.value,
         ...proofArgs,
       ),
       env.DB.prepare(
@@ -766,6 +1177,78 @@ async function collectReceiptRow(
       ).bind(refKey, refValue),
     ]);
     return result[0]?.meta.changes === 1 ? "effect" : false;
+  }
+  if (header && manifest) {
+    const prefixMembers = memberPrefix(r.owner);
+    const member = await env.DB.prepare(
+      "select key,value from settings where key>=? and key<? order by key limit 1",
+    )
+      .bind(prefixMembers, `${prefixMembers.slice(0, -1)};`)
+      .first<ReceiptRow>();
+    const noForeign = `not exists(select 1 from settings where key>=? and key<? and not (key=? and value=?))`;
+    if (member) {
+      const value = JSON.parse(member.value);
+      if (
+        header.remaining < 1 ||
+        value.v !== 1 ||
+        value.owner !== r.owner ||
+        value.userGeneration !== r.userGeneration ||
+        value.clientGeneration !== r.clientGeneration ||
+        value.authority !== r.authority ||
+        !canonicalId(value.grantId) ||
+        member.key !== prefixMembers + value.grantId
+      )
+        return false;
+      const next = JSON.stringify({
+        ...header,
+        remaining: header.remaining - 1,
+      });
+      const result = await env.DB.batch([
+        env.DB.prepare(
+          `delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and ${noForeign} and ${proof}`,
+        ).bind(
+          member.key,
+          member.value,
+          row.key,
+          row.value,
+          manifestKey(r.owner),
+          manifest,
+          prefix,
+          end,
+          mref.key,
+          mref.value,
+          ...proofArgs,
+        ),
+        env.DB.prepare(
+          "update settings set value=? where key=? and value=? and changes()=1",
+        ).bind(next, manifestKey(r.owner), manifest),
+      ]);
+      return result[0]?.meta.changes === 1 && result[1]?.meta.changes === 1
+        ? "manifest-member"
+        : false;
+    }
+    if (header.remaining !== 0) return false;
+    const result = await env.DB.batch([
+      env.DB.prepare(
+        `delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?) and ${noForeign} and ${proof}`,
+      ).bind(
+        manifestKey(r.owner),
+        manifest,
+        row.key,
+        row.value,
+        prefix,
+        end,
+        mref.key,
+        mref.value,
+        ...proofArgs,
+      ),
+      env.DB.prepare(
+        "delete from settings where key=? and value=? and changes()=1",
+      ).bind(mref.key, mref.value),
+    ]);
+    return result[0]?.meta.changes === 1 && result[1]?.meta.changes === 1
+      ? "manifest"
+      : false;
   }
   const result = await env.DB.prepare(
     `delete from settings where key=? and value=?
@@ -782,6 +1265,8 @@ type ReceiptMaintenanceOutcome =
   | "committed"
   | "collected"
   | "effect-collected"
+  | "manifest-member-collected"
+  | "manifest-collected"
   | "retained"
   | "deferred";
 export interface ReceiptMaintenanceReport {
@@ -873,7 +1358,9 @@ export async function maintainAuthorizationReceipts(
             const collected = await collectReceiptRow(e, row);
             if (collected)
               outcome =
-                collected === "effect" ? "effect-collected" : "collected";
+                collected === "receipt"
+                  ? "collected"
+                  : `${collected}-collected`;
             else reason = "referenced";
           } else reason = "pending";
         } catch {
@@ -1022,10 +1509,13 @@ export async function completeAuthorizationWithReceipt(
     // This only excludes concurrent calls on the private capability. It
     // never releases persisted receipt/target ownership.
     if (r.effect) {
+      if (r.effect.evidence)
+        finishAuthorizationStoreOutcome(r.env, r.effect.evidence);
       if (r.route) r.route.DB = undefined;
       r.effect.reservation?.release();
       r.effect = undefined;
     }
+    releaseMetadataHold(r);
     r.busy = false;
   }
 }

@@ -5,7 +5,10 @@ import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
   COPY_GEN_KEY,
+  captureAuthorizationStoreOutcome,
+  finishAuthorizationStoreOutcome,
   KV_WRITES_OFF_KEY,
+  oauthEnv,
   oauthMaintenancePage,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
@@ -16,6 +19,70 @@ beforeEach(async () => {
   await env.DB.prepare("delete from settings where key in (?, ?, ?)")
     .bind(BACKFILLED_KEY, COPY_GEN_KEY, KV_WRITES_OFF_KEY)
     .run();
+});
+
+it.each([false, true])(
+  "classifies a real canonical D1 put with tombstone=%s without changing public return semantics",
+  async (suppressed) => {
+    const e = oauthEnv({ ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined });
+    const owner = newId();
+    const userId = newId();
+    const grantId = newId();
+    const key = `grant:${userId}:${grantId}`;
+    if (suppressed) await e.OAUTH_KV.delete(key);
+    const cap = captureAuthorizationStoreOutcome(e, {
+      owner,
+      effectId: `oauth:effect:${owner}:new-grant-put:${grantId}:0000000000000000`,
+      kind: "new-grant-put",
+      userId,
+      grantId,
+      tokenIds: [],
+    });
+    expect(
+      await e.OAUTH_KV.put(
+        key,
+        JSON.stringify({ id: grantId, userId, clientId: "ordinary-client" }),
+      ),
+    ).toBeUndefined();
+    expect(finishAuthorizationStoreOutcome(e, cap)).toMatchObject({
+      owner,
+      method: "settled",
+      authoritative: suppressed ? "suppressed" : "applied",
+    });
+    const row = await env.DB.prepare(
+      "select value,expires_at from oauth_kv where key=?",
+    )
+      .bind(key)
+      .first<{ value: string; expires_at: number | null }>();
+    expect(row).not.toBeNull();
+    if (suppressed) {
+      expect(row?.expires_at).toBeLessThan(0);
+      expect(row?.value).toBe("");
+    } else expect(JSON.parse(row?.value as string).id).toBe(grantId);
+  },
+);
+
+it("does not infer an earlier write from a fresh canonical outcome tracker", async () => {
+  const e = oauthEnv({ ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined });
+  const owner = newId();
+  const userId = newId();
+  const grantId = newId();
+  await e.OAUTH_KV.put(
+    `grant:${userId}:${grantId}`,
+    JSON.stringify({ id: grantId, userId, clientId: "prior-client" }),
+  );
+  const cap = captureAuthorizationStoreOutcome(e, {
+    owner,
+    effectId: `oauth:effect:${owner}:new-grant-put:${grantId}:0000000000000000`,
+    kind: "new-grant-put",
+    userId,
+    grantId,
+    tokenIds: [],
+  });
+  expect(finishAuthorizationStoreOutcome(e, cap)).toMatchObject({
+    method: "unknown",
+    authoritative: "unknown",
+  });
 });
 
 it("imports the patched canonical API and preserves an empty filtered page", async () => {

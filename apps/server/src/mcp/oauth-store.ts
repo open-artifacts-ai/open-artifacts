@@ -162,11 +162,41 @@ export function oauthEnv(env: Env): OAuthEnv {
   const put = store.put.bind(store);
   const drop = store.delete.bind(store);
   Object.defineProperty(store, "put", {
-    value: (key: string, value: string, options?: KVNamespacePutOptions) =>
-      store.effects.watch(put(key, value, options)),
+    value: (key: string, value: string, options?: KVNamespacePutOptions) => {
+      const evidence = activeOutcome.get(store);
+      appliedPuts.delete(store);
+      return store.effects.watch(
+        put(key, value, options).then(
+          () =>
+            noteOutcome(
+              evidence,
+              key,
+              "put",
+              appliedPuts.get(store)?.key === key
+                ? appliedPuts.get(store)?.applied
+                : undefined,
+            ),
+          (error) => {
+            noteOutcome(evidence, key, "put", undefined, true);
+            throw error;
+          },
+        ),
+      );
+    },
   });
   Object.defineProperty(store, "delete", {
-    value: (key: string) => store.effects.watch(drop(key)),
+    value: (key: string) => {
+      const evidence = activeOutcome.get(store);
+      return store.effects.watch(
+        drop(key).then(
+          () => noteOutcome(evidence, key, "delete", true),
+          (error) => {
+            noteOutcome(evidence, key, "delete", undefined, true);
+            throw error;
+          },
+        ),
+      );
+    },
   });
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
 }
@@ -175,6 +205,118 @@ export function oauthEnv(env: Env): OAuthEnv {
 export function assertRawAuthorizationBindings(env: Env): void {
   if (env.OAUTH_KV instanceof StoreBase)
     throw new TypeError("authorization_receipt_requires_raw_oauth_bindings");
+}
+
+const outcomeBrand: unique symbol = Symbol("authorization store outcome");
+export type AuthorizationStoreOutcome = { readonly [outcomeBrand]: true };
+type OutcomeRecord = {
+  store: StoreBase;
+  owner: string;
+  effectId: string;
+  operation: "put" | "delete";
+  expected: Set<string>;
+  seen: Map<string, boolean | undefined>;
+  failed: boolean;
+};
+const outcomes = new WeakMap<AuthorizationStoreOutcome, OutcomeRecord>();
+const activeOutcome = new WeakMap<StoreBase, AuthorizationStoreOutcome>();
+const appliedPuts = new WeakMap<
+  StoreBase,
+  { key: string; applied: boolean | undefined }
+>();
+export function captureAuthorizationStoreOutcome(
+  env: OAuthEnv,
+  target: {
+    owner: string;
+    effectId: string;
+    kind:
+      | "new-grant-put"
+      | "replacement-token-page"
+      | "replacement-grant-delete";
+    userId: string;
+    grantId: string;
+    tokenIds: string[];
+  },
+): AuthorizationStoreOutcome {
+  const store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    activeOutcome.has(store) ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(target.owner) ||
+    !target.effectId.startsWith(`oauth:effect:${target.owner}:`) ||
+    !target.userId ||
+    target.userId.includes(":") ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(target.grantId) ||
+    target.tokenIds.length > 2 ||
+    !target.tokenIds.every((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))
+  )
+    throw new TypeError("invalid canonical outcome target");
+  const expected =
+    target.kind === "replacement-token-page"
+      ? target.tokenIds.map(
+          (id) => `token:${target.userId}:${target.grantId}:${id}`,
+        )
+      : [`grant:${target.userId}:${target.grantId}`];
+  const cap = Object.freeze({ [outcomeBrand]: true as const });
+  outcomes.set(cap, {
+    store,
+    owner: target.owner,
+    effectId: target.effectId,
+    operation: target.kind === "new-grant-put" ? "put" : "delete",
+    expected: new Set(expected),
+    seen: new Map(),
+    failed: false,
+  });
+  activeOutcome.set(store, cap);
+  return cap;
+}
+function noteOutcome(
+  cap: AuthorizationStoreOutcome | undefined,
+  key: string,
+  operation: "put" | "delete",
+  applied: boolean | undefined,
+  failed = false,
+) {
+  if (!cap) return;
+  const record = outcomes.get(cap);
+  if (!record) return;
+  if (
+    record.operation !== operation ||
+    !record.expected.has(key) ||
+    record.seen.has(key)
+  ) {
+    record.failed = true;
+    return;
+  }
+  record.seen.set(key, applied);
+  record.failed ||= failed;
+}
+export function finishAuthorizationStoreOutcome(
+  env: OAuthEnv,
+  cap: AuthorizationStoreOutcome,
+) {
+  const r = outcomes.get(cap);
+  if (!r || r.store !== env.OAUTH_KV || activeOutcome.get(r.store) !== cap)
+    throw new TypeError("unowned canonical outcome");
+  activeOutcome.delete(r.store);
+  outcomes.delete(cap);
+  const settled =
+    !r.failed &&
+    r.seen.size === r.expected.size &&
+    [...r.seen.values()].every((value) => value !== undefined);
+  return {
+    v: 1,
+    owner: r.owner,
+    effectId: r.effectId,
+    method: settled ? ("settled" as const) : ("unknown" as const),
+    authoritative: !settled
+      ? ("unknown" as const)
+      : r.expected.size === 0
+        ? ("not-required" as const)
+        : [...r.seen.values()].some((value) => value === false)
+          ? ("suppressed" as const)
+          : ("applied" as const),
+  };
 }
 
 /** Internal receipt seam: drainage does not turn rejected writes into success. */
@@ -197,7 +339,7 @@ export async function oauthStoreAuthority(env: Env) {
 }
 
 type OAuthPageTarget =
-  | { kind: "user-grants"; userId: string }
+  | { kind: "user-grants" | "user-grant-keys"; userId: string }
   | { kind: "grant-tokens"; userId: string; grantId: string };
 type OAuthPageCursor = {
   v: 1;
@@ -208,6 +350,7 @@ type OAuthPageCursor = {
 };
 export type OAuthMaintenancePage = {
   records: { key: string; value: string }[];
+  keys?: { key: string; value?: string | null; metadata?: unknown }[];
   cursor?: string;
 };
 
@@ -226,7 +369,9 @@ export async function oauthMaintenancePage(
 ): Promise<OAuthMaintenancePage> {
   if (
     !target ||
-    (target.kind !== "user-grants" && target.kind !== "grant-tokens") ||
+    (target.kind !== "user-grants" &&
+      target.kind !== "user-grant-keys" &&
+      target.kind !== "grant-tokens") ||
     typeof target.userId !== "string" ||
     !target.userId ||
     target.userId.includes(":") ||
@@ -234,12 +379,12 @@ export async function oauthMaintenancePage(
       (typeof target.grantId !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(target.grantId))) ||
     Object.keys(target).sort().join(",") !==
-      (target.kind === "user-grants" ? "kind,userId" : "grantId,kind,userId")
+      (target.kind === "grant-tokens" ? "grantId,kind,userId" : "kind,userId")
   )
     throw new TypeError("invalid OAuth maintenance target");
   const { mode, authority } = await oauthStoreAuthority(env);
   const prefix =
-    target.kind === "user-grants"
+    target.kind !== "grant-tokens"
       ? `grant:${target.userId}:`
       : `token:${target.userId}:${target.grantId}:`;
   let state: OAuthPageCursor = {
@@ -282,6 +427,17 @@ export async function oauthMaintenancePage(
     const rows = result.results.slice(0, 2);
     return {
       records: rows.map(({ key, value }) => ({ key, value })),
+      ...(target.kind === "user-grant-keys"
+        ? {
+            keys: rows.map((r) => ({
+              key: r.key,
+              value: r.value,
+              ...(toListKey(r).metadata !== undefined
+                ? { metadata: toListKey(r).metadata }
+                : {}),
+            })),
+          }
+        : {}),
       ...(result.results.length > 2
         ? { cursor: next("d1", (rows[1] as Row).key) }
         : mode === "dual"
@@ -308,8 +464,21 @@ export async function oauthMaintenancePage(
         )
       : new Map<string, Row>();
   const records: OAuthMaintenancePage["records"] = [];
+  const listed: NonNullable<OAuthMaintenancePage["keys"]> = [];
   for (const key of keys) {
     const row = known.get(key);
+    if (row && !live(row, nowS())) continue;
+    if (target.kind === "user-grant-keys") {
+      const metadata = row
+        ? toListKey(row).metadata
+        : page.keys.find((k) => k.name === key)?.metadata;
+      listed.push({
+        key,
+        ...(row ? { value: row.value } : {}),
+        ...(metadata !== undefined ? { metadata } : {}),
+      });
+      continue;
+    }
     const value = row
       ? live(row, nowS())
         ? row.value
@@ -319,6 +488,7 @@ export async function oauthMaintenancePage(
   }
   return {
     records,
+    ...(target.kind === "user-grant-keys" ? { keys: listed } : {}),
     ...(!page.list_complete ? { cursor: next("kv", page.cursor) } : {}),
   };
 }
@@ -675,6 +845,7 @@ export class D1KvStore extends StoreBase {
     const r = await this.q(() =>
       stmt(this.db, PUT).bind(key, value, expires_at, metadata).run(),
     );
+    appliedPuts.set(this, { key, applied: (r.meta.changes ?? 1) !== 0 });
     // No change: a tombstone held the key (PUT), and it stays dead here too.
     this.remember(
       key,
@@ -883,6 +1054,11 @@ export class DualKvStore extends StoreBase {
       this.d1.put(key, value, opt),
       this.kv.put(key, value as string, opt as KVNamespacePutOptions),
     ]);
+    const result = appliedPuts.get(this.d1);
+    appliedPuts.set(this, {
+      key,
+      applied: result?.key === key ? result.applied : undefined,
+    });
   }
 
   async delete(key: string): Promise<void> {
@@ -986,7 +1162,8 @@ class KvModeStore extends StoreBase {
   async put(key: string, value: string, opt?: KVNamespacePutOptions) {
     await checkMarkers(this.env, "kv");
     await this.d1.drop(key);
-    return await this.kv.put(key, value, opt);
+    await this.kv.put(key, value, opt);
+    appliedPuts.set(this, { key, applied: true });
   }
   async delete(key: string) {
     await checkMarkers(this.env, "kv");

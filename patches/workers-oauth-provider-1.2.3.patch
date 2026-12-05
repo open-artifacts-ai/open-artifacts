@@ -1,13 +1,44 @@
 --- a/dist/oauth-provider.js
 +++ b/dist/oauth-provider.js
-@@ -5631,14 +5631,29 @@
+@@ -5603,12 +5603,31 @@
+ 		const effectiveResource = this.provider.resolveAuthorizationRequestResource(options.request.resource);
+ 		validateAuthorizationPkce(this.provider.serverCapabilities, options.request, clientInfo);
+ 		let grantsToRevoke = [];
+-		if (options.revokeExistingGrants !== false) {
++		const recordIntent = this.env.OAUTH_KV.oauthAuthorizationIntent;
++		const recordEffect = this.env.OAUTH_KV.oauthAuthorizationEffect;
++		const manifest = this.env.OAUTH_KV.oauthAuthorizationManifest;
++		const managed = typeof recordIntent === "function" && typeof recordEffect === "function" && typeof manifest === "function";
++		if (!managed && [recordIntent, recordEffect, manifest].some((hook) => typeof hook === "function")) throw new Error("incomplete OAuth authorization lifecycle");
++		let grantId;
++		if (managed) {
++			grantId = generateRandomString(16);
++			await manifest.call(this.env.OAUTH_KV, { stage: "start", userId: options.userId, clientId, grantId });
++			let cursor;
++			let index = 0;
++			do {
++				await manifest.call(this.env.OAUTH_KV, { stage: "scan", grantId, index, cursor: cursor ?? null });
++				const selected = await this.authorizationReplacementPage(options.userId, clientId, options.request.redirectUri, effectiveResource, cursor);
++				await manifest.call(this.env.OAUTH_KV, { stage: "page", grantId, index, cursor: cursor ?? null, nextCursor: selected.cursor ?? null, grantIds: selected.grantIds });
++				cursor = selected.cursor;
++				index++;
++			} while (cursor);
++			await manifest.call(this.env.OAUTH_KV, { stage: "seal", grantId });
++		} else if (options.revokeExistingGrants !== false) {
+ 			const isCimdClient = isClientIdMetadataDocumentUrl(clientId);
+ 			const readConcurrency = DEFAULT_REVOKE_EXISTING_GRANTS_BATCH_SIZE;
+ 			grantsToRevoke = await this.findGrantIds(options.userId, (grant$1) => grant$1.clientId === clientId && (!isCimdClient || grant$1.redirectUri === options.request.redirectUri) && this.provider.shouldReplaceGrantForResource(grant$1.resource, effectiveResource), readConcurrency);
+ 		}
+-		const grantId = generateRandomString(16);
++		grantId ??= generateRandomString(16);
+ 		const { encryptedData, key: encryptionKey } = await encryptProps(options.props);
+ 		const now = Math.floor(Date.now() / 1e3);
+ 		const authCodeSecret = generateRandomString(32);
+@@ -5631,15 +5650,49 @@
  			redirectUri: options.request.redirectUri
  		};
  		const grantKey = `grant:${options.userId}:${grantId}`;
-+		const recordIntent = this.env.OAUTH_KV.oauthAuthorizationIntent;
-+		const recordEffect = this.env.OAUTH_KV.oauthAuthorizationEffect;
-+		const intent = { userId: options.userId, clientId, grantId, revokeGrantIds: [...grantsToRevoke] };
-+		if (typeof recordIntent === "function") await recordIntent.call(this.env.OAUTH_KV, { ...intent, stage: "prepared" });
++		const intent = { userId: options.userId, clientId, grantId };
 +		const newEffect = { v: 1, kind: "new-grant-put", grantId, index: 0, tokenIds: [], cursor: null, nextCursor: null };
 +		if (typeof recordIntent === "function" && typeof recordEffect !== "function") throw new Error("OAuth effect recorder unavailable");
 +		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "pending" });
@@ -23,7 +54,13 @@
 +		if (typeof recordEffect === "function") {
 +			// Managed receipt operations are explicit bounded effects. Ordinary
 +			// public revocation keeps its existing concurrent all-settled path.
-+			for (const oldGrantId of grantsToRevoke) await this.revokeGrantWithProgress(oldGrantId, options.userId, recordEffect);
++			let after = null;
++			for (;;) {
++				const member = await manifest.call(this.env.OAUTH_KV, { stage: "next", grantId, after });
++				if (member.grantId === null) break;
++				await this.revokeGrantWithProgress(member.grantId, options.userId, recordEffect);
++				after = member.grantId;
++			}
 +		} else {
 +			try {
 +				await Promise.allSettled(grantsToRevoke.map((oldGrantId) => this.revokeGrant(oldGrantId, options.userId)));
@@ -31,9 +68,26 @@
 +		}
 +		if (typeof recordIntent === "function") await recordIntent.call(this.env.OAUTH_KV, { ...intent, stage: "provider-returned" });
  		return { redirectTo: redirectUrl.toString() };
++	}
++	async authorizationReplacementPage(userId, clientId, redirectUri, resource, cursor) {
++		const page = this.env.OAUTH_KV.oauthMaintenancePage;
++		if (typeof page !== "function") throw new Error("bounded OAuth selector unavailable");
++		const result = await page.call(this.env.OAUTH_KV, { kind: "user-grant-keys", userId }, cursor);
++		if (!Array.isArray(result.keys) || result.keys.length > 2) throw new Error("invalid bounded OAuth selector page");
++		const isCimdClient = isClientIdMetadataDocumentUrl(clientId);
++		const matches = (grant) => grant.clientId === clientId && (!isCimdClient || grant.redirectUri === redirectUri) && this.provider.shouldReplaceGrantForResource(grant.resource, resource);
++		const grantIds = [];
++		for (const key of result.keys) {
++			const owner = parseGrantKey(key.key);
++			if (!owner || owner.userId !== userId) continue;
++			const value = isGrantKeyMetadata(key.metadata) ? key.metadata : key.value === void 0 ? await this.env.OAUTH_KV.get(key.key, { type: "json" }) : key.value === null ? null : JSON.parse(key.value);
++			if (value !== null && matches(value)) grantIds.push(owner.grantId);
++		}
++		return { grantIds, cursor: result.cursor };
  	}
  	/**
-@@ -5830,6 +5845,26 @@
+ 	* IDs of the user's grants that satisfy `matches`, judged from KV key metadata
+@@ -5830,6 +5883,26 @@
  	* @param options - Optional pagination parameters (limit and cursor)
  	* @returns A Promise resolving to the list result with grant summaries and optional cursor
  	*/
@@ -60,7 +114,7 @@
  	async listUserGrants(userId, options) {
  		const listOptions = { prefix: `grant:${userId}:` };
  		if (options?.limit !== void 0) listOptions.limit = options.limit;
-@@ -5903,6 +5938,37 @@
+@@ -5903,6 +5976,37 @@
  	/** {@inheritDoc OAuthHelpers.finishUpstream} */
  	finishUpstream(request) {
  		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
