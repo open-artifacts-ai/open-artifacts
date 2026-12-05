@@ -170,10 +170,11 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
     refresh_token: first.refresh_token,
   });
   expect(second.access_token).not.toBe(first.access_token);
-  const client = (await oauthApi(f.e).lookupClient(
-    f.client.clientId,
-  )) as unknown as { registrationExpiresAt: number };
-  expect(client.registrationExpiresAt).toBeGreaterThan(
+  // The public ClientInfo summary intentionally omits the TTL stamp.
+  const client = await oauthEnv(f.e).OAUTH_KV.get<{
+    registrationExpiresAt: number;
+  }>(`client:${f.client.clientId}`, "json");
+  expect(client?.registrationExpiresAt).toBeGreaterThan(
     Math.floor(Date.now() / 1000) + 86400,
   );
   const verifiedAccess = async () => {
