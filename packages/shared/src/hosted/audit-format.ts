@@ -55,6 +55,11 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "artifact.delete": "pages",
   "artifact.undelete": "pages",
   "artifact.purge": "pages",
+  "folder.make": "pages",
+  "folder.rename": "pages",
+  "folder.trash": "pages",
+  "folder.restore": "pages",
+  "folder.purge": "pages",
 
   // Spaces
   "space.create": "spaces",
@@ -511,6 +516,23 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Permanently deleted ${title}`
       : "Permanently deleted a page from Trash";
   },
+
+  // Folders (#1499): names are not stored in the row, so the sentence says "a folder".
+  "folder.make": () => "Made a folder",
+  "folder.rename": () => "Renamed a folder",
+  "folder.trash": (e) => {
+    const n = num(e.detail?.pages);
+    return n === null
+      ? "Moved a folder to Trash"
+      : `Moved a folder and ${n} ${n === 1 ? "page" : "pages"} to Trash`;
+  },
+  "folder.restore": (e) => {
+    const n = num(e.detail?.pages);
+    return n === null
+      ? "Restored a folder from Trash"
+      : `Restored a folder and ${n} ${n === 1 ? "page" : "pages"} from Trash`;
+  },
+  "folder.purge": () => "Permanently deleted a folder from Trash",
 
   // Spaces
   "space.create": (e) => `Created the space ${spaceName(e)}`,

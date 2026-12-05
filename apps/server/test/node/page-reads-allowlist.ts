@@ -473,9 +473,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "runtime/revoke.ts": {
     tag: "not yet moved",
     units: {
-      "<imports>": 1,
-      closeDocRooms: 6,
-      closeRuntimeSockets: 7,
+      closeRuntimeSockets: 2,
     },
   },
   "runtime/routes.ts": {
@@ -1033,7 +1031,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       selfAddSpace: 4,
       spacesOn: 2,
       transferArtifact: 8,
-      transferPersonal: 13,
+      transferPersonal: 12,
       transferSummary: 3,
       viewCols: 12,
     },

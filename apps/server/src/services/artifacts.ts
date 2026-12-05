@@ -65,7 +65,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedRaw } from "../auth/sealed.js";
+import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -275,7 +275,15 @@ export async function publish(
   ctx?: Ctx,
   mode: PublishMode = "any",
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
-  opts: { noCreator?: boolean } = {},
+  opts: {
+    noCreator?: boolean;
+    /**
+     * #1499: a create into this sealed folder (createSealedPage only; no API
+     * input reaches it). The insert re-checks that the folder is live, sealed
+     * and in the page's space.
+     */
+    sealedFolderId?: string;
+  } = {},
 ): Promise<PublishResult> {
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
@@ -541,9 +549,13 @@ export async function publish(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, created_at, updated_at)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, created_at, updated_at, folder_id)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
+           }${
+             opts.sealedFolderId
+               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})`
+               : ""
            }${guard}`,
         )
         .bind(
@@ -568,8 +580,10 @@ export async function publish(
           asDoc ? 1 : 0,
           now,
           now,
+          opts.sealedFolderId ?? null,
           ...(links ? [spaceId] : []),
           ...role.params,
+          ...(opts.sealedFolderId ? [opts.sealedFolderId, spaceId] : []),
           ...guardArgs,
         ),
     );
@@ -2873,7 +2887,7 @@ export async function softDelete(
   const mineArgs = [id, now, ...heldArgs];
   const res = await env.DB.batch([
     env.DB.prepare(
-      `update artifacts set deleted_at = ?, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
+      `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
       }`,
     ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
@@ -2960,7 +2974,7 @@ export async function undelete(
     // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
     const [r] = await env.DB.batch([
       env.DB.prepare(
-        `update artifacts set deleted_at = null, updated_at = ?
+        `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
           where id = ? and deleted_at >= ?
             and (folder_id is null or exists (select 1 from folders f
               where f.id = artifacts.folder_id and f.deleted_at is null))`,

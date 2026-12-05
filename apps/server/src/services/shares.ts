@@ -207,12 +207,18 @@ const lapseAudit = (
   env: Env,
   guestId: string,
   status: "removed" | "active",
-  actorId: string,
+  actorId: string | null,
 ) =>
-  audit(env, "user.status", { type: "user", id: guestId }, userActor(actorId), {
-    detail: { status, cause: status === "removed" ? "last_share" : "share" },
-    when: { sql: "changes() > 0", args: [] },
-  });
+  audit(
+    env,
+    "user.status",
+    { type: "user", id: guestId },
+    actorId === null ? { kind: "system", id: null } : userActor(actorId),
+    {
+      detail: { status, cause: status === "removed" ? "last_share" : "share" },
+      when: { sql: "changes() > 0", args: [] },
+    },
+  );
 
 /**
  * Upsert (owner-only). Sharing only ever adds access; see accessLevel.
@@ -707,13 +713,16 @@ const DELETE_GUEST_TOKENS = `DELETE FROM tokens WHERE user_id IN
  * OAuth grants revoked). The row stays, so the versions they authored and
  * their display name are kept; a new share reactivates it (putShare).
  *
- * Follow-up: purge's cascading share deletes, and a guest whose only shares
- * are on trashed artifacts, should run this same cleanup.
+ * Also run by a folder's trash and purge for the addresses that lost a row
+ * (services/folders.ts); `actorId` null is the system (the cron's purge).
+ *
+ * Follow-up: a guest whose only shares are on trashed artifacts should run
+ * this same cleanup.
  */
 export async function removeGuestIfUnshared(
   env: Env,
   email: string,
-  log: { artifactId: string; actorId: string },
+  log: { artifactId?: string; folderId?: string; actorId: string | null },
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<void> {
   const guest = await stmt(env.DB, GUEST_ID)
