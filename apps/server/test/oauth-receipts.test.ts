@@ -483,17 +483,37 @@ it("collects only a cancelled partial selector snapshot without deleting unvisit
     admitted: true,
     value: { outcome: "manifest-initialized" },
   });
-  expect(await stage(() => advanceClientRetirementEffects(f.e))).toMatchObject({
-    admitted: true,
-    value: { outcome: "manifest-page", checkpointed: true },
-  });
-  const h = JSON.parse(
-    (await env.DB.prepare(
-      "select value from settings where key like 'oauth:retire-manifest:%:header'",
-    ).first<string>("value")) as string,
-  );
+  // Other ordinary scenarios can leave foreign grants. Advance only empty
+  // filtered pages until the first positive target page, never seal/delete.
+  // Three target grants guarantee that <=2 captured members is still partial.
+  let h:
+    | {
+        owner: string;
+        phase: string;
+        pages: number;
+        cursor: string | null;
+        count: number;
+        effects: number;
+        digest: string;
+      }
+    | undefined;
+  for (let n = 0; n < 64; n++) {
+    expect(
+      await stage(() => advanceClientRetirementEffects(f.e)),
+    ).toMatchObject({
+      admitted: true,
+      value: { outcome: "manifest-page", checkpointed: true },
+    });
+    h = JSON.parse(
+      (await env.DB.prepare(
+        "select value from settings where key like 'oauth:retire-manifest:%:header'",
+      ).first<string>("value")) as string,
+    );
+    if (h && h.count > 0) break;
+  }
+  if (!h) throw new Error("missing real partial header");
   expect(h.phase).toBe("building");
-  expect(h.pages).toBe(1);
+  expect(h.pages).toBeGreaterThanOrEqual(1);
   expect(h.cursor).not.toBeNull();
   expect(h.count).toBeGreaterThan(0);
   expect(h.count).toBeLessThan(3);
@@ -527,7 +547,7 @@ it("collects only a cancelled partial selector snapshot without deleting unvisit
     count: h.count,
     remaining: h.count,
     digest: h.digest,
-    pages: 1,
+    pages: h.pages,
     effects: 0,
     effectsRemaining: 0,
     sealRemoved: true,

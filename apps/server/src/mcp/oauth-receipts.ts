@@ -3,8 +3,12 @@ import type {
   CompleteAuthorizationOptions,
   OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
-import { type Member, newId } from "@oa/shared";
-import { canConnect } from "../auth/agents.js";
+import { type Member, newId, RoleSchema } from "@oa/shared";
+import {
+  canConnect,
+  grantCleanupCutoffAllowed,
+  type PostCutoffGrantCleanupPurpose,
+} from "../auth/agents.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { CHECK_KEY, PLAN_KEY } from "../billing/plan.js";
 import { withRetries } from "../db/retry.js";
@@ -7460,13 +7464,7 @@ export async function collectTerminalClientRetirement(env: Env) {
 }
 
 /** Fixed post-cutoff callers only. Active identity reset has separate authority. */
-type UserGrantRetirementPurpose =
-  | "status"
-  | "role-guest"
-  | "erase"
-  | "guest-lapse"
-  | "directory"
-  | "outbox";
+type UserGrantRetirementPurpose = PostCutoffGrantCleanupPurpose;
 type UserGrantCutoff = {
   id: string;
   epoch: number;
@@ -7505,30 +7503,17 @@ function validUserGrantCutoff(
     !Number.isSafeInteger(value.epoch) ||
     value.epoch < 0 ||
     !["active", "suspended", "removed"].includes(value.status) ||
-    !["guest", "member", "admin", "owner"].includes(value.role) ||
+    !RoleSchema.safeParse(value.role).success ||
     ![value.changed, value.erased].every(
       (n) => n === null || (Number.isSafeInteger(n) && n >= 0),
     ) ||
     ![0, 1].includes(value.guestLapsed)
   )
     return false;
-  switch (purpose) {
-    case "status":
-    case "directory":
-      return value.status !== "active" && value.changed !== null;
-    case "role-guest":
-      return value.role === "guest";
-    case "erase":
-      return value.erased !== null;
-    case "guest-lapse":
-    case "outbox":
-      return (
-        value.role === "guest" &&
-        value.status === "removed" &&
-        value.guestLapsed === 1 &&
-        value.changed !== null
-      );
-  }
+  return grantCleanupCutoffAllowed(
+    { ...value, role: RoleSchema.parse(value.role) },
+    purpose,
+  );
 }
 const userRetirementReference = (r: UserGrantRetirementRoot) => {
   const p = r.incomingProducer;
