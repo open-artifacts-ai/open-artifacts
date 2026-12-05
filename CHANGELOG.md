@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.352.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.1...v0.352.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** ask card after-weigh-in line and own-answer button match the mock ([#3819](https://github.com/open-artifacts-ai/open-artifacts/issues/3819)) ([bcffba2](https://github.com/open-artifacts-ai/open-artifacts/commit/bcffba26981fb6d06d0b95b3086006ad9282dda0))
+* **skill:** tighten terse chat, Open Artifacts page-for-detail, and 140-char background rules ([#3972](https://github.com/open-artifacts-ai/open-artifacts/issues/3972)) ([c004cd7](https://github.com/open-artifacts-ai/open-artifacts/commit/c004cd705a62b288d729183902167e135d72fa13))
+
 ## [0.352.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.0...v0.352.1) (2026-12-05)
 
 
