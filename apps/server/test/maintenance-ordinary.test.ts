@@ -17,6 +17,15 @@ beforeEach(async () => {
   await env.DB.prepare("delete from counters where key like 'email:%'").run();
 });
 
+it("admits the entire retention unit before its unchanged main sweep batches", async () => {
+  const report = await runMaintenance(env, { job: "retention", at });
+  expect(report.complete).toBe(true);
+  expect(report.census.statements).toBe(18);
+  expect(report.census.d1Calls).toBe(9);
+  expect(report.census.rejected).toBe(0);
+  expect(report.held).toBe(0);
+});
+
 it("admits ten canonical reminders and reports actual rather than held SQL", async () => {
   const people: string[] = [];
   for (let i = 0; i < 13; i++) {
