@@ -81,21 +81,24 @@
  		if (!grantData.authCodeWrappedKey) {
  			try {
  				await this.createOAuthHelpers(env).revokeGrant(grantId, userId);
-@@ -3567,8 +3628,12 @@
+@@ -3567,8 +3628,15 @@
  			category: "authorization-code-grant",
  			reason: "scope_not_granted"
  		});
 -		if (this.options.tokenExchangeCallback) {
 +		if (this.options.tokenExchangeCallback || env.OAUTH_KV.oauthWriterLifecycle !== void 0) {
  			const decryptedProps = await decryptProps(encryptionKey, grantData.encryptedProps);
++      const verifiedUserId = decryptedProps.userId;
++      const verifiedIssuedAt = decryptedProps.issuedAt;
++      const verifiedSessionEpoch = decryptedProps.sessionEpoch;
 +      if (env.OAUTH_KV.oauthWriterLifecycle !== void 0) {
-+        const verified = await env.OAUTH_KV.oauthWriterLifecycle.verifyIssuance({userId,grantId,issuedAt:decryptedProps.issuedAt,sessionEpoch:decryptedProps.sessionEpoch,propsUserId:decryptedProps.userId});
++        const verified = await env.OAUTH_KV.oauthWriterLifecycle.verifyIssuance({userId,grantId,issuedAt:verifiedIssuedAt,sessionEpoch:verifiedSessionEpoch,propsUserId:verifiedUserId});
 +        if (!verified) throw new OAuthError("invalid_grant",{description:"Authorization is no longer active"});
 +      }
  			let grantProps = decryptedProps;
  			let accessTokenProps = decryptedProps;
  			const callbackOptions = {
-@@ -3582,7 +3647,7 @@
+@@ -3582,7 +3650,7 @@
  				resource: audience,
  				props: decryptedProps
  			};
@@ -104,12 +107,12 @@
  			if (callbackResult) {
  				if (callbackResult.newProps) {
  					grantProps = callbackResult.newProps;
-@@ -3599,6 +3664,12 @@
+@@ -3599,6 +3667,12 @@
  				}
  				if (callbackResult.accessTokenScope) tokenScopes = this.downscope(callbackResult.accessTokenScope, grantData.scope);
  			}
 +      if (env.OAUTH_KV.oauthWriterLifecycle !== void 0) {
-+        const retainIdentity=(props)=>({...props,userId:decryptedProps.userId,issuedAt:decryptedProps.issuedAt,sessionEpoch:decryptedProps.sessionEpoch});
++        const retainIdentity=(props)=>({...props,userId:verifiedUserId,issuedAt:verifiedIssuedAt,sessionEpoch:verifiedSessionEpoch});
 +        grantProps=retainIdentity(grantProps);
 +        accessTokenProps=retainIdentity(accessTokenProps);
 +      }
@@ -117,7 +120,7 @@
  			const grantResult = await encryptProps(grantProps);
  			grantData.encryptedProps = grantResult.encryptedData;
  			grantEncryptionKey = grantResult.key;
-@@ -3656,6 +3727,8 @@
+@@ -3656,6 +3730,8 @@
  			"Content-Type": "application/json",
  			...NO_CACHE_HEADERS
  		} });
@@ -126,7 +129,7 @@
  	}
  	/**
  	* Handles the refresh token grant type
-@@ -3679,7 +3752,7 @@
+@@ -3679,7 +3755,7 @@
  		const [userId, grantId, _] = tokenParts;
  		const providedTokenHash = await generateTokenId(refreshToken);
  		const grantKey = `grant:${userId}:${grantId}`;
@@ -135,7 +138,7 @@
  		if (!grantData) return this.createErrorResponse("invalid_grant", { description: "Grant not found" }, {
  			category: "refresh-token-grant",
  			reason: "grant_not_found"
-@@ -3694,6 +3767,13 @@
+@@ -3694,6 +3770,13 @@
  			category: "refresh-token-grant",
  			reason: "client_mismatch"
  		});
@@ -149,21 +152,24 @@
  		if (grantData.expiresAt !== void 0) {
  			const now$1 = Math.floor(Date.now() / 1e3);
  			if (grantData.expiresAt - now$1 < KV_MIN_EXPIRATION_TTL_SECONDS) return this.createErrorResponse("invalid_grant", { description: "Refresh token has expired" }, {
-@@ -3720,8 +3800,12 @@
+@@ -3720,8 +3803,15 @@
  			reason: "scope_not_granted"
  		});
  		let grantPropsChanged = false;
 -		if (this.options.tokenExchangeCallback) {
 +		if (this.options.tokenExchangeCallback || env.OAUTH_KV.oauthWriterLifecycle !== void 0) {
  			const decryptedProps = await decryptProps(encryptionKey, grantData.encryptedProps);
++      const verifiedUserId = decryptedProps.userId;
++      const verifiedIssuedAt = decryptedProps.issuedAt;
++      const verifiedSessionEpoch = decryptedProps.sessionEpoch;
 +      if (env.OAUTH_KV.oauthWriterLifecycle !== void 0) {
-+        const verified = await env.OAUTH_KV.oauthWriterLifecycle.verifyIssuance({userId,grantId,issuedAt:decryptedProps.issuedAt,sessionEpoch:decryptedProps.sessionEpoch,propsUserId:decryptedProps.userId});
++        const verified = await env.OAUTH_KV.oauthWriterLifecycle.verifyIssuance({userId,grantId,issuedAt:verifiedIssuedAt,sessionEpoch:verifiedSessionEpoch,propsUserId:verifiedUserId});
 +        if (!verified) throw new OAuthError("invalid_grant",{description:"Authorization is no longer active"});
 +      }
  			let grantProps = decryptedProps;
  			let accessTokenProps = decryptedProps;
  			const callbackOptions = {
-@@ -3735,7 +3819,7 @@
+@@ -3735,7 +3825,7 @@
  				resource: audience,
  				props: decryptedProps
  			};
@@ -172,12 +178,12 @@
  			if (callbackResult) {
  				if (callbackResult.newProps) {
  					grantProps = callbackResult.newProps;
-@@ -3753,6 +3837,12 @@
+@@ -3753,6 +3843,12 @@
  				}
  				if (callbackResult.accessTokenScope) tokenScopes = this.downscope(callbackResult.accessTokenScope, grantData.scope);
  			}
 +      if (env.OAUTH_KV.oauthWriterLifecycle !== void 0) {
-+        const retainIdentity=(props)=>({...props,userId:decryptedProps.userId,issuedAt:decryptedProps.issuedAt,sessionEpoch:decryptedProps.sessionEpoch});
++        const retainIdentity=(props)=>({...props,userId:verifiedUserId,issuedAt:verifiedIssuedAt,sessionEpoch:verifiedSessionEpoch});
 +        grantProps=retainIdentity(grantProps);
 +        accessTokenProps=retainIdentity(accessTokenProps);
 +      }
@@ -185,7 +191,7 @@
  			if (grantPropsChanged) {
  				const grantResult = await encryptProps(grantProps);
  				grantData.encryptedProps = grantResult.encryptedData;
-@@ -3811,7 +3901,7 @@
+@@ -3811,7 +3907,7 @@
  			}
  		};
  		try {
@@ -194,7 +200,7 @@
  		} catch (error) {
  			this.throwRetryableTokenStorageErrorIfKvRateLimited(error);
  			throw error;
-@@ -3828,6 +3918,8 @@
+@@ -3828,6 +3924,8 @@
  			"Content-Type": "application/json",
  			...NO_CACHE_HEADERS
  		} });
@@ -203,7 +209,7 @@
  	}
  	/**
  	* Core token exchange logic (RFC 8693)
-@@ -4272,18 +4364,24 @@
+@@ -4272,18 +4370,24 @@
  		const tokenClientId = tokenData.grant?.clientId;
  		if (tokenClientId !== void 0) {
  			if (tokenClientId !== clientInfo.clientId) return false;
@@ -232,7 +238,7 @@
  	}
  	/**
  	* Revokes a specific access token without affecting the refresh token
-@@ -4294,7 +4392,7 @@
+@@ -4294,7 +4398,7 @@
  	*/
  	async revokeSpecificAccessToken(tokenId, userId, grantId, env) {
  		const tokenKey = `token:${userId}:${grantId}:${tokenId}`;
@@ -241,7 +247,7 @@
  	}
  	/**
  	* Handles the dynamic client registration endpoint (RFC 7591)
-@@ -4372,7 +4470,8 @@
+@@ -4372,7 +4476,8 @@
  		const authMethod = metadata.tokenEndpointAuthMethod;
  		const isPublicClient = authMethod === "none";
  		const clientId = generateRandomString(16);
@@ -251,7 +257,7 @@
  		let hashedSecret;
  		if (!isPublicClient) {
  			clientSecret = generateRandomString(32);
-@@ -4453,6 +4552,8 @@
+@@ -4453,6 +4558,8 @@
  				...NO_CACHE_HEADERS
  			}
  		});
@@ -260,7 +266,7 @@
  	}
  	/**
  	* Handles API requests by validating the access token and calling the API handler
-@@ -4609,7 +4710,7 @@
+@@ -4609,7 +4716,7 @@
  		const minExpiration = now + KV_MIN_EXPIRATION_TTL_SECONDS + KV_EXPIRATION_CLAMP_MARGIN_SECONDS;
  		const kvOptions = grantData.expiresAt !== void 0 ? { expiration: Math.max(grantData.expiresAt, minExpiration) } : {};
  		try {
@@ -269,7 +275,7 @@
  		} catch (error) {
  			this.throwRetryableTokenStorageErrorIfKvRateLimited(error);
  			throw error;
-@@ -4658,13 +4759,13 @@
+@@ -4658,13 +4765,13 @@
  		const ttl = this.options.clientRegistrationTTL;
  		const { registrationExpiresAt: _previous, ...record } = client;
  		if (ttl === void 0) {
@@ -286,7 +292,7 @@
  	}
  	/**
  	* Renew a dynamically registered client whose registration has passed half of
-@@ -4687,8 +4788,11 @@
+@@ -4687,8 +4794,11 @@
  		if (ttl === void 0 || client.registrationExpiresAt === void 0) return;
  		if (client.registrationExpiresAt - now > ttl / 2) return;
  		try {
@@ -299,7 +305,7 @@
  		} catch (error) {
  			console.warn(`Failed to renew client registration ${client.clientId}:`, error);
  		}
-@@ -4697,7 +4801,7 @@
+@@ -4697,7 +4807,7 @@
  		if (isClientIdMetadataDocumentUrl(clientId)) {
  			if (!this.options.clientIdMetadataDocumentEnabled) {
  				const clientKey$1 = `client:${clientId}`;
@@ -308,7 +314,7 @@
  			}
  			if (!this.hasGlobalFetchStrictlyPublic()) throw new Error(`CIMD is enabled but 'global_fetch_strictly_public' compatibility flag is not set.`);
  			try {
-@@ -4708,7 +4812,7 @@
+@@ -4708,7 +4818,7 @@
  			}
  		}
  		const clientKey = `client:${clientId}`;
@@ -317,7 +323,7 @@
  	}
  	/** Resolve a value to the registry's canonical spelling, requiring one value. */
  	/**
-@@ -4899,7 +5003,7 @@
+@@ -4899,7 +5009,7 @@
  			}
  		};
  		try {
@@ -326,7 +332,7 @@
  		} catch (error) {
  			this.throwRetryableTokenStorageErrorIfKvRateLimited(error);
  			throw error;
-@@ -5589,6 +5693,7 @@
+@@ -5589,6 +5699,7 @@
  	* @throws CimdFetchError when the client ID is a CIMD URL whose document cannot be resolved
  	*/
  	async completeAuthorization(options) {
@@ -334,7 +340,7 @@
  		const { clientId, redirectUri } = options.request;
  		if (!clientId || !redirectUri) throw new Error("Client ID and Redirect URI are required in the authorization request.");
  		if (typeof options.userId !== "string" || options.userId.length === 0 || options.userId.includes(":")) throw new TypeError("userId must be a non-empty string without \":\"");
-@@ -5603,12 +5708,55 @@
+@@ -5603,12 +5714,55 @@
  		const effectiveResource = this.provider.resolveAuthorizationRequestResource(options.request.resource);
  		validateAuthorizationPkce(this.provider.serverCapabilities, options.request, clientInfo);
  		let grantsToRevoke = [];
@@ -392,7 +398,7 @@
  		const { encryptedData, key: encryptionKey } = await encryptProps(options.props);
  		const now = Math.floor(Date.now() / 1e3);
  		const authCodeSecret = generateRandomString(32);
-@@ -5631,16 +5779,58 @@
+@@ -5631,16 +5785,58 @@
  			redirectUri: options.request.redirectUri
  		};
  		const grantKey = `grant:${options.userId}:${grantId}`;
@@ -455,7 +461,7 @@
  	/**
  	* IDs of the user's grants that satisfy `matches`, judged from KV key metadata
  	* wherever a grant carries it. Only grants written without metadata, by a version
-@@ -5707,7 +5897,8 @@
+@@ -5707,7 +5903,8 @@
  	*/
  	async createClient(clientInfo) {
  		const clientId = generateRandomString(16);
@@ -465,7 +471,7 @@
  		const tokenEndpointAuthMethod = clientInfo.tokenEndpointAuthMethod || "client_secret_basic";
  		const isPublicClient = tokenEndpointAuthMethod === "none";
  		const newClient = {
-@@ -5742,10 +5933,12 @@
+@@ -5742,10 +5939,12 @@
  			clientSecret = generateRandomString(32);
  			newClient.clientSecret = await hashSecret(clientSecret);
  		}
@@ -479,7 +485,7 @@
  	}
  	/**
  	* Lists all registered OAuth clients with pagination support
-@@ -5776,6 +5969,8 @@
+@@ -5776,6 +5975,8 @@
  	* @returns A Promise resolving to the updated client info, or null if not found
  	*/
  	async updateClient(clientId, updates) {
@@ -488,7 +494,7 @@
  		if (this.provider.options.clientIdMetadataDocumentEnabled && isClientIdMetadataDocumentUrl(clientId)) throw new TypeError("Client ID Metadata Document clients are updated by changing their document");
  		const client = await this.provider.getClient(this.env, clientId);
  		if (!client) return null;
-@@ -5807,11 +6002,13 @@
+@@ -5807,11 +6008,13 @@
  		});
  		if (!isPublicClient && secretToStore) updatedClient.clientSecret = secretToStore;
  		else delete updatedClient.clientSecret;
@@ -503,7 +509,7 @@
  	}
  	/**
  	* Deletes an OAuth client and revokes all associated grants across all users.
-@@ -5819,7 +6016,7 @@
+@@ -5819,7 +6022,7 @@
  	* @returns A Promise resolving when the deletion is confirmed.
  	*/
  	async deleteClient(clientId) {
@@ -512,7 +518,7 @@
  		const grants = this.findGrants(void 0, (grant) => grant.clientId === clientId, DEFAULT_REVOKE_EXISTING_GRANTS_BATCH_SIZE);
  		for await (const found of grants) for (const { userId, grantId } of found) await this.revokeGrant(grantId, userId);
  	}
-@@ -5830,6 +6027,26 @@
+@@ -5830,6 +6033,26 @@
  	* @param options - Optional pagination parameters (limit and cursor)
  	* @returns A Promise resolving to the list result with grant summaries and optional cursor
  	*/
@@ -539,7 +545,7 @@
  	async listUserGrants(userId, options) {
  		const listOptions = { prefix: `grant:${userId}:` };
  		if (options?.limit !== void 0) listOptions.limit = options.limit;
-@@ -5904,7 +6121,52 @@
+@@ -5904,7 +6127,52 @@
  	finishUpstream(request) {
  		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
  	}
@@ -592,7 +598,7 @@
  		const grantKey = `grant:${userId}:${grantId}`;
  		const tokenPrefix = `token:${userId}:${grantId}:`;
  		let cursor;
-@@ -5914,12 +6176,14 @@
+@@ -5914,12 +6182,14 @@
  			if (cursor) listOptions.cursor = cursor;
  			const result = await this.env.OAUTH_KV.list(listOptions);
  			if (result.keys.length > 0) await Promise.all(result.keys.map((key) => {

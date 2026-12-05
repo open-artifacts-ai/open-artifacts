@@ -113,6 +113,174 @@ async function consent() {
   return { e, user, client, approved, proof };
 }
 
+it.each([
+  ["authorization_code", "in-place"],
+  ["authorization_code", "replacement"],
+  ["refresh_token", "in-place"],
+  ["refresh_token", "replacement"],
+] as const)(
+  "keeps verified issuance primitives across %s callback %s props",
+  async (target, mode) => {
+    const f = await consent(),
+      user = await getUserWithEpoch(f.e, f.user.id);
+    if (!user) throw new Error("missing fixture user");
+    const identity = {
+      userId: f.user.id,
+      issuedAt: Date.now(),
+      sessionEpoch: user.sessionEpoch,
+    };
+    const original = await oauthApi(f.e).completeAuthorization({
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Callback Agent" },
+      props: {
+        ...identity,
+        clientName: "Callback Agent",
+        originalCustom: "retained",
+      },
+    });
+    const code = new URL(original.redirectTo).searchParams.get(
+      "code",
+    ) as string;
+    const seen: Record<string, unknown>[] = [];
+    let customized = false;
+    const handler = { fetch: () => new Response(null, { status: 404 }) };
+    const tokens = async (body: Record<string, string>) => {
+      const e = prepareOAuthWriterEnv(f.e),
+        ctx = createExecutionContext();
+      const options = providerOptions(e, handler, handler),
+        canonical = options.tokenExchangeCallback;
+      options.tokenExchangeCallback = async (input) => {
+        await canonical?.(input);
+        const props = input.props as Record<string, unknown>;
+        seen.push(structuredClone(props));
+        if (input.grantType !== target || customized) return;
+        customized = true;
+        // Ordinary supported callback customization, no transport/storage
+        // fault, pause or race. Public props must remain mutable.
+        const next = mode === "in-place" ? props : { ...props };
+        Object.assign(next, {
+          userId: "callback-user",
+          issuedAt: -1,
+          sessionEpoch: -1,
+          clientName: "Customized Agent",
+          customGrant: target,
+        });
+        return {
+          newProps: next,
+          accessTokenProps: { ...next, customToken: target },
+          accessTokenTTL: 120,
+          accessTokenScope: [...input.scope],
+        };
+      };
+      const res = await new OAuthProvider(options).fetch(
+        new Request(`${APP}/oauth/token`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ ...body, client_id: f.client.clientId }),
+        }),
+        e,
+        oauthWriterExecutionContext(e, ctx),
+      );
+      expect(res.status).toBe(200);
+      const result = (await res.json()) as {
+        access_token: string;
+        refresh_token: string;
+        expires_in: number;
+        token_type: string;
+      };
+      expect(result.token_type).toBe("bearer");
+      expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+      await waitOnExecutionContext(ctx);
+      return result;
+    };
+    const readVerified = async (token: string) => {
+      const e = prepareOAuthWriterEnv(f.e),
+        ctx = createExecutionContext();
+      const options = providerOptions(
+        e,
+        {
+          fetch: async (_req, actual, context) => {
+            const c = context as ExecutionContext & {
+              props: typeof identity & Record<string, unknown>;
+              auth: { token: string };
+            };
+            const valid = await checkOAuthWriterAccess(actual, {
+              userId: c.props.userId,
+              grantId: c.auth.token.split(":")[1] ?? null,
+              issuedAt: c.props.issuedAt,
+              sessionEpoch: c.props.sessionEpoch,
+            });
+            return valid === true
+              ? Response.json(c.props)
+              : new Response(null, { status: 401 });
+          },
+        },
+        handler,
+      );
+      const res = await new OAuthProvider(options).fetch(
+        new Request(`${APP}/mcp`, {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        e,
+        oauthWriterExecutionContext(e, ctx),
+      );
+      expect(res.status).toBe(200);
+      const value = await res.json();
+      expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+      await waitOnExecutionContext(ctx);
+      return value;
+    };
+    const first = await tokens({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT,
+      code_verifier: f.proof.verifier,
+    });
+    expect(await readVerified(first.access_token)).toMatchObject({
+      ...identity,
+      originalCustom: "retained",
+      ...(target === "authorization_code"
+        ? {
+            customGrant: target,
+            customToken: target,
+            clientName: "Customized Agent",
+          }
+        : {}),
+    });
+    if (target === "authorization_code") expect(first.expires_in).toBe(120);
+    const second = await tokens({
+      grant_type: "refresh_token",
+      refresh_token: first.refresh_token,
+    });
+    expect(await readVerified(second.access_token)).toMatchObject({
+      ...identity,
+      originalCustom: "retained",
+      customGrant: target,
+      clientName: "Customized Agent",
+      ...(target === "refresh_token" ? { customToken: target } : {}),
+    });
+    if (target === "refresh_token") expect(second.expires_in).toBe(120);
+    const third = await tokens({
+      grant_type: "refresh_token",
+      refresh_token: second.refresh_token,
+    });
+    expect(await readVerified(third.access_token)).toMatchObject({
+      ...identity,
+      originalCustom: "retained",
+      customGrant: target,
+      clientName: "Customized Agent",
+    });
+    expect(seen).toHaveLength(3);
+    for (const props of seen) expect(props).toMatchObject(identity);
+    expect(seen[2]).toMatchObject({
+      customGrant: target,
+      originalCustom: "retained",
+    });
+  },
+);
+
 it("enrolls real code refresh rotation and revoke under one canonical request lifetime", async () => {
   const f = await consent();
   const current = await getUserWithEpoch(f.e, f.user.id);
