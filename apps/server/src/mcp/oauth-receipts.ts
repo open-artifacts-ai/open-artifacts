@@ -270,7 +270,7 @@ export async function claimAuthorizationProducer(
         r.record.clientGeneration,
       ),
       ...[r.userKey, r.clientKey].map((key) =>
-        r.env.DB.prepare(`update settings set value=json_set(value,'$.producer',?) where key=?
+        r.env.DB.prepare(`update settings set value=json_set(value,'$.producer',?) where key=? and changes()=1
           and exists(select 1 from settings where key=? and value=?)`).bind(
           r.record.owner,
           key,
@@ -2378,10 +2378,7 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
                 ? !record.recoveryTag ||
                   record.recoveryTag !==
                     JSON.parse(close.checkpoint ?? "null")?.recoveryTag
-                : value !== close.checkpoint &&
-                  (record.phase !== "committed" ||
-                    JSON.stringify({ ...record, phase: "provider" }) !==
-                      close.checkpoint)
+                : value !== close.checkpoint
             )
               throw unavailable();
             await recoverHandoffRow(e, { key: close.receipt, value }, true);
@@ -2420,28 +2417,7 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
               .bind(close.receipt, ...args)
               .first();
           if (blocker) report.outcome = "pending";
-          else if (record.phase === "committed") {
-            // The original admitted caller may finish its exact atomic
-            // handoff while this close drains. Preserve that committed value
-            // and its proof; do not invent a new root/redirect/nonce for it.
-            await recoverHandoffRow(e, { key: close.receipt, value }, true);
-            const marked = await e.DB.prepare(
-              `update settings set value=? where key=? and value=? and ${CLOSING_TARGETS}`,
-            )
-              .bind(
-                JSON.stringify({
-                  ...close,
-                  phase: "committed",
-                  checkpoint: value,
-                }),
-                row.key,
-                row.value,
-                ...closingArgs(close),
-              )
-              .run();
-            if (marked.meta.changes !== 1) throw unavailable();
-            report.outcome = "committed";
-          } else {
+          else {
             // Positive canonical proof, never a missing grant/token/page.
             const op = record.operation;
             if (
