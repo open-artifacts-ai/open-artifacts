@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.352.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.3...v0.352.4) (2026-12-05)
+
+
+### Bug Fixes
+
+* **server:** cache resolved values instead of Promises across requests ([#3978](https://github.com/open-artifacts-ai/open-artifacts/issues/3978)) ([f7034c8](https://github.com/open-artifacts-ai/open-artifacts/commit/f7034c8ffc7aa7667bf20bfefb4ef0450a83be57))
+
 ## [0.352.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.2...v0.352.3) (2026-12-05)
 
 
