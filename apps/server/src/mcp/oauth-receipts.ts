@@ -8533,6 +8533,8 @@ function parseUserRetireHeader(
         h.member !== null ||
         h.after !== null)) ||
     (h.phase !== "building" && (h.pages < 1 || h.cursor !== null)) ||
+    (h.member !== null &&
+      (typeof h.member !== "object" || Array.isArray(h.member))) ||
     (h.phase === "complete" && (h.completed !== h.count || h.member !== null))
   )
     throw unavailable();
