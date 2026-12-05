@@ -22,7 +22,13 @@ import {
 // These records are not expiring leases: an unknown write retains its owner.
 const receiptBrand: unique symbol = Symbol("authorization receipt");
 export type AuthorizationReceipt = { readonly [receiptBrand]: true };
-type Phase = "admitted" | "provider" | "committed" | "aborted" | "unknown";
+type Phase =
+  | "admitted"
+  | "writing"
+  | "provider"
+  | "committed"
+  | "aborted"
+  | "unknown";
 type RecordValue = {
   v: 1;
   owner: string;
@@ -45,6 +51,7 @@ type Receipt = {
   request: string;
   record: RecordValue;
   value: string;
+  possibleValues: Set<string>;
   busy: boolean;
   uncertain: boolean;
 };
@@ -135,6 +142,7 @@ export async function beginAuthorizationReceipt(
     request: JSON.stringify(approved.request),
     record: JSON.parse(value) as RecordValue,
     value,
+    possibleValues: new Set([value]),
     busy: false,
     uncertain: false,
   });
@@ -148,14 +156,39 @@ async function sameAuthority(r: Receipt) {
 
 async function transition(r: Receipt, record: RecordValue) {
   const value = JSON.stringify(record);
+  r.possibleValues.add(value);
   const result = await r.env.DB.prepare(
-    "update settings set value=? where key=? and value=?",
+    `update settings set value=? where key=? and value=?${record.phase === "writing" ? ` and ${OWNED}` : ""}`,
   )
-    .bind(value, r.key, r.value)
+    .bind(
+      value,
+      r.key,
+      r.value,
+      ...(record.phase === "writing" ? ownedArgs(r) : []),
+    )
     .run();
   if (result.meta.changes !== 1) throw unavailable();
   r.record = record;
   r.value = value;
+  r.possibleValues = new Set([value]);
+}
+
+async function abortNoEffects(r: Receipt) {
+  const record: RecordValue = { ...r.record, phase: "aborted" };
+  const value = JSON.stringify(record);
+  // An uncertain writing-CAS reply may have left either exact owned value.
+  // Both are abortable here only because the enclosing call has settled and
+  // the canonical store started zero mutations. A late CAS still requires
+  // the old value and cannot overwrite this terminal abort.
+  const result = await r.env.DB.prepare(
+    "update settings set value=? where key=? and value in (select value from json_each(?))",
+  )
+    .bind(value, r.key, JSON.stringify([...r.possibleValues]))
+    .run();
+  if (result.meta.changes !== 1) throw unavailable();
+  r.record = record;
+  r.value = value;
+  r.possibleValues = new Set([value]);
 }
 
 async function retainUnknown(r: Receipt) {
@@ -204,6 +237,10 @@ export async function completeAuthorizationWithReceipt(
         !(options.props.issuedAt > user.statusChangedAt))
     )
       throw unavailable();
+    // Any future closer may cancel an admitted/no-effect record by CAS.
+    // Once this CAS wins it must instead drain the writer; no provider
+    // lookup/cache, decrypt or write is started from the admitted phase.
+    await transition(r, { ...r.record, phase: "writing" });
     if (!(await r.api.lookupClient(r.record.clientId))) throw unavailable();
     const result = await r.api.completeAuthorization({
       ...options,
@@ -234,7 +271,7 @@ export async function completeAuthorizationWithReceipt(
       // canonical store has started no mutation. This is a no-effect abort,
       // not an inference from an absent KV read or an expired writer lease.
       try {
-        await transition(r, { ...r.record, phase: "aborted" });
+        await abortNoEffects(r);
       } catch {
         await retainUnknown(r);
       }
@@ -308,6 +345,7 @@ export async function commitAuthorizationReceipt(
     if (result[2]?.meta.changes !== 1) throw unavailable();
     r.record = record;
     r.value = value;
+    r.possibleValues = new Set([value]);
   } catch (error) {
     await retainUnknown(r);
     throw error;

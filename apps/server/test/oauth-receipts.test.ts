@@ -86,7 +86,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(17);
+  expect(budget.census.statements).toBe(18);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
