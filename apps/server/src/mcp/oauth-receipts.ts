@@ -512,9 +512,20 @@ export async function advanceAuthorizationManifest(env: Env) {
         report.outcome = "unknown";
         report.error = error;
       }
-      await e.DB.prepare("update settings set value=? where key=? and value=?")
-        .bind(row.key, MANIFEST_CURSOR, after)
-        .run();
+      try {
+        await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, MANIFEST_CURSOR, after)
+          .run();
+      } catch (checkpointError) {
+        if (report.error !== undefined)
+          throw new AggregateError(
+            [report.error, checkpointError],
+            "authorization_manifest_stage_and_cursor_failed",
+          );
+        throw checkpointError;
+      }
       return finish();
     },
   );
