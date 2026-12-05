@@ -28,6 +28,71 @@ afterEach(() => {
 });
 
 describe("Docs creation rollout versus stored-doc capability", () => {
+  it("an owned reserved ID is still new creation: off preserves it, on creates", async () => {
+    DOC_SWITCH.creation = true;
+    env.FLAG_OVERRIDES = "docs.enabled=false";
+    const reservation = await api(app, R.uploads, owner.cookie, {
+      method: "POST",
+      body: { path: "later.txt", size: 1 },
+    });
+    expect(reservation.status).toBe(201);
+    const { artifactId: id, uploadId } = (await reservation.json()) as {
+      artifactId: string;
+      uploadId: string;
+    };
+    const rows = async () => ({
+      artifact: await env.DB.prepare("select * from artifacts where id = ?")
+        .bind(id)
+        .first(),
+      versions: (
+        await env.DB.prepare("select * from versions where artifact_id = ?")
+          .bind(id)
+          .all()
+      ).results,
+      reservation: await env.DB.prepare(
+        "select * from reserved_artifacts where id = ?",
+      )
+        .bind(id)
+        .first(),
+      upload: await env.DB.prepare("select * from uploads where id = ?")
+        .bind(uploadId)
+        .first(),
+      files: (await env.FILES.list({ prefix: `files/${id}/` })).objects.map(
+        (o) => o.key,
+      ),
+    });
+    const before = await rows();
+    expect(before.artifact).toBeNull();
+    expect(before.versions).toEqual([]);
+    expect(before.reservation).toMatchObject({ user_id: owner.userId });
+    const body = {
+      id,
+      title: "Reserved doc",
+      format: "doc",
+      content: "Ordinary reserved creation.",
+    };
+    const off = await api(app, R.artifacts, owner.cookie, {
+      method: "POST",
+      body,
+    });
+    expect(off.status).toBe(400);
+    expect(((await off.json()) as { error: { code: string } }).error.code).toBe(
+      "docs_unavailable",
+    );
+    expect(await rows()).toEqual(before);
+    env.FLAG_OVERRIDES = "docs.enabled";
+    const on = await api(app, R.artifacts, owner.cookie, {
+      method: "POST",
+      body,
+    });
+    expect(on.status).toBe(201);
+    expect(await on.json()).toMatchObject({ id, version: 1 });
+    const after = await rows();
+    expect(after.artifact).toMatchObject({ doc: 1, owner_id: owner.userId });
+    expect(after.versions).toHaveLength(1);
+    expect(after.reservation).toBeNull();
+  });
+
   it("skill creation copy and cache identity track rollout without removing edit_doc", async () => {
     DOC_SWITCH.creation = true;
     const e = {
