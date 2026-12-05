@@ -141,3 +141,34 @@ it("keeps a dual KV continuation even when D1 tombstones filter the whole page",
     oauthMaintenancePage(e, { kind: "user-grants", userId }, kv.cursor),
   ).rejects.toThrow("stale");
 });
+
+it("refuses a fresh cursorless KV scan when cached-valid markers become writes-off", async () => {
+  const list = vi.fn().mockResolvedValue({ keys: [], list_complete: true });
+  const e = {
+    ...env,
+    OAUTH_STORE: "kv",
+    OAUTH_KV: { list } as unknown as KVNamespace,
+  };
+  const target = { kind: "user-grants" as const, userId: newId() };
+  await oauthMaintenancePage(e, target);
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(KV_WRITES_OFF_KEY, "1000")
+    .run();
+  await expect(oauthMaintenancePage(e, target)).rejects.toThrow("KV is stale");
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a fresh cursorless D1 scan after its required copy markers disappear", async () => {
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(BACKFILLED_KEY, "1")
+    .run();
+  const e = { ...env, OAUTH_STORE: "d1" };
+  const target = { kind: "user-grants" as const, userId: newId() };
+  await oauthMaintenancePage(e, target);
+  await env.DB.prepare("delete from settings where key in (?,?)")
+    .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
+    .run();
+  await expect(oauthMaintenancePage(e, target)).rejects.toThrow(
+    "no complete KV -> D1 copy",
+  );
+});

@@ -196,11 +196,9 @@ export async function oauthMaintenancePage(
     throw new TypeError("invalid OAuth maintenance target");
   const mode = checkedStoreMode(env);
   await checkMarkers(env, mode);
-  const authority = JSON.stringify([
-    mode,
-    rollbackOn(env),
-    await readMarkers(env.DB),
-  ]);
+  const markers = await readMarkers(env.DB);
+  validateMarkers(env, mode, rollbackOn(env), markers);
+  const authority = JSON.stringify([mode, rollbackOn(env), markers]);
   const prefix = `grant:${target.userId}:`;
   let state: OAuthPageCursor = {
     v: 1,
@@ -998,6 +996,25 @@ async function readMarkers(db: D1Database): Promise<Markers> {
 const rollbackOn = (env: Pick<Env, "OAUTH_STORE_ROLLBACK">) =>
   env.OAUTH_STORE_ROLLBACK?.trim() === "1";
 
+/** Pure canonical validity check, also used with a scanner's fresh markers. */
+function validateMarkers(
+  env: Env,
+  mode: OAuthStoreMode,
+  rollback: boolean,
+  m: Markers,
+): void {
+  if (mode !== "d1" && m.off !== null && !rollback)
+    throw new OAuthStoreMarkersError(
+      `OAUTH_STORE=${mode} is refused: this install has served in d1 mode since ${new Date(m.off).toISOString()}, so KV is stale. Set OAUTH_STORE back to d1, or roll back with OAUTH_STORE_ROLLBACK=1 after emptying the OAuth keys from KV (every agent reconnects).`,
+    );
+  // A wrapped d1 store is always truthy; only its raw binding says whether
+  // there are KV values that require a completed copy before first serve.
+  if (mode === "d1" && rawKv(env.OAUTH_KV) && !m.backfilled && m.off === null)
+    throw new OAuthStoreMarkersError(
+      "OAUTH_STORE=d1 is refused: no complete KV -> D1 copy is recorded. Serve with OAUTH_STORE=dual, run the copy to completion, then switch to d1.",
+    );
+}
+
 /**
  * Reads the markers, refuses leaving d1, then writes what `mode` changes:
  * - kv or dual while KV_WRITES_OFF is set: OAuthStoreConfigError (503
@@ -1022,16 +1039,7 @@ async function syncMarkers(
 ): Promise<void> {
   const db = env.DB;
   const m = await readMarkers(db);
-  if (mode !== "d1" && m.off !== null && !rollback)
-    throw new OAuthStoreMarkersError(
-      `OAUTH_STORE=${mode} is refused: this install has served in d1 mode since ${new Date(m.off).toISOString()}, so KV is stale. Set OAUTH_STORE back to d1, or roll back with OAUTH_STORE_ROLLBACK=1 after emptying the OAuth keys from KV (every agent reconnects).`,
-    );
-  // The raw binding: past the provider (oauthEnv) OAUTH_KV is d1's store,
-  // always set, so only the binding under it says KV is bound.
-  if (mode === "d1" && rawKv(env.OAUTH_KV) && !m.backfilled && m.off === null)
-    throw new OAuthStoreMarkersError(
-      "OAUTH_STORE=d1 is refused: no complete KV -> D1 copy is recorded. Serve with OAUTH_STORE=dual, run the copy to completion, then switch to d1.",
-    );
+  validateMarkers(env, mode, rollback, m);
   const writes: D1PreparedStatement[] = [];
   if (mode === "d1") {
     if (m.off === null)
