@@ -1207,5 +1207,5 @@ export async function publishOrdinary(
   mode: PublishMode = "any",
   opts: { noCreator?: boolean } = {},
 ): Promise<PublishResult> {
-  return publishNative(env, user, input, agent, ctx, mode, opts);
+  return await publishNative(env, user, input, agent, ctx, mode, opts);
 }
