@@ -26,6 +26,7 @@ packages/bundle/test/imports.test.ts @oa/provisioning-contract  # forbidden-path
 packages/bundle/test/imports.test.ts @oa/redline  # forbidden-path list it must not import from, not a read (#1056)
 packages/bundle/test/imports.test.ts @oa/scheduler  # forbidden-path list it must not import from, not a read (#1056)
 packages/bundle/test/imports.test.ts @oa/shared  # forbidden-path list it must not import from, not a read (#1056)
+packages/bundle/test/template.test.ts @oa/server  # parses real wrangler configs to test stripJsonc
 packages/bus-cli/src/steps/claude-plugins.ts @oa/claude-code-shortcuts  # a sparse-checkout path in the GitHub repo it clones, not a local read
 packages/bus-ipc/test/copy.test.ts @open-artifacts/bus
 packages/ui/test/brand.test.ts @oa/landing

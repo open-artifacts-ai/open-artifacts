@@ -1,3 +1,28 @@
+function isWhitespace(c: string): boolean {
+  return c === " " || c === "\t" || c === "\r" || c === "\n";
+}
+
+/** Index of the next non-whitespace, non-comment character at or after `i`. */
+function nextNonTrivia(text: string, i: number): number {
+  let k = i;
+  while (k < text.length) {
+    const c = text[k] as string;
+    const n = text[k + 1];
+    if (isWhitespace(c)) {
+      k++;
+    } else if (c === "/" && n === "/") {
+      k += 2;
+      while (k < text.length && text[k] !== "\n") k++;
+    } else if (c === "/" && n === "*") {
+      const end = text.indexOf("*/", k + 2);
+      k = end < 0 ? text.length : end + 2;
+    } else {
+      return k;
+    }
+  }
+  return k;
+}
+
 /** Remove // and /* *\/ comments and trailing commas, leaving strings intact. */
 export function stripJsonc(text: string): string {
   let out = "";
@@ -11,16 +36,21 @@ export function stripJsonc(text: string): string {
       out += text.slice(i, j + 1);
       i = j + 1;
     } else if (c === "/" && n === "/") {
+      i += 2;
       while (i < text.length && text[i] !== "\n") i++;
     } else if (c === "/" && n === "*") {
       const end = text.indexOf("*/", i + 2);
       i = end < 0 ? text.length : end + 2;
+    } else if (c === ",") {
+      const next = text[nextNonTrivia(text, i + 1)];
+      if (next !== "}" && next !== "]") out += c;
+      i++;
     } else {
       out += c;
       i++;
     }
   }
-  return out.replace(/,(\s*[}\]])/g, "$1");
+  return out;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: the template is arbitrary JSON
