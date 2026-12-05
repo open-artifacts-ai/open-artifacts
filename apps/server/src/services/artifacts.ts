@@ -2762,10 +2762,7 @@ export async function patch(
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
   if (typeof p.chatAgent === "string")
-    await later(
-      ctx,
-      deliverUnanswered(env, id, user.id, who),
-    );
+    await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||
