@@ -4146,6 +4146,60 @@ for (const mode of ["d1", "dual"])
         members: 3,
         effects: root.cleanup.effects,
       });
+      let freshGrant: string | undefined;
+      if (mode === "d1") {
+        const aid = await seedUser(
+            `before-gc-admin-${newId()}@example.test`,
+            "admin",
+          ),
+          admin = await getUser(f.e, aid);
+        if (!admin) throw new Error("missing restore admin");
+        const ctx = createExecutionContext();
+        await setUserStatus(
+          f.e,
+          f.user.id,
+          "active",
+          "admin_restore",
+          admin,
+          ctx,
+        );
+        await waitOnExecutionContext(ctx);
+        const reopened = await withMaintenanceBudget(
+          maintenanceBudget(f.e.DB, 30),
+          () => reopenCompletedUserGrantRetirement(f.e, { userId: f.user.id }),
+        );
+        expect(reopened).toMatchObject({
+          admitted: true,
+          value: { outcome: "reopened", operationFailed: false },
+        });
+        const user = await getUserWithEpoch(f.e, f.user.id);
+        if (!user) throw new Error("missing restored member");
+        const receipt = await beginAuthorizationReceipt(
+            f.e,
+            user.user,
+            f.approved,
+          ),
+          issuedAt = Math.max(Date.now(), (user.statusChangedAt ?? 0) + 1);
+        const grant = await completeAuthorizationWithReceipt(receipt, {
+          request: f.approved.request,
+          userId: f.user.id,
+          scope: f.approved.request.scope,
+          metadata: { clientName: "Receipt Agent" },
+          props: { userId: f.user.id, clientName: "Receipt Agent", issuedAt },
+        });
+        await commitAuthorizationReceipt(receipt, {
+          clientName: "Receipt Agent",
+        });
+        freshGrant = grant.grantId;
+        expect((await userEffects(f.e)).outcome).toBe("empty");
+        expect(
+          await checkAuthorizationAccess(f.e, {
+            userId: f.user.id,
+            grantId: grant.grantId,
+            issuedAt,
+          }),
+        ).toBe(true);
+      }
       let collected = false;
       for (let n = 0; n < 64; n++) {
         const step = await userTerminal(f.e, true);
@@ -4158,6 +4212,10 @@ for (const mode of ["d1", "dual"])
         }
       }
       expect(collected).toBe(true);
+      if (freshGrant)
+        expect(
+          await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${freshGrant}`),
+        ).not.toBeNull();
       expect(
         await env.DB.prepare("select value from settings where key=?")
           .bind(`oauth:user-retirement:${owner}`)
