@@ -4123,6 +4123,7 @@ type SDKWriterTarget = {
   grantDigest?: string;
   authProofId?: string;
   requestDigest?: string;
+  registrationDate?: number;
 };
 type SDKWriterRecord = {
   v: 1;
@@ -4143,6 +4144,9 @@ type SDKWriterRecord = {
     | "unknown"
     | "aborted";
   count: number;
+  registrationDay?: string;
+  lifetimeSettled?: true;
+  recovery?: { v: 1; count: number; checked: number; complete?: true };
 };
 type SDKWriter = {
   record: SDKWriterRecord;
@@ -4252,7 +4256,7 @@ function sdkTarget(input: unknown): SDKWriterTarget {
       "authProofId",
     ],
     "grant-revoke": ["kind", "userId", "grantId"],
-    "client-register": ["kind", "clientId"],
+    "client-register": ["kind", "clientId", "registrationDate"],
     "client-create": ["kind", "clientId"],
     "client-update": ["kind", "clientId", "requestDigest"],
     "client-renew": ["kind", "clientId", "clientDigest"],
@@ -4274,6 +4278,12 @@ function sdkTarget(input: unknown): SDKWriterTarget {
     (value.kind === "token-revoke" &&
       (value.clientDigest === undefined || value.authProofId === undefined)) ||
     (value.kind === "client-update" && value.requestDigest === undefined) ||
+    (value.kind === "client-register" &&
+      (!Number.isSafeInteger(value.registrationDate) ||
+        (value.registrationDate as number) < 0 ||
+        !Number.isFinite(
+          new Date((value.registrationDate as number) * 1000).getTime(),
+        ))) ||
     [
       value.clientDigest,
       value.grantDigest,
@@ -4539,8 +4549,8 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         request.env.DB.prepare(`insert into settings(key,value)
           select ?,json_object('v',1,'owner',?,'kind',?,'clientId',?,'clientGeneration',json_extract(value,'$.generation'),
             'authority',?,'digest',?,'phase','admitted','count',0,'userId',?,'grantId',?,
-            'userGeneration',(select json_extract(value,'$.generation') from settings where key=?))
-          from settings where key=? and ${controlShape} on conflict(key) do nothing`).bind(
+            'userGeneration',(select json_extract(value,'$.generation') from settings where key=?),'registrationDay',?)
+          from settings where key=? and ${controlShape} and json_extract(value,'$.phase')='open' on conflict(key) do nothing`).bind(
           key,
           owner,
           target.kind,
@@ -4550,6 +4560,11 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
           target.userId ?? null,
           target.grantId ?? null,
           userKey ?? null,
+          target.registrationDate === undefined
+            ? null
+            : new Date(target.registrationDate * 1000)
+                .toISOString()
+                .slice(0, 10),
           clientKey,
         ),
         request.env.DB.prepare(`update settings set value=json_set(value,'$.phase','writing','$.claim',?) where key=?
@@ -4834,13 +4849,19 @@ export async function trackOAuthWriterRegistration(
   )
     throw unavailable();
   await writerSerial(writer, async () => {
+    const registrationDay = writer.record.registrationDay;
+    if (
+      typeof registrationDay !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(registrationDay)
+    )
+      throw unavailable();
     const guard = sdkWriterGuard(request, writer);
     const proof = `oauth:writer-proof:${writer.record.owner}:registered`;
     const value = JSON.stringify({
       v: 1,
       owner: writer.record.owner,
       clientId,
-      day,
+      day: registrationDay,
       kind: "registered",
     });
     const result = await request.env.DB.batch([
@@ -4849,11 +4870,11 @@ export async function trackOAuthWriterRegistration(
       ).bind(proof, value, writer.key, writer.value, ...guard.args),
       request.env.DB.prepare(`insert into counters(key,n,day) select 'oauth_register',1,? where changes()=1
         on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 else 1 end,day=excluded.day`).bind(
-        day,
+        registrationDay,
       ),
       request.env.DB.prepare(
         `insert into counters(key,n,day) select ?,0,? where exists(select 1 from settings where key=? and value=?) on conflict(key) do nothing`,
-      ).bind(`client:${clientId}`, day, proof, value),
+      ).bind(`client:${clientId}`, registrationDay, proof, value),
     ]);
     if (result[0]?.meta.changes !== 1) {
       // Repeating a positively recorded tracking batch is safe. A missing
@@ -4934,6 +4955,7 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
           !drained.uncertain;
         const next = {
           ...writer.record,
+          lifetimeSettled: true as const,
           phase:
             request.failed || writer.failed
               ? liveNoEffects
@@ -4999,6 +5021,287 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
       : { complete: true as const };
 }
 
+/** One positive-evidence SDK reconciliation stage; never re-enters the SDK. */
+export async function recoverSettledOAuthWriter(env: Env) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  return maintenanceUnit(env, 47, async (reserved) => {
+    const e = oauthEnv(reserved);
+    const authority = (await oauthStoreAuthority(e)).authority;
+    const cursor = "oauth:receipt-maintenance:writer-recovery-cursor";
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (after === null || (after && !after.startsWith("oauth:writer:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(`select key,value from settings where key>? and key>='oauth:writer:' and key<'oauth:writer;'
+      and case when json_valid(value) then json_extract(value,'$.phase') in ('unknown','writing') else 1 end order by key limit 1`)
+        .bind(from)
+        .first<ReceiptRow>();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    const report: {
+      complete: false;
+      outcome: string;
+      owner?: string;
+      checkpointed: boolean;
+      error?: unknown;
+    } = { complete: false, outcome: "empty", checkpointed: true };
+    if (row)
+      try {
+        const root = JSON.parse(row.value) as SDKWriterRecord;
+        if (
+          root.v !== 1 ||
+          !canonicalId(root.owner) ||
+          row.key !== sdkWriterKey(root.owner) ||
+          root.authority !== authority ||
+          !canonicalId(root.clientGeneration) ||
+          typeof root.clientId !== "string" ||
+          !root.clientId ||
+          (root.userId !== undefined &&
+            (!canonicalId(root.userId) || !canonicalId(root.userGeneration))) ||
+          !Number.isSafeInteger(root.count) ||
+          root.count < 0 ||
+          !["unknown", "writing"].includes(root.phase)
+        )
+          throw unavailable();
+        report.owner = root.owner;
+        if (root.lifetimeSettled !== true)
+          report.outcome = "pending-original-lifetime";
+        else {
+          const targets = writerTargets(root),
+            encodedTargets = JSON.stringify(targets);
+          const controls = (
+            await e.DB.prepare(
+              "select key,value from settings where key in (select json_extract(value,'$.key') from json_each(?))",
+            )
+              .bind(encodedTargets)
+              .all<ReceiptRow>()
+          ).results;
+          const snapshots = targets.map((t) => {
+            const c = controls.find((v) => v.key === t.key);
+            if (!c) throw unavailable();
+            const v = JSON.parse(c.value);
+            if (
+              v.v !== 1 ||
+              v.generation !== t.generation ||
+              v.producer !== root.owner ||
+              v.producerKind !== "writer" ||
+              !["open", "closing"].includes(v.phase) ||
+              (v.phase === "closing" &&
+                (!canonicalId(v.closer) ||
+                  !["retirement", "replacement", "sdk-recovery"].includes(
+                    v.closingPurpose,
+                  )))
+            )
+              throw unavailable();
+            return { ...c, parsed: v };
+          });
+          const refKey = `oauth:writer-ref:${root.owner}:recovery`,
+            refValue = JSON.stringify({
+              v: 1,
+              owner: root.owner,
+              kind: "recovery",
+            });
+          const guard = snapshots
+            .map(() => "exists(select 1 from settings where key=? and value=?)")
+            .join(" and ");
+          const args = snapshots.flatMap((s) => [s.key, s.value]);
+          const rootGuard = `exists(select 1 from settings where key=? and value=?) and ${guard}`;
+          const rootArgs = [row.key, row.value, ...args];
+          if (!root.recovery) {
+            const next = JSON.stringify({
+              ...root,
+              recovery: { v: 1, count: root.count, checked: 0 },
+            });
+            const out = await e.DB.batch([
+              e.DB.prepare(
+                `update settings set value=? where key=? and value=? and ${guard}`,
+              ).bind(next, row.key, row.value, ...args),
+              e.DB.prepare(
+                "insert into settings(key,value) select ?,? where changes()=1 on conflict(key) do nothing",
+              ).bind(refKey, refValue),
+              e.DB.prepare(
+                `update settings set value=case when json_extract(value,'$.phase')='open' then json_set(value,'$.phase','closing','$.closingPurpose','sdk-recovery','$.closer',?) else value end where key in (select json_extract(value,'$.key') from json_each(?)) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)`,
+              ).bind(
+                root.owner,
+                encodedTargets,
+                row.key,
+                next,
+                refKey,
+                refValue,
+              ),
+            ]);
+            if (
+              out[0]?.meta.changes !== 1 ||
+              out[1]?.meta.changes !== 1 ||
+              out[2]?.meta.changes !== targets.length
+            )
+              throw unavailable();
+            report.outcome = "closed-owned-generation";
+          } else {
+            const p = root.recovery;
+            if (
+              p.v !== 1 ||
+              p.count !== root.count ||
+              !Number.isSafeInteger(p.checked) ||
+              p.checked < 0 ||
+              p.checked > p.count ||
+              p.complete !== undefined ||
+              snapshots.some((s) => s.parsed.phase !== "closing")
+            )
+              throw unavailable();
+            const proofGuard = `${rootGuard} and exists(select 1 from settings where key=? and value=?)`,
+              proofArgs = [...rootArgs, refKey, refValue];
+            if (p.checked < p.count) {
+              const key = sdkEffectKey(root.owner, p.checked),
+                value = await e.DB.prepare(
+                  "select value from settings where key=?",
+                )
+                  .bind(key)
+                  .first<string>("value");
+              if (!value) throw unavailable();
+              const effect = JSON.parse(value);
+              assertOAuthWriterMutation(effect.target);
+              if (
+                effect.v !== 1 ||
+                effect.owner !== root.owner ||
+                effect.authority !== root.authority ||
+                effect.clientGeneration !== root.clientGeneration ||
+                effect.userGeneration !== root.userGeneration ||
+                effect.index !== p.checked ||
+                (effect.target.clientId !== undefined &&
+                  effect.target.clientId !== root.clientId) ||
+                (effect.target.userId !== undefined &&
+                  effect.target.userId !== root.userId) ||
+                (root.kind === "client-register" &&
+                  (effect.target.kind !== "client-put" || p.count !== 1))
+              )
+                throw unavailable();
+              if (
+                effect.phase !== "definite" ||
+                effect.outcome?.method !== "settled" ||
+                effect.outcome?.authoritative !== "applied"
+              )
+                report.outcome = "pending-positive-effect";
+              else {
+                const result = await e.DB.prepare(
+                  `update settings set value=? where key=? and value=? and ${proofGuard} and exists(select 1 from settings where key=? and value=?)`,
+                )
+                  .bind(
+                    JSON.stringify({
+                      ...root,
+                      recovery: { ...p, checked: p.checked + 1 },
+                    }),
+                    row.key,
+                    row.value,
+                    ...proofArgs,
+                    key,
+                    value,
+                  )
+                  .run();
+                if (result.meta.changes !== 1) throw unavailable();
+                report.outcome = "effect-proven";
+              }
+            } else {
+              const proof = `oauth:writer-proof:${root.owner}:registered`;
+              const registration = root.kind === "client-register";
+              if (
+                registration &&
+                (typeof root.registrationDay !== "string" ||
+                  !/^\d{4}-\d{2}-\d{2}$/.test(root.registrationDay) ||
+                  root.count !== 1)
+              )
+                throw unavailable();
+              const registered = JSON.stringify({
+                v: 1,
+                owner: root.owner,
+                clientId: root.clientId,
+                day: root.registrationDay,
+                kind: "registered",
+              });
+              const statements = [];
+              if (registration)
+                statements.push(
+                  e.DB.prepare(
+                    `insert into settings(key,value) select ?,? where ${proofGuard} on conflict(key) do nothing`,
+                  ).bind(proof, registered, ...proofArgs),
+                  e.DB.prepare(
+                    "insert into counters(key,n,day) select 'oauth_register',1,? where changes()=1 on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 when counters.day<excluded.day then 1 else counters.n end,day=max(counters.day,excluded.day)",
+                  ).bind(root.registrationDay),
+                  e.DB.prepare(
+                    `insert into counters(key,n,day) select ?,0,? where exists(select 1 from settings where key=? and value=?) on conflict(key) do nothing`,
+                  ).bind(
+                    `client:${root.clientId}`,
+                    root.registrationDay,
+                    proof,
+                    registered,
+                  ),
+                );
+              const next = JSON.stringify({
+                ...root,
+                phase: "interrupted",
+                recovery: { ...p, complete: true },
+              });
+              statements.push(
+                e.DB.prepare(
+                  `update settings set value=? where key=? and value=? and ${proofGuard}${registration ? " and exists(select 1 from settings where key=? and value=?)" : ""}`,
+                ).bind(
+                  next,
+                  row.key,
+                  row.value,
+                  ...proofArgs,
+                  ...(registration ? [proof, registered] : []),
+                ),
+                e.DB.prepare(
+                  `update settings set value=case when json_extract(value,'$.closingPurpose')='sdk-recovery' and json_extract(value,'$.closer')=? then json_remove(json_set(value,'$.phase','open'),'$.producer','$.producerKind','$.closer','$.closingPurpose') else json_remove(value,'$.producer','$.producerKind') end where key in (select json_extract(value,'$.key') from json_each(?)) and json_extract(value,'$.producer')=? and exists(select 1 from settings where key=? and value=?)`,
+                ).bind(root.owner, encodedTargets, root.owner, row.key, next),
+                e.DB.prepare(
+                  "delete from settings where key in (?,?) and exists(select 1 from settings where key=? and value=?)",
+                ).bind(
+                  refKey,
+                  `oauth:writer-ref:${root.owner}:request`,
+                  row.key,
+                  next,
+                ),
+              );
+              const out = await e.DB.batch(statements),
+                offset = registration ? 3 : 0;
+              if (
+                out[offset]?.meta.changes !== 1 ||
+                out[offset + 1]?.meta.changes !== targets.length
+              )
+                throw unavailable();
+              report.outcome = "positive-owned-interrupted";
+            }
+          }
+        }
+      } catch (error) {
+        report.outcome = "pending-error";
+        report.error = error;
+      }
+    if (row)
+      try {
+        const result = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, cursor, after)
+          .run();
+        report.checkpointed = result.meta.changes === 1;
+      } catch (error) {
+        throw Object.assign(
+          new AggregateError(
+            report.error === undefined ? [error] : [report.error, error],
+            "oauth_writer_recovery_and_cursor_failed",
+          ),
+          { progress: report },
+        );
+      }
+    return report;
+  });
+}
+
 // Fixed client-retirement continuation. There is no caller-selected target,
 // raw SQL/DB callback, minting, transport or generic replay surface here.
 type RetireMember = { userId: string; grantId: string };
@@ -5017,7 +5320,7 @@ type RetireHeader = {
   generation: string;
   authority: string;
   day: string;
-  phase: "building" | "sealed" | "executing" | "retired";
+  phase: "building" | "manifest-ready" | "executing" | "retired";
   pages: number;
   count: number;
   digest: string;
@@ -5123,7 +5426,7 @@ function parseRetireHeader(
     h.generation !== root.generation ||
     h.authority !== root.authority ||
     h.day !== root.day ||
-    !["building", "sealed", "executing", "retired"].includes(h.phase) ||
+    !["building", "manifest-ready", "executing", "retired"].includes(h.phase) ||
     ![h.pages, h.count, h.completed].every(
       (n) => Number.isSafeInteger(n) && n >= 0,
     ) ||
@@ -5290,53 +5593,86 @@ export async function advanceClientRetirementEffects(env: Env) {
           report.outcome = "pending-eligibility";
         else if (!header) {
           if (row.reference !== null || row.seal !== null) throw unavailable();
-          const h: RetireHeader = {
-            v: 1,
-            owner: root.owner,
-            clientId: root.clientId,
-            generation: root.generation,
-            authority: root.authority,
-            day: root.day,
-            phase: "building",
-            pages: 0,
-            count: 0,
-            digest: await digestText(
-              JSON.stringify([
-                "oa.client-retire.v1",
-                root.owner,
-                root.clientId,
-                root.generation,
-                root.authority,
+          const queued = await e.DB.prepare(
+            `select key,value from settings where key>='oauth:writer:' and key<'oauth:writer;' and case when json_valid(value) then json_extract(value,'$.v')=1 and json_extract(value,'$.clientId')=? and json_extract(value,'$.clientGeneration')=? and json_extract(value,'$.authority')=? and json_extract(value,'$.phase')='admitted' and json_extract(value,'$.count')=0 else 0 end order by key limit 1`,
+          )
+            .bind(root.clientId, root.generation, root.authority)
+            .first<ReceiptRow>();
+          if (queued) {
+            const ticket = JSON.parse(queued.value) as SDKWriterRecord;
+            if (
+              !canonicalId(ticket.owner) ||
+              queued.key !== sdkWriterKey(ticket.owner)
+            )
+              throw unavailable();
+            const out = await e.DB.prepare(
+              `update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key=? and json_extract(value,'$.producer')=?)`,
+            )
+              .bind(
+                JSON.stringify({ ...ticket, phase: "aborted" }),
+                queued.key,
+                queued.value,
+                row.key,
+                row.value,
+                controlKey("client", root.clientId),
+                row.control,
+                `oauth:writer-effect:${ticket.owner}:`,
+                `oauth:writer-effect:${ticket.owner};`,
+                controlKey("client", root.clientId),
+                ticket.owner,
+              )
+              .run();
+            if (out.meta.changes !== 1) throw unavailable();
+            report.outcome = "queued-ticket-cancelled";
+          } else {
+            const h: RetireHeader = {
+              v: 1,
+              owner: root.owner,
+              clientId: root.clientId,
+              generation: root.generation,
+              authority: root.authority,
+              day: root.day,
+              phase: "building",
+              pages: 0,
+              count: 0,
+              digest: await digestText(
+                JSON.stringify([
+                  "oa.client-retire.v1",
+                  root.owner,
+                  root.clientId,
+                  root.generation,
+                  root.authority,
+                  root.day,
+                ]),
+              ),
+              cursor: null,
+              completed: 0,
+              after: null,
+              member: null,
+              attempt: null,
+            };
+            const value = JSON.stringify(h),
+              ref = retireReference(root.owner);
+            const result = await e.DB.batch([
+              e.DB.prepare(
+                `insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from counters where key=? and n=0 and day=?)`,
+              ).bind(
+                retireHeaderKey(root.owner),
+                value,
+                row.key,
+                row.value,
+                controlKey("client", root.clientId),
+                row.control,
+                `client:${root.clientId}`,
                 root.day,
-              ]),
-            ),
-            cursor: null,
-            completed: 0,
-            after: null,
-            member: null,
-            attempt: null,
-          };
-          const value = JSON.stringify(h),
-            ref = retireReference(root.owner);
-          const result = await e.DB.batch([
-            e.DB.prepare(
-              `insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from counters where key=? and n=0 and day=?)`,
-            ).bind(
-              retireHeaderKey(root.owner),
-              value,
-              row.key,
-              row.value,
-              controlKey("client", root.clientId),
-              row.control,
-              `client:${root.clientId}`,
-              root.day,
-            ),
-            e.DB.prepare(
-              "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
-            ).bind(ref.key, ref.value, retireHeaderKey(root.owner), value),
-          ]);
-          if (result.some((v) => v.meta.changes !== 1)) throw unavailable();
-          report.outcome = "manifest-initialized";
+              ),
+              e.DB.prepare(
+                "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
+              ).bind(ref.key, ref.value, retireHeaderKey(root.owner), value),
+            ]);
+            if (result.some((v) => v.meta.changes !== 1)) throw unavailable();
+            report.outcome = "manifest-initialized";
+          }
         } else {
           if (row.reference !== retireReference(root.owner).value)
             throw unavailable();
@@ -5396,7 +5732,7 @@ async function advanceClientRetirementFrame(f: RetireFrame): Promise<string> {
   if (h.phase === "building") {
     if (h.member || h.completed !== 0 || h.after !== null) throw unavailable();
     if (h.pages > 0 && h.cursor === null) {
-      const next = { ...h, phase: "sealed" as const },
+      const next = { ...h, phase: "manifest-ready" as const },
         value = JSON.stringify(next),
         seal = retireSeal(next);
       const out = await f.env.DB.batch([
@@ -5510,7 +5846,11 @@ async function advanceClientRetirementFrame(f: RetireFrame): Promise<string> {
       // Scan is read-only. Fence its late pending CAS with a unique attempt;
       // pending/executing KV outcomes are NEVER cancelled this way.
       if (effect.phase === "scan" && effect.kind === "replacement-token-page") {
-        const next = JSON.stringify({ ...h, phase: "sealed", attempt: null });
+        const next = JSON.stringify({
+          ...h,
+          phase: "manifest-ready",
+          attempt: null,
+        });
         const out = await f.env.DB.batch([
           f.env.DB.prepare(
             `update settings set value=? where key=? and value=? and ${guard.sql} and exists(select 1 from settings where key=? and value=?)`,
@@ -5532,7 +5872,7 @@ async function advanceClientRetirementFrame(f: RetireFrame): Promise<string> {
     }
     return "pending-effect";
   }
-  if (h.phase !== "sealed") throw unavailable();
+  if (h.phase !== "manifest-ready") throw unavailable();
   if (!h.member) {
     const prefix = retireMemberPrefix(h.owner);
     const row = await f.env.DB.prepare(
@@ -5677,7 +6017,7 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
         v.index,
       );
   if (!f.effect) {
-    if (f.header.phase !== "sealed" || v.phase === "definite")
+    if (f.header.phase !== "manifest-ready" || v.phase === "definite")
       throw unavailable();
     const attempt = newId(),
       next = { ...f.header, phase: "executing" as const, attempt },
@@ -5782,7 +6122,7 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
     ? { ...f.header, phase: "retired", attempt: null }
     : {
         ...f.header,
-        phase: "sealed",
+        phase: "manifest-ready",
         attempt: null,
         member:
           v.kind === "replacement-token-page"

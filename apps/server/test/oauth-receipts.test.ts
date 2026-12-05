@@ -34,6 +34,7 @@ import {
   producePreparedAuthorization,
   reconcileAuthorizationProducer,
   recoverAuthorizationHandoff,
+  recoverSettledOAuthWriter,
   resumeQueuedAuthorizationReceipt,
   retainAuthorizationHandoff,
   runAuthorizationMaintenanceStage,
@@ -604,6 +605,100 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
       "select count(*) as n from settings where key like 'oauth:control:%' and json_type(value,'$.producer') is not null",
     ).first("n"),
   ).toBe(0);
+});
+
+it("recovers a settled DCR handoff from its exact positive effect without reminting", async () => {
+  const f = await consent(),
+    e = prepareOAuthWriterEnv(f.e),
+    ctx = createExecutionContext();
+  const response = await oauthProvider(e, {
+    fetch: () => new Response(null, { status: 404 }),
+  }).fetch(
+    new Request(`${APP}/oauth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Recover original DCR",
+        redirect_uris: [REDIRECT],
+        token_endpoint_auth_method: "none",
+      }),
+    }),
+    e,
+    oauthWriterExecutionContext(e, ctx),
+  );
+  expect(response.status).toBe(201);
+  const client = (await response.json()) as { client_id: string };
+  const read = () =>
+    env.DB.prepare(
+      "select value from settings where key like 'oauth:writer:%' and json_extract(value,'$.clientId')=?",
+    )
+      .bind(client.client_id)
+      .first<string>("value");
+  const initial = JSON.parse((await read()) as string);
+  const stored = await oauthApi(e).lookupClient(client.client_id);
+  const stages: string[] = [];
+  const frame = async () => {
+    const budget = maintenanceBudget(f.e.DB, 47),
+      result = await withMaintenanceBudget(budget, () =>
+        recoverSettledOAuthWriter(f.e),
+      );
+    expect(result.admitted).toBe(true);
+    if (!result.admitted)
+      throw new Error("ordinary recovery admission refused");
+    expect(result.value.error).toBeUndefined();
+    stages.push(result.value.outcome);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    expect(budget.census.statements).toBeLessThanOrEqual(47);
+    return result.value;
+  };
+  // A provider return is not the original full-lifetime witness.
+  expect((await frame()).outcome).toBe("pending-original-lifetime");
+  expect(await read()).toBe(JSON.stringify(initial));
+  // The original finisher detects the still-missing OA tracking handoff.
+  // No transport rejection, paused storage, clock jump or parallel worker.
+  expect(await finishOAuthWriterRequest(e)).toMatchObject({ complete: false });
+  await waitOnExecutionContext(ctx);
+  expect(JSON.parse((await read()) as string)).toMatchObject({
+    phase: "unknown",
+    lifetimeSettled: true,
+    count: 1,
+  });
+  expect((await frame()).outcome).toBe("closed-owned-generation");
+  expect((await frame()).outcome).toBe("effect-proven");
+  expect((await frame()).outcome).toBe("positive-owned-interrupted");
+  const terminal = JSON.parse((await read()) as string);
+  expect(terminal).toMatchObject({
+    phase: "interrupted",
+    recovery: { count: 1, checked: 1, complete: true },
+    clientGeneration: initial.clientGeneration,
+  });
+  expect(await oauthApi(f.e).lookupClient(client.client_id)).toEqual(stored);
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:writer-proof:${initial.owner}:registered`)
+      .first<string>("value"),
+  ).toBe(
+    JSON.stringify({
+      v: 1,
+      owner: initial.owner,
+      clientId: client.client_id,
+      day: initial.registrationDay,
+      kind: "registered",
+    }),
+  );
+  expect(
+    await env.DB.prepare("select count(*) as n from settings where key like ?")
+      .bind(`oauth:writer-ref:${initial.owner}:%`)
+      .first("n"),
+  ).toBe(0);
+  expect(
+    JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:control:client:${client.client_id}`)
+        .first<string>("value")) as string,
+    ),
+  ).toMatchObject({ phase: "open", generation: initial.clientGeneration });
 });
 
 it("keeps DCR owned through original daily tracking and postresponse tasks", async () => {
