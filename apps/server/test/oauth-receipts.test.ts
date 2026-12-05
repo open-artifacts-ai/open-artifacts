@@ -138,7 +138,11 @@ it("re-reads canonical user policy after admission and retains the rejected work
       userId: f.user.id,
       scope: f.approved.request.scope,
       metadata: { clientName: "Receipt Agent" },
-      props: { userId: f.user.id },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
     }),
   ).rejects.toThrow("Try connecting");
   const record = await env.DB.prepare(

@@ -34,6 +34,7 @@ type RecordValue = {
   authority: string;
   auditId: string;
   grantId?: string;
+  clientName?: string;
 };
 type Receipt = {
   env: OAuthEnv;
@@ -67,6 +68,21 @@ const ADMIT = `insert into settings(key,value)
    and json_extract(u.value,'$.phase')='open'
    and json_extract(c.value,'$.phase')='open'
  returning value`;
+const OWNED = `exists (select 1 from settings where key=? and value=?)
+  and exists (select 1 from settings where key=?
+    and json_extract(value,'$.generation')=?
+    and json_extract(value,'$.phase') in ('open','closing'))
+  and exists (select 1 from settings where key=?
+    and json_extract(value,'$.generation')=?
+    and json_extract(value,'$.phase') in ('open','closing'))`;
+const ownedArgs = (r: Receipt) => [
+  r.key,
+  r.value,
+  r.userKey,
+  r.record.userGeneration,
+  r.clientKey,
+  r.record.clientGeneration,
+];
 
 function owned(receipt: AuthorizationReceipt): Receipt {
   const current = receipts.get(receipt);
@@ -162,16 +178,32 @@ export async function completeAuthorizationWithReceipt(
     r.record.phase !== "admitted" ||
     options.userId !== r.record.userId ||
     JSON.stringify(options.request) !== r.request ||
-    JSON.stringify(options.scope) !== JSON.stringify(options.request.scope)
+    JSON.stringify(options.scope) !== JSON.stringify(options.request.scope) ||
+    options.props?.userId !== r.record.userId ||
+    typeof options.props?.clientName !== "string" ||
+    !Number.isSafeInteger(options.props?.issuedAt) ||
+    options.revokeExistingGrants === false
   )
     throw unavailable();
   r.busy = true;
   try {
     await sameAuthority(r);
+    if (
+      !(await r.env.DB.prepare(`select 1 as allowed where ${OWNED}`)
+        .bind(...ownedArgs(r))
+        .first())
+    )
+      throw unavailable();
     // Discovery is not permission. Re-read complete current policy and client
     // after admission; do not substitute a role/status-only SQL predicate.
     const user = await getUserWithEpoch(r.env, r.record.userId);
-    if (!user || !canConnect(user.user)) throw unavailable();
+    if (
+      !user ||
+      !canConnect(user.user) ||
+      (user.statusChangedAt !== null &&
+        !(options.props.issuedAt > user.statusChangedAt))
+    )
+      throw unavailable();
     if (!(await r.api.lookupClient(r.record.clientId))) throw unavailable();
     const result = await r.api.completeAuthorization({
       ...options,
@@ -188,7 +220,12 @@ export async function completeAuthorizationWithReceipt(
     const { uncertain } = await drainOAuthEffects(r.env);
     if (uncertain) throw unavailable();
     const grantId = parts[1] as string;
-    await transition(r, { ...r.record, phase: "provider", grantId });
+    await transition(r, {
+      ...r.record,
+      phase: "provider",
+      grantId,
+      clientName: auditText(options.props.clientName),
+    });
     return { redirectTo: result.redirectTo, grantId };
   } catch (error) {
     await drainOAuthEffects(r.env);
@@ -208,33 +245,24 @@ export async function commitAuthorizationReceipt(
 ): Promise<void> {
   const r = owned(receipt);
   if (r.record.phase === "committed") return;
-  if (r.record.phase !== "provider" || !r.record.grantId) throw unavailable();
+  if (
+    r.record.phase !== "provider" ||
+    !r.record.grantId ||
+    r.record.clientName !== auditText(context.clientName)
+  )
+    throw unavailable();
   r.busy = true;
   try {
     await sameAuthority(r);
     const effects = await drainOAuthEffects(r.env);
     if (effects.uncertain) throw unavailable();
-    const guard = `exists (select 1 from settings where key=? and value=?)
-      and exists (select 1 from settings where key=?
-        and json_extract(value,'$.generation')=?
-        and json_extract(value,'$.phase') in ('open','closing'))
-      and exists (select 1 from settings where key=?
-        and json_extract(value,'$.generation')=?
-        and json_extract(value,'$.phase') in ('open','closing'))`;
-    const args = [
-      r.key,
-      r.value,
-      r.userKey,
-      r.record.userGeneration,
-      r.clientKey,
-      r.record.clientGeneration,
-    ];
+    const args = ownedArgs(r);
     const record: RecordValue = { ...r.record, phase: "committed" };
     const value = JSON.stringify(record);
     const result = await r.env.DB.batch([
       r.env.DB.prepare(
-        `insert into counters(key,n,day) select ?,1,? where ${guard}
-         on conflict(key) do update set n=1 where ${guard}`,
+        `insert into counters(key,n,day) select ?,1,? where ${OWNED}
+         on conflict(key) do update set n=1 where ${OWNED}`,
       ).bind(
         `client:${r.record.clientId}`,
         new Date().toISOString().slice(0, 10),
@@ -252,11 +280,11 @@ export async function commitAuthorizationReceipt(
             clientId: r.record.clientId,
             clientName: auditText(context.clientName),
           },
-          when: { sql: guard, args },
+          when: { sql: OWNED, args },
         },
       ),
       r.env.DB.prepare(
-        `update settings set value=? where key=? and value=? and ${guard}
+        `update settings set value=? where key=? and value=? and ${OWNED}
          and exists(select 1 from counters where key=? and n=1)
          and exists(select 1 from audit_events where id=?)`,
       ).bind(
