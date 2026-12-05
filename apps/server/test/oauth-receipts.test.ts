@@ -4035,6 +4035,47 @@ for (const mode of ["d1", "dual"])
       expect((await userDrain(f.e)).outcome).toBe("producer-drained");
       expect((await userDrain(f.e)).outcome).toBe("writers-drained");
       const owner = admission.owner;
+      if (mode === "d1") {
+        // Sequential ordinary restore while the old retirement is still closed:
+        // it must not admit a fresh old-generation SDK ticket or receipt.
+        const aid = await seedUser(
+            `closed-admission-admin-${newId()}@example.test`,
+            "admin",
+          ),
+          admin = await getUser(f.e, aid);
+        if (!admin) throw new Error("missing restore admin");
+        const ctx = createExecutionContext();
+        await setUserStatus(
+          f.e,
+          f.user.id,
+          "active",
+          "admin_restore",
+          admin,
+          ctx,
+        );
+        await waitOnExecutionContext(ctx);
+        const closed = prepareOAuthWriterEnv(f.e);
+        await expect(
+          oauthApi(closed).revokeGrant(ids[0], f.user.id),
+        ).rejects.toThrow();
+        expect(await finishOAuthWriterRequest(closed)).toMatchObject({
+          complete: false,
+        });
+        expect(
+          (
+            await env.DB.prepare(
+              "select key from settings where key>='oauth:writer:' and key<'oauth:writer;' and json_extract(value,'$.userId')=?",
+            )
+              .bind(f.user.id)
+              .all()
+          ).results,
+        ).toEqual([]);
+        const restored = await getUser(f.e, f.user.id);
+        if (!restored) throw new Error("missing restored member");
+        await expect(
+          beginAuthorizationReceipt(f.e, restored, f.approved),
+        ).rejects.toThrow();
+      }
       const histogram: Record<string, number[]> = {};
       let complete = false,
         sawContinuation = false,

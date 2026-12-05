@@ -4689,7 +4689,9 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
           select ?,json_object('v',1,'owner',?,'kind',?,'clientId',?,'clientGeneration',json_extract(value,'$.generation'),
             'authority',?,'digest',?,'phase','admitted','count',0,'userId',?,'grantId',?,
             'userGeneration',(select json_extract(value,'$.generation') from settings where key=?),'registrationDay',?)
-          from settings where key=? and ${controlShape} and json_extract(value,'$.phase')='open' on conflict(key) do nothing`).bind(
+          from settings where key=? and ${controlShape} and json_extract(value,'$.phase')='open'
+          ${userKey ? "and exists(select 1 from settings u where u.key=? and json_valid(u.value) and json_extract(u.value,'$.v')=1 and (json_extract(u.value,'$.phase')='open' or (json_extract(u.value,'$.phase')='closing' and json_extract(u.value,'$.closingPurpose')='replacement')))" : ""}
+          on conflict(key) do nothing`).bind(
           key,
           owner,
           target.kind,
@@ -4705,6 +4707,7 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
                 .toISOString()
                 .slice(0, 10),
           clientKey,
+          ...(userKey ? [userKey] : []),
         ),
         request.env.DB.prepare(`update settings set value=json_set(value,'$.phase','writing','$.claim',?) where key=?
           and json_extract(value,'$.digest')=? and json_extract(value,'$.authority')=? and json_extract(value,'$.phase')='admitted'
@@ -9657,6 +9660,8 @@ function userTerminalGuard(
     and not exists(select 1 from settings where key>=? and key<?)
     and not exists(select 1 from settings where key>? and key<?)
     and not exists(select 1 from settings where key>=? and key<?)
+    and not exists(select 1 from settings where key>='oauth:receipt:' and key<'oauth:receipt;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and coalesce(json_extract(value,'$.phase') not in ('committed','aborted'),1) else 1 end)
+    and not exists(select 1 from settings where key>='oauth:writer:' and key<'oauth:writer;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and coalesce(json_extract(value,'$.phase') not in ('committed','aborted','interrupted'),1) else 1 end)
 `,
     args: [
       row.key,
@@ -9675,6 +9680,10 @@ function userTerminalGuard(
       k.members,
       k.membersEnd,
       k.mpEnd,
+      r.userId,
+      r.generation,
+      r.userId,
+      r.generation,
     ],
   };
 }
