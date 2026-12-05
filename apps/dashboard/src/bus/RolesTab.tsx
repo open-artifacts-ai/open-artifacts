@@ -44,14 +44,18 @@ import { shortName } from "./namespaces";
 import { RoleCard } from "./RoleCard";
 import { LIVE_DOWN } from "./ui";
 
-/** live / away / vacant, as the row's status reads. */
-export type RoleStatus = "live" | "away" | "vacant";
+/** live / away / vacant / checking (while agents haven't loaded or are unavailable). */
+export type RoleStatus = "live" | "away" | "vacant" | "checking";
 
-export function roleStatus(role: BusRole, holder?: BusAgent): RoleStatus {
+export function roleStatus(
+  role: BusRole,
+  holder?: BusAgent,
+  agentsKnown = true,
+): RoleStatus {
   if (role.awayHolder) return "away";
   if (role.vacant) return "vacant";
-  if (holder && holder.state !== "live") return "away";
-  return "live";
+  if (holder) return holder.state === "live" ? "live" : "away";
+  return agentsKnown ? "live" : "checking";
 }
 
 /** A dot plus the word, in the same tones the design uses (never colour alone). */
@@ -67,7 +71,13 @@ function RoleDot({ status }: { status: RoleStatus }) {
       ? "bg-current"
       : "bg-transparent shadow-[inset_0_0_0_1.5px_currentColor]";
   const word =
-    status === "live" ? "Live" : status === "away" ? "Away" : "Vacant";
+    status === "live"
+      ? "Live"
+      : status === "away"
+        ? "Away"
+        : status === "vacant"
+          ? "Vacant"
+          : "Checking";
   return (
     <span
       data-role-status={status}
@@ -131,18 +141,30 @@ function HolderDialog({
   const all = [...new Set(agents.map((a) => a.namespace))].sort();
   const [name, setName] = useState(role?.name ?? "");
   const [ns, setNs] = useState<string | null>(role?.namespace ?? null);
-  const [holder, setHolder] = useState<string | null>(role?.agentId ?? null);
+  const [holder, setHolder] = useState<string | null>(() => {
+    if (!role?.agentId) return null;
+    return agents.some(
+      (a) =>
+        a.id === role.agentId &&
+        a.state === "live" &&
+        (a.namespace === role.namespace || a.global),
+    )
+      ? role.agentId
+      : null;
+  });
   const [error, setError] = useState<string | null>(null);
   // Every live session open there (or global), whether or not it holds a role.
   const holders = agents.filter(
     (a) =>
       a.state === "live" && ns !== null && (a.namespace === ns || a.global),
   );
-  const ok = name.trim() !== "" && ns !== null && holder !== null;
-  const replacedRole = holder
+  const validHolder =
+    holder !== null && holders.some((a) => a.id === holder) ? holder : null;
+  const ok = name.trim() !== "" && ns !== null && validHolder !== null;
+  const replacedRole = validHolder
     ? roles.find(
         (r) =>
-          r.agentId === holder &&
+          r.agentId === validHolder &&
           !r.autoName &&
           (role ? r.id !== role.id : r.namespace !== ns || r.name !== name),
       )
@@ -154,7 +176,7 @@ function HolderDialog({
       await put.mutateAsync({
         namespace: ns,
         name: name.trim(),
-        agentId: holder,
+        agentId: validHolder,
         ...(replacedRole ? { replace: true } : {}),
       });
       onClose();
@@ -235,7 +257,7 @@ function HolderDialog({
           </span>
           <OptionSelect
             label="Held by"
-            value={holder}
+            value={validHolder}
             disabled={ns === null}
             placeholder={
               ns === null ? "Pick a namespace first" : "Pick a live session"
@@ -270,6 +292,7 @@ function HolderDialog({
 function RoleRow({
   role,
   holder,
+  agentsKnown,
   all,
   onMove,
   onFree,
@@ -279,6 +302,7 @@ function RoleRow({
 }: {
   role: BusRole;
   holder?: BusAgent;
+  agentsKnown: boolean;
   all: string[];
   onMove: () => void;
   onFree: () => void;
@@ -286,7 +310,7 @@ function RoleRow({
   agents: BusAgent[];
   target?: string;
 }) {
-  const status = roleStatus(role, holder);
+  const status = roleStatus(role, holder, agentsKnown);
   return (
     <li className="grid gap-[var(--oa-space-2)] border-b py-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] last:border-b-0">
       <div className="grid gap-[var(--oa-space-1)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto] sm:items-center sm:gap-[var(--oa-space-3)]">
@@ -456,7 +480,8 @@ export function RolesTab({ proposal }: { proposal?: string }) {
       />
     );
   if (!roles.data.live) return <Notice tone="warning">{LIVE_DOWN}</Notice>;
-  const live = agents.data?.live ? agents.data.agents : [];
+  const agentsKnown = agents.isSuccess && agents.data.live;
+  const live = agentsKnown ? agents.data.agents : [];
   const holders = new Map(live.map((a) => [a.id, a]));
   const all = [
     ...new Set([
@@ -503,6 +528,7 @@ export function RolesTab({ proposal }: { proposal?: string }) {
                 key={r.id}
                 role={r}
                 holder={holders.get(r.agentId ?? "")}
+                agentsKnown={agentsKnown}
                 all={all}
                 onMove={() => setEditing(r)}
                 onFree={() => {

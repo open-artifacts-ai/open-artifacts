@@ -2519,6 +2519,8 @@ const isOnline = (a: ArtifactAgent) =>
 /** A role row's status for the @ picker (#3933): live, away, or vacant (no holder). */
 export function roleStatus(a: ArtifactAgent): "live" | "away" | "vacant" {
   if (isOnline(a)) return "live";
+  if (a.vacant === true) return "vacant";
+  if (a.vacant === false) return "away";
   if (
     a.session ||
     a.lastActiveAt ||
@@ -2730,7 +2732,7 @@ export function MentionMenu({
             {label}
           </span>,
         );
-      } else {
+      } else if (status === "live") {
         parts.push(
           <span key="s" className="whitespace-nowrap">
             active session

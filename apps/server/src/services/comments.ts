@@ -4361,6 +4361,7 @@ export async function artifactAgents(
       key: a.key,
       name: a.name,
       ...(a.session && !masked ? { session: a.session } : {}),
+      ...(a.vacant !== undefined ? { vacant: a.vacant } : {}),
       online: a.online,
       state: a.state,
       lastActiveAt: masked ? null : a.lastActiveAt,

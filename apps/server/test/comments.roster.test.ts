@@ -1289,6 +1289,83 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
       { name: "VacantLead", state: "away" },
     ]);
   });
+
+  it("distinguishes an away role omitted from a capped hub agent list (vacant: false) from a genuinely vacant role (vacant: true)", async () => {
+    const s = await setup();
+    await machineFor(s.owner.userId);
+    const nowIso = new Date().toISOString();
+    const awayOmittedRoleId = newId();
+    const heldOmittedRoleId = newId();
+    const vacantRoleId = newId();
+
+    const h = hubs(
+      {
+        // Hub agent list is capped / empty, so none of these roles' holders appear in view.agents.
+        [s.owner.userId]: [],
+      },
+      {
+        [s.owner.userId]: [
+          {
+            id: awayOmittedRoleId,
+            namespace: "ns-o",
+            name: "CappedAway",
+            agentId: newId(),
+            holderName: null,
+            privateSessionName: true,
+            vacant: true,
+            awayHolder: true,
+            lastHolderName: null,
+            freedAt: null,
+            setAt: nowIso,
+          },
+          {
+            id: heldOmittedRoleId,
+            namespace: "ns-o",
+            name: "CappedHeld",
+            agentId: newId(),
+            holderName: "queued-holder",
+            vacant: false,
+            lastHolderName: null,
+            freedAt: null,
+            setAt: nowIso,
+          },
+          {
+            id: vacantRoleId,
+            namespace: "ns-o",
+            name: "GenuinelyVacant",
+            agentId: null,
+            holderName: null,
+            vacant: true,
+            lastHolderName: "OldHolder",
+            freedAt: nowIso,
+            setAt: nowIso,
+          },
+        ],
+      },
+    );
+
+    const list = await artifactAgents(h.env, s.id, s.owner.userId);
+    const cappedAway = list.find((a) => a.name === "CappedAway");
+    const cappedHeld = list.find((a) => a.name === "CappedHeld");
+    const genuinelyVacant = list.find((a) => a.name === "GenuinelyVacant");
+
+    expect(cappedAway).toMatchObject({
+      state: "away",
+      online: false,
+      vacant: false,
+    });
+    expect(cappedHeld).toMatchObject({
+      state: "away",
+      online: false,
+      vacant: false,
+      session: "queued-holder",
+    });
+    expect(genuinelyVacant).toMatchObject({
+      state: "away",
+      online: false,
+      vacant: true,
+    });
+  });
 });
 
 describe("roster: #3143 row metadata (app, machine, folder, start time)", () => {

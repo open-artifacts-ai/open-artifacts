@@ -618,6 +618,14 @@ describe("@ mention picker ordering (#3933)", () => {
       name: "Design",
       online: false,
       state: "away",
+      vacant: true,
+    };
+    const cappedAwayRole: ArtifactAgent = {
+      key: "role:BrCapAway0000005:abcdef0123456789abcdef0123456789",
+      name: "Ops",
+      online: false,
+      state: "away",
+      vacant: false,
     };
     const privateLiveRole: ArtifactAgent = {
       key: "role:BrPrivRole000004:abcdef0123456789abcdef0123456789",
@@ -637,6 +645,7 @@ describe("@ mention picker ordering (#3933)", () => {
     expect(roleStatus(liveRole)).toBe("live");
     expect(roleStatus(awayRole)).toBe("away");
     expect(roleStatus(vacantRole)).toBe("vacant");
+    expect(roleStatus(cappedAwayRole)).toBe("away");
     expect(roleStatus(privateLiveRole)).toBe("live");
 
     const { container } = render(
@@ -646,6 +655,7 @@ describe("@ mention picker ordering (#3933)", () => {
           liveRole,
           awayRole,
           vacantRole,
+          cappedAwayRole,
           privateLiveRole,
           unroledSession,
         ]}
@@ -661,7 +671,7 @@ describe("@ mention picker ordering (#3933)", () => {
 
     const rolesGroup = groups[0] as HTMLElement;
     const roleOptions = within(rolesGroup).getAllByRole("option");
-    expect(roleOptions).toHaveLength(4);
+    expect(roleOptions).toHaveLength(5);
     expect(roleOptions[0]?.textContent).toContain("Product");
     expect(roleOptions[0]?.textContent).toContain("claude-code-24e2");
     expect(roleOptions[0]?.textContent).toContain("(live)");
@@ -685,16 +695,25 @@ describe("@ mention picker ordering (#3933)", () => {
       roleOptions[2]?.querySelector('[data-role-status="vacant"]'),
     ).not.toBeNull();
 
-    // Live role with private routing name (session omitted) must NOT appear vacant
-    expect(roleOptions[3]?.textContent).toContain("Security");
-    expect(roleOptions[3]?.textContent).toContain("active session");
+    // Away role omitted from capped hub list (vacant: false, no session/machine/lastActiveAt) must be away, NOT vacant
+    expect(roleOptions[3]?.textContent).toContain("Ops");
+    expect(roleOptions[3]?.textContent).toContain("away");
     expect(roleOptions[3]?.textContent).not.toContain("vacant");
-    expect(roleOptions[3]?.textContent).toContain("(live)");
+    expect(roleOptions[3]?.textContent).toContain("(away)");
     expect(
-      roleOptions[3]?.querySelector('[data-role-status="live"]'),
+      roleOptions[3]?.querySelector('[data-role-status="away"]'),
+    ).not.toBeNull();
+
+    // Live role with private routing name (session omitted) must NOT appear vacant
+    expect(roleOptions[4]?.textContent).toContain("Security");
+    expect(roleOptions[4]?.textContent).toContain("active session");
+    expect(roleOptions[4]?.textContent).not.toContain("vacant");
+    expect(roleOptions[4]?.textContent).toContain("(live)");
+    expect(
+      roleOptions[4]?.querySelector('[data-role-status="live"]'),
     ).not.toBeNull();
     expect(
-      roleOptions[3]?.querySelector('[data-presence="on"]'),
+      roleOptions[4]?.querySelector('[data-presence="on"]'),
     ).not.toBeNull();
 
     const sessionsGroup = groups[1] as HTMLElement;
@@ -781,5 +800,184 @@ describe("@ mention picker ordering (#3933)", () => {
     // Enter selects the session cleanly
     fireEvent.keyDown(box, { key: "Enter" });
     expect(box).toHaveValue("@Alpha Session ");
+  });
+
+  it("Roles tab does not claim Live while agents query is pending or unavailable, then resolves to Away for queued holders", async () => {
+    withBus(true);
+    const liveAgent = A.find(
+      (a) => a.state === "live" && a.namespace === OA,
+    ) as BusAgent;
+    const queuedAgent: BusAgent = {
+      ...liveAgent,
+      id: "BaQueued00000001",
+      name: "queued-worker",
+      state: "queued",
+      running: true,
+    };
+    const heldRole: BusRole = {
+      id: "BrHeldPending001",
+      namespace: OA,
+      name: "Builder",
+      agentId: queuedAgent.id,
+      holderName: queuedAgent.name,
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-05T07:00:00.000Z",
+    };
+
+    let resolveAgents!: (res: Response) => void;
+    const pendingAgents = new Promise<Response>((resolve) => {
+      resolveAgents = resolve;
+    });
+
+    server.use(
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [heldRole], proposals: [] }),
+      ),
+      http.get(`*${R.busAgents}`, () => pendingAgents),
+    );
+
+    mount("/agents/roles");
+
+    const list = await screen.findByRole("list", { name: "Roles list" });
+    const row = within(list).getByRole("listitem");
+    // While /api/v1/bus/agents is pending, must NOT claim Live
+    expect(row.querySelector('[data-role-status="live"]')).toBeNull();
+    expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
+    expect(row.textContent).not.toContain("Live");
+
+    // Once agents resolves with the holder queued (disconnected machine), mark Away
+    resolveAgents(
+      HttpResponse.json({
+        live: true,
+        agents: [queuedAgent],
+      }),
+    );
+
+    await waitFor(() => {
+      expect(row.querySelector('[data-role-status="away"]')).not.toBeNull();
+    });
+    expect(row.querySelector('[data-role-status="live"]')).toBeNull();
+  });
+
+  it("Roles tab does not claim Live when agents query returns unavailable", async () => {
+    withBus(true);
+    const heldRole: BusRole = {
+      id: "BrHeldUnavail001",
+      namespace: OA,
+      name: "Builder",
+      agentId: "BaUnknown0000001",
+      holderName: "offline-or-live",
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-05T07:00:00.000Z",
+    };
+
+    server.use(
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [heldRole], proposals: [] }),
+      ),
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: false, agents: [] }),
+      ),
+    );
+
+    mount("/agents/roles");
+
+    const list = await screen.findByRole("list", { name: "Roles list" });
+    const row = within(list).getByRole("listitem");
+    expect(row.querySelector('[data-role-status="live"]')).toBeNull();
+    expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
+    expect(row.textContent).not.toContain("Live");
+  });
+
+  it("HolderDialog disables Move on an away role until an eligible live session is selected", async () => {
+    withBus(true);
+    const liveAgent = A.find(
+      (a) => a.state === "live" && a.namespace === OA,
+    ) as BusAgent;
+    const closedAwayId = "BaClosedAway0001";
+    const awayRole: BusRole = {
+      id: "BrAwayMove000001",
+      namespace: OA,
+      name: "Product",
+      agentId: closedAwayId,
+      holderName: "closed-product-session",
+      vacant: true,
+      awayHolder: true,
+      awaySince: new Date(Date.now() - 3600_000).toISOString(),
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-05T05:00:00.000Z",
+    };
+
+    const putPayloads: unknown[] = [];
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [
+            liveAgent,
+            {
+              ...liveAgent,
+              id: closedAwayId,
+              name: "closed-product-session",
+              state: "away",
+              running: false,
+            },
+          ],
+        }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [awayRole], proposals: [] }),
+      ),
+      http.put(`*${R.busRoles}`, async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        putPayloads.push(body);
+        return HttpResponse.json({
+          role: {
+            ...awayRole,
+            agentId: body.agentId,
+            holderName: liveAgent.name,
+            vacant: false,
+            awayHolder: undefined,
+          },
+        });
+      }),
+    );
+
+    mount("/agents/roles");
+
+    const list = await screen.findByRole("list", { name: "Roles list" });
+    const row = within(list).getByRole("listitem");
+    fireEvent.click(within(row).getByRole("button", { name: "Move" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Move Product" });
+    const submitBtn = within(dialog).getByRole("button", { name: "Move" });
+    // Closed away holder ID is not eligible, so Move must start disabled
+    expect(submitBtn).toBeDisabled();
+
+    // Selecting an eligible live session enables Move and submits that live session ID
+    const selectBtn = within(dialog).getByRole("combobox", { name: "Held by" });
+    fireEvent.click(selectBtn);
+    const opt = await screen.findByRole("option", {
+      name: new RegExp(liveAgent.name),
+    });
+    fireEvent.click(opt);
+
+    expect(submitBtn).not.toBeDisabled();
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(putPayloads).toEqual([
+        {
+          namespace: OA,
+          name: "Product",
+          agentId: liveAgent.id,
+        },
+      ]);
+    });
   });
 });
