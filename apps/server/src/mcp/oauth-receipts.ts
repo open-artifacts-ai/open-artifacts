@@ -5217,6 +5217,8 @@ export async function recoverSettledOAuthWriter(env: Env) {
               v.generation !== t.generation ||
               v.producer !== root.owner ||
               v.producerKind !== "writer" ||
+              (v.closingPurpose === "user-retirement" &&
+                t.key !== controlKey("user", root.userId as string)) ||
               !["open", "closing"].includes(v.phase) ||
               (v.phase === "closing" &&
                 (!canonicalId(v.closer) ||
@@ -5555,6 +5557,8 @@ async function releaseRetirementConsumer(
     const c = JSON.parse(row.value);
     if (
       c.v !== 1 ||
+      (c.closingPurpose === "user-retirement" &&
+        !t.key.startsWith("oauth:control:user:")) ||
       !canonicalId(c.generation) ||
       !["open", "closing", "retired"].includes(c.phase) ||
       (c.producer !== undefined && !canonicalId(c.producer)) ||
@@ -7022,12 +7026,9 @@ export async function collectTerminalClientRetirement(env: Env) {
                 control.producerKind !== "writer")) ||
             (control.phase === "closing"
               ? !canonicalId(control.closer) ||
-                ![
-                  "replacement",
-                  "retirement",
-                  "sdk-recovery",
-                  "user-retirement",
-                ].includes(control.closingPurpose)
+                !["replacement", "retirement", "sdk-recovery"].includes(
+                  control.closingPurpose,
+                )
               : control.closer !== undefined ||
                 control.closingPurpose !== undefined) ||
             (control.phase === "retired" &&
@@ -8023,7 +8024,10 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
               // A fresh request/tracker, absent KV key or count0 is not the
               // original writer's completion witness. Dedicated owned recovery
               // is a separate stage; never nest a new47 frame here.
-              report.outcome = "pending-original-lifetime";
+              report.outcome =
+                value.lifetimeSettled === true
+                  ? "pending-owned-recovery"
+                  : "pending-original-lifetime";
             }
           } else {
             const value = JSON.parse(producer.value) as RecordValue;
@@ -8135,6 +8139,8 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
               const c = JSON.parse(snapshot.value);
               if (
                 c.v !== 1 ||
+                (c.closingPurpose === "user-retirement" &&
+                  target.key !== userKey) ||
                 !canonicalId(c.generation) ||
                 !["open", "closing", "retired"].includes(c.phase) ||
                 (c.producer !== undefined && !canonicalId(c.producer)) ||
