@@ -92,13 +92,17 @@ export async function sweepUngrantedClients(
   maxClients = SWEEP_BATCH,
 ): Promise<number> {
   const { results } = await env.DB.prepare(
-    "select key from counters where key like 'client:%' and n = 0 and day < ? order by day limit ?",
+    `select key from counters where key like 'client:%' and n = 0 and day < ?
+     and not exists(select 1 from settings where key >= 'oauth:n1-proof:'||substr(counters.key,8)||':'
+       and key < 'oauth:n1-proof:'||substr(counters.key,8)||';') order by day limit ?`,
   )
     .bind(utcDay(now - DAY_MS), maxClients)
     .all<{ key: string }>();
   // Granted markers only matter while a client registration can live (90 days).
   await env.DB.prepare(
-    "delete from counters where key like 'client:%' and n = 1 and day < ?",
+    `delete from counters where key like 'client:%' and n = 1 and day < ?
+     and not exists(select 1 from settings where key >= 'oauth:n1-proof:'||substr(counters.key,8)||':'
+       and key < 'oauth:n1-proof:'||substr(counters.key,8)||';')`,
   )
     .bind(utcDay(now - GRANTED_MARKER_DAYS * DAY_MS))
     .run();

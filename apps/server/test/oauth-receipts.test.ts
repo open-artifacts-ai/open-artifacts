@@ -10,7 +10,9 @@ import { oauthProvider } from "../src/mcp/oauth.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
   advanceAuthorizationManifest,
+  advanceAuthorizationRecoveryClose,
   beginAuthorizationReceipt,
+  beginAuthorizationRecoveryClose,
   cancelAdmittedAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
@@ -18,6 +20,7 @@ import {
   maintainAuthorizationReceipts,
   prepareAuthorizationManifest,
   recoverAuthorizationHandoff,
+  retainAuthorizationHandoff,
 } from "../src/mcp/oauth-receipts.js";
 import {
   BACKFILLED_KEY,
@@ -26,7 +29,12 @@ import {
   oauthEnv,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
+import {
+  markClientGranted,
+  sweepUngrantedClients,
+} from "../src/mcp/registrations.js";
 import { mcpResource } from "../src/mcp/server.js";
+import { audit, sweepAuditEvents, userActor } from "../src/services/audit.js";
 import {
   maintenanceBudget,
   withMaintenanceBudget,
@@ -54,7 +62,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%'",
   ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
@@ -163,6 +171,176 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
     clientId: f.client.clientId,
     clientName: "Receipt Agent",
   });
+});
+
+it("closes real admissions and recovers an owned positive handoff without replaying the producer", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const result = await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const untouched = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const deferred = maintenanceBudget(f.e.DB, 47);
+  await withMaintenanceBudget(deferred, () =>
+    retainAuthorizationHandoff(receipt),
+  );
+  const closeBudget = maintenanceBudget(f.e.DB, 47);
+  await withMaintenanceBudget(closeBudget, () =>
+    beginAuthorizationRecoveryClose(receipt),
+  );
+  expect(closeBudget.census.statements).toBeLessThanOrEqual(47);
+  expect(closeBudget.held).toBe(0);
+  await expect(
+    beginAuthorizationReceipt(f.e, f.user, f.approved),
+  ).rejects.toThrow();
+  const outcomes: string[] = [];
+  for (let n = 0; n < 3; n++) {
+    resetOAuthStoreMarkers();
+    const budget = maintenanceBudget(f.e.DB, 47);
+    const stage = await withMaintenanceBudget(budget, () =>
+      advanceAuthorizationRecoveryClose(f.e),
+    );
+    expect(stage.admitted).toBe(true);
+    if (!stage.admitted) throw new Error("recovery stage not admitted");
+    expect(stage.value.error).toBeUndefined();
+    expect(stage.value.checkpointed).toBe(true);
+    expect(stage.value.census?.statements).toBe(budget.census.statements);
+    expect(budget.census.statements).toBeLessThanOrEqual(47);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    outcomes.push(stage.value.outcome);
+  }
+  expect(outcomes).toEqual([
+    "cancelled-admission",
+    "receipt-writers-drained",
+    "committed",
+  ]);
+  await expect(
+    completeAuthorizationWithReceipt(untouched, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: {},
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    }),
+  ).rejects.toThrow();
+  const grants = await oauthApi(f.e).listUserGrants(f.user.id);
+  expect(grants.items.map((grant) => grant.id)).toEqual([result.grantId]);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBe(1);
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from audit_events where action='agent.grant' and target_id=?",
+    )
+      .bind(result.grantId)
+      .first("n"),
+  ).toBe(1);
+  const roots = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%'",
+  ).all<{ value: string }>();
+  expect(
+    roots.results.map((row) => JSON.parse(row.value).phase).sort(),
+  ).toEqual(["aborted", "committed"]);
+  expect(roots.results.some((row) => JSON.parse(row.value).recoveryTag)).toBe(
+    true,
+  );
+  const controls = await env.DB.prepare(
+    "select value from settings where key like 'oauth:control:%'",
+  ).all<{ value: string }>();
+  expect(
+    controls.results.every((row) => JSON.parse(row.value).phase === "closing"),
+  ).toBe(true);
+  const controlClient = await oauthApi(f.e).createClient({
+    clientName: "Unreferenced",
+    redirectUris: [REDIRECT],
+  });
+  await markClientGranted(f.e, controlClient.clientId);
+  const controlAudit = newId();
+  await audit(
+    f.e,
+    "agent.grant",
+    { type: "agent_grant", id: controlAudit },
+    userActor(f.user.id),
+    { id: controlAudit },
+  ).run();
+  const future = Date.now() + 401 * 86_400_000;
+  await sweepUngrantedClients(f.e, future, 0);
+  await sweepAuditEvents(f.e, future);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBe(1);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${controlClient.clientId}`)
+      .first("n"),
+  ).toBeNull();
+  expect(
+    await env.DB.prepare("select id from audit_events where id=?")
+      .bind(controlAudit)
+      .first("id"),
+  ).toBeNull();
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from audit_events where action='agent.grant' and target_id=?",
+    )
+      .bind(result.grantId)
+      .first("n"),
+  ).toBe(1);
+});
+
+it("keeps a genuinely writing owner pending instead of guessing drain from metadata-only preparation", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const writer = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    prepareAuthorizationManifest(writer),
+  );
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginAuthorizationRecoveryClose(receipt),
+  );
+  const budget = maintenanceBudget(f.e.DB, 47);
+  const result = await withMaintenanceBudget(budget, () =>
+    advanceAuthorizationRecoveryClose(f.e),
+  );
+  expect(result.admitted).toBe(true);
+  if (!result.admitted) throw new Error("drain not admitted");
+  expect(result.value.outcome).toBe("pending");
+  expect(result.value.error).toBeUndefined();
+  expect(budget.census.statements).toBeLessThanOrEqual(47);
+  expect(budget.held).toBe(0);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBeNull();
 });
 
 it("advances one durable selector page or seal per invocation without minting provider material", async () => {
