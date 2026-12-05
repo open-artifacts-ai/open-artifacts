@@ -22,6 +22,12 @@ import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
 beforeEach(async () => {
   resetOAuthStoreMarkers();
+  // The fixed reconciler scans this install's receipts rather than one
+  // fixture's client. Keep this file's new protocol fixtures isolated, just
+  // as its mode-marker fixtures below are reset between scenarios.
+  await env.DB.prepare(
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:control:%'",
+  ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
     .run();
@@ -188,9 +194,11 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
   expect(row).not.toContain(
     new URL(result.redirectTo).searchParams.get("code"),
   );
-  expect((await api.listUserGrants(f.user.id)).items.map((g) => g.id)).toEqual([
-    result.grantId,
-  ]);
+  // A new request/store: the earlier API intentionally caches its own
+  // pre-replacement list; it is not an authoritative cross-request reader.
+  expect(
+    (await oauthApi(f.e).listUserGrants(f.user.id)).items.map((g) => g.id),
+  ).toEqual([result.grantId]);
 });
 
 it("recovers a definite handoff and recognizes the same live owner's committed result", async () => {
