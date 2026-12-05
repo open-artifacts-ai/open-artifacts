@@ -65,6 +65,7 @@ import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
+  captureMovedPages,
   moveArtifactGate,
   TRANSFER_PERSONAL_REASON,
   transferPersonalGate,
@@ -76,10 +77,7 @@ import {
   revokeUserLive,
   revokeUsersLive,
 } from "../runtime/revoke.js";
-import {
-  captureMovedPages,
-  withRevokeDrain,
-} from "../runtime/revoke-outbox.js";
+import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { getSummary } from "./artifacts.js";
 import { type AuditActor, audit, userActor } from "./audit.js";
 import { kickSync } from "./directory.js";

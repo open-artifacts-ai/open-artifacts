@@ -195,8 +195,6 @@ async function hasEntries(env: Env): Promise<boolean> {
   ).first());
 }
 
-export { captureMovedPages, type MoveGate } from "../page-reads/index.js";
-
 /**
  * Runs `write` (the batch that inserts outbox rows and mutates) with the
  * drainer's pending marker around it, then drains after the commit. The

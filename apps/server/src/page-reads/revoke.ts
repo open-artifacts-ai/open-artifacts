@@ -1,7 +1,7 @@
 import { logAuth } from "../auth/audit.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
-import { type GoneReason, runtimeStub } from "../runtime/do.js";
+import type { GoneReason } from "../runtime/do.js";
 import { notSealedSql } from "./sealed.js";
 
 /** At most this many artifact DOs are signalled per call (best effort). */
@@ -33,6 +33,10 @@ export async function closeRuntimeTargets(
       cap: MAX_CLOSE,
     });
   const targets = all.slice(0, MAX_CLOSE);
+  // Dynamic: the runtime's DOs (through presence and the outbox) import this
+  // module's closeRuntimeTargets, so a static import of runtime/do.js here
+  // would close a page-reads -> runtime -> page-reads cycle.
+  const { runtimeStub } = await import("../runtime/do.js");
   const [runtime, rooms] = await Promise.all([
     Promise.allSettled(
       targets.map((id) => runtimeStub(env, id).closeSockets(reason, gone)),
