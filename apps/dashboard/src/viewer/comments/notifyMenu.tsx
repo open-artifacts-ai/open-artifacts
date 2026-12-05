@@ -1,0 +1,149 @@
+import type { CommentAuthor } from "@oa/shared";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@oa/ui/shadcn";
+import { BellOff, ChevronDown, Share2 } from "lucide-react";
+import { AuthorFace, PartyFace } from "./AuthorFace";
+
+/** One person or agent the composer will notify, with what the menu shows. */
+export type NotifyRecipient = {
+  key: string;
+  /** The item's name: "@pia" for a person, the agent's own name otherwise. */
+  name: string;
+  /** The muted line under the name: "page agent", "mentioned", "away…", "can't see this page". */
+  sub: string;
+  kind: "person" | "agent";
+  /** The face, as a CommentAuthor (people) or the agent's party face. */
+  a: CommentAuthor;
+  /** The item can be unticked; a "can't see this page" person can't. */
+  canTick: boolean;
+  away?: boolean;
+};
+
+/** Up to three faces, then "+N", on the trigger button. */
+const SHOWN = 3;
+
+/**
+ * The "who is notified" dropdown (#3939): one outline button in the composer
+ * bar. Its menu lists every recipient as a tick item, then a share item for
+ * anyone who can't see the page, then the hint. Unticking keeps the row, so
+ * nothing is lost.
+ */
+export function WhoIsNotified({
+  recipients,
+  excluded,
+  onToggle,
+  onShare,
+}: {
+  recipients: readonly NotifyRecipient[];
+  excluded: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+  onShare: (r: NotifyRecipient) => void;
+}) {
+  const ticked = recipients.filter((r) => !excluded.has(r.key));
+  const face = (r: NotifyRecipient) =>
+    r.kind === "agent" ? <PartyFace p={r.a} /> : <AuthorFace a={r.a} small />;
+  const unreadable = recipients.filter((r) => !r.canTick);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="outline"
+          size="xs"
+          aria-label={
+            ticked.length === 0 ? "No one is notified" : "Who is notified"
+          }
+          data-notify-trigger=""
+          className="h-6 gap-1 rounded-md px-1.5 text-xs font-medium"
+        >
+          {ticked.length === 0 ? (
+            <>
+              <BellOff aria-hidden="true" className="size-3.5" />
+              <span>No one</span>
+            </>
+          ) : (
+            <span className="flex items-center">
+              {ticked.slice(0, SHOWN).map((r, i) => (
+                <span
+                  key={r.key}
+                  data-notify-face={r.key}
+                  className={i > 0 ? "-ml-0.5" : undefined}
+                  style={{ zIndex: ticked.length - i }}
+                >
+                  {face(r)}
+                </span>
+              ))}
+              {ticked.length > SHOWN && (
+                <span
+                  data-notify-more=""
+                  className="-ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded border border-border bg-muted px-0.5 text-[10.5px] font-semibold text-foreground"
+                >
+                  +{ticked.length - SHOWN}
+                </span>
+              )}
+            </span>
+          )}
+          <ChevronDown aria-hidden="true" className="size-3" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        sideOffset={4}
+        className="w-[300px] p-1"
+        data-notify-menu=""
+      >
+        <DropdownMenuLabel className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
+          Notify when you post
+        </DropdownMenuLabel>
+        {recipients.map((r) => {
+          const on = !excluded.has(r.key);
+          return (
+            <DropdownMenuCheckboxItem
+              key={r.key}
+              data-notify-item={r.key}
+              checked={on && r.canTick}
+              disabled={!r.canTick}
+              onSelect={(e) => e.preventDefault()}
+              onCheckedChange={() => onToggle(r.key)}
+              className="h-8 rounded text-[13.5px]"
+            >
+              {face(r)}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-semibold">{r.name}</span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {r.sub}
+                </span>
+              </span>
+            </DropdownMenuCheckboxItem>
+          );
+        })}
+        {unreadable.length > 0 &&
+          unreadable.map((r) => (
+            <DropdownMenuItem
+              key={`share-${r.key}`}
+              data-notify-share={r.key}
+              onSelect={() => onShare(r)}
+              className="gap-2 rounded px-2 py-1.5 text-[13.5px]"
+            >
+              <Share2
+                aria-hidden="true"
+                className="size-4 text-muted-foreground"
+              />
+              Share this page with {r.name}…
+            </DropdownMenuItem>
+          ))}
+        <DropdownMenuSeparator />
+        <div className="px-2 py-1 text-xs text-muted-foreground">
+          Type @ in your comment to add someone.
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

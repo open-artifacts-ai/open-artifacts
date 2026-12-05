@@ -36,7 +36,7 @@ import {
   useReaskSplit,
   useTakeBackAsk,
 } from "../../api/comments";
-import { AppMark, appName, MachineIcon } from "../../bus/AgentApp";
+import { AppMark, appName } from "../../bus/AgentApp";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
@@ -44,7 +44,6 @@ import { TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, PartyFace } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
-import { lastWasTouch, useInputKind } from "./inputKind";
 import { Markdown, MarkdownInline } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
 import {
@@ -56,6 +55,7 @@ import {
   optionsWithOwn,
   textOf,
 } from "./ownWords";
+import { PersonCard } from "./PersonCard";
 import { isPersonKey, useMentionCandidates } from "./people";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
@@ -318,200 +318,119 @@ export function DeliveryIcon({ d }: { d: Shown }) {
   );
 }
 
-/**
- * Open on hover and focus, toggle on tap or click, close on Escape or leaving.
- * A touch tap toggles on its own (a second tap closes), whatever hover or focus
- * the browser fakes after it; the next keydown or mouse move (a hybrid device)
- * ends "touch", so the keyboard and the mouse open it again (#2247). Escape while open is swallowed, so it does not
- * also close the panel, sheet or full screen behind it. `float` keeps the
- * details inside the comment's column.
- */
-function useDetail() {
-  const [hover, setHover] = useState(false);
-  const [focus, setFocus] = useState(false);
-  const [tap, setTap] = useState(false);
-  useInputKind();
-  const float = useRef<HTMLSpanElement>(null);
-  const [shift, setShift] = useState(0);
-  const open = hover || focus || tap;
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      setHover(false);
-      setFocus(false);
-      setTap(false);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured once per opening
-  useLayoutEffect(() => {
-    const t = float.current;
-    const box = t?.closest("[data-comment]");
-    if (!open || !t || !box) {
-      setShift(0);
-      return;
-    }
-    const r = t.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const left = r.left - shift;
-    const right = r.right - shift;
-    setShift(
-      right > b.right ? b.right - right : left < b.left ? b.left - left : 0,
-    );
-  }, [open]);
-  return {
-    open,
-    float: {
-      ref: float,
-      style: shift ? { transform: `translateX(${shift}px)` } : undefined,
-    },
-    props: {
-      onMouseEnter: () => {
-        if (!lastWasTouch()) setHover(true);
-      },
-      onMouseLeave: () => {
-        setHover(false);
-        setTap(false);
-      },
-      onFocus: () => {
-        if (!lastWasTouch()) setFocus(true);
-      },
-      onBlur: () => {
-        setFocus(false);
-        setTap(false);
-      },
-      onClick: () => setTap((t) => !t),
-      onKeyDown: (e: React.KeyboardEvent) => {
-        if (e.key === "Escape" && open) {
-          e.preventDefault();
-          e.stopPropagation();
-          setHover(false);
-          setFocus(false);
-          setTap(false);
-        }
-      },
-    },
-  };
+import { FLOAT, useDetail } from "./detail";
+
+/** What a mention card's delivery line says (#3939): no name, the name is the card's own. */
+function mentionCardLine(
+  name: string,
+  d: Shown,
+  createdAt?: string,
+  busySince?: string,
+): string {
+  switch (d) {
+    case "delivered":
+    case "seen":
+      return createdAt ? `Delivered ${versionDate(createdAt)}` : "Delivered";
+    case "sending":
+      return "Sending";
+    case "busy":
+      return busyText(name, busySince);
+    case "queued":
+      return "Away. Gets this when its machine reconnects, within an hour.";
+    case "gone":
+      return "Not on the bus.";
+    case "withdrawn":
+      return "Removed before delivery.";
+  }
 }
 
-const FLOAT =
-  "absolute top-full z-20 mt-1 flex min-w-max flex-col gap-1 rounded-md border bg-popover px-2 py-1.5 text-popover-foreground shadow-md";
-
-/** A mention chip with its delivery mark inside, details floating over the thread. */
-function MarkedChip({
+/**
+ * A mention token: just `@handle` (agents `@Name`), no face or display name
+ * (#3939). Blue; yellow only when it is you; a dashed blue outline when it is
+ * not delivered yet or the person was invited by email. Hovering or focusing it
+ * opens one profile card, with the delivery line for a posted mention.
+ */
+function MentionToken({
   text,
   face,
-  p,
   guest,
+  marks,
   createdAt,
   fact,
 }: {
   text: string;
-  face: Parameters<typeof PartyFace>[0]["p"] & {
-    name: string;
-    for?: string;
-    delivery: DState;
-    busy?: boolean;
-    busySince?: string;
-  };
-  p: Parameters<typeof PartyFace>[0]["p"];
+  face: NonNullable<MentionedProps["mentions"]>[number];
   guest: boolean;
+  marks?: boolean;
   createdAt?: string;
   fact?: RequestFact;
 }) {
-  const { open, props, float } = useDetail();
-  const shown = useShown(createdAt, [
-    { delivery: face.delivery, busy: face.busy, fact },
-  ])(face.delivery, face.busy, fact);
-  const detail = fact
-    ? factMarkText(face.name, fact, face.for)
-    : markText(face.name, shown, true, face.busySince);
-  const did = useId();
+  const person = face.person;
+  const delivery = face.delivery;
+  const hasDelivery = marks && !guest && delivery !== undefined;
+  const shown = useShown(
+    hasDelivery ? createdAt : undefined,
+    hasDelivery
+      ? [{ delivery: delivery as DState, busy: face.busy, fact }]
+      : [],
+  )(delivery ?? "delivered", face.busy, fact);
+  const dashed =
+    person?.invited === true ||
+    (hasDelivery && shown !== "delivered" && shown !== "seen");
+  const me = person?.me === true;
+  const cardAuthor: CommentAuthor = person
+    ? person
+    : {
+        kind: "agent",
+        name: face.name,
+        for: face.for,
+        linked: face.linked,
+        product: face.product,
+        appKind: face.appKind,
+        animal: face.animal,
+        me: false,
+      };
+  const line = person?.invited
+    ? {
+        text: "Invited, hasn't signed in yet. Sent by email.",
+        state: "wait" as const,
+      }
+    : hasDelivery
+      ? {
+          text: fact
+            ? factMarkText(face.name, fact, face.for)
+            : mentionCardLine(face.name, shown, createdAt, face.busySince),
+          state: (shown === "delivered" || shown === "seen" ? "ok" : "wait") as
+            | "ok"
+            | "wait",
+        }
+      : undefined;
   return (
-    <span className="relative inline-block align-middle">
-      {/* #2247: the name stays the chip's own text; the state is its description. */}
-      <span id={did} hidden>
-        {detail}
-      </span>
-      <button
-        type="button"
-        data-mention-chip=""
-        data-delivery={face.delivery}
-        data-delivery-busy={!fact && shown === "busy" ? "" : undefined}
-        data-request-fact={fact?.status}
-        aria-describedby={did}
-        aria-expanded={open}
-        className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-accent-soft)] px-1 py-0.5 text-[var(--oa-accent-fg)] font-[inherit] text-[length:inherit]"
-        {...props}
-      >
-        <PartyFace p={p} guest={guest} />
-        {text}
-        <DeliveryIcon d={shown} />
-      </button>
-      {open && (
-        <span
-          role="tooltip"
-          data-delivery-detail=""
-          className={`${FLOAT} left-0 ${TXT}`}
-          {...float}
+    <PersonCard
+      a={cardAuthor}
+      delivery={line}
+      trigger={(open, props) => (
+        <button
+          type="button"
+          data-mention-chip=""
+          data-me={me ? "" : undefined}
+          data-dashed={dashed ? "" : undefined}
+          data-delivery={hasDelivery ? delivery : undefined}
+          data-invited={person?.invited ? "true" : undefined}
+          aria-expanded={open}
+          className={`inline-flex cursor-pointer items-center rounded-[4px] border-0 px-[3px] py-0 font-[inherit] font-semibold text-[length:inherit] ${
+            me
+              ? "bg-[var(--oa-me-soft)] text-[var(--oa-me)]"
+              : dashed
+                ? "bg-transparent text-[var(--oa-accent-fg)] outline-1 outline-dashed outline-offset-[-1px] outline-[var(--oa-accent)]"
+                : "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
+          }`}
+          {...props}
         >
-          {detail}
-        </span>
+          {text}
+        </button>
       )}
-    </span>
-  );
-}
-
-/** #3565: a posted mention pill for an invited member who hasn't signed in yet. */
-function InvitedPersonChip({
-  text,
-  person,
-}: {
-  text: string;
-  person: CommentAuthor;
-}) {
-  const { open, props, float } = useDetail();
-  const did = useId();
-  const detail = "Invited, hasn't signed in yet. Sent by email.";
-  return (
-    <span className="relative inline-block align-middle">
-      <span id={did} hidden>
-        {`${person.name}: ${detail}`}
-      </span>
-      <button
-        type="button"
-        data-mention-chip=""
-        data-invited="true"
-        aria-describedby={did}
-        aria-expanded={open}
-        className="inline-flex cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--oa-warning-soft)] px-1.5 py-0.5 font-[inherit] text-[length:inherit] font-medium text-[var(--oa-warning)]"
-        {...props}
-      >
-        <span
-          aria-hidden="true"
-          data-invited-dot=""
-          className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
-        />
-        {text}
-      </button>
-      {open && (
-        <span
-          role="tooltip"
-          data-invited-detail=""
-          className={`${FLOAT} left-0 w-[230px] min-w-0 whitespace-normal ${TXT}`}
-          {...float}
-        >
-          <strong className="block truncate font-semibold">
-            {person.name}
-          </strong>
-          <span className="text-muted-foreground">{detail}</span>
-        </span>
-      )}
-    </span>
+    />
   );
 }
 
@@ -2437,6 +2356,8 @@ type MentionedProps = {
     key: string;
     name: string;
     for?: string;
+    product?: string;
+    appKind?: string;
     delivery?: DState;
     busy?: boolean;
     busySince?: string;
@@ -2475,52 +2396,30 @@ function mentioned(
     );
     const face = same.length === 1 ? same[0] : undefined;
     if (at > last) out.push(body.slice(last, at));
-    if (marks && !guest && face?.delivery) {
+    if (face && !guest) {
       out.push(
-        <MarkedChip
+        <MentionToken
           key={at}
           text={body.slice(at, end)}
-          face={face as typeof face & { delivery: DState }}
-          p={face}
+          face={face}
           guest={guest}
+          marks={marks}
           createdAt={createdAt}
           fact={facts.get(face.key)}
         />,
       );
-      last = end;
-      continue;
-    }
-    if (!guest && face?.person?.invited) {
+    } else {
+      // A guest, or two agents sharing a name: no face, no card, just the plain token.
       out.push(
-        <InvitedPersonChip
+        <span
           key={at}
-          text={
-            face.person.handle
-              ? `${face.person.name} @${face.person.handle}`
-              : body.slice(at, end)
-          }
-          person={face.person}
-        />,
+          data-mention-chip=""
+          className="inline-flex items-center rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] font-semibold text-[var(--oa-accent-fg)]"
+        >
+          {body.slice(at, end)}
+        </span>,
       );
-      last = end;
-      continue;
     }
-    out.push(
-      <span
-        key={at}
-        data-mention-chip=""
-        className="inline-flex items-center gap-1 rounded-full bg-[var(--oa-accent-soft)] px-1 py-0.5 align-middle text-[var(--oa-accent-fg)]"
-      >
-        {face?.person ? (
-          <AuthorFace a={face.person} small />
-        ) : (
-          face && <PartyFace p={face} guest={guest} />
-        )}
-        {face?.person?.handle
-          ? `${face.person.name} @${face.person.handle}`
-          : body.slice(at, end)}
-      </span>,
-    );
     last = end;
   }
   if (last === 0) return [body];
@@ -2620,131 +2519,6 @@ function ago(iso: string | null | undefined, now = Date.now()): string {
   if (m < 48 * 60) return `${Math.floor(m / 60)}h`;
   return `${Math.floor(m / 1440)}d`;
 }
-
-/** "since 08:10": local 24h start time for live own agents (#3143). */
-function sinceTime(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `since ${hh}:${mm}`;
-}
-
-/**
- * #2577: what asking another person's agent does, in three plain states.
- */
-export function askLine(a: ArtifactAgent): string | null {
-  if (!a.owner || !a.askState) return null;
-  return a.askState === "held"
-    ? `${a.owner} will be asked first`
-    : a.askState === "listening"
-      ? "listens to you here"
-      : `only answers ${a.owner}`;
-}
-
-function ownerStateText(a: ArtifactAgent): string {
-  const line = askLine(a);
-  if (line) return `${a.owner}'s agent \u00b7 ${line}`;
-  if (a.state === undefined && !a.online) return `${a.owner}'s`;
-  return `${isOnline(a) ? "online" : "away"} \u00b7 ${a.owner}'s`;
-}
-
-/**
- * Subtitle for one of the viewer's own agents (#3143 v8):
- * app mark + app name, machine icon + short machine name, project folder,
- * and start time ("since HH:MM") — no "online" text, since away plain
- * sessions leave the list. Away roles still show "away <ago>".
- */
-function OwnAgentSubtitle({
-  a,
-  grouped,
-}: {
-  a: ArtifactAgent;
-  grouped: boolean;
-}) {
-  const parts: ReactNode[] = [];
-  if (a.product || a.appKind) {
-    const label = appName({ kind: a.appKind ?? "", product: a.product });
-    parts.push(
-      <span
-        key="app"
-        className="inline-flex items-center gap-1 whitespace-nowrap"
-      >
-        <AppMark
-          product={a.product}
-          kind={a.appKind}
-          name={label}
-          className="size-[14px] align-[-2px]"
-        />
-        <span aria-hidden="true">{label}</span>
-      </span>,
-    );
-  }
-  if (a.machine) {
-    parts.push(
-      <span
-        key="machine"
-        className="inline-flex items-center gap-1 whitespace-nowrap"
-      >
-        <MachineIcon machine={a.machine} />
-        <span>{a.machine}</span>
-      </span>,
-    );
-  }
-  if (a.folder) {
-    parts.push(
-      <span key="folder" className="truncate">
-        {a.folder}
-      </span>,
-    );
-  }
-  if (a.state === "away") {
-    parts.push(
-      <span key="away" className="whitespace-nowrap">
-        {["away", ago(a.lastActiveAt)].filter(Boolean).join(" ")}
-      </span>,
-    );
-  } else if (isOnline(a)) {
-    const started = sinceTime(a.startedAt);
-    if (started) {
-      parts.push(
-        <span key="since" className="whitespace-nowrap">
-          {started}
-        </span>,
-      );
-    }
-  }
-  if (grouped) {
-    parts.push(
-      <span key="yours" className="whitespace-nowrap">
-        yours
-      </span>,
-    );
-  }
-  if (parts.length === 0) return null;
-  return (
-    <span
-      className={`flex flex-wrap items-center gap-x-1 text-[length:var(--oa-text-xs)] ${MUTED}`}
-    >
-      {parts.map((part, idx) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
-        <span key={idx} className="inline-flex min-w-0 items-center gap-1">
-          {idx > 0 && <span aria-hidden="true">{"\u00b7"}</span>}
-          {part}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/** The row's name: the bare agent name when the status line already names the owner ("Sam's"). */
-const rowName = (a: ArtifactAgent & { personName?: string }) =>
-  a.personName
-    ? `${a.personName} @${a.name}`
-    : a.owner && a.name.endsWith(` (${a.owner})`)
-      ? a.name.slice(0, -` (${a.owner})`.length)
-      : a.name;
 
 export type MentionMenuPos = {
   top?: number;
@@ -2873,8 +2647,59 @@ export function MentionMenu({
       window.removeEventListener("scroll", place, true);
     };
   }, [anchorRef]);
-  // #2577: with teammates' agents in the list, two labelled groups say whose is whose.
-  const grouped = matches.some((a) => a.owner && a.askState);
+  // #3939: one line a row — face (presence on the agent), `@handle`, then the
+  // name (people) or the app and machine (agents). People first, then agents.
+  const pickerMeta = (
+    a: ArtifactAgent & {
+      personName?: string;
+      canRead?: boolean;
+      invited?: boolean;
+    },
+  ) => {
+    const isPerson = isPersonKey(a.key);
+    if (isPerson) {
+      if (a.invited) {
+        return a.canRead === false
+          ? "Hasn't signed in · can't see this page"
+          : "Hasn't signed in · gets an email";
+      }
+      if (a.canRead === false) return "Can't see this page";
+      return a.personName ?? a.name;
+    }
+    const parts: ReactNode[] = [];
+    if (a.product || a.appKind) {
+      const label = appName({ kind: a.appKind ?? "", product: a.product });
+      parts.push(
+        <span key="app" className="inline-flex items-center gap-1">
+          <AppMark
+            product={a.product}
+            kind={a.appKind}
+            name={label}
+            className="size-[12px] align-[-2px]"
+          />
+          {label}
+        </span>,
+      );
+    }
+    if (a.machine) parts.push(<span key="m">{a.machine}</span>);
+    if (a.owner) parts.push(<span key="o">for {a.owner}</span>);
+    if (a.state === "away") {
+      const when = ago(a.lastActiveAt);
+      parts.push(<span key="a">away{when ? ` ${when}` : ""}</span>);
+    }
+    if (parts.length === 0) return isUnknown(a) ? "unknown" : null;
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1">
+        {parts.map((p, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
+          <span key={i} className="inline-flex min-w-0 items-center gap-1">
+            {i > 0 && <span aria-hidden="true">{"\u00b7"}</span>}
+            {p}
+          </span>
+        ))}
+      </span>
+    );
+  };
   const row = (
     a: ArtifactAgent & {
       personName?: string;
@@ -2884,7 +2709,6 @@ export function MentionMenu({
     i: number,
   ) => {
     const isPerson = isPersonKey(a.key);
-    const noAccess = isPerson && a.canRead === false;
     const isInvited = isPerson && a.invited === true;
     return (
       <div
@@ -2894,7 +2718,7 @@ export function MentionMenu({
         tabIndex={-1}
         aria-selected={i === active}
         aria-disabled={a.askState === "off" ? true : undefined}
-        className={`flex w-full cursor-pointer items-start gap-2 border-l-[3px] border-transparent px-2 py-1.5 text-left ${TXT} hover:bg-muted aria-selected:border-[var(--oa-accent)] aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
+        className={`flex w-full cursor-pointer items-center gap-2 px-2.5 py-1 text-left ${TXT} hover:bg-muted aria-selected:bg-[var(--oa-accent-soft)] ${a.askState === "off" ? "opacity-60" : ""}`}
         // Picked on mouse down so the textarea keeps focus; the keys are on the textarea.
         onMouseDown={(e) => {
           e.preventDefault();
@@ -2913,77 +2737,49 @@ export function MentionMenu({
             small
           />
         ) : (
-          <>
+          <span className="relative inline-flex shrink-0">
+            <PartyFace p={a} />
             {!isUnknown(a) && (
               <span
                 aria-hidden="true"
-                className={`mt-[6px] size-2 shrink-0 rounded-full ${isOnline(a) ? "bg-[var(--oa-success-fg,#157a3a)]" : "border-[1.5px] border-muted-foreground"}`}
+                data-presence={isOnline(a) ? "on" : "off"}
+                className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-background ${
+                  isOnline(a)
+                    ? "bg-[var(--oa-success-fg,#157a3a)]"
+                    : "bg-background shadow-[inset_0_0_0_1.5px_var(--oa-border)]"
+                }`}
               />
             )}
-            <PartyFace p={a} />
-          </>
+          </span>
         )}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <b
-            className={`flex min-w-0 items-center gap-1.5 font-semibold ${a.state === "away" ? MUTED : ""}`}
-          >
-            <span className="min-w-0 truncate">{rowName(a)}</span>
-            {isInvited && (
-              <span
-                data-invited-badge=""
-                className="shrink-0 rounded-full bg-[var(--oa-warning-soft)] px-[7px] text-[11px] leading-[18px] font-semibold text-[var(--oa-warning)]"
-              >
-                Invited
-              </span>
-            )}
-          </b>
-          {isInvited ? (
-            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-              {noAccess
-                ? "Hasn't signed in · can't see this page"
-                : "Hasn't signed in · gets an email"}
-            </span>
-          ) : noAccess ? (
-            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-              Can't see this page
-            </span>
-          ) : isPerson ? (
-            <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-              Person
-            </span>
-          ) : a.owner ? (
-            <>
-              <span className={`text-[length:var(--oa-text-xs)] ${MUTED}`}>
-                {ownerStateText(a)}
-              </span>
-              {a.askState === "off" && (
-                <button
-                  type="button"
-                  data-mention-instead=""
-                  className="mt-0.5 self-start border-0 bg-transparent p-0 text-[length:var(--oa-text-xs)] font-medium text-[var(--oa-accent-fg)] underline hover:opacity-80"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const owner = a.owner;
-                    if (!owner) return;
-                    const person = [...matches, ...all].find(
-                      (p) =>
-                        isPersonKey(p.key) &&
-                        (p.name === owner ||
-                          firstName(p.name) === firstName(owner)),
-                    );
-                    if (person) onPick(person);
-                    else onMentionOwner?.(owner);
-                  }}
-                >
-                  {`Mention ${a.owner} instead`}
-                </button>
-              )}
-            </>
-          ) : (
-            <OwnAgentSubtitle a={a} grouped={grouped} />
-          )}
+        <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>
+        <span
+          className={`min-w-0 flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
+        >
+          {pickerMeta(a)}
         </span>
+        {a.askState === "off" && a.owner && (
+          <button
+            type="button"
+            data-mention-instead=""
+            className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[length:var(--oa-text-xs)] font-medium text-[var(--oa-accent-fg)] underline hover:opacity-80"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const owner = a.owner;
+              if (!owner) return;
+              const person = [...matches, ...all].find(
+                (p) =>
+                  isPersonKey(p.key) &&
+                  (p.name === owner || firstName(p.name) === firstName(owner)),
+              );
+              if (person) onPick(person);
+              else onMentionOwner?.(owner);
+            }}
+          >
+            {`Mention ${a.owner} instead`}
+          </button>
+        )}
       </div>
     );
   };
@@ -2992,17 +2788,16 @@ export function MentionMenu({
       <legend className="sr-only">{label}</legend>
       <p
         aria-hidden="true"
-        className={`m-0 px-2 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
+        className={`m-0 px-2.5 pt-1.5 pb-0.5 font-[family-name:var(--oa-font-mono)] text-[11px] tracking-[.06em] uppercase ${MUTED}`}
       >
         {label}
       </p>
       {matches.slice(from, to).map((a, j) => row(a, from + j))}
     </fieldset>
   );
-  // Agents first (yours, then teammates'), then people: each run is contiguous.
-  const firstTheirs = matches.findIndex((a) => a.owner);
-  const firstPerson = matches.findIndex((a) => isPersonKey(a.key));
-  const end = firstPerson < 0 ? matches.length : firstPerson;
+  // People first, then agents: each run is contiguous (the composer builds it so).
+  const firstAgent = matches.findIndex((a) => !isPersonKey(a.key));
+  const agentFrom = firstAgent < 0 ? matches.length : firstAgent;
   return (
     <div
       id={id}
@@ -3037,20 +2832,16 @@ export function MentionMenu({
             ? `No one called "${query.trim()}" here`
             : "No agent works on this page with that name."}
         </p>
-      ) : grouped ? (
-        <>
-          {firstTheirs !== 0 &&
-            group("Your agents", 0, firstTheirs < 0 ? end : firstTheirs)}
-          {firstTheirs >= 0 &&
-            group("Teammates' agents on this page", firstTheirs, end)}
-          {firstPerson >= 0 && group("People", firstPerson, matches.length)}
-        </>
       ) : (
-        matches.map(row)
+        <>
+          {agentFrom > 0 && group("People", 0, agentFrom)}
+          {agentFrom < matches.length &&
+            group("Agents", agentFrom, matches.length)}
+        </>
       )}
       {unnamedCount > 0 && (
         <div
-          className={`sticky bottom-0 border-t border-border bg-background px-2 py-1.5 text-[length:var(--oa-text-xs)] ${MUTED}`}
+          className={`border-t border-border bg-background px-2 py-1.5 text-[length:var(--oa-text-xs)] ${MUTED}`}
         >
           {unnamedCount === 1
             ? "1 agent not named yet"
@@ -3063,6 +2854,28 @@ export function MentionMenu({
           >
             Name them
           </a>
+        </div>
+      )}
+      {matches.length > 0 && (
+        <div
+          data-oa-picker-keys=""
+          className={`mt-1 flex items-center gap-1.5 border-t border-border bg-[var(--oa-surface-2)] px-2.5 py-1.5 text-[11px] ${MUTED}`}
+        >
+          <kbd className="rounded-[4px] border border-[var(--oa-border-strong)] border-b-2 bg-background px-1 text-foreground">
+            {"\u2191"}
+          </kbd>
+          <kbd className="rounded-[4px] border border-[var(--oa-border-strong)] border-b-2 bg-background px-1 text-foreground">
+            {"\u2193"}
+          </kbd>
+          move
+          <kbd className="rounded-[4px] border border-[var(--oa-border-strong)] border-b-2 bg-background px-1 text-foreground">
+            {"\u21b5"}
+          </kbd>
+          pick
+          <kbd className="rounded-[4px] border border-[var(--oa-border-strong)] border-b-2 bg-background px-1 text-foreground">
+            Esc
+          </kbd>
+          close
         </div>
       )}
     </div>

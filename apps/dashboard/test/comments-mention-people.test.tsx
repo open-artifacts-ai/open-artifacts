@@ -159,7 +159,7 @@ describe("@ lists people with the agents (#2770)", () => {
     expect(document.body.textContent).not.toContain("dana@acme.test");
     // An agent still matches by its name next to people.
     type(b, "@o");
-    expect(await within(c).findByText("OA Design")).toBeTruthy();
+    expect(await within(c).findByText("@OA Design")).toBeTruthy();
   });
 
   it("Enter never lands on an agent whose person turned asking off (#2577)", async () => {
@@ -228,18 +228,13 @@ describe("@ lists people with the agents (#2770)", () => {
       expect(within(c).getAllByRole("option")).toHaveLength(2),
     );
     expect(b.getAttribute("aria-activedescendant")).toMatch(/-0$/);
+    expect(within(c).getAllByRole("option")[1]).toHaveTextContent("@dan-o");
     expect(within(c).getAllByRole("option")[1]).toHaveTextContent(
-      "Danielle Okafor @dan-o",
+      "Danielle Okafor",
     );
     fireEvent.keyDown(b, { key: "ArrowDown" });
     fireEvent.keyDown(b, { key: "Enter" });
     expect((b as HTMLTextAreaElement).value).toBe("@dan-o ");
-    expect(
-      within(c).getByRole("button", {
-        name: "Remove mention of dan-o",
-      }),
-    ).toBeTruthy();
-    expect(within(c).getByText("Will notify dan-o")).toBeTruthy();
     expect(within(c).queryByRole("listbox")).toBeNull();
     type(b, "@dan-o can you check?");
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
@@ -511,7 +506,7 @@ describe("a posted comment that mentions people (#2770)", () => {
       return el as HTMLElement;
     });
     expect(chip.textContent).toContain("@Dana Whitfield");
-    expect(chip.querySelector("[data-avatar]")?.textContent).toBe("DW");
+    expect(chip.querySelector("[data-avatar]")).toBeNull();
     expect(document.body.textContent).not.toContain("dana@acme.test");
   });
 });

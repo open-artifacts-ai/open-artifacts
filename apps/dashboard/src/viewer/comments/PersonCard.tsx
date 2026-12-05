@@ -1,0 +1,144 @@
+import type { CommentAuthor } from "@oa/shared";
+import { CheckCheck, Clock } from "lucide-react";
+import { AppMark, tidyToken } from "../../bus/AgentApp";
+import { TXT } from "../ui";
+import { AuthorFace } from "./AuthorFace";
+import { useDetail } from "./detail";
+
+/** The card's own surface: 276 px, matching the v10 design of record (#3939). */
+const CARD =
+  "absolute top-[calc(100%+6px)] left-0 z-20 w-[276px] max-w-[calc(100vw-24px)] rounded-[10px] border border-border bg-popover px-3 py-3 text-popover-foreground shadow-md";
+
+const MUTED = "text-muted-foreground";
+const PL = `text-[12.5px] leading-[1.45] ${MUTED}`;
+
+/** What the delivery line of a mention card says and shows. */
+export type PersonCardDelivery = {
+  text: string;
+  /** A delivered/seen notice (green ticks); anything else gets a clock. */
+  state: "ok" | "wait";
+};
+
+/** The handlers and open state handed to the trigger. */
+export type PersonCardTriggerProps = ReturnType<typeof useDetail>["props"];
+
+/** One card for a person or agent, opened from a name, face or mention (#3939). */
+export function PersonCard({
+  trigger,
+  a,
+  role,
+  machine,
+  live,
+  delivery,
+}: {
+  /** The element that opens the card; it gets the open state and the handlers. */
+  trigger: (open: boolean, props: PersonCardTriggerProps) => React.ReactNode;
+  a: CommentAuthor & { machine?: string };
+  /** A person's role on this page ("Owner of this page"), when the caller knows it. */
+  role?: string;
+  /** An agent's machine, when known (the viewer's own, or a held role). */
+  machine?: string;
+  /** An agent's live state; a green dot and "Live" prefix the app line. */
+  live?: boolean;
+  delivery?: PersonCardDelivery;
+}) {
+  const { open, props, float } = useDetail();
+  const isAgent = a.kind === "agent";
+  const app = isAgent
+    ? a.product || (a.appKind ? tidyToken(a.appKind) : "")
+    : "";
+  const machineName = machine ?? (isAgent ? a.role?.machine : undefined);
+  return (
+    <span className="relative inline-block align-middle">
+      {trigger(open, props)}
+      {open && (
+        <span role="dialog" data-person-card="" className={CARD} {...float}>
+          <span className="flex items-center gap-3">
+            <AuthorFace a={a} large />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5">
+                <b
+                  data-person-card-name=""
+                  className="min-w-0 truncate text-[15px] font-bold text-foreground"
+                >
+                  {a.name}
+                </b>
+                {isAgent && (
+                  <span
+                    data-agent-tag=""
+                    className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
+                  >
+                    agent
+                  </span>
+                )}
+              </span>
+              {!isAgent && a.handle && (
+                <span className={`block ${PL}`} data-person-card-handle="">
+                  @{a.handle}
+                </span>
+              )}
+              {!isAgent && role && (
+                <span className={`block ${PL}`}>{role}</span>
+              )}
+              {isAgent && (
+                <>
+                  <span className={`flex items-center gap-1 ${PL}`}>
+                    {live && (
+                      <span className="inline-flex items-center gap-1">
+                        <span
+                          aria-hidden="true"
+                          className="inline-block size-[7px] rounded-full bg-[var(--oa-success)]"
+                        />
+                        <span>Live</span>
+                        <span aria-hidden="true">{"\u00b7"}</span>
+                      </span>
+                    )}
+                    {app ? (
+                      <span className="inline-flex min-w-0 items-center gap-1">
+                        <AppMark
+                          product={a.product}
+                          kind={a.appKind}
+                          name={app}
+                          className="size-[12px] shrink-0 align-[-2px]"
+                        />
+                        <span className="truncate">{app}</span>
+                      </span>
+                    ) : (
+                      <span>not linked</span>
+                    )}
+                  </span>
+                  {(machineName || a.for) && (
+                    <span className={`block ${PL}`}>
+                      {[machineName, a.for ? `for ${a.for}` : ""]
+                        .filter(Boolean)
+                        .join(" \u00b7 ")}
+                    </span>
+                  )}
+                </>
+              )}
+            </span>
+          </span>
+          {delivery && (
+            <span
+              data-person-card-delivery=""
+              className={`mt-2.5 flex items-center gap-1.5 border-t border-border pt-2 text-[12.5px] ${MUTED}`}
+            >
+              {delivery.state === "ok" ? (
+                <CheckCheck
+                  aria-hidden="true"
+                  className="size-[15px] shrink-0 text-[var(--oa-success)]"
+                />
+              ) : (
+                <Clock
+                  aria-hidden="true"
+                  className="size-[15px] shrink-0 text-[var(--oa-warning)]"
+                />
+              )}
+              <span className={TXT}>{delivery.text}</span>
+            </span>
+          )}
+        </span>
+      )}
+    </span>
+  );
+}

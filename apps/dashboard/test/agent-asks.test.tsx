@@ -663,7 +663,7 @@ describe("the @ list", () => {
     askState?: "listening" | "held" | "off",
   ) => ({
     key: `k:${name}`,
-    name: owner ? `${name} (${owner})` : name,
+    name,
     online: true,
     state: "online" as const,
     owner,
@@ -682,24 +682,37 @@ describe("the @ list", () => {
     return onPick;
   };
 
-  it("says the three states in plain words, with the person's name", () => {
+  it("one line a row: @Name, then the owner", () => {
     menu([
       agent("Web", "Sam", "held"),
       agent("Docs", "Maya", "listening"),
       agent("Payroll", "Ana", "off"),
     ]);
     expect(screen.getByRole("option", { name: /Web/ })).toHaveTextContent(
-      "Sam's agent · Sam will be asked first",
+      "@Web",
+    );
+    expect(screen.getByRole("option", { name: /Web/ })).toHaveTextContent(
+      "for Sam",
     );
     expect(screen.getByRole("option", { name: /Docs/ })).toHaveTextContent(
-      "Maya's agent · listens to you here",
+      "@Docs",
+    );
+    expect(screen.getByRole("option", { name: /Docs/ })).toHaveTextContent(
+      "for Maya",
     );
     expect(screen.getByRole("option", { name: /Payroll/ })).toHaveTextContent(
-      "Ana's agent · only answers Ana",
+      "@Payroll",
+    );
+    expect(screen.getByRole("option", { name: /Payroll/ })).toHaveTextContent(
+      "for Ana",
+    );
+    expect(screen.getByRole("option", { name: /Payroll/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
     );
   });
 
-  it("groups yours and teammates' agents, with 'yours' on your own, in one listbox", () => {
+  it("one Agents heading, in one listbox", () => {
     menu([
       agent("Design", null, undefined),
       agent("Web", "Sam", "held"),
@@ -707,36 +720,25 @@ describe("the @ list", () => {
     ]);
     const box = screen.getByRole("listbox");
     expect(
-      within(box).getByRole("group", { name: "Your agents" }),
+      within(box).getByRole("group", { name: "Agents" }),
     ).toBeInTheDocument();
-    expect(
-      within(box).getByRole("group", {
-        name: "Teammates' agents on this page",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /Design/ })).toHaveTextContent(
-      /yours/,
-    );
     // Options only are selectable, in one run of ids.
     expect(screen.getAllByRole("option").map((o) => o.id)).toEqual([
       "m-0",
       "m-1",
       "m-2",
     ]);
-    // The name sits above its line, so a long name isn't squeezed to "OA ...".
-    const web = screen.getByRole("option", { name: /Web/ });
-    expect(web.querySelector("b")?.parentElement).toHaveClass("flex-col");
   });
 
-  it("people sit under a third heading, after the agents, in one run of ids", () => {
+  it("people sit under a People heading, before the agents", () => {
     menu([
-      agent("Design", null),
-      agent("Web", "Sam", "held"),
       {
         key: "person:u_sam",
         name: "Sam Okafor",
         online: false,
       } as ReturnType<typeof agent>,
+      agent("Design", null),
+      agent("Web", "Sam", "held"),
     ]);
     const box = screen.getByRole("listbox");
     const people = within(box).getByRole("group", { name: "People" });
@@ -748,9 +750,9 @@ describe("the @ list", () => {
     ]);
   });
 
-  it("without teammates' askState the menu has no headings", () => {
+  it("a single own agent still sits under the Agents heading", () => {
     menu([agent("Design", null)]);
-    expect(screen.queryByRole("group")).toBeNull();
+    expect(screen.getByRole("group", { name: "Agents" })).toBeInTheDocument();
   });
 
   it("an agent whose person turned asking off can't be picked", () => {

@@ -42,7 +42,7 @@ export function MentionMirror({
 }: {
   field: RefObject<HTMLTextAreaElement | null>;
   text: string;
-  agents: readonly (ArtifactAgent & { invited?: boolean })[];
+  agents: readonly (ArtifactAgent & { invited?: boolean; me?: boolean })[];
 }) {
   const box = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -97,6 +97,7 @@ export function MentionMirror({
   const invitedKeys = new Set(
     agents.filter((a) => a.invited).map((a) => a.key),
   );
+  const meKeys = new Set(agents.filter((a) => a.me).map((a) => a.key));
   const segs = mentionSegments(text, agents);
   return (
     <div
@@ -111,11 +112,19 @@ export function MentionMirror({
             <span
               // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
               key={n}
-              data-oa-pill={invitedKeys.has(s.key) ? "invited" : ""}
+              data-oa-pill={
+                meKeys.has(s.key)
+                  ? "me"
+                  : invitedKeys.has(s.key)
+                    ? "invited"
+                    : ""
+              }
               className={
-                invitedKeys.has(s.key)
-                  ? "rounded-[0.4em] bg-[var(--oa-warning-soft)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--oa-warning)_35%,transparent)] [box-decoration-break:clone]"
-                  : "rounded-[0.4em] bg-[var(--oa-accent-soft)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--oa-accent-fg)_30%,transparent)] [box-decoration-break:clone]"
+                meKeys.has(s.key)
+                  ? "rounded-[4px] bg-[var(--oa-me-soft)] [box-decoration-break:clone]"
+                  : invitedKeys.has(s.key)
+                    ? "rounded-[4px] bg-transparent outline-1 outline-dashed -outline-offset-1 outline-[var(--oa-accent)] [box-decoration-break:clone]"
+                    : "rounded-[4px] bg-[var(--oa-accent-soft)] [box-decoration-break:clone]"
               }
             >
               {s.text}
