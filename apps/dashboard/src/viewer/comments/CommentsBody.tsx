@@ -885,6 +885,24 @@ function CommentComposer({
   const activeIdx =
     matches[activeOpt]?.askState === "off" ? Math.max(firstOk, 0) : activeOpt;
   const pickedAt = useRef<number | null>(null);
+  const insertMention = (name: string, closeMenu: boolean) => {
+    const el = ref.current;
+    const focused = el !== null && document.activeElement === el;
+    const startPos = focused ? el.selectionStart : caret;
+    const endPos = focused ? el.selectionEnd : caret;
+    const before = text
+      .slice(0, startPos)
+      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
+    // #3974: always emit exactly one trailing space after the mention,
+    // stripping any leading horizontal spaces from `after` while preserving newlines.
+    const after = text.slice(endPos).replace(/^ +/, "");
+    setText(`${before}@${name} ${after}`);
+    const at = before.length + name.length + 2;
+    setCaret(at);
+    setMenuOff(closeMenu);
+    setActiveOpt(0);
+    pickedAt.current = at;
+  };
   const pick = (a: ArtifactAgent) => {
     if (waitingSubmit) return;
     // #2577: its person turned asking off; a mention would be refused.
@@ -898,27 +916,11 @@ function CommentComposer({
           cur.some((p) => personAsAgent(p).key === a.key) ? cur : [...cur, who],
         );
     }
-    const before = text
-      .slice(0, caret)
-      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
-    setText(`${before}@${a.name} ${text.slice(caret)}`);
-    const at = before.length + a.name.length + 2;
-    setCaret(at);
-    setMenuOff(true);
-    setActiveOpt(0);
-    pickedAt.current = at;
+    insertMention(a.name, true);
   };
   const mentionOwner = (owner: string) => {
     if (waitingSubmit) return;
-    const before = text
-      .slice(0, caret)
-      .replace(/@(?:[\w.+-]+@[\w.-]+|[\w .-]{0,40})$/, "");
-    setText(`${before}@${owner} ${text.slice(caret)}`);
-    const at = before.length + owner.length + 2;
-    setCaret(at);
-    setMenuOff(false);
-    setActiveOpt(0);
-    pickedAt.current = at;
+    insertMention(owner, false);
   };
   // #2577 gap 2: owners whose agent will hold the mention until allowed.
   const heldOwners = useMemo(() => {
