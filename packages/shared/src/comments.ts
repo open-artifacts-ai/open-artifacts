@@ -197,7 +197,11 @@ export const CommentAskSchema = z
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
     chosenBy: CommentAuthorSchema.optional(),
     /** #3801: why the asker named this decider (plain text, one line). Present only with `chosenBy`, never after a handoff; absent on asks from before it. */
-    chosenReason: z.string().optional(),
+    chosenReason: z
+      .string()
+      .nullable()
+      .transform((v) => v ?? undefined)
+      .optional(),
     /** #2381: the viewer's part: they decide, weigh in, or neither (absent). */
     role: z.enum(["decide", "weigh"]).optional(),
     /** #2512: when the viewer's own agent began waiting on this open ask (ISO). Only on an open ask the viewer's own agent posted, while it is blocked; absent for everyone else. */

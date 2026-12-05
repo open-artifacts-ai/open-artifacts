@@ -1177,7 +1177,11 @@ describe("#2381 deciders on the card", () => {
       name: "Maya's Claude",
       me: false,
     };
-    for (const bad of [undefined, "", "   "] as (string | undefined)[]) {
+    for (const bad of [undefined, null, "", "   "] as (
+      | string
+      | null
+      | undefined
+    )[]) {
       enableAskCardsV2();
       serveThreads(() => [
         askThread(
@@ -1186,7 +1190,9 @@ describe("#2381 deciders on the card", () => {
             to: [sam, me],
             decider: sam,
             chosenBy: mayaClaude,
-            ...(bad !== undefined ? { chosenReason: bad } : {}),
+            ...(bad !== undefined
+              ? { chosenReason: bad as unknown as string }
+              : {}),
             role: "weigh",
             picks: [],
           },
@@ -1204,32 +1210,6 @@ describe("#2381 deciders on the card", () => {
       expect(c.querySelector("[data-ask-chosen-reason]")).toBeNull();
       cleanup();
     }
-    // Defensive runtime check: a null chosenReason (e.g. unvalidated payload) also omits the line.
-    lastClient.setQueryData(qk.me, {
-      ...fixtures.me,
-      flags: { ...DEFAULT_RUNTIME_FLAGS, "comments.ask_cards_v2": true },
-    });
-    const t = askThread(
-      {},
-      {
-        to: [sam, me],
-        decider: sam,
-        chosenBy: mayaClaude,
-        chosenReason: null as unknown as string,
-        role: "weigh",
-        picks: [],
-      },
-    ) as unknown as CommentThread;
-    const { container } = render(
-      <AskBlock artifactId={OWNED} thread={t} c={t.comments[0]} />,
-      { wrapper },
-    );
-    expect(
-      container
-        .querySelector("[data-ask-chosen]")
-        ?.textContent?.replace(/\u00a0/g, " "),
-    ).toMatch(/Maya's Claude asked Sam to decide$/);
-    expect(container.querySelector("[data-ask-chosen-reason]")).toBeNull();
   });
 
   it("passes to an existing editor on a full ask with an optional reason", async () => {
