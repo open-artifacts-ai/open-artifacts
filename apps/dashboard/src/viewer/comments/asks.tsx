@@ -56,7 +56,7 @@ import {
   textOf,
 } from "./ownWords";
 import { PersonCard } from "./PersonCard";
-import { isPersonKey, useMentionCandidates } from "./people";
+import { isPersonKey, isRoleKey, useMentionCandidates } from "./people";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -2516,6 +2516,12 @@ export function MentionChips({
 const isOnline = (a: ArtifactAgent) =>
   a.state === "online" || (a.state === undefined && a.online);
 
+/** A role row's status for the @ picker (#3933): live, away, or vacant (no holder). */
+export function roleStatus(a: ArtifactAgent): "live" | "away" | "vacant" {
+  if (!a.session) return "vacant";
+  return isOnline(a) ? "live" : "away";
+}
+
 const isUnknown = (a: ArtifactAgent) => a.state === undefined && !a.online;
 const rankOf = (a: ArtifactAgent) => (isOnline(a) ? 0 : isUnknown(a) ? 2 : 1);
 
@@ -2686,6 +2692,34 @@ export function MentionMenu({
       if (a.canRead === false) return "Can't see this page";
       return a.personName ?? a.name;
     }
+    // #3933: a role row shows its holder in grey (or "vacant" when nobody
+    // holds it), never the session's app and machine again.
+    if (isRoleKey(a.key)) {
+      if (a.session) {
+        const parts: ReactNode[] = [
+          <span key="s" className="whitespace-nowrap">
+            {a.session}
+          </span>,
+        ];
+        if (a.machine) parts.push(<span key="m">{a.machine}</span>);
+        if (a.state === "away") {
+          const when = ago(a.lastActiveAt);
+          parts.push(<span key="a">away{when ? ` ${when}` : ""}</span>);
+        }
+        return (
+          <>
+            {parts.map((p, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
+              <span key={i} className="whitespace-nowrap">
+                {i > 0 && <span aria-hidden="true">{" \u00b7 "}</span>}
+                {p}
+              </span>
+            ))}
+          </>
+        );
+      }
+      return "vacant: saved until someone holds it";
+    }
     const parts: ReactNode[] = [];
     if (a.product || a.appKind) {
       const label = appName({ kind: a.appKind ?? "", product: a.product });
@@ -2758,6 +2792,21 @@ export function MentionMenu({
             }}
             medium
           />
+        ) : isRoleKey(a.key) ? (
+          <span className="relative inline-flex shrink-0">
+            <PartyFace p={a} medium robot />
+            <span
+              aria-hidden="true"
+              data-role-status={roleStatus(a)}
+              className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-background ${
+                roleStatus(a) === "live"
+                  ? "bg-[var(--oa-success-fg,#157a3a)]"
+                  : roleStatus(a) === "away"
+                    ? "shadow-[inset_0_0_0_1.5px_var(--oa-warning)]"
+                    : "shadow-[inset_0_0_0_1.5px_var(--oa-border)]"
+              }`}
+            />
+          </span>
         ) : (
           <span className="relative inline-flex shrink-0">
             <PartyFace p={a} medium robot />
@@ -2807,9 +2856,16 @@ export function MentionMenu({
       {matches.slice(from, to).map((a, j) => row(a, from + j))}
     </fieldset>
   );
-  // People first, then agents: each run is contiguous (the composer builds it so).
-  const firstAgent = matches.findIndex((a) => !isPersonKey(a.key));
-  const agentFrom = firstAgent < 0 ? matches.length : firstAgent;
+  // People first, then roles, then sessions: each run is contiguous (the
+  // composer builds it so, #3933).
+  const agentFrom = matches.findIndex((a) => !isPersonKey(a.key));
+  const peopleEnd = agentFrom < 0 ? matches.length : agentFrom;
+  const firstRole = matches.findIndex((a) => isRoleKey(a.key));
+  const roleFrom = firstRole < 0 ? matches.length : firstRole;
+  const firstSession = matches.findIndex(
+    (a) => !isPersonKey(a.key) && !isRoleKey(a.key),
+  );
+  const sessionFrom = firstSession < 0 ? matches.length : firstSession;
   return (
     <div
       id={id}
@@ -2846,9 +2902,10 @@ export function MentionMenu({
         </p>
       ) : (
         <>
-          {agentFrom > 0 && group("People", 0, agentFrom)}
-          {agentFrom < matches.length &&
-            group("Agents", agentFrom, matches.length)}
+          {peopleEnd > 0 && group("People", 0, peopleEnd)}
+          {roleFrom < sessionFrom && group("Roles", roleFrom, sessionFrom)}
+          {sessionFrom < matches.length &&
+            group("Sessions", sessionFrom, matches.length)}
         </>
       )}
       {unnamedCount > 0 && (
