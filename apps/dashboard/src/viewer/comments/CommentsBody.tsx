@@ -85,7 +85,7 @@ import {
   useLostPost,
 } from "./lostPosts";
 import { MentionMirror } from "./MentionMirror";
-import { htmlPinNumbers, pinChanged } from "./model";
+import { pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { NotifyChip, usePageAgentChip } from "./notifyChip";
 import {
@@ -108,6 +108,7 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
+import { signInHref } from "./signInHref";
 import { ThreadAgents } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import {
@@ -170,56 +171,6 @@ function Tools({ api }: { api: CommentsApi }) {
         </p>
       )}
     </div>
-  );
-}
-
-/** Start pin mode from the viewer, with or without focus inside the frame. */
-export function HtmlCommentButton() {
-  const api = useCommentsApi();
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const shortcut = (e: KeyboardEvent) => {
-      if (
-        e.key.toLowerCase() !== "c" ||
-        e.ctrlKey ||
-        e.metaKey ||
-        e.altKey ||
-        e.shiftKey ||
-        e.repeat ||
-        e.isComposing ||
-        e.defaultPrevented
-      )
-        return;
-      if (
-        e
-          .composedPath()
-          .some(
-            (t) =>
-              t instanceof HTMLElement &&
-              (t.isContentEditable || t.closest(MODAL_OR_FIELD)),
-          )
-      )
-        return;
-      if (document.querySelector('[aria-modal="true"], [role="alertdialog"]'))
-        return;
-      e.preventDefault();
-      button.current?.click();
-    };
-    document.addEventListener("keydown", shortcut);
-    return () => document.removeEventListener("keydown", shortcut);
-  }, []);
-  return (
-    <Button
-      ref={button}
-      type="button"
-      aria-label="Comment on an element"
-      aria-keyshortcuts="C"
-      title="Comment (C)"
-      className="absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-10 rounded-full shadow-md"
-      onClick={() => api.setMode("pin")}
-    >
-      Comment
-    </Button>
   );
 }
 
@@ -289,9 +240,7 @@ function SignInLink({ box = false }: { box?: boolean }) {
           ? `${TXT} flex min-h-9 w-full items-center justify-center rounded-md border border-[var(--oa-border)] px-3 text-[var(--oa-accent-fg)] underline focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]`
           : `${TXT} text-[var(--oa-accent-fg)] underline`
       }
-      href={`/sign-in?next=${encodeURIComponent(
-        `${window.location.pathname}${window.location.search}`,
-      )}`}
+      href={signInHref()}
       target={isEmbed() ? "_blank" : undefined}
       rel="noopener noreferrer"
     >
@@ -526,7 +475,11 @@ function threadHasOtherPeople(t: CommentThread): boolean {
 }
 
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
-function Composer({
+function Composer(props: React.ComponentProps<typeof CommentComposer>) {
+  return <CommentComposer {...props} />;
+}
+
+function CommentComposer({
   placeholder,
   mentionPlaceholder,
   label,
@@ -1062,6 +1015,7 @@ function Composer({
           : "flex flex-col gap-2"
       }
       ref={wrap}
+      data-oa-composer=""
       data-oa-composing={composing ? "" : undefined}
       data-collapsed={collapse ? (shut ? "" : undefined) : undefined}
       onDragEnter={
@@ -1909,15 +1863,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({
-  t,
-  api,
-  number,
-}: {
-  t: CommentThread;
-  api: CommentsApi;
-  number?: number;
-}) {
+function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
@@ -2028,8 +1974,6 @@ function ThreadCard({
       : t.anchor.kind === "element"
         ? t.anchor.label
         : "comment";
-  const showLabel =
-    number === undefined ? "Show in page" : `Show pin ${number} in page`;
   const toggle = () => {
     setStatusErr(null);
     status.mutate(
@@ -2053,21 +1997,12 @@ function ThreadCard({
             aria-label={
               t.anchor.kind === "pin"
                 ? "Show pin in page"
-                : `${showLabel}: ${anchorLabel}`
+                : `Show in page: ${anchorLabel}`
             }
             aria-pressed={isActive}
             onClick={() => api.select(t.id, true)}
           >
             <div className="flex items-start gap-2">
-              {number !== undefined && (
-                <span
-                  aria-hidden="true"
-                  data-pin-number={number}
-                  className="inline-flex min-w-5 h-5 shrink-0 items-center justify-center rounded-full bg-[#1f5fbf] px-1 text-xs font-semibold text-white"
-                >
-                  {number}
-                </span>
-              )}
               <div className="min-w-0 flex-1">
                 <Quote t={t} api={api} />
               </div>
@@ -2160,7 +2095,7 @@ function ThreadCard({
           <>
             {api.guest && <GuestName api={api} />}
             {!api.guest && !api.capped && <ThreadAgents t={t} api={api} />}
-            <Composer
+            <CommentComposer
               label="Reply"
               focusKey={replyWanted}
               actions={ACTIONS_PLAIN}
@@ -2508,13 +2443,6 @@ export function CommentsBody({
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
-  const numbers = useMemo(
-    () =>
-      api.pinFormat === "html"
-        ? htmlPinNumbers(api.threads, api.version)
-        : undefined,
-    [api.pinFormat, api.threads, api.version],
-  );
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved",
   ).length;
@@ -2543,7 +2471,7 @@ export function CommentsBody({
   );
   if (api.view === "chat")
     return (
-      <div className="flex min-w-0 flex-col gap-4 p-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-4 p-4">
         {tabsHeader}
         <ChatPanel key={api.artifactId} comments={api} />
       </div>
@@ -2652,14 +2580,7 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => (
-              <ThreadCard
-                key={t.id}
-                t={t}
-                api={api}
-                number={numbers?.get(t.id)}
-              />
-            )}
+            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -2673,12 +2594,7 @@ export function CommentsBody({
           <>
             <ul className="m-0 flex list-none flex-col gap-3 p-0">
               {ordered.map((t) => (
-                <ThreadCard
-                  key={t.id}
-                  t={t}
-                  api={api}
-                  number={numbers?.get(t.id)}
-                />
+                <ThreadCard key={t.id} t={t} api={api} />
               ))}
             </ul>
             {orphans.length > 0 && (
@@ -2691,12 +2607,7 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard
-                      key={t.id}
-                      t={t}
-                      api={api}
-                      number={numbers?.get(t.id)}
-                    />
+                    <ThreadCard key={t.id} t={t} api={api} />
                   ))}
                 </ul>
               </section>

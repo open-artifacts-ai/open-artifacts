@@ -56,7 +56,6 @@ import type { FolderAccess } from "../auth/folders.js";
 import {
   commenterPathSql,
   distinctGranteeCountSql,
-  folderSharerSql,
   inheritedGrantExistsSql,
   mergedShareRoleSql,
 } from "../auth/grants.js";
@@ -67,6 +66,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
+import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -85,6 +85,7 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
+import { inTrashedFolder, sharedByName } from "../page-reads/index.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
@@ -113,8 +114,13 @@ import {
 import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
-import { audit, userActor } from "./audit.js";
-import { resolveChatBinding } from "./chat.js";
+import { audit, dropAuditOfPage, userActor } from "./audit.js";
+import {
+  chatAgentName,
+  deliverUnanswered,
+  pageChatOn,
+  resolveChatBinding,
+} from "./chat.js";
 import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
@@ -143,6 +149,16 @@ import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
+/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
+const PIN_CHAT = Symbol("pin-chat");
+/**
+ * The pin itself, run in the same UPDATE as the comments change: only a chat
+ * still unset on a page whose STORED comments are on (an on-to-off change)
+ * takes its effective value (on). An off-to-off update leaves chat unset, so
+ * it keeps following comments. SET reads the row's old values.
+ */
+const PIN_CHAT_SQL =
+  "chat = case when chat is null and comments = 1 then 1 else chat end";
 const CAPS = { db: false, viewer: false, storage: false };
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
@@ -326,6 +342,8 @@ export async function publish(
   let visCas = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
+  /** #3828: the existing page's chat follows its comments setting (null chat). */
+  let followsComments = false;
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = newId();
@@ -366,7 +384,7 @@ export async function publish(
       if (input.folderId !== undefined)
         throw new ApiError(
           "use_move",
-          "folderId is only for new artifacts. Leave folderId out to publish a new version.",
+          "folderId is only for a new page. Leave folderId out to publish a new version.",
           { path: "folderId", reason: "use_move" },
         );
       create = false;
@@ -375,12 +393,16 @@ export async function publish(
       if (asDoc) throw notConvertible();
       title ??= a.title;
       seen = a.currentVersion;
+      // #3828: a page that follows its comments setting keeps its chat when the
+      // owner turns comments off: pin the effective value in the same update.
+      if (a.chat === null) followsComments = true;
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
         input.dataWriters !== undefined ||
         input.allowAnonymousWrites !== undefined ||
-        input.comments !== undefined;
+        input.comments !== undefined ||
+        input.chat !== undefined;
       if (sharing && !can(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
       await refusePublicLinksOff(env, a, input.visibility);
@@ -441,6 +463,7 @@ export async function publish(
   const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
   if (expected !== undefined && expected !== seen) throw versionConflict(seen);
   if (!plan && input.edits) {
+    // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
     const cur = await db
       .prepare(
         `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
@@ -493,16 +516,6 @@ export async function publish(
     const f = await folderTarget(env, user, input.folderId, input.spaceId);
     inFolder = f.id;
     spaceId = f.spaceId;
-    if (spaceId !== user.id) {
-      requireSpaces(env);
-      requireTeamPlan(planOfMember(user));
-      await publishTarget(env, callerOf(user), spaceId, "create");
-      await refusePublicLinksOff(
-        env,
-        { spaceId, visibility: "" },
-        input.visibility,
-      );
-    }
   } else if (
     // A shared space (or the caller's own personal one, by id): 404 when not
     // theirs to see, 403 space_forbidden when seen but not allowed.
@@ -510,13 +523,14 @@ export async function publish(
     input.spaceId !== undefined &&
     input.spaceId !== user.id
   ) {
-    // Another space needs the spaces feature (404 without it).
+    spaceId = input.spaceId;
+  }
+  // A shared space (by folder or by id): the spaces feature, the team plan,
+  // the publish right and the public-links toggle, re-checked.
+  if (create && spaceId !== user.id) {
     requireSpaces(env);
-    // Hosted billing: a shared space is a team feature.
     requireTeamPlan(planOfMember(user));
-    spaceId = (
-      await publishTarget(env, callerOf(user), input.spaceId, "create")
-    ).id;
+    spaceId = (await publishTarget(env, callerOf(user), spaceId, "create")).id;
     await refusePublicLinksOff(
       env,
       { spaceId, visibility: "" },
@@ -573,12 +587,12 @@ export async function publish(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, created_at, updated_at, folder_id)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, created_at, updated_at, folder_id)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${
              folderIn
-               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = '${opts.sealedFolderId ? "sealed" : "normal"}')`
+               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})`
                : ""
            }${guard}`,
         )
@@ -599,6 +613,8 @@ export async function publish(
           newComments.comments === false ? 0 : 1,
           // #2080: new artifacts default to signed-in people.
           newComments.commenters ?? "signed-in",
+          // #3828: null follows the comments setting; true/false is the page's own.
+          input.chat === undefined ? null : input.chat ? 1 : 0,
           asDoc ? 1 : 0,
           now,
           now,
@@ -636,6 +652,18 @@ export async function publish(
             : 0,
       ],
       ["comment_access", newComments.commenters],
+      [
+        "chat",
+        input.chat !== undefined
+          ? input.chat
+            ? 1
+            : 0
+          : newComments.comments === false
+            ? followsComments
+              ? PIN_CHAT
+              : undefined
+            : undefined,
+      ],
       // Kept in step for one release (#681): a rollback reads it.
       [
         "allow_anonymous_writes",
@@ -917,6 +945,11 @@ export function allocateVersion(
   ];
   const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
   for (const [col, v] of extra) {
+    if (v === PIN_CHAT) {
+      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
+      sets.push(PIN_CHAT_SQL);
+      continue;
+    }
     sets.push(`${col} = ?`);
     vals.push(v);
   }
@@ -1005,7 +1038,10 @@ export function toSummary(
     comments: a.comments === 1,
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
     // #3624: the page's own chat setting, else its comments setting.
-    chat: a.chat === null ? a.comments === 1 : a.chat === 1,
+    // #3910: always false while the install has page chat off; the stored
+    // column is untouched.
+    chat:
+      pageChatOn(env) && (a.chat === null ? a.comments === 1 : a.chat === 1),
   };
 }
 
@@ -1040,6 +1076,7 @@ const publisherOf = (id: string, u: NameCols) => ({
  * Qualified by hand: drizzle drops the table name in a one-table select,
  * and a bare "id" would bind to lu.id.
  */
+// page-read-ok: fragment a correlated subquery embedded in list, trash and search statements that carry the guard
 export const lastPublisherSql = sql<string | null>`(select json_array(
     lv.agent_via, lv.created_by, lu.email, lu.name, lu.display_name,
     lv.agent_name, lv.agent_version, lv.agent_identity, lv.created_at)
@@ -1186,6 +1223,7 @@ const agentCandidateSql = (caller: Caller, agent: string) => {
     ? sql`((v.created_by = ${uid} and v.agent_name = ${agent})
         or (v.agent_via like 'g:%' and trim(v.agent_name) = ${agent} collate nocase))`
     : sql`(v.agent_name = ${agent} and (v.agent_via like 'g:%' or v.created_by = ${uid}))`;
+  // page-read-ok: fragment an agent-filter subquery embedded in the guarded list statement
   return sql`exists (select 1 from versions v where v.artifact_id = "artifacts"."id"
     and v.version = "artifacts"."current_version"
     and v.agent_name is not null
@@ -1235,6 +1273,7 @@ export const agentViaSql = (caller: Caller, via: string) => {
   const owns = via.startsWith("g:")
     ? sql`exists (select 1 from agent_grants ag where ag.grant_id = ${id} and ag.user_id = ${uid})`
     : sql`exists (select 1 from tokens tk where tk.id = ${id} and tk.user_id = ${uid})`;
+  // page-read-ok: fragment an agent-filter subquery embedded in the guarded list statement
   return sql`(${owns} and exists (select 1 from versions vv
     where vv.artifact_id = "artifacts"."id" and vv.agent_via = ${via}))`;
 };
@@ -1311,40 +1350,6 @@ export async function resolveCopiedDescriptions(
  */
 export const shareCountSql = distinctGranteeCountSql();
 
-/**
- * #3619: who shared this page with the caller, for a guest viewer only: the
- * person whose share row let them in (shares.created_by). One PK read, and
- * only for a guest who got here through a share. Null for everyone else, and
- * for a guest who reached the page another way (a public link), so the guest
- * bar never names someone who did not share it with them.
- */
-async function sharedByName(
-  env: Env,
-  c: Caller,
-  id: string,
-  shareRole: ShareRole | null,
-): Promise<{ name: string } | null> {
-  if (c.kind !== "user" || !isGuestRole(c.user.role) || shareRole === null)
-    return null;
-  const email = normalizeEmail(c.user.email);
-  if (!email) return null;
-  // The page's own share row names its sharer; a guest let in by a row on a
-  // folder above it names that row's creator (the nearest folder).
-  const [row] = await getDb(env)
-    .select({
-      email: users.email,
-      name: users.name,
-      displayName: users.displayName,
-    })
-    .from(users)
-    .where(
-      sql`${users.id} = coalesce((select s.created_by from shares s where s.artifact_id = ${id} and s.email = ${email}), ${folderSharerSql(email, id)})`,
-    )
-    .limit(1);
-  if (!row) return null;
-  return { name: shownEffectiveName(row) };
-}
-
 /** Viewer+; otherwise 404. Deleted artifacts are 404 (see list includeDeleted). */
 export async function getSummary(
   env: Env,
@@ -1390,6 +1395,7 @@ export async function getSummary(
       .where(eq(spaces.id, r.artifact.spaceId ?? ""))
       .limit(1);
     decorated = withSpace(
+      env,
       caller,
       out,
       r.level,
@@ -1449,23 +1455,68 @@ function canComment(
   spaceRank: number,
   commenterPath = shareRole === "commenter",
 ): boolean {
-  const cap = capOfCaller(caller);
   if (
-    !can(level, "comments.write", {
-      personal: false,
-      cap,
+    !mayWriteComments(
+      caller,
+      level,
+      out.visibility,
       shareRole,
+      spaceRank,
       commenterPath,
-      inheritedCommentAccess: inheritedCommentAccess(
-        caller,
-        out.visibility,
-        spaceRank,
-      ),
-    }) ||
+    ) ||
     out.comments === false
   )
     return false;
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
+}
+
+/** The route policy's own check for comments.write (chat and comments share it). */
+function mayWriteComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  return can(level, "comments.write", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    commenterPath,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
+/**
+ * #3825: whether the caller may write in the page's chat. The same
+ * comments.write check the chat route enforces (a 404 otherwise), without the
+ * page's comments switch (chat has its own, #3828), and never for a signed-out
+ * visitor or a guest: guests read the chat but never write in it.
+ */
+function canChat(
+  env: Env,
+  caller: Caller,
+  level: AccessLevel,
+  out: Pick<ArtifactSummary, "visibility">,
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  if (!pageChatOn(env)) return false;
+  if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
+  return mayWriteComments(
+    caller,
+    level,
+    out.visibility,
+    shareRole,
+    spaceRank,
+    commenterPath,
+  );
 }
 
 /**
@@ -1507,6 +1558,7 @@ export const decorates = (env: Env, caller: Caller): boolean =>
  * `space`, so its name and id never leak. Call only when `decorates`.
  */
 export function withSpace<T extends ArtifactSummary>(
+  env: Env,
   caller: Caller,
   out: T,
   level: AccessLevel,
@@ -1538,6 +1590,15 @@ export function withSpace<T extends ArtifactSummary>(
     sealed,
   });
   out.can.comment = canComment(
+    caller,
+    level,
+    out,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
+  out.can.chat = canChat(
+    env,
     caller,
     level,
     out,
@@ -1585,6 +1646,7 @@ function sharingFree<T extends ArtifactSummary>(
  * No `space`.
  */
 export function withCan<T extends ArtifactSummary>(
+  env: Env,
   caller: Caller,
   out: T,
   level: AccessLevel,
@@ -1611,6 +1673,7 @@ export function withCan<T extends ArtifactSummary>(
       spaceRank,
       commenterPath,
     ),
+    chat: canChat(env, caller, level, out, shareRole, spaceRank, commenterPath),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
@@ -1636,11 +1699,12 @@ export function decorate<T extends ArtifactSummary>(
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
     // cannot comment (the viewer gates on can.comment); otherwise no `can`.
     if (out.comments !== false && out.commenters === "signed-in")
-      return withCan(caller, out, level);
+      return withCan(env, caller, out, level);
     return out;
   }
   return decorates(env, caller)
     ? withSpace(
+        env,
         caller,
         out,
         level,
@@ -1650,7 +1714,16 @@ export function decorate<T extends ArtifactSummary>(
         commenterPath,
         sealed,
       )
-    : withCan(caller, out, level, shareRole, spaceRank, commenterPath, sealed);
+    : withCan(
+        env,
+        caller,
+        out,
+        level,
+        shareRole,
+        spaceRank,
+        commenterPath,
+        sealed,
+      );
 }
 
 // --------------------------------------------------------------------- list
@@ -1741,6 +1814,7 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
     );
   }
   if (q.madeByAgent) {
+    // page-read-ok: fragment filter conditions embedded in the guarded list statement
     conds.push(
       hidesAgents(caller)
         ? sql`0`
@@ -1763,14 +1837,13 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
     eq(artifacts.archived, q.archived ? 1 : 0),
-    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
+    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
   conds.push(...artifactFilterConditions(caller, q));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
-  // #1499: a folder's direct pages (the caller's access to it is checked by list).
-  if (q.folderId !== undefined) conds.push(eq(artifacts.folderId, q.folderId));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
+  // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
   else if (q.audience === "public")
     conds.push(eq(artifacts.visibility, "public"));
@@ -1791,6 +1864,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
   // artifact is already in the access filter above, so an ask on one the
   // caller can't list is never counted or matched.
   // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
+  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
   // Full-text over title/description/body (same sanitizer as search).
@@ -1801,6 +1875,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
       sql`(${artifacts.updatedAt} < ${c.u} or (${artifacts.updatedAt} = ${c.u} and ${artifacts.id} < ${c.i}))`,
     );
   }
+  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
       a: artifacts,
@@ -2445,6 +2520,7 @@ export async function restoreVersion(
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
+  // page-read-ok: writer copies a version after authorize(restore)
   const src = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
@@ -2638,13 +2714,20 @@ export async function patch(
   // #3624: the page's own chat switch. It is set explicitly from here on; a
   // page that never sets it keeps following its comments setting.
   if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
+  // #3828: turning comments off keeps a following chat (and its history) on
+  // (pinned only on an on-to-off change; see PIN_CHAT_SQL).
+  else if (cs.comments === false && a.chat === null) sets.push(PIN_CHAT_SQL);
   if (p.chatAgent !== undefined) {
     if (!canSelectChatAgent(user, a)) throw notFound();
-    set(
-      "chat_agent = ?",
+    const binding =
       p.chatAgent === null
         ? null
-        : await resolveChatBinding(env, user.id, p.chatAgent),
+        : await resolveChatBinding(env, user.id, p.chatAgent);
+    set("chat_agent = ?", binding);
+    // #3823: keep the agent's name so a stopped agent can still be named.
+    set(
+      "chat_agent_name = ?",
+      binding ? await chatAgentName(env, user.id, binding) : null,
     );
   }
   if (dataWriters !== undefined) {
@@ -2685,6 +2768,9 @@ export async function patch(
     }
     invalidateAskSlotsCache(id);
   }
+  // #3824: messages sent while no agent was picked go to the agent just picked.
+  if (typeof p.chatAgent === "string")
+    await later(ctx, deliverUnanswered(env, id, user.id));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||
@@ -2731,6 +2817,7 @@ export async function publishSettings(
     dataWriters,
     allowAnonymousWrites,
     comments,
+    chat,
   } = input;
   const p: ArtifactPatch = Object.fromEntries(
     Object.entries({
@@ -2742,6 +2829,7 @@ export async function publishSettings(
       dataWriters,
       allowAnonymousWrites,
       comments,
+      chat,
     }).filter(([, v]) => v !== undefined),
   );
   if (input.expectedVersion !== undefined)
@@ -2762,7 +2850,7 @@ export async function publishSettings(
   if (Object.keys(p).length === 0)
     throw new ApiError(
       "bad_request",
-      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters or comments to update the artifact in place",
+      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters, comments or chat to update the artifact in place",
       { path: "id", reason: "missing" },
     );
   // An id the caller reserved (create_upload) with no artifact yet: only the
@@ -2899,16 +2987,6 @@ const parentInTrash = () =>
     "Its folder is in the trash. Restore the folder first.",
   );
 
-/** The artifact sits in a folder that is in the trash (#1499). */
-async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
-  return !!(await env.DB.prepare(
-    `select 1 from artifacts a join folders f on f.id = a.folder_id
-      where a.id = ? and f.deleted_at is not null`,
-  )
-    .bind(id)
-    .first());
-}
-
 /** Owner only, within LIMITS.softDeleteDays; re-indexes the current version. */
 export async function undelete(
   env: Env,
@@ -2939,6 +3017,7 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
+    // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
     const [r] = await env.DB.batch([
       env.DB.prepare(
         `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
@@ -2992,6 +3071,7 @@ export const THUMB_SWEEP_SPAN_MS = 7 * DAY;
 const LIVE_VIS = VisibilitySchema.options.map((v) => `'${v}'`).join(", ");
 // The visibility list lets the (visibility, updated_at) partial live index
 // serve the updated_at range, so a tick reads only its window's rows.
+// page-read-ok: system the purge cron's statement; no caller
 const sweepSql = (kind: "text" | "thumb") =>
   `select a.id, a.current_version as v from artifacts a
    join versions v on v.artifact_id = a.id and v.version = a.current_version
@@ -3084,22 +3164,23 @@ export async function purgeDeleted(env: Env, now: number): Promise<number> {
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
   const { results } = await env.DB.prepare(
-    `select id, rowid as rid, purge_attempts as attempts from artifacts
+    `select id, rowid as rid, purge_attempts as attempts,
+       ${sealedRaw()} as sealed from artifacts
      where deleted_at is not null and deleted_at < ?
        and (purge_after is null or purge_after <= ?)
      order by purge_attempts, deleted_at limit ?`,
   )
     .bind(cutoff, now, PURGE_BATCH)
-    .all<{ id: string; rid: number; attempts: number }>();
+    .all<{ id: string; rid: number; attempts: number; sealed: number }>();
   const budget: PurgeBudget = {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   };
   let purged = 0;
-  for (const { id, rid, attempts } of results) {
+  for (const { id, rid, attempts, sealed } of results) {
     if (!canPurge(budget)) break;
     try {
-      if (await purgeOne(env, id, rid, cutoff, budget)) purged++;
+      if (await purgeOne(env, id, rid, !!sealed, cutoff, budget)) purged++;
     } catch (e) {
       // One bad artifact must not block the rest; it is retried after a backoff.
       logError("purge_failed", e, { artifactId: id });
@@ -3122,6 +3203,7 @@ async function purgeOne(
   env: Env,
   id: string,
   rid: number,
+  sealed: boolean,
   cutoff: number,
   budget: PurgeBudget,
 ): Promise<boolean> {
@@ -3141,7 +3223,11 @@ async function purgeOne(
     if (!page.truncated) break;
   }
   await destroyRuntime(env, id);
+  // Memory leaves no trace in the audit log (#1499): a sealed page's purge
+  // writes no row and drops the rows it had. `sealed` came with the page's
+  // row (the purge listing, or purgeNow's read), so it costs no call here.
   await env.DB.batch([
+    ...(sealed ? [dropAuditOfPage(env, id)] : []),
     env.DB.prepare("delete from artifact_search where rowid = ?").bind(rid),
     env.DB.prepare("delete from uploads where artifact_id = ?").bind(id),
     // #2508: the comment pictures' rows; their bytes sit under files/<id>/ and
@@ -3156,14 +3242,19 @@ async function purgeOne(
     env.DB.prepare(
       "delete from artifacts where id = ? and deleted_at is not null and deleted_at < ?",
     ).bind(id, cutoff),
-    // The trash sweep's own row, only when this run removed it (#824).
-    audit(
-      env,
-      "artifact.purge",
-      { type: "artifact", id },
-      { kind: "system", id: null },
-      { when: { sql: "changes() > 0", args: [] } },
-    ),
+    // The trash sweep's own row, only when this run removed it (#824), and
+    // never for a sealed page.
+    ...(sealed
+      ? []
+      : [
+          audit(
+            env,
+            "artifact.purge",
+            { type: "artifact", id },
+            { kind: "system", id: null },
+            { when: { sql: "changes() > 0", args: [] } },
+          ),
+        ]),
   ]);
   return true;
 }
@@ -3174,10 +3265,10 @@ async function purgeOne(
  */
 export async function purgeNow(env: Env, id: string): Promise<boolean> {
   const row = await env.DB.prepare(
-    "select rowid as rid from artifacts where id = ?",
+    `select rowid as rid, ${sealedRaw()} as sealed from artifacts where id = ?`,
   )
     .bind(id)
-    .first<{ rid: number }>();
+    .first<{ rid: number; sealed: number }>();
   if (!row) return true;
   const now = Date.now();
   await env.DB.prepare(
@@ -3185,7 +3276,7 @@ export async function purgeNow(env: Env, id: string): Promise<boolean> {
   )
     .bind(now, id)
     .run();
-  return purgeOne(env, id, row.rid, now + 1, {
+  return purgeOne(env, id, row.rid, !!row.sealed, now + 1, {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   });

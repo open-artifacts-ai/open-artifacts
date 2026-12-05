@@ -35,10 +35,15 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
-import { runtimeStub } from "../runtime/do.js";
+import {
+  ABOUT_SEALED_AUDIT_SQL,
+  AUDIT_ARTIFACT_DETAIL_ACTIONS,
+  dropAuditOfPage,
+  loadAuditAskThreads,
+  notSealedSql,
+} from "../page-reads/index.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
 import { memberTag, publicName } from "./agent-display.js";
-import { notSealedSql } from "./sealed-sql.js";
 
 // The audit log (P3 T8). audit() is a statement, never a write: callers put it
 // in the same D1 batch as the change it records, so both commit or neither
@@ -370,21 +375,12 @@ const sqlEnumList = (vals: Iterable<string>) =>
  * Only contract rows (matches toEvent() exactly): P2's test-hook rows
  * (actor_kind 'test_hook'), unknown actions/targets, and null target_id rows
  * stay out of pages, counts, and exports alike so counts never diverge from
- * what is written.
+ * what is written. Rows about sealed pages (Memory) are excluded too.
  */
-const VALID_EVENT_SQL = `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null`;
+const validEventSql = () =>
+  `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null and not (${ABOUT_SEALED_AUDIT_SQL})`;
 
-const ARTIFACT_DETAIL_ACTIONS = sqlEnumList([
-  "ask.approve",
-  "ask.withdraw",
-  "ask.replace",
-  "agent_ask.held",
-  "agent_ask.allow",
-  "agent_ask.not_now",
-  "agent_listens.add",
-  "agent_listens.remove",
-  "agent_listens.shorten",
-]);
+export { dropAuditOfPage };
 
 /** Validated server-side audit log filters (#2458). */
 export type AuditFilterQuery = {
@@ -494,7 +490,7 @@ function buildFilterWhere(
   since: number,
   extra?: { cursor?: { k: Cursor; op: "<" | "<=" } | null; excludeId?: string },
 ): { sql: string; args: unknown[] } {
-  const parts: string[] = [VALID_EVENT_SQL];
+  const parts: string[] = [validEventSql()];
   const args: unknown[] = [];
 
   if (extra?.cursor) {
@@ -551,7 +547,7 @@ function buildFilterWhere(
   if (query.target) {
     if (query.target.kind === "artifact") {
       parts.push(
-        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
+        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${AUDIT_ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
       );
       args.push(query.target.id, query.target.id);
     } else if (query.target.kind === "space") {
@@ -560,6 +556,7 @@ function buildFilterWhere(
       );
       args.push(query.target.id, query.target.id, query.target.id);
     } else {
+      // page-read-ok: oversight the audit reader's target filter: matches a logged share row by id; rows about a sealed page are excluded in VALID_EVENT_SQL
       parts.push(
         "((e.target_type in ('user', 'invite') and e.target_id = ?) or (e.action = 'artifact.transfer' and (json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)) or (e.action in ('artifact.share', 'artifact.unshare') and json_extract(e.detail, '$.granteeUserId') = ?) or (e.action = 'artifact.share' and exists (select 1 from shares s join users u on u.email = s.email where u.id = ? and s.rowid = json_extract(e.detail, '$.shareRowId') and s.artifact_id = e.target_id and s.share_id is not null and s.share_id = json_extract(e.detail, '$.shareId'))))",
       );
@@ -917,12 +914,13 @@ async function enrichEvents(
     tags.push({ kind: "users", ids });
   }
   for (const ids of chunked([...artifactIds])) {
+    // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
     stmts.push(
       stmt(
         env.DB,
         // A sealed page's title (memory, #1218) is its owner's alone: the audit
         // reader, an admin's, names it like a purged page.
-        `select id, title from artifacts where id in (${placeholders(ids.length)}) and ${notSealedSql("artifacts")}`,
+        `select id, title from artifacts where id in (${placeholders(ids.length)}) and ${notSealedSql()}`,
       ).bind(...ids),
     );
     tags.push({ kind: "artifacts", ids });
@@ -964,6 +962,7 @@ async function enrichEvents(
     tags.push({ kind: "groups", ids });
   }
   for (const ids of chunked([...shareRowIds])) {
+    // page-read-ok: oversight the audit reader names the grantee of a logged share row (email and user); no page words, sealed pages are excluded in VALID_EVENT_SQL
     stmts.push(
       stmt(
         env.DB,
@@ -1099,44 +1098,7 @@ async function enrichEvents(
 
   // A sealed page's words (memory, #1218) are its owner's alone, as its title
   // is: its thread is never fetched, so no option label can be emitted.
-  if (askThreads.size > 0) {
-    const ids = [...new Set([...askThreads.values()].map((t) => t.artifactId))];
-    const sealed = new Set<string>();
-    for (const chunk of chunked(ids)) {
-      const { results } = await stmt(
-        env.DB,
-        `select a.id from artifacts a where a.id in (${placeholders(chunk.length)}) and not ${notSealedSql("a")}`,
-      )
-        .bind(...chunk)
-        .all<{ id: string }>();
-      for (const r of results) sealed.add(r.id);
-    }
-    for (const [key, { artifactId }] of [...askThreads])
-      if (sealed.has(artifactId)) {
-        askThreads.delete(key);
-        cache.askThreads.set(key, null);
-      }
-  }
-  // Best-effort ask option label lookup from the artifact's DO (never stored in D1).
-  if (askThreads.size > 0 && env.ARTIFACT_RUNTIME) {
-    await Promise.all(
-      [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
-        try {
-          const t = await runtimeStub(env, artifactId).commentsGet(threadId);
-          const map = new Map<string, string>();
-          for (const c of t?.comments ?? []) {
-            for (const o of c.ask?.options ?? []) {
-              const lbl = stripNameControls(o.label ?? "").trim();
-              if (lbl) map.set(`${c.id}:${o.id}`, lbl);
-            }
-          }
-          cache.askThreads.set(key, map);
-        } catch {
-          cache.askThreads.set(key, null);
-        }
-      }),
-    );
-  }
+  await loadAuditAskThreads(env, askThreads, cache.askThreads);
 
   // Best-effort bus role name & holder lookup from each owner's BusHub DO.
   if (env.BUS_HUB && roleOwners.size > 0) {
@@ -1539,7 +1501,7 @@ export async function listAudit(
       ? true
       : (await stmt(
           env.DB,
-          `select 1 as x from audit_events e where ${VALID_EVENT_SQL} and e.at >= ? limit 1`,
+          `select 1 as x from audit_events e where ${validEventSql()} and e.at >= ? limit 1`,
         )
           .bind(since)
           .first<{ x: number }>()) !== null;

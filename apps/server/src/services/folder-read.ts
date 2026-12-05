@@ -6,11 +6,11 @@ import type {
   Page,
 } from "@oa/shared";
 import { type Caller, checkListSpace } from "../auth/authz.js";
-import { type FolderRead, refsOf } from "../auth/folders.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { folderRead } from "../page-reads/index.js";
 import { list } from "./artifacts.js";
-import { checkFolderSpace, openFolderRead, toFolder } from "./folder-access.js";
+import { checkFolderSpace, toFolder } from "./folder-access.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, PR 3: reading folders. Access is the folder level (rule 9),
@@ -27,17 +27,34 @@ const FOLDER_COLS = `id, space_id as spaceId, parent_id as parentId, name, kind,
 
 type FolderCols = Parameters<typeof toFolder>[0];
 
+/** One snapshot of a folder: the caller's access and the breadcrumb they may see. */
+type FolderRead = NonNullable<Awaited<ReturnType<typeof folderRead>>>;
+
+/**
+ * A live folder the caller can open (rule 9), else 404, with the breadcrumb
+ * they may see (rule 10), from one snapshot (`folderRead`).
+ */
+export async function openFolderRead(
+  env: Env,
+  caller: Caller,
+  folderId: string,
+): Promise<FolderRead> {
+  const read = await folderRead(env, caller, folderId);
+  if (!read || (!read.access.personal && !spacesOn(env)))
+    throw new ApiError("not_found", "Not found");
+  return read;
+}
+
 /**
  * One folder, the caller's level on it and the breadcrumb they may see (rule
- * 10), from one snapshot (`read`). Depth counts from the highest folder a
- * row-only caller can open, never the folders above it they cannot see.
+ * 10), from one snapshot (`folderRead`). Depth counts from the highest folder
+ * a row-only caller can open, never the folders above it they cannot see.
  */
-export function folderDetail(read: FolderRead, caller: Caller): FolderDetail {
+export function folderDetail(read: FolderRead): FolderDetail {
   const access = read.access;
   const f = access.folder;
-  const refs = refsOf(read, caller);
   const self = { id: f.id, name: f.name, parentId: null as string | null };
-  const trail = refs?.trail ?? [
+  const trail = read.refs?.trail ?? [
     { ...self, parentId: access.viaSpace ? f.parentId : null },
   ];
   const parentId = trail[trail.length - 1]?.parentId ?? null;
@@ -57,7 +74,7 @@ export async function getFolder(
   caller: Caller,
   id: string,
 ): Promise<FolderDetail> {
-  return folderDetail(await openFolderRead(env, caller, id), caller);
+  return folderDetail(await openFolderRead(env, caller, id));
 }
 
 /** Cursor of the folder part: the last folder returned, "f." + base64url JSON (UTF-8). */
@@ -144,7 +161,7 @@ export async function listFolderChildren(
   // Everyone who can open a folder opens every live folder in it (rows only
   // add), so the children show whole. A row-only caller gets no space id and
   // a depth counted from the highest folder they can open.
-  const top = access.viaSpace ? 0 : (refsOf(read, caller)?.trail.length ?? 1);
+  const top = access.viaSpace ? 0 : (read.refs?.trail.length ?? 1);
   const shape = (r: FolderCols) =>
     toFolder(r, {
       viaSpace: access.viaSpace,

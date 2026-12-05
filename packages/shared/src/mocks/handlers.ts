@@ -39,6 +39,7 @@ import {
   CHAT_MAX_BYTES,
   type ChatMessage,
   ChatPostBodySchema,
+  UNREAD_AFTER_MS,
 } from "../chat.js";
 import { CommentPictureTypeSchema } from "../comments.js";
 import {
@@ -49,6 +50,7 @@ import {
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -140,6 +142,9 @@ export type MockOptions = {
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
   optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
+  picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -184,6 +189,12 @@ export type MockOptions = {
    * so the page chat's agent picker has gone sessions to leave out.
    */
   chatPicker?: boolean;
+  /**
+   * #3910: false answers like a server whose install has page chat off (the
+   * default is on): every artifact reports chat false and can.chat false, and
+   * the chat routes refuse as chat_off.
+   */
+  pageChat?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -329,6 +340,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -438,7 +454,28 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
   const chatBindings = new Map<string, string>();
-  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
+  /**
+   * #3825: the caller may write in the page's chat. Mirrors the server's
+   * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
+   * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
+   * "viewer" share is refused unless the page also gives them inherited access:
+   * a role in the page's shared space (spaceRank > 0), a public page, or a team
+   * page for a team member (guests are refused above).
+   */
+  const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (opts.pageChat === false) return false;
+    if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
+      return false;
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      a.visibility === "team"
+    );
+  };
+
+  const chatOn = (a: ArtifactSummary) =>
+    opts.pageChat !== false && (a.chat ?? a.comments === true);
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -468,6 +505,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
@@ -619,6 +660,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             }
           : a,
       );
+    // #3823: a page shared with the signed-in person, and the first page they
+    // own, are already bound to the away role, so Chat shows the stopped line
+    // (an away role is no longer offered by the picker, and only the owner can
+    // bind a page, so neither state is reachable by clicking).
+    const shared = artifacts.find((x) => x.access !== "owner");
+    if (shared) chatBindings.set(shared.id, `role:${role.id}`);
+    const owned = artifacts.find((x) => x.access === "owner");
+    if (owned) chatBindings.set(owned.id, `role:${role.id}`);
   }
 
   if (opts.handoverAfter && busRoleProposals[0]) {
@@ -773,6 +822,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const publishTo = (
     a: ArtifactSummary,
     input: z.infer<typeof PublishInputSchema>,
+    creating = false,
   ): Response => {
     const bodies = new Map<string, string>();
     let entry: string;
@@ -791,6 +841,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
+    // #3828: comments and the page's own chat switch, as the server does.
+    const cs = commentsSettingOf(input.comments);
+    // The pin is for turning comments off on an existing page; a new page
+    // with chat unset follows its comments setting.
+    // Only on an on-to-off change: an off-to-off update keeps following.
+    if (
+      !creating &&
+      cs.comments === false &&
+      input.chat === undefined &&
+      a.comments !== false
+    )
+      a.chat ??= true;
+    if (cs.comments !== undefined) a.comments = cs.comments;
+    if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -984,6 +1048,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
+    seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
@@ -1391,13 +1457,27 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       h?.placeNew(a, placed?.space ?? null);
       if (h && placed?.folderId) h.folders.file(a.id, placed.folderId);
       versions[a.id] = [];
-      return publishTo(a, r.data);
+      return publishTo(a, r.data, true);
     }),
     http.get(
       A,
-      withArt((a, { request }) =>
-        HttpResponse.json({ ...withShareCount(a, request), chat: chatOn(a) }),
-      ),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        return HttpResponse.json({
+          ...out,
+          ...(isAnon(request)
+            ? {}
+            : { can: { ...can, chat: mayChat(a, request) } }),
+          chat: chatOn(a),
+        });
+      }),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1491,12 +1571,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat/pictures`,
       withArt((a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const pictureId = newId();
         chatPhotos.set(pictureId, { page: a.id });
         return HttpResponse.json(
@@ -1533,10 +1608,38 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const target = busAgents.find(
           (agent) => agent.id === (role?.agentId ?? ref),
         );
+        const messages = chatMessages.get(a.id) ?? [];
+        const answering = target?.state === "live";
+        // As the server does (unreadOf): the newest owner message, older than
+        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
+        // it, or replies to nothing in particular after it; a reply to another
+        // message (a page event) or another member's message does not clear it.
+        const answered = (m: ChatMessage, i: number) =>
+          messages.some(
+            (r, j) =>
+              r.author.kind === "agent" &&
+              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
+          );
+        let last: ChatMessage | undefined;
+        messages.forEach((m, i) => {
+          if (
+            m.author.kind === "user" &&
+            m.author.id === a.owner.id &&
+            !answered(m, i)
+          )
+            last = m;
+        });
+        const unread =
+          answering &&
+          last &&
+          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
+            ? { messageId: last.id, since: last.createdAt }
+            : null;
         return HttpResponse.json({
-          messages: chatMessages.get(a.id) ?? [],
+          messages,
           agent: role?.name ?? target?.name ?? null,
-          answering: target?.state === "live",
+          answering,
+          unread,
         });
       }),
     ),
@@ -1544,12 +1647,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat`,
       withArt(async (a, ctx) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (
-          isAnon(ctx.request) ||
-          me.user.role === "guest" ||
-          me.auth?.readOnly
-        )
-          return notFound();
+        if (!mayChat(a, ctx.request)) return notFound();
         const r = await body(ctx.request, ChatPostBodySchema);
         if (r.error) return r.error;
         const text = r.data.text.trim();
@@ -1649,6 +1747,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           }
         }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
+        // #3828: turning comments off keeps a following chat (and its history) on.
+        // Only on an on-to-off change: an off-to-off update keeps following.
+        if (
+          rest.comments === false &&
+          rest.chat === undefined &&
+          a.comments !== false
+        )
+          rest.chat = a.chat ?? true;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;
@@ -1660,7 +1766,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (dataWriters) a.dataWriters = dataWriters;
         if (capabilities) Object.assign(a.capabilities, capabilities);
         if (gone) opts.events?.emitGone(a.id, "changed");
-        return HttpResponse.json(a);
+        return HttpResponse.json({ ...a, chat: chatOn(a) });
       }, "write")(ctx);
     }),
     http.delete(
@@ -2128,14 +2234,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
       return noContent();

@@ -196,55 +196,6 @@ async function hasEntries(env: Env): Promise<boolean> {
 }
 
 /**
- * The outbox rows a write that moves pages away captures, as statements to
- * put FIRST in its batch (before any mutating statement): every page in `ids`
- * as an `artifact` entry (the source audience includes people who read through
- * `all_members_role` and hold no row of their own), and the user grantees of
- * every row on every folder above those pages. A superset is safe: a
- * reconnect checks access again.
- */
-export function captureMovedPages(
-  env: Env,
-  reason: string,
-  ids: readonly string[],
-  now: number = Date.now(),
-  gate?: MoveGate,
-): D1PreparedStatement[] {
-  const json = JSON.stringify(ids);
-  // The capture only happens for a page the move's own guarded update would
-  // change: a refused move writes nothing, so it closes no one's socket. The
-  // gate is that update's WHERE on `artifacts`, read before the update runs
-  // and tied to each captured page (`a`), so a bulk move captures exactly
-  // the pages its update will move, never the whole preselected list.
-  // Its parameters follow ?1 to ?3 (anonymous `?` continue the numbering).
-  const g = gate
-    ? ` and exists (select 1 from artifacts where artifacts.id = a.id and (${gate.sql}))`
-    : "";
-  const extra = gate?.params ?? [];
-  return [
-    env.DB.prepare(
-      `insert into revoke_outbox (id, kind, target_id, reason, created_at)
-       select lower(hex(randomblob(16))), 'artifact', a.id, ?1, ?2
-       from artifacts a where a.id in (select value from json_each(?3))${g}`,
-    ).bind(reason, now, json, ...extra),
-    env.DB.prepare(
-      `insert into revoke_outbox (id, kind, target_id, reason, created_at)
-       select lower(hex(randomblob(16))), 'user', g.id, ?1, ?2 from (
-         select distinct u.id as id
-         from artifacts a
-         join folder_paths fp on fp.folder_id = a.folder_id
-         join share_rows sr on sr.resource_kind = 'folder'
-           and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
-         join users u on u.email = sr.grantee_id
-         where a.id in (select value from json_each(?3))${g}) g`,
-    ).bind(reason, now, json, ...extra),
-  ];
-}
-
-/** The WHERE of a move's guarded update on `artifacts` (no table alias), with its parameters. */
-export type MoveGate = { sql: string; params: unknown[] };
-
-/**
  * Runs `write` (the batch that inserts outbox rows and mutates) with the
  * drainer's pending marker around it, then drains after the commit. The
  * marker and its alarm are acknowledged BEFORE the batch is sent: when the

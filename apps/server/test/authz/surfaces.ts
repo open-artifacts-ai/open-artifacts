@@ -2061,6 +2061,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
   },
+  // #3087 slice 7 / #3774: the caller's own sign-in methods; removing one requires a fresh sign-in, so the matrix's session stops at reauth_required past the auth guard (writes nothing).
+  "DELETE /api/v1/me/sign-in-methods/:provider": {
+    real: {
+      req: () => ({ path: "/api/v1/me/sign-in-methods/unknown" }),
+      allow: code("reauth_required"),
+    },
+  },
   // #2512 S4: mutes. A body that names nothing is a 400 past the guard; an unmute of nothing is 204.
   "POST /api/v1/me/inbox/mutes": {
     refuse: invalid(),
@@ -2162,13 +2169,8 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
-  // Refuse: the caller themself (the owner can't be removed, 400; an admin
-  // is the owner's to manage, 403 owner_only).
+  // An owner can leave. Exercise deletion only on a per-cell throwaway.
   "DELETE /api/v1/members/:id": {
-    refuse: {
-      req: async (c) => ({ path: `${MEMBERS}/${await c.self()}` }),
-      allow: code("owner_only", "bad_request"),
-    },
     real: {
       needs: ["memberId"],
       req: (r) => ({ path: `${MEMBERS}/${r.memberId}` }),
@@ -2999,6 +3001,8 @@ function orgProbe(
     if (!w) throw new Unexpected(`${route}: no ORG_WRITES entry`);
     if (!cred.cookie && cred.token && !cred.bearerWrites)
       throw new Unexpected("this write probe needs a session cookie");
+    if (!t.real && route === "DELETE /api/v1/members/:id")
+      throw new Unexpected(`${route}: requires a throwaway member`);
     const c: Ctx = { t, self: () => selfId(io, base, cred) };
     let req: Req;
     let allow: (r: Answer) => boolean;
@@ -3039,6 +3043,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],
+  ["GET /api/v1/me/sign-in-methods", U, [200]],
+  ["DELETE /api/v1/me/sign-in-methods/:provider", U],
   ["GET /api/v1/me/inbox", U, [200]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],

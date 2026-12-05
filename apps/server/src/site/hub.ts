@@ -7,6 +7,7 @@ import { normalizePath } from "@oa/shared";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
+import { HUB_FTS_HITS_SQL } from "../page-reads/index.js";
 import { MAX_QUERY, pickSnippet, sanitizeQuery } from "../services/search.js";
 import type { Site } from "../services/sites.js";
 import {
@@ -123,6 +124,7 @@ async function themeText(c: Ctx, name: string): Promise<string | null> {
   const v = await versionFiles(c.env, a.id, a.currentVersion);
   const e = v?.files.get(`theme/${name}`);
   if (!e) return null;
+  // page-read-ok: public bytes of a hub file after the live check in this request
   const o = await c.env.FILES.get(e.key);
   return o ? o.text() : null;
 }
@@ -255,6 +257,7 @@ async function serveEntry(
   e: ManifestEntry,
   unlisted: boolean,
 ): Promise<Response> {
+  // page-read-ok: public bytes of a hub file after the live check in this request
   const o = await c.env.FILES.get(e.key);
   if (!o) return notFound();
   return new Response(o.body, { headers: fileHeaders(c, e, unlisted) });
@@ -360,27 +363,7 @@ export async function ftsHits(
   // `elig` keeps one row per artifact (its first eligible page: SQLite takes
   // the bare column from the min() row) before the MATCH, so many pages on
   // one artifact can't use up the limit.
-  const { results } = await env.DB.prepare(
-    `with e as (
-        select json_extract(value, '$.id') as id, json_extract(value, '$.s') as s,
-               json_extract(value, '$.pin') as pin, json_extract(value, '$.o') as o
-          from json_each(?1)),
-      elig as (
-        select a.rowid as rid, a.id as id, e.s as slug, min(e.o) as o
-          from e join artifacts a on a.id = e.id
-         where a.visibility = 'public' and a.deleted_at is null
-           and not exists (select 1 from folders sf where sf.id = a.folder_id and sf.kind = 'sealed')
-           and (e.pin is null or e.pin = a.current_version)
-         group by a.id)
-     select elig.id, elig.slug,
-        snippet(artifact_search, 3, char(2), char(3), '…', 12) as sb,
-        snippet(artifact_search, 2, char(2), char(3), '…', 12) as sd,
-        snippet(artifact_search, 1, char(2), char(3), '…', 12) as st
-      from artifact_search join elig on elig.rid = artifact_search.rowid
-      where artifact_search match ?2
-      order by bm25(artifact_search, 0, 10, 5, 1), elig.id
-      limit ?3`,
-  )
+  const { results } = await env.DB.prepare(HUB_FTS_HITS_SQL)
     .bind(JSON.stringify(eligible), m, SEARCH_LIMIT)
     .all<SearchRow>();
   const hits: Array<{ page: HubPage; snippet: string }> = [];

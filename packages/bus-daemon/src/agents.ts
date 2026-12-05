@@ -123,4 +123,38 @@ export class AgentTable {
       .filter((a) => !a.live)
       .map((a) => a.ref);
   }
+  /**
+   * #3938: drop the oldest closed records past `max`, so a machine that runs
+   * thousands of short-lived sessions never lets the table (or the `sessions`
+   * frame built from it) grow past the hub's roster cap. Newest first by
+   * `order` (higher = newer); a record with no score is oldest. `keep` holds
+   * a record however old it is (a `gone` close the hub has not ended yet);
+   * the bound still applies, so an excess of kept records is dropped too,
+   * oldest first. Returns the dropped records.
+   */
+  pruneClosed(
+    max: number,
+    order: (ref: string) => number,
+    keep?: (rec: AgentRecord) => boolean,
+  ): AgentRecord[] {
+    const closed = this.all().filter((a) => !a.live);
+    if (closed.length <= max) return [];
+    const newest = (a: AgentRecord, b: AgentRecord) =>
+      order(b.ref) - order(a.ref);
+    const dropped: AgentRecord[] = [];
+    let excess = closed.length - max;
+    const drop = (pool: AgentRecord[]) => {
+      while (excess > 0 && pool.length > 0) {
+        const rec = pool.pop() as AgentRecord; // oldest of the pool
+        this.down(rec.ref);
+        dropped.push(rec);
+        excess--;
+      }
+    };
+    // Plain closes go first; `gone` records (their close ends the hub's mail)
+    // are held until nothing else can be dropped.
+    drop(closed.filter((a) => !keep?.(a)).sort(newest));
+    drop(closed.filter((a) => keep?.(a)).sort(newest));
+    return dropped;
+  }
 }

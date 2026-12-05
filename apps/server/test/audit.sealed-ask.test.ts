@@ -86,11 +86,12 @@ describe("audit: an ask approved on a sealed page", () => {
     expect(row?.display?.refs?.optionLabel).toBe(WORDS);
   });
 
-  it("on a sealed page the admin's list carries no word from it, not the label, and the event stays", async () => {
-    const b = await auditOf(await approvedAsk(true));
-    const row = b.items.find((x) => x.action === "ask.approve");
-    expect(row).toBeDefined();
-    expect(row?.display?.refs?.optionLabel).toBeUndefined();
+  it("on a sealed page the admin's list has no row at all, so no label, title or action", async () => {
+    const id = await approvedAsk(true);
+    const b = await auditOf(id);
+    // The stricter side (Leo's pick): the audit log shows nothing about Memory.
+    expect(b.items).toEqual([]);
     expect(JSON.stringify(b)).not.toContain(WORDS);
+    expect(JSON.stringify(b)).not.toContain(`Ask page ${tag}`);
   });
 });

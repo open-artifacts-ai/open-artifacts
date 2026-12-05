@@ -48,6 +48,8 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "services/shares.ts:removeGuestIfUnshared": "user",
   // owner_only identity reset: sessions, PATs and grants revoked.
   "services/identity.ts:resetIdentity": "user",
+  // #3087 slice 7: removing a sign-in method bumps session_epoch and closes live sockets.
+  "services/identity.ts:removeSignInMethod": "user",
   // One share on one artifact: the artifact guard covers the race precisely;
   // the guest case is removeGuestIfUnshared above.
   "services/shares.ts:deleteShare": "artifact",
@@ -115,10 +117,10 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   // #1499 folders. A folder trash takes every live page below it out of
   // everyone's reach: the batch writes the pages to revoke_outbox first and
   // the drain closes them (withRevokeDrain).
-  "services/folders.ts:trashFolder": "outbox",
+  "page-reads/folders-lifecycle.ts:trashFolder": "outbox",
   // The purge of trashed folders removes their share rows and closure; it
   // captures the row grantees first and drains.
-  "services/folders.ts:purgeFolderIds": "outbox",
+  "page-reads/folders-lifecycle.ts:purgeFolderIds": "outbox",
 };
 
 /**
@@ -133,6 +135,8 @@ const WIDENS: Readonly<Record<string, string>> = {
   // becomes member, every other role kept), or owner for OWNER_EMAIL while
   // no owner exists. It never writes back an earlier read, so it can't undo
   // a racing demotion.
+  "services/users.ts:upsertOnLogin":
+    "bootstraps an owner only when no active owner exists",
   "services/identity.ts:touch": "login promotion from the current role only",
   // Removing a restricted group only lifts caps (restricted_sync recomputed
   // from the groups that remain).
@@ -148,7 +152,7 @@ const WIDENS: Readonly<Record<string, string>> = {
   "services/spaces.ts:deleteSpace": "rows nothing reads for access",
   // #1499: member erase deletes a person's sealed folders. A sealed folder
   // takes no share row (the writers refuse it), so the delete closes no one.
-  "services/members.ts:purgeSealed": "sealed folders hold no share rows",
+  "page-reads/sealed.ts:purgeSealed": "sealed folders hold no share rows",
   // P3 T10: the transfer successor predicate reads restricted_* (no write).
   "services/spaces.ts:SUCCESSOR": "a read: the successor predicate",
   // #1291: an agent's self-reported bus status (working, idle...), a column
@@ -198,10 +202,12 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates github_repos visibility and prunes follows (never opens artifact runtime sockets)",
   // #1499: the folder write right, as SQL: it reads the actor's status and
   // restriction columns (live, in the commit) and writes nothing.
-  "services/folders.ts:rightFrag": "a read: the actor's live eligibility",
+  "page-reads/folders-lifecycle.ts:rightFrag":
+    "a read: the actor's live eligibility",
   // #1499: a restore brings a folder and the rows taken with it back; nothing
   // is lost. (Only a restore and the publish of a new page may be listed here.)
-  "services/folders.ts:restoreFolder": "a restore brings access back",
+  "page-reads/folders-lifecycle.ts:restoreFolder":
+    "a restore brings access back",
 };
 
 /** Exempt from the scan: the primitives themselves. */
@@ -695,8 +701,8 @@ describe("revocation lint (P3 T7)", () => {
   // in revoke_outbox, in the same batch, before its first mutating statement.
   it("writes revoke_outbox before it mutates (folder trash, purge, moves, transfers)", () => {
     const units = [
-      "services/folders.ts:trashFolder",
-      "services/folders.ts:purgeFolderIds",
+      "page-reads/folders-lifecycle.ts:trashFolder",
+      "page-reads/folders-lifecycle.ts:purgeFolderIds",
       "services/spaces.ts:moveArtifact",
       "services/spaces.ts:transferArtifact",
       "services/spaces.ts:transferPersonal",

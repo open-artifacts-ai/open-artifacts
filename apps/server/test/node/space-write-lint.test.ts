@@ -99,21 +99,17 @@ describe("a treatment that drops an address's page shares drops its folder rows"
 describe("every mention of share_rows is in a listed file", () => {
   const ALLOWED: Record<string, string> = {
     "db/schema.ts": "the table",
-    "auth/grants.ts": "the merged grant and the held-grant fragments",
-    "auth/folders.ts": "folder level and the visible trail (rule 10)",
-    "services/folders.ts":
-      "folder trash, restore, purge and member erase drop their folder rows",
-    "runtime/revoke-outbox.ts":
-      "the revoke outbox reads who held a row on a folder before it closes",
-    "services/notices.ts": "guest-share notices read folder rows beside pages",
-    "services/shares.ts": "inherited grantees on the share list, read-only",
     "services/email-move.ts": "re-key on an address change",
     "services/members.ts": "member erase drops the address's rows",
     "directory/apply.ts": "directory deletion drops the address's rows",
   };
   it("lists exactly the files that mention it", () => {
     const using = files
-      .filter((f) => /\bshare_rows\b|\bshareRows\b/.test(code(f.text)))
+      .filter(
+        (f) =>
+          !f.rel.startsWith("page-reads/") &&
+          /\bshare_rows\b|\bshareRows\b/.test(code(f.text)),
+      )
       .map((f) => f.rel)
       .sort();
     expect(using).toEqual(Object.keys(ALLOWED).sort());
@@ -132,8 +128,20 @@ describe("public serving excludes a sealed page", () => {
   for (const rel of SERVING)
     it(`${rel} checks the page's folder is not sealed`, () => {
       const t = code(files.find((f) => f.rel === rel)?.text ?? "");
-      expect(t).toMatch(/kind\s*=\s*'sealed'|row\.sealed|\.sealed/);
+      // Through publicServableRaw/Sql or HUB_FTS_HITS_SQL (page-reads/sealed.ts),
+      // which carry the sealed rule, or its own sealed check (content/app.ts).
+      expect(t).toMatch(
+        /publicServable(?:Raw|Sql)\(|HUB_FTS_HITS_SQL|kind\s*=\s*'sealed'|row\.sealed|\.sealed/,
+      );
     });
+  it("publicServableRaw, publicServableSql and HUB_FTS_HITS_SQL carry the sealed rule", () => {
+    const t = code(
+      files.find((f) => f.rel === "page-reads/sealed.ts")?.text ?? "",
+    );
+    expect(t).toMatch(/publicServableRaw[\s\S]{0,200}notSealedRaw\(alias\)/);
+    expect(t).toMatch(/publicServableSql[\s\S]{0,200}not \$\{sealedSql\(\)\}/);
+    expect(t).toMatch(/HUB_FTS_HITS_SQL[\s\S]{0,500}publicServableRaw\("a"\)/);
+  });
   it("isPubliclyServable takes the sealed flag", () => {
     const t = code(files.find((f) => f.rel === "auth/policy.ts")?.text ?? "");
     expect(t).toMatch(/!a\.sealed/);

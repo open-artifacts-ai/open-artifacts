@@ -205,6 +205,17 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     comments: CommentsSettingSchema.optional(),
     /**
+     * #3828: the page's own chat switch (owner only, like comments). Absent: a
+     * new page follows its comments setting; turning comments off keeps chat as
+     * it was. true gives the page a chat with its agent even with comments off.
+     */
+    chat: z
+      .boolean()
+      .optional()
+      .describe(
+        "Chat with the page's agent on or off, separate from comments. If never set, chat is on while comments are on, and turning comments off leaves chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
+      ),
+    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403
@@ -929,6 +940,8 @@ export const MemberSetupSchema = z.object({
 export type MemberSetup = z.infer<typeof MemberSetupSchema>;
 
 export const MemberSchema = z.object({
+  /** On the hosted billing contact in the Members list. */
+  billingContact: z.literal(true).optional(),
   id: z.string(),
   /** A stored value, never input: `removed+<id>@invalid` after a directory deletion or an erase (R.memberErase). */
   email: z.string(),
@@ -965,8 +978,8 @@ export type Member = z.infer<typeof MemberSchema>;
 
 /** The roles an invite may name (#2520: a guest invite too). */
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
-/** The roles a role change may name: an invite's, but never guest. */
-export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
+/** Roles available for a member role change. Only an owner may grant ownership. */
+export const MemberPatchRoleSchema = RoleSchema.exclude(["guest"]);
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether

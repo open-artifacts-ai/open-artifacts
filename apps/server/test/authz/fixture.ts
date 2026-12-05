@@ -90,7 +90,7 @@ const STAGING_SETTINGS: Partial<Env> = {
   ENVIRONMENT: "production",
   HOSTED: "1",
   AUTH_DOMAIN_JOIN: "invite",
-  FEATURES: "spaces,sync_google,content_revocation,usage_off",
+  FEATURES: "spaces,sync_google,content_revocation,usage_off,page_chat",
   AUTH_BROKER_URL: "https://auth.h.test",
   OPTOUT_PLATFORM: "on",
   OPTOUT_HASH_KEY: "authz-hosted-test-key",
@@ -104,7 +104,7 @@ const STAGING_SETTINGS: Partial<Env> = {
  */
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
-  FEATURES: "spaces,sync_google,content_revocation",
+  FEATURES: "spaces,sync_google,content_revocation,page_chat",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,

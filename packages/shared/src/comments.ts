@@ -1,8 +1,6 @@
 import { z } from "zod";
 import {
-  ANCHOR_LIMITS,
   anchorSchema,
-  elementAnchorSchema,
   noteAnchorSchema,
   pinAnchorSchema,
   textAnchorSchema,
@@ -71,6 +69,8 @@ export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
 export const COMMENT_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const ASK_QUESTION_MAX = 1000;
 export const ASK_LABEL_MAX = 120;
+/** #3798: what a sign-off does not do, as a verb phrase ("open the waitlist"). 1 to 80 characters, one line. */
+export const ASK_SIGNOFF_ACTION_MAX = 80;
 export const ASK_DETAIL_MAX = 500;
 export const ASK_WHY_MAX = 500;
 export const ASK_OPTIONS_MIN = 2;
@@ -82,6 +82,8 @@ export const OWN_WORDS_MAX = 1000;
 export const ASK_TO_MAX = 10;
 export const ASK_PASSES_MAX = 3;
 export const ASK_PASS_REASON_MAX = 280;
+/** #3801: why the asker named a decider other than its own user: 1 to 280 characters, one line. */
+export const ASK_CHOSEN_REASON_MAX = 280;
 export const MENTIONS_MAX = 10;
 
 const key = z.string().regex(COMMENT_KEY_RE);
@@ -185,6 +187,8 @@ export const CommentAskSchema = z
     canReask: z.boolean().optional(),
     canSignOff: z.boolean().optional(),
     signoffState: z.enum(["waiting", "split", "ready"]).optional(),
+    /** #3798: on a sign-off only, what a Ready does not do ("open the waitlist"), set by the asker when posting. Absent: the generic sentence. */
+    signoffAction: z.string().optional(),
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
@@ -192,6 +196,8 @@ export const CommentAskSchema = z
     decider: CommentAuthorSchema.optional(),
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
     chosenBy: CommentAuthorSchema.optional(),
+    /** #3801: why the asker named this decider (plain text, one line). Present only with `chosenBy`, never after a handoff; absent on asks from before it. */
+    chosenReason: z.string().optional(),
     /** #2381: the viewer's part: they decide, weigh in, or neither (absent). */
     role: z.enum(["decide", "weigh"]).optional(),
     /** #2512: when the viewer's own agent began waiting on this open ask (ISO). Only on an open ask the viewer's own agent posted, while it is blocked; absent for everyone else. */
@@ -237,6 +243,12 @@ export const CommentAskSchema = z
           })
           .optional(),
       })
+      .optional(),
+    /**
+     * #3797: the decision notice reached the asking agent (its machine acked it), at `at` (ISO). Only the server sets it, only for the current decision, and only for members (#2004): absent while the notice is queued, undelivered or dropped, after a new decision until that one's notice is acked, on a person's ask, and for guests and outsiders.
+     */
+    answerDelivery: z
+      .object({ state: z.literal("delivered"), at: z.string() })
       .optional(),
     /** The decision: the decider's pick (before #2381, the last pick of anyone asked). */
     answer: z
@@ -517,12 +529,9 @@ export type CompactCommentList = z.infer<typeof CompactCommentListSchema>;
 
 export type CommentStatusFilter = "open" | "resolved" | "all";
 
-/** An anchor as a client sends it: `version` is optional on text, element and pin (the current version). */
+/** An anchor as a client sends it: `version` is optional on text and pin (the current version). */
 export const anchorInputSchema = z.discriminatedUnion("kind", [
   noteAnchorSchema,
-  elementAnchorSchema.extend({
-    version: elementAnchorSchema.shape.version.optional(),
-  }),
   textAnchorSchema.extend({
     version: textAnchorSchema.shape.version.optional(),
   }),
@@ -549,6 +558,17 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 export const AskInputSchema = z
   .object({
     shape: z.literal("signoff").optional(),
+    /** #3798: sign-off only. What a Ready does not do, a verb phrase that completes "It doesn't" ("open the waitlist"). Trimmed, 1 to 80 characters, one line. Set once, when the ask is posted. */
+    signoffAction: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ASK_SIGNOFF_ACTION_MAX)
+      .regex(
+        /^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u,
+        "signoffAction must be one line of plain text",
+      )
+      .optional(),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
     options: optionRules(AskInputOptionSchema)
       .refine(
@@ -571,7 +591,19 @@ export const AskInputSchema = z
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
-    decider: KeyRefSchema.optional(),
+    decider: KeyRefSchema.extend({
+      /** #3801: why this person decides. Only with a decider other than the asker's own user (400 otherwise); trimmed, 1 to 280 characters, one line. */
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(ASK_CHOSEN_REASON_MAX)
+        .regex(
+          /^[^\p{Cc}\u2028\u2029]*$/u,
+          "A reason is one line of plain text",
+        )
+        .optional(),
+    }).optional(),
     /**
      * #2323: the id of an earlier ask by the same asker that this one replaces
      * (on this artifact). #2511: or `{ artifactId, threadId, commentId }` for
@@ -586,6 +618,10 @@ export const AskInputSchema = z
       .optional(),
   })
   .refine(recommendedIsAnOption, recommendedMsg)
+  .refine((a) => a.signoffAction === undefined || a.shape === "signoff", {
+    message: "signoffAction only applies to a sign-off ask (shape: signoff)",
+    path: ["signoffAction"],
+  })
   .refine(
     (a) =>
       !a.shape ||
@@ -602,7 +638,6 @@ export const AskInputSchema = z
   );
 export type AskInput = z.infer<typeof AskInputSchema>;
 
-/** Shared by NewThreadBody and ReplyBody (no ask: MCP-only in v1). mentions: owner and editors only (403 forbidden). */
 const extras = {
   mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
   /**
@@ -734,6 +769,7 @@ export const MENTION_CANDIDATES_MAX = 8;
 /** POST R.artifactMentionCandidates body (#2770): the search, in the body so a typed address never reaches a URL or a log. */
 export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().max(MENTION_CANDIDATES_Q_MAX),
+  decidersOnly: z.literal(true).optional(),
   passFor: z.object({ threadId: IdSchema, commentId: IdSchema }).optional(),
   threadId: z.string().min(1).max(64).optional(),
 });
@@ -801,28 +837,12 @@ export type GetCommentPictureInput = z.infer<
   typeof GetCommentPictureInputSchema
 >;
 
-/** MCP can also name an element by its visible text in the stored HTML. */
-const lookupText = z
-  .string()
-  .min(1)
-  .max(ANCHOR_LIMITS.exact)
-  .regex(/^[^\p{Cc}\p{Cf}]+$/u)
-  .refine((s) => s.trim().length > 0);
-const elementQuery = {
-  kind: z.literal("element"),
-  version: elementAnchorSchema.shape.version.optional(),
-};
-export const commentToolAnchorSchema = z.union([
-  anchorInputSchema,
-  z.strictObject({ ...elementQuery, heading: lookupText }),
-  z.strictObject({ ...elementQuery, text: lookupText }),
-]);
 /** MCP add_comment: a reply when `threadId` is given, else a new thread (anchor defaults to a note on the whole artifact). */
 export const AddCommentInputSchema = z.strictObject({
   id: IdSchema,
   body: z.string(),
   threadId: IdSchema.optional(),
-  anchor: commentToolAnchorSchema.optional(),
+  anchor: anchorInputSchema.optional(),
   /** Turns the comment into an ask (#1535): owner and editors only. */
   ask: AskInputSchema.optional(),
   /**

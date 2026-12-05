@@ -206,6 +206,7 @@ export const AuditReasonSchema = z.enum([
   "directory_stale",
   "admin_suspend",
   "admin_remove",
+  "owner_leave",
   "admin_restore",
   "sync_revive",
 ]);
@@ -213,6 +214,7 @@ export type AuditReason = z.infer<typeof AuditReasonSchema>;
 
 export const AuditActionSchema = z.enum([
   "auth.signin",
+  "auth.method_removed",
   "auth.broker_check",
   "space.create",
   "space.update",

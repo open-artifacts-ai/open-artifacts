@@ -27,10 +27,11 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
-import { openFolderRead, toFolder } from "../../services/folder-access.js";
+import { toFolder } from "../../services/folder-access.js";
 import {
   folderDetail,
   listFolderChildren,
+  openFolderRead,
 } from "../../services/folder-read.js";
 import {
   makeFolder,
@@ -370,7 +371,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     guard(async () => {
       // One snapshot answers the folder and its children (read once).
       const read = await openFolderRead(env, caller, input.id);
-      const detail = folderDetail(read, caller);
+      const detail = folderDetail(read);
       const kids = await listFolderChildren(
         env,
         caller,

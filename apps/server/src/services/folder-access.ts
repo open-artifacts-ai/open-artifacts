@@ -1,12 +1,9 @@
 import type { Folder } from "@oa/shared";
 import { type Caller, checkListSpace } from "../auth/authz.js";
-import {
-  type FolderAccess,
-  type FolderRead,
-  readFolder,
-} from "../auth/folders.js";
+import { isSealedKind, SEALED_KIND } from "../auth/sealed.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { type FolderAccess, folderLevel } from "../page-reads/index.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, PR 3: the read side every folder surface shares (the folder
@@ -19,24 +16,15 @@ import { spacesOn } from "./spaces.js";
  * have no level on (no existence oracle, rule 11). A shared space's folder is
  * 404 with the spaces feature off.
  */
-export async function openFolderRead(
-  env: Env,
-  caller: Caller,
-  folderId: string,
-): Promise<FolderRead> {
-  const read = await readFolder(env, caller, folderId);
-  if (!read || (!read.access.personal && !spacesOn(env)))
-    throw new ApiError("not_found", "Not found");
-  return read;
-}
-
-/** `openFolderRead`, access only. */
 export async function openFolder(
   env: Env,
   caller: Caller,
   folderId: string,
 ): Promise<FolderAccess> {
-  return (await openFolderRead(env, caller, folderId)).access;
+  const access = await folderLevel(env, caller, folderId);
+  if (!access || (!access.personal && !spacesOn(env)))
+    throw new ApiError("not_found", "Not found");
+  return access;
 }
 
 /**
@@ -107,7 +95,7 @@ export function toFolder(
     id: r.id,
     parentId: viaSpace ? r.parentId : (o.parentId ?? null),
     name: r.name,
-    kind: r.kind === "sealed" ? "sealed" : "normal",
+    kind: isSealedKind(r.kind) ? SEALED_KIND : "normal",
     depth: viaSpace ? r.depth : (o.depth ?? 1),
     createdAt: new Date(r.createdAt).toISOString(),
     updatedAt: new Date(r.updatedAt).toISOString(),
