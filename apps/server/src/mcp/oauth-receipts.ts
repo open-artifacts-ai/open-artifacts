@@ -3714,6 +3714,7 @@ export async function runAuthorizationMaintenanceStage(
     if (
       progress.error !== undefined ||
       progress.outcome === "unknown" ||
+      progress.outcome === "pending-error" ||
       progress.reason === "malformed" ||
       progress.reason === "operation_failed"
     )

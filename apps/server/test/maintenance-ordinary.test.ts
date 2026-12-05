@@ -214,6 +214,10 @@ it("retains every uncertain reminder claim and quota instead of automatically re
     uncertain: 12,
   });
   expect(report.emailFailures).toBe(12);
+  expect(report.error).toBeInstanceOf(AggregateError);
+  expect((report.error as AggregateError).errors).toHaveLength(12);
+  for (const error of (report.error as AggregateError).errors)
+    expect(error).toMatchObject({ message: "E_SEND_FAILED" });
   expect(report.census.statements).toBe(38);
   expect(report.census.rejected).toBe(0);
   expect(report.held).toBe(0);

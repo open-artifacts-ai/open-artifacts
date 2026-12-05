@@ -51,7 +51,7 @@ export interface MaintenanceReport {
   delivery?: ReminderProgress;
   progress: number;
   /** Internal fixed child only; the owned caller preserves the original error. */
-  error?: unknown;
+  error?: Error;
 }
 
 export function validateMaintenance(
@@ -212,6 +212,11 @@ export async function runMaintenance(
     rejected = true;
     failures.add(error);
   }
+  const originalErrors = [...failures].map((error) =>
+    error instanceof Error
+      ? error
+      : new Error("maintenance_non_error_failure", { cause: error }),
+  );
   return {
     boundary: request.job,
     invocation: crypto.randomUUID(),
@@ -236,8 +241,11 @@ export async function runMaintenance(
       : {
           error:
             failures.size === 1
-              ? [...failures][0]
-              : new AggregateError([...failures], "maintenance_effects_failed"),
+              ? originalErrors[0]
+              : new AggregateError(
+                  originalErrors,
+                  "maintenance_effects_failed",
+                ),
         }),
   };
 }
