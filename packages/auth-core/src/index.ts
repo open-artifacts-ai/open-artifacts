@@ -60,3 +60,8 @@ export {
   silentTranscript,
   verifySilentTicket,
 } from "./silent-ticket.js";
+export {
+  type IdentityProvider,
+  makeTestIdentity,
+  type VerifiedIdentity,
+} from "./test-helpers.js";

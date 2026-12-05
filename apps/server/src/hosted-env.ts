@@ -1,0 +1,130 @@
+import { isEd25519Pkcs8 } from "./auth/config.js";
+import { MIN_DIRECTORY_KEY_LENGTH } from "./auth/keys.js";
+import type { Env } from "./env.js";
+import {
+  hostedOptoutOn,
+  platformUnsubscribeUrl,
+} from "./services/hosted-optout.js";
+
+const nonEmpty = (v: string | undefined): v is string =>
+  typeof v === "string" && v.trim() !== "";
+
+function parseHttpsOrigin(raw: string): string | null {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasProvider(raw: string | undefined, target: string): boolean {
+  if (raw === undefined) return target === "access";
+  return raw
+    .split(",")
+    .map((p) => p.trim())
+    .includes(target);
+}
+
+/**
+ * Pure cross-field validation for hosted (HOSTED=1) environments.
+ * Returns an empty array when valid, or a list of human-readable errors.
+ * Reuses the server's own validators (isEd25519Pkcs8, hostedOptoutOn,
+ * platformUnsubscribeUrl, MIN_DIRECTORY_KEY_LENGTH) so rules stay in sync.
+ */
+export function validateHostedEnv(env: Partial<Env>): string[] {
+  if (env.HOSTED !== "1") return [];
+  const e = env as Env;
+  const errors: string[] = [];
+
+  if (hostedOptoutOn(e)) {
+    if (!nonEmpty(e.BROKER_SIGNING_KEY)) {
+      errors.push("OPTOUT_PLATFORM=on requires BROKER_SIGNING_KEY");
+    } else if (!isEd25519Pkcs8(e.BROKER_SIGNING_KEY)) {
+      errors.push(
+        "OPTOUT_PLATFORM=on requires BROKER_SIGNING_KEY to be a valid PKCS#8 Ed25519 key",
+      );
+    }
+    if (!nonEmpty(e.OPTOUT_HASH_KEY)) {
+      errors.push("OPTOUT_PLATFORM=on requires OPTOUT_HASH_KEY");
+    }
+    if (!nonEmpty(e.OPTOUT_UNSUBSCRIBE_URL)) {
+      errors.push("OPTOUT_PLATFORM=on requires OPTOUT_UNSUBSCRIBE_URL");
+    } else if (platformUnsubscribeUrl(e, "probe") === null) {
+      errors.push(
+        "OPTOUT_PLATFORM=on requires OPTOUT_UNSUBSCRIBE_URL to be an https URL without query or fragment",
+      );
+    }
+  }
+
+  const authBrokerOrigin = nonEmpty(e.AUTH_BROKER_URL)
+    ? parseHttpsOrigin(e.AUTH_BROKER_URL)
+    : null;
+
+  if (hasProvider(e.AUTH_PROVIDERS, "google")) {
+    if (!nonEmpty(e.GOOGLE_CLIENT_ID)) {
+      errors.push("AUTH_PROVIDERS includes google: requires GOOGLE_CLIENT_ID");
+    }
+    if (!nonEmpty(e.AUTH_BROKER_URL)) {
+      errors.push(
+        "AUTH_PROVIDERS includes google: requires AUTH_BROKER_URL under HOSTED=1",
+      );
+    } else if (!authBrokerOrigin) {
+      errors.push(
+        "AUTH_PROVIDERS includes google: AUTH_BROKER_URL must be a valid https URL",
+      );
+    }
+    if (!nonEmpty(e.INSTALL_ID)) {
+      errors.push(
+        "AUTH_PROVIDERS includes google: requires INSTALL_ID for broker transport",
+      );
+    }
+    if (!nonEmpty(e.BROKER_SIGNING_KEY)) {
+      errors.push(
+        "AUTH_PROVIDERS includes google: requires BROKER_SIGNING_KEY",
+      );
+    } else if (!isEd25519Pkcs8(e.BROKER_SIGNING_KEY)) {
+      errors.push(
+        "AUTH_PROVIDERS includes google: BROKER_SIGNING_KEY must be a valid PKCS#8 Ed25519 key",
+      );
+    }
+  }
+
+  if (
+    nonEmpty(e.GOOGLE_DIRECTORY_CLIENT_ID) ||
+    nonEmpty(e.GOOGLE_DIRECTORY_CLIENT_SECRET)
+  ) {
+    errors.push(
+      "HOSTED=1 forbids direct directory credentials (GOOGLE_DIRECTORY_CLIENT_ID / GOOGLE_DIRECTORY_CLIENT_SECRET); use DIRECTORY_BROKER_URL",
+    );
+  }
+
+  if (nonEmpty(e.DIRECTORY_BROKER_URL)) {
+    const dirBrokerOrigin = parseHttpsOrigin(e.DIRECTORY_BROKER_URL);
+    if (!dirBrokerOrigin) {
+      errors.push("DIRECTORY_BROKER_URL must be a valid https URL");
+    } else if (authBrokerOrigin && dirBrokerOrigin === authBrokerOrigin) {
+      errors.push("DIRECTORY_BROKER_URL must be distinct from AUTH_BROKER_URL");
+    }
+    if (!nonEmpty(e.INSTALL_ID)) {
+      errors.push("DIRECTORY_BROKER_URL requires INSTALL_ID");
+    }
+    if (!nonEmpty(e.BROKER_SIGNING_KEY)) {
+      errors.push("DIRECTORY_BROKER_URL requires BROKER_SIGNING_KEY");
+    } else if (!isEd25519Pkcs8(e.BROKER_SIGNING_KEY)) {
+      errors.push(
+        "DIRECTORY_BROKER_URL requires BROKER_SIGNING_KEY to be a valid PKCS#8 Ed25519 key",
+      );
+    }
+    if (
+      typeof e.DIRECTORY_TOKEN_KEY !== "string" ||
+      e.DIRECTORY_TOKEN_KEY.length < MIN_DIRECTORY_KEY_LENGTH
+    ) {
+      errors.push(
+        `DIRECTORY_BROKER_URL requires DIRECTORY_TOKEN_KEY (${MIN_DIRECTORY_KEY_LENGTH}+ characters)`,
+      );
+    }
+  }
+
+  return errors;
+}
