@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.346.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.345.0...v0.346.0) (2026-12-05)
+
+
+### Features
+
+* **flags:** adopt Quonfig edge-cached feature flags (PR 1: evaluator, /me flags, useFlag, [#3947](https://github.com/open-artifacts-ai/open-artifacts/issues/3947)) ([#3948](https://github.com/open-artifacts-ai/open-artifacts/issues/3948)) ([02880ff](https://github.com/open-artifacts-ai/open-artifacts/commit/02880ffcf876d8f06f900c017152a2591da3e980))
+
 ## [0.345.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.344.0...v0.345.0) (2026-12-05)
 
 
