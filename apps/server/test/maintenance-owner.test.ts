@@ -64,8 +64,8 @@ it("retains a committed done marker when finalization loses its result", async (
           ): D1PreparedStatement => {
             const out = Object.create(statement) as D1PreparedStatement;
             out.bind = (...args: unknown[]) => wrap(statement.bind(...args));
-            out.run = async () => {
-              const result = await statement.run();
+            out.run = async <T = Record<string, unknown>>() => {
+              const result = await statement.run<T>();
               if (lose && sql.startsWith("update settings set value=")) {
                 lose = false;
                 throw new Error("D1_ERROR: lost result after commit");
