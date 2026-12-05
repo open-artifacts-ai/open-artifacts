@@ -40,12 +40,18 @@ export function DropZone({
   allowed,
   button = false,
   spaceId,
+  folderId,
+  filePickerRef,
 }: {
   /** Whether this user may publish here (signed in, not a guest, not capped). */
   allowed: boolean;
   button?: boolean;
   /** Hosted: the space the upload dialog starts on. */
   spaceId?: string;
+  /** #1499: file uploaded artifacts directly into this folder. */
+  folderId?: string;
+  /** Optional ref to trigger the hidden file picker externally (e.g. folder New menu). */
+  filePickerRef?: React.RefObject<HTMLInputElement | null>;
 }) {
   const enabled = allowed;
   const [dragging, setDragging] = useState(false);
@@ -65,7 +71,8 @@ export function DropZone({
       setBatch({ n: nextBatch.current++, files: next });
     });
   }, []);
-  const filePicker = useRef<HTMLInputElement>(null);
+  const internalFilePicker = useRef<HTMLInputElement>(null);
+  const filePicker = filePickerRef ?? internalFilePicker;
   const folderPicker = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -197,12 +204,23 @@ export function DropZone({
           </div>
         </div>
       )}
+      {!button && enabled && (
+        <input
+          ref={filePicker}
+          type="file"
+          multiple
+          hidden
+          data-testid="upload-files"
+          onChange={picked}
+        />
+      )}
       {batch && (
         <UploadDialog
           key={batch.n}
           files={batch.files}
           onClose={() => setBatch(null)}
           spaceId={spaceId}
+          folderId={folderId}
         />
       )}
     </>

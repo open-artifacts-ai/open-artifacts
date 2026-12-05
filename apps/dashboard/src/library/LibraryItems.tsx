@@ -8,7 +8,10 @@ import {
 } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { useFlag } from "../api/useFlag";
 import { artifactPermissions, useHosted } from "../auth/permissions";
+import { FolderMoveDialog } from "../folders/FolderMoveDialog";
+import { sharedSpaceName } from "../spaces/label";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
@@ -21,18 +24,22 @@ export function LibraryItems({
   meId,
   view,
   showSpace,
+  currentFolderId,
 }: {
   items: ArtifactSummary[];
   meId?: string;
   view: "grid" | "list";
   showSpace: boolean;
+  currentFolderId?: string | null;
 }) {
   const hosted = useHosted();
+  const foldersEnabled = useFlag("folders.enabled");
   const archive = useArchive(true);
   const navigate = useNavigate();
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const anchor = useRef<string | null>(null);
   const [targets, setTargets] = useState<ArtifactSummary[]>([]);
+  const [moving, setMoving] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
   const picked = manageable.filter((a) => selected?.has(a.id));
   function toggle(id: string, range: boolean) {
@@ -153,6 +160,11 @@ export function LibraryItems({
                       Share…
                     </DropdownMenuItem>
                   )}
+                  {foldersEnabled && (can.delete || can.edit) && (
+                    <DropdownMenuItem onSelect={() => setMoving(a)}>
+                      Move to folder…
+                    </DropdownMenuItem>
+                  )}
                   {can.delete && (
                     <DropdownMenuItem
                       disabled={archive.isPending}
@@ -190,6 +202,22 @@ export function LibraryItems({
               return next.size ? next : null;
             });
           }}
+        />
+      )}
+      {moving && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifact",
+            id: moving.id,
+            name: moving.title,
+            spaceId: moving.space?.id,
+            spaceLabel:
+              moving.space?.kind === "shared"
+                ? sharedSpaceName(moving.space.name)
+                : "My Artifacts",
+            currentFolderId,
+          }}
+          onClose={() => setMoving(null)}
         />
       )}
     </>

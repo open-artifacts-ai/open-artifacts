@@ -37,11 +37,14 @@ export function UploadDialog({
   files,
   onClose,
   spaceId: initialSpace,
+  folderId,
 }: {
   files: File[];
   onClose: () => void;
   /** Hosted: the space to preselect (the open one, if you can publish there). */
   spaceId?: string;
+  /** #1499: file the uploaded artifact into this folder. */
+  folderId?: string;
 }) {
   const { features, personalSpaceId } = useHosted();
   const spaces = features.includes("spaces");
@@ -95,6 +98,7 @@ export function UploadDialog({
   const finish = async (r: { id: string; version: number }) => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["artifacts"] }),
+      qc.invalidateQueries({ queryKey: ["folders"] }),
       qc.invalidateQueries({ queryKey: ["search"] }),
       qc.invalidateQueries({ queryKey: qk.artifact(r.id) }),
     ]);
@@ -140,6 +144,7 @@ export function UploadDialog({
       ...(spaces && space && space !== personalSpaceId
         ? { spaceId: space }
         : {}),
+      ...(folderId ? { folderId } : {}),
     };
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

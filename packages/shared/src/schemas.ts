@@ -657,6 +657,22 @@ export const TrashItemSchema = ArtifactSummarySchema.extend({
 });
 export type TrashItem = z.infer<typeof TrashItemSchema>;
 
+/** #1499: a trashed folder shown as a single row in Trash with Restore. */
+export const TrashFolderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  spaceId: z.string(),
+  parentId: z.string().nullable(),
+  deletedAt: z.string(),
+  purgeAt: z.string(),
+  space: z.object({
+    id: z.string(),
+    name: z.string(),
+    personal: z.boolean(),
+  }),
+});
+export type TrashFolder = z.infer<typeof TrashFolderSchema>;
+
 /** GET R.trash query: newest deletedAt first; limit 1 to 100 (default 25). */
 export const TrashQuerySchema = z.object({
   spaceId: z.string().optional(),

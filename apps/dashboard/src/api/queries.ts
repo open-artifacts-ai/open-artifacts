@@ -87,6 +87,7 @@ import {
   type TransferInput,
   TransferResultSchema,
   TransferSummarySchema,
+  TrashFolderSchema,
   type TrashItem,
   TrashItemSchema,
 } from "./contract";
@@ -177,7 +178,9 @@ const withQuery = (path: string, q: object) => {
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
 const SearchPage = PageSchema(SearchHitSchema);
-const TrashPage = PageSchema(TrashItemSchema);
+const TrashPage = PageSchema(TrashItemSchema).extend({
+  folders: z.array(TrashFolderSchema).optional(),
+});
 
 export const useArtifacts = (q: ListQueryInput) =>
   useQuery({
