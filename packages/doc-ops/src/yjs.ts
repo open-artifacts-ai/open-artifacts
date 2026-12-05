@@ -6,6 +6,37 @@ import { applyOpsToDoc, type DocOpError, type OpImportChange } from "./ops.ts";
 /** Starting cap on a doc's stored Yjs state (design: about 2 MB). */
 export const MAX_DOC_BYTES = 2 * 1024 * 1024;
 
+/** Yjs keeps unresolved updates in V2 format outside its integrated structs. */
+export function hasPendingDocUpdates(doc: Y.Doc): boolean {
+  const nonempty = (update: Uint8Array): boolean => {
+    if (update.byteLength === 0) return false;
+    const decoded = Y.decodeUpdateV2(update);
+    return decoded.structs.length > 0 || decoded.ds.clients.size > 0;
+  };
+  try {
+    const { pendingStructs, pendingDs } = doc.store;
+    return !!(
+      (pendingStructs &&
+        (pendingStructs.missing.size > 0 || nonempty(pendingStructs.update))) ||
+      (pendingDs && nonempty(pendingDs))
+    );
+  } catch {
+    // An unreadable pending payload is not a fully integrated document.
+    return true;
+  }
+}
+
+function notReady(): EditResult {
+  return {
+    ok: false,
+    error: {
+      code: "doc_not_ready",
+      message:
+        "The doc is still syncing. Wait for its pending updates before editing.",
+    },
+  };
+}
+
 export interface EditOptions {
   /** Cap on the doc's Yjs state, in bytes. Defaults to MAX_DOC_BYTES. */
   maxBytes?: number;
@@ -14,7 +45,13 @@ export interface EditOptions {
 }
 
 export type EditResult =
-  | { ok: true; applied: number; changes: OpImportChange[] }
+  | {
+      ok: true;
+      applied: number;
+      changes: OpImportChange[];
+      /** ProseMirror positions in the updated doc spanning the changed region. */
+      changedRange?: { from: number; to: number };
+    }
   | { ok: false; error: DocOpError };
 
 function tooLarge(size: number, limit: number): EditResult {
@@ -41,18 +78,41 @@ export function applyDocOps(
   ops: unknown,
   options: EditOptions = {},
 ): EditResult {
+  if (hasPendingDocUpdates(ydoc)) return notReady();
   const limit = options.maxBytes ?? MAX_DOC_BYTES;
   const size = Y.encodeStateAsUpdate(ydoc).byteLength;
-  if (size > limit) return tooLarge(size, limit);
   const fragment = docFragment(ydoc);
   const before = yXmlFragmentToDoc(fragment);
   const planned = applyOpsToDoc(before, ops);
   if (!planned.ok) return planned;
-  // Growth estimate: one byte per added character or block token. Yjs adds
-  // some bytes per item on top, so this errs low; the next call measures.
-  const grown =
-    size + Math.max(0, planned.doc.content.size - before.content.size);
-  if (grown > limit) return tooLarge(grown, limit);
+  if (size > limit) return tooLarge(size, limit);
+  // Measure a disposable candidate: attributes and marks count as storage too.
+  const candidate = new Y.Doc();
+  try {
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(ydoc));
+    candidate.clientID = ydoc.clientID;
+    updateYFragment(candidate, docFragment(candidate), planned.doc, {
+      mapping: new Map(),
+      isOMark: new Map(),
+    });
+    if (hasPendingDocUpdates(candidate)) return notReady();
+    const measured = Y.encodeStateAsUpdate(candidate).byteLength;
+    if (measured > limit) return tooLarge(measured, limit);
+  } finally {
+    candidate.destroy();
+  }
+  const diffStart = before.content.findDiffStart(planned.doc.content);
+  const diffEnd = before.content.findDiffEnd(planned.doc.content);
+  const changedRange =
+    diffStart !== null && diffEnd !== null
+      ? {
+          from: Math.max(0, Math.min(diffStart, diffEnd.b)),
+          to: Math.min(
+            planned.doc.content.size,
+            Math.max(diffStart, diffEnd.b),
+          ),
+        }
+      : undefined;
   ydoc.transact(() => {
     updateYFragment(ydoc, fragment, planned.doc, {
       mapping: new Map(),
@@ -63,6 +123,7 @@ export function applyDocOps(
     ok: true,
     applied: (ops as unknown[]).length,
     changes: planned.changes,
+    ...(changedRange ? { changedRange } : {}),
   };
 }
 

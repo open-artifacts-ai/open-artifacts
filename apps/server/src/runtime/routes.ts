@@ -25,7 +25,6 @@ import {
   dataWriteRefusal,
   planOfMember,
   planRefusal,
-  requireAccess,
 } from "../auth/authz.js";
 import {
   can,
@@ -48,8 +47,7 @@ import { cappedJson, readCapped } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import type { AppType } from "../routes/index.js";
-import { docsNeedPaid, docsUnavailable } from "../services/doc-format.js";
-import { docCreationOpen } from "../services/doc-switch.js";
+import { docsUnavailable } from "../services/doc-format.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { type AnonId, resolveAnonId } from "./anon-id.js";
 import {
@@ -624,8 +622,7 @@ export function mountRuntime(app: AppType): void {
         "bad_request",
         'This artifact is not a doc. Use GET /api/v1/artifacts/:id/events for live versions, or create a doc with format "doc".',
       );
-    if (!docsAvailable(c.env))
-      throw docCreationOpen(c.env) ? docsNeedPaid() : docsUnavailable();
+    if (!docsAvailable(c.env)) throw docsUnavailable();
     const rooms = c.env.DOC_ROOM;
     if (!rooms)
       throw new HTTPException(503, { message: "doc rooms unavailable" });
@@ -646,15 +643,18 @@ export function mountRuntime(app: AppType): void {
         : "read";
     return rooms
       .get(rooms.idFromName(artifactId))
-      .fetch("https://runtime.invalid/doc", {
-        headers: {
-          Upgrade: "websocket",
-          [ACTOR_HEADER]: actor,
-          [AUTHZ_AT_HEADER]: String(authzAt),
-          [DOC_ROLE_HEADER]: role,
-          [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+      .fetch(
+        `https://runtime.invalid/doc${c.req.query("acks") === "1" ? "?acks=1" : ""}`,
+        {
+          headers: {
+            Upgrade: "websocket",
+            [ACTOR_HEADER]: actor,
+            [AUTHZ_AT_HEADER]: String(authzAt),
+            [DOC_ROLE_HEADER]: role,
+            [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+          },
         },
-      });
+      );
   });
 
   app.get(STORAGE, async (c) => {

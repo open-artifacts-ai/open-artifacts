@@ -1,30 +1,27 @@
+import { ANCHOR_LIMITS, type SelectionAnchor } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { MessageSquare } from "lucide-react";
 import { type RefObject, useEffect, useState } from "react";
-import { quoteLines } from "../comments/noteQuote";
 
 /**
- * "Comment" over a selection in the doc (#1100; the mockup's selection
- * bubble button): it hands the selection, quoted, to the whole-page
- * composer. People who may only read can comment too, so it follows the
- * page's selection, not the editor's. No live anchor yet (#2535).
+ * "Comment" over a selection in the doc (#2535): captures a live text anchor
+ * (Yjs RelativePosition + exact/prefix/suffix quote fallback) and opens the
+ * anchored comment composer. People who may only read can comment too, so it
+ * follows the page's selection, not the editor's.
  */
 export function SelectionComment({
   page,
   root,
   onComment,
-  textOf,
+  anchorOf,
 }: {
   /** The positioned box the button sits in (the doc's page). */
   page: RefObject<HTMLElement | null>;
   /** The editor's own element: only selections inside it count. */
   root: () => HTMLElement | null;
-  onComment: (quote: string) => void;
-  /**
-   * The selection's text from the doc itself, one block per line (the DOM's
-   * text would carry the checklist boxes' hidden labels).
-   */
-  textOf: (s: Selection) => string | null;
+  onComment: (anchor: SelectionAnchor) => void;
+  /** Builds a live text anchor from the current DOM selection. */
+  anchorOf: (s: Selection) => SelectionAnchor | null;
 }) {
   const [at, setAt] = useState<{ top: number; left: number } | null>(null);
   useEffect(() => {
@@ -72,10 +69,21 @@ export function SelectionComment({
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
           const s = document.getSelection();
-          const quote = quoteLines(s ? (textOf(s) ?? s.toString()) : "");
-          if (!quote) return;
+          if (!s) return;
+          const exact = s.toString().trim().slice(0, ANCHOR_LIMITS.exact);
+          const anchor =
+            anchorOf(s) ??
+            (exact
+              ? ({
+                  kind: "text",
+                  exact,
+                  prefix: "",
+                  suffix: "",
+                } satisfies SelectionAnchor)
+              : null);
+          if (!anchor) return;
           setAt(null);
-          onComment(quote);
+          onComment(anchor);
         }}
       >
         <MessageSquare aria-hidden="true" />

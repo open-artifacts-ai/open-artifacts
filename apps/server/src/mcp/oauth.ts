@@ -58,6 +58,7 @@ import {
 import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
+import { docsCreationEnabled } from "../services/docs-available.js";
 import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { CONSENT_TEMPLATE } from "./consent-template.js";
@@ -188,6 +189,7 @@ async function apiFetch(
       ...(verdict === "must" ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
+    const docsCreation = await docsCreationEnabled(env, user, ctx);
     let server: ReturnType<typeof createServer> | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -199,6 +201,7 @@ async function apiFetch(
           agent,
           exec: ctx,
           clientVersion: true,
+          docsCreation,
         });
         return server;
       })(capped, env, ctx),

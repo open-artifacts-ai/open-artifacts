@@ -7,6 +7,7 @@ import {
   BAD_FRAME,
   BUSY_STABLE_MS,
   busyDelay,
+  CONNECTION_DELAYED,
   createDocRoom,
   DOC_TOO_LARGE,
   defaultProvider,
@@ -154,7 +155,9 @@ describe("doc room error frames", () => {
     fake.frame(JSON.stringify({ type: "error", code: "doc_too_large" }));
     expect(room.getSnapshot().error).toBe("doc_too_large");
     expect(errorCopy("doc_too_large")).toBe(DOC_TOO_LARGE);
-    expect(DOC_TOO_LARGE).toBe("This doc is full (2 MB).");
+    expect(DOC_TOO_LARGE).toBe(
+      "This doc is full (2 MB). Remove content to keep editing, or start a new doc.",
+    );
     room.destroy();
   });
 
@@ -1019,5 +1022,123 @@ describe("admitted read after a 4401 with edits unsent (a team or public doc, #2
     expect(checkAuth).not.toHaveBeenCalled();
     expect(room.getSnapshot()).toMatchObject({ ended: null, role: "read" });
     room.destroy();
+  });
+});
+
+it("a negotiated room stays saving after drain until storage acknowledges", () => {
+  const room = open();
+  fake.autoHello = {
+    type: "hello",
+    role: "edit",
+    bytes: 0,
+    cap: 2097152,
+    version: 1,
+    updateAcks: true,
+  };
+  fake.connect();
+  type(room, "stored proof");
+  vi.advanceTimersByTime(UPDATE_BATCH_MS + 100);
+  expect(room.getSnapshot().status).toBe("saving");
+  fake.frame('{"type":"update_ack"}');
+  expect(room.getSnapshot().status).toBe("saved");
+  room.destroy();
+});
+
+describe("opaque prehello connection delay", () => {
+  const refused = () => {
+    const room = open();
+    fake.refuse = true;
+    fake.connect();
+    fake.close(1006);
+    return room;
+  };
+
+  it("shows a generic hint at STALLED_MS without resetting on retries or attributing HTTP status", () => {
+    const room = refused();
+    type(room, "keep this unsent text");
+    vi.advanceTimersByTime(STALLED_MS / 2);
+    fake.close(1006);
+    vi.advanceTimersByTime(STALLED_MS / 2 - 1);
+    expect(roomNotice(room.getSnapshot())).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(roomNotice(room.getSnapshot())).toEqual({
+      text: CONNECTION_DELAYED,
+    });
+    expect(CONNECTION_DELAYED).toBe(
+      "Connection delayed. Retrying automatically.",
+    );
+    expect(room.getSnapshot()).toMatchObject({
+      ended: null,
+      reconnecting: false,
+      error: null,
+    });
+    expect(room.ydoc.getText("t").toString()).toBe("keep this unsent text");
+    expect(fake.shouldConnect).toBe(true);
+    room.destroy();
+  });
+
+  it.each(["hello", "sync"])(
+    "%s clears the hint and pending timer",
+    (signal) => {
+      const room = refused();
+      vi.advanceTimersByTime(STALLED_MS);
+      expect(room.getSnapshot().stalled).toBe(true);
+      fake.refuse = false;
+      fake.connect(false);
+      if (signal === "hello")
+        fake.frame(JSON.stringify({ type: "hello", role: "edit" }));
+      else fake.completeSync();
+      expect(room.getSnapshot().stalled).toBe(false);
+      expect(roomNotice(room.getSnapshot())).toBeNull();
+      vi.advanceTimersByTime(STALLED_MS * 2);
+      expect(room.getSnapshot().stalled).toBe(false);
+      room.destroy();
+    },
+  );
+
+  it("a hello before the deadline prevents a later stale hint", () => {
+    const room = refused();
+    vi.advanceTimersByTime(STALLED_MS - 1);
+    fake.refuse = false;
+    fake.connect(false);
+    fake.frame(
+      JSON.stringify({ type: "hello", role: "read", reason: "access" }),
+    );
+    vi.advanceTimersByTime(STALLED_MS * 2);
+    expect(room.getSnapshot()).toMatchObject({
+      stalled: false,
+      role: "read",
+      ended: null,
+    });
+    expect(roomNotice(room.getSnapshot())).toBeNull();
+    room.destroy();
+  });
+
+  it("terminal permission denial replaces the generic hint and cancels it", () => {
+    const room = refused();
+    vi.advanceTimersByTime(STALLED_MS);
+    fake.close(4403);
+    expect(room.getSnapshot()).toMatchObject({
+      ended: "access_removed",
+      stalled: false,
+    });
+    expect(roomNotice(room.getSnapshot())).toEqual({
+      text: "You no longer have access.",
+    });
+    vi.advanceTimersByTime(STALLED_MS * 2);
+    expect(room.getSnapshot().stalled).toBe(false);
+    room.destroy();
+  });
+
+  it("destroy cancels a pending hint without later publishing", () => {
+    const room = refused();
+    const listener = vi.fn();
+    room.subscribe(listener);
+    room.destroy();
+    const calls = listener.mock.calls.length;
+    vi.advanceTimersByTime(STALLED_MS * 2);
+    expect(listener).toHaveBeenCalledTimes(calls);
+    expect(room.getSnapshot().stalled).toBe(false);
+    expect(fake.destroyed).toBe(true);
   });
 });

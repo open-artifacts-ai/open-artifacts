@@ -12,8 +12,7 @@ import type { Contributor } from "../docs/versions.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
-import { docsNeedPaid, docsUnavailable } from "./doc-format.js";
-import { docCreationOpen } from "./doc-switch.js";
+import { docsUnavailable } from "./doc-format.js";
 import { docsAvailable } from "./docs-available.js";
 
 /** Who an edit counts as: the agent behind the credential, else the person. */
@@ -52,8 +51,7 @@ export async function editDoc(
       "This artifact is not a doc. edit_doc changes docs only; publish a new version of other artifacts with publish_artifact.",
       { path: "id", reason: "not_a_doc" },
     );
-  if (!docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
+  if (!docsAvailable(env)) throw docsUnavailable();
   if (
     body.expectedVersion !== undefined &&
     body.expectedVersion !== artifact.currentVersion
@@ -97,8 +95,7 @@ async function docRoom(env: Env, user: Member, id: string) {
       path: "id",
       reason: "not_a_doc",
     });
-  if (!docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
+  if (!docsAvailable(env)) throw docsUnavailable();
   const rooms = env.DOC_ROOM;
   if (!rooms)
     throw new ApiError("storage_unavailable", "Doc rooms are unavailable");

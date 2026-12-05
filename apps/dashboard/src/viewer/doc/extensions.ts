@@ -4,10 +4,16 @@ import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import type { Fragment, Mark } from "@tiptap/pm/model";
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import type * as Y from "yjs";
+import {
+  type CommentAnchorsConfig,
+  commentAnchorsExtension,
+  decodeRelPos,
+  relPosToPmPos,
+} from "./commentAnchors";
 import {
   CaretActivity,
   type CaretUser,
@@ -15,6 +21,7 @@ import {
   renderCaret,
   renderSelection,
 } from "./cursors";
+import type { AgentEditEvent } from "./useDocRoom";
 
 /** The one message for a link the doc would refuse. */
 export const LINK_REFUSED =
@@ -244,6 +251,94 @@ export function contentExtensions(): Extensions {
   ];
 }
 
+const AGENT_EDIT_KEY = new PluginKey("oaAgentEdit");
+const AGENT_HIGHLIGHT_MS = 3000;
+
+/**
+ * Renders transient fading highlights over regions recently edited by an agent
+ * (#2118 / #1100), resolved via Yjs RelativePosition so concurrent typing stays aligned.
+ */
+function agentEditHighlightExtension(
+  ydoc: Y.Doc,
+  subscribe: (cb: (e: AgentEditEvent) => void) => () => void,
+  outsider: boolean,
+  enabled: () => boolean,
+) {
+  return Extension.create({
+    name: "agentEditHighlight",
+    addProseMirrorPlugins() {
+      const active = new Map<
+        number,
+        {
+          from: Y.RelativePosition;
+          to: Y.RelativePosition;
+          color: string;
+          timer: ReturnType<typeof setTimeout>;
+        }
+      >();
+      let seq = 0;
+      return [
+        new Plugin({
+          key: AGENT_EDIT_KEY,
+          view(view) {
+            const refresh = () => {
+              if (!view.isDestroyed) {
+                view.dispatch(view.state.tr.setMeta(AGENT_EDIT_KEY, true));
+              }
+            };
+            const unsub = subscribe((ev) => {
+              if (!enabled()) return;
+              const from = decodeRelPos(ev.from);
+              const to = decodeRelPos(ev.to);
+              if (!from || !to) return;
+              const id = ++seq;
+              const color =
+                outsider || !/^#[0-9a-f]{6}$/i.test(ev.agent.color ?? "")
+                  ? "#6b7280"
+                  : (ev.agent.color as string);
+              const timer = setTimeout(() => {
+                active.delete(id);
+                refresh();
+              }, AGENT_HIGHLIGHT_MS);
+              active.set(id, { from, to, color, timer });
+              refresh();
+            });
+            return {
+              destroy() {
+                unsub();
+                for (const e of active.values()) clearTimeout(e.timer);
+                active.clear();
+              },
+            };
+          },
+          props: {
+            decorations(state) {
+              if (!enabled() || active.size === 0) return null;
+              const frag = ydoc.getXmlFragment("default");
+              const decos: Decoration[] = [];
+              for (const entry of active.values()) {
+                const a = relPosToPmPos(state.doc, ydoc, frag, entry.from);
+                const b = relPosToPmPos(state.doc, ydoc, frag, entry.to);
+                if (a !== null && b !== null && a < b) {
+                  decos.push(
+                    Decoration.inline(a, b, {
+                      class: "oa-doc-agent-edit",
+                      style: `--oa-agent-color: ${entry.color}`,
+                    }),
+                  );
+                }
+              }
+              return decos.length > 0
+                ? DecorationSet.create(state.doc, decos)
+                : null;
+            },
+          },
+        }),
+      ];
+    },
+  });
+}
+
 export function collabExtensions(opts: {
   ydoc: Y.Doc;
   // biome-ignore lint/suspicious/noExplicitAny: Tiptap types the provider as any.
@@ -253,10 +348,29 @@ export function collabExtensions(opts: {
   outsider: boolean;
   /** Where the carets live, for the flag timers; the editor's DOM. */
   root?: () => ParentNode | null;
+  /** True while the doc is at its 2 MB cap (allows deletes only). */
+  /** Inline comment & Ask anchor decorations (#2535). */
+  commentAnchors?: () => CommentAnchorsConfig;
+  /** Subscribe to transient agent edit range events (#2118 / #1100). */
+  highlightsEnabled?: () => boolean;
+  onAgentEdit?: (cb: (e: AgentEditEvent) => void) => () => void;
 }): Extensions {
   const activity = new CaretActivity(opts.root ?? (() => document));
   return [
     Placeholder,
+    ...(opts.commentAnchors
+      ? [commentAnchorsExtension(opts.commentAnchors)]
+      : []),
+    ...(opts.onAgentEdit
+      ? [
+          agentEditHighlightExtension(
+            opts.ydoc,
+            opts.onAgentEdit,
+            opts.outsider,
+            opts.highlightsEnabled ?? (() => true),
+          ),
+        ]
+      : []),
     Collaboration.configure({ document: opts.ydoc, field: "default" }),
     CollaborationCaret.configure({
       provider: opts.provider,

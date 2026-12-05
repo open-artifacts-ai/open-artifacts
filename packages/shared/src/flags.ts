@@ -9,6 +9,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `docs.enabled`: new Docs creation and inline anchor/highlight UI; existing docs remain usable.
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.page_chat`: page chat is on for the install (off everywhere by
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
@@ -16,6 +17,7 @@ import { z } from "zod";
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  */
 export const RUNTIME_FLAGS = [
+  "docs.enabled",
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
@@ -29,6 +31,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
 /** Every runtime flag, compiled to its safe default (all off). */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "docs.enabled": false,
   "folders.enabled": false,
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
@@ -37,6 +40,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
 export const RuntimeFlagsSchema = z.object({
+  "docs.enabled": z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),

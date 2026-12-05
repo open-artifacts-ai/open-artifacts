@@ -37,7 +37,6 @@ import {
   McpSearchQuerySchema,
   PlaceAskInputSchema,
   PostChatInputSchema,
-  PublishToolInputNeedPaidSchema,
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
   RemoveAskSlotInputSchema,
@@ -57,7 +56,7 @@ const ID = "7Hq2mXc9KpR4tWbZ";
 export const TOOL_DEFS = [
   {
     name: "publish_artifact",
-    inputSchema: PublishToolInputNoDocSchema,
+    inputSchema: PublishToolInputSchema,
     example: {
       title: "Q3 report",
       format: "markdown",
@@ -81,7 +80,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "list_artifacts",
-    inputSchema: McpListQueryNoDocSchema,
+    inputSchema: McpListQuerySchema,
     example: { scope: "mine", format: "html", limit: 10 },
     description:
       "Open Artifacts: List artifacts you can see, newest first. Filter by scope, format, visibility, owner, agent, agentVia (one of your own connections, g:<grantId> or t:<tokenId>) or updatedSince; page with cursor. Pass folderId to list one folder instead: its folders first, then its pages.",
@@ -505,18 +504,20 @@ export const descriptionFor = (name: ToolName, spaces = true): string => {
 export const toolConfig = <N extends ToolName>(
   name: N,
   spaces = true,
-  docs: boolean | "needs_paid" = false,
+  docs: boolean = false,
 ) => {
   const d = defOf(name);
   return {
     description: descriptionFor(name, spaces),
     // A deployment with docs on (DOCS_ENABLED) takes the schema that names doc.
-    inputSchema: (docs === "needs_paid" && name === "publish_artifact"
-      ? PublishToolInputNeedPaidSchema
-      : docs === true && name === "publish_artifact"
-        ? PublishToolInputSchema
+    inputSchema: (docs === true && name === "publish_artifact"
+      ? PublishToolInputSchema
+      : docs === false && name === "publish_artifact"
+        ? PublishToolInputNoDocSchema
         : docs === true && name === "list_artifacts"
           ? McpListQuerySchema
-          : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
+          : docs === false && name === "list_artifacts"
+            ? McpListQueryNoDocSchema
+            : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
   };
 };

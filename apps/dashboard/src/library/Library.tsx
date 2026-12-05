@@ -17,6 +17,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { qk, useOAuthClients, useTokens } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useFrozen, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -299,7 +300,12 @@ export function Library({ scope }: { scope: Scope }) {
     ) : undefined;
 
   // Docs (#1100): absent from /me while the doc switch is off.
-  const docs = me.status === "authed" ? me.me.instance.docs : undefined;
+  const docsRollout = useFlag("docs.enabled");
+  const docs =
+    me.status === "authed" &&
+    (docsRollout || me.me.instance.docs === "needs_paid")
+      ? me.me.instance.docs
+      : undefined;
   const gate = useGate();
   const showDocsNote =
     docs !== undefined &&

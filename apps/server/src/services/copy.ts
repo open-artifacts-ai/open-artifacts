@@ -45,9 +45,8 @@ import {
   versionEvent,
 } from "./artifacts.js";
 import { audit, userActor } from "./audit.js";
-import { docsNeedPaid, docsUnavailable } from "./doc-format.js";
-import { docCreationOpen } from "./doc-switch.js";
-import { docsAvailable } from "./docs-available.js";
+import { docsUnavailable } from "./doc-format.js";
+import { docsCreationEnabled } from "./docs-available.js";
 import type { ManifestEntry } from "./manifest.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { seedSearchStmt } from "./search.js";
@@ -137,8 +136,8 @@ export async function copyArtifact(
     if (suspendedMember(user)) requireTeamPlan(planOfMember(user));
   }
   const asDoc = orig.doc === 1;
-  if (asDoc && !docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
+  if (asDoc && !(await docsCreationEnabled(env, user, ctx)))
+    throw docsUnavailable();
 
   // Resolve requested version (default: currentVersion); missing -> 404.
   const srcVersionNum = input.version ?? orig.currentVersion;

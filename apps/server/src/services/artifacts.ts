@@ -126,14 +126,12 @@ import { restoreDocVersion } from "./doc-edit.js";
 import {
   apiFormat,
   docPlanInput,
-  docsNeedPaid,
   docsUnavailable,
   notConvertible,
   refuseDocSettings,
   useEditDoc,
 } from "./doc-format.js";
-import { docCreationOpen } from "./doc-switch.js";
-import { docsAvailable } from "./docs-available.js";
+import { docsCreationEnabled } from "./docs-available.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import {
@@ -311,8 +309,6 @@ export async function publish(
   // An edits publish plans from the current version, once it is known; a
   // doc (#1100) once it is known to be a create.
   const asDoc = input.format === "doc";
-  if (asDoc && !docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
   let plan: Plan | null = input.edits || asDoc ? null : planFiles(input);
   const db = env.DB;
   const now = Date.now();
@@ -457,6 +453,10 @@ export async function publish(
       reserved = true;
     }
   }
+  // An owned upload reservation still creates a new artifact. Gate the
+  // actual creation decision before planning or materializing doc content.
+  if (create && asDoc && !(await docsCreationEnabled(env, user, ctx)))
+    throw docsUnavailable();
   // #1216: the version the caller saw; an edits publish takes the one it reads.
   if (create && (input.expectedVersion !== undefined || input.edits))
     throw new ApiError(

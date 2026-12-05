@@ -22,6 +22,7 @@ import {
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
+import { docsCreationEnabled } from "./services/docs-available.js";
 import { emailEventsConsumer } from "./services/email-events.js";
 import { getUserWithEpoch } from "./services/users.js";
 import { siteApp } from "./site/app.js";
@@ -130,10 +131,11 @@ async function mcpWithPatUnguarded(
     ...(verdict === "must" ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
+  const docsCreation = await docsCreationEnabled(env, user, ctx);
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(env, () =>
-      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+      createServer({ env, user, sessionEpoch, agent, exec: ctx, docsCreation }),
     ).fetch(link.req, {
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.

@@ -14,6 +14,7 @@ const saved: Vars = {};
 const app = createApp();
 let owner: { cookie: string };
 
+const savedSwitch = DOC_SWITCH.creation;
 beforeAll(async () => {
   Object.assign(saved, vars);
   DOC_SWITCH.creation = false;
@@ -23,6 +24,7 @@ afterAll(() => {
   vars.PLAN = saved.PLAN;
   vars.HOSTED = saved.HOSTED;
   vars.DOCS_PREVIEW = saved.DOCS_PREVIEW;
+  DOC_SWITCH.creation = savedSwitch;
 });
 
 async function as<T>(v: Vars, f: () => Promise<T>): Promise<T> {
@@ -80,13 +82,12 @@ describe("DOCS_PREVIEW on a deployment", () => {
     });
   });
 
-  it("with DOCS_PREVIEW=1 the paid-plan rule still applies", async () => {
+  it("with DOCS_PREVIEW=1 on a free install, creation is also allowed", async () => {
     await as({ PLAN: "free", DOCS_PREVIEW: "1" }, async () => {
-      expect(docsAvailable(env as never)).toBe(false);
+      expect(docsAvailable(env as never)).toBe(true);
       const r = await mkDoc();
-      expect(r.status).toBe(400);
-      expect((await errOf(r)).code).toBe("docs_need_paid");
-      expect((await me()).docs).toBe("needs_paid");
+      expect(r.status, await r.clone().text()).toBe(201);
+      expect((await me()).docs).toBe("on");
     });
   });
 
