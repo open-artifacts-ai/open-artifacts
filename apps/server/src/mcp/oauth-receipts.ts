@@ -2686,7 +2686,7 @@ export async function advanceUngrantedClientRetirement(env: Env) {
               writer.authority !== r.authority
             )
               throw unavailable();
-            if (writer.phase === "committed") {
+            if (writer.phase === "committed" || writer.phase === "aborted") {
               const targets = writerTargets(writer);
               const result = await e.DB.batch([
                 e.DB.prepare(`update settings set value=json_remove(value,'$.producer','$.producerKind') where case when json_valid(value) then json_extract(value,'$.producer')=? and json_extract(value,'$.producerKind')='writer'
@@ -4896,7 +4896,7 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
         request.error = result.reason;
       }
   }
-  await drainOAuthEffects(request.env);
+  const drained = await drainOAuthEffects(request.env);
   const stored = oauthEffectsFailure(request.env);
   if (stored.failed && !request.failed) {
     request.failed = true;
@@ -4923,11 +4923,20 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
           .first())
       )
         writerFailure(request, writer, unavailable());
+      // This witness belongs to the SAME original live request, after every
+      // method, admitted effect and captured task settled and admission closed.
+      // A recovery invocation's fresh tracker is never such a witness.
+      const liveNoEffects =
+        writer.record.count === 0 &&
+        drained.initiated === 0 &&
+        !drained.uncertain;
       const next = {
         ...writer.record,
         phase:
           request.failed || writer.failed
-            ? ("unknown" as const)
+            ? liveNoEffects
+              ? ("aborted" as const)
+              : ("unknown" as const)
             : ("committed" as const),
       };
       const value = JSON.stringify(next);
@@ -4938,7 +4947,7 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
         ).bind(value, writer.key, writer.value),
         request.env.DB.prepare(`with eligible as materialized(select count(*) as n from settings s where case when json_valid(s.value) then exists(select 1 from json_each(?) j where s.key=json_extract(j.value,'$.key') and json_extract(s.value,'$.generation')=json_extract(j.value,'$.generation')) and json_extract(s.value,'$.producer')=? and json_extract(s.value,'$.phase')='open' else 0 end)
         update settings set value=json_remove(value,'$.producer','$.producerKind') where case when json_valid(settings.value) then exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key') and json_extract(settings.value,'$.generation')=json_extract(j.value,'$.generation')) else 0 end and (select n from eligible)=?
-          and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='committed')`).bind(
+          and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))`).bind(
           JSON.stringify(targets),
           next.owner,
           JSON.stringify(targets),
@@ -4947,7 +4956,7 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
           value,
         ),
         request.env.DB.prepare(
-          "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='committed')",
+          "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))",
         ).bind(
           `oauth:writer-ref:${next.owner}:request`,
           JSON.stringify({ v: 1, owner: next.owner, kind: "request" }),

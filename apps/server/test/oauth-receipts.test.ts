@@ -225,9 +225,36 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
     .bind(f.user.id)
     .run();
   expect(await verifiedAccess()).toBe(401);
+  const deniedEnv = prepareOAuthWriterEnv(f.e),
+    deniedCtx = createExecutionContext();
+  const denied = await oauthProvider(deniedEnv, {
+    fetch: () => new Response(null, { status: 404 }),
+  }).fetch(
+    new Request(`${APP}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: f.client.clientId,
+        grant_type: "refresh_token",
+        refresh_token: second.refresh_token,
+      }),
+    }),
+    deniedEnv,
+    oauthWriterExecutionContext(deniedEnv, deniedCtx),
+  );
+  expect(denied.status).toBe(400);
+  expect(await finishOAuthWriterRequest(deniedEnv)).toMatchObject({
+    complete: false,
+    error: expect.any(Error),
+  });
+  await waitOnExecutionContext(deniedCtx);
   await env.DB.prepare("update users set session_epoch=? where id=?")
     .bind(current?.sessionEpoch, f.user.id)
     .run();
+  await token({
+    grant_type: "refresh_token",
+    refresh_token: second.refresh_token,
+  });
   const e = prepareOAuthWriterEnv(f.e);
   await oauthApi(e).revokeGrant(grantId, f.user.id);
   expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
@@ -235,11 +262,18 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
     "select value from settings where key like 'oauth:writer:%'",
   ).all<{ value: string }>();
   expect(roots.results.map((row) => JSON.parse(row.value).kind).sort()).toEqual(
-    ["authorization-code", "grant-revoke", "refresh"],
+    ["authorization-code", "grant-revoke", "refresh", "refresh", "refresh"],
   );
   expect(
-    roots.results.every((row) => JSON.parse(row.value).phase === "committed"),
+    roots.results.every((row) =>
+      ["committed", "aborted"].includes(JSON.parse(row.value).phase),
+    ),
   ).toBe(true);
+  expect(
+    roots.results
+      .map((row) => JSON.parse(row.value))
+      .filter((row) => row.phase === "aborted"),
+  ).toEqual([expect.objectContaining({ kind: "refresh", count: 0 })]);
   const effects = await env.DB.prepare(
     "select value from settings where key like 'oauth:writer-effect:%'",
   ).all<{ value: string }>();
