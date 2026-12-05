@@ -205,9 +205,9 @@ it("preserves a true retirement closer when a producer commits positively", asyn
     "select key,value from settings where key like 'oauth:control:%' order by key",
   ).all<{ key: string; value: string }>();
   for (const row of after.results) {
-    const original = JSON.parse(
-      before.results.find((entry) => entry.key === row.key)!.value,
-    );
+    const previous = before.results.find((entry) => entry.key === row.key);
+    if (!previous) throw new Error("missing original control");
+    const original = JSON.parse(previous.value);
     const current = JSON.parse(row.value);
     expect(current.generation).toBe(original.generation);
     expect(current.producer).toBe(original.producer);
