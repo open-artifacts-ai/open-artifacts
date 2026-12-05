@@ -68,7 +68,11 @@ export function WhoIsNotified({
     );
   const unreadable = recipients.filter((r) => !r.canTick);
   return (
-    <DropdownMenu>
+    // modal={false}: unticking keeps the menu open (onSelect preventDefault),
+    // and a modal DropdownMenu would aria-hide and pointer-block the rest of
+    // the page, so the user (and Playwright) couldn't click straight into the
+    // comment textbox. Non-modal still closes on outside click / Escape.
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="outline"
