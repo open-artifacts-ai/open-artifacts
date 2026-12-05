@@ -1480,6 +1480,195 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/Maya weighed in/)).toBeNull();
   });
 
+  // #3800: default prod (comments.ask_cards_v2: false) renders bars only — no faces-under-bar row.
+  it("#3800: default prod (comments.ask_cards_v2: false) omits faces under bars", async () => {
+    const lee = person("lee", "Lee");
+    const dana = person("dana", "Dana");
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          options: [
+            { id: "a", label: "The Changelog" },
+            { id: "b", label: "Shipped" },
+            { id: "c", label: "What's new" },
+          ],
+          to: [me, maya, sam, priya, lee, dana],
+          decider: me,
+          role: "decide",
+          canPass: true,
+          picks: [
+            pick(maya, "a"),
+            pick(sam, "a"),
+            pick(priya, "a"),
+            pick(lee, "a"),
+            { ...pick(dana, "b"), guest: true },
+          ],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    expect(await within(c).findByText(/5 of 5 weighed in/)).toBeInTheDocument();
+    expect(c.querySelectorAll("[data-option-bar]").length).toBe(3);
+    expect(c.querySelectorAll("[data-option-faces]").length).toBe(0);
+    expect(within(c).queryByText(/Picked by/)).toBeNull();
+  });
+
+  // #3800: behind comments.ask_cards_v2, the mock's faces under a bar: fixed colour per person, a guest grey, as every viewer.
+  const zed = person("zed", "Zed");
+  const VIEWER_CASES: [string, object][] = [
+    ["decider", { role: "decide", decider: me, canPass: true }],
+    ["invited weigher", { role: "weigh", decider: zed }],
+    ["unaddressed reader", { decider: zed }],
+    ["asker", { decider: zed, canTakeBack: true }],
+  ];
+  for (const decided of [false, true])
+    for (const [viewer, extra] of VIEWER_CASES)
+      it(`#3800: faces under a bar behind comments.ask_cards_v2: fixed colours, guest grey, empty option omitted (${viewer}, ${decided ? "decided" : "open"})`, async () => {
+        enableAskCardsV2();
+        const lee = person("lee", "Lee");
+        const dana = person("dana", "Dana");
+        const decider = (extra as { decider: typeof me }).decider;
+        serveThreads(() => [
+          askThread(
+            {},
+            {
+              options: [
+                { id: "a", label: "The Changelog" },
+                { id: "b", label: "Shipped" },
+                { id: "c", label: "What's new" },
+              ],
+              to: [me, zed, maya, sam, priya, lee, dana],
+              picks: [
+                pick(maya, "a"),
+                pick(sam, "a"),
+                pick(priya, "a"),
+                pick(lee, "a"),
+                { ...pick(dana, "b"), guest: true },
+              ],
+              ...extra,
+              ...(decided
+                ? {
+                    closed: true,
+                    answer: {
+                      optionId: "b",
+                      by: decider,
+                      at: "2026-11-05T11:00:00Z",
+                      typed: true,
+                      yes: false,
+                    },
+                  }
+                : {}),
+            },
+          ),
+        ]);
+        mount(viewerPath(OWNED));
+        const c = await col();
+        if (decided) {
+          fireEvent.click(
+            await within(c).findByRole("button", { name: /Show$/ }),
+          );
+        }
+        await waitFor(() =>
+          expect(c.querySelectorAll("[data-option-faces]").length).toBe(2),
+        );
+        const colour = (opt: string, i: number) =>
+          [
+            ...(c
+              .querySelector(`[data-option="${opt}"]`)
+              ?.closest("li")
+              ?.querySelectorAll<HTMLElement>(
+                "[data-option-faces] [data-avatar]",
+              ) ?? []),
+          ][i]?.style.backgroundColor;
+        expect(colour("a", 0)).toBe("rgb(122, 75, 209)"); // Maya purple
+        expect(colour("a", 1)).toBe("rgb(15, 124, 134)"); // Sam teal
+        expect(colour("a", 2)).toBe("rgb(194, 81, 46)"); // Priya orange
+        expect(colour("a", 3)).toBe("rgb(74, 106, 31)"); // Lee green
+        expect(colour("b", 0)).toBe("rgb(107, 114, 128)"); // guest Dana grey
+        // Empty option has no faces row.
+        expect(
+          c
+            .querySelector('[data-option="c"]')
+            ?.closest("li")
+            ?.querySelector("[data-option-faces]"),
+        ).toBeNull();
+        // Names reach assistive tech: faces are aria-hidden, a visually hidden line carries them.
+        const names = (opt: string) =>
+          c
+            .querySelector(`[data-option="${opt}"]`)
+            ?.closest("li")
+            ?.querySelector("[data-option-faces] .sr-only")?.textContent;
+        expect(names("a")).toBe("Picked by Maya, Sam, Priya, Lee");
+        expect(names("b")).toBe("Picked by Dana (guest)");
+      });
+
+  it("#3800: clicking an empty option as a weigher behind comments.ask_cards_v2 adds picker face and accessible name", async () => {
+    enableAskCardsV2();
+    const lee = person("lee", "Lee");
+    const dana = person("dana", "Dana");
+    let picks = [
+      pick(maya, "a"),
+      pick(sam, "a"),
+      pick(priya, "a"),
+      pick(lee, "a"),
+      { ...pick(dana, "b"), guest: true },
+    ];
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          options: [
+            { id: "a", label: "The Changelog" },
+            { id: "b", label: "Shipped" },
+            { id: "c", label: "What's new" },
+          ],
+          to: [me, zed, maya, sam, priya, lee, dana],
+          decider: zed,
+          role: "weigh",
+          picks,
+        },
+      ),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          const body = (await request.json()) as { optionId: string };
+          picks = [...picks, pick(me, body.optionId)];
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelectorAll("[data-option-faces]").length).toBe(2),
+    );
+    const emptyOption = c.querySelector<HTMLButtonElement>('[data-option="c"]');
+    expect(emptyOption).not.toBeNull();
+    expect(emptyOption?.disabled).toBe(false);
+    expect(
+      emptyOption?.closest("li")?.querySelector("[data-option-faces]"),
+    ).toBeNull();
+    fireEvent.click(emptyOption as HTMLButtonElement);
+    await waitFor(() =>
+      expect(
+        c
+          .querySelector('[data-option="c"]')
+          ?.closest("li")
+          ?.querySelector("[data-option-faces] .sr-only")?.textContent,
+      ).toBe(`Picked by ${me.name}`),
+    );
+    expect(
+      c
+        .querySelector('[data-option="c"]')
+        ?.closest("li")
+        ?.querySelectorAll("[data-option-faces] [data-avatar]").length,
+    ).toBe(1);
+  });
+
   // #3794, mock 72J9 ".faces": everyone on one option shares one row, faces
   // first, then the names joined by ", ".
   for (const decided of [false, true]) {

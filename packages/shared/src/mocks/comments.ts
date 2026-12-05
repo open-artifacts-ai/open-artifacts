@@ -148,6 +148,11 @@ type Deps = {
   seedPicturedViewer?: string;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
+  /**
+   * #3800 (with seedDeciders): replace the 4+ people "weekly email" card with one drawn for a viewer:
+   * decider | weigher | reader | asker, each `-open` or `-decided` (e.g. "reader-decided").
+   */
+  seedBarsAs?: string;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
   seedDecisions?: boolean;
   /** #2511: also seed asks in each withdrawn state on "Landing page" (open, withdrawn, replaced below, replaced on another page). */
@@ -193,6 +198,7 @@ export function createCommentMock({
   seedPicturedAsks,
   seedPicturedViewer,
   seedDeciders,
+  seedBarsAs,
   seedDecisions,
   seedWithdrawn,
   seedAgents,
@@ -510,24 +516,76 @@ export function createCommentMock({
         ],
       });
       // You decide, six asked, four weighed in: bars.
-      add("What do we call the weekly email?", agentOf("Maya"), {
-        options: [
-          { id: "a", label: "The Changelog" },
-          { id: "b", label: "Shipped" },
-          { id: "c", label: "What's new" },
-        ],
-        recommended: undefined,
-        to: [mine(), maya, other, priya, lee, dana],
-        decider: mine(),
-        role: "decide",
-        canPass: true,
-        picks: [
-          { by: maya, optionId: "a", at: at(50), typed: true },
+      if (!seedBarsAs)
+        add("What do we call the weekly email?", agentOf("Maya"), {
+          options: [
+            { id: "a", label: "The Changelog" },
+            { id: "b", label: "Shipped" },
+            { id: "c", label: "What's new" },
+          ],
+          recommended: undefined,
+          to: [mine(), maya, other, priya, lee, dana],
+          decider: mine(),
+          role: "decide",
+          canPass: true,
+          picks: [
+            { by: maya, optionId: "a", at: at(50), typed: true },
+            { by: other, optionId: "a", at: at(45), typed: true },
+            { by: priya, optionId: "a", at: at(40), typed: true },
+            { by: lee, optionId: "b", at: at(35), typed: true },
+          ],
+        });
+      if (seedBarsAs) {
+        // #3800: the same 4+ card as each viewer. Maya decides unless the viewer does.
+        const [who, state] = seedBarsAs.split("-");
+        const decided = state === "decided";
+        const youDecide = who === "decider";
+        const decider = youDecide ? mine() : maya;
+        const picks = [
           { by: other, optionId: "a", at: at(45), typed: true },
           { by: priya, optionId: "a", at: at(40), typed: true },
-          { by: lee, optionId: "b", at: at(35), typed: true },
-        ],
-      });
+          { by: lee, optionId: "a", at: at(35), typed: true },
+          { by: dana, optionId: "b", at: at(30), typed: true, guest: true },
+        ];
+        const decision = {
+          optionId: "b",
+          by: decider,
+          at: at(10),
+          typed: true,
+          yes: false,
+        };
+        const to = [maya, other, priya, lee, dana];
+        const author =
+          who === "asker"
+            ? { ...agentOf("Ada"), for: mine().name }
+            : agentOf("Maya");
+        add("What do we call the weekly email?", author, {
+          options: [
+            { id: "a", label: "The Changelog" },
+            { id: "b", label: "Shipped" },
+            { id: "c", label: "What's new" },
+          ],
+          recommended: undefined,
+          decider,
+          to:
+            who === "reader" || who === "asker"
+              ? to
+              : [mine(), ...to.filter((p) => p !== decider)],
+          ...(who === "reader" || who === "asker"
+            ? {}
+            : { role: youDecide ? ("decide" as const) : ("weigh" as const) }),
+          ...(youDecide && !decided ? { canPass: true } : {}),
+          ...(who === "asker" ? { canTakeBack: !decided } : {}),
+          closed: decided,
+          ...(decided ? { answer: decision } : {}),
+          picks: decided
+            ? [
+                ...picks,
+                { by: decider, optionId: "b", at: at(10), typed: true },
+              ]
+            : picks,
+        });
+      }
       // Your agent asked Sam to decide: take it back.
       const yearlyOpts = [
         {

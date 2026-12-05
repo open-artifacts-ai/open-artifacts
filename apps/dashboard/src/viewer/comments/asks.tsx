@@ -43,7 +43,13 @@ import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
-import { AuthorFace, AuthorSub, PartyFace, PresenceDot } from "./AuthorFace";
+import {
+  AuthorFace,
+  AuthorSub,
+  initials,
+  PartyFace,
+  PresenceDot,
+} from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
 import { Markdown, MarkdownInline } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
@@ -788,6 +794,43 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
 }
 
 /**
+ * The mock's face under a bar (72J9 .av.sm): a solid colored circle, one white initial. Agents keep their tile.
+ * The mock fixes a colour per person (Maya purple, Sam teal, Priya orange, Lee green) and draws a guest grey.
+ */
+const OPTION_FACE_COLORS = ["#7a4bd1", "#0f7c86", "#c2512e", "#4a6a1f"];
+const OPTION_FACE_GUEST = "#6b7280";
+const OPTION_FACE_BY_NAME: Record<string, string> = {
+  maya: OPTION_FACE_COLORS[0],
+  sam: OPTION_FACE_COLORS[1],
+  priya: OPTION_FACE_COLORS[2],
+  lee: OPTION_FACE_COLORS[3],
+};
+function optionFaceColor(a: CommentAuthor, guest: boolean): string {
+  if (guest) return OPTION_FACE_GUEST;
+  const named =
+    OPTION_FACE_BY_NAME[(a.name.trim().split(/\s+/)[0] ?? "").toLowerCase()];
+  if (named) return named;
+  const key = a.id ?? a.name;
+  let h = 0;
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return OPTION_FACE_COLORS[h % 4] as string;
+}
+function OptionFace({ a, guest }: { a: CommentAuthor; guest: boolean }) {
+  if (a.kind === "agent") return <AuthorFace a={a} small />;
+  return (
+    <span
+      aria-hidden="true"
+      data-avatar=""
+      title={a.handle ? `${a.name} @${a.handle}` : undefined}
+      style={{ backgroundColor: optionFaceColor(a, guest) }}
+      className="grid size-[18px] shrink-0 place-items-center rounded-full text-[9px] font-semibold leading-none text-white"
+    >
+      {Array.from(initials(a.name))[0]}
+    </span>
+  );
+}
+
+/**
  * #2381: the bar and count under an option (4 people or more). No vote total. Up to 3 weigh-ins are named
  * inside the option's own box (OptionWeighIns), not here.
  */
@@ -795,10 +838,12 @@ function OptionViews({
   views,
   total,
   bars,
+  showFaces,
 }: {
   views: NonNullable<AskT["picks"]>;
   total: number;
   bars: boolean;
+  showFaces: boolean;
 }) {
   if (!bars) return null;
   return (
@@ -807,17 +852,59 @@ function OptionViews({
       className={`flex flex-col gap-0.5 px-2 pt-0.5 ${TXT} ${MUTED}`}
     >
       {bars ? (
-        <span className="flex items-center gap-2" data-option-bar="">
-          <span
-            aria-hidden="true"
-            className="h-1.5 rounded bg-[var(--oa-accent)]"
-            style={{
-              width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
-              opacity: views.length ? 1 : 0.25,
-            }}
-          />
-          <span className="font-medium text-foreground">{views.length}</span>
-        </span>
+        showFaces ? (
+          <>
+            <span className="flex items-center gap-2" data-option-bar="">
+              <span
+                aria-hidden="true"
+                data-option-meter=""
+                className="h-1.5 rounded bg-[var(--oa-accent)]"
+                style={{
+                  width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
+                  opacity: views.length ? 1 : 0.25,
+                }}
+              />
+              <span className="font-medium text-foreground">
+                {views.length}
+              </span>
+            </span>
+            {views.length > 0 && (
+              // 3800: the mock's faces row: 18px faces, 4px apart, 6px below the PAINTED bar. The bar is
+              // centred in a row as tall as one line (1lh), and the column gap is 2px, so pull the row up by the rest.
+              <span
+                data-option-faces=""
+                className="mt-[calc(6px-(1lh-6px)/2-2px)] flex flex-wrap items-center gap-1 [&>*]:size-[18px] [&>*]:text-[9px]"
+              >
+                <span className="sr-only">
+                  Picked by{" "}
+                  {views
+                    .map((p) => `${p.by.name}${p.guest ? " (guest)" : ""}`)
+                    .join(", ")}
+                </span>
+                {views.map((p, i) => (
+                  <OptionFace
+                    // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+                    key={`${p.by.id ?? p.by.name}-${i}`}
+                    a={p.by}
+                    guest={!!p.guest}
+                  />
+                ))}
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="flex items-center gap-2" data-option-bar="">
+            <span
+              aria-hidden="true"
+              className="h-1.5 rounded bg-[var(--oa-accent)]"
+              style={{
+                width: `${total ? Math.max(4, (views.length / total) * 60) : 4}%`,
+                opacity: views.length ? 1 : 0.25,
+              }}
+            />
+            <span className="font-medium text-foreground">{views.length}</span>
+          </span>
+        )
       ) : null}
     </div>
   );
@@ -2034,6 +2121,7 @@ export function AskBlock({
                         )}
                         total={views.length}
                         bars={bars}
+                        showFaces={askCardsV2}
                       />
                     )}
                   </li>
