@@ -17,7 +17,12 @@ import {
   type Share,
   ShareSchema,
 } from "@oa/shared";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { z } from "zod";
 import { api } from "./client";
 import { qk } from "./queries";
@@ -49,12 +54,14 @@ export const fk = {
   all: ["folders"] as const,
   top: (spaceId?: string) => ["folders", "top", spaceId ?? ""] as const,
   detail: (id: string) => ["folders", "detail", id] as const,
+  childrenAll: ["folders", "children"] as const,
   children: (id: string) => ["folders", "children", id] as const,
   shares: (id: string) => ["folders", "shares", id] as const,
   inheritedShares: (id: string) =>
     ["folders", "shares", id, "inherited"] as const,
+  artifactInheritedSharesAll: ["artifact-inherited-shares"] as const,
   artifactInheritedShares: (id: string) =>
-    ["artifact", id, "shares", "inherited"] as const,
+    ["artifact-inherited-shares", id] as const,
 };
 
 const withQuery = (
@@ -71,18 +78,24 @@ const withQuery = (
 /** Top-level folders in a space (default: caller's personal My Artifacts). Strictly gated by folders.enabled. */
 export function useTopFolders(
   spaceId?: string,
-  opts: { enabled?: boolean } = {},
+  opts: { enabled?: boolean; limit?: number } = {},
 ) {
   const enabled = useFlag("folders.enabled") && (opts.enabled ?? true);
-  return useQuery({
+  return useInfiniteQuery({
     enabled,
     queryKey: fk.top(spaceId),
-    queryFn: ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
       api.get(
-        withQuery(R.folders, { spaceId, limit: 100 }),
+        withQuery(R.folders, {
+          spaceId,
+          cursor: pageParam,
+          limit: opts.limit ?? 100,
+        }),
         FolderPageSchema,
         signal,
       ),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 
@@ -108,15 +121,20 @@ export function useFolderChildren(
 ) {
   const enabled =
     useFlag("folders.enabled") && Boolean(id) && (opts.enabled ?? true);
-  return useQuery({
+  return useInfiniteQuery({
     enabled,
     queryKey: fk.children(id ?? ""),
-    queryFn: ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
       api.get(
-        withQuery(R.folderChildren(id as string), { limit: opts.limit ?? 100 }),
+        withQuery(R.folderChildren(id as string), {
+          cursor: pageParam,
+          limit: opts.limit ?? 100,
+        }),
         FolderChildrenSchema,
         signal,
       ),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 
@@ -135,37 +153,47 @@ export function useFolderShares(
   });
 }
 
-/** Inherited shares on a folder (?inherited=1). */
+/** Inherited shares on a folder (?inherited=1), cursor-paginated. */
 export function useFolderInheritedShares(
   id: string | undefined,
   opts: { enabled?: boolean } = {},
 ) {
   const enabled =
     useFlag("folders.enabled") && Boolean(id) && (opts.enabled ?? true);
-  return useQuery({
+  return useInfiniteQuery({
     enabled,
     queryKey: fk.inheritedShares(id ?? ""),
-    queryFn: ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
       api.get(
-        `${R.folderShares(id as string)}?inherited=1`,
+        withQuery(R.folderShares(id as string), {
+          inherited: 1,
+          cursor: pageParam,
+        }),
         InheritedSharesSchema,
         signal,
       ),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 
-/** Inherited shares on a page (?inherited=1). Only fetches when folders.enabled is on. */
+/** Inherited shares on a page (?inherited=1), cursor-paginated. Only fetches when folders.enabled is on. */
 export function useArtifactInheritedShares(artifactId: string, enabled = true) {
   const on = useFlag("folders.enabled") && enabled;
-  return useQuery({
+  return useInfiniteQuery({
     enabled: on,
     queryKey: fk.artifactInheritedShares(artifactId),
-    queryFn: ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
       api.get(
-        `${R.shares(artifactId)}?inherited=1`,
+        withQuery(R.shares(artifactId), {
+          inherited: 1,
+          cursor: pageParam,
+        }),
         InheritedSharesSchema,
         signal,
       ),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 
@@ -236,6 +264,7 @@ export function usePutFolderShare(folderId: string) {
       if (!isAccessChangePreview(res)) {
         void qc.invalidateQueries({ queryKey: fk.shares(folderId) });
         void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
       }
     },
   });
@@ -250,6 +279,7 @@ export function useDeleteFolderShare(folderId: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: fk.shares(folderId) });
       void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
     },
   });
 }
@@ -264,6 +294,7 @@ export function useMoveFolder(folderId: string) {
       if (!isAccessChangePreview(res)) {
         void qc.invalidateQueries({ queryKey: fk.all });
         void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
       }
     },
   });
@@ -285,9 +316,7 @@ export function useMoveArtifactFolder(artifactId: string) {
         void qc.invalidateQueries({ queryKey: fk.all });
         void qc.invalidateQueries({ queryKey: ["artifacts"] });
         void qc.invalidateQueries({ queryKey: qk.artifact(artifactId) });
-        void qc.invalidateQueries({
-          queryKey: fk.artifactInheritedShares(artifactId),
-        });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
       }
     },
   });

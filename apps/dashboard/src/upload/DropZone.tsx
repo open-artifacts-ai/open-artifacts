@@ -41,6 +41,7 @@ export function DropZone({
   button = false,
   spaceId,
   folderId,
+  folderName,
   filePickerRef,
 }: {
   /** Whether this user may publish here (signed in, not a guest, not capped). */
@@ -50,6 +51,8 @@ export function DropZone({
   spaceId?: string;
   /** #1499: file uploaded artifacts directly into this folder. */
   folderId?: string;
+  /** #1499: display name of the target folder for the upload badge. */
+  folderName?: string;
   /** Optional ref to trigger the hidden file picker externally (e.g. folder New menu). */
   filePickerRef?: React.RefObject<HTMLInputElement | null>;
 }) {
@@ -221,6 +224,7 @@ export function DropZone({
           onClose={() => setBatch(null)}
           spaceId={spaceId}
           folderId={folderId}
+          folderName={folderName}
         />
       )}
     </>

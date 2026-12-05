@@ -129,6 +129,7 @@ export {
   type FolderLifecycleRow,
   folderName,
   folderTarget,
+  listTrashedFolders,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_NAME,
   type MakeFolderInput,

@@ -6,7 +6,19 @@ import {
   type PublishResult,
   planOf,
   stripNameControls,
+  type TrashFolder,
 } from "@oa/shared";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import {
   type Caller,
   callerOf,
@@ -14,6 +26,7 @@ import {
   checkListSpace,
   RANK_ROLE,
   roleRankQuery,
+  roleRankSql,
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
@@ -24,6 +37,7 @@ import {
   sealedKindRaw,
 } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
+import { folders, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
@@ -31,6 +45,7 @@ import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { enqueueIndex, publish } from "../services/artifacts.js";
 import { invalidateAskSlotsCacheAll } from "../services/ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "../services/audit.js";
+import { pageDb } from "./db.js";
 import { type FolderAccess, folderLevel } from "./folders.js";
 import { holdsLiveGrantRaw } from "./grants.js";
 
@@ -1099,4 +1114,110 @@ export async function createSealedPage(
     "create",
     { noCreator: true, sealedFolderId: folderId },
   );
+}
+
+/**
+ * #1499: directly trashed folders the caller may restore (`POST /folders/:id/restore`),
+ * newest `deletedAt` first. Personal owner (including under a plan cap, matching
+ * `authorizeFolder`) or shared-space Manager (uncapped). Excludes sealed folders and
+ * subfolders taken with a trashed parent (`deleted_via = id`).
+ */
+export async function listTrashedFolders(
+  env: Env,
+  c: Caller,
+  opts: { spaceId?: string },
+): Promise<TrashFolder[]> {
+  if (c.kind !== "user") return [];
+  const { user } = c;
+  const cap = capOfCaller(c);
+  const on = spacesOn(env);
+  const personalAllowed = cap === null || cap === "plan";
+  const sharedAllowed = on && cap === null;
+
+  let personal = personalAllowed;
+  let sharedId: string | null = null;
+  let allManaged = sharedAllowed;
+
+  if (opts.spaceId !== undefined) {
+    if (opts.spaceId === user.id) {
+      allManaged = false;
+    } else {
+      personal = false;
+      allManaged = false;
+      if (!sharedAllowed) return [];
+      sharedId = opts.spaceId;
+    }
+  }
+
+  const branches: SQL[] = [];
+  if (personal) {
+    branches.push(
+      and(eq(folders.spaceId, user.id), eq(spaces.kind, "personal")) as SQL,
+    );
+  }
+  if (sharedId !== null) {
+    branches.push(
+      and(
+        eq(folders.spaceId, sharedId),
+        eq(spaces.kind, "shared"),
+        sql`${roleRankSql(c, sql`${spaces.id}`)} = 3`,
+      ) as SQL,
+    );
+  } else if (allManaged) {
+    branches.push(
+      and(
+        eq(spaces.kind, "shared"),
+        sql`${roleRankSql(c, sql`${spaces.id}`)} = 3`,
+      ) as SQL,
+    );
+  }
+  if (branches.length === 0) return [];
+
+  const trashMs = LIMITS.softDeleteDays * DAY;
+  const cutoff = Date.now() - trashMs;
+  // page-read-ok: system trashed folders the caller may restore (personal owner or shared-space Manager); names no page
+  const rows = await pageDb(env)
+    .select({
+      id: folders.id,
+      name: folders.name,
+      spaceId: folders.spaceId,
+      parentId: folders.parentId,
+      deletedAt: folders.deletedAt,
+      spaceKind: spaces.kind,
+      spaceName: spaces.name,
+    })
+    .from(folders)
+    .innerJoin(
+      spaces,
+      and(eq(spaces.id, folders.spaceId), isNull(spaces.deletedAt)),
+    )
+    .where(
+      and(
+        isNotNull(folders.deletedAt),
+        eq(folders.deletedVia, folders.id),
+        eq(folders.kind, "normal"),
+        gte(folders.deletedAt, cutoff),
+        or(...branches),
+      ),
+    )
+    .orderBy(desc(folders.deletedAt), desc(folders.id))
+    .limit(200);
+
+  return rows.map((r): TrashFolder => {
+    const own = r.spaceKind !== "shared";
+    const deletedAt = r.deletedAt as number;
+    return {
+      id: r.id,
+      name: r.name,
+      spaceId: r.spaceId,
+      parentId: r.parentId,
+      deletedAt: new Date(deletedAt).toISOString(),
+      purgeAt: new Date(deletedAt + trashMs).toISOString(),
+      space: {
+        id: r.spaceId,
+        name: own ? "Personal" : r.spaceName,
+        personal: own,
+      },
+    };
+  });
 }

@@ -18,6 +18,7 @@ import {
   type AccessLevel,
   type ArtifactSummary,
   type Folder,
+  type FolderCan,
   FolderChildrenQuerySchema,
   type FolderDetail,
   FolderShareInputSchema,
@@ -450,6 +451,44 @@ export function createFolderMock(d: FolderMockDeps) {
           x = x.parentId ? byId(x.parentId) : undefined
         )
           trail.unshift(x);
+        const sp = d.space(o.f.spaceId);
+        const cap = d.cap();
+        let can: FolderCan;
+        if (!sp) {
+          can = {
+            rename: false,
+            move: false,
+            share: false,
+            trash: false,
+            createFolder: false,
+            createPage: false,
+          };
+        } else if (sp.kind === "personal") {
+          const isOwner = sp.id === d.meId();
+          const ownerOrPlan = isOwner && (cap === null || cap === "plan");
+          can = {
+            rename: ownerOrPlan,
+            move: ownerOrPlan,
+            share: ownerOrPlan,
+            trash: ownerOrPlan,
+            createFolder: ownerOrPlan,
+            createPage: isOwner && cap === null,
+          };
+        } else {
+          const r = d.spacesOn ? d.roleIn(sp.id) : null;
+          const canPublish =
+            cap === null && (r === "editor" || r === "manager");
+          const canManage = cap === null && r === "manager";
+          const canShare = (cap === null || cap === "plan") && r === "manager";
+          can = {
+            rename: canPublish,
+            move: canManage,
+            share: canShare,
+            trash: canManage,
+            createFolder: canPublish,
+            createPage: canPublish,
+          };
+        }
         const out: FolderDetail = {
           ...view(o.f),
           access: o.lvl,
@@ -458,6 +497,7 @@ export function createFolderMock(d: FolderMockDeps) {
             name: t.name,
             parentId: t.parentId,
           })),
+          can,
         };
         return HttpResponse.json(out);
       }),

@@ -16,10 +16,14 @@ const trackErrors = (page: Page) => {
   return errs;
 };
 
-test("folders.enabled off (default): zero folder UI and zero errors", async ({
+test("folders.enabled off (default): zero folder UI, zero folder requests, and zero errors", async ({
   page,
 }) => {
   const errs = trackErrors(page);
+  const folderRequests: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/v1/folders")) folderRequests.push(req.url());
+  });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
@@ -30,6 +34,7 @@ test("folders.enabled off (default): zero folder UI and zero errors", async ({
     page.getByRole("navigation", { name: "My Artifacts" }),
   ).toHaveCount(0);
   await noOverflow(page);
+  expect(folderRequests).toEqual([]);
   expect(errs).toEqual([]);
 });
 

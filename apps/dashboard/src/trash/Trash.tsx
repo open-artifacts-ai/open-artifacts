@@ -241,7 +241,18 @@ export function Trash() {
     });
   const items = uniqueItems(q.data?.pages);
   const folders: TrashFolder[] = foldersEnabled
-    ? (q.data?.pages.flatMap((p) => p.folders ?? []) ?? [])
+    ? (() => {
+        const seen = new Set<string>();
+        const out: TrashFolder[] = [];
+        for (const p of q.data?.pages ?? []) {
+          for (const f of p.folders ?? []) {
+            if (seen.has(f.id)) continue;
+            seen.add(f.id);
+            out.push(f);
+          }
+        }
+        return out;
+      })()
     : [];
   const sentinel = useSentinel(q);
   const now = Date.now();

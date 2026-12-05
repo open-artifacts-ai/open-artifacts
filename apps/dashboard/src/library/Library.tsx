@@ -269,7 +269,9 @@ export function Library({ scope }: { scope: Scope }) {
     !showRevoked &&
     (scope === "all" || scope === "mine");
   const topFoldersQ = useTopFolders(space?.id, { enabled: showTopFolders });
-  const topFolders = showTopFolders ? (topFoldersQ.data?.items ?? []) : [];
+  const topFolders = showTopFolders
+    ? (topFoldersQ.data?.pages.flatMap((p) => p.items) ?? [])
+    : [];
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =
@@ -458,6 +460,20 @@ export function Library({ scope }: { scope: Scope }) {
               </AppLink>
             ))}
           </div>
+          {topFoldersQ.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="justify-self-start"
+              disabled={topFoldersQ.isFetchingNextPage}
+              onClick={() => void topFoldersQ.fetchNextPage()}
+            >
+              {topFoldersQ.isFetchingNextPage
+                ? "Loading…"
+                : "Load more folders"}
+            </Button>
+          )}
         </div>
       )}
       {items.length > 0 && (
@@ -579,7 +595,7 @@ export function Library({ scope }: { scope: Scope }) {
           {showRevoked ? revokedPanel : results}
         </TabsContent>
       </Tabs>
-      {newFolderOpen && (
+      {foldersEnabled && newFolderOpen && (
         <FolderNameDialog
           mode="create"
           spaceId={space?.id}

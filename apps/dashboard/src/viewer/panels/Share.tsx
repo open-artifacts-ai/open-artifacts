@@ -42,6 +42,7 @@ import {
   useShares,
 } from "../../api/queries";
 import { useMyTeammates } from "../../api/teammates";
+import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
 import { emailEnabled } from "../../auth/emailEnabled";
 import { useCan } from "../../auth/permissions";
@@ -267,8 +268,13 @@ export function Share({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
+  const foldersEnabled = useFlag("folders.enabled");
   const shares = useShares(id, people);
   const inheritedShares = useArtifactInheritedShares(id, people);
+  const inheritedRows =
+    foldersEnabled && people
+      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+      : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
@@ -869,9 +875,9 @@ export function Share({
               </li>
             );
           })}
-          {(people ? (inheritedShares.data?.inherited ?? []) : []).map((s) => (
+          {inheritedRows.map((s) => (
             <li
-              key={`inh:${s.email}:${s.from?.id ?? "hidden"}`}
+              key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
               data-inherited-share=""
               className={PERSON}
             >
@@ -891,6 +897,36 @@ export function Share({
             </li>
           ))}
         </ul>
+        {foldersEnabled && people && inheritedShares.hasNextPage && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="justify-self-start"
+            disabled={inheritedShares.isFetchingNextPage}
+            onClick={() => void inheritedShares.fetchNextPage()}
+          >
+            {inheritedShares.isFetchingNextPage
+              ? "Loading…"
+              : "Load more folder access"}
+          </Button>
+        )}
+        {foldersEnabled && people && inheritedShares.isError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+          >
+            <span>Could not load folder access</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void inheritedShares.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        )}
         {shares.isError && (
           <LoadError
             title="Couldn't load who it's shared with."

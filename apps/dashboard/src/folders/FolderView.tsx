@@ -23,6 +23,7 @@ import {
 import { useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import { useFolder, useFolderChildren, useTrashFolder } from "../api/folders";
+import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { LoadError } from "../layout/LoadError";
@@ -31,7 +32,6 @@ import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { LibraryItems } from "../library/LibraryItems";
-import { useCanCreate } from "../library/NewDoc";
 import { BAR, Empty, H1, PAGE } from "../library/ui";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
@@ -53,8 +53,8 @@ type ActiveDialog =
 
 export function FolderView({ folderId }: { folderId: string }) {
   const me = useMe();
-  const { spaces, personalSpaceId } = useHosted();
-  const canCreate = useCanCreate();
+  const { spaces, personalSpaceId, soloPaused } = useHosted();
+  const foldersEnabled = useFlag("folders.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { isMobile } = useSidebar();
@@ -93,12 +93,17 @@ export function FolderView({ folderId }: { folderId: string }) {
       ? `/?space=${encodeURIComponent(folder.spaceId)}`
       : "/";
 
-  // Respect server `access` level and user cap!
-  const access = folder?.access;
-  const canEdit =
-    canCreate &&
-    (access === "owner" || access === "manager" || access === "editor");
-  const canManage = canCreate && (access === "owner" || access === "manager");
+  // Strictly gate every folder action on server-computed `folder.can.*` (fail closed when absent).
+  const can = folder?.can;
+  const canRename = foldersEnabled && Boolean(can?.rename);
+  const canMove = foldersEnabled && Boolean(can?.move);
+  const canShare = foldersEnabled && Boolean(can?.share);
+  const canTrash = foldersEnabled && Boolean(can?.trash);
+  const canCreateFolder = foldersEnabled && Boolean(can?.createFolder);
+  const canCreatePage =
+    foldersEnabled && !soloPaused && Boolean(can?.createPage);
+  const hasFolderMenu = canRename || canMove || canShare || canTrash;
+  const hasNewMenu = canCreateFolder || canCreatePage;
 
   const createNewPage = async () => {
     if (!folder || creatingDoc) return;
@@ -215,8 +220,30 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  const subfolders = childrenQ.data?.folders ?? [];
-  const pages = childrenQ.data?.items ?? [];
+  const subfolders = (() => {
+    const seen = new Set<string>();
+    const out: Folder[] = [];
+    for (const p of childrenQ.data?.pages ?? []) {
+      for (const f of p.folders) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        out.push(f);
+      }
+    }
+    return out;
+  })();
+  const pages = (() => {
+    const seen = new Set<string>();
+    const out = [];
+    for (const p of childrenQ.data?.pages ?? []) {
+      for (const a of p.items) {
+        if (seen.has(a.id)) continue;
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    return out;
+  })();
   const isEmpty =
     childrenQ.isSuccess && subfolders.length === 0 && pages.length === 0;
 
@@ -269,7 +296,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             aria-hidden="true"
           />
           <h1 className={`${H1} truncate`}>{folder.name}</h1>
-          {canEdit && (
+          {hasFolderMenu && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -283,24 +310,32 @@ export function FolderView({ folderId }: { folderId: string }) {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  onSelect={() => setDialog({ kind: "rename", folder })}
-                >
-                  Rename
-                </DropdownMenuItem>
-                {canManage && (
+                {canRename && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "rename", folder })}
+                  >
+                    Rename
+                  </DropdownMenuItem>
+                )}
+                {canMove && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "move", folder })}
+                  >
+                    Move…
+                  </DropdownMenuItem>
+                )}
+                {canShare && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "share", folder })}
+                  >
+                    Share…
+                  </DropdownMenuItem>
+                )}
+                {canTrash && (
                   <>
-                    <DropdownMenuItem
-                      onSelect={() => setDialog({ kind: "move", folder })}
-                    >
-                      Move…
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => setDialog({ kind: "share", folder })}
-                    >
-                      Share…
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
+                    {(canRename || canMove || canShare) && (
+                      <DropdownMenuSeparator />
+                    )}
                     <DropdownMenuItem
                       onSelect={() => setDialog({ kind: "trash", folder })}
                     >
@@ -313,7 +348,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           )}
         </div>
         <span className="flex-1" />
-        {canEdit &&
+        {hasNewMenu &&
           (isMobile ? (
             <Button
               type="button"
@@ -332,29 +367,36 @@ export function FolderView({ folderId }: { folderId: string }) {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => setDialog({ kind: "new" })}>
-                  <FolderPlus className="mr-2 size-4" aria-hidden="true" />
-                  New folder
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void createNewPage()}>
-                  <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
-                  New page
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={triggerUpload}>
-                  <Upload className="mr-2 size-4" aria-hidden="true" />
-                  Upload a file
-                </DropdownMenuItem>
+                {canCreateFolder && (
+                  <DropdownMenuItem onSelect={() => setDialog({ kind: "new" })}>
+                    <FolderPlus className="mr-2 size-4" aria-hidden="true" />
+                    New folder
+                  </DropdownMenuItem>
+                )}
+                {canCreatePage && (
+                  <>
+                    <DropdownMenuItem onSelect={() => void createNewPage()}>
+                      <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
+                      New page
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={triggerUpload}>
+                      <Upload className="mr-2 size-4" aria-hidden="true" />
+                      Upload a file
+                    </DropdownMenuItem>
+                  </>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           ))}
       </div>
 
       {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
-      {canEdit && (
+      {canCreatePage && (
         <DropZone
-          allowed={canEdit}
+          allowed={canCreatePage}
           spaceId={folder.spaceId}
           folderId={folder.id}
+          folderName={folder.name}
           filePickerRef={filePickerRef}
         />
       )}
@@ -386,31 +428,35 @@ export function FolderView({ folderId }: { folderId: string }) {
           icon={<FolderIcon className="size-6" aria-hidden="true" />}
           title="This folder is empty"
           description={
-            canEdit
+            hasNewMenu
               ? "Create a subfolder, start a new page, or upload a file here."
               : "Pages and subfolders added here will appear in this folder."
           }
           action={
-            canEdit ? (
+            hasNewMenu ? (
               <div className="flex flex-wrap justify-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setDialog({ kind: "new" })}
-                >
-                  <FolderPlus className="size-4" aria-hidden="true" />
-                  New folder
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={triggerUpload}
-                >
-                  <Upload className="size-4" aria-hidden="true" />
-                  Upload a file
-                </Button>
+                {canCreateFolder && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDialog({ kind: "new" })}
+                  >
+                    <FolderPlus className="size-4" aria-hidden="true" />
+                    New folder
+                  </Button>
+                )}
+                {canCreatePage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={triggerUpload}
+                  >
+                    <Upload className="size-4" aria-hidden="true" />
+                    Upload a file
+                  </Button>
+                )}
               </div>
             ) : undefined
           }
@@ -442,7 +488,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                   />
                   <span className="truncate">{sub.name}</span>
                 </AppLink>
-                {canEdit && (
+                {sub.kind === "normal" && hasFolderMenu && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
@@ -456,30 +502,38 @@ export function FolderView({ folderId }: { folderId: string }) {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          setDialog({ kind: "rename", folder: sub })
-                        }
-                      >
-                        Rename
-                      </DropdownMenuItem>
-                      {canManage && (
+                      {canRename && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "rename", folder: sub })
+                          }
+                        >
+                          Rename
+                        </DropdownMenuItem>
+                      )}
+                      {canMove && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "move", folder: sub })
+                          }
+                        >
+                          Move…
+                        </DropdownMenuItem>
+                      )}
+                      {canShare && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "share", folder: sub })
+                          }
+                        >
+                          Share…
+                        </DropdownMenuItem>
+                      )}
+                      {canTrash && (
                         <>
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setDialog({ kind: "move", folder: sub })
-                            }
-                          >
-                            Move…
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setDialog({ kind: "share", folder: sub })
-                            }
-                          >
-                            Share…
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
+                          {(canRename || canMove || canShare) && (
+                            <DropdownMenuSeparator />
+                          )}
                           <DropdownMenuItem
                             onSelect={() =>
                               setDialog({ kind: "trash", folder: sub })
@@ -515,8 +569,21 @@ export function FolderView({ folderId }: { folderId: string }) {
         </div>
       )}
 
+      {childrenQ.hasNextPage && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="justify-self-start"
+          disabled={childrenQ.isFetchingNextPage}
+          onClick={() => void childrenQ.fetchNextPage()}
+        >
+          {childrenQ.isFetchingNextPage ? "Loading…" : "Load more"}
+        </Button>
+      )}
+
       {/* Mobile bottom sheet for the New menu (Gap 1) */}
-      {mobileNewOpen && (
+      {foldersEnabled && mobileNewOpen && hasNewMenu && (
         <Modal
           onClose={() => setMobileNewOpen(false)}
           title="New"
@@ -532,43 +599,49 @@ export function FolderView({ folderId }: { folderId: string }) {
           }
         >
           <div className="grid gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              className="justify-start gap-2"
-              onClick={() => {
-                setMobileNewOpen(false);
-                setDialog({ kind: "new" });
-              }}
-            >
-              <FolderPlus className="size-4" aria-hidden="true" />
-              New folder
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="justify-start gap-2"
-              disabled={creatingDoc}
-              onClick={() => void createNewPage()}
-            >
-              <FilePlus2 className="size-4" aria-hidden="true" />
-              New page
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="justify-start gap-2"
-              onClick={triggerUpload}
-            >
-              <Upload className="size-4" aria-hidden="true" />
-              Upload a file
-            </Button>
+            {canCreateFolder && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="justify-start gap-2"
+                onClick={() => {
+                  setMobileNewOpen(false);
+                  setDialog({ kind: "new" });
+                }}
+              >
+                <FolderPlus className="size-4" aria-hidden="true" />
+                New folder
+              </Button>
+            )}
+            {canCreatePage && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="justify-start gap-2"
+                  disabled={creatingDoc}
+                  onClick={() => void createNewPage()}
+                >
+                  <FilePlus2 className="size-4" aria-hidden="true" />
+                  New page
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="justify-start gap-2"
+                  onClick={triggerUpload}
+                >
+                  <Upload className="size-4" aria-hidden="true" />
+                  Upload a file
+                </Button>
+              </>
+            )}
           </div>
         </Modal>
       )}
 
       {/* Dialogs */}
-      {dialog?.kind === "new" && (
+      {foldersEnabled && dialog?.kind === "new" && (
         <FolderNameDialog
           mode="create"
           parentId={folder.id}
@@ -576,14 +649,14 @@ export function FolderView({ folderId }: { folderId: string }) {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "rename" && (
+      {foldersEnabled && dialog?.kind === "rename" && (
         <FolderNameDialog
           mode="rename"
           folder={dialog.folder}
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "move" && (
+      {foldersEnabled && dialog?.kind === "move" && (
         <FolderMoveDialog
           target={{
             kind: "folder",
@@ -596,13 +669,13 @@ export function FolderView({ folderId }: { folderId: string }) {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "share" && (
+      {foldersEnabled && dialog?.kind === "share" && (
         <FolderShareDialog
           folder={dialog.folder}
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === "trash" && (
+      {foldersEnabled && dialog?.kind === "trash" && (
         <ConfirmDialog
           open
           onClose={() => setDialog(null)}

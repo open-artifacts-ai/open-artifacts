@@ -25,6 +25,7 @@ import {
   useFolderShares,
   usePutFolderShare,
 } from "../api/folders";
+import { useFlag } from "../api/useFlag";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
@@ -59,6 +60,7 @@ export function FolderShareDialog({
     message: string;
   } | null>(null);
 
+  const foldersEnabled = useFlag("folders.enabled");
   const directQ = useFolderShares(folder.id);
   const inheritedQ = useFolderInheritedShares(folder.id);
   const putShare = usePutFolderShare(folder.id);
@@ -111,8 +113,12 @@ export function FolderShareDialog({
     }
   };
 
-  const directRows = directQ.data ?? [];
-  const inheritedRows = inheritedQ.data?.inherited ?? [];
+  const directRows = foldersEnabled ? (directQ.data ?? []) : [];
+  const inheritedRows = foldersEnabled
+    ? (inheritedQ.data?.pages.flatMap((p) => p.inherited) ?? [])
+    : [];
+  const loadError = directQ.isError || inheritedQ.isError;
+  if (!foldersEnabled) return null;
 
   return (
     <Modal
@@ -233,84 +239,123 @@ export function FolderShareDialog({
                   <Skeleton className="h-8" />
                   <Skeleton className="h-8" />
                 </div>
+              ) : loadError ? (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-md border border-[var(--oa-danger)]/30 bg-[var(--oa-danger)]/5 p-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+                >
+                  <span>Could not load who has access to this folder.</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (directQ.isError) void directQ.refetch();
+                      if (inheritedQ.isError) void inheritedQ.refetch();
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </div>
               ) : directRows.length === 0 && inheritedRows.length === 0 ? (
                 <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
                   Only people with access to this space can open this folder.
                 </p>
               ) : (
-                <ul className="m-0 flex list-none flex-col gap-[var(--oa-space-2)] p-0">
-                  {directRows.map((s) => (
-                    <li
-                      key={`direct:${s.email}`}
-                      className="flex items-center gap-[var(--oa-space-2)]"
-                    >
-                      <UserAvatar name={null} email={s.email} />
-                      <span
-                        className="min-w-0 flex-1 truncate text-[length:var(--oa-text-sm)]"
-                        title={s.email}
+                <>
+                  <ul className="m-0 flex list-none flex-col gap-[var(--oa-space-2)] p-0">
+                    {directRows.map((s) => (
+                      <li
+                        key={`direct:${s.email}`}
+                        className="flex items-center gap-[var(--oa-space-2)]"
                       >
-                        {s.email}
-                      </span>
-                      <Select
-                        value={s.role}
-                        disabled={busy}
-                        onValueChange={(v) => {
-                          if (v === "remove") void onRemove(s.email);
-                          else
-                            void submitShare(s.email, ShareRoleSchema.parse(v));
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={`Role for ${s.email}`}
-                          size="sm"
-                          className="w-[130px] flex-none text-[length:var(--oa-text-sm)]"
+                        <UserAvatar name={null} email={s.email} />
+                        <span
+                          className="min-w-0 flex-1 truncate text-[length:var(--oa-text-sm)]"
+                          title={s.email}
                         >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper">
-                          {shareRoles.map((r) => (
-                            <SelectItem
-                              key={r}
-                              value={r}
-                              className="text-[length:var(--oa-text-sm)]"
-                            >
-                              {shareRoleLabel(r)}
-                            </SelectItem>
-                          ))}
-                          <SelectSeparator />
-                          <SelectItem
-                            value="remove"
-                            className="text-[length:var(--oa-text-sm)]"
-                          >
-                            Remove access
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </li>
-                  ))}
-
-                  {inheritedRows.map((s) => (
-                    <li
-                      key={`inh:${s.email}:${s.from?.id ?? "hidden"}`}
-                      data-inherited-share=""
-                      className="flex items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)]"
-                    >
-                      <UserAvatar name={null} email={s.email} />
-                      <div className="min-w-0 flex-1">
-                        <span className="block truncate" title={s.email}>
                           {s.email}
                         </span>
-                        <span className="block truncate text-[length:var(--oa-text-xs)] text-muted-foreground">
-                          {s.from ? `from ${s.from.name}` : "Inherited access"}
+                        <Select
+                          value={s.role}
+                          disabled={busy}
+                          onValueChange={(v) => {
+                            if (v === "remove") void onRemove(s.email);
+                            else
+                              void submitShare(
+                                s.email,
+                                ShareRoleSchema.parse(v),
+                              );
+                          }}
+                        >
+                          <SelectTrigger
+                            aria-label={`Role for ${s.email}`}
+                            size="sm"
+                            className="w-[130px] flex-none text-[length:var(--oa-text-sm)]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper">
+                            {shareRoles.map((r) => (
+                              <SelectItem
+                                key={r}
+                                value={r}
+                                className="text-[length:var(--oa-text-sm)]"
+                              >
+                                {shareRoleLabel(r)}
+                              </SelectItem>
+                            ))}
+                            <SelectSeparator />
+                            <SelectItem
+                              value="remove"
+                              className="text-[length:var(--oa-text-sm)]"
+                            >
+                              Remove access
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </li>
+                    ))}
+
+                    {inheritedRows.map((s) => (
+                      <li
+                        key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
+                        data-inherited-share=""
+                        className="flex items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)]"
+                      >
+                        <UserAvatar name={null} email={s.email} />
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate" title={s.email}>
+                            {s.email}
+                          </span>
+                          <span className="block truncate text-[length:var(--oa-text-xs)] text-muted-foreground">
+                            {s.from
+                              ? `from ${s.from.name}`
+                              : "Inherited access"}
+                          </span>
+                        </div>
+                        <span className="inline-flex flex-none items-center gap-1 text-muted-foreground">
+                          <Lock className="size-3.5" aria-hidden="true" />
+                          <span>{shareRoleLabel(s.role)}</span>
                         </span>
-                      </div>
-                      <span className="inline-flex flex-none items-center gap-1 text-muted-foreground">
-                        <Lock className="size-3.5" aria-hidden="true" />
-                        <span>{shareRoleLabel(s.role)}</span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+                      </li>
+                    ))}
+                  </ul>
+                  {inheritedQ.hasNextPage && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="justify-self-start"
+                      disabled={inheritedQ.isFetchingNextPage}
+                      onClick={() => void inheritedQ.fetchNextPage()}
+                    >
+                      {inheritedQ.isFetchingNextPage
+                        ? "Loading…"
+                        : "Load more inherited access"}
+                    </Button>
+                  )}
+                </>
               )}
             </section>
           </>

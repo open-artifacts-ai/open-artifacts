@@ -9,7 +9,11 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { useFlag } from "../api/useFlag";
-import { artifactPermissions, useHosted } from "../auth/permissions";
+import {
+  artifactPermissions,
+  type Hosted,
+  useHosted,
+} from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { ArtifactCard } from "./ArtifactCard";
@@ -18,6 +22,18 @@ import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
 import { GRID, LIST } from "./ui";
 
 import { useArchive } from "./useArchive";
+
+/**
+ * Exact POST /api/v1/artifacts/:id/folder authority (apps/server/src/page-reads/folder-move.ts):
+ * personal owner (including plan-capped) or shared-space Manager (uncapped).
+ * Never a row-only Editor!
+ */
+function canMoveArtifactToFolder(a: ArtifactSummary, hosted: Hosted): boolean {
+  if (a.space?.kind === "shared") {
+    return a.access === "manager" && hosted.cap === null;
+  }
+  return a.access === "owner" && (hosted.cap === null || hosted.cap === "plan");
+}
 
 export function LibraryItems({
   items,
@@ -118,6 +134,8 @@ export function LibraryItems({
         )}
         {items.map((a) => {
           const can = artifactPermissions(a, hosted);
+          const canMoveFolder =
+            foldersEnabled && canMoveArtifactToFolder(a, hosted);
           const controls = selected ? (
             <input
               key={a.id}
@@ -135,7 +153,7 @@ export function LibraryItems({
               }
             />
           ) : (
-            (can.share || can.setVisibility || can.delete) && (
+            (can.share || can.setVisibility || can.delete || canMoveFolder) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -160,7 +178,7 @@ export function LibraryItems({
                       Share…
                     </DropdownMenuItem>
                   )}
-                  {foldersEnabled && (can.delete || can.edit) && (
+                  {canMoveFolder && (
                     <DropdownMenuItem onSelect={() => setMoving(a)}>
                       Move to folder…
                     </DropdownMenuItem>
@@ -204,7 +222,7 @@ export function LibraryItems({
           }}
         />
       )}
-      {moving && (
+      {foldersEnabled && moving && (
         <FolderMoveDialog
           target={{
             kind: "artifact",

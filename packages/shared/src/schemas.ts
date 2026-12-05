@@ -744,12 +744,25 @@ export const FolderSummarySchema = z.object({
 });
 export type FolderSummary = z.infer<typeof FolderSummarySchema>;
 
+/** Explicit folder action permissions computed from server authority rules. */
+export const FolderCanSchema = z.object({
+  rename: z.boolean(),
+  move: z.boolean(),
+  share: z.boolean(),
+  trash: z.boolean(),
+  createFolder: z.boolean(),
+  createPage: z.boolean(),
+});
+export type FolderCan = z.infer<typeof FolderCanSchema>;
+
 /** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
 export const FolderDetailSchema = FolderSchema.extend({
   /** The caller's level on the folder (rule 9). */
   access: z.enum(["viewer", "editor", "manager", "owner"]),
   /** From the highest folder the caller can open, down to this one. */
   breadcrumb: z.array(FolderSummarySchema),
+  /** Explicit action permissions computed from server authority rules. */
+  can: FolderCanSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
 

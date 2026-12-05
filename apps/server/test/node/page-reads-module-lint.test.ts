@@ -102,6 +102,7 @@ const API = [
   "listFolderInheritedShares",
   "listFolderShares",
   "listInheritedShares",
+  "listTrashedFolders",
   "listensFor",
   "loadAuditAskThreads",
   "makeFolder",

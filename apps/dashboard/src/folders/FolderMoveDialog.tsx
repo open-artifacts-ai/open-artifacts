@@ -77,10 +77,15 @@ export function FolderMoveDialog({
 
   const loading = current.id === null ? topQ.isPending : kidsQ.isPending;
   const listError = current.id === null ? topQ.isError : kidsQ.isError;
+  const hasMore = current.id === null ? topQ.hasNextPage : kidsQ.hasNextPage;
+  const fetchingMore =
+    current.id === null ? topQ.isFetchingNextPage : kidsQ.isFetchingNextPage;
+  const fetchMore = () =>
+    void (current.id === null ? topQ.fetchNextPage() : kidsQ.fetchNextPage());
   const rawFolders: Folder[] =
     current.id === null
-      ? (topQ.data?.items ?? [])
-      : (kidsQ.data?.folders ?? []);
+      ? (topQ.data?.pages.flatMap((p) => p.items) ?? [])
+      : (kidsQ.data?.pages.flatMap((p) => p.folders) ?? []);
   // Never offer moving a folder into itself.
   const folders =
     target.kind === "folder"
@@ -310,6 +315,20 @@ export function FolderMoveDialog({
                     </li>
                   ))}
                 </ul>
+              )}
+              {hasMore && (
+                <div className="border-t border-border p-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="w-full"
+                    disabled={fetchingMore}
+                    onClick={fetchMore}
+                  >
+                    {fetchingMore ? "Loading…" : "Load more folders"}
+                  </Button>
+                </div>
               )}
             </div>
           </>

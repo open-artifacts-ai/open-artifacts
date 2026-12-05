@@ -9,6 +9,7 @@ import {
   type AccessLevel,
   LIMITS,
   type Page,
+  type TrashFolder,
   type TrashItem,
   type TrashQuery,
 } from "@oa/shared";
@@ -33,6 +34,7 @@ import { getDb } from "../db/client.js";
 import { artifacts, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { listTrashedFolders } from "../page-reads/index.js";
 import {
   decodeCursor,
   encodeCursor,
@@ -43,6 +45,7 @@ import {
   toSummary,
 } from "./artifacts.js";
 import { isPageChatEnabled } from "./chat.js";
+import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
 
 const DAY = 86_400_000;
@@ -69,12 +72,14 @@ export async function listTrash(
   env: Env,
   c: Caller,
   q: TrashQuery,
-): Promise<Page<TrashItem>> {
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Page<TrashItem> & { folders?: TrashFolder[] }> {
   if (c.kind !== "user") throw new ApiError("unauthorized", "Login required");
   const { user } = c;
   const capped = capOfCaller(c) != null;
   const on = spacesOn(env);
   const db = getDb(env);
+  const foldersOn = await isFoldersEnabled(env, c, ctx);
 
   // Which trash: personal (the caller's own space id), one shared space, or
   // everything they may restore.
@@ -100,8 +105,15 @@ export async function listTrash(
     personal = false;
     shared = sql`(${q.spaceId})`;
   } else if (q.spaceId !== undefined) shared = null;
-  // Trash is for those who can restore: never capped callers.
-  if (capped) return { items: [], nextCursor: null };
+  // Trash is for those who can restore: never capped callers (except plan-capped personal folders).
+  if (capped) {
+    if (!foldersOn) return { items: [], nextCursor: null };
+    const folders =
+      q.cursor === undefined
+        ? await listTrashedFolders(env, c, { spaceId: q.spaceId })
+        : [];
+    return { items: [], nextCursor: null, folders };
+  }
 
   const branches: SQL[] = [];
   // owner_id too: the (owner_id, deleted_at) trash index serves it.
@@ -186,11 +198,18 @@ export async function listTrash(
     };
   });
   const last = page[page.length - 1];
-  return {
+  const out: Page<TrashItem> & { folders?: TrashFolder[] } = {
     items,
     nextCursor:
       rows.length > q.limit && last
         ? encodeCursor({ u: last.a.deletedAt as number, i: last.a.id })
         : null,
   };
+  if (foldersOn) {
+    out.folders =
+      q.cursor === undefined
+        ? await listTrashedFolders(env, c, { spaceId: q.spaceId })
+        : [];
+  }
+  return out;
 }

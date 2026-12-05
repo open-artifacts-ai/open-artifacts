@@ -67,7 +67,7 @@ function FolderBranch({
   const active = activeFolderId === folder.id;
 
   const kidsQ = useFolderChildren(folder.id, { enabled: expanded });
-  const subfolders = kidsQ.data?.folders ?? [];
+  const subfolders = kidsQ.data?.pages.flatMap((p) => p.folders) ?? [];
 
   const href = `/f/${encodeURIComponent(folder.id)}`;
   const go = (e: MouseEvent) => {
@@ -139,7 +139,7 @@ function FolderBranch({
     </div>
   );
 
-  const children = expanded && subfolders.length > 0 && (
+  const children = expanded && (subfolders.length > 0 || kidsQ.hasNextPage) && (
     <SidebarMenuSub className="mr-0 pr-0">
       {subfolders.map((child) => (
         <FolderBranch
@@ -150,6 +150,19 @@ function FolderBranch({
           depth={depth + 1}
         />
       ))}
+      {kidsQ.hasNextPage && (
+        <SidebarMenuSubItem>
+          <SidebarMenuSubButton asChild className="text-muted-foreground">
+            <button
+              type="button"
+              disabled={kidsQ.isFetchingNextPage}
+              onClick={() => void kidsQ.fetchNextPage()}
+            >
+              {kidsQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+            </button>
+          </SidebarMenuSubButton>
+        </SidebarMenuSubItem>
+      )}
     </SidebarMenuSub>
   );
 
@@ -188,7 +201,7 @@ export function FolderTree({
   const enabled = useFlag("folders.enabled");
   const topQ = useTopFolders(spaceId, { enabled });
   if (!enabled) return null;
-  const folders = topQ.data?.items ?? [];
+  const folders = topQ.data?.pages.flatMap((p) => p.items) ?? [];
   if (folders.length === 0) return null;
 
   if (nested) {
@@ -206,6 +219,19 @@ export function FolderTree({
             depth={1}
           />
         ))}
+        {topQ.hasNextPage && (
+          <SidebarMenuSubItem>
+            <SidebarMenuSubButton asChild className="text-muted-foreground">
+              <button
+                type="button"
+                disabled={topQ.isFetchingNextPage}
+                onClick={() => void topQ.fetchNextPage()}
+              >
+                {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+              </button>
+            </SidebarMenuSubButton>
+          </SidebarMenuSubItem>
+        )}
       </SidebarMenuSub>
     );
   }
@@ -221,6 +247,19 @@ export function FolderTree({
           depth={0}
         />
       ))}
+      {topQ.hasNextPage && (
+        <SidebarMenuItem>
+          <SidebarMenuButton asChild className="text-muted-foreground">
+            <button
+              type="button"
+              disabled={topQ.isFetchingNextPage}
+              onClick={() => void topQ.fetchNextPage()}
+            >
+              {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+            </button>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      )}
     </>
   );
 }

@@ -308,6 +308,64 @@ describe("folders on: FLAG_OVERRIDES opens the same surfaces", () => {
     ).toBe(200);
   });
 
+  it("GET /api/v1/trash includes trashed folders when on, omits when off, and drops them on restore", async () => {
+    const made = await api(
+      app,
+      R.folders,
+      cookie,
+      { method: "POST", body: { name: `trash-${tag}` } },
+      ON,
+    );
+    expect(made.status).toBe(201);
+    const f = (await made.json()) as { id: string; name: string };
+
+    // Detail returns explicit `can` flags for the personal owner.
+    const det = await api(app, R.folder(f.id), cookie, {}, ON);
+    expect(det.status).toBe(200);
+    expect(
+      ((await det.json()) as { can?: Record<string, boolean> }).can,
+    ).toEqual({
+      rename: true,
+      move: true,
+      share: true,
+      trash: true,
+      createFolder: true,
+      createPage: true,
+    });
+
+    // Trash the folder.
+    expect(
+      (await api(app, R.trashFolder(f.id), cookie, { method: "POST" }, ON))
+        .status,
+    ).toBe(200);
+
+    // Flag off: legacy shape, `folders` property omitted.
+    const offTrash = await api(app, R.trash, cookie, {}, OFF);
+    expect(offTrash.status).toBe(200);
+    const offBody = (await offTrash.json()) as Record<string, unknown>;
+    expect("folders" in offBody).toBe(false);
+
+    // Flag on: trashed folder is returned.
+    const onTrash = await api(app, R.trash, cookie, {}, ON);
+    expect(onTrash.status).toBe(200);
+    const onBody = (await onTrash.json()) as {
+      folders?: { id: string; name: string }[];
+    };
+    expect(onBody.folders?.some((x) => x.id === f.id)).toBe(true);
+
+    // Restore removes it from /api/v1/trash.
+    expect(
+      (await api(app, R.restoreFolder(f.id), cookie, { method: "POST" }, ON))
+        .status,
+    ).toBe(200);
+    const afterRestore = await api(app, R.trash, cookie, {}, ON);
+    expect(afterRestore.status).toBe(200);
+    const afterBody = (await afterRestore.json()) as {
+      folders?: { id: string }[];
+    };
+    expect(afterBody.folders?.some((x) => x.id === f.id)).toBe(false);
+  });
+
   it("MCP folder tools open", async () => {
     const c = await connect(pat, { env: ON });
     try {
