@@ -698,7 +698,9 @@ function CommentComposer({
       seeded.current = seed;
       // A quote ends in its own blank line: what was typed follows it.
       const join = seed.focusEnd ? "" : "\n";
+      const shift = seed.text.length + join.length;
       setText((cur) => (cur.trim() ? `${seed.text}${join}${cur}` : seed.text));
+      setDismissed((cur) => cur.map((d) => ({ ...d, at: d.at + shift })));
       setError(seed.error);
     }
     if (seed.focusEnd) {
@@ -1152,6 +1154,9 @@ function CommentComposer({
           // Never lose typed text: it goes back in front of anything typed since.
           if (mounted.current) {
             setText((cur) => (cur.trim() ? `${body}\n${cur}` : body));
+            setDismissed((cur) =>
+              cur.map((d) => ({ ...d, at: d.at + body.length + 1 })),
+            );
             if (was.length) pics.restore(was);
             setError(e);
           } else onLost?.({ text: body, error: e });
