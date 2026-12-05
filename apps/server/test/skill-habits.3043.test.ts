@@ -130,4 +130,24 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
       'end it with an ask on the page where the step is: "Done?"',
     );
   });
+
+  it("carries terse chat, Open Artifacts page-for-detail, and 140-char non-user rules in BRIEF_RULES, core skill, and agents skill", () => {
+    expect(BRIEF_RULES).toContain(
+      "Keep chat terse even in direct conversation; publish and link an Open Artifacts page when an answer needs length or detail.",
+    );
+    expect(BRIEF_RULES).toContain("one line of at most 140 characters");
+    expect(BRIEF_RULES).not.toContain("under 140");
+    expect(BRIEF_RULES).not.toContain("\u2014");
+
+    const core = renderSkillTemplate();
+    expect(core).toContain("Keep chat terse even in direct replies");
+    expect(core).toContain("publish and link an Open Artifacts page");
+    expect(core).toContain("one line of at most 140 characters");
+
+    const agents = renderSkillPartTemplate("agents");
+    expect(agents).toContain(
+      "publish an Open Artifacts page and link it in chat",
+    );
+    expect(agents).toContain("one line of at most 140 characters");
+  });
 });
