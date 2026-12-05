@@ -1,11 +1,9 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
-  DesignSourceSchema,
   type Format,
   hasSearchCriteria,
   LIMITS,
   type Page,
-  projectDesignComponents,
   type SearchHit,
   type SearchQuery,
   SNIPPET_MARK,
@@ -20,11 +18,6 @@ import {
   listFilterSql,
   sealedSql,
 } from "../auth/authz.js";
-import {
-  decodeVersionFormat,
-  VERSION_FORMAT_STORAGE,
-  type VersionFormatStorage,
-} from "../db/artifact-format.js";
 import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
@@ -34,6 +27,7 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
+import { seedPageSearch, syncPageTitle } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -48,8 +42,6 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
-import type { ManifestEntry } from "./manifest.js";
-import { imageThumbnail } from "./thumbs.js";
 
 /**
  * The FTS5 table (migration 0000; kept out of schema.ts so drizzle-kit leaves
@@ -351,18 +343,6 @@ export async function extractText(
 
 // ----------------------------------------------------------------- indexing
 
-type IndexRow = VersionFormatStorage & {
-  rid: number;
-  cv: number;
-  entry: string;
-  manifest: string;
-  text_indexed: number;
-};
-
-/** Binds (id, version): `version` is still the live current version of `id`. */
-const CURRENT =
-  "exists (select 1 from artifacts where id = ? and current_version = ? and deleted_at is null)";
-
 /**
  * Search indexing is asynchronous (C3): publish, restore and undelete call
  * enqueueIndex, and the artifact's DO runs indexVersionOrThrow from its alarm.
@@ -378,150 +358,10 @@ const CURRENT =
  * contributed for this version. Throws on D1/R2/extraction errors (the DO
  * alarm retries).
  */
-export async function indexVersionOrThrow(
-  env: Pick<Env, "DB" | "FILES">,
-  artifactId: string,
-  version: number,
-): Promise<void> {
-  // page-read-ok: system FTS indexing job
-  const row = await env.DB.prepare(
-    `select a.rowid as rid, ${VERSION_FORMAT_STORAGE}, a.current_version as cv,
-            v.entry, v.manifest, v.text_indexed
-     from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
-     where a.id = ? and a.deleted_at is null`,
-  )
-    .bind(version, artifactId)
-    .first<IndexRow>();
-  if (!row || row.cv !== version) return;
-  let body = "";
-  const format = decodeVersionFormat(row);
-  const pdf = format === "pdf";
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === row.entry,
-  );
-  if (format === "image") {
-    // Title and description only: the bytes are never read as text. The
-    // thumbnail comes from the image itself (bounded, best-effort).
-    if (entry) await imageThumbnail(env, artifactId, version, entry);
-  } else if (format === "design") {
-    // Design entry is generated, bounded JSON. Search the text displayed on
-    // the boards without indexing renderer markup, revisions or token names.
-    const obj =
-      entry && entry.size <= INDEX_INPUT_BYTES
-        ? await env.FILES.get(entry.key)
-        : null;
-    if (!obj) throw new Error("Design source missing from index input");
-    const { fields, native } = DesignSourceSchema.parse(await obj.json());
-    const projection = native && projectDesignComponents(native);
-    const labels =
-      native && projection
-        ? native.layout.value.flatMap(({ boards }) =>
-            boards.flatMap(({ id }) =>
-              projection
-                .board(id)
-                .filter(
-                  ({ layer: { kind } }) =>
-                    kind !== "container" &&
-                    kind !== "rectangle" &&
-                    kind !== "ellipse",
-                )
-                .map(({ label }) => label),
-            ),
-          )
-        : [
-            fields["welcome.heading.title"].value,
-            fields["welcome.action.label"].value,
-            fields["review.heading.title"].value,
-            fields["review.action.label"].value,
-          ];
-    body = await extractText("code", labels.join("\n"));
-  } else if (pdf) {
-    if (row.text_indexed === 1) {
-      // page-read-ok: system FTS indexing job
-      const old = await env.DB.prepare(
-        "select body from artifact_search where rowid = ?",
-      )
-        .bind(row.rid)
-        .first<{ body: string | null }>();
-      body = old?.body ?? "";
-    }
-  } else {
-    // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
-    // page-read-ok: system FTS indexing job
-    const obj = entry
-      ? await env.FILES.get(
-          entry.key,
-          entry.size > INDEX_INPUT_BYTES
-            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
-            : undefined,
-        )
-      : null;
-    if (obj) body = await extractText(format, obj.body);
-  }
-  const guard = [artifactId, version] as const;
-  // page-read-ok: system FTS indexing job
-  await env.DB.batch([
-    // One FTS write instead of delete + insert (#248: each bills a row), and
-    // none when the row already holds this text and title/description.
-    env.DB.prepare(
-      `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
-       select a.rid, a.id, a.t, a.d, ?1 from (
-         select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
-         from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
-       ) a
-       where not exists (select 1 from artifact_search s
-         where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
-    ).bind(body, ...guard),
-    // pdf: text_indexed stays 1 only if its contributed text survived.
-    env.DB.prepare(
-      `update versions set text_indexed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
-    ).bind(pdf ? (body ? 1 : 0) : 1, ...guard, ...guard),
-  ]);
-}
-
-/**
- * Gives a live artifact without an FTS row one with title/description and an
- * empty body (searchable by title before its body is indexed). A no-op when a
- * row exists; joins the publish/undelete batch.
- */
-// page-read-ok: system FTS indexing job
-export const seedSearchStmt = (
-  db: D1Database,
-  id: string,
-  nativeManifest?: string,
-  afterAllocation = false,
-) =>
-  db
-    .prepare(
-      `insert into artifact_search (rowid, artifact_id, title, description, body)
-       select rowid, id, ${UNMARKED}, '' from artifacts a
-       where id = ? and deleted_at is null${
-         nativeManifest === undefined
-           ? ""
-           : ` and a.native_design = 1
-             and exists (select 1 from versions v where v.artifact_id = a.id
-               and v.version = a.current_version and v.native_design = 1 and v.manifest = ?)`
-       }${afterAllocation ? " and changes() > 0" : ""}
-         and not exists (select 1 from artifact_search s where s.rowid = a.rowid)`,
-    )
-    .bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
-
-/** Keeps the FTS title/description in step with a PATCH (body unchanged). */
-// page-read-ok: system FTS indexing job
-export const syncTitleStmt = (env: Env, id: string, nativeManifest?: string) =>
-  env.DB.prepare(
-    `update artifact_search set
-       title = (select ${unmarkSql("title")} from artifacts where id = ?1),
-       description = (select ${unmarkSql("description")} from artifacts where id = ?1)
-     where rowid = (select rowid from artifacts a where id = ?1 and deleted_at is null${
-       nativeManifest === undefined
-         ? ""
-         : ` and a.native_design = 1
-           and exists (select 1 from versions v where v.artifact_id = a.id
-             and v.version = a.current_version and v.native_design = 1 and v.manifest = ?2)`
-     })`,
-  ).bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
-
+export { indexPageVersion as indexVersionOrThrow } from "../page-reads/index.js";
+export const seedSearchStmt = (db: D1Database, id: string) =>
+  seedPageSearch({ DB: db }, id);
+export const syncTitleStmt = (env: Env, id: string) => syncPageTitle(env, id);
 /**
  * Viewer+ (else 404; a version that doesn't exist → 404). Applies only if the
  * artifact is pdf, `v` is current and not yet text_indexed; otherwise a no-op.
@@ -700,7 +540,13 @@ export function searchQuery(
       and(
         m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
-        listFilterSql(caller, filters.scope ?? "all", false, spaceId),
+        listFilterSql(
+          caller,
+          filters.scope ?? "all",
+          false,
+          spaceId,
+          filters.format,
+        ),
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )

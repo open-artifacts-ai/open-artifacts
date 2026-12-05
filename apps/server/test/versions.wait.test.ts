@@ -11,7 +11,12 @@ import {
   publish,
 } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { api, login, runIndex } from "./helpers.js";
+import {
+  api,
+  login,
+  requestCallerFor as mintTestCaller,
+  runIndex,
+} from "./helpers.js";
 
 // GET versions `wait`: the request is held while the newest version's search
 // index job is pending and answers when it settles (an event in the artifact's
@@ -191,7 +196,7 @@ describe("GET versions wait", () => {
     await expect(
       listVersionsWaiting(
         env as Env,
-        { kind: "user", user: other.member },
+        mintTestCaller({ kind: "user", user: other.member }),
         a.id,
         undefined,
         LIMITS.indexWaitMaxMs,
@@ -222,7 +227,7 @@ describe("GET versions wait", () => {
     } as unknown as Env;
     const list = await listVersionsWaiting(
       failing,
-      { kind: "user", user: owner.member },
+      mintTestCaller({ kind: "user", user: owner.member }),
       a.id,
       undefined,
       5_000,
@@ -240,7 +245,15 @@ describe("GET versions wait", () => {
     const reader = { kind: "user", user: other.member } as const;
     // Readable before the hold.
     expect(
-      (await listVersionsWaiting(env as Env, reader, a.id, undefined, 0))[0],
+      (
+        await listVersionsWaiting(
+          env as Env,
+          mintTestCaller(reader),
+          a.id,
+          undefined,
+          0,
+        )
+      )[0],
     ).toMatchObject({ version: 1 });
     const revoking = {
       ...(env as Env),
@@ -257,7 +270,13 @@ describe("GET versions wait", () => {
       },
     } as unknown as Env;
     await expect(
-      listVersionsWaiting(revoking, reader, a.id, undefined, 5_000),
+      listVersionsWaiting(
+        revoking,
+        mintTestCaller(reader),
+        a.id,
+        undefined,
+        5_000,
+      ),
     ).rejects.toThrow();
   });
 

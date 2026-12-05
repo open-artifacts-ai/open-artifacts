@@ -29,7 +29,7 @@ import {
 } from "../content/signing.js";
 import { jsonBody, readCapped } from "../http/body.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -132,6 +132,11 @@ const agentOf = (c: Context<AppEnv>): AgentAttr | null =>
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+const designWriter = (c: Context<AppEnv>) => {
+  requireUser(c);
+  return requestCaller(c);
+};
+
 /** The :id param, or 404 for anything that isn't an id. */
 const idParam = (c: Context<AppEnv>): string => {
   const id = c.req.param("id");
@@ -172,7 +177,7 @@ export function mountArtifacts(app: AppType): void {
     c.json(
       await createDesign(
         c.env,
-        requireUser(c),
+        designWriter(c),
         await jsonBody(c, DesignCreateSchema),
         agentOf(c),
         execCtx(c),
@@ -190,14 +195,14 @@ export function mountArtifacts(app: AppType): void {
     if (!input.success)
       throw new ApiError("bad_request", "Invalid design version.");
     return c.json(
-      await inspectDesign(c.env, caller(c), id, input.data.version),
+      await inspectDesign(c.env, requestCaller(c), id, input.data.version),
     );
   });
   app.post(`${ARTIFACT}/design`, async (c) =>
     c.json(
       await commitDesign(
         c.env,
-        requireUser(c),
+        designWriter(c),
         idParam(c),
         await jsonBody(c, DesignApplySchema),
         agentOf(c),
@@ -209,7 +214,7 @@ export function mountArtifacts(app: AppType): void {
     c.json(
       await commitDesign(
         c.env,
-        requireUser(c),
+        designWriter(c),
         idParam(c),
         await jsonBody(c, DesignUndoSchema),
         agentOf(c),
@@ -312,7 +317,14 @@ export function mountArtifacts(app: AppType): void {
         parsed.error.issues,
       );
     return c.json(
-      await copyArtifact(c.env, user, id, parsed.data, agentOf(c), execCtx(c)),
+      await copyArtifact(
+        c.env,
+        requestCaller(c),
+        id,
+        parsed.data,
+        agentOf(c),
+        execCtx(c),
+      ),
       201,
     );
   });
@@ -388,7 +400,7 @@ export function mountArtifacts(app: AppType): void {
     return c.json(
       await listVersionsWaiting(
         c.env,
-        caller(c),
+        requestCaller(c),
         id,
         b === undefined ? undefined : Number(b),
         w === undefined ? 0 : Number(w),
@@ -424,7 +436,14 @@ export function mountArtifacts(app: AppType): void {
     const id = idParam(c);
     const v = versionParam(c);
     return c.json(
-      await restoreVersion(c.env, user, id, v, agentOf(c), execCtx(c)),
+      await restoreVersion(
+        c.env,
+        requestCaller(c),
+        id,
+        v,
+        agentOf(c),
+        execCtx(c),
+      ),
       201,
     );
   });

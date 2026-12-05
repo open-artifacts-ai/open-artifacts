@@ -19,11 +19,19 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
-import { publish } from "../src/services/artifacts.js";
-import { planDesignFiles } from "../src/services/manifest.js";
+import {
+  commitNativeVersion,
+  nativeCreateState,
+} from "../src/page-reads/index.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall } from "./assets-stub.js";
-import { api, errOf, fetchAndWait, login } from "./helpers.js";
+import {
+  api,
+  errOf,
+  fetchAndWait,
+  login,
+  requestCallerFor,
+} from "./helpers.js";
 import { connect, textOf, tool } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -52,31 +60,25 @@ it("keeps legacy native Artboard versions intact when a later version adopts a s
     },
   ];
   const oldFiles = renderDesign(source);
-  const { id } = await publish(
+  const authority = await nativeCreateState(
     env,
-    {
-      id: userId,
-      email: address,
-      name: null,
-      lastSeenAt: null,
-      role: "member",
-    },
-    { title: "Existing native design", format: "design", entry: DESIGN_SOURCE },
-    null,
-    undefined,
-    "create",
-    {
-      design: {
-        plan: planDesignFiles(DESIGN_SOURCE, oldFiles),
-        receipt: {
-          actor: "legacy",
-          requestId: reqId(),
-          fingerprint: "",
-          inverse: "[]",
-        },
+    requestCallerFor({
+      kind: "user",
+      user: {
+        id: userId,
+        email: address,
+        name: null,
+        lastSeenAt: null,
+        role: "member",
       },
-    },
+    }),
+    null,
+    { title: "Existing native design", requestId: reqId() },
   );
+  const { id } = await commitNativeVersion(env, authority.authority, {
+    source,
+    inverse: "[]",
+  });
   const path = designPath(id);
   const post = (url: string, body: unknown) =>
     api(app, url, cookie, { method: "POST", body });

@@ -1,7 +1,6 @@
-import { initialDesign, renderDesign } from "@oa/render/design";
+import { initialDesign } from "@oa/render/design";
 import {
   DESIGN_FIELDS,
-  DESIGN_SOURCE,
   DesignAppearanceSchema,
   type DesignApplySchema,
   DesignComponentError,
@@ -10,7 +9,6 @@ import {
   DesignComponentsSchema,
   type DesignCreateSchema,
   DesignElementIdSchema,
-  DesignImagePathSchema,
   DesignLabelSchema,
   DesignLayoutSchema,
   type DesignSource,
@@ -19,27 +17,28 @@ import {
   type DesignUndoSchema,
   designAppearanceField,
   designFreeSizingIssue,
-  digestId,
-  type Member,
   projectDesignComponents,
   resolveDesignAppearance,
   validateDesignComponentTransition,
   viewerPath,
 } from "@oa/shared";
 import type { z } from "zod";
-import { authorize, type Caller, callerOf } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { decodeBase64 } from "../util/base64.js";
-import { type AgentAttr, viaKey } from "./agent-usage.js";
-import { publish, readVersionFile } from "./artifacts.js";
 import {
-  canonicalDesignJson,
+  authorizePage,
+  commitNativeVersion,
+  nativeCommandState,
+  nativeCreateState,
+  nativeSnapshot,
+  type RequestCaller,
+} from "../page-reads/index.js";
+import type { AgentAttr } from "./agent-usage.js";
+
+import {
   compileDesignComponent,
   componentDependencies,
 } from "./design-components.js";
-import { validateDesignImage } from "./design-image.js";
-import { type ManifestEntry, planDesignFiles } from "./manifest.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 type Apply = z.infer<typeof DesignApplySchema>;
@@ -56,160 +55,16 @@ type Guard = Pick<Change, "field" | "revision">;
 type InverseEnvelope = { schemaVersion: 1; changes: Change[]; guards: Guard[] };
 type Receipt = { version: number; fingerprint: string; inverse: string };
 
-function* authoredImages(
-  native: DesignSource["native"],
-): Generator<[string, string]> {
-  for (const [id, { value }] of Object.entries(native?.appearance ?? {})) {
-    if (value?.image) yield [designAppearanceField(id), value.image];
-  }
-  for (const [id, { nodes }] of Object.entries(
-    native?.components?.value?.definitions ?? {},
-  )) {
-    for (const { id: nodeId, appearance } of nodes) {
-      if (appearance?.image)
-        yield [`definition.${id}.${nodeId}`, appearance.image];
-    }
-  }
-}
-
-async function authoredPlan(
-  env: Env,
-  id: string,
-  source: DesignSource,
-  current: DesignSource & { version: number },
-  uploads?: Apply["uploads"],
-  undoBase?: number,
-  operation?: DesignComponentOp["kind"],
-) {
-  const plan = planDesignFiles(DESIGN_SOURCE, renderDesign(source));
-  const paths = new Set<string>();
-  const seenInline = new Set<string>();
-  const previous = new Map(authoredImages(current.native));
-  const priorInline = new Set(previous.values());
-  const carriesInline =
-    operation === "createFromSelection" ||
-    operation === "duplicateDefinition" ||
-    operation === "detachInstances";
-  for (const [field, image] of authoredImages(source.native)) {
-    const path = DesignImagePathSchema.safeParse(image);
-    if (path.success) {
-      paths.add(path.data);
-      continue;
-    }
-    if (undoBase !== undefined || previous.get(field) === image) continue;
-    // Conversions can move previously verified legacy bytes to another authored origin.
-    if (carriesInline && priorInline.has(image)) continue;
-    if (field.startsWith("definition."))
-      throw new ApiError(
-        "bad_request",
-        "Upload new definition images before saving.",
-        { field },
-      );
-    if (seenInline.has(image)) continue;
-    const comma = image.indexOf(",");
-    const bytes = decodeBase64(image.slice(comma + 1));
-    await validateDesignImage(
-      bytes ?? new Uint8Array(),
-      bytes?.length ?? 0,
-      image.slice(5, image.indexOf(";")),
-      field,
-    );
-    seenInline.add(image);
-  }
-  for (const path of Object.keys(uploads ?? {})) {
-    if (!paths.has(path))
-      throw new ApiError(
-        "bad_request",
-        "The Design does not reference this upload.",
-        { path },
-      );
-  }
-  if (!paths.size) return plan;
-  const head = current.version;
-  const versions =
-    undoBase === undefined || undoBase === head ? [head] : [undoBase, head];
-  const manifests = await env.DB.prepare(
-    "select manifest from versions where artifact_id = ? and version in (select value from json_each(?)) and native_design = 1 and format = 'html'",
-  )
-    .bind(id, JSON.stringify(versions))
-    .all<{ manifest: string }>();
-  const kept = new Map<string, ManifestEntry>();
-  for (const { manifest } of manifests.results) {
-    for (const file of JSON.parse(manifest) as ManifestEntry[]) {
-      if (paths.has(file.path)) kept.set(file.path, file);
-    }
-  }
-  for (const path of paths) {
-    const uploadId = uploads?.[path];
-    const keep = kept.get(path);
-    if (!uploadId && !keep)
-      throw new ApiError(
-        "bad_request",
-        "Upload the Design image before saving it.",
-        { path },
-      );
-    if (uploadId) plan.files.push({ path, source: { uploadId } });
-    else if (keep) plan.files.push({ path, source: { keep } });
-  }
-  return plan;
-}
-
-const missing = () => new ApiError("not_found", "Design version not found.");
-const digest = async (value: string) =>
-  Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
-    ),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
-
-const actorOf = (user: Member, agent: AgentAttr | null) =>
-  digest(JSON.stringify([user.id, agent?.via ? viaKey(agent.via) : null]));
-
 export async function createDesign(
   env: Env,
-  user: Member,
+  who: RequestCaller,
   input: z.infer<typeof DesignCreateSchema>,
   agent: AgentAttr | null,
   ctx?: Ctx,
 ) {
-  const { requestId, title, spaceId, template, pages, styles } = input;
-  const actor = await actorOf(user, agent);
-  const id = digestId(
-    await digest(JSON.stringify(["design-create", actor, requestId])),
-  );
-  const fingerprint = await digest(
-    JSON.stringify([
-      "create",
-      title,
-      spaceId ?? user.id,
-      ...(template === "blank" ? ["blank"] : []),
-      ...(pages === undefined ? [] : [pages]),
-      ...(styles === undefined ? [] : [{ styles }]),
-    ]),
-  );
-  const replay = async () => {
-    const receipt = await env.DB.prepare(
-      "select version, fingerprint from design_requests where artifact_id = ? and actor = ? and request_id = ?",
-    )
-      .bind(id, actor, requestId)
-      .first<Receipt>();
-    if (!receipt) return null;
-    const { artifact } = await authorize(env, callerOf(user), id, "view");
-    if (artifact.nativeDesign !== 1 || receipt.fingerprint !== fingerprint)
-      throw new ApiError(
-        "conflict",
-        "This requestId already belongs to a different Design command.",
-      );
-    return {
-      id,
-      version: receipt.version,
-      format: "design" as const,
-      url: appOrigin(env) + viewerPath(id),
-    };
-  };
-  const previous = await replay();
-  if (previous) return previous;
+  const { template, pages, styles } = input;
+  const state = await nativeCreateState(env, who, agent, input);
+  if (state.receipt) return state.receipt;
   if (styles && pages === undefined)
     throw new ApiError(
       "bad_request",
@@ -264,29 +119,16 @@ export async function createDesign(
     validateFreeSizing(source.native);
   }
   try {
-    return await publish(
+    return await commitNativeVersion(
       env,
-      user,
-      {
-        title,
-        spaceId,
-        format: "design",
-        entry: DESIGN_SOURCE,
-      },
-      agent,
+      state.authority,
+      { source, inverse: "[]" },
       ctx,
-      "create",
-      {
-        design: {
-          creationId: id,
-          plan: planDesignFiles(DESIGN_SOURCE, renderDesign(source)),
-          receipt: { actor, requestId, fingerprint, inverse: "[]" },
-        },
-      },
     );
   } catch (e) {
     if (!(e instanceof ApiError) || e.code !== "conflict") throw e;
-    const concurrent = await replay();
+    const concurrent = (await nativeCreateState(env, who, agent, input))
+      .receipt;
     if (concurrent) return concurrent;
     throw e;
   }
@@ -294,26 +136,15 @@ export async function createDesign(
 
 export async function inspectDesign(
   env: Env,
-  caller: Caller,
+  who: RequestCaller,
   id: string,
   version?: number,
 ) {
-  const { artifact } = await authorize(env, caller, id, "version.file");
-  if (artifact.nativeDesign !== 1)
-    throw new ApiError(
-      "bad_request",
-      "This artifact has no Design properties.",
-    );
-  const v = version ?? artifact.currentVersion;
-  const info = await env.DB.prepare(
-    "select 1 from versions where artifact_id = ? and version = ? and native_design = 1 and format = 'html'",
-  )
-    .bind(id, v)
-    .first();
-  if (!info) throw missing();
-  const { body } = await readVersionFile(env, caller, id, v, DESIGN_SOURCE);
-  const source = DesignSourceSchema.parse(await body.json());
-  return { ...source, version: v };
+  return nativeSnapshot(
+    env,
+    await authorizePage(env, who, id, "version.file"),
+    version,
+  );
 }
 
 function conflict(
@@ -642,70 +473,42 @@ function componentTargets(op: DesignComponentOp) {
 
 export async function commitDesign(
   env: Env,
-  user: Member,
+  who: RequestCaller,
   id: string,
   command: Apply | Undo,
   agent: AgentAttr | null,
   ctx?: Ctx,
 ) {
-  const caller = callerOf(user);
-  await authorize(env, caller, id, "publish");
-  const actor = await actorOf(user, agent);
   const applying = "baseVersion" in command;
   const op = "componentOp" in command ? command.componentOp : undefined;
-  const normalized = "changes" in command ? normalize(command.changes) : null;
-  const fingerprint = await digest(
-    JSON.stringify(
-      applying
-        ? [
-            "apply",
-            command.baseVersion,
-            op ? ["componentOp", canonicalDesignJson(op)] : normalized,
-            ...(command.uploads && Object.keys(command.uploads).length
-              ? [
-                  Object.entries(command.uploads).sort(([a], [b]) =>
-                    a.localeCompare(b),
-                  ),
-                ]
-              : []),
-          ]
-        : ["undo", command.version],
-    ),
-  );
+  if ("changes" in command)
+    command = { ...command, changes: normalize(command.changes) };
+  const normalized = "changes" in command ? command.changes : null;
+  const readState = async () =>
+    nativeCommandState(
+      env,
+      await authorizePage(env, who, id, "publish"),
+      agent,
+      command,
+    );
+  const replay = async () => (await readState()).receipt;
   const result = (version: number) => ({
     id,
     version,
     format: "design" as const,
     url: appOrigin(env) + viewerPath(id, version),
   });
-  const replay = async () => {
-    const receipt = await env.DB.prepare(
-      "select version, fingerprint from design_requests where artifact_id = ? and actor = ? and request_id = ?",
-    )
-      .bind(id, actor, command.requestId)
-      .first<Receipt>();
-    if (!receipt) return null;
-    if (receipt.fingerprint !== fingerprint)
-      throw new ApiError(
-        "conflict",
-        "This requestId already belongs to a different Design command.",
-      );
-    return result(receipt.version);
-  };
-
   for (let attempt = 0; attempt < 5; attempt++) {
-    await authorize(env, caller, id, "publish");
-    const previous = await replay();
-    if (previous) return previous;
-    const current = await inspectDesign(env, caller, id);
+    const state = await readState();
+    if (state.receipt) return state.receipt;
+    if (!state.current || !state.base || !state.authority)
+      throw new Error("native command state missing");
+    const current = state.current;
     let changes: Change[];
     let dependencies: Guard[] = [];
     let component: ReturnType<typeof compileDesignComponent> | undefined;
     if (applying) {
-      const base =
-        command.baseVersion === current.version
-          ? current
-          : await inspectDesign(env, caller, id, command.baseVersion);
+      const base = state.base;
       if (op) {
         if (!base.native || !current.native)
           throw new ApiError(
@@ -758,11 +561,7 @@ export async function commitDesign(
           );
       }
     } else if ("version" in command) {
-      const prior = await env.DB.prepare(
-        "select inverse from design_requests where artifact_id = ? and actor = ? and version = ?",
-      )
-        .bind(id, actor, command.version)
-        .first<Receipt>();
+      const prior = state.prior;
       if (!prior || command.version === 1)
         throw new ApiError(
           "not_found",
@@ -781,16 +580,7 @@ export async function commitDesign(
     // A full restore can repeat field revisions. Treat it as a new baseline
     // for pending commands.
     // After v1, only full restore has no receipt in the Design history.
-    const restored =
-      startingVersion < current.version &&
-      (await env.DB.prepare(
-        `select 1 from versions v where v.artifact_id = ?
-       and v.version > ? and v.version <= ?
-       and not exists (select 1 from design_requests r where r.artifact_id = v.artifact_id and r.version = v.version)
-       limit 1`,
-      )
-        .bind(id, startingVersion, current.version)
-        .first());
+    const restored = state.restored;
     const checks = [...changes, ...dependencies];
     const stale = restored
       ? checks
@@ -854,40 +644,11 @@ export async function commitDesign(
         ? { schemaVersion: 1, changes: inverse, guards }
         : inverse;
     try {
-      const published = await publish(
+      const published = await commitNativeVersion(
         env,
-        user,
-        {
-          id,
-          entry: DESIGN_SOURCE,
-          format: "design",
-          expectedVersion: current.version,
-          message: applying
-            ? "Updated design properties"
-            : `Undid design changes from v${command.version}`,
-        },
-        agent,
+        state.authority,
+        { source: next, inverse: JSON.stringify(receiptInverse) },
         ctx,
-        "version",
-        {
-          design: {
-            plan: await authoredPlan(
-              env,
-              id,
-              next,
-              current,
-              applying ? command.uploads : undefined,
-              applying ? undefined : command.version - 1,
-              op?.kind,
-            ),
-            receipt: {
-              actor,
-              requestId: command.requestId,
-              fingerprint,
-              inverse: JSON.stringify(receiptInverse),
-            },
-          },
-        },
       );
       return result(published.version);
     } catch (e) {
@@ -902,5 +663,5 @@ export async function commitDesign(
   }
   const previous = await replay();
   if (previous) return previous;
-  throw conflict(await inspectDesign(env, caller, id), []);
+  throw conflict(await inspectDesign(env, who, id), []);
 }

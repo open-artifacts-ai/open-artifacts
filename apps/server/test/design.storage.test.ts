@@ -13,7 +13,7 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
-import { allocateVersion } from "../src/services/artifacts.js";
+import { allocateVersion } from "../src/page-reads/version-writes.js";
 import { api, login } from "./helpers.js";
 import { connect, E, tool } from "./mcp-helpers.js";
 

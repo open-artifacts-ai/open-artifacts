@@ -514,3 +514,6 @@ export const toolConfig = <N extends ToolName>(
           : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
   };
 };
+
+export const DESIGN_APPLY_RESULT =
+  "Updated Design. Image uploads are checked for structure, not pixel decoding. Preview uploaded images to confirm they display.";

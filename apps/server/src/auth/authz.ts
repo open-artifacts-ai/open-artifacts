@@ -4,7 +4,6 @@ import {
   type AccessLevel,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
-  type ListQuery,
   type Member,
   type ShareRole,
   type SpaceRole,
@@ -15,14 +14,12 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
+import type { artifacts } from "../db/schema.js";
 import {
-  artifacts,
   directoryMembers,
   orgGroupMappings,
-  shares,
   spaceMembers,
   spaces,
-  users,
 } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -435,32 +432,6 @@ export function inheritedCommentAccess(
     visibility === "public" ||
     (visibility === "team" && c.kind === "user" && isTeamRole(c.user.role))
   );
-}
-
-/** Re-check a Design writer at the atomic version commit, after R2 writes. */
-export function designWriteGuard(env: Env, user: Member, id: string) {
-  const who = callerOf(user);
-  const email = callerEmail(user);
-  const q = getDb(env)
-    .select({ ok: sql`1` })
-    .from(artifacts)
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(
-      shares,
-      and(
-        eq(shares.artifactId, artifacts.id),
-        email ? eq(shares.email, email) : sql`0`,
-      ),
-    )
-    .innerJoin(users, and(eq(users.id, user.id), eq(users.status, "active")))
-    .where(
-      and(
-        eq(artifacts.id, id),
-        inArray(levelSql(who), ["owner", "manager", "editor"]),
-      ),
-    )
-    .toSQL();
-  return { sql: ` and exists (${q.sql})`, params: q.params };
 }
 
 /**

@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf as memberCaller } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import {
   CAPTURE_HEADER,
@@ -39,7 +40,12 @@ import {
 import { getUser } from "../src/services/users.js";
 import { decodeBase64 } from "../src/util/base64.js";
 import { contentCall } from "./assets-stub.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import {
+  api,
+  fetchAndWait,
+  login,
+  requestCallerFor as mintTestCaller,
+} from "./helpers.js";
 import { connect, textOf, tool } from "./mcp-helpers.js";
 
 // Server-side thumbnails (spec §6.9 stretch): Browser Run, driven from the
@@ -839,7 +845,7 @@ describe("captureThumbnail", () => {
     const elementId = crypto.randomUUID();
     const design = await createDesign(
       env,
-      owner,
+      mintTestCaller(memberCaller(owner)),
       {
         requestId: crypto.randomUUID(),
         title: "Directory preview",
@@ -1065,7 +1071,13 @@ describe("thumbnail job on the artifact DO", () => {
       undefined,
       "version",
     );
-    await restoreVersion(gated, owner, id, 1, null);
+    await restoreVersion(
+      gated,
+      mintTestCaller(memberCaller(owner)),
+      id,
+      1,
+      null,
+    );
     expect(await inDo(id, (i) => i.pendingThumbnail(), gated)).toBeNull();
     expect(await inDo(id, (i) => i.thumbnailJob(), gated)).toBeNull();
     // The index job is still queued; running the alarm calls no browser.
@@ -1117,7 +1129,13 @@ describe("thumbnail job on the artifact DO", () => {
     const id = await pub();
     // The DO reads BROWSER from its own env: give this instance one.
     await inDo(id, () => {}, withBrowser);
-    await restoreVersion(withBrowser, owner, id, 1, null);
+    await restoreVersion(
+      withBrowser,
+      mintTestCaller(memberCaller(owner)),
+      id,
+      1,
+      null,
+    );
     expect(
       await inDo(id, (i) => i.pendingThumbnail(), withBrowser),
     ).toMatchObject({ version: 2 });

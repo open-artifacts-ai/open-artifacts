@@ -60,7 +60,7 @@ import {
   MCP_OFFLOAD_CLIFF_BYTES,
   utf8Bytes,
 } from "../size-budget.js";
-import { toolConfig } from "../tool-defs.js";
+import { DESIGN_APPLY_RESULT, toolConfig } from "../tool-defs.js";
 import { openComments } from "./comments.js";
 
 /** get_artifact inlines text files up to this size. */
@@ -135,7 +135,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () =>
         ok(
           "Created Design",
-          await createDesign(env, user, input, t.agentNow(), t.exec),
+          await createDesign(env, t.caller, input, t.agentNow(), t.exec),
         ),
       ),
   );
@@ -144,7 +144,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("design_inspect", sp),
     ({ id, version, includeComments, boardId, preview }) =>
       guard(async () => {
-        const snapshot = await inspectDesign(env, caller, id, version);
+        const snapshot = await inspectDesign(env, t.caller, id, version);
         if (preview && !boardId)
           throw new ApiError(
             "bad_request",
@@ -276,10 +276,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     ({ id, ...input }) =>
       guard(async () =>
         ok(
-          "Updated Design. Image uploads are checked for structure, not pixel decoding. Preview uploaded images to confirm they display.",
+          DESIGN_APPLY_RESULT,
           await commitDesign(
             env,
-            user,
+            t.caller,
             id,
             DesignApplySchema.parse(input),
             t.agentNow(),
@@ -295,7 +295,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () =>
         ok(
           "Undid Design change",
-          await commitDesign(env, user, id, input, t.agentNow(), t.exec),
+          await commitDesign(env, t.caller, id, input, t.agentNow(), t.exec),
         ),
       ),
   );
@@ -356,7 +356,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           "bad_request",
           `sinceVersion (${input.sinceVersion}) must be less than version (${v})`,
         );
-      const [version] = await listVersions(env, caller, input.id, v + 1);
+      const [version] = await listVersions(env, t.caller, input.id, v + 1);
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
       const file = version.files.find((f) => f.path === path);
@@ -383,7 +383,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
             env,
-            caller,
+            t.caller,
             input.id,
             input.sinceVersion + 1,
           );
@@ -522,7 +522,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const raw = await listVersions(
           env,
-          caller,
+          t.caller,
           input.id,
           input.cursor === undefined ? undefined : Number(input.cursor),
         );
@@ -556,7 +556,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const r = await restoreVersion(
           env,
-          user,
+          t.caller,
           input.id,
           input.version,
           t.agentNow(),
