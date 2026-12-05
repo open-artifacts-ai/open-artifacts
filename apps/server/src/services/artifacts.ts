@@ -116,6 +116,11 @@ import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, dropAuditOfPage, userActor } from "./audit.js";
 import {
+  maintenanceFailed,
+  maintenanceUnit,
+  maintenanceUnitLimit,
+} from "./maintenance-budget.js";
+import {
   chatAgentName,
   deliverUnanswered,
   isPageChatEnabled,
@@ -3212,17 +3217,23 @@ const canPurge = (b: PurgeBudget) => b.deletes > 0 && b.listed > 0;
  */
 export async function purgeDeleted(env: Env, now: number): Promise<number> {
   const cutoff = now - LIMITS.softDeleteDays * DAY;
+  const limit = maintenanceUnitLimit(7, PURGE_BATCH, 3);
+  if (!limit) return 0;
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
-  const { results } = await env.DB.prepare(
-    `select id, rowid as rid, purge_attempts as attempts,
+  const selection = await maintenanceUnit(env, 3, (e) =>
+    e.DB.prepare(
+      `select id, rowid as rid, purge_attempts as attempts,
        ${sealedRaw()} as sealed from artifacts
      where deleted_at is not null and deleted_at < ?
        and (purge_after is null or purge_after <= ?)
      order by purge_attempts, deleted_at limit ?`,
-  )
-    .bind(cutoff, now, PURGE_BATCH)
-    .all<{ id: string; rid: number; attempts: number; sealed: number }>();
+    )
+      .bind(cutoff, now, limit)
+      .all<{ id: string; rid: number; attempts: number; sealed: number }>(),
+  );
+  if (!selection.admitted) return 0;
+  const { results } = selection.value;
   const budget: PurgeBudget = {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
@@ -3230,21 +3241,27 @@ export async function purgeDeleted(env: Env, now: number): Promise<number> {
   let purged = 0;
   for (const { id, rid, attempts, sealed } of results) {
     if (!canPurge(budget)) break;
-    try {
-      if (await purgeOne(env, id, rid, !!sealed, cutoff, budget)) purged++;
-    } catch (e) {
-      // One bad artifact must not block the rest; it is retried after a backoff.
-      logError("purge_failed", e, { artifactId: id });
-      // Structured, for Workers Logs alerting: this one keeps failing.
-      if (attempts + 1 >= 3)
-        logWarn("purge_failing", undefined, { id, attempts: attempts + 1 });
-      await env.DB.prepare(
-        "update artifacts set purge_attempts = purge_attempts + 1, purge_after = ? where id = ?",
-      )
-        .bind(now + purgeBackoff(attempts + 1), id)
-        .run()
-        .catch(() => {});
-    }
+    const result = await maintenanceUnit(env, 7, async (unitEnv) => {
+      try {
+        return await purgeOne(unitEnv, id, rid, !!sealed, cutoff, budget);
+      } catch (e) {
+        maintenanceFailed();
+        // One bad artifact must not block the rest; it is retried after a backoff.
+        logError("purge_failed", e, { artifactId: id });
+        // Structured, for Workers Logs alerting: this one keeps failing.
+        if (attempts + 1 >= 3)
+          logWarn("purge_failing", undefined, { id, attempts: attempts + 1 });
+        await unitEnv.DB.prepare(
+          "update artifacts set purge_attempts = purge_attempts + 1, purge_after = ? where id = ?",
+        )
+          .bind(now + purgeBackoff(attempts + 1), id)
+          .run()
+          .catch(() => {});
+        return false;
+      }
+    });
+    if (!result.admitted) break;
+    if (result.value) purged++;
   }
   return purged;
 }

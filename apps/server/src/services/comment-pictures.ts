@@ -27,6 +27,7 @@ import { requireFreeStorage } from "../billing/caps.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
+import { maintenanceUnit } from "./maintenance-budget.js";
 import { readCappedRequest } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
@@ -664,6 +665,17 @@ export const deleteCommentPictures = (
 
 /** The daily sweep: reservations and uploads no comment used for an hour, and rows stuck under a "hold:" claim that long (and their bytes). */
 export async function sweepPictures(
+  env: Env,
+  now: number,
+  table: PictureTable = "comment_pictures",
+): Promise<number> {
+  const result = await maintenanceUnit(env, 4, (e) =>
+    sweepPicturesUnit(e, now, table),
+  );
+  return result.admitted ? result.value : 0;
+}
+
+async function sweepPicturesUnit(
   env: Env,
   now: number,
   table: PictureTable = "comment_pictures",

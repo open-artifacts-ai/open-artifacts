@@ -21,6 +21,7 @@ import { orgCan } from "../auth/policy.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import type { Env } from "../env.js";
+import { maintenanceUnit } from "./maintenance-budget.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { sha256Sink } from "../util/digest.js";
@@ -320,6 +321,11 @@ const SWEEP_BATCH = 500;
  * Returns the number of uploads deleted.
  */
 export async function sweepUploads(env: Env, now: number): Promise<number> {
+  const result = await maintenanceUnit(env, 5, (e) => sweepUploadsUnit(e, now));
+  return result.admitted ? result.value : 0;
+}
+
+async function sweepUploadsUnit(env: Env, now: number): Promise<number> {
   const cutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
   const db = env.DB;
   const { results } = await db

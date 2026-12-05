@@ -10,6 +10,7 @@ import {
 import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { maintenanceFailed } from "./maintenance-budget.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import {
@@ -697,6 +698,7 @@ export async function verifyGithubAppPermissions(
   env: Env,
   actor?: Member,
   now = Date.now(),
+  scheduledRefusals = false,
 ): Promise<GithubAppView> {
   if (!githubReadsConfigured(env)) {
     throw new ApiError(
@@ -755,16 +757,12 @@ export async function verifyGithubAppPermissions(
       }
       if (instRes.status === 404) {
         await instRes.body?.cancel().catch(() => {});
-        await env.DB.batch([
-          stmt(
-            env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
-          ).bind(row.installationId, now),
-          stmt(
-            env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
-          ).bind(row.installationId),
-        ]);
+        await refuseGithubInstallation(
+          env,
+          row.installationId,
+          now,
+          scheduledRefusals,
+        );
         continue;
       }
       if (!instRes.ok) {
@@ -787,16 +785,12 @@ export async function verifyGithubAppPermissions(
         instBody.suspended_at !== undefined
       ) {
         clearGithubAppCaches();
-        await env.DB.batch([
-          stmt(
-            env.DB,
-            "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
-          ).bind(row.installationId, now),
-          stmt(
-            env.DB,
-            "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
-          ).bind(row.installationId),
-        ]);
+        await refuseGithubInstallation(
+          env,
+          row.installationId,
+          now,
+          scheduledRefusals,
+        );
       }
     }
   }
@@ -844,6 +838,39 @@ export async function verifyGithubAppPermissions(
   return getGithubAppStatus(env);
 }
 
+/** Fixed environment-local refusal. Ordinary verification keeps its local batch. */
+export async function refuseGithubInstallation(
+  env: Env,
+  installationId: number,
+  at: number,
+  scheduled = false,
+): Promise<void> {
+  if (scheduled) {
+    if (!env.DIRECTORY_SYNC)
+      throw new Error(
+        "maintenance_unavailable: DIRECTORY_SYNC binding missing",
+      );
+    const report = await env.DIRECTORY_SYNC.get(
+      env.DIRECTORY_SYNC.idFromName("install"),
+    ).maintenance({ job: "github-installation-refusal", installationId, at });
+    if (report.boundary !== "github-installation-refusal" || !report.complete) {
+      maintenanceFailed();
+      throw new Error("github_refusal_maintenance_incomplete");
+    }
+    return;
+  }
+  await env.DB.batch([
+    stmt(
+      env.DB,
+      "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
+    ).bind(installationId, at),
+    stmt(
+      env.DB,
+      "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
+    ).bind(installationId),
+  ]);
+}
+
 /** Cron timer helper: no-op unless App credentials are configured; catches failures cleanly. */
 export async function checkGithubAppPermissions(
   env: Env,
@@ -851,8 +878,9 @@ export async function checkGithubAppPermissions(
 ): Promise<void> {
   if (!githubReadsConfigured(env)) return;
   try {
-    await verifyGithubAppPermissions(env, undefined, now);
+    await verifyGithubAppPermissions(env, undefined, now, true);
   } catch (e) {
+    maintenanceFailed();
     logWarn("github_app_cron_verify_failed", e);
   }
 }
