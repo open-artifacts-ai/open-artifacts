@@ -343,32 +343,24 @@ describe("link proposals (#1567)", () => {
     d.close();
   });
 
-  it("a stale session or a bad form token can't confirm", async () => {
+  it("a signed-in browser is enough (no fresh login); a bad form token can't confirm", async () => {
     const { userId, cookie, d, machineToken } = await withBus();
     const p = await proposed(
       await propose(machineToken, { action: "link", a: ns("sa"), b: ns("sb") }),
     );
-    // A sign-in older than ten minutes: the page asks to sign in again.
+    // A sign-in older than ten minutes still loads the page (#3933).
     const old = Date.now() - 11 * 60_000;
     const stale = await sessionAt(userId, old, old);
     const g = await get(p.secret, { cookie: stale });
-    expect(g.status).toBe(403);
-    expect(await g.text()).toContain("Log in again");
+    expect(g.status).toBe(200);
+    expect(await g.text()).toContain('name="csrf"');
     const csrf = await formCsrf(
       env,
       LINK_CONFIRM_SCOPE,
       userId,
       await sha256Hex(p.secret),
     );
-    expect(
-      (
-        await post(p.secret, { cookie: stale }, [
-          ["csrf", csrf],
-          ["decision", "confirm"],
-        ])
-      ).status,
-    ).toBe(403);
-    // A fresh session but no, a foreign or another link's form token.
+    // No, a foreign or another link's form token.
     expect(
       (await post(p.secret, { cookie }, [["decision", "confirm"]])).status,
     ).toBe(403);

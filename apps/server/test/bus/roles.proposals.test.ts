@@ -1361,7 +1361,7 @@ describe("role proposals: revoking the proposing credential (#1403)", () => {
   });
 });
 
-describe("role proposals: a fresh login, bound names (#1372 review)", () => {
+describe("role proposals: a signed-in browser is enough, no fresh login (#3933)", () => {
   async function pending() {
     const { who, d, pat } = await withBus();
     const n = ns("rp");
@@ -1377,15 +1377,9 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
     return { who, d, pat, n, alice, p };
   }
 
-  it("a login older than 10 minutes can neither load nor post the form; the page asks for a forced login", async () => {
+  it("a login older than 10 minutes loads and posts the form; no forced login is asked", async () => {
     const { who, d, p } = await pending();
-    const csrf = await forgedCsrf(who.userId, p.secret);
-    const next = encodeURIComponent(BASE);
-    for (const [provider, link] of [
-      ["access", `/auth/login?via=access&amp;reauth=1&amp;next=${next}`],
-      ["code", `/sign-in?next=${next}`],
-      ["google", `/auth/login/google?reauth=1&amp;next=${next}`],
-    ] as const) {
+    for (const provider of ["access", "code", "google"] as const) {
       const old = await sessionAt(
         who.userId,
         Date.now() - 11 * MIN,
@@ -1393,56 +1387,42 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
         Date.now() - 11 * MIN,
       );
       const g = await get(p.secret, { cookie: old }, envOf(provider));
-      expect(g.status, provider).toBe(403);
-      const body = await g.text();
-      expect(body, provider).not.toContain('name="csrf"');
-      expect(body, provider).toContain(link);
-      const r = await post(
-        p.secret,
-        { cookie: old },
-        [
-          ["csrf", csrf],
-          ["decision", "confirm"],
-        ],
-        envOf(provider),
-      );
-      expect(r.status, provider).toBe(403);
+      expect(g.status, provider).toBe(200);
+      expect(await g.text(), provider).toContain('name="csrf"');
     }
-    expect(await roles(who.userId)).toEqual([]);
-    expect((await proposals(who.userId))[0]?.status).toBe("pending");
-    d.close();
-  });
-
-  it("Google: a fresh session also needs a forced re-authentication marker (a completed reauth flow) under 10 minutes", async () => {
-    const { who, d, p } = await pending();
-    const now = Date.now();
-    const silent = await sessionAt(who.userId, now - MIN, "google");
-    expect((await get(p.secret, { cookie: silent })).status).toBe(403);
-    const stale = await sessionAt(
-      who.userId,
-      now - MIN,
-      "google",
-      now - 11 * MIN,
+    const csrf = await forgedCsrf(who.userId, p.secret);
+    const r = await post(
+      p.secret,
+      { cookie: who.cookie },
+      [
+        ["csrf", csrf],
+        ["decision", "confirm"],
+      ],
     );
-    expect((await get(p.secret, { cookie: stale })).status).toBe(403);
-    const forced = await sessionAt(who.userId, now - MIN, "google", now - MIN);
-    expect((await confirmInBrowser(forced, p.secret)).status).toBe(200);
+    expect(r.status).toBe(200);
     expect(await roles(who.userId)).toHaveLength(1);
     d.close();
   });
 
-  it("a login under 10 minutes old with its re-auth marker confirms (Access, an email code); without the marker it is refused", async () => {
+  it("Google: a silent session (no reauth marker) confirms too", async () => {
+    const { who, d, p } = await pending();
+    const silent = await sessionAt(who.userId, Date.now() - MIN, "google");
+    expect((await get(p.secret, { cookie: silent })).status).toBe(200);
+    expect((await confirmInBrowser(silent, p.secret)).status).toBe(200);
+    expect(await roles(who.userId)).toHaveLength(1);
+    d.close();
+  });
+
+  it("any signed-in session confirms, whatever its age or provider", async () => {
     for (const provider of ["access", "code"] as const) {
       const { who, d, p } = await pending();
-      const at = Date.now() - 9 * MIN;
-      const bare = await sessionAt(who.userId, at, provider);
+      const bare = await sessionAt(who.userId, Date.now() - 9 * MIN, provider);
       expect(
         (await get(p.secret, { cookie: bare }, envOf(provider))).status,
         provider,
-      ).toBe(403);
-      const fresh = await sessionAt(who.userId, at, provider, at);
+      ).toBe(200);
       expect(
-        (await confirmInBrowser(fresh, p.secret, "confirm", envOf(provider)))
+        (await confirmInBrowser(bare, p.secret, "confirm", envOf(provider)))
           .status,
         provider,
       ).toBe(200);
@@ -1530,8 +1510,9 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
         ["decision", "confirm"],
       ]);
       expect(r.status).toBe(409);
+      // #3933: a session rename never renames the role; it stays "boss".
       expect(
-        (await roles(who.userId)).find((x) => x.name === moved)?.agentId,
+        (await roles(who.userId)).find((x) => x.name === "boss")?.agentId,
       ).toBe(alice.id);
       d.close();
     }
@@ -1588,7 +1569,7 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
   });
 });
 
-describe("role proposals: the forced login marker, through the real login (#1372 re-review)", () => {
+describe("role proposals: signed in is enough, through the real login (#3933)", () => {
   afterEach(() => vi.restoreAllMocks());
 
   /** A member signed in through Access (fake IdP), with a pending proposal. */
@@ -1615,17 +1596,12 @@ describe("role proposals: the forced login marker, through the real login (#1372
     return { who, d: bus.d, p, cookie: set.split(";")[0] as string };
   }
 
-  it("a plain Access login (silent SSO, no reauth=1) is refused at confirm", async () => {
+  it("a plain Access login (silent SSO, no reauth=1) confirms too", async () => {
     const { who, d, p, cookie } = await viaAccess(false);
     const g = await get(p.secret, { cookie });
-    expect(g.status).toBe(403);
-    expect(await g.text()).toContain("reauth=1");
-    const r = await post(p.secret, { cookie }, [
-      ["csrf", await forgedCsrf(who.userId, p.secret)],
-      ["decision", "confirm"],
-    ]);
-    expect(r.status).toBe(403);
-    expect(await roles(who.userId)).toEqual([]);
+    expect(g.status).toBe(200);
+    expect((await confirmInBrowser(cookie, p.secret)).status).toBe(200);
+    expect(await roles(who.userId)).toHaveLength(1);
     d.close();
   });
 
@@ -1783,7 +1759,7 @@ describe("role proposals: the secret rides in the URL fragment (#1426)", () => {
     for (const u of b.urls) expect(u).not.toContain(p.secret);
   });
 
-  it("a decision posted with a stale or ended session gets a card the script keeps the secret for, not a page", async () => {
+  it("an ended session gets a card the script keeps the secret for; an old but valid session confirms", async () => {
     const { who, d, p } = await pending();
     const b = confirmBrowser(app, APP, BASE);
     const body = {
@@ -1791,23 +1767,21 @@ describe("role proposals: the secret rides in the URL fragment (#1426)", () => {
       csrf: await forgedCsrf(who.userId, p.secret),
       decision: "confirm",
     };
+    const out = await b.postJson(env, BASE, {}, body);
+    expect(out.status).toBe(401);
+    expect(out.headers.get("content-type")).toContain("application/json");
+    expect(((await out.json()) as { keep: boolean }).keep).toBe(true);
+    expect((await proposals(who.userId))[0]?.status).toBe("pending");
+    // An old but valid session is enough now (no fresh login).
     const old = await sessionAt(
       who.userId,
       Date.now() - 11 * MIN,
       "access",
       Date.now() - 11 * MIN,
     );
-    const stale = await b.postJson(env, BASE, { cookie: old }, body);
-    expect(stale.status).toBe(403);
-    expect(stale.headers.get("content-type")).toContain("application/json");
-    const j = (await stale.json()) as { html: string; keep: boolean };
-    expect(j.keep).toBe(true);
-    expect(j.html).toContain("Log in again");
-    expect(j.html).not.toContain(p.secret);
-    const out = await b.postJson(env, BASE, {}, body);
-    expect(out.status).toBe(401);
-    expect(((await out.json()) as { keep: boolean }).keep).toBe(true);
-    expect((await proposals(who.userId))[0]?.status).toBe("pending");
+    const ok = await b.postJson(env, BASE, { cookie: old }, body);
+    expect(ok.status).toBe(200);
+    expect(await roles(who.userId)).toHaveLength(1);
     d.close();
   });
 });

@@ -158,7 +158,7 @@ const FLAGS: Record<string, string[]> = {
   namespace: ["yes"],
   upgrade: ["allow-failed", "menubar", "no-menubar"],
   restore: [],
-  start: ["name", "app", "dir", "message"],
+  start: ["name", "role", "app", "dir", "message"],
   menubar: [],
 };
 
@@ -503,7 +503,13 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "start":
       return {
         cmd,
-        ...(values.name !== undefined ? { name: values.name } : {}),
+        // #3933: --name is the session name; --role names the role the session
+        // will hold (proposed for a one-tap browser confirm once linked).
+        ...(values.name !== undefined
+          ? { name: values.name }
+          : values.role !== undefined
+            ? { name: values.role }
+            : {}),
         ...(values.app !== undefined ? { app: values.app } : {}),
         ...(values.dir !== undefined ? { dir: values.dir } : {}),
         ...(values.message !== undefined ? { message: values.message } : {}),

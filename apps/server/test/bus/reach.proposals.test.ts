@@ -399,15 +399,11 @@ describe("reach proposals (#1346)", () => {
     expect(await refused(agent.ref, other.token)).toEqual({
       reason: "no_role",
     });
-    // #3389: a session holds at most one role, so a second role never stacks.
+    // #3933: a session holds at most one role; assigning a second frees the first.
     const hub = await hubOf(b.userId);
     const two = await open(b.userId, b.d, home);
     expect((await hub.putRole(home, "second", two.id)).ok).toBe(true);
-    expect(await hub.putRole(home, "third", two.id)).toEqual({
-      ok: false,
-      reason: "holds_role",
-      currentRole: "second",
-    });
+    expect((await hub.putRole(home, "third", two.id)).ok).toBe(true);
     expect(await grants(b.userId)).toEqual([]);
     b.d.close();
     od.close();
@@ -495,7 +491,7 @@ describe("reach proposals (#1346)", () => {
     o.d.close();
   });
 
-  it("a stale session, a missing, foreign or other-link form token and a cross-site post can't confirm", async () => {
+  it("a signed-in browser is enough (no fresh login); a missing, foreign or other-link form token and a cross-site post can't confirm", async () => {
     const b = await withBus();
     const { agent } = await holder(b);
     const p = await proposed(
@@ -507,22 +503,14 @@ describe("reach proposals (#1346)", () => {
     const old = Date.now() - 11 * 60_000;
     const stale = await sessionAt(b.userId, old, old);
     const g = await get(p.secret, { cookie: stale });
-    expect(g.status).toBe(403);
-    expect(await g.text()).toContain("Log in again");
+    expect(g.status).toBe(200);
+    expect(await g.text()).toContain('name="csrf"');
     const csrf = await formCsrf(
       env,
       REACH_CONFIRM_SCOPE,
       b.userId,
       await sha256Hex(p.secret),
     );
-    expect(
-      (
-        await post(p.secret, { cookie: stale }, [
-          ["csrf", csrf],
-          ["decision", "confirm"],
-        ])
-      ).status,
-    ).toBe(403);
     expect(
       (await post(p.secret, { cookie: b.cookie }, [["decision", "confirm"]]))
         .status,
