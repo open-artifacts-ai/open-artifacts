@@ -1,3 +1,4 @@
+import type { SignInMethodProvider } from "./hosted/auth.js";
 import type { IdentityProvider, NoticeId } from "./hosted/core.js";
 
 const A = "/api/v1/artifacts";
@@ -12,6 +13,11 @@ const seg = (s: string): string => {
 export const R = {
   /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. */
   me: "/api/v1/me",
+  /** GET -> SignInMethods (#3087 slice 7): the caller's linked identities plus "email" when eligible. Any signed-in user, guests included. */
+  meSignInMethods: "/api/v1/me/sign-in-methods",
+  /** DELETE -> SignInMethodRemoved (`{ signedOut }`) (#3087 slice 7): removes one linked identity for the caller (409 conflict `{ reason: "last_method" }` if no other way in remains; 404 for unknown/unlinked provider or non-interactive token). Audited auth.method_removed. */
+  meSignInMethod: (provider: SignInMethodProvider) =>
+    `/api/v1/me/sign-in-methods/${seg(provider)}`,
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
@@ -565,7 +571,9 @@ export const R = {
    * admin target needs the owner (403 owner_only). 404 unknown; 409
    * member_active (not removed, the owner, or the owner's address); 409
    * member_owns_artifacts (details MemberOwnsArtifactsDetails: transfer
-   * them first). Idempotent: an erased row is 204 again, audited once
+   * them first); 409 erase_in_progress (a bounded batch of their Memory was
+   * purged and more is left: call again until 204; restore is refused
+   * meanwhile). Idempotent: an erased row is 204 again, audited once
    * (user.erased). Erased rows leave GET R.members?status=removed.
    */
   memberErase: (id: string) => `/api/v1/members/${seg(id)}/erase`,

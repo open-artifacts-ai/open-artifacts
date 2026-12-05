@@ -38,6 +38,7 @@ import {
   RUNTIME_TAG,
   WORKER_MJS,
 } from "./assets-stub.js";
+import { insertFolder } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -316,6 +317,29 @@ describe("content host serving", () => {
     expect((await call(`${prefix}__view`)).status).toBe(200);
     await softDelete(env, owner.member, id);
     expect((await call(`${prefix}__view`)).status).toBe(404);
+  });
+
+  it("a sealed page is never served unsigned, even with a stray public visibility (#1499)", async () => {
+    const id = await pubSite({ visibility: "public" });
+    const p = `${publicPrefix(id, 1)}__view`;
+    expect((await call(p)).status).toBe(200);
+    // Inconsistent data: no writer makes a sealed page public.
+    const folder = await insertFolder({
+      spaceId: owner.member.id,
+      createdBy: owner.member.id,
+      kind: "sealed",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ?1 where id = ?2")
+      .bind(folder, id)
+      .run();
+    expect((await call(p)).status).toBe(404);
+    expect((await call(`${publicPrefix(id, 1)}style.css`)).status).toBe(404);
+    // The owner's content URL is signed and expiring, never the public prefix.
+    const r = ContentUrlSchema.parse(
+      await (await api(app, R.contentUrl(id), owner.cookie)).json(),
+    );
+    expect(r.expiresAt).not.toBeNull();
+    expect(r.url).not.toContain("/p/");
   });
 
   it("/p/ works only while public and not deleted", async () => {

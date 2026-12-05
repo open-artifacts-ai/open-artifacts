@@ -11,17 +11,7 @@ import {
   type Visibility,
   VisibilitySchema,
 } from "@oa/shared";
-import {
-  and,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  or,
-  type SQL,
-  sql,
-} from "drizzle-orm";
+import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -34,10 +24,24 @@ import {
   spaces,
   users,
 } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
+import {
+  accessQuery,
+  inheritedCommentAccessSql,
+  levelSql,
+  listFilterSql,
+  notSealedPageSql,
+  notSealedRaw,
+  notSealedSql,
+  publicServableRaw,
+  publicServableSql,
+  sealedOkRaw,
+  sealedOkSql,
+  sealedRaw,
+  sealedSql,
+} from "../page-reads/index.js";
 import {
   type CanCtx,
   can,
@@ -47,15 +51,32 @@ import {
   decide,
   editorsOnlyRefusal,
   isTeamRole,
+  liftsPlanCap,
   orgCan,
   type PolicyAction,
   planRefuses,
-  SHARING_ACTIONS,
+  sealedRefuses,
   TEAM_ROLES,
 } from "./policy.js";
 
+/** Re-exported from src/page-reads/ for existing importers of authz. */
 /** Roles that see `team` artifacts (defined in policy.ts). */
-export { TEAM_ROLES };
+export {
+  accessQuery,
+  inheritedCommentAccessSql,
+  levelSql,
+  listFilterSql,
+  notSealedPageSql,
+  notSealedRaw,
+  notSealedSql,
+  publicServableRaw,
+  publicServableSql,
+  sealedOkRaw,
+  sealedOkSql,
+  sealedRaw,
+  sealedSql,
+  TEAM_ROLES,
+};
 
 export type Caller =
   | {
@@ -171,7 +192,7 @@ export function interactiveSession(c: Context<AppEnv>): boolean {
   );
 }
 
-const callerEmail = (u: Member) => normalizeEmail(u.email);
+export const callerEmail = (u: Member) => normalizeEmail(u.email);
 
 /**
  * Spec §6.5 rev 2 as P3's decision table (policy.ts `decide`), fed by one
@@ -199,11 +220,16 @@ export async function accessLevel(
   return loadAccess(env, c, artifactId, opts);
 }
 
-type Access = {
+export type Access = {
   level: AccessLevel;
   artifact: ArtifactRow;
   personal: boolean;
+  /** The merged grant word (page row and folder rows, highest by rank). */
   shareRole: ShareRole | null;
+  /** Any grant path's word is `commenter` (what a capped guest comments through). */
+  commenterPath: boolean;
+  /** The page's folder is sealed (memory): see CanCtx.sealed. */
+  sealed: boolean;
   spaceRank: number;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
@@ -229,39 +255,9 @@ async function loadAccess(
   return accessOf(c, await accessQuery(env, c, artifactId), opts);
 }
 
-/** The one statement that reads an artifact, its space, the caller's share and space rank. */
-function accessQuery(env: Env, c: Caller, artifactId: string) {
-  const db = getDb(env);
-  const user = c.kind === "user" ? c.user : null;
-  const email = user ? callerEmail(user) : null;
-  return db
-    .select({
-      a: artifacts,
-      shareRole: shareRoleSql(),
-      kind: spaces.kind,
-      publicLinks: spaces.publicLinks,
-      // Effective rank includes the space's all-members grant when eligible.
-      spaceRank: user
-        ? sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c)} else 0 end`
-        : sql<number>`0`,
-    })
-    .from(artifacts)
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(
-      shares,
-      and(
-        eq(shares.artifactId, artifacts.id),
-        // No email → never matches a share.
-        email ? eq(shares.email, email) : sql`0`,
-      ),
-    )
-    .where(eq(artifacts.id, artifactId))
-    .limit(1);
-}
+export type AccessRows = Awaited<ReturnType<typeof accessQuery>>;
 
-type AccessRows = Awaited<ReturnType<typeof accessQuery>>;
-
-function accessOf(
+export function accessOf(
   c: Caller,
   rows: AccessRows,
   opts: { allowDeleted?: boolean },
@@ -274,16 +270,39 @@ function accessOf(
     allMembersRole: null, // Already included in spaceRank.
     role: RANK_ROLE[row.spaceRank] ?? null,
   };
-  const level = rowLevel(c, row.a, row.shareRole, space, opts);
+  // Memory is its owner's alone. A share row, a folder row, a visibility or a
+  // role on a sealed page is inconsistent data (the writers refuse them): it
+  // fails closed, so no non-owner reaches it by any path (#1499).
+  const level = sealedForNonOwner(c, row.a, !!row.sealed, space.kind)
+    ? null
+    : rowLevel(c, row.a, row.shareRole, space, opts);
   return level
     ? {
         level,
         artifact: row.a,
         personal: space.kind !== "shared",
         shareRole: row.shareRole,
+        commenterPath: row.commenterPath === 1,
+        sealed: !!row.sealed,
         spaceRank: row.spaceRank,
       }
     : null;
+}
+
+/** A sealed page read by anyone but its personal owner: no access at all. */
+function sealedForNonOwner(
+  c: Caller,
+  a: ArtifactRow,
+  sealed: boolean,
+  spaceKind: string | null,
+): boolean {
+  if (!sealed) return false;
+  return !(
+    c.kind === "user" &&
+    !!c.user.id &&
+    spaceKind !== "shared" &&
+    a.spaceId === c.user.id
+  );
 }
 
 /**
@@ -321,7 +340,7 @@ export type SpaceInput = {
   role: SpaceRole | null;
 };
 
-const RANK_ROLE: Record<number, SpaceRole> = {
+export const RANK_ROLE: Record<number, SpaceRole> = {
   1: "viewer",
   2: "editor",
   3: "manager",
@@ -381,7 +400,7 @@ const everyRankSql = (userId: string) =>
  */
 function spaceRankSql(
   userId: string,
-  spaceId: SQL = sql`${artifacts.spaceId}`,
+  spaceId: SQL = sql`artifacts.space_id`,
 ): SQL<number> {
   return sql<number>`max(
     coalesce((select max(${rankSql(sql`sm.role`)}) from ${spaceMembers} sm
@@ -397,50 +416,12 @@ function spaceRankSql(
  */
 export function roleRankSql(
   c: Caller,
-  spaceId: SQL = sql`${artifacts.spaceId}`,
+  spaceId: SQL = sql`artifacts.space_id`,
 ): SQL<number> {
   if (c.kind !== "user" || !c.user.id) return sql<number>`0`;
   return isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
     ? sql<number>`max(${spaceRankSql(c.user.id, spaceId)}, ${rankSql(sql`${spaces.allMembersRole}`)})`
     : spaceRankSql(c.user.id, spaceId);
-}
-
-/**
- * The caller's level per row, as a CASE over `artifacts`, `spaces` (joined on
- * space_id) and `shares` (the caller's share, joined): decide() in SQL, so a
- * list or search reads its levels in the same statement. Null = no access.
- * `CASE x WHEN` evaluates the correlated role once per row.
- */
-export function levelSql(
-  c: Caller,
-  opts: { allowDeleted?: boolean } = {},
-): SQL<AccessLevel | null> {
-  const user = c.kind === "user" && c.user.id ? c.user : null;
-  const capped = capOfCaller(c) != null;
-  const member = user !== null && isTeamRole(user.role);
-  // The cap lowers every level to viewer (decide).
-  const lv = (l: AccessLevel) => sql.raw(`'${capped ? "viewer" : l}'`);
-  const shared = sql`${spaces.kind} = 'shared'`;
-  const role = roleRankSql(c);
-  const share = sql`(case ${shares.role} when 'editor' then 2 when 'viewer' then 1 else 0 end)`;
-  // No space role: a share, then team (uncapped members), then a public link.
-  const rest = sql`case ${share} when 2 then ${lv("editor")} when 1 then ${lv("viewer")} else case
-    ${member && !capsReads(capOfCaller(c)) ? sql`when ${artifacts.visibility} = 'team' then 'viewer'` : sql``}
-    when ${artifacts.visibility} = 'public' then 'viewer'
-    end end`;
-  // Trash: the personal owner, or a shared space's manager; never capped.
-  const trash =
-    opts.allowDeleted && user && !capped
-      ? sql`case when ${shared} then (case when ${role} = 3 then 'manager' end)
-          when ${artifacts.spaceId} = ${user.id} then 'owner' end`
-      : sql`null`;
-  return sql<AccessLevel | null>`(case
-    when ${artifacts.deletedAt} is not null then ${trash}
-    when ${shared} then (case ${role} when 3 then ${lv("manager")} when 2 then ${lv("editor")}
-      when 1 then (case when ${share} = 2 then ${lv("editor")} else ${lv("viewer")} end)
-      else ${rest} end)
-    ${user ? sql`when ${artifacts.spaceId} = ${user.id} then ${lv("owner")}` : sql``}
-    else ${rest} end)`;
 }
 
 /** Comment access independent of a direct share. The policy applies caller caps separately. */
@@ -480,6 +461,23 @@ export function designWriteGuard(env: Env, user: Member, id: string) {
     )
     .toSQL();
   return { sql: ` and exists (${q.sql})`, params: q.params };
+}
+
+/**
+ * A sealed folder's page is never team or public (memory, #1218): 403
+ * sealed_folder for any visibility but private, for a publish that carries
+ * visibility and for the settings PATCH. The caller already holds access (the
+ * `authorize` that produced `r` passed), so the refusal names its reason.
+ */
+export function refuseSealedVisibility(
+  r: Pick<Access, "sealed">,
+  visibility: string | undefined,
+): void {
+  if (r.sealed && visibility !== undefined && visibility !== "private")
+    throw new ApiError(
+      "sealed_folder",
+      "This page is in a sealed folder and stays private",
+    );
 }
 
 /** The levels that may read an artifact's share list (GET R.shares). */
@@ -548,6 +546,32 @@ export function canCtx(
 }
 
 /**
+ * The CanCtx for a caller and the Access that `authorize()` or `accessLevel()`
+ * returned: the merged grant (`shareRole`, `commenterPath`) and
+ * `inheritedCommentAccess` from the row, so every `comments.write` check reads
+ * the same inputs (How access resolves, rule 6). Every ad-hoc ctx builder
+ * calls this instead of spreading fields by hand.
+ */
+export function accessCtx(
+  c: Caller,
+  r: Access,
+  plan?: EffectivePlan | null,
+): CanCtx {
+  return {
+    ...canCtx(c, r.artifact, plan),
+    personal: r.personal,
+    shareRole: r.shareRole,
+    commenterPath: r.commenterPath,
+    sealed: r.sealed,
+    inheritedCommentAccess: inheritedCommentAccess(
+      c,
+      r.artifact.visibility,
+      r.spaceRank,
+    ),
+  };
+}
+
+/**
  * The refusal when only the plan lock stops `action`: 403 plan_required or
  * plan_read_only (a clear code, not 404: the caller can see the artifact).
  */
@@ -590,12 +614,28 @@ export function dataWriteRefusal(
  */
 export const sharingCaller = (c: Caller, action: PolicyAction): Caller =>
   c.kind === "user" &&
-  c.cap === "plan" &&
-  SHARING_ACTIONS.has(action) &&
-  // A suspension is not a payment state: only a removal passes under it.
-  (action === "unshare" || !suspendedMember(c.user))
+  liftsPlanCap(c.cap ?? null, suspendedMember(c.user), action)
     ? { ...c, cap: null }
     : c;
+
+/**
+ * The ctx `authorize()` checks `can()` with, from the caller it normalized
+ * (`sharingCaller`) and the Access it loaded. `extra` only adds the thumbnail
+ * floor: who the caller is and who may write data always come from the row.
+ */
+export function actionCtx(
+  c: Caller,
+  r: Access,
+  extra?: { firstThumbnail?: boolean },
+): CanCtx {
+  const base = canCtx(c, r.artifact);
+  return {
+    ...accessCtx(c, r),
+    ...extra,
+    anonymous: base.anonymous,
+    dataWriters: base.dataWriters,
+  };
+}
 
 /**
  * The artifact and the caller's level if they may take `action`; otherwise
@@ -613,7 +653,7 @@ export async function authorize(
     /** The policy gate's floor for viewer thumbnails (never widens anything else). */
     ctx?: { firstThumbnail?: boolean };
   } = {},
-): Promise<{ level: AccessLevel; artifact: ArtifactRow }> {
+): Promise<Access> {
   // Sharing is free on every plan: the billing plan cap never lowers the
   // level for it (guest and restricted caps still do).
   const c = sharingCaller(who, action);
@@ -623,23 +663,30 @@ export async function authorize(
     prefetched.getStore()?.set(accessKey(c, artifactId, opts), r);
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
-  const base = canCtx(c, r.artifact);
-  // opts.ctx only adds the thumbnail floor: who the caller is and who may
-  // write data always come from the row.
-  const ctx: CanCtx = {
-    ...base,
-    personal: r.personal,
-    shareRole: r.shareRole,
-    inheritedCommentAccess: inheritedCommentAccess(
-      c,
-      r.artifact.visibility,
-      r.spaceRank,
-    ),
-    ...opts.ctx,
-    anonymous: base.anonymous,
-    dataWriters: base.dataWriters,
-  };
+  assertAction(c, r, action, opts.ctx);
+  return r;
+}
+
+/**
+ * The refusal half of `authorize`, for a caller that read the Access itself
+ * (in the same snapshot as other reads): 404 unless `r.level` takes `action`.
+ * `c` is the caller `sharingCaller` returned.
+ */
+export function assertAction(
+  c: Caller,
+  r: Access,
+  action: PolicyAction,
+  extra?: { firstThumbnail?: boolean },
+): void {
+  const ctx = actionCtx(c, r, extra);
   if (!can(r.level, action, ctx)) {
+    // A sealed folder's refusal names its reason: the caller already holds
+    // access to the page (rule 11).
+    if (sealedRefuses(r.level, action, ctx))
+      throw new ApiError(
+        "sealed_folder",
+        "This page is in a sealed folder and cannot be shared, moved or copied out",
+      );
     const e =
       planRefusal(c, r.level, action, ctx) ??
       (action === "data.write"
@@ -647,7 +694,6 @@ export async function authorize(
         : null);
     throw e ?? new ApiError("not_found", "Not found");
   }
-  return r;
 }
 
 /**
@@ -689,76 +735,6 @@ export async function requireAccess(
  * Deleted rows are excluded, unless `includeDeleted`, and then only the
  * caller's own personal ones.
  */
-export function listFilterSql(
-  c: Caller,
-  scope: ListQuery["scope"],
-  includeDeleted = false,
-  spaceId?: string,
-): SQL {
-  if (c.kind !== "user") return sql`0`;
-  const { user } = c;
-  const capped = capOfCaller(c) != null;
-  const email = callerEmail(user);
-  // owner_id too: a personal space's artifacts are its owner's (create,
-  // transfer and member removal move both). The unary + keeps SQLite off
-  // artifacts_space_live_idx, so mine walks the ordered
-  // owner_updated_live_idx and a page stops at its limit with no sort.
-  const mine = and(
-    eq(artifacts.ownerId, user.id),
-    sql`+${artifacts.spaceId} = ${user.id}`,
-  ) as SQL;
-  const sharedWithMe = email
-    ? and(ne(artifacts.spaceId, user.id), sharedIds(email))
-    : undefined;
-  // Capped callers see team artifacts only through a share or a space role
-  // (decide()).
-  const team =
-    TEAM_ROLES.includes(user.role) && !capsReads(capOfCaller(c))
-      ? inArray(artifacts.visibility, ["team", "public"])
-      : undefined;
-  // Two branches, so each plans on artifacts_space_live_idx.
-  const inSpaces = [
-    sql`${artifacts.spaceId} in (select sm.space_id from ${spaceMembers} sm
-      join ${spaces} sp on sp.id = sm.space_id and sp.kind = 'shared'
-      where sm.user_id = ${user.id})`,
-    // Every shared space, when the caller has an Every-space mapping or the
-    // space has an allMembersRole: one walk over spaces.
-    sql`${artifacts.spaceId} in (select sp.id from ${spaces} sp where sp.kind = 'shared'
-      and (${TEAM_ROLES.includes(user.role) && !capsReads(capOfCaller(c)) ? sql`sp.all_members_role is not null or ` : sql``}${everyRankSql(user.id)} > 0))`,
-  ];
-  const parts =
-    scope === "mine"
-      ? [mine]
-      : scope === "shared"
-        ? [sharedWithMe]
-        : scope === "team"
-          ? [team]
-          : scope === "spaces"
-            ? inSpaces
-            : [mine, sharedWithMe, team, ...inSpaces];
-  const present = parts.filter((p): p is SQL => p !== undefined);
-  if (!present.length) return sql`0`;
-  // `deleted_at is null` inside every branch: only then does SQLite plan each
-  // branch on its partial index (MULTI-INDEX OR) rather than walking all live
-  // rows; there are no non-partial owner/visibility indexes (#248).
-  const branches = present.map((p) => and(isNull(artifacts.deletedAt), p));
-  // Trash is for callers who can undelete: never capped ones. Personal only:
-  // owner_id puts it on the trash index (a personal space's artifacts are
-  // its owner's); a shared space's trash waits for its own index.
-  if (includeDeleted && !capped)
-    branches.push(
-      and(
-        isNotNull(artifacts.deletedAt),
-        mine,
-        ...(present.includes(mine) ? [] : [or(...present)]),
-      ),
-    );
-  const filter = or(...branches) ?? sql`0`;
-  return spaceId === undefined
-    ? filter
-    : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
-}
-
 /**
  * A list or search narrowed to `spaceId`, in one statement: 400
  * space_personal for another user's personal space (the caller's own is
@@ -861,14 +837,6 @@ export async function publishTarget(
   if (!orgCan(c.user, "space.publish", { spaceRole: role, cap }))
     throw forbidden();
   return { id: spaceId, kind: "shared", publicLinks: row.publicLinks === 1 };
-}
-
-/**
- * `artifacts.id IN (SELECT artifact_id FROM shares WHERE email = ?)`: evaluated
- * once (uncorrelated) via shares_email_idx, not probed per artifact row.
- */
-function sharedIds(email: string): SQL {
-  return sql`${artifacts.id} in (select ${shares.artifactId} from ${shares} where ${shares.email} = ${email})`;
 }
 
 /** Days an unused invite lives by role: the owner never lapses (null), an admin 7, anyone else 30. */

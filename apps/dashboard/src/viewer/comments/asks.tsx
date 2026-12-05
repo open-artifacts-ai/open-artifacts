@@ -64,8 +64,6 @@ const MUTED = "text-muted-foreground";
 
 /** What the composer sends beyond the text. */
 export type Extras = {
-  personAsk?: import("@oa/shared").PersonAsk;
-  recordDecision?: true;
   mentions: KeyRef[];
   /** The people @mentioned, by user id. */
   people?: string[];
@@ -76,8 +74,6 @@ export type Extras = {
 };
 
 export const extrasBody = (x: Extras) => ({
-  ...(x.personAsk ? { personAsk: x.personAsk } : {}),
-  ...(x.recordDecision ? { recordDecision: true as const } : {}),
   ...(x.mentions.length ? { mentions: x.mentions } : {}),
   ...(x.people?.length ? { people: x.people } : {}),
   ...(x.sharePeople ? { sharePeople: x.sharePeople } : {}),

@@ -10,7 +10,8 @@ import type { Context } from "hono";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, requestCaller } from "../http/middleware.js";
+import { listensFor } from "../page-reads/index.js";
 import {
   addListens,
   agentRequestsOn,
@@ -18,7 +19,6 @@ import {
   allowChallenge,
   askHistory,
   listHeld,
-  listListens,
   notNow,
   phonePushOn,
   removeListen,
@@ -108,8 +108,8 @@ export function mountAgentRequests(app: AppType): void {
 
   // #2577 S2: the "listens to" list.
   app.get(R.agentListens, async (c) => {
-    const user = member(c);
-    return c.json(await listListens(c.env, user.id));
+    member(c);
+    return c.json(await listensFor(c.env, requestCaller(c)));
   });
   app.post(R.agentListens, async (c) => {
     const user = member(c);
@@ -121,9 +121,11 @@ export function mountAgentRequests(app: AppType): void {
     return c.json(await askHistory(c.env, user.id));
   });
   app.patch(`${R.agentListens}/:id`, async (c) => {
-    const user = member(c);
+    member(c);
     const body = await jsonBody(c, ListenShortenBodySchema);
-    return c.json(await shortenListen(c.env, user.id, idOf(c), body.until));
+    return c.json(
+      await shortenListen(c.env, requestCaller(c), idOf(c), body.until),
+    );
   });
   app.delete(`${R.agentListens}/:id`, async (c) => {
     const user = member(c);

@@ -36,7 +36,7 @@ export function mountSites(app: AppType): void {
     const host = siteHost(c.req.param("host") ?? "");
     if (host === null) throw notFound();
     const body = await jsonBody(c, SitePutSchema);
-    const site = await upsertSite(c.env, user.id, host, body, Date.now());
+    const site = await upsertSite(c.env, user, host, body, Date.now());
     await audit(
       c.env,
       "site.upsert",

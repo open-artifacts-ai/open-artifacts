@@ -2068,6 +2068,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
   },
+  // #3087 slice 7 / #3774: the caller's own sign-in methods; removing one requires a fresh sign-in, so the matrix's session stops at reauth_required past the auth guard (writes nothing).
+  "DELETE /api/v1/me/sign-in-methods/:provider": {
+    real: {
+      req: () => ({ path: "/api/v1/me/sign-in-methods/unknown" }),
+      allow: code("reauth_required"),
+    },
+  },
   // #2512 S4: mutes. A body that names nothing is a 400 past the guard; an unmute of nothing is 204.
   "POST /api/v1/me/inbox/mutes": {
     refuse: invalid(),
@@ -3015,6 +3022,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],
+  ["GET /api/v1/me/sign-in-methods", U, [200]],
+  ["DELETE /api/v1/me/sign-in-methods/:provider", U],
   ["GET /api/v1/me/inbox", U, [200]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],

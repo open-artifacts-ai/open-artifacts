@@ -52,7 +52,6 @@ import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
   CompactComments,
-  HtmlCommentButton,
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
@@ -61,7 +60,6 @@ import {
   CommentsColumn,
   CommentsDialog,
   SelectionBar,
-  usePhone,
   useSurface,
 } from "./comments/surfaces";
 import {
@@ -385,7 +383,6 @@ function Viewer({
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
-  const phone = usePhone();
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
@@ -399,16 +396,13 @@ function Viewer({
     pinned: explicitVersion,
     authed,
     readOnly,
-    pinFormat:
-      pinFmt === "html" || pinFmt === "image" || pinFmt === "pdf"
-        ? pinFmt
-        : null,
+    pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
     locateElement,
     openSurface: () => openSurface.current(),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
-    besideOk: (pinFmt === "html" && !phone) || surface !== "dialog",
+    besideOk: surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
@@ -419,11 +413,8 @@ function Viewer({
   // in view (#1657).
   // #2019: so is a pin being placed on a phone: the flag stays in view while the box is typed in.
   const pinCard =
-    cmt.threads.find(
-      (t) =>
-        t.id === cmt.active &&
-        (t.anchor.kind === "pin" || t.anchor.kind === "element"),
-    )?.id ?? (cmt.draft && "pin" in cmt.draft ? "new-pin" : null);
+    cmt.threads.find((t) => t.id === cmt.active && t.anchor.kind === "pin")
+      ?.id ?? (cmt.draft && "pin" in cmt.draft ? "new-pin" : null);
   // #1783: a pin with replies needs the half height to show one.
   const pinReplies =
     (cmt.threads.find((t) => t.id === pinCard)?.comments.length ?? 0) > 1;
@@ -896,17 +887,6 @@ function Viewer({
       onCommentPositions: (p, ghost) => cmtRef.current.onPositions(p, ghost),
       onCommentOpen: (id) => cmtRef.current.onOpen(id),
       onCommentPin: (p, at) => cmtRef.current.onPin(p, at),
-      onCommentPinMode: () => {
-        const c = cmtRef.current;
-        if (
-          c.enabled &&
-          c.canComment &&
-          c.pinFormat === "html" &&
-          !c.draft &&
-          c.mode === "select"
-        )
-          c.setMode("pin");
-      },
       onCommentEscape: () => cmtRef.current.onEscape(),
       onCommentSelection: (has) => cmtRef.current.onSelection(has),
       onCommentAway: () => cmtRef.current.onAway(),
@@ -1349,13 +1329,6 @@ function Viewer({
                 referrerPolicy="no-referrer"
                 allow="clipboard-write"
               />
-              {commentsOn &&
-                cmt.canComment &&
-                cmt.pinFormat === "html" &&
-                cmt.mode === "select" &&
-                !cmt.hasSelection &&
-                !cmt.draft &&
-                !dialogOpen && <HtmlCommentButton />}
               {commentsOn && <PinBeside frame={el} />}
               <AskSlots
                 frame={el}

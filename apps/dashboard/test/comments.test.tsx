@@ -951,7 +951,7 @@ describe("comments: actions", () => {
     expect(within(c).getAllByText("Whole page").length).toBeGreaterThan(0);
   });
 
-  it("#2118: the person composer shows Record and Comment on the same row before focus", async () => {
+  it("#2118: the composer card shows its hint and Comment button before focus, without Record as a decision or HTML Pin controls", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     expect(
@@ -959,10 +959,63 @@ describe("comments: actions", () => {
     ).toBeInTheDocument();
     const btn = within(c).getByRole("button", { name: "Comment" });
     expect(btn).toBeDisabled();
-    expect(c.querySelector("[data-send-hint]")).toBeNull();
-    expect(btn.parentElement).toContainElement(
-      within(c).getByRole("checkbox", { name: "Record as a decision" }),
+    expect(c.querySelector("[data-send-hint]")?.textContent).toMatch(
+      /(⌘|Ctrl) Enter to send/,
     );
+    expect(
+      within(c).queryByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeNull();
+    expect(within(c).queryByRole("button", { name: "Pin" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Comment on an element" }),
+    ).toBeNull();
+  });
+
+  it("renders a legacy element-anchored thread safely in the sidebar without a pin badge", async () => {
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: "t-legacy-el",
+              anchor: {
+                kind: "element",
+                version: 1,
+                path: "#pricing > h2:nth-of-type(1)",
+                label: "heading: Pricing",
+                x: 0.5,
+                y: 0.5,
+              },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-11-05T12:00:00Z",
+              comments: [
+                {
+                  id: "c-legacy-el",
+                  body: "Legacy pinned feedback",
+                  author: { kind: "user", id: "u1", name: "Ada", me: true },
+                  createdAt: "2026-11-05T12:00:00Z",
+                  editedAt: null,
+                  typed: true,
+                  can: { edit: true, delete: true },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    expect(
+      await within(c).findByText("Legacy pinned feedback"),
+    ).toBeInTheDocument();
+    expect(within(c).getByText("heading: Pricing")).toBeInTheDocument();
+    expect(c.querySelector("[data-pin-number]")).toBeNull();
   });
 
   it("#2118: Ctrl+Enter sends the note", async () => {
@@ -1385,8 +1438,8 @@ describe("comments: actions", () => {
     const names = [...row.querySelectorAll("button")].map((b) => b.textContent);
     expect(names.slice(-2)).toEqual(["Cancel", "Comment"]);
     expect(
-      within(row).getByRole("checkbox", { name: "Record as a decision" }),
-    ).toBeInTheDocument();
+      within(row).queryByRole("checkbox", { name: "Record as a decision" }),
+    ).toBeNull();
     expect(screen.getByRole("button", { name: "Comment" }).className).toContain(
       "--oa-accent",
     );

@@ -128,11 +128,17 @@ export function devConfig(): Record<string, unknown> {
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
-    // The spaces suite (playwright.spaces.config.ts): a direct-sign-in install
-    // (only those report features in Me) with hosted features on.
-    ...(process.env.OA_E2E_FEATURES
-      ? { FEATURES: process.env.OA_E2E_FEATURES, AUTH_PROVIDERS: "email" }
-      : {}),
+    // Page chat is off by default on an install; the chat specs need it (#3910).
+    // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
+    // for a direct-sign-in install with hosted features on.
+    FEATURES: [
+      typeof cfg.vars?.FEATURES === "string" ? cfg.vars.FEATURES : "",
+      process.env.OA_E2E_FEATURES ?? "",
+      "page_chat",
+    ]
+      .filter(Boolean)
+      .join(","),
+    ...(process.env.OA_E2E_FEATURES ? { AUTH_PROVIDERS: "email" } : {}),
     ACCESS_CLIENT_SECRET: secret(),
     // Random per run. globalSetup puts it in the env first, so a spec can mint
     // a signed link the way the server does (share-optout.spec.ts).

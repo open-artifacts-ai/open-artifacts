@@ -26,6 +26,8 @@ const COPY: Partial<Record<ErrorCode, string>> = {
   unsupported_format: `This type of file can't be opened yet. Upload ${KINDS}.`,
   binary_entry:
     "This file isn't text, so it can't open as a web page, Markdown or code. Check that its file extension matches what it is.",
+  erase_in_progress:
+    "Erasing this account isn't finished yet. Erase again to continue.",
   reauth_required:
     "For your security, log in with Google again to manage the directory.",
 };

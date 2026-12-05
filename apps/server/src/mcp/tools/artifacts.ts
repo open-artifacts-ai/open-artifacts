@@ -246,15 +246,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         };
         if (!includeComments) return result("Design properties", properties);
         const { artifact } = await authorize(env, caller, id, "comments.read");
-        const comments =
+        const opened =
           artifact.comments === 1
-            ? await listComments(
-                env,
-                id,
-                "open",
-                (await openComments(t, id, "comments.read")).viewer,
-              )
-            : { threads: [], truncated: false };
+            ? await openComments(t, id, "comments.read")
+            : null;
+        const comments = opened
+          ? await listComments(env, opened.proof, "open", opened.viewer)
+          : { threads: [], truncated: false };
         return result("Design properties and open comments", {
           ...properties,
           comments: comments.threads.filter(

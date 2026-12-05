@@ -55,6 +55,12 @@ export const SHAPE = {
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
+  folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
+  folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
+  share_rows: 10_000, // email rows on folders
+  revoke_outbox: 100, // drained after each write; a few left by a lost drain
+  confirm_effects: 50, // swept 10 minutes after a preview
+  confirm_effect_members: 50,
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -854,6 +860,107 @@ export const RULES: Record<string, Rule> = {
         done: 0,
         suggested_by_page: c.rand() < 0.1 ? 1 : 0,
         created_at: Date.now() - c.int(7 * 86_400_000),
+      };
+    },
+  },
+  // #1499: folders come in chains of 4 (depth 1 to 4), each chain in one
+  // personal space. Ids are derived from i so folder_paths and share_rows
+  // can name them without a lookup.
+  folders: {
+    rows: (c) => c.count("folders"),
+    row(i, c) {
+      const u = c.users[Math.floor(i / 4) % c.users.length];
+      if (!u) return null;
+      const depth = (i % 4) + 1;
+      const at = c.time();
+      return {
+        id: `fld-${i}`,
+        space_id: u.id,
+        parent_id: depth > 1 ? `fld-${i - 1}` : null,
+        name: `folder ${i}`,
+        kind: "normal",
+        depth,
+        created_by: u.id,
+        created_at: at,
+        updated_at: at,
+        deleted_at: c.rand() < 0.05 ? at : null,
+        deleted_via: null,
+      };
+    },
+  },
+  folder_paths: {
+    rows: (c) => c.count("folder_paths"),
+    row(i, c) {
+      const f = Math.floor(i / 4);
+      const k = i % 4;
+      if (f >= c.count("folders") || k > f % 4) return null;
+      return {
+        folder_id: `fld-${f}`,
+        ancestor_id: `fld-${f - k}`,
+        distance: k,
+      };
+    },
+  },
+  share_rows: {
+    rows: (c) => c.count("share_rows"),
+    row(i, c) {
+      const u = c.users[(i * 48271) % c.users.length];
+      if (!u || i >= c.count("folders")) return null;
+      const f = c.users[Math.floor(i / 4) % c.users.length];
+      return {
+        id: `shr-${i}`,
+        resource_kind: "folder",
+        resource_id: `fld-${i}`,
+        grantee_kind: "email",
+        grantee_id: u.email.toLowerCase(),
+        role: ["viewer", "commenter", "editor"][i % 3],
+        created_by: f ? f.id : u.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effects: {
+    rows: (c) => c.count("confirm_effects"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        principal: u.id,
+        resource_kind: "artifact",
+        resource_id: `art-${i}`,
+        before: "{}",
+        after: '{"view":true}',
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effect_members: {
+    rows: (c) => c.count("confirm_effect_members"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        class_key: "class:member",
+        user_id: u.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #1499: a few undrained entries, as after a lost drain.
+  revoke_outbox: {
+    rows: (c) => c.count("revoke_outbox"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: `rvk-${i}`,
+        kind: "user",
+        target_id: u.id,
+        reason: "folder_unshare",
+        created_at: c.time(),
+        attempts: 0,
       };
     },
   },

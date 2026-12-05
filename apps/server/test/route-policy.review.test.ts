@@ -189,15 +189,12 @@ describe("L5, L6, L7", () => {
     ).toBe("space_forbidden");
   });
   it("L6: isPubliclyServable", () => {
-    expect(isPubliclyServable({ visibility: "public", deleted: false })).toBe(
-      true,
-    );
-    expect(isPubliclyServable({ visibility: "public", deleted: true })).toBe(
-      false,
-    );
-    expect(isPubliclyServable({ visibility: "team", deleted: false })).toBe(
-      false,
-    );
+    const a = { visibility: "public", deleted: false, sealed: false };
+    expect(isPubliclyServable(a)).toBe(true);
+    expect(isPubliclyServable({ ...a, deleted: true })).toBe(false);
+    expect(isPubliclyServable({ ...a, visibility: "team" })).toBe(false);
+    // A sealed page is never public, whatever a stray row says (#1499).
+    expect(isPubliclyServable({ ...a, sealed: true })).toBe(false);
     // A space's public-links toggle is not an input: it only refuses new
     // public links (see list.spaces.test.ts for the toggle end to end).
   });

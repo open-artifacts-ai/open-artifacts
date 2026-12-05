@@ -9,7 +9,6 @@ import {
   verifyQuote,
   visibleText,
 } from "../src/services/comment-anchor.js";
-import { findElement } from "../src/services/comment-element.js";
 import { checkAnchor } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
@@ -24,26 +23,6 @@ const sha256Hex = async (s: string) =>
   ).join("");
 
 const text = async (html: string) => normalizeText(await visibleText(html));
-
-describe("element lookup", () => {
-  it("keeps a nearby heading if the pinned heading itself disappears", () => {
-    expect(
-      findElement("<h1>Report</h1><h2>Revenue</h2>", { heading: "Revenue" }, 1)
-        ?.heading,
-    ).toBe("Report");
-  });
-  it("uses the innermost matching element and stores plain text derived from its heading", () => {
-    const html = "<h2>One <b>&lt; two</b></h2><p hidden>secret</p>";
-    expect(findElement(html, { text: "< two" }, 3)).toMatchObject({
-      kind: "element",
-      version: 3,
-      path: "html > body:nth-of-type(1) > h2:nth-of-type(1) > b:nth-of-type(1)",
-      label: "b: two",
-      heading: "One two",
-    });
-    expect(findElement(html, { text: "secret" }, 3)).toBeUndefined();
-  });
-});
 
 describe("visible text", () => {
   it("skips script, style, template, noscript and title; decodes entities", async () => {
@@ -194,47 +173,23 @@ describe("verifyQuote and checkAnchor", () => {
     currentVersion: 1,
   });
 
-  it("accepts a bounded HTML click anchor on the requested version only", async () => {
-    const anchor = {
-      kind: "element",
-      path: "#section > p:nth-of-type(2)",
-      label: "Paragraph",
-      heading: "Overview",
-      x: 0,
-      y: 1,
-    };
-    expect(await checkAnchor(env, art(id, "html"), anchor)).toEqual({
-      version: 1,
-      anchor: { ...anchor, version: 1 },
-    });
-    for (const fields of [
-      { path: "div, body" },
-      { path: "div[attr]" },
-      { path: "x".repeat(257) },
-      { label: "x".repeat(161) },
-      { label: "<b>text</b>" },
-      { heading: "bad\u202eheading" },
-      { x: -0.1 },
-      { y: 1.1 },
-      { version: 0 },
-      { extra: "field" },
-    ]) {
-      await expect(
-        checkAnchor(env, art(id, "html"), { ...anchor, ...fields }),
-      ).rejects.toMatchObject({ code: "invalid_anchor" });
-    }
-    await expect(
-      checkAnchor(env, art(mdId, "markdown"), anchor),
-    ).rejects.toMatchObject({ code: "invalid_anchor" });
-    await expect(
-      checkAnchor(env, art(id, "html"), { ...anchor, version: 99 }),
-    ).rejects.toMatchObject({ code: "anchor_not_in_version" });
+  it("rejects element anchors when creating new comments", async () => {
     await expect(
       checkAnchor(env, art(id, "html"), {
         kind: "element",
-        text: "hidden words",
+        path: "#section > p:nth-of-type(2)",
+        label: "Paragraph",
+        heading: "Overview",
+        x: 0,
+        y: 1,
       }),
-    ).rejects.toMatchObject({ code: "anchor_not_in_version" });
+    ).rejects.toMatchObject({ code: "invalid_anchor" });
+    await expect(
+      checkAnchor(env, art(id, "html"), {
+        kind: "element",
+        text: "Hello",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_anchor" });
   });
 
   it("keeps the context of a quote in the version; one only in a script is accepted with the given context", async () => {

@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { sql } from "drizzle-orm";
 import {
+  type AnySQLiteColumn,
   check,
   foreignKey,
   index,
@@ -99,6 +100,12 @@ export const users = sqliteTable(
      * with no name. Never cleared: an erased row is never restored.
      */
     erasedAt: integer("erased_at"),
+    /**
+     * When an erase of this removed person began (ms; null = none under way,
+     * #1499). Set before the purge; restore and revive refuse while set, and
+     * the erase retry resumes from it.
+     */
+    eraseClaimedAt: integer("erase_claimed_at"),
     /**
      * 0 after the person turned off comment emails (#1467), in the dashboard
      * or by the unsubscribe link in one. New rows default to on.
@@ -410,6 +417,10 @@ export const artifacts = sqliteTable(
     /** Not retried by the purge cron before this time (ms); null = due. */
     archived: integer("archived").notNull().default(0),
     purgeAfter: integer("purge_after"),
+    /** #1499: the folder this page sits in; null is the top of its space. */
+    folderId: text("folder_id").references((): AnySQLiteColumn => folders.id),
+    /** #1499: the folder whose trashing took this page; null otherwise. */
+    deletedVia: text("deleted_via"),
   },
   (t) => [
     // Partial indexes only (#248): every index entry is a billed D1 row write,
@@ -439,6 +450,16 @@ export const artifacts = sqliteTable(
       "artifacts_allow_anon_check",
       sql`${t.allowAnonymousWrites} in (0, 1)`,
     ),
+    // #1499: a folder's live pages, and the rows a folder trash took.
+    index("artifacts_folder_live")
+      .on(t.folderId, t.spaceId)
+      .where(sql`${t.folderId} is not null and ${t.deletedAt} is null`),
+    index("artifacts_deleted_via")
+      .on(t.deletedVia)
+      .where(sql`${t.deletedVia} is not null`),
+    index("artifacts_folder_trashed")
+      .on(t.folderId)
+      .where(sql`${t.folderId} is not null and ${t.deletedAt} is not null`),
     check("artifacts_thumbnail_check", sql`${t.hasThumbnail} in (0, 1)`),
     check(
       "artifacts_capabilities_json_check",
@@ -919,6 +940,11 @@ export const chatMessages = sqliteTable(
     inReplyTo: text("in_reply_to"),
     done: integer("done").notNull().default(0),
     suggestedByPage: integer("suggested_by_page").notNull().default(0),
+    // #3822: what became of the chat notice, and when it was delivered, and when the page's
+    // agent read it.
+    noticeOutcome: text("notice_outcome"),
+    deliveredAt: integer("delivered_at"),
+    readAt: integer("read_at"),
     createdAt: integer("created_at").notNull(),
   },
   (t) => [
@@ -1433,6 +1459,132 @@ export const chatPictures = sqliteTable(
   ],
 );
 
+/** #1499: a folder inside one space. See migration NNNN_folders and the share-row contract. */
+export const folders = sqliteTable(
+  "folders",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id),
+    parentId: text("parent_id").references((): AnySQLiteColumn => folders.id),
+    name: text("name").notNull(),
+    /** 'sealed' is set only by server code (memory, #1218). */
+    kind: text("kind").notNull().default("normal"),
+    /** 1 for a top folder, at most 20. */
+    depth: integer("depth").notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    deletedAt: integer("deleted_at"),
+    /** The folder whose trashing took this one. */
+    deletedVia: text("deleted_via"),
+  },
+  (t) => [
+    // Live sibling names, ASCII case-insensitive; coalesce because NULLs are
+    // distinct in a unique index.
+    uniqueIndex("folders_sibling_name_live")
+      .on(
+        t.spaceId,
+        sql`coalesce(${t.parentId}, '')`,
+        sql`${t.name} collate nocase`,
+      )
+      .where(sql`${t.deletedAt} is null`),
+    // One top-level sealed folder (the Memory root, #1218) per space.
+    uniqueIndex("folders_sealed_root")
+      .on(t.spaceId)
+      .where(
+        sql`${t.kind} = 'sealed' and ${t.parentId} is null and ${t.deletedAt} is null`,
+      ),
+    index("folders_parent_live")
+      .on(t.parentId)
+      .where(sql`${t.parentId} is not null and ${t.deletedAt} is null`),
+    index("folders_space_deleted")
+      .on(t.spaceId, t.deletedAt)
+      .where(sql`${t.deletedAt} is not null`),
+    index("folders_deleted_via")
+      .on(t.deletedVia)
+      .where(sql`${t.deletedVia} is not null`),
+    // Every sealed folder's id, for the list filter's "not in (sealed folders)".
+    index("folders_sealed").on(t.id).where(sql`${t.kind} = 'sealed'`),
+    index("folders_trashed_at")
+      .on(t.deletedAt)
+      .where(sql`${t.deletedAt} is not null`),
+    index("folders_parent_trashed")
+      .on(t.parentId)
+      .where(sql`${t.parentId} is not null and ${t.deletedAt} is not null`),
+    check("folders_kind_check", inList("kind", ["normal", "sealed"])),
+    check("folders_depth_check", sql`${t.depth} between 1 and 20`),
+  ],
+);
+
+/** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
+export const folderPaths = sqliteTable(
+  "folder_paths",
+  {
+    folderId: text("folder_id").notNull(),
+    ancestorId: text("ancestor_id").notNull(),
+    distance: integer("distance").notNull(),
+  },
+  (t) => [
+    // The migration declares this table WITHOUT ROWID, which Drizzle cannot express.
+    primaryKey({ columns: [t.folderId, t.ancestorId] }),
+    index("folder_paths_ancestor").on(t.ancestorId, t.folderId),
+  ],
+);
+
+/**
+ * #1499: one grant of one role on one resource to one grantee (the share-row
+ * contract). grantee_id is BINARY in the migration (the default collation, so
+ * Drizzle needs no annotation): writers bind the canonical value.
+ */
+export const shareRows = sqliteTable(
+  "share_rows",
+  {
+    id: text("id").primaryKey(),
+    resourceKind: text("resource_kind").notNull(),
+    /** No FK: purge deletes rows in code. */
+    resourceId: text("resource_id").notNull(),
+    granteeKind: text("grantee_kind").notNull(),
+    granteeId: text("grantee_id").notNull(),
+    role: text("role").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("share_rows_key").on(
+      t.resourceKind,
+      t.resourceId,
+      t.granteeKind,
+      t.granteeId,
+    ),
+    index("share_rows_grantee").on(
+      t.granteeKind,
+      t.granteeId,
+      t.resourceKind,
+      t.resourceId,
+    ),
+    check(
+      "share_rows_resource_kind_check",
+      inList("resource_kind", ["artifact", "folder"]),
+    ),
+    check(
+      "share_rows_grantee_kind_check",
+      inList("grantee_kind", ["email", "group", "remote"]),
+    ),
+    check(
+      "share_rows_role_check",
+      inList("role", ["viewer", "commenter", "editor"]),
+    ),
+    check(
+      "share_rows_email_canonical_check",
+      sql`${t.granteeKind} <> 'email' or ${t.granteeId} = lower(trim(${t.granteeId}))`,
+    ),
+  ],
+);
+
 /**
  * Connected GitHub repositories (#2619 Step 1). Managed exclusively by org
  * owners/admins. `suspendedAt` marks installations or repos suspended/removed
@@ -1648,5 +1800,70 @@ export const githubReadCache = sqliteTable(
   (t) => [
     index("github_read_cache_repo_idx").on(t.repo),
     index("github_read_cache_expires_idx").on(t.expiresAt),
+  ],
+);
+
+/**
+ * #1499: who and what to close after a write that shrinks access. The write
+ * inserts these rows in its own batch, before it mutates anything; a drainer
+ * closes them and deletes only the ones it closed.
+ */
+export const revokeOutbox = sqliteTable(
+  "revoke_outbox",
+  {
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    targetId: text("target_id").notNull(),
+    reason: text("reason").notNull(),
+    createdAt: integer("created_at").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [
+    index("revoke_outbox_created").on(t.createdAt),
+    check("revoke_outbox_kind_check", inList("kind", ["user", "artifact"])),
+  ],
+);
+
+/**
+ * #1499: the effect a widening write's preview computed, stored under its
+ * token id; the commit compares its recomputed effect with these rows. See
+ * migration NNNN_folders for the principal and resource_id forms.
+ */
+export const confirmEffects = sqliteTable(
+  "confirm_effects",
+  {
+    tokenId: text("token_id").notNull(),
+    principal: text("principal").notNull(),
+    resourceKind: text("resource_kind").notNull(),
+    resourceId: text("resource_id").notNull(),
+    before: text("before").notNull(),
+    after: text("after").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    // The migration declares this table WITHOUT ROWID, which Drizzle cannot express.
+    primaryKey({
+      columns: [t.tokenId, t.principal, t.resourceKind, t.resourceId],
+    }),
+    index("confirm_effects_created").on(t.createdAt),
+    check(
+      "confirm_effects_kind_check",
+      inList("resource_kind", ["artifact", "folder", "account", "delivery"]),
+    ),
+  ],
+);
+
+/** #1499: the people in each class principal of a stored effect. */
+export const confirmEffectMembers = sqliteTable(
+  "confirm_effect_members",
+  {
+    tokenId: text("token_id").notNull(),
+    classKey: text("class_key").notNull(),
+    userId: text("user_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tokenId, t.classKey, t.userId] }),
+    index("confirm_effect_members_created").on(t.createdAt),
   ],
 );

@@ -51,6 +51,7 @@ import {
   isOrgAdmin,
   orgCan,
 } from "../auth/policy.js";
+import { notSealedSql } from "../auth/sealed.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
 import { billingActive, directoryPlanError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
@@ -286,7 +287,7 @@ const viewCols = (c: Caller) => ({
         and not exists (select 1 from org_group_mappings ogm join directory_members dm
           on dm.group_id = ogm.group_id and dm.user_id = sm.user_id))
       + ${EVERY_MEMBER_COUNT} else 1 end`,
-  artifactCount: sql<number>`(select count(*) from artifacts a where a.space_id = ${spaces.id} and a.deleted_at is null)`,
+  artifactCount: sql<number>`(select count(*) from artifacts a where a.space_id = ${spaces.id} and a.deleted_at is null and ${sql.raw(notSealedSql("a"))})`,
   smm: sql<string | null>`(select value from settings where key = ${SMM_KEY})`,
 });
 type ViewRow = {
@@ -1906,7 +1907,8 @@ const isLive = async (env: Env, id: string): Promise<boolean> =>
  * the compare-and-set move (#484: the space and visibility it was checked
  * against, and the target's public-links value it read, else 409) and its
  * artifact.move row. A public artifact moved into a space with public links
- * off becomes team in the same write. Then the artifact's sockets close
+ * off becomes team in the same write. A page in a folder is refused (409
+ * in_folder; the write itself requires folder_id null). Then the artifact's sockets close
  * (anonymous data and events included): the source space's members and any
  * public viewers may have lost it. owner_id and updated_at are kept.
  */
@@ -1930,8 +1932,9 @@ export async function moveArtifact(
   const own = a.spaceId === user.id ? 1 : 0;
   const out = await env.DB.batch([
     env.DB.prepare(
-      `update artifacts set space_id = ?, visibility = ?
+      `update artifacts set space_id = ?, visibility = ?, folder_id = null, deleted_via = null
         where id = ? and deleted_at is null and space_id is ? and visibility = ?
+          and folder_id is null
           and exists (select 1 from spaces where id = ? and kind = 'shared'
             and deleted_at is null and public_links = ?)
           and ${target.sql} >= 2
@@ -1958,8 +1961,23 @@ export async function moveArtifact(
       when: { sql: "changes() > 0", args: [] },
     }),
   ]);
-  if (!out[0]?.meta.changes)
-    throw (await isLive(env, id)) ? conflict() : notFound();
+  if (!out[0]?.meta.changes) {
+    // #1499: a page in a folder leaves it only through the folder move (the
+    // destination's sharing authority and a confirmation), so the write is
+    // gated on folder_id is null and this route refuses it.
+    const now = await stmt(
+      env.DB,
+      "select folder_id as f from artifacts where id = ? and deleted_at is null",
+    )
+      .bind(id)
+      .first<{ f: string | null }>();
+    if (now?.f)
+      throw new ApiError(
+        "in_folder",
+        "This page is in a folder. Move it out of the folder first.",
+      );
+    throw now ? conflict() : notFound();
+  }
   await closeRuntimeSockets(env, [id], "artifact moved", ctx);
   await inBackground(ctx, deliverSharedMentions(env, id, null));
   return getSummary(env, who, id);
@@ -1996,7 +2014,7 @@ export async function transferArtifact(
   const out = await env.DB.batch([
     stmt(
       env.DB,
-      `update artifacts set owner_id = ?1, space_id = ?1
+      `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
     ).bind(toUserId, id, user.id),
@@ -2036,11 +2054,13 @@ export async function transferArtifact(
 // artifacts_space_live_idx) and trash (on artifacts_owner_deleted_idx; a
 // personal space's artifacts are its owner's).
 // #2632: an untouched seeded Welcome is not theirs to transfer (erase takes it along).
+// #1499: a sealed folder's pages (memory) never pass to a successor or a shared
+// space, so the counts, the page and the update all leave them out.
 const DEPARTED_COUNTS = `select
-    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")}) as live,
-    (select count(*) from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")}) as deleted`;
-const DEPARTED_PAGE = `select a.id, a.visibility from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")}
-  union all select a.id, a.visibility from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")}
+    (select count(*) from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}) as live,
+    (select count(*) from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}) as deleted`;
+const DEPARTED_PAGE = `select a.id, a.visibility from artifacts a where a.space_id = ?1 and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}
+  union all select a.id, a.visibility from artifacts a where a.owner_id = ?1 and a.deleted_at is not null and a.space_id = ?1 and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")}
   limit ?2`;
 type Counts = { live: number; deleted: number };
 
@@ -2179,11 +2199,12 @@ export async function transferPersonal(
   // write.
   const move = stmt(
     env.DB,
-    `update artifacts set space_id = ?3, owner_id = ?4,
+    `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2
         and exists (select 1 from spaces where id = ?3 and deleted_at is null
           and (kind = 'personal' or public_links = ?5))
+        and ${notSealedSql()}
         and (?6 = 0 or ${SUCCESSOR(4)})
         and exists (select 1 from users where id = ?2
           and (status <> 'active' or role = 'guest')

@@ -207,6 +207,17 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
      */
     comments: CommentsSettingSchema.optional(),
     /**
+     * #3828: the page's own chat switch (owner only, like comments). Absent: a
+     * new page follows its comments setting; turning comments off keeps chat as
+     * it was. true gives the page a chat with its agent even with comments off.
+     */
+    chat: z
+      .boolean()
+      .optional()
+      .describe(
+        "Chat with the page's agent on or off, separate from comments. If never set, chat is on while comments are on, and turning comments off leaves chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
+      ),
+    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403
@@ -671,6 +682,30 @@ export const ShareSchema = z.object({
   memberId: z.string().nullable().optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
+
+/**
+ * #1499: one grant a page inherits from a live folder above it: one entry per
+ * (address, source folder) row, never merged with a direct share or another
+ * folder's row. Read-only: the share panel's role selector and Remove act on
+ * direct rows (GET R.shares) only. `from` names the source folder only when
+ * the viewer can open that folder (rule 10); otherwise it is absent and the
+ * panel says "Inherited access" and nothing about where it comes from.
+ */
+export const InheritedShareSchema = z.object({
+  email: z.string().email(),
+  role: ShareRoleSchema,
+  createdAt: z.string(),
+  from: z.object({ id: z.string(), name: z.string() }).optional(),
+});
+export type InheritedShare = z.infer<typeof InheritedShareSchema>;
+
+/** GET R.shares?inherited=1: every inherited path, a page of them at a time. */
+export const InheritedSharesSchema = z.object({
+  inherited: z.array(InheritedShareSchema),
+  /** Pass as ?cursor= for the next page; null on the last. */
+  nextCursor: z.string().nullable(),
+});
+export type InheritedShares = z.infer<typeof InheritedSharesSchema>;
 
 /**
  * One way an address can log in here (#2520).

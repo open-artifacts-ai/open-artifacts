@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { withCap, withPlan } from "../auth/authz.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
+import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isGuestRole } from "../auth/policy.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
@@ -14,7 +15,7 @@ import {
   planOfRaw,
 } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
-import { shares, users } from "../db/schema.js";
+import { users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -358,13 +359,15 @@ export async function upsertOnLogin(
     return row ? toMember(row) : null;
   }
 
-  const shared = await db
-    .select({ a: shares.artifactId })
-    .from(shares)
-    .where(eq(shares.email, e))
-    .limit(1);
-  if (shared.length === 0 || (await outsiderLoginOff(env, null, e)))
-    return null;
+  // A grant of either kind lets the address in: a page share (any page, as
+  // before #1499), or an email row on a live folder.
+  const held = await stmt(
+    env.DB,
+    `select ${holdsLiveGrantRaw("?1", { trashedPages: true })} as h`,
+  )
+    .bind(e)
+    .first<{ h: number }>();
+  if (!held?.h || (await outsiderLoginOff(env, null, e))) return null;
   // Concurrent first logins race on the unique email: the loser just refreshes.
   return toMember(await upsert(env, e, name, "guest", false, auditQ));
 }

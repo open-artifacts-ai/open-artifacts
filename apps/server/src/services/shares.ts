@@ -17,6 +17,7 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { authConfig, type SignInProvider } from "../auth/config.js";
+import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isCommenterRole } from "../auth/policy.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { requireTeamPlan } from "../billing/plan.js";
@@ -45,6 +46,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
+import { inheritedShares, listInheritedShares } from "../page-reads/index.js";
 import { closeRuntimeSockets, revokeUserLive } from "../runtime/revoke.js";
 import { audit, userActor } from "./audit.js";
 import { apiFormat } from "./doc-format.js";
@@ -94,12 +96,15 @@ const ownerOnly = (
   action: "share" | "unshare" = "share",
 ) => authorize(env, callerOf(user), id, action).then((r) => r.artifact);
 
+export { inheritedShares, listInheritedShares };
+
 export async function listShares(
   env: Env,
   user: Member,
   id: string,
 ): Promise<Share[]> {
   await ownerOnly(env, user, id);
+  // page-read-ok: after-authorize after ownerOnly (authorize share); lists the page's own rows
   const rows = await getDb(env)
     .select({
       email: shares.email,
@@ -131,7 +136,7 @@ export async function listShares(
       },
       cfg,
     ) !== null;
-  return Promise.all(
+  const directShares = await Promise.all(
     rows.map(async (r) => ({
       ...toShare(r),
       ...((await isGuest(r.email, r.orgRole)) ? { guest: true } : {}),
@@ -149,6 +154,7 @@ export async function listShares(
           : null,
     })),
   );
+  return directShares;
 }
 
 /**
@@ -178,6 +184,7 @@ const shareAudit = (
     },
   );
 
+// page-read-ok: writer putShare's no-change test on the page's own row, after authorize(share)
 const SAME_SHARE = `SELECT email, ${SHARE_ROLE_CASE} AS role, created_at AS createdAt FROM shares WHERE artifact_id = ? AND email = ? AND role = ? AND can_comment = ?`;
 const OPTED_OUT =
   "select 1 as x from email_optouts where address_hash in (?1, ?2)";
@@ -188,7 +195,7 @@ const IS_USER = "select 1 as x from users where email = ? limit 1";
 // Only a lapsed guest (removed by the last-share cleanup): an admin or
 // directory removal clears guest_lapsed and stays removed (P3 T6).
 const REACTIVATE_GUEST =
-  "update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2 where email = ?1 and role = 'guest' and status = 'removed' and guest_lapsed = 1";
+  "update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2 where email = ?1 and role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null";
 
 /**
  * user.status for a guest lapsing (last share gone) or coming back (a new
@@ -248,6 +255,7 @@ export async function putShare(
   // The audit row rides in the same batch, written only when the upsert
   // changed a row (a share refused at the cap, or a re-share at the same
   // role, writes none).
+  // page-read-ok: writer writes the page's own share row after authorize(share)
   const [, res] = await env.DB.batch<{
     email: string;
     role: string;
@@ -690,8 +698,7 @@ export async function deleteShare(
 // putShare or space grant. A guest who holds a space role (the API or
 // directory sync added them) keeps their account when their last share goes
 // (review item 18).
-const UNSHARED_GUEST =
-  "email = ?1 AND role = 'guest' AND invited_at IS NULL AND NOT EXISTS (SELECT 1 FROM shares WHERE email = ?1) AND NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm.user_id = users.id)";
+const UNSHARED_GUEST = `email = ?1 AND role = 'guest' AND invited_at IS NULL AND NOT ${holdsLiveGrantRaw("?1", { trashedPages: true })} AND NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm.user_id = users.id)`;
 const GUEST_ID = "select id from users where email = ? and role = 'guest'";
 const DEACTIVATE_GUEST = `UPDATE users SET status = 'removed', guest_lapsed = 1, status_changed_at = ?2,
    session_epoch = session_epoch + 1

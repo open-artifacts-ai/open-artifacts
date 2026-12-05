@@ -8,6 +8,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
@@ -22,7 +23,7 @@ import {
 } from "../src/services/comments.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor } from "./helpers.js";
 
 // #2511: withdraw, replace (on this page and across pages) and edit.
 
@@ -77,6 +78,7 @@ const view = (w: CommentWho, u: U): CommentViewer => ({
   short: null,
   moderator: true,
   agent: w.kind === "user" && w.typed !== true ? (w.agent ?? null) : undefined,
+  caller: requestCallerFor(callerOf(u.member)),
 });
 const OPTS = [
   { id: "a", label: "A" },
@@ -620,7 +622,7 @@ describe("Axe's checks (#2623)", () => {
         E,
         art(b),
         bot,
-        { ...view(bot, owner), caller: capped },
+        { ...view(bot, owner), caller: requestCallerFor(capped) },
         {
           anchor: { kind: "note" },
           body: "new",
@@ -645,8 +647,9 @@ describe("Axe's checks (#2623)", () => {
     const th = ((await list.json()) as { threads: Thread[] }).threads.find(
       (x) => x.id === old.t.id,
     );
-    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy?.title).toBeUndefined();
-    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy?.artifactId).toBe(b);
+    // ...and none of the new page's ids either (#3891): only that it was withdrawn.
+    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy).toBeUndefined();
+    expect(th?.comments[0]?.ask?.withdrawn?.at).toBeTruthy();
   });
 
   it("a token with no agent identity falls back to the DO's author rule for edit_comment", async () => {
@@ -734,7 +737,7 @@ describe("Axe's checks (#2623)", () => {
         E,
         art(b),
         bot,
-        { ...view(bot, owner), caller: capped },
+        { ...view(bot, owner), caller: requestCallerFor(capped) },
         {
           anchor: { kind: "note" },
           body: "new",
