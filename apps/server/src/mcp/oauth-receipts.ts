@@ -5059,7 +5059,7 @@ export async function recoverSettledOAuthWriter(env: Env) {
           !canonicalId(root.clientGeneration) ||
           typeof root.clientId !== "string" ||
           !root.clientId ||
-          (root.userId !== undefined &&
+          (root.userId != null &&
             (!canonicalId(root.userId) || !canonicalId(root.userGeneration))) ||
           !Number.isSafeInteger(root.count) ||
           root.count < 0 ||
@@ -5175,12 +5175,18 @@ export async function recoverSettledOAuthWriter(env: Env) {
                   effect.target.clientId !== root.clientId) ||
                 (effect.target.userId !== undefined &&
                   effect.target.userId !== root.userId) ||
+                (root.grantId !== undefined &&
+                  effect.target.grantId !== undefined &&
+                  effect.target.grantId !== root.grantId) ||
                 (root.kind === "client-register" &&
                   (effect.target.kind !== "client-put" || p.count !== 1))
               )
                 throw unavailable();
               if (
                 effect.phase !== "definite" ||
+                effect.outcome?.v !== 1 ||
+                effect.outcome?.owner !== root.owner ||
+                effect.outcome?.effectId !== key ||
                 effect.outcome?.method !== "settled" ||
                 effect.outcome?.authoritative !== "applied"
               )
