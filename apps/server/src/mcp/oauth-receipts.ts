@@ -5490,7 +5490,18 @@ async function releaseRetirementConsumer(
     if (
       c.v !== 1 ||
       !canonicalId(c.generation) ||
-      !["open", "closing", "retired"].includes(c.phase)
+      !["open", "closing", "retired"].includes(c.phase) ||
+      (c.producer !== undefined && !canonicalId(c.producer)) ||
+      (c.producerKind !== undefined &&
+        (c.producer === undefined || c.producerKind !== "writer")) ||
+      (c.phase === "closing"
+        ? !canonicalId(c.closer) ||
+          !["replacement", "retirement", "sdk-recovery"].includes(
+            c.closingPurpose,
+          )
+        : c.closer !== undefined || c.closingPurpose !== undefined) ||
+      (c.phase === "retired" &&
+        (c.legacyAllowed !== false || c.producer !== undefined))
     )
       throw unavailable();
     if (
