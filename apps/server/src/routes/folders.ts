@@ -22,6 +22,7 @@ import {
 import {
   deleteFolderShare,
   isFoldersEnabled,
+  listFolderInheritedShares,
   listFolderShares,
   makeFolder,
   moveFolder,
@@ -151,6 +152,16 @@ export function mountFolders(app: AppType): void {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
+    if (c.req.query("inherited") === "1") {
+      return c.json(
+        await listFolderInheritedShares(
+          c.env,
+          user,
+          idParam(c),
+          c.req.query("cursor") || undefined,
+        ),
+      );
+    }
     return c.json(await listFolderShares(c.env, user, idParam(c)));
   });
 

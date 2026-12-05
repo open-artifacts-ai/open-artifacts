@@ -13,6 +13,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import {
+  moveArtifactFolder,
+  moveFolder,
+  widenBounds,
+} from "../src/page-reads/index.js";
 import { requestDrainer } from "../src/runtime/revoke-outbox.js";
 import {
   createSealedFolder,
@@ -21,6 +26,7 @@ import {
 } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
+import { callWorker, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
 const ON = {
@@ -709,5 +715,211 @@ describe("same-space page-into-folder move", () => {
     );
     expect(edMove.status).toBe(403);
     expect((await errOf(edMove)).code).toBe("move_needs_share_right");
+  });
+
+  it("aborts folder move atomically with 409 preview_stale when a concurrent move already set the same parent", async () => {
+    const dest = await makeFolderApi(ownerCookie, { name: `cas-dest-${tag}` });
+    const src = await makeFolderApi(ownerCookie, { name: `cas-src-${tag}` });
+    await makeFolderApi(ownerCookie, {
+      name: `cas-child-${tag}`,
+      parentId: src.id,
+    });
+
+    // Preview moving src -> dest.
+    const p = await api(
+      app,
+      R.moveFolder(src.id),
+      ownerCookie,
+      { method: "POST", body: { parentId: dest.id } },
+      ON,
+    );
+    expect(p.status).toBe(200);
+    const prev = (await p.json()) as AccessChangePreview;
+    expect(prev.confirmToken).toBeTruthy();
+
+    const ownerMember = await getUser(ON, ownerId);
+    expect(ownerMember).toBeTruthy();
+    if (!ownerMember) throw new Error("ownerMember missing");
+
+    // Simulate a concurrent move that ALREADY moved src -> dest (updating
+    // parent_id, updated_at, folder_paths, and depth) right before moveFolder's
+    // D1 batch executes, so parent CAS matches 0 rows even though parent_id == dest.id!
+    let raced = false;
+    const racingDb = new Proxy(ON.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!raced) {
+              raced = true;
+              await moveFolderConfirmed(ownerCookie, src.id, dest.id);
+            }
+            return target.batch(stmts);
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+
+    await expect(
+      moveFolder(
+        { ...ON, DB: racingDb } as Env,
+        ownerMember,
+        src.id,
+        { parentId: dest.id, confirmToken: prev.confirmToken ?? undefined },
+        { interactive: true },
+      ),
+    ).rejects.toMatchObject({ code: "preview_stale" });
+
+    // Closure and depth must remain completely intact.
+    await assertClosureIntegrity(ownerId);
+
+    // Exactly ONE folder.move audit row (from the winning move), not two!
+    const audits = await env.DB.prepare(
+      "select count(*) as n from audit_events where action = 'folder.move' and target_id = ?",
+    )
+      .bind(src.id)
+      .first<{ n: number }>();
+    expect(audits?.n).toBe(1);
+  });
+
+  it("enforces widening size bounds (live + trashed) inside folder move preview and commit batches", async () => {
+    const dest = await makeFolderApi(ownerCookie, { name: `mb-dest-${tag}` });
+    const src = await makeFolderApi(ownerCookie, { name: `mb-src-${tag}` });
+    await makePage(ownerCookie, `mb-p1-${tag}`, src.id);
+    const p2 = await makePage(ownerCookie, `mb-p2-${tag}`, src.id);
+    await api(app, R.artifact(p2.id), ownerCookie, { method: "DELETE" }, ON);
+
+    const origPages = widenBounds.pages;
+    try {
+      widenBounds.pages = 2;
+      const p = await api(
+        app,
+        R.moveFolder(src.id),
+        ownerCookie,
+        { method: "POST", body: { parentId: dest.id } },
+        ON,
+      );
+      expect(p.status).toBe(200);
+      const prev = (await p.json()) as AccessChangePreview;
+      expect(prev.confirmToken).toBeTruthy();
+
+      // Add a 3rd page between preview and commit -> 409 folder_too_large.
+      await makePage(ownerCookie, `mb-p3-${tag}`, src.id);
+      const cOver = await api(
+        app,
+        R.moveFolder(src.id),
+        ownerCookie,
+        {
+          method: "POST",
+          body: { parentId: dest.id, confirmToken: prev.confirmToken },
+        },
+        ON,
+      );
+      expect(cOver.status).toBe(409);
+      expect((await errOf(cOver)).code).toBe("folder_too_large");
+
+      // Folder did not move.
+      const row = await env.DB.prepare(
+        "select parent_id as p from folders where id = ?",
+      )
+        .bind(src.id)
+        .first<{ p: string | null }>();
+      expect(row?.p).toBeNull();
+    } finally {
+      widenBounds.pages = origPages;
+    }
+  });
+
+  it("refuses OAuth bearer token commits on folder move and page move (401 on REST, 403 confirm_in_app for non-interactive caller)", async () => {
+    const ownerEmail = `fmove-owner-${tag}@x.com`;
+    const { accessToken } = await oauthToken(
+      ownerEmail,
+      "Move Agent",
+      { cookie: ownerCookie, userId: ownerId },
+      ON,
+    );
+    const oauthHdr = {
+      "content-type": "application/json",
+      authorization: `Bearer ${accessToken}`,
+    };
+
+    const dest = await makeFolderApi(ownerCookie, { name: `oa-dest-${tag}` });
+    const src = await makeFolderApi(ownerCookie, { name: `oa-src-${tag}` });
+    const page = await makePage(ownerCookie, `oa-pg-${tag}`);
+
+    // Obtain valid confirmTokens via browser preview.
+    const fp = await api(
+      app,
+      R.moveFolder(src.id),
+      ownerCookie,
+      { method: "POST", body: { parentId: dest.id } },
+      ON,
+    );
+    expect(fp.status).toBe(200);
+    const fPrev = (await fp.json()) as AccessChangePreview;
+    expect(fPrev.confirmToken).toBeTruthy();
+
+    // OAuth bearer token on REST is refused (401) even with a valid confirmToken.
+    const fc = await callWorker(
+      new Request(`http://localhost${R.moveFolder(src.id)}`, {
+        method: "POST",
+        headers: oauthHdr,
+        body: JSON.stringify({
+          parentId: dest.id,
+          confirmToken: fPrev.confirmToken,
+        }),
+      }),
+      ON,
+    );
+    expect(fc.status).toBe(401);
+
+    const ownerMember = await getUser(ON, ownerId);
+    expect(ownerMember).toBeTruthy();
+    if (!ownerMember) throw new Error("ownerMember missing");
+    await expect(
+      moveFolder(
+        ON,
+        ownerMember,
+        src.id,
+        { parentId: dest.id, confirmToken: fPrev.confirmToken ?? undefined },
+        { interactive: false },
+      ),
+    ).rejects.toMatchObject({ code: "confirm_in_app" });
+
+    // Same for page move.
+    const pp = await api(
+      app,
+      R.moveArtifactFolder(page.id),
+      ownerCookie,
+      { method: "POST", body: { folderId: dest.id } },
+      ON,
+    );
+    expect(pp.status).toBe(200);
+    const pPrev = (await pp.json()) as AccessChangePreview;
+    expect(pPrev.confirmToken).toBeTruthy();
+
+    const pc = await callWorker(
+      new Request(`http://localhost${R.moveArtifactFolder(page.id)}`, {
+        method: "POST",
+        headers: oauthHdr,
+        body: JSON.stringify({
+          folderId: dest.id,
+          confirmToken: pPrev.confirmToken,
+        }),
+      }),
+      ON,
+    );
+    expect(pc.status).toBe(401);
+
+    await expect(
+      moveArtifactFolder(
+        ON,
+        ownerMember,
+        page.id,
+        { folderId: dest.id, confirmToken: pPrev.confirmToken ?? undefined },
+        { interactive: false },
+      ),
+    ).rejects.toMatchObject({ code: "confirm_in_app" });
   });
 });

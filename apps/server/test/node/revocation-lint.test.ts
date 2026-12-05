@@ -169,6 +169,10 @@ const WIDENS: Readonly<Record<string, string>> = {
     "a read: in-SQL move authority predicate",
   "page-reads/folder-shares.ts:shareRightFrag":
     "a read: in-SQL share authority predicate",
+  "page-reads/confirm-effect.ts:SPACE_RANK_EXPR":
+    "a read: in-SQL effective space role rank for effect computation",
+  "page-reads/confirm-effect.ts:SENDER_CAN_EDIT_EXPR":
+    "a read: in-SQL sender edit capability for delivery effect computation",
   // #1291: an agent's self-reported bus status (working, idle...), a column
   // of the BusHub's own agents table, never a member's status.
   "bus/status.ts:set": "a bus agent's self-reported status, not access",

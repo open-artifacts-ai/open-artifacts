@@ -30,6 +30,7 @@ import {
   countSubtreeSize,
   folderMoveEffectSql,
   folderTooLarge,
+  isFolderTooLargeError,
   isPreviewStaleError,
   previewStale,
   storePreviewAndSign,
@@ -267,6 +268,7 @@ export async function moveFolder(
   if (size.overBound) throw folderTooLarge();
 
   const now = Date.now();
+  const sizeTarget = { folderId: folder.id, spaceId: folder.spaceId };
   const op: ConfirmOp = {
     action: "folder.move",
     actorId: user.id,
@@ -275,15 +277,17 @@ export async function moveFolder(
     destinationId: destId ?? "",
   };
   const effectFrag = folderMoveEffectSql({
+    env,
     folderId: folder.id,
     spaceId: folder.spaceId,
     oldParentId: folder.parentId,
     newParentId: destId,
+    now,
   });
 
   // Step 1: Preview (no confirmToken). Accepts every credential.
   if (!input.confirmToken) {
-    return storePreviewAndSign(env, op, effectFrag, now);
+    return storePreviewAndSign(env, op, effectFrag, now, sizeTarget);
   }
 
   // Step 2: Commit (browser session only + valid confirmToken).
@@ -299,18 +303,27 @@ export async function moveFolder(
   const casCond =
     destId === null
       ? q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
+          and updated_at = ${folder.updatedAt}
           and deleted_at is null and kind = 'normal' and ${right}`
       : q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
+          and updated_at = ${folder.updatedAt}
           and deleted_at is null and kind = 'normal' and ${right}
           and exists (select 1 from folders p where p.id = ${destId} and p.space_id = ${folder.spaceId} and p.deleted_at is null and p.kind = 'normal')
           and not exists (select 1 from folder_paths cyc where cyc.folder_id = ${destId} and cyc.ancestor_id = ${folder.id})
           and (select p.depth from folders p where p.id = ${destId}) + 1 + coalesce((select max(fp.distance) from folder_paths fp where fp.ancestor_id = ${folder.id}), 0) <= ${MAX_FOLDER_DEPTH}`;
 
-  // Order of a move batch: 1. Verify -> 2. Capture -> 3. Mutate -> Audit.
-  // Guard every subsequent mutation on the CAS update having succeeded
-  // (parent_id now equals destId, since destId !== folder.parentId).
-  const movedGuard = q`exists (select 1 from folders where id = ${folder.id} and parent_id is ${destId})`;
-  const verify = verifyEffectStmts(env, tokenId, opHash, effectFrag, now);
+  // Order of a move batch: 1. Verify (size bound + effect) -> 2. Capture ->
+  // 3. Parent CAS (+ immediate abort on changes() = 0, rolling back the whole
+  // batch so closure/depth/outbox/audit never execute on a failed CAS) ->
+  // 4. Closure rewrite + depth update -> 5. Audit.
+  const verify = verifyEffectStmts(
+    env,
+    tokenId,
+    opHash,
+    effectFrag,
+    now,
+    sizeTarget,
+  );
   const moveAuditStmt = audit(
     env,
     "folder.move",
@@ -319,17 +332,11 @@ export async function moveFolder(
     {
       spaceId: folder.spaceId,
       detail: { fromParentId: folder.parentId, toParentId: destId },
-      when: {
-        sql: "exists (select 1 from folders where id = ? and parent_id is ?)",
-        args: [folder.id, destId],
-      },
     },
   );
-  const moveParentIdx = 3; // after 2 verifyEffectStmts + 1 captureStmt
 
-  let results: D1Result<unknown>[];
   try {
-    results = await withRevokeDrain(env, ctx, () =>
+    await withRevokeDrain(env, ctx, () =>
       env.DB.batch([
         ...verify,
         prepFrag(
@@ -351,11 +358,19 @@ export async function moveFolder(
             set parent_id = ${destId}, updated_at = ${now}
             where ${casCond}`,
         ),
+        // Abort the entire batch if the parent CAS matched 0 rows (e.g.
+        // concurrent move to the same or another parent) so closure, depth,
+        // revoke_outbox and audit never commit.
+        prepFrag(
+          env,
+          q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+            select ${tokenId}, '__move_cas', '__STALE__', '__move_cas', '', '', ${now}
+            where changes() = 0`,
+        ),
         prepFrag(
           env,
           q`delete from folder_paths
-            where ${movedGuard}
-              and folder_id in (select folder_id from folder_paths where ancestor_id = ${folder.id})
+            where folder_id in (select folder_id from folder_paths where ancestor_id = ${folder.id})
               and ancestor_id in (select ancestor_id from folder_paths where folder_id = ${folder.id} and distance > 0)`,
         ),
         ...(destId !== null
@@ -366,8 +381,7 @@ export async function moveFolder(
                   select sub.folder_id, anc.ancestor_id, sub.distance + anc.distance + 1
                   from folder_paths sub
                   cross join folder_paths anc
-                  where ${movedGuard}
-                    and sub.ancestor_id = ${folder.id}
+                  where sub.ancestor_id = ${folder.id}
                     and anc.folder_id = ${destId}`,
               ),
             ]
@@ -376,19 +390,17 @@ export async function moveFolder(
           env,
           q`update folders
             set depth = (select count(*) from folder_paths fp where fp.folder_id = folders.id)
-            where ${movedGuard}
-              and id in (select folder_id from folder_paths where ancestor_id = ${folder.id})`,
+            where id in (select folder_id from folder_paths where ancestor_id = ${folder.id})`,
         ),
         moveAuditStmt,
       ]),
     );
   } catch (e) {
+    if (isFolderTooLargeError(e)) throw folderTooLarge();
     if (isPreviewStaleError(e)) throw previewStale();
     if (isUnique(e)) throw nameTaken();
     throw e;
   }
-
-  if (!results[moveParentIdx]?.meta.changes) throw previewStale();
 
   // page-read-ok: not-page-data returns the updated folder row after the caller's own move
   const updated = await env.DB.prepare(
@@ -481,10 +493,12 @@ export async function moveArtifactFolder(
     destinationId: destId ?? "",
   };
   const effectFrag = artifactMoveEffectSql({
+    env,
     artifactId,
     spaceId,
     oldFolderId: artifact.folderId ?? null,
     newFolderId: destId,
+    now,
   });
 
   // Step 1: Preview (no confirmToken). Accepts every credential.
@@ -515,12 +529,11 @@ export async function moveArtifactFolder(
           and exists (select 1 from folders df where df.id = ${destId} and df.space_id = ${spaceId} and df.deleted_at is null and df.kind = 'normal')
           and ${right}`;
 
-  // Order of a move batch: 1. Verify -> 2. Capture -> 3. Mutate -> Audit.
+  // Order of a move batch: 1. Verify -> 2. Capture -> 3. Mutate (+ CAS abort) -> Audit.
   const verify = verifyEffectStmts(env, tokenId, opHash, effectFrag, now);
 
-  let results: D1Result<unknown>[];
   try {
-    results = await withRevokeDrain(env, ctx, () =>
+    await withRevokeDrain(env, ctx, () =>
       env.DB.batch([
         ...verify,
         prepFrag(
@@ -543,6 +556,12 @@ export async function moveArtifactFolder(
             set folder_id = ${destId}, deleted_via = null
             where ${casCond}`,
         ),
+        prepFrag(
+          env,
+          q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+            select ${tokenId}, '__move_cas', '__STALE__', '__move_cas', '', '', ${now}
+            where changes() = 0`,
+        ),
         audit(
           env,
           "artifact.move",
@@ -551,7 +570,6 @@ export async function moveArtifactFolder(
           {
             spaceId,
             detail: { fromFolderId: oldFolderId, toFolderId: destId },
-            when: { sql: "changes() > 0", args: [] },
           },
         ),
       ]),
@@ -560,8 +578,6 @@ export async function moveArtifactFolder(
     if (isPreviewStaleError(e)) throw previewStale();
     throw e;
   }
-
-  if (!results[3]?.meta.changes) throw previewStale();
 
   return getSummary(env, who, artifactId);
 }

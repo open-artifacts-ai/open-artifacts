@@ -2,13 +2,14 @@ import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessChangePreview,
   type FolderShareInput,
+  type InheritedShares,
   type Member,
   newId,
   type Role,
   type Share,
   type ShareRole,
 } from "@oa/shared";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import {
   type Caller,
   callerOf,
@@ -25,25 +26,33 @@ import { isSealedKind } from "../auth/sealed.js";
 import { isTeammateRow } from "../auth/teammates.js";
 import { featuresOf } from "../billing/features.js";
 import { requireTeamPlan } from "../billing/plan.js";
-import { shareRows, users } from "../db/schema.js";
+import { folderPaths, folders, shareRows, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logWarn } from "../log.js";
-import { withRevokeDrain } from "../runtime/revoke-outbox.js";
+import {
+  GUEST_LAPSE_REASON,
+  withRevokeDrain,
+} from "../runtime/revoke-outbox.js";
 import { audit, userActor } from "../services/audit.js";
-import { outsideAddress, outsideSharingOn } from "../services/outside.js";
+import {
+  OUTSIDE_SHARING_KEY,
+  outsideAddress,
+  outsideSharingOn,
+} from "../services/outside.js";
 import { guestRecipients, shareReach } from "../services/reach.js";
-import { MAX_SHARES, removeGuestIfUnshared } from "../services/shares.js";
+import { MAX_SHARES } from "../services/shares.js";
 import {
   type ConfirmOp,
   confirmInApp,
   countSubtreeSize,
   folderShareEffectSql,
   folderTooLarge,
+  isFolderTooLargeError,
   isPreviewStaleError,
   isWideningShareChange,
   previewStale,
+  runEffectParts,
   storePreviewAndSign,
   summarizeEffect,
   verifyConfirmToken,
@@ -51,6 +60,7 @@ import {
 } from "./confirm-effect.js";
 import { pageDb } from "./db.js";
 import { type FolderAccess, type FolderRow, folderLevel } from "./folders.js";
+import { holdsLiveGrantRaw } from "./grants.js";
 
 /**
  * #1499 slice 1, PR 4: Folder sharing (`GET/PUT /api/v1/folders/:id/shares` and
@@ -74,21 +84,39 @@ const spaceForbidden = () =>
   new ApiError("space_forbidden", "You can't share folders in this space");
 const sealedRefusal = () =>
   new ApiError("sealed_folder", "A sealed folder cannot be shared");
+const outsideOffError = () =>
+  new ApiError(
+    "outside_sharing_off",
+    "Sharing with people outside is off. An owner can turn it on in Settings, Sharing.",
+  );
 
 const IS_USER = "select 1 as x from users where email = ? limit 1";
-const GUEST_ID = "select id from users where email = ? and role = 'guest'";
-const REACTIVATE_GUEST =
-  "update users set status = 'active', guest_lapsed = 0, status_changed_at = ?2 where email = ?1 and role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null";
+const MAX_INHERITED_SHARES = 200;
 
-const lapseAudit = (
-  env: Env,
-  guestId: string,
-  actorId: string,
-): D1PreparedStatement =>
-  audit(env, "user.status", { type: "user", id: guestId }, userActor(actorId), {
-    detail: { status: "active", cause: "share" },
-    when: { sql: "changes() > 0", args: [] },
-  });
+type InhCursor = { e: string; i: string };
+const encodeInhCursor = (c: InhCursor): string =>
+  btoa(JSON.stringify(c))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+function decodeInhCursor(raw: string): InhCursor {
+  try {
+    const pad = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const v = JSON.parse(
+      atob(pad + "=".repeat((4 - (pad.length % 4)) % 4)),
+    ) as unknown;
+    if (
+      typeof v === "object" &&
+      v !== null &&
+      typeof (v as InhCursor).e === "string" &&
+      typeof (v as InhCursor).i === "string"
+    )
+      return { e: (v as InhCursor).e, i: (v as InhCursor).i };
+  } catch {
+    // malformed cursor
+  }
+  throw new ApiError("bad_request", "Invalid cursor");
+}
 
 type Frag = { sql: string; params: unknown[] };
 const isFrag = (v: unknown): v is Frag =>
@@ -262,18 +290,90 @@ export async function listFolderShares(
 }
 
 /**
+ * GET /api/v1/folders/:id/shares?inherited=1 — lists email share rows inherited
+ * from live strict ancestor folders above `folderId`, paginated by (email, id).
+ */
+export async function listFolderInheritedShares(
+  env: Env,
+  user: Member,
+  folderId: string,
+  cursor?: string,
+): Promise<InheritedShares> {
+  const after = cursor === undefined ? null : decodeInhCursor(cursor);
+  const { folder } = await authorizeFolderShare(env, user, folderId, "share");
+  // page-read-ok: after authorizeFolderShare (share authority on the folder's space); lists inherited ancestor rows
+  const grants = await pageDb(env)
+    .select({
+      rowId: shareRows.id,
+      email: shareRows.granteeId,
+      role: shareRows.role,
+      createdAt: shareRows.createdAt,
+      folderId: shareRows.resourceId,
+      folderName: folders.name,
+    })
+    .from(folderPaths)
+    .innerJoin(
+      folders,
+      and(
+        eq(folders.id, folderPaths.ancestorId),
+        isNull(folders.deletedAt),
+        eq(folders.spaceId, folder.spaceId),
+      ),
+    )
+    .innerJoin(
+      shareRows,
+      and(
+        eq(shareRows.resourceKind, "folder"),
+        eq(shareRows.resourceId, folderPaths.ancestorId),
+        eq(shareRows.granteeKind, "email"),
+      ),
+    )
+    .where(
+      and(
+        eq(folderPaths.folderId, folderId),
+        gt(folderPaths.distance, 0),
+        after
+          ? sql`(${shareRows.granteeId}, ${shareRows.id}) > (${after.e}, ${after.i})`
+          : undefined,
+      ),
+    )
+    .orderBy(asc(shareRows.granteeId), asc(shareRows.id))
+    .limit(MAX_INHERITED_SHARES + 1);
+
+  const rows = grants.slice(0, MAX_INHERITED_SHARES);
+  const last = rows[rows.length - 1];
+  return {
+    inherited: rows.map((g) => ({
+      email: g.email,
+      role: g.role as ShareRole,
+      createdAt: new Date(g.createdAt).toISOString(),
+      from: { id: g.folderId, name: g.folderName },
+    })),
+    nextCursor:
+      grants.length > MAX_INHERITED_SHARES && last
+        ? encodeInhCursor({ e: last.email, i: last.rowId })
+        : null,
+  };
+}
+
+/**
  * PUT /api/v1/folders/:id/shares — create or update an email share row on a
  * folder.
  * - Widening writes (new share, or role change that adds a capability in any
  *   cap state) require a two-step preview -> confirmToken flow and an
  *   interactive browser session to commit (403 `confirm_in_app` for PAT/OAuth),
- *   and are bounded to WIDEN_MAX_PAGES / WIDEN_MAX_FOLDERS.
- * - Narrowing role changes (editor->viewer, commenter->viewer) commit directly
- *   without a token, size bound, or browser-session restriction (and support
- *   optional `preview: true`).
+ *   and are bounded to WIDEN_MAX_PAGES / WIDEN_MAX_FOLDERS inside both preview
+ *   and commit D1 batches.
+ * - A request carrying `confirmToken` ALWAYS validates the token and in-batch
+ *   effect (never silently reclassified as a narrowing downgrade if a
+ *   concurrent request granted a higher role!).
+ * - Narrowing role changes without `confirmToken` (editor->viewer,
+ *   commenter->viewer) commit directly without a token, size bound, or
+ *   browser-session restriction (and support optional `preview: true`).
  * - Every actual role replacement writes the grantee to `revoke_outbox` before
  *   mutating, in the same D1 batch, and uses compare-and-set on the old role
  *   (409 `preview_stale` on race).
+ * - New shares reactivate a lapsed guest atomically in the same D1 batch.
  */
 export async function putFolderShare(
   env: Env,
@@ -297,18 +397,18 @@ export async function putFolderShare(
   if (email === normalizeEmail(user.email))
     throw new ApiError("bad_request", "Cannot share with yourself");
   await shareReach(env, email);
+  const isOutside = outsideAddress(env, email);
   if (
-    outsideAddress(env, email) &&
+    isOutside &&
     !(await stmt(env.DB, IS_USER).bind(email).first()) &&
     !(await outsideSharingOn(env))
   ) {
-    throw new ApiError(
-      "outside_sharing_off",
-      "Sharing with people outside is off. An owner can turn it on in Settings, Sharing.",
-    );
+    throw outsideOffError();
   }
 
   const nextRole: ShareRole = input.role ?? "editor";
+  const hasToken =
+    typeof input.confirmToken === "string" && input.confirmToken.length > 0;
   const existing = await env.DB.prepare(
     `select id, role, created_at as createdAt from share_rows
      where resource_kind = 'folder' and resource_id = ? and grantee_kind = 'email' and grantee_id = ?`,
@@ -316,8 +416,10 @@ export async function putFolderShare(
     .bind(folderId, email)
     .first<{ id: string; role: ShareRole; createdAt: number }>();
 
-  // Unchanged role: writes nothing (no outbox entry, no audit row).
-  if (existing && existing.role === nextRole) {
+  // Unchanged role (tokenless only): writes nothing (no outbox entry, no audit).
+  // A token-bearing request must always validate its token & effect so a
+  // concurrent grant is rejected as 409 preview_stale.
+  if (existing && existing.role === nextRole && !hasToken) {
     return toShare({
       email,
       role: existing.role,
@@ -325,13 +427,16 @@ export async function putFolderShare(
     });
   }
 
-  const widening = isWideningShareChange(existing?.role ?? null, nextRole);
+  // Never reclassify a token-bearing confirmation as a narrowing write!
+  const widening =
+    hasToken || isWideningShareChange(existing?.role ?? null, nextRole);
   const now = Date.now();
   const right = shareRightFrag(env, who, user.id, folder.spaceId);
+  const sizeTarget = { folderId, spaceId: folder.spaceId };
 
   if (widening) {
     // 200-row cap check before previewing or committing a new share.
-    if (!existing) {
+    if (!existing && !hasToken) {
       const cnt = await env.DB.prepare(
         "select count(*) as n from share_rows where resource_kind = 'folder' and resource_id = ?",
       )
@@ -359,28 +464,37 @@ export async function putFolderShare(
       role: nextRole,
     };
     const effectFrag = folderShareEffectSql({
+      env,
       folderId,
       spaceId: folder.spaceId,
       email,
       nextRole,
+      now,
     });
 
     // Step 1: Preview (no confirmToken). Accepts every credential.
-    if (!input.confirmToken) {
-      return storePreviewAndSign(env, op, effectFrag, now);
+    if (!hasToken) {
+      return storePreviewAndSign(env, op, effectFrag, now, sizeTarget);
     }
 
     // Step 2: Commit (requires browser session + valid confirmToken).
     if (!opts.interactive) throw confirmInApp();
     const { tokenId, opHash } = await verifyConfirmToken(
       env,
-      input.confirmToken,
+      input.confirmToken as string,
       op,
       now,
     );
 
     const rowId = existing?.id ?? newId();
-    const verify = verifyEffectStmts(env, tokenId, opHash, effectFrag, now);
+    const verify = verifyEffectStmts(
+      env,
+      tokenId,
+      opHash,
+      effectFrag,
+      now,
+      sizeTarget,
+    );
     const shareAuditStmt = audit(
       env,
       "folder.share",
@@ -400,6 +514,13 @@ export async function putFolderShare(
         when: { sql: "changes() > 0", args: [] },
       },
     );
+
+    // Recheck outside-sharing eligibility inside the guarded INSERT so an
+    // owner disabling outside sharing while a commit is in-flight blocks it.
+    const outsideOkFrag = isOutside
+      ? q`(exists (select 1 from users ou where ou.email = ${email})
+          or coalesce((select st.value from settings st where st.key = ${OUTSIDE_SHARING_KEY}), 'true') = 'true')`
+      : q`1 = 1`;
 
     let written: { email: string; role: string; createdAt: number } | undefined;
     try {
@@ -427,8 +548,15 @@ export async function putFolderShare(
             shareAuditStmt,
           ]),
         );
-        written = res[3]?.results[0];
+        written = res[verify.length + 1]?.results[0];
       } else {
+        // Guarded guest reactivation + audit inside the SAME D1 batch as the
+        // grant insert, gated on the new row existing and a live grant holding.
+        const reactivateWhere = q`email = ${email}
+          and role = 'guest' and status = 'removed' and guest_lapsed = 1 and erase_claimed_at is null
+          and exists (select 1 from share_rows sr where sr.id = ${rowId} and sr.resource_kind = 'folder' and sr.resource_id = ${folderId})
+          and ${rawFrag(holdsLiveGrantRaw("users.email"))}`;
+
         const res = await env.DB.batch<{
           email: string;
           role: string;
@@ -442,18 +570,40 @@ export async function putFolderShare(
               where (select count(*) from share_rows where resource_kind = 'folder' and resource_id = ${folderId}) < ${MAX_SHARES}
                 and not exists (select 1 from share_rows where resource_kind = 'folder' and resource_id = ${folderId} and grantee_kind = 'email' and grantee_id = ${email})
                 and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+                and ${outsideOkFrag}
                 and ${right}
               returning grantee_id as email, role, created_at as createdAt`,
           ),
           shareAuditStmt,
+          prepFrag(
+            env,
+            q`insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
+              select lower(hex(randomblob(16))), ${now}, 'user', ${user.id}, 'user.status', 'user', id, null,
+                '{"status":"active","cause":"share"}'
+              from users where ${reactivateWhere}`,
+          ),
+          prepFrag(
+            env,
+            q`update users set status = 'active', guest_lapsed = 0, status_changed_at = ${now}
+              where ${reactivateWhere}`,
+          ),
         ]);
-        written = res[2]?.results[0];
+        written = res[verify.length]?.results[0];
       }
     } catch (e) {
+      if (isFolderTooLargeError(e)) throw folderTooLarge();
       if (isPreviewStaleError(e)) throw previewStale();
       throw e;
     }
     if (!written) {
+      if (
+        !existing &&
+        isOutside &&
+        !(await stmt(env.DB, IS_USER).bind(email).first()) &&
+        !(await outsideSharingOn(env))
+      ) {
+        throw outsideOffError();
+      }
       const cnt = await env.DB.prepare(
         "select count(*) as n from share_rows where resource_kind = 'folder' and resource_id = ?",
       )
@@ -468,23 +618,10 @@ export async function putFolderShare(
       throw previewStale();
     }
 
-    // Reactivate a lapsed guest on a new folder share (same rule as putShare).
-    if (!existing) {
-      const guest = await stmt(env.DB, GUEST_ID)
-        .bind(email)
-        .first<{ id: string }>();
-      if (guest) {
-        await env.DB.batch([
-          stmt(env.DB, REACTIVATE_GUEST).bind(email, Date.now()),
-          lapseAudit(env, guest.id, user.id),
-        ]);
-      }
-    }
-
     return toShare(written);
   }
 
-  // Narrowing role change (editor->viewer or commenter->viewer):
+  // Narrowing role change (tokenless editor->viewer or commenter->viewer):
   // never needs a token, size bound, or browser session.
   if (!existing) throw previewStale();
   if (input.preview === true) {
@@ -496,21 +633,15 @@ export async function putFolderShare(
         overBound: true,
       });
     }
-    const effectFrag = folderShareEffectSql({
+    const effectParts = folderShareEffectSql({
+      env,
       folderId,
       spaceId: folder.spaceId,
       email,
       nextRole,
+      now,
     });
-    const { results } = await env.DB.prepare(effectFrag.sql)
-      .bind(...effectFrag.params)
-      .all<{
-        principal: string;
-        resource_kind: "artifact" | "folder" | "account" | "delivery";
-        resource_id: string;
-        before: string;
-        after: string;
-      }>();
+    const results = await runEffectParts(env, effectParts);
     return summarizeEffect(results, { confirmToken: null, expiresAt: null });
   }
 
@@ -563,8 +694,13 @@ export async function putFolderShare(
 /**
  * DELETE /api/v1/folders/:id/shares/:email — removes a direct folder share row.
  * Narrowing write: no token, no size bound, accepts every credential, allowed
- * under plan cap and suspension. Captures grantee into `revoke_outbox` before
- * deleting, drains, and lapses an unshared guest.
+ * under plan cap and suspension.
+ * - Captures observed `(id, role)` and guards both `revoke_outbox` capture and
+ *   `DELETE` with `WHERE id = ? AND role = ?` (aborting the entire batch with
+ *   409 `preview_stale` if a concurrent write changed or replaced the row).
+ * - Lapses an unshared guest atomically in the same D1 batch (audit, PAT
+ *   deletion, status/epoch update, and retryable `guest_lapse` outbox entry
+ *   for sockets + OAuth grant revocation via `withRevokeDrain`).
  */
 export async function deleteFolderShare(
   env: Env,
@@ -582,58 +718,104 @@ export async function deleteFolderShare(
   const email = normalizeEmail(rawEmail);
   if (!email) throw notFound();
 
+  const existing = await env.DB.prepare(
+    `select id, role from share_rows
+     where resource_kind = 'folder' and resource_id = ? and grantee_kind = 'email' and grantee_id = ?`,
+  )
+    .bind(folderId, email)
+    .first<{ id: string; role: ShareRole }>();
+  if (!existing) throw notFound();
+
   const now = Date.now();
   const right = shareRightFrag(env, who, user.id, folder.spaceId);
 
-  const [, delRes] = await withRevokeDrain(env, ctx, () =>
-    env.DB.batch<{ id: string }>([
-      prepFrag(
-        env,
-        q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
-          select lower(hex(randomblob(16))), 'user', u.id, 'folder share revoked', ${now}
-          from users u where u.email = ${email}
-            and exists (select 1 from share_rows sr where sr.resource_kind = 'folder' and sr.resource_id = ${folderId} and sr.grantee_kind = 'email' and sr.grantee_id = ${email})
-            and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
-            and ${right}`,
-      ),
-      prepFrag(
-        env,
-        q`delete from share_rows
-          where resource_kind = 'folder' and resource_id = ${folderId}
-            and grantee_kind = 'email' and grantee_id = ${email}
-            and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
-            and ${right}
-          returning id`,
-      ),
-      audit(
-        env,
-        "folder.unshare",
-        { type: "folder", id: folderId },
-        userActor(user.id),
-        {
-          spaceId: folder.spaceId,
-          detail: {},
-          detailSql: {
-            sql: `case
-              when exists (select 1 from users where email = ?)
-                then json_object('granteeUserId', (select id from users where email = ?))
-              else '{}'
-            end`,
-            args: [email, email],
+  const lapsingWhere = q`users.email = ${email}
+    and users.role = 'guest' and users.status = 'active' and users.invited_at is null
+    and not exists (select 1 from share_rows sr where sr.id = ${existing.id})
+    and not ${rawFrag(holdsLiveGrantRaw("users.email", { trashedPages: true }))}
+    and not exists (select 1 from space_members sm where sm.user_id = users.id)`;
+
+  try {
+    await withRevokeDrain(env, ctx, () =>
+      env.DB.batch<{ id: string }>([
+        prepFrag(
+          env,
+          q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+            select lower(hex(randomblob(16))), 'user', u.id, 'folder share revoked', ${now}
+            from users u where u.email = ${email}
+              and exists (select 1 from share_rows sr
+                where sr.id = ${existing.id} and sr.role = ${existing.role}
+                  and sr.resource_kind = 'folder' and sr.resource_id = ${folderId}
+                  and sr.grantee_kind = 'email' and sr.grantee_id = ${email})
+              and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+              and ${right}`,
+        ),
+        prepFrag(
+          env,
+          q`delete from share_rows
+            where id = ${existing.id} and role = ${existing.role}
+              and resource_kind = 'folder' and resource_id = ${folderId}
+              and grantee_kind = 'email' and grantee_id = ${email}
+              and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+              and ${right}
+            returning id`,
+        ),
+        // Abort the entire batch if the CAS DELETE matched 0 rows (concurrent
+        // role change or row replacement) so nothing is audited or lapsed.
+        prepFrag(
+          env,
+          q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+            select '__unshare_cas', '__cas_failed', '__STALE__', '__cas_failed', '', '', ${now}
+            where changes() = 0`,
+        ),
+        audit(
+          env,
+          "folder.unshare",
+          { type: "folder", id: folderId },
+          userActor(user.id),
+          {
+            spaceId: folder.spaceId,
+            detail: {},
+            detailSql: {
+              sql: `case
+                when exists (select 1 from users where email = ?)
+                  then json_object('granteeUserId', (select id from users where email = ?))
+                else '{}'
+              end`,
+              args: [email, email],
+            },
           },
-          when: { sql: "changes() > 0", args: [] },
-        },
-      ),
-    ]),
-  );
-
-  if (!delRes?.results.length) throw notFound();
-
-  const log = { folderId, actorId: user.id };
-  await removeGuestIfUnshared(env, email, log, ctx).catch((err) =>
-    logWarn("guest_cleanup_failed", err, {
-      ...log,
-      reason: err instanceof ApiError ? err.code : "error",
-    }),
-  );
+        ),
+        // Atomic guest lapse: if zero live grants remain across pages and
+        // folders, enqueue retryable `guest_lapse` (sockets + OAuth grants),
+        // audit, delete PATs, and bump status/session_epoch in the same batch.
+        prepFrag(
+          env,
+          q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+            select lower(hex(randomblob(16))), 'user', g.id, ${GUEST_LAPSE_REASON}, ${now}
+            from (select users.id as id from users where ${lapsingWhere}) g`,
+        ),
+        prepFrag(
+          env,
+          q`insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
+            select lower(hex(randomblob(16))), ${now}, 'user', ${user.id}, 'user.status', 'user', users.id, null,
+              '{"status":"removed","cause":"last_share"}'
+            from users where ${lapsingWhere}`,
+        ),
+        prepFrag(
+          env,
+          q`delete from tokens where user_id in (select users.id from users where ${lapsingWhere})`,
+        ),
+        prepFrag(
+          env,
+          q`update users set status = 'removed', guest_lapsed = 1, status_changed_at = ${now},
+              session_epoch = session_epoch + 1
+            where ${lapsingWhere}`,
+        ),
+      ]),
+    );
+  } catch (e) {
+    if (isPreviewStaleError(e)) throw previewStale();
+    throw e;
+  }
 }

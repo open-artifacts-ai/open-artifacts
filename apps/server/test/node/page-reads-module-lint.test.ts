@@ -99,6 +99,7 @@ const API = [
   "isWideningShareChange",
   "levelSql",
   "listFilterSql",
+  "listFolderInheritedShares",
   "listFolderShares",
   "listInheritedShares",
   "listensFor",
@@ -146,6 +147,7 @@ const API = [
   "transferPersonalGate",
   "trashFolder",
   "unreadChatMessage",
+  "widenBounds",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

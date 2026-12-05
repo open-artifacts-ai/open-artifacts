@@ -24,6 +24,7 @@ export {
   folderName,
   folderTarget,
   isWideningShareChange,
+  listFolderInheritedShares,
   listFolderShares,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_NAME,

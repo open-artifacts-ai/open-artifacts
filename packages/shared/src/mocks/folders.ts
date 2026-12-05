@@ -523,11 +523,34 @@ export function createFolderMock(d: FolderMockDeps) {
     ),
     http.get(
       "*/api/v1/folders/:id/shares",
-      authed(({ params }) => {
+      authed(({ params, request }) => {
         const o = open(params.id);
         if (o instanceof Response) return o;
         const refused = need(o.f, 3);
         if (refused) return refused;
+        const url = new URL(request.url);
+        if (url.searchParams.get("inherited") === "1") {
+          const inherited: {
+            email: string;
+            role: ShareRole;
+            createdAt: string;
+            from: { id: string; name: string };
+          }[] = [];
+          let cur = o.f.parentId ? byId(o.f.parentId) : undefined;
+          while (cur && cur.deletedAt === null && cur.spaceId === o.f.spaceId) {
+            for (const s of folderShares.get(cur.id)?.values() ?? []) {
+              inherited.push({
+                email: s.email,
+                role: s.role,
+                createdAt: s.createdAt,
+                from: { id: cur.id, name: cur.name },
+              });
+            }
+            cur = cur.parentId ? byId(cur.parentId) : undefined;
+          }
+          inherited.sort((a, b) => a.email.localeCompare(b.email));
+          return HttpResponse.json({ inherited, nextCursor: null });
+        }
         const rows = [...(folderShares.get(o.f.id)?.values() ?? [])];
         return HttpResponse.json(rows);
       }),
