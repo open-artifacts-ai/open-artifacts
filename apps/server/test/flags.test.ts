@@ -16,13 +16,16 @@ import type { Env } from "../src/env.js";
 import { evaluateSnapshot, type FlagSnapshot } from "../src/flags/evaluator.js";
 import {
   buildFlagContexts,
+  cacheDigest,
   finalizeFlags,
   offlineFlags,
   parseSnapshot,
   resetFlagsMemoryCache,
   runtimeFlags,
 } from "../src/flags/index.js";
-import { fetchAndWait, login } from "./helpers.js";
+import { publish } from "../src/services/artifacts.js";
+import { getUser } from "../src/services/users.js";
+import { api, fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 
@@ -61,7 +64,7 @@ const snap = (folders: boolean): FlagSnapshot => ({
   ],
 });
 
-const ok = (body: FlagSnapshot): typeof fetch =>
+const ok = (body: unknown): typeof fetch =>
   (async () =>
     new Response(JSON.stringify(body), {
       status: 200,
@@ -76,8 +79,6 @@ const fakeCache = () => {
     },
   } as unknown as Cache;
 };
-
-const CACHE_KEY = "https://oa-flags.invalid/v1/default/snapshot";
 
 beforeEach(() => resetFlagsMemoryCache());
 afterEach(() => vi.useRealTimers());
@@ -221,6 +222,31 @@ describe("online evaluation", () => {
     expect(out["comments.page_chat"]).toBe(false);
   });
 
+  it("uses meta.environment for environment rules when QUONFIG_ENV is unset", async () => {
+    const fetchImpl = ok({
+      meta: { environment: "staging" },
+      configs: [
+        {
+          key: "folders.enabled",
+          environment: {
+            id: "staging",
+            rules: [{ criteria: [], value: { type: "bool", value: true } }],
+          },
+          default: {
+            rules: [{ criteria: [], value: { type: "bool", value: false } }],
+          },
+        },
+      ],
+    });
+    const out = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      undefined,
+      { fetchImpl, cache: fakeCache() },
+    );
+    expect(out["folders.enabled"]).toBe(true);
+  });
+
   it("fails over from primary to secondary", async () => {
     const calls: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -291,8 +317,11 @@ describe("caching and stale-while-revalidate", () => {
     const t = 1_000;
     const now = () => t;
     const cache = fakeCache();
+    const key = `https://oa-flags.invalid/v1/${await cacheDigest(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+    )}/snapshot`;
     await cache.put(
-      CACHE_KEY,
+      key,
       new Response(JSON.stringify({ snapshot: snap(true), at: t }), {
         headers: { "content-type": "application/json" },
       }),
@@ -345,6 +374,11 @@ describe("caching and stale-while-revalidate", () => {
       },
     );
     expect(first["folders.enabled"]).toBe(true);
+    // The cold-path cache write is waitUntil'd too (#3948); await and clear it
+    // so the stale-read step below sees only its own refresh.
+    expect(pending.length).toBe(1);
+    await pending[0];
+    pending.length = 0;
 
     // Beyond the 30s TTL the upstream now answers folders=false.
     t = 31_000;
@@ -376,6 +410,119 @@ describe("caching and stale-while-revalidate", () => {
       },
     );
     expect(fresh["folders.enabled"]).toBe(false);
+  });
+});
+
+describe("cache key isolation (#3948)", () => {
+  it("names the cache by a SHA-256 of SDK key and env, not the raw key", async () => {
+    const keyA = "qf_sk_alpha_secret";
+    const keyB = "qf_sk_beta_secret";
+    const dA = await cacheDigest(E({ QUONFIG_SDK_KEY: keyA }));
+    const dB = await cacheDigest(E({ QUONFIG_SDK_KEY: keyB }));
+    expect(dA).not.toBe(dB);
+    expect(dA).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+      await cacheDigest(E({ QUONFIG_SDK_KEY: keyA, QUONFIG_ENV: "staging" })),
+    ).not.toBe(dA);
+  });
+
+  it("never writes the raw SDK key into the cache Request URL", async () => {
+    const keyA = "qf_sk_alpha_secret";
+    const keys: string[] = [];
+    const cache = {
+      match: async () => undefined,
+      put: async (key: string) => {
+        keys.push(key);
+      },
+    } as unknown as Cache;
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify(snap(true)), {
+        status: 200,
+      })) as unknown as typeof fetch;
+    await runtimeFlags(E({ QUONFIG_SDK_KEY: keyA }), user, undefined, {
+      fetchImpl,
+      cache,
+    });
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) expect(key).not.toContain(keyA);
+  });
+
+  it("different keys do not collide in memory or the edge cache", async () => {
+    const keyA = "qf_sk_alpha_secret";
+    const keyB = "qf_sk_beta_secret";
+    const fetchImpl = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      const auth = headers?.authorization ?? "";
+      const decoded = auth.startsWith("Basic ") ? atob(auth.slice(6)) : auth;
+      return new Response(
+        JSON.stringify(snap(decoded.includes("alpha_secret"))),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const cache = fakeCache();
+    const a = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: keyA }),
+      user,
+      undefined,
+      { fetchImpl, cache },
+    );
+    expect(a["folders.enabled"]).toBe(true);
+    const b = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: keyB }),
+      user,
+      undefined,
+      { fetchImpl, cache },
+    );
+    expect(b["folders.enabled"]).toBe(false);
+    // Back to A: still its own snapshot, no collision with B.
+    const a2 = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: keyA }),
+      user,
+      undefined,
+      { fetchImpl, cache },
+    );
+    expect(a2["folders.enabled"]).toBe(true);
+  });
+});
+
+describe("comments.page_chat single source of truth (#3948)", () => {
+  it("FLAG_OVERRIDES enables /api/v1/me and the chat route without FEATURES", async () => {
+    const { cookie, userId } = await login("pagechat@example.com", "owner");
+    const member = await getUser(env, userId);
+    if (!member) throw new Error("no user");
+    const page = await publish(
+      env,
+      member as never,
+      {
+        title: "page chat",
+        format: "html",
+        content: "<p>x</p>",
+        comments: true,
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const e = E({
+      ENVIRONMENT: "dev",
+      FEATURES: undefined,
+      FLAG_OVERRIDES: "comments.page_chat=true",
+    });
+    const me = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.me}`, {
+        headers: { "x-oa-request": "1", cookie },
+      }),
+      e,
+    );
+    expect(me.status).toBe(200);
+    const body = (await me.json()) as { flags: Record<string, boolean> };
+    expect(body.flags["comments.page_chat"]).toBe(true);
+    const chat = await api(app, R.chat(page.id), cookie, { method: "GET" }, e);
+    expect(chat.status).toBe(200);
   });
 });
 

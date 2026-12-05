@@ -35,9 +35,39 @@ const TTL_MS = 30_000;
 const PRIMARY = "https://primary.quonfig.com";
 const SECONDARY = "https://secondary.quonfig.com";
 const FETCH_TIMEOUT_MS = 3_000;
+const MAX_MEMORY_ENTRIES = 16;
 
 type MemoryEntry = { snapshot: FlagSnapshot; at: number };
-let memory: MemoryEntry | undefined;
+// Keyed by the SDK-key+environment digest so different keys/envs never collide.
+const memory = new Map<string, MemoryEntry>();
+
+/**
+ * The hex SHA-256 of the SDK key and environment: the cache namespace for both
+ * the in-isolate cache and `caches.default`. The raw SDK key stays inside the
+ * bytes fed to `crypto.subtle.digest` and never appears in a URL, header or log.
+ */
+export async function cacheDigest(
+  env: Pick<Env, "QUONFIG_SDK_KEY" | "QUONFIG_ENV">,
+): Promise<string> {
+  const bytes = new TextEncoder().encode(
+    `${env.QUONFIG_SDK_KEY}\0${env.QUONFIG_ENV ?? ""}`,
+  );
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** Store the entry for `digest`, evicting the oldest when over the bound. */
+function remember(digest: string, entry: MemoryEntry): void {
+  memory.delete(digest);
+  memory.set(digest, entry);
+  while (memory.size > MAX_MEMORY_ENTRIES) {
+    const oldest = memory.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+  }
+}
 
 /** The user shape evaluation needs (never more; no secrets leave the isolate). */
 export type FlagUser = Pick<Member, "id" | "role" | "email">;
@@ -112,6 +142,13 @@ export function parseSnapshot(body: unknown): FlagSnapshot | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const configs = (body as { configs?: unknown }).configs;
   if (!Array.isArray(configs)) return undefined;
+  const meta = (body as { meta?: unknown }).meta;
+  const environment =
+    typeof meta === "object" &&
+    meta !== null &&
+    typeof (meta as { environment?: unknown }).environment === "string"
+      ? (meta as { environment: string }).environment
+      : undefined;
   return {
     configs: configs.filter(
       (c): c is FlagSnapshot["configs"][number] =>
@@ -119,6 +156,7 @@ export function parseSnapshot(body: unknown): FlagSnapshot | undefined {
         c !== null &&
         typeof (c as { key?: unknown }).key === "string",
     ),
+    ...(environment ? { environment } : {}),
   };
 }
 
@@ -165,15 +203,15 @@ async function fetchSnapshot(
   return undefined;
 }
 
-const cacheKey = (env: Env): string =>
-  `https://oa-flags.invalid/v1/${env.QUONFIG_ENV ?? "default"}/snapshot`;
+const cacheKey = (digest: string): string =>
+  `https://oa-flags.invalid/v1/${digest}/snapshot`;
 
 async function readCache(
-  env: Env,
   cache: FlagCache,
+  digest: string,
 ): Promise<MemoryEntry | undefined> {
   try {
-    const res = await cache.match(cacheKey(env));
+    const res = await cache.match(cacheKey(digest));
     if (!res) return undefined;
     const body = (await res.json()) as { snapshot?: unknown; at?: unknown };
     if (body && body.snapshot && typeof body.at === "number")
@@ -185,12 +223,12 @@ async function readCache(
 }
 
 async function writeCache(
-  env: Env,
   cache: FlagCache,
+  digest: string,
   entry: MemoryEntry,
 ): Promise<void> {
   await cache.put(
-    cacheKey(env),
+    cacheKey(digest),
     new Response(JSON.stringify(entry), {
       headers: {
         "content-type": "application/json",
@@ -205,12 +243,14 @@ async function refresh(
   env: Env,
   opts: RuntimeFlagOptions,
   now: () => number,
+  digest: string,
 ): Promise<void> {
   const snapshot = await fetchSnapshot(env, opts.fetchImpl ?? fetch);
   if (!snapshot) return;
-  memory = { snapshot, at: now() };
+  const entry = { snapshot, at: now() };
+  remember(digest, entry);
   try {
-    await writeCache(env, opts.cache ?? defaultCache(), memory);
+    await writeCache(opts.cache ?? defaultCache(), digest, entry);
   } catch {
     // The in-isolate cache still serves the fresh snapshot.
   }
@@ -221,15 +261,16 @@ function scheduleRefresh(
   ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
   opts: RuntimeFlagOptions,
   now: () => number,
+  digest: string,
 ): void {
-  const run = refresh(env, opts, now);
+  const run = refresh(env, opts, now, digest);
   if (ctx) ctx.waitUntil(run);
   else void run.catch(() => {});
 }
 
 /** Reset the in-isolate cache (tests, and any hot-reload boundary). */
 export function resetFlagsMemoryCache(): void {
-  memory = undefined;
+  memory.clear();
 }
 
 /**
@@ -246,28 +287,44 @@ export async function runtimeFlags(
   if (!env.QUONFIG_SDK_KEY) return offlineFlags(env);
 
   const now = opts.now ?? (() => Date.now());
+  const digest = await cacheDigest(env);
   const evaluate = (snapshot: FlagSnapshot): RuntimeFlags =>
-    finalizeFlags(env, evaluateSnapshot(snapshot, env.QUONFIG_ENV, contexts));
+    finalizeFlags(
+      env,
+      evaluateSnapshot(
+        snapshot,
+        env.QUONFIG_ENV ?? snapshot.environment,
+        contexts,
+      ),
+    );
 
+  const mem = memory.get(digest);
   // Fresh memory cache.
-  if (memory && now() - memory.at < TTL_MS) return evaluate(memory.snapshot);
+  if (mem && now() - mem.at < TTL_MS) return evaluate(mem.snapshot);
   // Stale memory: serve it and refresh in the background (SWR).
-  if (memory) {
-    scheduleRefresh(env, ctx, opts, now);
-    return evaluate(memory.snapshot);
+  if (mem) {
+    scheduleRefresh(env, ctx, opts, now, digest);
+    return evaluate(mem.snapshot);
   }
   // Cold isolate: the edge cache may hold the snapshot.
-  const cached = await readCache(env, opts.cache ?? defaultCache());
+  const cached = await readCache(opts.cache ?? defaultCache(), digest);
   if (cached) {
-    memory = cached;
-    if (now() - cached.at >= TTL_MS) scheduleRefresh(env, ctx, opts, now);
+    remember(digest, cached);
+    if (now() - cached.at >= TTL_MS)
+      scheduleRefresh(env, ctx, opts, now, digest);
     return evaluate(cached.snapshot);
   }
   // Cold, nothing cached: fetch (blocking), with failover.
   const snapshot = await fetchSnapshot(env, opts.fetchImpl ?? fetch);
   if (snapshot) {
-    memory = { snapshot, at: now() };
-    void writeCache(env, opts.cache ?? defaultCache(), memory).catch(() => {});
+    const entry = { snapshot, at: now() };
+    remember(digest, entry);
+    // #3948: keep the cache write alive past the response, not fire-and-forget.
+    const write = writeCache(opts.cache ?? defaultCache(), digest, entry).catch(
+      () => {},
+    );
+    if (ctx) ctx.waitUntil(write);
+    else void write;
     return evaluate(snapshot);
   }
   // Unreachable or malformed: fail closed to compiled defaults.

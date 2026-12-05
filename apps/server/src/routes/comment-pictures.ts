@@ -3,7 +3,8 @@ import { interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { getChatPicture, pageChatOn } from "../services/chat.js";
+import { execCtx, requestCaller } from "../http/middleware.js";
+import { getChatPicture, isPageChatEnabled } from "../services/chat.js";
 import {
   getPicture,
   putPicture,
@@ -55,7 +56,7 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
 
   // Authorized by its signature alone (app.ts exempts the session and CSRF).
   app.put(picture, async (c) => {
-    if (chat && !pageChatOn(c.env))
+    if (chat && !(await isPageChatEnabled(c.env, requestCaller(c), execCtx(c))))
       throw new ApiError("chat_off", "Chat is off for this page");
     const pic = await putPicture(
       c.env,

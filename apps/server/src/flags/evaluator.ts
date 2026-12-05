@@ -43,7 +43,12 @@ export type FlagConfig = {
 };
 
 /** The /api/v2/configs envelope, trimmed to what evaluation reads. */
-export type FlagSnapshot = { configs: FlagConfig[] };
+export type FlagSnapshot = {
+  configs: FlagConfig[];
+  /** The environment the snapshot was delivered for (meta.environment), when
+   * the SDK-key delivery mode reports one. Rules may target it. */
+  environment?: string;
+};
 
 /**
  * The evaluation contexts, one per Quonfig context type. Rules reference
@@ -170,8 +175,55 @@ const compare = (a: unknown, b: unknown): number | undefined => {
   return 0;
 };
 
-/** One criterion; segments and semver operators fail closed (missing). */
-const matchCriterion = (c: FlagCriterion, contexts: FlagContexts): boolean => {
+/**
+ * Whether the contexts are inside the segment named by `segmentKey`, looked up
+ * in the snapshot's `type: "segment"` configs. `visited` carries the segment
+ * keys on the current evaluation path so a cycle is detected and fails closed.
+ * `undefined` means unknown: a missing segment or a cycle (fail closed), never
+ * "absent, so NOT_IN_SEG matches". A segment whose rules match nothing is a
+ * known `false` (not in the segment), distinct from unknown.
+ */
+const segmentMatches = (
+  snapshot: FlagSnapshot,
+  segmentKey: string,
+  contexts: FlagContexts,
+  visited: Set<string>,
+): boolean | undefined => {
+  if (!segmentKey || visited.has(segmentKey)) return undefined;
+  const segment = snapshot.configs.find(
+    (c) => c.type === "segment" && c.key === segmentKey,
+  );
+  if (!segment) return undefined;
+  visited.add(segmentKey);
+  try {
+    for (const rule of segment.default?.rules ?? []) {
+      const matched = matchesAll(
+        rule.criteria ?? [],
+        contexts,
+        snapshot,
+        visited,
+      );
+      if (matched === undefined) return undefined; // cycle / unknown nested segment
+      if (matched)
+        return (
+          coerceBool(resolveRaw(segmentKey, rule.value, contexts)) ?? false
+        );
+    }
+    return false; // no rule matched: known not-in-segment
+  } finally {
+    visited.delete(segmentKey);
+  }
+};
+
+/** One criterion; segments and semver operators fail closed (missing).
+ * `undefined` means unknown (a missing or cyclic segment), which the caller
+ * propagates so the whole rule fails closed rather than guessing. */
+const matchCriterion = (
+  c: FlagCriterion,
+  contexts: FlagContexts,
+  snapshot: FlagSnapshot,
+  visited: Set<string>,
+): boolean | undefined => {
   const { value: cv, exists } = getContextValue(contexts, c.propertyName);
   const mv = c.valueToMatch;
   switch (c.operator) {
@@ -276,11 +328,20 @@ const matchCriterion = (c: FlagCriterion, contexts: FlagContexts): boolean => {
     case "IS_PRESENT":
     case "IS_NOT_PRESENT":
       return exists === (c.operator === "IS_PRESENT");
-    case "NOT_IN_SEG":
-      // Segments are not loaded in PR 1: a missing segment reads as absent.
-      return true;
+    case "IN_SEG":
+    case "NOT_IN_SEG": {
+      const segmentKey = valueStrList(c.valueToMatch)?.[0];
+      const inSegment =
+        segmentKey === undefined
+          ? undefined
+          : segmentMatches(snapshot, segmentKey, contexts, visited);
+      // Unknown (missing segment or cycle) propagates so the rule fails
+      // closed; a known miss is NOT_IN_SEG true, a known hit is IN_SEG true.
+      if (inSegment === undefined) return undefined;
+      return c.operator === "IN_SEG" ? inSegment : !inSegment;
+    }
     default:
-      // IN_SEG, semver and unknown operators fail closed.
+      // semver and unknown operators fail closed.
       return false;
   }
 };
@@ -288,7 +349,17 @@ const matchCriterion = (c: FlagCriterion, contexts: FlagContexts): boolean => {
 const matchesAll = (
   criteria: readonly FlagCriterion[],
   contexts: FlagContexts,
-): boolean => criteria.every((c) => matchCriterion(c, contexts));
+  snapshot: FlagSnapshot,
+  visited: Set<string>,
+): boolean | undefined => {
+  let unknown = false;
+  for (const c of criteria) {
+    const m = matchCriterion(c, contexts, snapshot, visited);
+    if (m === false) return false;
+    if (m === undefined) unknown = true;
+  }
+  return unknown ? undefined : true;
+};
 
 // --- Percentage rollouts (weighted_values), deterministic via hash. ---
 
@@ -349,10 +420,18 @@ const evaluateRules = (
   configKey: string,
   rules: readonly FlagRule[],
   contexts: FlagContexts,
+  snapshot: FlagSnapshot,
+  visited: Set<string>,
 ): boolean | undefined => {
   for (const rule of rules) {
-    if (matchesAll(rule.criteria ?? [], contexts))
-      return coerceBool(resolveRaw(configKey, rule.value, contexts));
+    const matched = matchesAll(
+      rule.criteria ?? [],
+      contexts,
+      snapshot,
+      visited,
+    );
+    if (matched === undefined) return undefined; // unknown criterion (cycle)
+    if (matched) return coerceBool(resolveRaw(configKey, rule.value, contexts));
   }
   return undefined;
 };
@@ -361,6 +440,8 @@ const evaluateConfig = (
   config: FlagConfig,
   envId: string | undefined,
   contexts: FlagContexts,
+  snapshot: FlagSnapshot,
+  visited: Set<string>,
 ): boolean | undefined => {
   // Environment rules first (top-to-bottom), then the default rules.
   if (envId && config.environment?.id === envId) {
@@ -368,10 +449,18 @@ const evaluateConfig = (
       config.key,
       config.environment.rules ?? [],
       contexts,
+      snapshot,
+      visited,
     );
     if (env !== undefined) return env;
   }
-  return evaluateRules(config.key, config.default?.rules ?? [], contexts);
+  return evaluateRules(
+    config.key,
+    config.default?.rules ?? [],
+    contexts,
+    snapshot,
+    visited,
+  );
 };
 
 /**
@@ -388,7 +477,7 @@ export function evaluateSnapshot(
   for (const key of Object.keys(DEFAULT_RUNTIME_FLAGS) as RuntimeFlagKey[]) {
     const config = snapshot.configs.find((c) => c.key === key);
     if (!config) continue;
-    const value = evaluateConfig(config, envId, contexts);
+    const value = evaluateConfig(config, envId, contexts, snapshot, new Set());
     if (value !== undefined) out[key] = value;
   }
   return out;

@@ -239,3 +239,81 @@ describe("evaluateSnapshot (#3947)", () => {
     ).toBe(false);
   });
 });
+
+describe("segments (#3948)", () => {
+  const seg = (key: string, rules: FlagRule[]): FlagConfig => ({
+    key,
+    type: "segment",
+    default: { rules },
+  });
+  const inSeg = (key: string): FlagCriterion => ({
+    operator: "IN_SEG",
+    valueToMatch: { type: "string", value: key },
+  });
+  const notInSeg = (key: string): FlagCriterion => ({
+    operator: "NOT_IN_SEG",
+    valueToMatch: { type: "string", value: key },
+  });
+
+  it("IN_SEG matches only while the segment's rules match", () => {
+    const snapshot = {
+      configs: [
+        seg("owners", [rule(bool(true), [oneOf("user.role", ["owner"])])]),
+        config("folders.enabled", [rule(bool(true), [inSeg("owners")])]),
+      ],
+    };
+    expect(
+      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
+    ).toBe(true);
+    expect(
+      evaluateSnapshot(snapshot, undefined, ctx({ user: { role: "member" } }))[
+        "folders.enabled"
+      ],
+    ).toBe(false);
+  });
+
+  it("NOT_IN_SEG matches only when the segment is known and does not match", () => {
+    const snapshot = {
+      configs: [
+        seg("owners", [rule(bool(true), [oneOf("user.role", ["owner"])])]),
+        config("folders.enabled", [rule(bool(true), [notInSeg("owners")])]),
+      ],
+    };
+    // The owner is inside "owners", so NOT_IN_SEG does not match.
+    expect(
+      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
+    ).toBe(false);
+    // A member is outside "owners", so NOT_IN_SEG matches.
+    expect(
+      evaluateSnapshot(snapshot, undefined, ctx({ user: { role: "member" } }))[
+        "folders.enabled"
+      ],
+    ).toBe(true);
+  });
+
+  it("a missing segment fails closed (false) for IN_SEG and NOT_IN_SEG", () => {
+    const snapshot = {
+      configs: [
+        config("folders.enabled", [rule(bool(true), [inSeg("nope")])]),
+        config("comments.ask_cards_v2", [rule(bool(true), [notInSeg("nope")])]),
+      ],
+    };
+    const out = evaluateSnapshot(snapshot, undefined, ctx());
+    expect(out["folders.enabled"]).toBe(false);
+    expect(out["comments.ask_cards_v2"]).toBe(false);
+  });
+
+  it("a cyclic segment fails closed (false) for IN_SEG and NOT_IN_SEG", () => {
+    const snapshot = {
+      configs: [
+        seg("a", [rule(bool(true), [inSeg("b")])]),
+        seg("b", [rule(bool(true), [inSeg("a")])]),
+        config("folders.enabled", [rule(bool(true), [inSeg("a")])]),
+        config("comments.ask_cards_v2", [rule(bool(true), [notInSeg("a")])]),
+      ],
+    };
+    const out = evaluateSnapshot(snapshot, undefined, ctx());
+    expect(out["folders.enabled"]).toBe(false);
+    expect(out["comments.ask_cards_v2"]).toBe(false);
+  });
+});
