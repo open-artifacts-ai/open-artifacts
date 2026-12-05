@@ -9,6 +9,8 @@ const COPIED = [
   "fontWeight",
   "fontStyle",
   "fontVariantLigatures",
+  "fontFeatureSettings",
+  "fontVariationSettings",
   "fontKerning",
   "lineHeight",
   "letterSpacing",
@@ -68,11 +70,13 @@ function mirrorSegments(
 
 /**
  * #2317: an aria-hidden layer behind the comment box. It repeats the text with
- * the box's own metrics and paints the same token as the posted mention (the
- * semibold blue/yellow pill, or a dashed one for an invited or unmatched
- * `@Name`). The textarea stays the source of truth for typing, IME and screen
- * readers, its own text made transparent so this layer is what the reader
- * sees; this layer never takes input.
+ * the box's own metrics and paints the same token tint as the posted mention
+ * (blue/yellow pill, or a dashed one for an invited or unmatched `@Name`).
+ * Keep font-weight identical to the textarea (no `font-semibold`) so glyph
+ * advance widths match 1:1 and the textarea's caret never drifts (#3974).
+ * The textarea stays the source of truth for typing, IME and screen readers,
+ * its own text made transparent so this layer is what the reader sees; this
+ * layer never takes input.
  */
 export function MentionMirror({
   field,
@@ -143,7 +147,7 @@ export function MentionMirror({
       ref={box}
       aria-hidden="true"
       data-oa-mirror=""
-      className="pointer-events-none absolute top-0 left-0 z-0 box-border h-full overflow-hidden border-solid text-foreground"
+      className="pointer-events-none absolute top-0 left-0 z-0 box-border h-full overflow-hidden border-transparent border-solid text-foreground"
     >
       <div ref={inner} data-oa-mirror-inner="">
         {segs.map((s, n) => {
@@ -160,10 +164,10 @@ export function MentionMirror({
               }
               className={
                 me
-                  ? "rounded-[4px] bg-[var(--oa-me-soft)] px-[3px] -mx-[3px] font-semibold text-[var(--oa-me)] [box-decoration-break:clone]"
+                  ? "rounded-[4px] bg-[var(--oa-me-soft)] px-[3px] -mx-[3px] text-[var(--oa-me)] [box-decoration-break:clone]"
                   : dashed
-                    ? "rounded-[4px] bg-transparent px-[3px] -mx-[3px] font-semibold text-[var(--oa-accent-fg)] outline-1 outline-dashed -outline-offset-1 outline-[var(--oa-accent)] [box-decoration-break:clone]"
-                    : "rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] -mx-[3px] font-semibold text-[var(--oa-accent-fg)] [box-decoration-break:clone]"
+                    ? "rounded-[4px] bg-transparent px-[3px] -mx-[3px] text-[var(--oa-accent-fg)] outline-1 outline-dashed -outline-offset-1 outline-[var(--oa-accent)] [box-decoration-break:clone]"
+                    : "rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] -mx-[3px] text-[var(--oa-accent-fg)] [box-decoration-break:clone]"
               }
             >
               {s.text}

@@ -3249,9 +3249,10 @@ describe("@mentions in the composer", () => {
     fireEvent.mouseDown(
       within(menu).getByRole("option", { name: /OA Design/ }),
     );
-    expect(box).toHaveValue("@OA Design  tail");
+    expect(box).toHaveValue("@OA Design tail");
     // Not a frame later: keys typed right after the pick must land here.
     expect(box.selectionStart).toBe(11);
+    expect(box.selectionEnd).toBe(11);
   });
 
   it("opens a picker on @, sends the picked key, and shows delivery in plain words", async () => {
