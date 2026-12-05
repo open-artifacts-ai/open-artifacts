@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { runMaintenance } from "../src/services/maintenance.js";
 import {
   remindedKey,
@@ -10,6 +10,12 @@ import { mailer, seedUser } from "./auth-helpers.js";
 
 const at = Date.UTC(2100, 0, 15);
 const day = 86_400_000;
+beforeEach(async () => {
+  await env.DB.prepare(
+    "delete from users where email like 'maintenance-%@example.test'",
+  ).run();
+  await env.DB.prepare("delete from counters where key like 'email:%'").run();
+});
 
 it("admits ten canonical reminders and reports actual rather than held SQL", async () => {
   const people: string[] = [];
@@ -126,4 +132,99 @@ it("executes the fixed refusal on the actual existing DirectorySync binding", as
     "MAINTENANCE_GITHUB_REFUSAL_CENSUS",
     JSON.stringify(report.census),
   );
+});
+
+async function reminderDue(age: number) {
+  const email = "maintenance-" + newId() + "@example.test";
+  const id = await seedUser(email, "member");
+  await env.DB.prepare(
+    "insert into audit_events(id,at,actor_kind,actor_id,action,target_type,target_id) values (?,?,'user',?,'auth.signin','user',?)",
+  )
+    .bind(newId(), at - age * day, id, id)
+    .run();
+  return { id, email };
+}
+
+it("keeps the sixty-recipient deadline with one permanently rejected earliest recipient", async () => {
+  const bad = await reminderDue(4.5);
+  const healthy = await Promise.all(
+    Array.from({ length: 60 }, () => reminderDue(4)),
+  );
+  const m = mailer();
+  let badAttempts = 0;
+  const send = m.env.EMAIL.send.bind(m.env.EMAIL);
+  m.env.EMAIL.send = (async (message: Parameters<typeof send>[0]) => {
+    if (message.to === bad.email) {
+      badAttempts++;
+      throw Object.assign(new Error("recipient not allowed"), {
+        code: "E_RECIPIENT_NOT_ALLOWED",
+      });
+    }
+    return send(message);
+  }) as typeof m.env.EMAIL.send;
+  const counts: number[] = [];
+  for (let d = 0; d < 6; d++) {
+    const report = await runMaintenance(
+      { ...env, ...m.env },
+      { job: "delivery", at: at + d * day },
+    );
+    counts.push(report.census.statements);
+    expect(report.delivery?.sent).toBe(10);
+    expect(report.delivery?.uncertain).toBe(0);
+    expect(report.census.statements).toBeLessThanOrEqual(48);
+    expect(report.census.rejected).toBe(0);
+    expect(report.held).toBe(0);
+  }
+  expect(m.sent.map((v) => v.to).sort()).toEqual(
+    healthy.map((v) => v.email).sort(),
+  );
+  expect(badAttempts).toBe(3);
+  const again = await runMaintenance(
+    { ...env, ...m.env },
+    { job: "delivery", at: at + 5 * day },
+  );
+  expect(again.progress).toBe(0);
+  expect(m.sent).toHaveLength(60);
+  expect(counts).toEqual([38, 32, 38, 32, 38, 32]);
+});
+
+it("retains every uncertain reminder claim and quota instead of automatically resending", async () => {
+  const people = await Promise.all(
+    Array.from({ length: 12 }, () => reminderDue(4)),
+  );
+  const failed = mailer(true);
+  const report = await runMaintenance(
+    { ...env, ...failed.env },
+    { job: "delivery", at },
+  );
+  expect(report.complete).toBe(false);
+  expect(report.delivery).toEqual({
+    attempted: 12,
+    sent: 0,
+    released: 0,
+    uncertain: 12,
+  });
+  expect(report.emailFailures).toBe(12);
+  expect(report.census.statements).toBe(38);
+  expect(report.census.rejected).toBe(0);
+  expect(report.held).toBe(0);
+  for (const person of people) {
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(remindedKey(person.id))
+        .first("value"),
+    ).toBe(String(at));
+  }
+  expect(
+    await env.DB.prepare("select n from counters where key='email:*'").first(
+      "n",
+    ),
+  ).toBe(12);
+  const successful = mailer();
+  const again = await runMaintenance(
+    { ...env, ...successful.env },
+    { job: "delivery", at: at + day },
+  );
+  expect(again.progress).toBe(0);
+  expect(successful.sent).toHaveLength(0);
 });
