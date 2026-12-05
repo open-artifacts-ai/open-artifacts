@@ -53,8 +53,8 @@ it("includes nested registered writes and retains uncertainty after rejection", 
   await rejected;
   expect(drained).toBe(false);
   finishNested();
-  expect(await done).toEqual({ uncertain: true });
-  expect(await effects.drain()).toEqual({ uncertain: true });
+  expect(await done).toEqual({ uncertain: true, initiated: 2 });
+  expect(await effects.drain()).toEqual({ uncertain: true, initiated: 2 });
 });
 
 it("observes the canonical dual store partial write without erasing the original error", async () => {
@@ -78,5 +78,5 @@ it("observes the canonical dual store partial write without erasing the original
       .bind(key)
       .first("value"),
   ).toBe("value");
-  expect(await drainOAuthEffects(e)).toEqual({ uncertain: true });
+  expect(await drainOAuthEffects(e)).toEqual({ uncertain: true, initiated: 1 });
 });

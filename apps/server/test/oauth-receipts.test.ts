@@ -126,7 +126,7 @@ it("refuses admission to a closed canonical client without provider mutations", 
   expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
 });
 
-it("re-reads canonical user policy after admission and retains the rejected work", async () => {
+it("re-reads canonical user policy after admission and proves a no-effect abort", async () => {
   const f = await consent();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   await env.DB.prepare("update users set status='suspended' where id=?")
@@ -150,6 +150,6 @@ it("re-reads canonical user policy after admission and retains the rejected work
   )
     .bind(f.client.clientId)
     .first<string>("value");
-  expect(JSON.parse(record as string).phase).toBe("unknown");
+  expect(JSON.parse(record as string).phase).toBe("aborted");
   expect((await oauthApi(f.e).listUserGrantsPage(f.user.id)).items).toEqual([]);
 });

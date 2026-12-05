@@ -22,7 +22,7 @@ import {
 // These records are not expiring leases: an unknown write retains its owner.
 const receiptBrand: unique symbol = Symbol("authorization receipt");
 export type AuthorizationReceipt = { readonly [receiptBrand]: true };
-type Phase = "admitted" | "provider" | "committed" | "unknown";
+type Phase = "admitted" | "provider" | "committed" | "aborted" | "unknown";
 type RecordValue = {
   v: 1;
   owner: string;
@@ -228,8 +228,17 @@ export async function completeAuthorizationWithReceipt(
     });
     return { redirectTo: result.redirectTo, grantId };
   } catch (error) {
-    await drainOAuthEffects(r.env);
-    await retainUnknown(r);
+    const effects = await drainOAuthEffects(r.env);
+    if (effects.initiated === 0 && !effects.uncertain) {
+      // The enclosing provider call has returned/rejected, and this private
+      // canonical store has started no mutation. This is a no-effect abort,
+      // not an inference from an absent KV read or an expired writer lease.
+      try {
+        await transition(r, { ...r.record, phase: "aborted" });
+      } catch {
+        await retainUnknown(r);
+      }
+    } else await retainUnknown(r);
     throw error;
   } finally {
     // This only excludes concurrent calls on the private capability. It

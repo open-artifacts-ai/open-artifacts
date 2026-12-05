@@ -6,8 +6,10 @@
 export class OAuthEffects {
   private readonly pending = new Set<Promise<unknown>>();
   private uncertain = false;
+  private initiated = 0;
 
   watch<T>(effect: Promise<T>): Promise<T> {
+    this.initiated++;
     const observed = effect.then(
       (value) => {
         this.pending.delete(observed);
@@ -24,9 +26,9 @@ export class OAuthEffects {
   }
 
   /** Includes additional effects registered by an already captured task. */
-  async drain(): Promise<{ uncertain: boolean }> {
+  async drain(): Promise<{ uncertain: boolean; initiated: number }> {
     while (this.pending.size) await Promise.allSettled([...this.pending]);
-    return { uncertain: this.uncertain };
+    return { uncertain: this.uncertain, initiated: this.initiated };
   }
 }
 
