@@ -114,6 +114,9 @@ export function devConfig(): Record<string, unknown> {
     // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
     // for a direct-sign-in install with hosted features on.
     FLAG_OVERRIDES: [
+      // The isolated real-test install exercises native decks in the full suite.
+      // Explicit config/environment overrides below can still turn them off.
+      "slides.enabled=true",
       typeof cfg.vars?.FLAG_OVERRIDES === "string"
         ? cfg.vars.FLAG_OVERRIDES
         : "",
