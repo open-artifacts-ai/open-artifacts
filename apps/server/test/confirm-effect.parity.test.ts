@@ -19,7 +19,11 @@ import {
   summarizeEffect,
 } from "../src/page-reads/confirm-effect.js";
 import { folderLevel } from "../src/page-reads/folders.js";
-import { makeFolder } from "../src/page-reads/folders-lifecycle.js";
+import {
+  makeFolder,
+  restoreFolder,
+  trashFolder,
+} from "../src/page-reads/folders-lifecycle.js";
 import { decide as decideAgentRequest } from "../src/services/agent-requests.js";
 import { getUser, upsertWithRole } from "../src/services/users.js";
 
@@ -750,5 +754,460 @@ describe("confirm-effect parity with authorize() and agent-requests decide()", (
       null,
     );
     expect(pAfter.acts).toBe(restoredBits);
+  });
+
+  it("includes grants on trashed folders in as-if-restored before/after parity (share + nested + move)", async () => {
+    const owner = await makeUser(`ce-tg-own-${tag}@x.com`, "owner");
+    const grantee = await makeUser(`ce-tg-gr-${tag}@x.com`, "member");
+    const ownerUser = await getUser(env, owner.id);
+    const granteeUser = await getUser(env, grantee.id);
+    if (!ownerUser || !granteeUser) throw new Error("missing users");
+    const granteeCaller = callerOf(granteeUser);
+    const now = Date.now();
+
+    // --- Case 1: Member has direct Editor on trashed child C under live parent P (with trashed page A).
+    // Granting Viewer on P changes nothing on restore: zero trashedOpens, zero widening on C and A.
+    const p1 = await makeFolder(env, ownerUser, { name: `tg-p1-${tag}` });
+    const c1 = await makeFolder(env, ownerUser, {
+      name: `tg-c1-${tag}`,
+      parentId: p1.id,
+    });
+    const a1 = newId();
+    await makeArtifact({
+      id: a1,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(c1.id, a1)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), c1.id, grantee.email, owner.id, now)
+      .run();
+    await trashFolder(env, ownerUser, c1.id);
+
+    const shareViewerRows = await runEffectParts(
+      env,
+      folderShareEffectSql({
+        env,
+        folderId: p1.id,
+        spaceId: owner.id,
+        email: grantee.email,
+        nextRole: "viewer",
+        now,
+        plan: null,
+      }),
+    );
+    expect(
+      shareViewerRows.find(
+        (r) => r.resource_kind === "folder" && r.resource_id === c1.id,
+      ),
+    ).toBeUndefined();
+    expect(
+      shareViewerRows.find(
+        (r) => r.resource_kind === "artifact" && r.resource_id === a1,
+      ),
+    ).toBeUndefined();
+    const shareViewerSummary = summarizeEffect(shareViewerRows, {
+      confirmToken: null,
+      expiresAt: null,
+    });
+    expect(shareViewerSummary.trashedOpens).toEqual({
+      people: 0,
+      pages: 0,
+      folders: 0,
+    });
+
+    // Real restore verification for Case 1: restoring C1 reactivates its Editor grant,
+    // so adding Viewer on P1 does not change live authorizeBits or folderLevel.
+    await restoreFolder(env, ownerUser, c1.id);
+    const c1LevelBefore = await folderLevel(env, granteeCaller, c1.id);
+    const a1BitsBefore = await authorizeBits(env, grantee.id, a1, null);
+    expect(c1LevelBefore?.level).toBe("editor");
+
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+    )
+      .bind(newId(), p1.id, grantee.email, owner.id, now)
+      .run();
+    const c1LevelAfter = await folderLevel(env, granteeCaller, c1.id);
+    const a1BitsAfter = await authorizeBits(env, grantee.id, a1, null);
+    expect(c1LevelAfter?.level).toBe("editor");
+    expect(a1BitsAfter).toBe(a1BitsBefore);
+
+    // --- Case 2: Member has direct Viewer on trashed child C2 under live parent P2 (with trashed page A2).
+    // Granting Editor on P2 MUST show before = Viewer (not null!) and after = Editor.
+    const p2 = await makeFolder(env, ownerUser, { name: `tg-p2-${tag}` });
+    const c2 = await makeFolder(env, ownerUser, {
+      name: `tg-c2-${tag}`,
+      parentId: p2.id,
+    });
+    const a2 = newId();
+    await makeArtifact({
+      id: a2,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(c2.id, a2)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+    )
+      .bind(newId(), c2.id, grantee.email, owner.id, now)
+      .run();
+    await trashFolder(env, ownerUser, c2.id);
+
+    const shareEditorRows = await runEffectParts(
+      env,
+      folderShareEffectSql({
+        env,
+        folderId: p2.id,
+        spaceId: owner.id,
+        email: grantee.email,
+        nextRole: "editor",
+        now,
+        plan: null,
+      }),
+    );
+    const c2Row = shareEditorRows.find(
+      (r) => r.resource_kind === "folder" && r.resource_id === c2.id,
+    );
+    const a2Row = shareEditorRows.find(
+      (r) => r.resource_kind === "artifact" && r.resource_id === a2,
+    );
+    expect(c2Row).toBeTruthy();
+    expect(a2Row).toBeTruthy();
+    if (!c2Row || !a2Row) throw new Error("missing c2/a2 effect rows");
+
+    const c2Before = JSON.parse(c2Row.before) as {
+      d: number;
+      r: number;
+      lvl: string | null;
+    };
+    const c2After = JSON.parse(c2Row.after) as {
+      d: number;
+      r: number;
+      lvl: string | null;
+    };
+    const a2Before = JSON.parse(a2Row.before) as {
+      d: number;
+      r: number;
+      lvl: string | null;
+      acts: string;
+    };
+    const a2After = JSON.parse(a2Row.after) as {
+      d: number;
+      r: number;
+      lvl: string | null;
+      acts: string;
+    };
+
+    expect(c2Before).toMatchObject({ d: 1, r: 1, lvl: "viewer" });
+    expect(c2After).toMatchObject({ d: 1, r: 3, lvl: "editor" });
+    expect(a2Before).toMatchObject({ d: 1, r: 1, lvl: "viewer" });
+    expect(a2After).toMatchObject({ d: 1, r: 3, lvl: "editor" });
+    expect(
+      summarizeEffect(shareEditorRows, { confirmToken: null, expiresAt: null })
+        .trashedOpens,
+    ).toEqual({ people: 1, pages: 1, folders: 1 });
+
+    // Real restore verification for Case 2: before matches restored C2 without P2 share;
+    // after matches restored C2 with P2 Editor share.
+    await restoreFolder(env, ownerUser, c2.id);
+    expect((await folderLevel(env, granteeCaller, c2.id))?.level).toBe(
+      c2Before.lvl,
+    );
+    expect(await authorizeBits(env, grantee.id, a2, null)).toBe(a2Before.acts);
+
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), p2.id, grantee.email, owner.id, now)
+      .run();
+    expect((await folderLevel(env, granteeCaller, c2.id))?.level).toBe(
+      c2After.lvl,
+    );
+    expect(await authorizeBits(env, grantee.id, a2, null)).toBe(a2After.acts);
+
+    // --- Case 3: Nested trashed folders (live P3 -> trashed N1 with Viewer -> trashed N2 with page A3).
+    const p3 = await makeFolder(env, ownerUser, { name: `tg-p3-${tag}` });
+    const n1 = await makeFolder(env, ownerUser, {
+      name: `tg-n1-${tag}`,
+      parentId: p3.id,
+    });
+    const n2 = await makeFolder(env, ownerUser, {
+      name: `tg-n2-${tag}`,
+      parentId: n1.id,
+    });
+    const a3 = newId();
+    await makeArtifact({
+      id: a3,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(n2.id, a3)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+    )
+      .bind(newId(), n1.id, grantee.email, owner.id, now)
+      .run();
+    await trashFolder(env, ownerUser, n1.id);
+
+    // Granting Viewer on P3 changes nothing for N1, N2, or A3 on restore.
+    const nestedViewerRows = await runEffectParts(
+      env,
+      folderShareEffectSql({
+        env,
+        folderId: p3.id,
+        spaceId: owner.id,
+        email: grantee.email,
+        nextRole: "viewer",
+        now,
+        plan: null,
+      }),
+    );
+    expect(
+      summarizeEffect(nestedViewerRows, { confirmToken: null, expiresAt: null })
+        .trashedOpens,
+    ).toEqual({ people: 0, pages: 0, folders: 0 });
+
+    // Granting Editor on P3 widens N1, N2, and A3 from Viewer -> Editor (not null -> Editor).
+    const nestedEditorRows = await runEffectParts(
+      env,
+      folderShareEffectSql({
+        env,
+        folderId: p3.id,
+        spaceId: owner.id,
+        email: grantee.email,
+        nextRole: "editor",
+        now,
+        plan: null,
+      }),
+    );
+    const n2Row = nestedEditorRows.find(
+      (r) => r.resource_kind === "folder" && r.resource_id === n2.id,
+    );
+    const a3Row = nestedEditorRows.find(
+      (r) => r.resource_kind === "artifact" && r.resource_id === a3,
+    );
+    expect(n2Row).toBeTruthy();
+    expect(a3Row).toBeTruthy();
+    if (!n2Row || !a3Row) throw new Error("missing n2/a3 effect rows");
+
+    const n2Before = JSON.parse(n2Row.before) as { r: number; lvl: string };
+    const n2After = JSON.parse(n2Row.after) as { r: number; lvl: string };
+    const a3Before = JSON.parse(a3Row.before) as {
+      r: number;
+      lvl: string;
+      acts: string;
+    };
+    const a3After = JSON.parse(a3Row.after) as {
+      r: number;
+      lvl: string;
+      acts: string;
+    };
+    expect(n2Before).toMatchObject({ r: 1, lvl: "viewer" });
+    expect(n2After).toMatchObject({ r: 3, lvl: "editor" });
+    expect(a3Before).toMatchObject({ r: 1, lvl: "viewer" });
+    expect(a3After).toMatchObject({ r: 3, lvl: "editor" });
+
+    await restoreFolder(env, ownerUser, n1.id);
+    expect((await folderLevel(env, granteeCaller, n2.id))?.level).toBe(
+      n2Before.lvl,
+    );
+    expect(await authorizeBits(env, grantee.id, a3, null)).toBe(a3Before.acts);
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), p3.id, grantee.email, owner.id, now)
+      .run();
+    expect((await folderLevel(env, granteeCaller, n2.id))?.level).toBe(
+      n2After.lvl,
+    );
+    expect(await authorizeBits(env, grantee.id, a3, null)).toBe(a3After.acts);
+
+    // --- Case 4: Move effect parity (folderMoveEffectSql) when moved live folder M holds
+    // a trashed child with direct Editor (moving under Viewer dest -> zero trashedOpens)
+    // and a trashed child with direct Viewer (moving under Editor dest -> Viewer -> Editor).
+    const destViewer = await makeFolder(env, ownerUser, {
+      name: `tg-dv-${tag}`,
+    });
+    const destEditor = await makeFolder(env, ownerUser, {
+      name: `tg-de-${tag}`,
+    });
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+    )
+      .bind(newId(), destViewer.id, grantee.email, owner.id, now)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), destEditor.id, grantee.email, owner.id, now)
+      .run();
+
+    const mFolder = await makeFolder(env, ownerUser, { name: `tg-m-${tag}` });
+    const mLiveArt = newId();
+    await makeArtifact({
+      id: mLiveArt,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(mFolder.id, mLiveArt)
+      .run();
+    const mTrashedEd = await makeFolder(env, ownerUser, {
+      name: `tg-mte-${tag}`,
+      parentId: mFolder.id,
+    });
+    const mTrashedEdArt = newId();
+    await makeArtifact({
+      id: mTrashedEdArt,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(mTrashedEd.id, mTrashedEdArt)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), mTrashedEd.id, grantee.email, owner.id, now)
+      .run();
+    await trashFolder(env, ownerUser, mTrashedEd.id);
+
+    // Move M under destViewer: live M + live page gain Viewer, but trashed mTrashedEd + its page
+    // already have Editor on restore -> zero trashedOpens!
+    const moveToViewerRows = await runEffectParts(
+      env,
+      folderMoveEffectSql({
+        env,
+        folderId: mFolder.id,
+        spaceId: owner.id,
+        oldParentId: null,
+        newParentId: destViewer.id,
+        now,
+        plan: null,
+      }),
+    );
+    expect(
+      moveToViewerRows.find(
+        (r) => r.resource_kind === "folder" && r.resource_id === mTrashedEd.id,
+      ),
+    ).toBeUndefined();
+    expect(
+      moveToViewerRows.find(
+        (r) =>
+          r.resource_kind === "artifact" && r.resource_id === mTrashedEdArt,
+      ),
+    ).toBeUndefined();
+    const mLiveRow = moveToViewerRows.find(
+      (r) => r.resource_kind === "artifact" && r.resource_id === mLiveArt,
+    );
+    expect(mLiveRow).toBeTruthy();
+    if (!mLiveRow) throw new Error("missing mLiveRow");
+    // Live page in M does NOT leak any grant from trashed mTrashedEd.
+    expect(JSON.parse(mLiveRow.before)).toMatchObject({
+      d: 0,
+      r: 0,
+      lvl: null,
+    });
+    expect(JSON.parse(mLiveRow.after)).toMatchObject({
+      d: 0,
+      r: 1,
+      lvl: "viewer",
+    });
+    expect(
+      summarizeEffect(moveToViewerRows, {
+        confirmToken: null,
+        expiresAt: null,
+      }).trashedOpens,
+    ).toEqual({ people: 0, pages: 0, folders: 0 });
+
+    // Now add a trashed child with Viewer and move M under destEditor:
+    // trashed Viewer child widens Viewer -> Editor (not null -> Editor); trashed Editor child unchanged!
+    const mTrashedVw = await makeFolder(env, ownerUser, {
+      name: `tg-mtv-${tag}`,
+      parentId: mFolder.id,
+    });
+    const mTrashedVwArt = newId();
+    await makeArtifact({
+      id: mTrashedVwArt,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(mTrashedVw.id, mTrashedVwArt)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'viewer', ?, ?)",
+    )
+      .bind(newId(), mTrashedVw.id, grantee.email, owner.id, now)
+      .run();
+    await trashFolder(env, ownerUser, mTrashedVw.id);
+
+    const moveToEditorRows = await runEffectParts(
+      env,
+      folderMoveEffectSql({
+        env,
+        folderId: mFolder.id,
+        spaceId: owner.id,
+        oldParentId: null,
+        newParentId: destEditor.id,
+        now,
+        plan: null,
+      }),
+    );
+    expect(
+      moveToEditorRows.find(
+        (r) => r.resource_kind === "folder" && r.resource_id === mTrashedEd.id,
+      ),
+    ).toBeUndefined();
+    const mvVwFRow = moveToEditorRows.find(
+      (r) => r.resource_kind === "folder" && r.resource_id === mTrashedVw.id,
+    );
+    const mvVwARow = moveToEditorRows.find(
+      (r) => r.resource_kind === "artifact" && r.resource_id === mTrashedVwArt,
+    );
+    expect(mvVwFRow).toBeTruthy();
+    expect(mvVwARow).toBeTruthy();
+    if (!mvVwFRow || !mvVwARow) throw new Error("missing mvVw rows");
+    expect(JSON.parse(mvVwFRow.before)).toMatchObject({
+      d: 1,
+      r: 1,
+      lvl: "viewer",
+    });
+    expect(JSON.parse(mvVwFRow.after)).toMatchObject({
+      d: 1,
+      r: 3,
+      lvl: "editor",
+    });
+    expect(JSON.parse(mvVwARow.before)).toMatchObject({
+      d: 1,
+      r: 1,
+      lvl: "viewer",
+    });
+    expect(JSON.parse(mvVwARow.after)).toMatchObject({
+      d: 1,
+      r: 3,
+      lvl: "editor",
+    });
+    expect(
+      summarizeEffect(moveToEditorRows, {
+        confirmToken: null,
+        expiresAt: null,
+      }).trashedOpens,
+    ).toEqual({ people: 1, pages: 1, folders: 1 });
   });
 });

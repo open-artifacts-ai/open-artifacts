@@ -662,17 +662,22 @@ export function folderShareEffectSql(args: {
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
   const domainsJson = JSON.stringify(cfg.domains);
 
-  const beforeRank = (col: string) =>
-    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email where fp2.folder_id = ${col}), 0)`;
+  const afLiveOrTrashed = (includeTrashedCond?: string) =>
+    includeTrashedCond
+      ? `(af.deleted_at is null or ${includeTrashedCond})`
+      : "af.deleted_at is null";
 
-  const beforeComm = (col: string) =>
-    `case when exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email and sr.role = 'commenter' where fp2.folder_id = ${col}) then 1 else 0 end`;
+  const beforeRank = (col: string, includeTrashedCond?: string) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email where fp2.folder_id = ${col}), 0)`;
 
-  const afterRankOther = (col: string) =>
-    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email where fp2.folder_id = ${col} and af.id <> cfg.folder_id), 0)`;
+  const beforeComm = (col: string, includeTrashedCond?: string) =>
+    `case when exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email and sr.role = 'commenter' where fp2.folder_id = ${col}) then 1 else 0 end`;
 
-  const afterCommOther = (col: string) =>
-    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email and sr.role = 'commenter' where fp2.folder_id = ${col} and af.id <> cfg.folder_id)`;
+  const afterRankOther = (col: string, includeTrashedCond?: string) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email where fp2.folder_id = ${col} and af.id <> cfg.folder_id), 0)`;
+
+  const afterCommOther = (col: string, includeTrashedCond?: string) =>
+    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = cfg.email and sr.role = 'commenter' where fp2.folder_id = ${col} and af.id <> cfg.folder_id)`;
 
   const directRank = (artIdCol: string, emailCol: string) =>
     `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol}), 0)`;
@@ -700,9 +705,9 @@ export function folderShareEffectSql(args: {
   const folderInner = `select g.principal, f.id as rid,
     case when f.deleted_at is not null then 1 else 0 end as d,
     g.own_personal as own, g.space_rank as sr,
-    ${beforeRank("f.id")} as r_b, ${beforeComm("f.id")} as c_b,
-    max(${afterRankOther("f.id")}, cfg.next_rank) as r_a,
-    case when ${afterCommOther("f.id")} or cfg.next_comm = 1 then 1 else 0 end as c_a,
+    ${beforeRank("f.id", "f.deleted_at is not null")} as r_b, ${beforeComm("f.id", "f.deleted_at is not null")} as c_b,
+    max(${afterRankOther("f.id", "f.deleted_at is not null")}, cfg.next_rank) as r_a,
+    case when ${afterCommOther("f.id", "f.deleted_at is not null")} or cfg.next_comm = 1 then 1 else 0 end as c_a,
     g.cap, case when f.kind = 'sealed' then 1 else 0 end as sl, g.public_links as pl, g.user_state as u
     from cfg cross join grantee g
     join folder_paths fp on fp.ancestor_id = cfg.folder_id
@@ -711,10 +716,10 @@ export function folderShareEffectSql(args: {
   const pageInner = `select g.principal, a.id as rid,
     case when a.deleted_at is not null then 1 else 0 end as d,
     g.own_personal as own, g.personal as ps, g.space_rank as sr,
-    max(${directRank("a.id", "cfg.email")}, ${beforeRank("a.folder_id")}) as r_b,
-    case when ${directComm("a.id", "cfg.email")} or ${beforeComm("a.folder_id")} = 1 then 1 else 0 end as c_b,
-    max(${directRank("a.id", "cfg.email")}, max(${afterRankOther("a.folder_id")}, cfg.next_rank)) as r_a,
-    case when ${directComm("a.id", "cfg.email")} or ${afterCommOther("a.folder_id")} or cfg.next_comm = 1 then 1 else 0 end as c_a,
+    max(${directRank("a.id", "cfg.email")}, ${beforeRank("a.folder_id", "a.deleted_at is not null")}) as r_b,
+    case when ${directComm("a.id", "cfg.email")} or ${beforeComm("a.folder_id", "a.deleted_at is not null")} = 1 then 1 else 0 end as c_b,
+    max(${directRank("a.id", "cfg.email")}, max(${afterRankOther("a.folder_id", "a.deleted_at is not null")}, cfg.next_rank)) as r_a,
+    case when ${directComm("a.id", "cfg.email")} or ${afterCommOther("a.folder_id", "a.deleted_at is not null")} or cfg.next_comm = 1 then 1 else 0 end as c_a,
     a.visibility as v,
     case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
     g.is_team as tm, g.cap, case when pf.kind = 'sealed' then 1 else 0 end as sl, g.user_state as u
@@ -803,11 +808,24 @@ export function folderMoveEffectSql(args: {
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
   const domainsJson = JSON.stringify(cfg.domains);
 
-  const subRank = (targetCol: string, emailCol: string) =>
-    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.folder_id join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${targetCol}), 0)`;
+  const afLiveOrTrashed = (includeTrashedCond?: string) =>
+    includeTrashedCond
+      ? `(af.deleted_at is null or ${includeTrashedCond})`
+      : "af.deleted_at is null";
 
-  const subComm = (targetCol: string, emailCol: string) =>
-    `exists (select 1 from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.folder_id join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${targetCol})`;
+  const subRank = (
+    targetCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.folder_id join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${targetCol}), 0)`;
+
+  const subComm = (
+    targetCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `exists (select 1 from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.folder_id join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${targetCol})`;
 
   const parentRank = (parentCol: string, emailCol: string) =>
     `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${parentCol}), 0)`;
@@ -846,10 +864,10 @@ export function folderMoveEffectSql(args: {
   const folderInner = `select p.principal, f.id as rid,
     case when f.deleted_at is not null then 1 else 0 end as d,
     p.own_personal as own, p.space_rank as sr,
-    max(${subRank("f.id", "p.email")}, ${parentRank("cfg.old_p", "p.email")}) as r_b,
-    case when ${subComm("f.id", "p.email")} or ${parentComm("cfg.old_p", "p.email")} then 1 else 0 end as c_b,
-    max(${subRank("f.id", "p.email")}, ${parentRank("cfg.new_p", "p.email")}) as r_a,
-    case when ${subComm("f.id", "p.email")} or ${parentComm("cfg.new_p", "p.email")} then 1 else 0 end as c_a,
+    max(${subRank("f.id", "p.email", "f.deleted_at is not null")}, ${parentRank("cfg.old_p", "p.email")}) as r_b,
+    case when ${subComm("f.id", "p.email", "f.deleted_at is not null")} or ${parentComm("cfg.old_p", "p.email")} then 1 else 0 end as c_b,
+    max(${subRank("f.id", "p.email", "f.deleted_at is not null")}, ${parentRank("cfg.new_p", "p.email")}) as r_a,
+    case when ${subComm("f.id", "p.email", "f.deleted_at is not null")} or ${parentComm("cfg.new_p", "p.email")} then 1 else 0 end as c_a,
     p.cap, case when f.kind = 'sealed' then 1 else 0 end as sl, p.public_links as pl, p.user_state as u
     from cfg cross join p
     join folder_paths fp on fp.ancestor_id = cfg.folder_id
@@ -858,10 +876,10 @@ export function folderMoveEffectSql(args: {
   const pageInner = `select p.principal, a.id as rid,
     case when a.deleted_at is not null then 1 else 0 end as d,
     p.own_personal as own, p.personal as ps, p.space_rank as sr,
-    max(${directRank("a.id", "p.email")}, max(${subRank("a.folder_id", "p.email")}, ${parentRank("cfg.old_p", "p.email")})) as r_b,
-    case when ${directComm("a.id", "p.email")} or ${subComm("a.folder_id", "p.email")} or ${parentComm("cfg.old_p", "p.email")} then 1 else 0 end as c_b,
-    max(${directRank("a.id", "p.email")}, max(${subRank("a.folder_id", "p.email")}, ${parentRank("cfg.new_p", "p.email")})) as r_a,
-    case when ${directComm("a.id", "p.email")} or ${subComm("a.folder_id", "p.email")} or ${parentComm("cfg.new_p", "p.email")} then 1 else 0 end as c_a,
+    max(${directRank("a.id", "p.email")}, max(${subRank("a.folder_id", "p.email", "a.deleted_at is not null")}, ${parentRank("cfg.old_p", "p.email")})) as r_b,
+    case when ${directComm("a.id", "p.email")} or ${subComm("a.folder_id", "p.email", "a.deleted_at is not null")} or ${parentComm("cfg.old_p", "p.email")} then 1 else 0 end as c_b,
+    max(${directRank("a.id", "p.email")}, max(${subRank("a.folder_id", "p.email", "a.deleted_at is not null")}, ${parentRank("cfg.new_p", "p.email")})) as r_a,
+    case when ${directComm("a.id", "p.email")} or ${subComm("a.folder_id", "p.email", "a.deleted_at is not null")} or ${parentComm("cfg.new_p", "p.email")} then 1 else 0 end as c_a,
     a.visibility as v,
     case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
     p.is_team as tm, p.cap, case when pf.kind = 'sealed' then 1 else 0 end as sl, p.user_state as u
@@ -931,11 +949,24 @@ export function artifactMoveEffectSql(args: {
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
   const domainsJson = JSON.stringify(cfg.domains);
 
-  const folderRank = (fCol: string, emailCol: string) =>
-    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${fCol}), 0)`;
+  const afLiveOrTrashed = (includeTrashedCond?: string) =>
+    includeTrashedCond
+      ? `(af.deleted_at is null or ${includeTrashedCond})`
+      : "af.deleted_at is null";
 
-  const folderComm = (fCol: string, emailCol: string) =>
-    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${fCol})`;
+  const folderRank = (
+    fCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${fCol}), 0)`;
+
+  const folderComm = (
+    fCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${fCol})`;
 
   const directRank = (emailCol: string) =>
     `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = a.id and s.email = ${emailCol}), 0)`;
@@ -967,10 +998,10 @@ export function artifactMoveEffectSql(args: {
   const pageInner = `select p.principal, a.id as rid,
     case when a.deleted_at is not null then 1 else 0 end as d,
     p.own_personal as own, p.personal as ps, p.space_rank as sr,
-    max(${directRank("p.email")}, ${folderRank("cfg.old_f", "p.email")}) as r_b,
-    case when ${directComm("p.email")} or ${folderComm("cfg.old_f", "p.email")} then 1 else 0 end as c_b,
-    max(${directRank("p.email")}, ${folderRank("cfg.new_f", "p.email")}) as r_a,
-    case when ${directComm("p.email")} or ${folderComm("cfg.new_f", "p.email")} then 1 else 0 end as c_a,
+    max(${directRank("p.email")}, ${folderRank("cfg.old_f", "p.email", "a.deleted_at is not null")}) as r_b,
+    case when ${directComm("p.email")} or ${folderComm("cfg.old_f", "p.email", "a.deleted_at is not null")} then 1 else 0 end as c_b,
+    max(${directRank("p.email")}, ${folderRank("cfg.new_f", "p.email", "a.deleted_at is not null")}) as r_a,
+    case when ${directComm("p.email")} or ${folderComm("cfg.new_f", "p.email", "a.deleted_at is not null")} then 1 else 0 end as c_a,
     a.visibility as v,
     case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
     p.is_team as tm, p.cap, 0 as sl, p.user_state as u
@@ -1106,8 +1137,10 @@ export function summarizeEffect(
     const isTrashed = b.d === 1;
 
     if (isTrashed) {
+      const bRank = bWord ? ROLE_RANK[bWord] : 0;
+      const aRank = aWord ? ROLE_RANK[aWord] : 0;
       const gained =
-        (aWord !== null && aWord !== bWord) ||
+        aRank > bRank ||
         actBit(a, 1) > actBit(b, 1) ||
         actBit(a, 2) > actBit(b, 2) ||
         actBit(a, 3) > actBit(b, 3);
