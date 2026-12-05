@@ -143,7 +143,7 @@ export const harnessNote = (
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
 };
 
-const memo = new Map<string, Promise<string>>();
+const memo = new Map<string, string>();
 
 /** FNV-1a, 32 bits: a short, stable suffix for an ETag. */
 const fnv = (s: string): string => {
@@ -156,7 +156,7 @@ const fnv = (s: string): string => {
 };
 
 /** The skill for this instance, optionally rendered for one harness. */
-export function renderSkill(
+export async function renderSkill(
   env: SkillEnv,
   harness?: Harness | undefined,
 ): Promise<string> {
@@ -166,39 +166,30 @@ export function renderSkill(
   const bus = busOn(env);
   const docs = docsAvailable(env);
   const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${harness ?? ""}`;
-  let p = memo.get(key);
-  if (!p) {
-    p = fillSkillTokens(
-      spaces ? SKILL_TEMPLATE : SKILL_TEMPLATE_NO_SPACES,
-      env,
-      plan,
-      docBytes,
-      bus,
-      docs,
-    ).then((md) => {
-      // The harness note is inserted at render time, before "## Connect", so
-      // the template (and every absent-harness byte) stays exactly as it was.
-      const note = harnessNote(harness, bus);
-      if (!note) return md;
-      const origin = skillOrigin(env.APP_HOST);
-      return (
-        md
-          .replace("\n## Connect", `\n${note}## Connect`)
-          // A refresh must keep the note: the same harness on the refetch URL.
-          .replaceAll(
-            `${origin}/skill.md`,
-            `${origin}/skill.md?harness=${harness}`,
-          )
-      );
-    });
-    // A failure is not memoized: the next request tries again.
-    p = p.catch((e: unknown) => {
-      memo.delete(key);
-      throw e;
-    });
-    memo.set(key, p);
-  }
-  return p;
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const md = await fillSkillTokens(
+    spaces ? SKILL_TEMPLATE : SKILL_TEMPLATE_NO_SPACES,
+    env,
+    plan,
+    docBytes,
+    bus,
+    docs,
+  );
+  // The harness note is inserted at render time, before "## Connect", so
+  // the template (and every absent-harness byte) stays exactly as it was.
+  const note = harnessNote(harness, bus);
+  const out = !note
+    ? md
+    : md
+        .replace("\n## Connect", `\n${note}## Connect`)
+        // A refresh must keep the note: the same harness on the refetch URL.
+        .replaceAll(
+          `${skillOrigin(env.APP_HOST)}/skill.md`,
+          `${skillOrigin(env.APP_HOST)}/skill.md?harness=${harness}`,
+        );
+  memo.set(key, out);
+  return out;
 }
 
 const fillSkillTokens = (
@@ -242,7 +233,7 @@ export const parseSkillPart = (
 };
 
 /** One on-demand skill part for this instance, memoized per isolate (#3169). */
-export function renderSkillPart(
+export async function renderSkillPart(
   part: SkillPart,
   env: SkillEnv,
 ): Promise<string> {
@@ -252,20 +243,14 @@ export function renderSkillPart(
   const bus = busOn(env);
   const docs = docsAvailable(env);
   const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}`;
-  let p = memo.get(key);
-  if (!p) {
-    const tpl = spaces
-      ? SKILL_PART_TEMPLATES[part]
-      : SKILL_PART_TEMPLATES_NO_SPACES[part];
-    p = fillSkillTokens(tpl, env, plan, docBytes, bus, docs).catch(
-      (e: unknown) => {
-        memo.delete(key);
-        throw e;
-      },
-    );
-    memo.set(key, p);
-  }
-  return p;
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const tpl = spaces
+    ? SKILL_PART_TEMPLATES[part]
+    : SKILL_PART_TEMPLATES_NO_SPACES[part];
+  const out = await fillSkillTokens(tpl, env, plan, docBytes, bus, docs);
+  memo.set(key, out);
+  return out;
 }
 
 type EtagEnv = Pick<

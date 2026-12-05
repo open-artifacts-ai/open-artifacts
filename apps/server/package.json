@@ -29,6 +29,7 @@
     "@oa/bundle": "workspace:*",
     "@oa/bus-daemon": "workspace:*",
     "@oa/dashboard": "workspace:*",
+    "@oa/demo-ops": "workspace:*",
     "@oa/directory-broker": "workspace:*",
     "@oa/provisioning-contract": "workspace:*",
     "@oa/render": "workspace:*",

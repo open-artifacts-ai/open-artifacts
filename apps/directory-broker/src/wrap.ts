@@ -15,34 +15,30 @@ const IV = 12;
 const LABEL = "oa-dir-refresh-wrap-v1";
 const ad = (installId: string) => enc.encode(`oa-dir-refresh-v1|${installId}`);
 
-const keys = new Map<string, Promise<CryptoKey>>();
-function keyFor(secret: string): Promise<CryptoKey> {
-  let k = keys.get(secret);
-  if (!k) {
-    k = (async () => {
-      const ikm = await crypto.subtle.importKey(
-        "raw",
-        enc.encode(secret),
-        "HKDF",
-        false,
-        ["deriveKey"],
-      );
-      return crypto.subtle.deriveKey(
-        {
-          name: "HKDF",
-          hash: "SHA-256",
-          salt: new Uint8Array(),
-          info: enc.encode(LABEL),
-        },
-        ikm,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"],
-      );
-    })();
-    k.catch(() => keys.delete(secret));
-    keys.set(secret, k);
-  }
+const keys = new Map<string, CryptoKey>();
+async function keyFor(secret: string): Promise<CryptoKey> {
+  const hit = keys.get(secret);
+  if (hit) return hit;
+  const ikm = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    "HKDF",
+    false,
+    ["deriveKey"],
+  );
+  const k = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(),
+      info: enc.encode(LABEL),
+    },
+    ikm,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+  keys.set(secret, k);
   return k;
 }
 
