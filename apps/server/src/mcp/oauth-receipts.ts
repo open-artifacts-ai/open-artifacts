@@ -1,0 +1,280 @@
+import type {
+  ApprovedConsent,
+  CompleteAuthorizationOptions,
+  OAuthHelpers,
+} from "@cloudflare/workers-oauth-provider";
+import { type Member, newId } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
+import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
+import { audit, auditText, userActor } from "../services/audit.js";
+import { getUserWithEpoch } from "../services/users.js";
+import { oauthApi } from "./oauth-api.js";
+import {
+  drainOAuthEffects,
+  type OAuthEnv,
+  oauthEnv,
+  oauthStoreAuthority,
+} from "./oauth-store.js";
+
+// Fixed consent handoff only. Not connected to the HTTP route or a closer
+// until the complete provider-writer/fence inventory has been integrated.
+// These records are not expiring leases: an unknown write retains its owner.
+const receiptBrand: unique symbol = Symbol("authorization receipt");
+export type AuthorizationReceipt = { readonly [receiptBrand]: true };
+type Phase = "admitted" | "provider" | "committed" | "unknown";
+type RecordValue = {
+  v: 1;
+  owner: string;
+  phase: Phase;
+  userId: string;
+  clientId: string;
+  userGeneration: string;
+  clientGeneration: string;
+  authority: string;
+  auditId: string;
+  grantId?: string;
+};
+type Receipt = {
+  env: OAuthEnv;
+  api: OAuthHelpers;
+  key: string;
+  userKey: string;
+  clientKey: string;
+  request: string;
+  record: RecordValue;
+  value: string;
+  busy: boolean;
+  uncertain: boolean;
+};
+const receipts = new WeakMap<AuthorizationReceipt, Receipt>();
+const unavailable = () =>
+  new ApiError("storage_unavailable", "Try connecting this agent again.");
+const controlKey = (kind: "user" | "client", id: string) =>
+  `oauth:control:${kind}:${encodeURIComponent(id)}`;
+const INIT_CONTROL =
+  "insert into settings(key,value) values (?,?) on conflict(key) do nothing";
+const ADMIT = `insert into settings(key,value)
+ select ?1,json_object('v',1,'owner',?2,'phase','admitted',
+   'userId',?3,'clientId',?4,'userGeneration',json_extract(u.value,'$.generation'),
+   'clientGeneration',json_extract(c.value,'$.generation'),
+   'authority',?5,'auditId',?6)
+ from settings u join settings c on c.key=?8
+ where u.key=?7 and json_valid(u.value) and json_valid(c.value)
+   and json_extract(u.value,'$.v')=1 and json_extract(c.value,'$.v')=1
+   and json_type(u.value,'$.generation')='text'
+   and json_type(c.value,'$.generation')='text'
+   and json_extract(u.value,'$.phase')='open'
+   and json_extract(c.value,'$.phase')='open'
+ returning value`;
+
+function owned(receipt: AuthorizationReceipt): Receipt {
+  const current = receipts.get(receipt);
+  if (!current || current.busy || current.uncertain) throw unavailable();
+  return current;
+}
+
+/** Targets are the authenticated user and the canonical approved consent. */
+export async function beginAuthorizationReceipt(
+  env: Env,
+  user: Member,
+  approved: ApprovedConsent,
+): Promise<AuthorizationReceipt> {
+  const clientId = approved.request.clientId;
+  if (!user.id || !clientId) throw unavailable();
+  const e = oauthEnv(env);
+  const { authority } = await oauthStoreAuthority(e);
+  const owner = newId();
+  const key = `oauth:receipt:${owner}`;
+  const userKey = controlKey("user", user.id);
+  const clientKey = controlKey("client", clientId);
+  const initial = () =>
+    JSON.stringify({ v: 1, generation: newId(), phase: "open" });
+  // One D1 batch: close cannot interleave between target checks and permit
+  // insertion. No provider effect is started if admission has no result.
+  const result = await e.DB.batch([
+    e.DB.prepare(INIT_CONTROL).bind(userKey, initial()),
+    e.DB.prepare(INIT_CONTROL).bind(clientKey, initial()),
+    e.DB.prepare(ADMIT).bind(
+      key,
+      owner,
+      user.id,
+      clientId,
+      authority,
+      newId(),
+      userKey,
+      clientKey,
+    ),
+  ]);
+  const value = (result[2]?.results[0] as { value?: string } | undefined)
+    ?.value;
+  if (!value) throw unavailable();
+  const cap = Object.freeze({ [receiptBrand]: true as const });
+  receipts.set(cap, {
+    env: e,
+    api: oauthApi(e),
+    key,
+    userKey,
+    clientKey,
+    request: JSON.stringify(approved.request),
+    record: JSON.parse(value) as RecordValue,
+    value,
+    busy: false,
+    uncertain: false,
+  });
+  return cap;
+}
+
+async function sameAuthority(r: Receipt) {
+  if ((await oauthStoreAuthority(r.env)).authority !== r.record.authority)
+    throw unavailable();
+}
+
+async function transition(r: Receipt, record: RecordValue) {
+  const value = JSON.stringify(record);
+  const result = await r.env.DB.prepare(
+    "update settings set value=? where key=? and value=?",
+  )
+    .bind(value, r.key, r.value)
+    .run();
+  if (result.meta.changes !== 1) throw unavailable();
+  r.record = record;
+  r.value = value;
+}
+
+async function retainUnknown(r: Receipt) {
+  r.uncertain = true;
+  try {
+    await transition(r, { ...r.record, phase: "unknown" });
+  } catch {
+    // The original admitted/provider record still owns possible effects.
+    // Failure to label it does not release it or replace the original error.
+  }
+}
+
+/** The caller must not issue the redirect until commitAuthorizationReceipt. */
+export async function completeAuthorizationWithReceipt(
+  receipt: AuthorizationReceipt,
+  options: CompleteAuthorizationOptions,
+): Promise<{ redirectTo: string; grantId: string }> {
+  const r = owned(receipt);
+  if (
+    r.record.phase !== "admitted" ||
+    options.userId !== r.record.userId ||
+    JSON.stringify(options.request) !== r.request ||
+    JSON.stringify(options.scope) !== JSON.stringify(options.request.scope)
+  )
+    throw unavailable();
+  r.busy = true;
+  try {
+    await sameAuthority(r);
+    // Discovery is not permission. Re-read complete current policy and client
+    // after admission; do not substitute a role/status-only SQL predicate.
+    const user = await getUserWithEpoch(r.env, r.record.userId);
+    if (!user || !canConnect(user.user)) throw unavailable();
+    if (!(await r.api.lookupClient(r.record.clientId))) throw unavailable();
+    const result = await r.api.completeAuthorization({
+      ...options,
+      metadata: { ...options.metadata, oaReceiptOwner: r.record.owner },
+    });
+    const code = new URL(result.redirectTo).searchParams.get("code");
+    const parts = code?.split(":");
+    if (
+      parts?.length !== 3 ||
+      parts[0] !== r.record.userId ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(parts[1] ?? "")
+    )
+      throw unavailable();
+    const { uncertain } = await drainOAuthEffects(r.env);
+    if (uncertain) throw unavailable();
+    const grantId = parts[1] as string;
+    await transition(r, { ...r.record, phase: "provider", grantId });
+    return { redirectTo: result.redirectTo, grantId };
+  } catch (error) {
+    await drainOAuthEffects(r.env);
+    await retainUnknown(r);
+    throw error;
+  } finally {
+    // This only excludes concurrent calls on the private capability. It
+    // never releases persisted receipt/target ownership.
+    r.busy = false;
+  }
+}
+
+/** Fixed n1 + original audit + exact receipt transition, one D1 batch. */
+export async function commitAuthorizationReceipt(
+  receipt: AuthorizationReceipt,
+  context: { clientName: string },
+): Promise<void> {
+  const r = owned(receipt);
+  if (r.record.phase === "committed") return;
+  if (r.record.phase !== "provider" || !r.record.grantId) throw unavailable();
+  r.busy = true;
+  try {
+    await sameAuthority(r);
+    const effects = await drainOAuthEffects(r.env);
+    if (effects.uncertain) throw unavailable();
+    const guard = `exists (select 1 from settings where key=? and value=?)
+      and exists (select 1 from settings where key=?
+        and json_extract(value,'$.generation')=?
+        and json_extract(value,'$.phase') in ('open','closing'))
+      and exists (select 1 from settings where key=?
+        and json_extract(value,'$.generation')=?
+        and json_extract(value,'$.phase') in ('open','closing'))`;
+    const args = [
+      r.key,
+      r.value,
+      r.userKey,
+      r.record.userGeneration,
+      r.clientKey,
+      r.record.clientGeneration,
+    ];
+    const record: RecordValue = { ...r.record, phase: "committed" };
+    const value = JSON.stringify(record);
+    const result = await r.env.DB.batch([
+      r.env.DB.prepare(
+        `insert into counters(key,n,day) select ?,1,? where ${guard}
+         on conflict(key) do update set n=1 where ${guard}`,
+      ).bind(
+        `client:${r.record.clientId}`,
+        new Date().toISOString().slice(0, 10),
+        ...args,
+        ...args,
+      ),
+      audit(
+        r.env,
+        "agent.grant",
+        { type: "agent_grant", id: r.record.grantId },
+        userActor(r.record.userId),
+        {
+          id: r.record.auditId,
+          detail: {
+            clientId: r.record.clientId,
+            clientName: auditText(context.clientName),
+          },
+          when: { sql: guard, args },
+        },
+      ),
+      r.env.DB.prepare(
+        `update settings set value=? where key=? and value=? and ${guard}
+         and exists(select 1 from counters where key=? and n=1)
+         and exists(select 1 from audit_events where id=?)`,
+      ).bind(
+        value,
+        r.key,
+        r.value,
+        ...args,
+        `client:${r.record.clientId}`,
+        r.record.auditId,
+      ),
+    ]);
+    if (result[2]?.meta.changes !== 1) throw unavailable();
+    r.record = record;
+    r.value = value;
+  } catch (error) {
+    await retainUnknown(r);
+    throw error;
+  } finally {
+    r.busy = false;
+  }
+}

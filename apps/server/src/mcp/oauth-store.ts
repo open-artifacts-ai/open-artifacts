@@ -178,6 +178,18 @@ export function drainOAuthEffects(env: OAuthEnv) {
   return env.OAUTH_KV.effects.drain();
 }
 
+/** Fresh, canonical mode/copy authority; contains no binding or credential. */
+export async function oauthStoreAuthority(env: Env) {
+  const mode = checkedStoreMode(env);
+  await checkMarkers(env, mode);
+  const markers = await readMarkers(env.DB);
+  validateMarkers(env, mode, rollbackOn(env), markers);
+  return {
+    mode,
+    authority: JSON.stringify([mode, rollbackOn(env), markers]),
+  };
+}
+
 type OAuthPageTarget = { kind: "user-grants"; userId: string };
 type OAuthPageCursor = {
   v: 1;
@@ -213,11 +225,7 @@ export async function oauthMaintenancePage(
     Object.keys(target).some((k) => k !== "kind" && k !== "userId")
   )
     throw new TypeError("invalid OAuth maintenance target");
-  const mode = checkedStoreMode(env);
-  await checkMarkers(env, mode);
-  const markers = await readMarkers(env.DB);
-  validateMarkers(env, mode, rollbackOn(env), markers);
-  const authority = JSON.stringify([mode, rollbackOn(env), markers]);
+  const { mode, authority } = await oauthStoreAuthority(env);
   const prefix = `grant:${target.userId}:`;
   let state: OAuthPageCursor = {
     v: 1,

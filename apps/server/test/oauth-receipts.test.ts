@@ -1,0 +1,151 @@
+import { env } from "cloudflare:workers";
+import { newId } from "@oa/shared";
+import { beforeEach, expect, it } from "vitest";
+import { oauthApi } from "../src/mcp/oauth-api.js";
+import {
+  beginAuthorizationReceipt,
+  commitAuthorizationReceipt,
+  completeAuthorizationWithReceipt,
+} from "../src/mcp/oauth-receipts.js";
+import {
+  BACKFILLED_KEY,
+  KV_WRITES_OFF_KEY,
+  resetOAuthStoreMarkers,
+} from "../src/mcp/oauth-store.js";
+import { getUser } from "../src/services/users.js";
+import { seedUser } from "./auth-helpers.js";
+import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
+
+beforeEach(async () => {
+  resetOAuthStoreMarkers();
+  await env.DB.prepare("delete from settings where key in (?,?)")
+    .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
+    .run();
+});
+
+async function consent() {
+  const e = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
+  const id = await seedUser(`receipt-${newId()}@example.test`, "member");
+  const user = await getUser(e, id);
+  if (!user) throw new Error("missing fixture user");
+  const api = oauthApi(e);
+  const client = await api.createClient({
+    clientName: "Receipt Agent",
+    redirectUris: [REDIRECT],
+    grantTypes: ["authorization_code", "refresh_token"],
+    responseTypes: ["code"],
+    tokenEndpointAuthMethod: "none",
+  });
+  const proof = await pkce();
+  const url = new URL(`${APP}/oauth/authorize`);
+  url.search = new URLSearchParams({
+    client_id: client.clientId,
+    redirect_uri: REDIRECT,
+    response_type: "code",
+    code_challenge: proof.challenge,
+    code_challenge_method: "S256",
+  }).toString();
+  const request = await api.parseAuthRequest(new Request(url));
+  const approved = { request, headers: new Headers() };
+  return { e, user, client, approved };
+}
+
+it("keeps the admitted receipt through provider return and commits n1/audit once", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const result = await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const read = () =>
+    env.DB.prepare(
+      "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+    )
+      .bind(f.client.clientId)
+      .first<string>("value");
+  const pending = JSON.parse((await read()) as string);
+  expect(pending.phase).toBe("provider");
+  expect(pending.grantId).toBe(result.grantId);
+  expect(pending).not.toHaveProperty("redirectTo");
+  expect(pending).not.toHaveProperty("code");
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBeNull();
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  expect(JSON.parse((await read()) as string).phase).toBe("committed");
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBe(1);
+  const audits = await env.DB.prepare(
+    "select id,actor_id,action,target_id,detail from audit_events where id=?",
+  )
+    .bind(pending.auditId)
+    .all();
+  expect(audits.results).toHaveLength(1);
+  expect(audits.results[0]).toMatchObject({
+    actor_id: f.user.id,
+    action: "agent.grant",
+    target_id: result.grantId,
+  });
+  expect(JSON.parse(audits.results[0]?.detail as string)).toEqual({
+    clientId: f.client.clientId,
+    clientName: "Receipt Agent",
+  });
+});
+
+it("refuses admission to a closed canonical client without provider mutations", async () => {
+  const f = await consent();
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(
+      `oauth:control:client:${encodeURIComponent(f.client.clientId)}`,
+      JSON.stringify({ v: 1, generation: "existing", phase: "closing" }),
+    )
+    .run();
+  await expect(
+    beginAuthorizationReceipt(f.e, f.user, f.approved),
+  ).rejects.toThrow("Try connecting");
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+    )
+      .bind(f.client.clientId)
+      .first("n"),
+  ).toBe(0);
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+});
+
+it("re-reads canonical user policy after admission and retains the rejected work", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await env.DB.prepare("update users set status='suspended' where id=?")
+    .bind(f.user.id)
+    .run();
+  await expect(
+    completeAuthorizationWithReceipt(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: { userId: f.user.id },
+    }),
+  ).rejects.toThrow("Try connecting");
+  const record = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(f.client.clientId)
+    .first<string>("value");
+  expect(JSON.parse(record as string).phase).toBe("unknown");
+  expect((await oauthApi(f.e).listUserGrantsPage(f.user.id)).items).toEqual([]);
+});
