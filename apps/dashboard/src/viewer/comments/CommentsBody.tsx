@@ -88,7 +88,6 @@ import { MentionMirror } from "./MentionMirror";
 import { pinChanged } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { NotifyChip, usePageAgentChip } from "./notifyChip";
-import { PersonAskForm } from "./PersonAskForm";
 import {
   isPersonKey,
   mentionsWithPeople,
@@ -477,53 +476,7 @@ function threadHasOtherPeople(t: CommentThread): boolean {
 
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
 function Composer(props: React.ComponentProps<typeof CommentComposer>) {
-  const api = useCommentsApi();
-  const [ask, setAsk] = useState(false);
-  if (
-    !props.pictures ||
-    !api.canComment ||
-    !api.canAsk ||
-    api.pinFormat ||
-    api.outsider ||
-    api.guest ||
-    api.capped
-  )
-    return <CommentComposer {...props} />;
-  return (
-    <div className="person-composer">
-      <fieldset aria-label="Post type" className="composer-modes">
-        <button
-          type="button"
-          aria-label="Comment mode"
-          aria-pressed={!ask}
-          onClick={() => setAsk(false)}
-        >
-          Comment
-        </button>
-        <button type="button" aria-pressed={ask} onClick={() => setAsk(true)}>
-          Ask
-        </button>
-      </fieldset>
-      {ask && (
-        <PersonAskForm
-          id={api.artifactId}
-          threadId={props.mentionThreadId}
-          submit={async (question, personAsk) => {
-            await props.onSubmit(question, { mentions: [], personAsk });
-            setAsk(false);
-          }}
-        />
-      )}
-      <div hidden={ask}>
-        <CommentComposer
-          {...props}
-          float={props.float && !ask}
-          personal
-          onSubmit={props.onSubmit}
-        />
-      </div>
-    </div>
-  );
+  return <CommentComposer {...props} />;
 }
 
 function CommentComposer({
@@ -556,14 +509,12 @@ function CommentComposer({
   onLost,
   collapse = false,
   pictures = false,
-  personal = false,
   mentionThreadId,
 }: {
   /** #3432: thread id when replying in a thread with other people, so bare `@` puts them first with authoritative `canRead`. */
   mentionThreadId?: string;
   /** #2508: offer the picture button, paste and drop (members who can comment). */
   pictures?: boolean;
-  personal?: boolean;
   /**
    * #2486: an empty box is one line (the field alone) until it is focused,
    * and goes back to one line when focus leaves it still empty.
@@ -1059,11 +1010,12 @@ function CommentComposer({
     // biome-ignore lint/a11y/noStaticElementInteractions: #2508 drop target; the picture button is the keyboard way in.
     <div
       className={
-        card && !shut && !personal
+        card && !shut
           ? `flex flex-col gap-2 rounded-lg bg-card p-3${flat ? "" : " border border-input"}`
           : "flex flex-col gap-2"
       }
       ref={wrap}
+      data-oa-composer=""
       data-oa-composing={composing ? "" : undefined}
       data-collapsed={collapse ? (shut ? "" : undefined) : undefined}
       onDragEnter={
@@ -1145,9 +1097,7 @@ function CommentComposer({
             setShareConfirm(false);
             setActiveOpt(0);
           }}
-          aria-describedby={
-            card && !personal && !coarse && !shut ? hintId : undefined
-          }
+          aria-describedby={card && !coarse && !shut ? hintId : undefined}
           aria-controls={menuOpen ? menuId : undefined}
           aria-activedescendant={
             menuOpen ? `${menuId}-${activeIdx}` : undefined
@@ -1411,66 +1361,56 @@ function CommentComposer({
           // Portaled into the sheet's outlet, the row keeps its layout and
           // drops its own surface: the outlet is the surface (#1711).
           const surface = slot ? "" : actions;
-          const row =
-            buttonsRight || personal ? (
-              <div
-                data-oa-actions=""
-                className={`flex flex-col gap-2 ${surface}`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  {attach && !personal && <AttachButton d={pics} />}
-                  {typeof lead === "function"
-                    ? lead({
-                        agentMentioned: mentionedNow.some(
-                          (k) => !isPersonKey(k),
-                        ),
-                        picturesOnly:
-                          text.trim() === "" && attach && pics.items.length > 0,
-                      })
-                    : lead}
-                  {attach && <UploadStatus d={pics} />}
-                  {card && !personal && !(attach && pics.uploading > 0) && (
-                    <SendHint id={hintId} />
-                  )}
-                  <div
-                    className={
-                      personal
-                        ? "personal-actions"
-                        : "ml-auto flex items-center gap-2"
-                    }
+          const row = buttonsRight ? (
+            <div
+              data-oa-actions=""
+              className={`flex flex-col gap-2 ${surface}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                {attach && <AttachButton d={pics} />}
+                {typeof lead === "function"
+                  ? lead({
+                      agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                      picturesOnly:
+                        text.trim() === "" && attach && pics.items.length > 0,
+                    })
+                  : lead}
+                {attach && <UploadStatus d={pics} />}
+                {card && !(attach && pics.uploading > 0) && (
+                  <SendHint id={hintId} />
+                )}
+                <div className="ml-auto flex items-center gap-2">
+                  {extra}
+                  {cancelBtn}
+                  <Button
+                    size="xs"
+                    className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+                    disabled={!canSend || busy || waitingSubmit}
+                    onClick={() => void go()}
                   >
-                    {extra}
-                    {personal && attach && <AttachButton d={pics} />}
-                    {cancelBtn}
-                    <Button
-                      size="xs"
-                      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                      disabled={!canSend || busy || waitingSubmit}
-                      onClick={() => void go()}
-                    >
-                      {checking || waitingSubmit ? "Checking names…" : submit}
-                    </Button>
-                  </div>
+                    {checking || waitingSubmit ? "Checking names…" : submit}
+                  </Button>
                 </div>
               </div>
-            ) : (
-              <div
-                data-oa-actions=""
-                className={`flex flex-wrap items-center gap-2 ${surface}`}
+            </div>
+          ) : (
+            <div
+              data-oa-actions=""
+              className={`flex flex-wrap items-center gap-2 ${surface}`}
+            >
+              {attach && <AttachButton d={pics} />}
+              {attach && <UploadStatus d={pics} />}
+              <Button
+                size="xs"
+                disabled={!canSend || busy || waitingSubmit}
+                onClick={() => void go()}
               >
-                {attach && <AttachButton d={pics} />}
-                {attach && <UploadStatus d={pics} />}
-                <Button
-                  size="xs"
-                  disabled={!canSend || busy || waitingSubmit}
-                  onClick={() => void go()}
-                >
-                  {checking || waitingSubmit ? "Checking names…" : submit}
-                </Button>
-                {extra}
-                {cancelBtn}
-              </div>
-            );
+                {checking || waitingSubmit ? "Checking names…" : submit}
+              </Button>
+              {extra}
+              {cancelBtn}
+            </div>
+          );
           return slot ? createPortal(row, slot) : row;
         })()}
     </div>
@@ -2348,11 +2288,6 @@ function NewThread({
           // The thread shows at once, so the draft closes now. Keep the quote
           // painted until the list carries the thread (#1834), so the draft
           // highlight becomes the thread's, no gap.
-          if (x.personAsk)
-            return done.then((t) => {
-              api.cancelDraft(true);
-              return t;
-            });
           api.cancelDraft(true);
           return done;
         }}

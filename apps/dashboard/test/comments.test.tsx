@@ -951,7 +951,7 @@ describe("comments: actions", () => {
     expect(within(c).getAllByText("Whole page").length).toBeGreaterThan(0);
   });
 
-  it("#2118: the person composer shows Comment before focus without Record as a decision or HTML Pin controls", async () => {
+  it("#2118: the composer card shows its hint and Comment button before focus, without Record as a decision or HTML Pin controls", async () => {
     mount(viewerPath(OWNED));
     const c = await col();
     expect(
@@ -959,7 +959,9 @@ describe("comments: actions", () => {
     ).toBeInTheDocument();
     const btn = within(c).getByRole("button", { name: "Comment" });
     expect(btn).toBeDisabled();
-    expect(c.querySelector("[data-send-hint]")).toBeNull();
+    expect(c.querySelector("[data-send-hint]")?.textContent).toMatch(
+      /(⌘|Ctrl) Enter to send/,
+    );
     expect(
       within(c).queryByRole("checkbox", { name: "Record as a decision" }),
     ).toBeNull();
