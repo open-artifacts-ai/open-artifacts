@@ -4869,7 +4869,7 @@ export async function trackOAuthWriterRegistration(
         `insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and ${guard.sql} on conflict(key) do nothing`,
       ).bind(proof, value, writer.key, writer.value, ...guard.args),
       request.env.DB.prepare(`insert into counters(key,n,day) select 'oauth_register',1,? where changes()=1
-        on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 else 1 end,day=excluded.day`).bind(
+        on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 when counters.day<excluded.day then 1 else counters.n end,day=max(counters.day,excluded.day)`).bind(
         registrationDay,
       ),
       request.env.DB.prepare(

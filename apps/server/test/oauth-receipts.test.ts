@@ -666,7 +666,33 @@ it("recovers a settled DCR handoff from its exact positive effect without remint
   });
   expect((await frame()).outcome).toBe("closed-owned-generation");
   expect((await frame()).outcome).toBe("effect-proven");
+  // A later day's ordinary tracking may already have committed while this
+  // original response handoff was still outstanding. Do not rewind its cap.
+  const previousCap = await env.DB.prepare(
+    "select n,day from counters where key='oauth_register'",
+  ).first<{ n: number; day: string }>();
+  const laterDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values ('oauth_register',7,?) on conflict(key) do update set n=excluded.n,day=excluded.day",
+  )
+    .bind(laterDay)
+    .run();
   expect((await frame()).outcome).toBe("positive-owned-interrupted");
+  expect(
+    await env.DB.prepare(
+      "select n,day from counters where key='oauth_register'",
+    ).first(),
+  ).toEqual({ n: 7, day: laterDay });
+  if (previousCap)
+    await env.DB.prepare(
+      "update counters set n=?,day=? where key='oauth_register'",
+    )
+      .bind(previousCap.n, previousCap.day)
+      .run();
+  else
+    await env.DB.prepare(
+      "delete from counters where key='oauth_register'",
+    ).run();
   const terminal = JSON.parse((await read()) as string);
   expect(terminal).toMatchObject({
     phase: "interrupted",
