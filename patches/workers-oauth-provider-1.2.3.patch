@@ -1,6 +1,9 @@
 --- a/dist/oauth-provider.js
 +++ b/dist/oauth-provider.js
-@@ -5633,0 +5634,7 @@
+@@ -5631,14 +5631,29 @@
+ 			redirectUri: options.request.redirectUri
+ 		};
+ 		const grantKey = `grant:${options.userId}:${grantId}`;
 +		const recordIntent = this.env.OAUTH_KV.oauthAuthorizationIntent;
 +		const recordEffect = this.env.OAUTH_KV.oauthAuthorizationEffect;
 +		const intent = { userId: options.userId, clientId, grantId, revokeGrantIds: [...grantsToRevoke] };
@@ -8,9 +11,12 @@
 +		const newEffect = { v: 1, kind: "new-grant-put", grantId, index: 0, tokenIds: [], cursor: null, nextCursor: null };
 +		if (typeof recordIntent === "function" && typeof recordEffect !== "function") throw new Error("OAuth effect recorder unavailable");
 +		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "pending" });
-@@ -5634,0 +5642 @@
+ 		await this.env.OAUTH_KV.put(grantKey, JSON.stringify(grant), grantPutOptions(grant, { expirationTtl: 600 }));
 +		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "definite" });
-@@ -5639,3 +5647,10 @@
+ 		const redirectUrl = new URL(options.request.redirectUri);
+ 		redirectUrl.searchParams.set("code", authCode);
+ 		if (options.request.state) redirectUrl.searchParams.set("state", options.request.state);
+ 		if (options.request.issuer) redirectUrl.searchParams.set("iss", options.request.issuer);
 -		try {
 -			await Promise.allSettled(grantsToRevoke.map((oldGrantId) => this.revokeGrant(oldGrantId, options.userId)));
 -		} catch {}
@@ -24,7 +30,13 @@
 +			} catch {}
 +		}
 +		if (typeof recordIntent === "function") await recordIntent.call(this.env.OAUTH_KV, { ...intent, stage: "provider-returned" });
-@@ -5832,0 +5848,20 @@
+ 		return { redirectTo: redirectUrl.toString() };
+ 	}
+ 	/**
+@@ -5830,6 +5845,26 @@
+ 	* @param options - Optional pagination parameters (limit and cursor)
+ 	* @returns A Promise resolving to the list result with grant summaries and optional cursor
+ 	*/
 +	/**
 +	* OA maintained extension: exactly one underlying store page. Empty filtered
 +	* pages retain their continuation. This is enumeration, never revocation or
@@ -45,7 +57,13 @@
 +		}
 +		return { items, cursor: response.cursor };
 +	}
-@@ -5905,0 +5941,31 @@
+ 	async listUserGrants(userId, options) {
+ 		const listOptions = { prefix: `grant:${userId}:` };
+ 		if (options?.limit !== void 0) listOptions.limit = options.limit;
+@@ -5903,6 +5938,37 @@
+ 	/** {@inheritDoc OAuthHelpers.finishUpstream} */
+ 	finishUpstream(request) {
+ 		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
 +	}
 +	async revokeGrantWithProgress(grantId, userId, recordEffect) {
 +		const page = this.env.OAUTH_KV.oauthMaintenancePage;
@@ -77,8 +95,17 @@
 +		await recordEffect.call(this.env.OAUTH_KV, { ...final, phase: "pending" });
 +		await this.env.OAUTH_KV.delete(`grant:${userId}:${grantId}`);
 +		await recordEffect.call(this.env.OAUTH_KV, { ...final, phase: "definite" });
+ 	}
+ 	async revokeGrant(grantId, userId) {
+ 		const grantKey = `grant:${userId}:${grantId}`;
 --- a/dist/oauth-provider.d.ts
 +++ b/dist/oauth-provider.d.ts
-@@ -1325,0 +1326,2 @@
+@@ -1323,6 +1323,8 @@
+    * @returns A Promise resolving to the list result with grant summaries and optional cursor
+    */
+   listUserGrants(userId: string, options?: ListOptions): Promise<ListResult<GrantSummary>>;
 +  /** OA extension: one underlying store page; empty items may carry a cursor. Not revocation completion. */
 +  listUserGrantsPage(userId: string, options?: Pick<ListOptions, "cursor">): Promise<ListResult<GrantSummary>>;
+   /**
+    * Revokes an authorization grant
+    * @param grantId - The ID of the grant to revoke
