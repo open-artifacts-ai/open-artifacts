@@ -25,6 +25,7 @@ export type Swapped = LiveUpdate & { prev: number };
 export type Gone = "deleted" | "unavailable";
 /** What the shell knows about the frame it shows, since that frame's load. */
 export type FrameState = {
+  nativeDesign?: boolean;
   hello: boolean;
   touched: boolean;
   /** Text selected or a field focused in the frame, right now. */
@@ -221,14 +222,23 @@ export function useLiveVersions(o: {
       const n = now.current;
       if (n.gone || !n.following || n.shown === undefined) return;
       if (u.version <= n.shown) return;
+      const frame = n.o.frame();
       if (n.o.doc) {
         // Already current: no chip, and no layer to preload (#2751).
         setShown(u.version);
         return;
       }
+      // The native canvas updates in place, preserving its editor state.
+      if (frame.nativeDesign) {
+        setShown(u.version);
+        setHeld(null);
+        setSwapped({ ...u, prev: n.shown });
+        announce(updateCopy(u, false, n.o.chromeless));
+        return;
+      }
       const safe = isSafeSwap({
         following: n.following,
-        ...n.o.frame(),
+        ...frame,
         chromeOpen: n.o.chromeOpen(),
       });
       if (safe) {
@@ -420,7 +430,12 @@ export function useLiveVersions(o: {
   const ready = useCallback(
     (version: number) => {
       const p = now.current.preload;
-      if (!p || p.version !== version) return;
+      if (!p || p.version !== version) {
+        const n = now.current;
+        if (!p && n.held && n.shown === version && n.o.frame().nativeDesign)
+          decide(n.held);
+        return;
+      }
       setShown(version);
       setPreload(null);
       clearTimeout(fade.current);

@@ -278,6 +278,7 @@ export function TitleBar({
   asks,
   org = "",
   outsider = false,
+  properties,
   meId = null,
 }: {
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
@@ -300,6 +301,7 @@ export function TitleBar({
     /** #1732: text is selected; the button comments on it. */
     selecting?: boolean;
   };
+  properties?: { open: boolean; onClick: () => void };
   artifact: ArtifactSummary;
   version: number;
   explicitVersion: boolean;
@@ -478,7 +480,10 @@ export function TitleBar({
       label: "Copy link",
       onSelect: () =>
         void navigator.clipboard
-          ?.writeText(location.origin + viewerPath(artifact.id))
+          ?.writeText(
+            location.origin +
+              (artifact.format === "design" ? next : viewerPath(artifact.id)),
+          )
           .then(
             () => toast({ title: "Link copied", tone: "success" }),
             () => {},
@@ -718,7 +723,7 @@ export function TitleBar({
               )
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
-              <span className={stage >= 1 ? "sr-only" : undefined}>
+              <span className={stage >= 1 ? "sr-only" : "max-[365px]:sr-only"}>
                 {comments.chatOnly ? "Chat" : "Comments"}
               </span>
             )}{" "}
@@ -766,6 +771,18 @@ export function TitleBar({
               </>
             )}
             {newer && !gone && <VersionsDot />}
+          </ShButton>
+        )}
+        {properties && (
+          <ShButton
+            variant="outline"
+            size="xs"
+            className={BARP}
+            aria-expanded={properties.open}
+            disabled={gone}
+            onClick={properties.onClick}
+          >
+            Properties
           </ShButton>
         )}
         {live}

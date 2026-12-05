@@ -120,6 +120,19 @@ export {
   setThreadStatus,
 } from "./threads.js";
 export { readableTitles } from "./titles.js";
+export {
+  commitNativeVersion,
+  copyPage,
+  indexPageVersion,
+  nativeCommandState,
+  nativeCreateState,
+  nativeSnapshot,
+  pageVersions,
+  publishOrdinary,
+  restorePageVersion,
+  saveDocSnapshot,
+} from "./version-api.js";
+export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,

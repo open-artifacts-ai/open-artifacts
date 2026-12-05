@@ -226,10 +226,40 @@ function defaultEntry(format: Format, language: string | null): string {
  * PublishInputSchema): every error is an ApiError with details {path, reason};
  * inline bytes (UTF-8 text, decoded base64) total ≤ LIMITS.inlineBytes (413).
  */
-export function planFiles(input: PublishInput): Plan {
-  let budget: number = LIMITS.inlineBytes;
+export type PublishPlanInput = Omit<PublishInput, "format"> & {
+  format?: Format;
+};
+
+export function planFiles(input: PublishPlanInput): Plan {
+  return planInlineFiles(input, LIMITS.inlineBytes, inlineTooLarge);
+}
+
+// Server-rendered Design files can repeat escaped text in the canvas and
+// individual artboards. This budget never applies to caller-supplied files.
+const DESIGN_RENDER_BYTES = 256 * 1024;
+export function planDesignFiles(
+  entry: string,
+  files: Record<string, string>,
+  retainedRenderBytes = 0,
+): Plan {
+  return planInlineFiles(
+    { entry, files, format: "design" },
+    DESIGN_RENDER_BYTES - retainedRenderBytes,
+    (path) =>
+      new ApiError("too_large", "Rendered Design exceeds 256 KiB.", {
+        path,
+        reason: "design_render_too_large",
+      }),
+  );
+}
+
+function planInlineFiles(
+  input: PublishPlanInput,
+  budget: number,
+  tooLarge: (path: string) => ApiError,
+): Plan {
   const take = (path: string, size: number) => {
-    if (size > budget) throw inlineTooLarge(path);
+    if (size > budget) throw tooLarge(path);
     budget -= size;
   };
   /** Text as TextEncoder would store it: lone surrogates become U+FFFD bytes. */
@@ -269,7 +299,7 @@ export function planFiles(input: PublishInput): Plan {
       (format === "code" ? (entryIn ? inferLanguage(entryIn) : "text") : null);
     const entry = entryIn ?? defaultEntry(format, language);
     // UTF-8 is ≥ 1 byte per UTF-16 unit: reject before encoding when obviously too big.
-    if (content.length > budget) throw inlineTooLarge(entry);
+    if (content.length > budget) throw tooLarge(entry);
     const source = textSource(entry, content);
     checkInline(entry, format, source, byBytes);
     return {
@@ -337,13 +367,12 @@ export function planFiles(input: PublishInput): Plan {
   for (const [path, key] of byPath) {
     const v = record[key];
     if (typeof v === "string") {
-      if (v.length > budget) throw inlineTooLarge(key);
+      if (v.length > budget) throw tooLarge(key);
       out.push({ path, source: textSource(key, v) });
     } else if (v && typeof v === "object" && "base64" in v) {
       const b64 = (v as { base64: unknown }).base64;
       if (typeof b64 !== "string") throw bad(key, "invalid_base64");
-      if (b64.length > Math.ceil((budget * 4) / 3) + 3)
-        throw inlineTooLarge(key);
+      if (b64.length > Math.ceil((budget * 4) / 3) + 3) throw tooLarge(key);
       const bytes = decodeBase64(b64);
       if (!bytes) throw bad(key, "invalid_base64");
       take(key, bytes.length);
@@ -506,6 +535,7 @@ type UploadRow = {
   consumed: number;
   received_at: number | null;
   digest: string | null;
+  expected_sha256: string | null;
 };
 
 /**
@@ -592,6 +622,8 @@ export async function materialize(
     total += row.size;
   }
   if (total > LIMITS.publishBytes) throw tooLarge("files", LIMITS.publishBytes);
+  if (plan.format === "design")
+    throw new Error("native capture is module-private");
   await checkUploadedEntry(env, plan, rows);
 
   const written: string[] = [];

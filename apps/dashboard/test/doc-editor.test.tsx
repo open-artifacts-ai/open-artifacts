@@ -875,6 +875,17 @@ describe("DocEditor", () => {
   });
 
   it("Enter and Down in the title move to the body", async () => {
+    // Tiptap focuses on the next animation frame; keep it on the same fake
+    // clock as waitFor instead of racing a real frame against fake time.
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "Date",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
     const p = fakeProviders();
     render(<DocEditor {...base} canEdit makeProvider={p.make} />);
     // The room says hello (edit) on open: only then is it editable.
@@ -884,6 +895,7 @@ describe("DocEditor", () => {
     for (const key of ["Enter", "ArrowDown"]) {
       act(() => title.focus());
       fireEvent.keyDown(title, { key });
+      act(() => vi.advanceTimersToNextFrame());
       await waitFor(() =>
         expect(document.querySelector(".ProseMirror")).toHaveFocus(),
       );

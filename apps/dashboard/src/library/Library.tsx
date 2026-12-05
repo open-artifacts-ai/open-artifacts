@@ -39,6 +39,7 @@ import { GetStarted } from "./GetStarted";
 import { LibraryIcon } from "./icons";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
+import { NewDesign } from "./NewDesign";
 import {
   AGENT_LINE,
   DocsGate,
@@ -482,6 +483,9 @@ export function Library({ scope }: { scope: Scope }) {
           )}
         </div>
         <span className="flex-1" />
+        {canCreate && !frozen && (!space || canPublishHere) && (
+          <NewDesign spaceId={uploadSpace} />
+        )}
         {/* No Upload inside a space you can only view (Design D4). */}
         {docs && canCreate && (!space || canPublishHere) && (
           <NewDocButton docs={docs} spaceId={uploadSpace} onGate={gate.show} />

@@ -194,13 +194,13 @@ describe("verifyQuote and checkAnchor", () => {
 
   it("keeps the context of a quote in the version; one only in a script is accepted with the given context", async () => {
     expect(
-      await verifyQuote(env, id, "html", 1, {
+      await verifyQuote(env, id, 1, {
         exact: "big world",
         prefix: "zz",
       }),
     ).toEqual({ prefix: "Hello ", suffix: "" });
     expect(
-      await verifyQuote(env, id, "html", 1, {
+      await verifyQuote(env, id, 1, {
         exact: "hidden words",
         prefix: "given",
         suffix: "ctx",
@@ -208,7 +208,7 @@ describe("verifyQuote and checkAnchor", () => {
     ).toEqual({ prefix: "given", suffix: "ctx" });
     const long = "0123456789".repeat(7);
     expect(
-      await verifyQuote(env, id, "html", 1, {
+      await verifyQuote(env, id, 1, {
         exact: "hidden words",
         prefix: long,
         suffix: long,
@@ -216,7 +216,7 @@ describe("verifyQuote and checkAnchor", () => {
     ).toEqual({ prefix: long.slice(-32), suffix: long.slice(0, 32) });
     // A cut never lands inside a surrogate pair.
     const e = "😀".repeat(40);
-    const cut = await verifyQuote(env, id, "html", 1, {
+    const cut = await verifyQuote(env, id, 1, {
       exact: "hidden words",
       prefix: e,
       suffix: e,
@@ -228,7 +228,7 @@ describe("verifyQuote and checkAnchor", () => {
       "<p id=\"lede\"></p><script>document.getElementById('lede').innerHTML='When <code>i</code> pops <code>j</code>'</script>";
     expect(await visibleText(html)).not.toContain("pops");
     expect(
-      await verifyQuote(env, jsId, "html", 1, {
+      await verifyQuote(env, jsId, 1, {
         exact: "i pops j",
         prefix: "When ",
         suffix: " end",
@@ -287,7 +287,7 @@ describe("verifyQuote and checkAnchor", () => {
       checkAnchor(env, art(big, "html"), { kind: "element", text: "Hello" }),
     ).rejects.toMatchObject({ code: "invalid_anchor" });
     expect(
-      await verifyQuote(env, big, "html", 1, {
+      await verifyQuote(env, big, 1, {
         exact: "Hello",
         prefix: "x",
         suffix: "y",
@@ -305,7 +305,7 @@ describe("verifyQuote and checkAnchor", () => {
   });
   it("422 for a version that does not exist", async () => {
     await expect(
-      verifyQuote(env, id, "html", 9, { exact: "Hello" }),
+      verifyQuote(env, id, 9, { exact: "Hello" }),
     ).rejects.toMatchObject({ code: "anchor_not_in_version" });
   });
   it("other formats get schema validation only", async () => {

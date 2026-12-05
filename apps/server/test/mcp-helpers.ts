@@ -14,6 +14,54 @@ import { fetchAndWait, login } from "./helpers.js";
 export const APP = "https://app.localhost";
 export const MCP_URL = `${APP}/mcp`;
 
+export const TOOLS = [
+  "design_create",
+  "design_inspect",
+  "design_apply",
+  "design_undo",
+  "publish_artifact",
+  "create_upload",
+  "get_artifact",
+  "list_artifacts",
+  "search_artifacts",
+  "list_versions",
+  "restore_version",
+  "share_artifact",
+  "unshare_artifact",
+  "set_visibility",
+  "delete_artifact",
+  "undelete_artifact",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+  "artifact_data_set",
+  "artifact_data_update",
+  "artifact_data_delete",
+  "list_chat",
+  "post_chat",
+  "get_chat_picture",
+  "list_comments",
+  "list_user_decisions",
+  "get_comment_picture",
+  "add_comment",
+  "resolve_comment",
+  "withdraw_ask",
+  "edit_comment",
+  "place_ask",
+  "remove_ask_slot",
+];
+/** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
+export const SPACES_TOOLS = [...TOOLS, "list_spaces"];
+/** While the bus is on (the test pool binds BUS_HUB), its one tool too (#1372). */
+export const BUS_TOOLS = ["bus_role_propose"];
+export const GITHUB_TOOLS = [
+  "github_get_pr",
+  "github_get_checks",
+  "github_list_releases",
+  "github_get_file",
+  "github_get_diff",
+];
+
 export const E = (over: Record<string, unknown> = {}) =>
   ({ ...(env as object), ...over }) as never;
 

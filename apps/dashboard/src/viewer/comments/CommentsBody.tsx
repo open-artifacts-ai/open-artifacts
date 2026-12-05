@@ -2390,6 +2390,8 @@ function NewThread({
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
   if (!draft) return null;
+  const draftVersion =
+    ("anchor" in draft ? draft.version : undefined) ?? api.version;
   const guest = api.guest ? { guestName: api.guestName.trim() } : {};
   const notifyBase = notify.agent
     ? {
@@ -2404,9 +2406,9 @@ function NewThread({
     : undefined;
   return (
     <div className="flex flex-col gap-2" data-oa-composing="">
-      {api.older && (
+      {(api.older || draftVersion !== api.version) && (
         <p className={`${TXT} ${MUTED}`}>
-          You're commenting on version {api.version}.
+          You're commenting on version {draftVersion}.
         </p>
       )}
       <GuestName api={api} />
@@ -2449,7 +2451,7 @@ function NewThread({
             anchor:
               "pin" in draft
                 ? { kind: "pin", ...draft.pin, version: api.version }
-                : { ...draft.anchor, kind: "text", version: api.version },
+                : { ...draft.anchor, kind: "text", version: draftVersion },
             body,
             ...extrasBody(x),
             ...guest,

@@ -1,0 +1,1218 @@
+import {
+  commentsSettingOf,
+  type DataWriters,
+  DESIGN_ELEMENT_HISTORY_LIMIT,
+  DESIGN_SOURCE,
+  DesignComponentError,
+  dataWritersWarning,
+  type Format,
+  type Member,
+  newId,
+  type PublishResult,
+  projectDesignComponents,
+  resolveDataWriters,
+  viewerPath,
+} from "@oa/shared";
+import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
+import {
+  authorize,
+  callerOf,
+  canCtx,
+  capOfCaller,
+  planOfMember,
+  publishTarget,
+  refuseSealedVisibility,
+  roleRankQuery,
+  suspendedMember,
+} from "../auth/authz.js";
+import { can, dataWritersOf, isGuestRole } from "../auth/policy.js";
+import { sealedKindRaw } from "../auth/sealed.js";
+import { requireFreeStorage } from "../billing/caps.js";
+import { creatorStmt } from "../billing/creators.js";
+import { planError, refuseViewOnly, requireTeamPlan } from "../billing/plan.js";
+import {
+  decodeVersionFormat,
+  encodeFormat,
+  VERSION_FORMAT_STORAGE,
+  type VersionFormatStorage,
+} from "../db/artifact-format.js";
+import type { Env } from "../env.js";
+import { ApiError, appOrigin } from "../http/errors.js";
+import { logError, logWarn } from "../log.js";
+import { closeRuntimeSockets } from "../runtime/revoke.js";
+import {
+  type AgentAttr,
+  countVersionStmt,
+  lateVersion,
+  viaKey,
+} from "../services/agent-usage.js";
+import { noteMemberFirst } from "../services/analytics.js";
+import {
+  enqueueIndex,
+  logPublishTiming,
+  versionEvent,
+} from "../services/artifacts.js";
+import { audit, userActor } from "../services/audit.js";
+import { restoreDocVersion } from "../services/doc-edit.js";
+import {
+  docPlanInput,
+  docsNeedPaid,
+  docsUnavailable,
+  notConvertible,
+  useEditDoc,
+} from "../services/doc-format.js";
+import { docCreationOpen } from "../services/doc-switch.js";
+import { docsAvailable } from "../services/docs-available.js";
+import { notifyChanged } from "../services/follows.js";
+import {
+  type ManifestEntry,
+  materialize,
+  type Plan,
+  type PublishPlanInput,
+  planDesignFiles,
+  planEdits,
+  planFiles,
+} from "../services/manifest.js";
+import { getSettings } from "../services/members.js";
+import { requireSpaces } from "../services/spaces.js";
+import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { callerNow, sameUserSql } from "./guard.js";
+import { materializeNative } from "./native-capture.js";
+import {
+  type NativeAuthority,
+  nativeAuthorityOf,
+  nativePredicate,
+  nativeSnapshot,
+} from "./native-state.js";
+import { authorizePage, type PageProof } from "./proof.js";
+import { seedSearchStmt, syncTitleStmt } from "./version-statement-api.js";
+
+type Ctx = Pick<ExecutionContext, "waitUntil">;
+/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
+const PIN_CHAT = Symbol("pin-chat");
+/**
+ * The pin itself, run in the same UPDATE as the comments change: only a chat
+ * still unset on a page whose STORED comments are on (an on-to-off change)
+ * takes its effective value (on). An off-to-off update leaves chat unset, so
+ * it keeps following comments. SET reads the row's old values.
+ */
+const PIN_CHAT_SQL =
+  "chat = case when chat is null and comments = 1 then 1 else chat end";
+const CAPS = { db: false, viewer: false, storage: false };
+
+/** #1292: never rejects, so it can share a hand-off with the index job. */
+const changedNotices = (
+  env: Env,
+  id: string,
+  version: number,
+  publisherId: string,
+) =>
+  notifyChanged(env, id, version, publisherId).catch((e) =>
+    logError("bus_notice_failed", e, { artifactId: id, version }),
+  );
+
+const later = async (ctx: Ctx | undefined, p: Promise<unknown>) => {
+  const safe = p.catch((e) => logError("background_task_failed", e));
+  if (ctx) ctx.waitUntil(safe);
+  else await safe;
+};
+
+const notFound = () => new ApiError("not_found", "Not found");
+/**
+ * Appended to an artifacts UPDATE that makes the row public: the space's
+ * public-links toggle re-checked in the write, so a racing toggle-off never
+ * lets a new public link through (it loses as a 409).
+ */
+const LINKS_STILL_ON =
+  " and not exists (select 1 from spaces where id = artifacts.space_id and kind = 'shared' and public_links = 0)";
+/** A compare-and-set lost to a concurrent change (#484). */
+/** 409 version_conflict (#1216): `current` is the artifact's current version. */
+const versionConflict = (current: number) =>
+  new ApiError(
+    "version_conflict",
+    `Version ${current} is current. Read it with get_artifact and apply your change to it.`,
+    { currentVersion: current },
+  );
+
+/** The conflict for a lost race on `expected`: reads the version that won. */
+async function staleVersion(
+  env: Env,
+  id: string,
+  expected: number,
+): Promise<ApiError> {
+  const row = await env.DB.prepare(
+    "select current_version as v from artifacts where id = ? and deleted_at is null",
+  )
+    .bind(id)
+    .first<{ v: number }>();
+  return row ? versionConflict(Math.max(row.v, expected)) : notFound();
+}
+
+const changed = () =>
+  new ApiError(
+    "conflict",
+    "The artifact changed while saving. Read it again with get_artifact and publish again.",
+  );
+type Guard = [string, unknown[]];
+
+async function refusePublicLinksOff(
+  env: Env,
+  a: { spaceId: string | null; visibility: string },
+  visibility: string | undefined,
+): Promise<void> {
+  const spaceId = a.spaceId;
+  if (visibility !== "public" || a.visibility === "public" || spaceId === null)
+    return;
+  const off = await env.DB.prepare(
+    "select 1 from spaces where id = ? and kind = 'shared' and public_links = 0",
+  )
+    .bind(spaceId)
+    .first();
+  if (off)
+    throw new ApiError(
+      "public_links_off",
+      "Public links are off in this space",
+    );
+}
+
+/**
+ * artifact.visibility for the change's batch, right after the statement that
+ * sets it (or, in publish, the version insert that follows it): written only
+ * when that statement changed a row and the row now has the new visibility
+ * (a lost compare-and-set or a deleted artifact writes nothing).
+ */
+function visibilityAudit(
+  env: Env,
+  user: Member,
+  id: string,
+  a: { spaceId: string | null; visibility: string },
+  to: string,
+): D1PreparedStatement {
+  return audit(
+    env,
+    "artifact.visibility",
+    { type: "artifact", id },
+    userActor(user.id),
+    {
+      spaceId: a.spaceId,
+      detail: { from: a.visibility, to },
+      when: {
+        sql: "changes() > 0 and exists (select 1 from artifacts where id = ? and visibility = ? and deleted_at is null)",
+        args: [id, to],
+      },
+    },
+  );
+}
+
+/**
+ * A suspension is an operator's stop: nothing existing becomes public under
+ * it, the uncapped owner included (team, private and removals still pass).
+ */
+function refuseSuspendedPublic(user: Member, visibility: string | undefined) {
+  const plan = planOfMember(user);
+  if (visibility === "public" && plan?.lock && suspendedMember(user))
+    throw planError(plan.lock);
+}
+
+type Alloc = {
+  id: string;
+  now: number;
+  /** Its `via` (grant or token) is stored on the version and counted. */
+  agent: AgentAttr | null;
+  userId: string;
+  /** The new version's format; also becomes the artifact's format. */
+  format: Format;
+  entry: string;
+  /** JSON of ManifestEntry[] */
+  manifest: string;
+  language: string | null;
+  message: string | null;
+  /** Further `col = ?` assignments on the artifact row. */
+  extra?: [string, unknown][];
+  /** Extra guard appended to both WHEREs (e.g. the publish uploads guard). */
+  guard?: string;
+  guardArgs?: unknown[];
+  /** Compare-and-set: `before` on the bump, `after` on the version insert. */
+  cas?: { before: Guard; after: Guard } | null;
+};
+
+/**
+ * The race-safe version allocation shared by publish and restore: two
+ * statements for one D1 batch. The first bumps `current_version` (RETURNING
+ * it; no row → artifact gone), the second inserts the version row reading that
+ * same number via INSERT … SELECT, so concurrent writers never collide. With
+ * a grant or token behind the agent, a third statement counts the version
+ * for it (countVersionStmt: only if the version row was written).
+ */
+export function allocateVersion(
+  db: D1Database,
+  a: Alloc,
+): [D1PreparedStatement, D1PreparedStatement, ...D1PreparedStatement[]] {
+  const storage = encodeFormat(a.format);
+  const guard = ` and native_design = ?${a.guard ?? ""}`;
+  const guardArgs = [storage.nativeDesign, ...(a.guardArgs ?? [])];
+  const [before, beforeArgs] = a.cas?.before ?? ["", []];
+  const [after, afterArgs] = a.cas?.after ?? ["", []];
+  const sets = [
+    "current_version = current_version + 1",
+    "updated_at = ?",
+    "last_agent_name = ?",
+    "last_agent_version = ?",
+  ];
+  const vals: unknown[] = [
+    a.now,
+    a.agent?.name ?? null,
+    a.agent?.version ?? null,
+  ];
+  const extra: [string, unknown][] = [
+    ["format", storage.format],
+    ...(a.extra ?? []),
+  ];
+  for (const [col, v] of extra) {
+    if (v === PIN_CHAT) {
+      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
+      sets.push(PIN_CHAT_SQL);
+      continue;
+    }
+    sets.push(`${col} = ?`);
+    vals.push(v);
+  }
+  const via = a.agent?.via;
+  return [
+    db
+      .prepare(
+        `update artifacts set ${sets.join(", ")}
+         where id = ? and deleted_at is null${before}${guard} returning current_version`,
+      )
+      .bind(...vals, a.id, ...beforeArgs, ...guardArgs),
+    db
+      .prepare(
+        `insert into versions (artifact_id, version, entry, manifest, language, message,
+           agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format, native_design)
+         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
+         where id = ? and deleted_at is null${after}${guard}${storage.nativeDesign === 1 ? " and changes() = 1" : ""}`,
+      )
+      .bind(
+        a.entry,
+        a.manifest,
+        a.language,
+        a.message,
+        a.agent?.name ?? null,
+        a.agent?.version ?? null,
+        via ? viaKey(via) : null,
+        a.agent?.identity
+          ? JSON.stringify({
+              identityId: a.agent.identity.identityId,
+              namespace: a.agent.identity.namespace,
+              name: a.agent.identity.name,
+              kind: a.agent.identity.kind,
+            })
+          : a.agent?.[lateVersion]
+            ? JSON.stringify({
+                reason: "timeout",
+                ticket: a.agent[lateVersion].ticket,
+              })
+            : null,
+        a.userId,
+        a.now,
+        storage.format,
+        storage.nativeDesign,
+        a.id,
+        ...afterArgs,
+        ...guardArgs,
+      ),
+    ...(via
+      ? [
+          countVersionStmt(
+            db,
+            via,
+            a.userId,
+            a.id,
+            a.now,
+            storage.nativeDesign === 1,
+          ),
+        ]
+      : []),
+  ];
+}
+
+export type PublishMode = "create" | "version" | "any";
+
+/** Internal Design publish metadata. The receipt commits with its version. */
+export type DesignReceipt = {
+  actor: string;
+  requestId: string;
+  fingerprint: string;
+  inverse: string;
+};
+
+type DesignWrite = {
+  plan: Plan;
+  authority?: NativeAuthority;
+  restoreProof?: PageProof<"restore">;
+} & (
+  | { creationId?: string; receipt: DesignReceipt; restoredFrom?: never }
+  | { creationId?: never; receipt?: never; restoredFrom: number }
+);
+
+/**
+ * Creates an artifact or adds a version (editor+; sharing fields owner-only).
+ * Everything happens in one D1 batch (a transaction). The version number comes
+ * from `UPDATE … current_version + 1 … RETURNING` and the versions
+ * `INSERT … SELECT` reads it, so concurrent publishes never collide. Every
+ * statement carries the same guard (artifact live, and all n listed uploads
+ * still unconsumed, evaluated before the consume statement), so a lost race
+ * writes nothing: 404 if the artifact is gone, 409 if an upload was used.
+ */
+export async function publishNative(
+  env: Env,
+  user: Member,
+  input: PublishPlanInput,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+  mode: PublishMode = "any",
+  /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
+  opts: {
+    noCreator?: boolean;
+    sealedFolderId?: string;
+    design?: DesignWrite;
+  } = {},
+): Promise<PublishResult> {
+  const { design } = opts;
+  if (design) {
+    const request = design.authority
+      ? nativeAuthorityOf(design.authority).who
+      : design.restoreProof?.caller;
+    if (!request) throw new Error("native request authority required");
+    requestCallerOf(request);
+    const current = await callerNow(env, request);
+    if (!current || current.kind !== "user")
+      throw new ApiError("not_found", "Not found");
+    user = current.user;
+  }
+  if (input.format === "design" && !design)
+    throw new ApiError(
+      "bad_request",
+      "Use design_create to create a Design artifact.",
+    );
+  // Under a suspension nothing becomes public: create and new version alike.
+  refuseSuspendedPublic(user, input.visibility);
+  const restoredFrom = design?.restoredFrom;
+  // An unpaid Solo is view-only. Restore has its own authorization policy.
+  if (restoredFrom === undefined) refuseViewOnly(planOfMember(user));
+  // An edits publish plans from the current version, once it is known; a
+  // doc (#1100) once it is known to be a create.
+  const asDoc = input.format === "doc";
+  if (asDoc && !docsAvailable(env))
+    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
+  const action = restoredFrom === undefined ? "publish" : "restore";
+  let plan: Plan | null =
+    design?.plan ?? (input.edits || asDoc ? null : planFiles(input));
+  const db = env.DB;
+  const now = Date.now();
+  // Wall ms per step (D1 checks, R2, the batch, the DO calls): hosted
+  // publishes stall at low CPU and the step must be visible. Ids and ms only.
+  const at: number[] = [now];
+  const mark = () => at.push(Date.now());
+  const notFound = () => new ApiError("not_found", "Not found");
+  let id: string;
+  let create = true;
+  let reserved = false;
+  let capabilities = CAPS;
+  /** An existing artifact's sharing before this publish (#681). */
+  let prior: { visibility: string; dataWriters: DataWriters } = {
+    visibility: "",
+    dataWriters: "viewers",
+  };
+  /** The dataWriters this publish writes (#681); undefined: unchanged. */
+  let dataWriters: DataWriters | undefined;
+  /** The artifact's title once this publish lands: the input's, else the stored one (#2015). */
+  let title: string | undefined = input.title;
+  /** Sharing fields changed on an existing artifact: live sockets must reconnect. */
+  let accessChanged = false;
+  /** A visibility change on an existing artifact: audited in the batch. */
+  let visAudit: D1PreparedStatement | null = null;
+  /**
+   * Compare-and-set (#484) when the input sets visibility: the bump only
+   * applies while the row still has the visibility and space it was checked
+   * against (`before`), and every later statement only while it has the new
+   * visibility (`after`), so a stale resend never undoes a concurrent change.
+   */
+  let cas: { before: Guard; after: Guard } | null = null;
+  /** The artifact's current version when read (an existing artifact). */
+  let seen = 0;
+  /** `cas` guards the visibility; it may also carry the version (#1216). */
+  let visCas = false;
+  /** The new artifact's space (create): the caller's personal space by default. */
+  let spaceId = user.id;
+  /** #3828: the existing page's chat follows its comments setting (null chat). */
+  let followsComments = false;
+  if (input.id === undefined) {
+    if (mode === "version") throw notFound();
+    id = design?.creationId ?? newId();
+  } else {
+    id = input.id;
+    // spaceId with an existing artifact's id is 400 use_move, in any mode.
+    const exists =
+      mode === "create" && input.spaceId === undefined
+        ? null
+        : await db
+            .prepare("select 1 from artifacts where id = ?")
+            .bind(id)
+            .first();
+    if (exists) {
+      const who = callerOf(user);
+      const access = await authorize(env, who, id, action);
+      const { level, artifact: a } = access;
+      // A sealed folder's page stays private (memory, #1218).
+      refuseSealedVisibility(access, input.visibility);
+      if (input.spaceId !== undefined)
+        throw new ApiError(
+          "use_move",
+          "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
+          { path: "spaceId", reason: "use_move" },
+        );
+      create = false;
+      // #1100: a doc changes through edit_doc; other artifacts never become docs.
+      if (a.doc === 1) throw useEditDoc();
+      if (asDoc) throw notConvertible();
+      title ??= a.title;
+      seen = a.currentVersion;
+      if (a.nativeDesign === 1 && !design)
+        throw new ApiError(
+          "bad_request",
+          "Use design_apply to edit a Design artifact.",
+        );
+      if (design && a.nativeDesign !== 1)
+        throw new ApiError(
+          "bad_request",
+          "This artifact has no Design properties.",
+        );
+      // #3828: a page that follows its comments setting keeps its chat when the
+      // owner turns comments off: pin the effective value in the same update.
+      if (a.chat === null) followsComments = true;
+      const sharing =
+        input.visibility !== undefined ||
+        input.capabilities !== undefined ||
+        input.dataWriters !== undefined ||
+        input.allowAnonymousWrites !== undefined ||
+        input.comments !== undefined ||
+        input.chat !== undefined;
+      if (sharing && !can(level, "visibility", canCtx(who, a)))
+        throw new ApiError("bad_request", "only the owner can change sharing");
+      await refusePublicLinksOff(env, a, input.visibility);
+      if (input.visibility !== undefined)
+        cas = {
+          before: [
+            ` and visibility = ? and space_id is ?${
+              input.visibility === "public" && a.visibility !== "public"
+                ? LINKS_STILL_ON
+                : ""
+            }`,
+            [a.visibility, a.spaceId],
+          ],
+          after: [
+            " and visibility = ? and space_id is ?",
+            [input.visibility, a.spaceId],
+          ],
+        };
+      visCas = cas !== null;
+      capabilities = { ...CAPS, ...(JSON.parse(a.capabilities) as object) };
+      prior = { visibility: a.visibility, dataWriters: dataWritersOf(a) };
+      dataWriters = resolveDataWriters(input, input.visibility ?? a.visibility);
+      if (input.visibility !== undefined && input.visibility !== a.visibility)
+        visAudit = visibilityAudit(env, user, id, a, input.visibility);
+      accessChanged =
+        (input.visibility !== undefined && input.visibility !== a.visibility) ||
+        (input.capabilities !== undefined &&
+          JSON.stringify({ ...capabilities, ...input.capabilities }) !==
+            JSON.stringify(capabilities)) ||
+        (dataWriters !== undefined && dataWriters !== prior.dataWriters);
+    } else {
+      if (mode === "version") throw notFound();
+      const r = await db
+        .prepare(
+          "select 1 from reserved_artifacts where id = ? and user_id = ?",
+        )
+        .bind(id, user.id)
+        .first();
+      if (!r) {
+        if (mode === "create")
+          throw new ApiError(
+            "bad_request",
+            "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
+            { path: "id", reason: "not_reserved" },
+          );
+        throw notFound();
+      }
+      reserved = true;
+    }
+  }
+  // #1216: the version the caller saw; an edits publish takes the one it reads.
+  if (create && (input.expectedVersion !== undefined || input.edits))
+    throw new ApiError(
+      "bad_request",
+      input.edits
+        ? "edits need an existing artifact with a version. Publish the content or files first, then send edits with its id."
+        : "expectedVersion needs an existing artifact. Leave it out when creating, or pass the id of an artifact you have already published.",
+      {
+        path: input.edits ? "edits" : "expectedVersion",
+        reason: "needs_version",
+      },
+    );
+  const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
+  if (expected !== undefined && expected !== seen) throw versionConflict(seen);
+  if (!plan && input.edits) {
+    // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
+    const cur = await db
+      .prepare(
+        `select v.entry, v.manifest, v.language, ${VERSION_FORMAT_STORAGE}
+         from versions v join artifacts a on a.id = v.artifact_id
+         where v.artifact_id = ? and v.version = ?`,
+      )
+      .bind(id, seen)
+      .first<
+        {
+          entry: string;
+          manifest: string;
+          language: string | null;
+        } & VersionFormatStorage
+      >();
+    if (!cur) throw notFound();
+    plan = await planEdits(env, input.edits, {
+      ...cur,
+      format: decodeVersionFormat(cur),
+    });
+  }
+  // A new doc: its Markdown as one file (an existing id never gets here).
+  if (!plan && asDoc)
+    plan = planFiles(docPlanInput({ ...input, format: "doc" }));
+  if (!plan) throw notFound();
+  if (design?.creationId)
+    cas = {
+      before: [" and native_design = 1 and current_version = 0", []],
+      after: [" and native_design = 1 and current_version = 1", []],
+    };
+  if (expected !== undefined)
+    cas = {
+      before: [
+        `${cas?.before[0] ?? ""} and current_version = ?`,
+        [...(cas?.before[1] ?? []), expected],
+      ],
+      // The bump is already applied when the version insert reads it. This
+      // clause can match for a loser (another writer made expected + 1); the
+      // versions primary key (artifact_id, version) is the real backstop: the
+      // duplicate insert fails the whole batch (see staleVersion).
+      after: [
+        `${cas?.after[0] ?? ""} and current_version = ?`,
+        [...(cas?.after[1] ?? []), expected + 1],
+      ],
+    };
+  if (create && input.title === undefined)
+    throw new ApiError(
+      "bad_request",
+      "title is required when creating an artifact. Add a title and publish again.",
+      {
+        path: "title",
+        reason: "missing",
+      },
+    );
+  // A shared space (or the caller's own personal one, by id): 404 when not
+  // theirs to see, 403 space_forbidden when seen but not allowed.
+  if (create && input.spaceId !== undefined && input.spaceId !== user.id) {
+    // Another space needs the spaces feature (404 without it).
+    requireSpaces(env);
+    // Hosted billing: a shared space is a team feature.
+    requireTeamPlan(planOfMember(user));
+    spaceId = (
+      await publishTarget(env, callerOf(user), input.spaceId, "create")
+    ).id;
+    await refusePublicLinksOff(
+      env,
+      { spaceId, visibility: "" },
+      input.visibility,
+    );
+  }
+  const caps = JSON.stringify({ ...capabilities, ...input.capabilities });
+  const visibility =
+    input.visibility ??
+    (create ? (await getSettings(env)).defaultVisibility : undefined);
+  if (create) dataWriters = resolveDataWriters(input, visibility) ?? "viewers";
+  const newComments = commentsSettingOf(input.comments);
+
+  // Native restores retain the existing restore exemption. They only write
+  // the merged Design source and reuse the rest of the version's files.
+  if (
+    design &&
+    create &&
+    (isGuestRole(user.role) || capOfCaller(callerOf(user)) !== null)
+  )
+    throw notFound();
+  if (restoredFrom === undefined) await requireFreeStorage(env, 1);
+  mark();
+  const { manifest, written, uploadIds } = await (design
+    ? materializeNative
+    : materialize)(env, id, user.id, plan, { digest: true });
+  mark();
+  // The inline content is in R2 now: drop the plan's copies so they don't
+  // stay reachable through the D1 batch and enqueue awaits below.
+  plan.files.length = 0;
+
+  // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery).
+  const n = uploadIds.length;
+  const ids = JSON.stringify(uploadIds);
+  let writeGuard: { sql: string; params: unknown[] } | null = null;
+  try {
+    writeGuard =
+      design && !create
+        ? design.restoreProof
+          ? await nativePredicate(env, design.restoreProof, "restore")
+          : await nativePredicate(
+              env,
+              nativeAuthorityOf(design.authority!).proof!,
+              "publish",
+            )
+        : null;
+  } catch (error) {
+    // No batch has been submitted: these are only this attempt's fresh keys.
+    if (written.length)
+      await env.FILES.delete(written).catch((cleanupError) =>
+        logWarn("design_precommit_cleanup_failed", cleanupError),
+      );
+    throw error;
+  }
+  const createUserGuard =
+    design && create
+      ? new SQLiteSyncDialect().sqlToQuery(sameUserSql(callerOf(user)))
+      : null;
+  const uploadsGuard = n
+    ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
+    : "";
+  const guard =
+    uploadsGuard +
+    (writeGuard ? ` and ${writeGuard.sql}` : "") +
+    (createUserGuard ? ` and ${createUserGuard.sql}` : "");
+  const guardArgs = [
+    ...(n ? [ids, n] : []),
+    ...(writeGuard?.params ?? []),
+    ...(createUserGuard?.params ?? []),
+  ];
+
+  const storage = encodeFormat(plan.format);
+  const stmts: D1PreparedStatement[] = [];
+  if (create) {
+    // A public create into a shared space re-checks the space's public-links
+    // toggle in the insert itself, so a racing toggle-off writes nothing.
+    const reservationGuard =
+      design && reserved
+        ? " and exists (select 1 from reserved_artifacts where id = ? and user_id = ?)"
+        : "";
+    const links =
+      spaceId !== user.id && visibility === "public"
+        ? " and not exists (select 1 from spaces where id = ? and kind = 'shared' and public_links = 0)"
+        : "";
+    // Into a shared space: the caller's role there (editor or manager) is
+    // re-checked in the insert, so a role revoked mid-request writes nothing.
+    const role =
+      spaceId !== user.id
+        ? roleRankQuery(env, callerOf(user), spaceId)
+        : { sql: "", params: [] as unknown[] };
+    stmts.push(
+      db
+        .prepare(
+          `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, created_at, updated_at, folder_id)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             role.sql ? ` and ${role.sql} >= 2` : ""
+           }${opts.sealedFolderId ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})` : ""}${guard}${reservationGuard}`,
+        )
+        .bind(
+          id,
+          user.id,
+          // Every artifact lives in a space (P3 T1): the caller's personal
+          // space, or the shared one publishTarget allowed (T10).
+          spaceId,
+          input.title,
+          input.description ?? null,
+          storage.format,
+          visibility,
+          caps,
+          dataWriters,
+          // Kept in step for one release (#681): a rollback reads it.
+          dataWriters === "viewers" ? 1 : 0,
+          newComments.comments === false ? 0 : 1,
+          // #2080: new artifacts default to signed-in people.
+          newComments.commenters ?? "signed-in",
+          // #3828: null follows the comments setting; true/false is the page's own.
+          input.chat === undefined ? null : input.chat ? 1 : 0,
+          asDoc ? 1 : 0,
+          storage.nativeDesign,
+          now,
+          now,
+          opts.sealedFolderId ?? null,
+          ...(links ? [spaceId] : []),
+          ...role.params,
+          ...(opts.sealedFolderId ? [opts.sealedFolderId, spaceId] : []),
+          ...guardArgs,
+          ...(reservationGuard ? [id, user.id] : []),
+        ),
+    );
+    if (reserved)
+      stmts.push(
+        db
+          .prepare(
+            `delete from reserved_artifacts where id = ? and user_id = ?
+               and exists (select 1 from artifacts where id = ?)`,
+          )
+          .bind(id, user.id, id),
+      );
+  }
+  const extra: [string, unknown][] = [];
+  if (!create) {
+    const opt: [string, unknown][] = [
+      ["title", input.title],
+      ["description", input.description],
+      ["visibility", input.visibility],
+      ["capabilities", input.capabilities && caps],
+      ["data_writers", dataWriters],
+      [
+        "comments",
+        newComments.comments === undefined
+          ? undefined
+          : newComments.comments
+            ? 1
+            : 0,
+      ],
+      ["comment_access", newComments.commenters],
+      [
+        "chat",
+        input.chat !== undefined
+          ? input.chat
+            ? 1
+            : 0
+          : newComments.comments === false
+            ? followsComments
+              ? PIN_CHAT
+              : undefined
+            : undefined,
+      ],
+      // Kept in step for one release (#681): a rollback reads it.
+      [
+        "allow_anonymous_writes",
+        dataWriters === undefined
+          ? undefined
+          : dataWriters === "viewers"
+            ? 1
+            : 0,
+      ],
+    ];
+    for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
+    if (input.description !== undefined) extra.push(["copied_from_id", null]);
+  }
+  const bump = stmts.length;
+  const manifestJson = JSON.stringify(manifest);
+  // Each Design attempt gets a fresh source object key. Its manifest proves
+  // this batch wrote the version, even when another write has advanced head.
+  const designVersionWritten = `exists (select 1 from versions v
+       where v.artifact_id = artifacts.id and v.version = artifacts.current_version
+         and v.native_design = 1 and v.manifest = ?)`;
+  stmts.push(
+    ...allocateVersion(db, {
+      id,
+      now,
+      agent,
+      userId: user.id,
+      format: plan.format,
+      entry: plan.entry,
+      manifest: manifestJson,
+      language: plan.language,
+      message: input.message ?? null,
+      extra,
+      guard,
+      guardArgs,
+      cas,
+    }),
+  );
+  if (design?.receipt) {
+    const { actor, requestId, fingerprint, inverse } = design.receipt;
+    stmts.push(
+      db
+        .prepare(
+          `insert into design_requests (artifact_id, actor, request_id, version, fingerprint, inverse)
+       select id, ?, ?, current_version, ?, ? from artifacts
+       where id = ? and deleted_at is null and current_version = ?
+         and native_design = 1 and ${designVersionWritten}${guard}`,
+        )
+        .bind(
+          actor,
+          requestId,
+          fingerprint,
+          inverse,
+          id,
+          (expected ?? 0) + 1,
+          manifestJson,
+          ...guardArgs,
+        ),
+    );
+  }
+  // Title/description searchable now (a new row, or the existing row synced
+  // on rename); the body is indexed asynchronously.
+  if (visAudit) stmts.push(visAudit);
+  stmts.push(seedSearchStmt(db, id, design ? manifestJson : undefined));
+  // Hosted billing: the publisher is this month's creator once the version
+  // row exists (an agent's publish counts for its owner). restoreVersion
+  // never writes one.
+  const creator =
+    opts.noCreator || restoredFrom !== undefined
+      ? null
+      : creatorStmt(
+          env,
+          user.id,
+          id,
+          now,
+          storage.nativeDesign,
+          design ? manifestJson : undefined,
+        );
+  if (creator) stmts.push(creator);
+  if (!create && (input.title !== undefined || input.description !== undefined))
+    stmts.push(syncTitleStmt(env, id, design ? manifestJson : undefined));
+  // Last: the guard above still sees every listed upload unconsumed.
+  if (n)
+    stmts.push(
+      db
+        .prepare(
+          `update uploads set consumed = 1
+           where id in (select value from json_each(?)) and consumed = 0
+             and exists (select 1 from artifacts where id = ? and deleted_at is null
+               and native_design = ?${cas ? cas.after[0] : ""}
+               ${design ? `and ${designVersionWritten}` : ""})${guard}`,
+        )
+        .bind(
+          ids,
+          id,
+          storage.nativeDesign,
+          ...(cas ? cas.after[1] : []),
+          ...(design ? [manifestJson] : []),
+          ...guardArgs,
+        ),
+    );
+
+  const cleanup = async () => {
+    if (!written.length) return;
+    return later(ctx, env.FILES.delete(written));
+  };
+  let version: number | undefined;
+  try {
+    const res = await db.batch<{ current_version: number }>(stmts);
+    version = res[bump]?.results[0]?.current_version;
+  } catch (e) {
+    const msg = String((e as Error)?.message);
+    if (
+      !design ||
+      /\b(?:UNIQUE|CHECK|NOT NULL|FOREIGN KEY) constraint failed\b/.test(msg)
+    ) {
+      // Ordinary publishing keeps main cleanup semantics; native operations
+      // clean only a definite rejection and retain keys on unknown outcomes.
+      await cleanup();
+    } else {
+      // A transport failure may have lost the response to a committed batch.
+      // Outside D1 Sessions this read goes to the primary. A negative or failed
+      // read cannot prove rollback: the original batch could still be running.
+      // A fresh R2 key makes this manifest unique to this attempt.
+      if (!written.length) throw e;
+      try {
+        version =
+          (await db
+            .prepare(
+              "select version from versions where artifact_id = ? and native_design = 1 and manifest = ? order by version limit 1",
+            )
+            .bind(id, manifestJson)
+            .first<number>("version")) ?? undefined;
+      } catch {
+        throw e;
+      }
+      if (version === undefined) throw e;
+    }
+    if (msg.includes("UNIQUE constraint failed: artifacts.id"))
+      throw new ApiError(
+        "conflict",
+        "Artifact already exists. Publish a new version with its id, or leave id out to create a new artifact.",
+      );
+    // A lost compare-and-set whose row already had the new visibility: the
+    // version insert met the other writer's version row.
+    if (cas && msg.includes("UNIQUE constraint failed: versions"))
+      throw expected !== undefined
+        ? await staleVersion(env, id, expected)
+        : changed();
+    if (version === undefined) throw e;
+  }
+  mark();
+  if (version === undefined) {
+    await cleanup();
+    // A create writes nothing only when its space changed (the public-links
+    // re-check) or an upload was used.
+    if (create)
+      throw n
+        ? new ApiError(
+            "conflict",
+            "An upload was already used. Create a new one with create_upload.",
+          )
+        : changed();
+    if (writeGuard) await authorize(env, callerOf(user), id, action);
+    if (expected !== undefined) {
+      const row = await db
+        .prepare(
+          "select current_version as v from artifacts where id = ? and deleted_at is null",
+        )
+        .bind(id)
+        .first<{ v: number }>();
+      if (!row) throw notFound();
+      if (row.v !== expected) throw versionConflict(row.v);
+    }
+    const live = await db
+      .prepare("select 1 from artifacts where id = ? and deleted_at is null")
+      .bind(id)
+      .first();
+    if (live)
+      throw visCas
+        ? changed()
+        : new ApiError(
+            "conflict",
+            "An upload was already used. Create a new one with create_upload.",
+          );
+    throw notFound();
+  }
+  agent?.[lateVersion]?.settle({ artifactId: id, version });
+  // Access changed: close first (gone "changed"), awaited, so a socket that
+  // may have lost access never sees this version; reconnects get hello.
+  if (accessChanged) await closeRuntimeSockets(env, [id], "access changed");
+  mark();
+  // After the response (waitUntil): the index job, thumbnail job and version
+  // frame. A lost one is recovered by sweepLostIndexJobs. enqueue_ms below is
+  // now only the hand-off; index_enqueue logs the DO call's own wall time.
+  // #1292: in the same hand-off, followers' `changed` notices (a new
+  // artifact has none).
+  await later(
+    ctx,
+    Promise.all([
+      enqueueIndex(
+        env,
+        id,
+        version,
+        true,
+        versionEvent(user, agent, now, restoredFrom),
+      ),
+      create ? null : changedNotices(env, id, version, user.id),
+    ]),
+  );
+  mark();
+  // #2479: the first page each member publishes (not the seeded Welcome or the
+  // provisioner's self-test, which share its title); a no-op unless analytics is on.
+  if (create) await noteMemberFirst(env, user.id, "first_page_published", ctx);
+  logPublishTiming(env, id, create, at);
+  const warning = dataWritersWarning({
+    visibility: visibility ?? prior.visibility,
+    capabilities: JSON.parse(caps) as { db: boolean },
+    dataWriters: dataWriters ?? prior.dataWriters,
+  });
+  return {
+    id,
+    version,
+    url: appOrigin(env) + viewerPath(id),
+    ...(design
+      ? { format: "design" as const }
+      : title === undefined
+        ? {}
+        : { title }),
+    ...(warning ? { warning } : {}),
+  };
+}
+
+export async function restoreVersion(
+  env: Env,
+  who: RequestCaller,
+  id: string,
+  v: number,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+): Promise<PublishResult> {
+  requestCallerOf(who);
+  if (who.kind !== "user") throw notFound();
+  const user = who.user;
+  const restoreProof = await authorizePage(env, who, id, "restore");
+  const { artifact } = restoreProof;
+  // #2140: a doc restores through its room (unsaved edits saved, one live
+  // edit, "Restored v{v}"), never as a whole-content rewrite.
+  if (artifact.doc === 1) {
+    const r = await restoreDocVersion(env, user, agent, id, v);
+    return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
+  }
+  // page-read-ok: writer copies a version after authorize(restore)
+  const native = artifact.nativeDesign === 1;
+  const writeGuard = native
+    ? await nativePredicate(env, restoreProof, "restore")
+    : null;
+  const stored = await env.DB.prepare(
+    `select v.entry, v.manifest, v.language, ${VERSION_FORMAT_STORAGE}
+     from versions v join artifacts a on a.id = v.artifact_id
+     where v.artifact_id = ? and v.version = ?${writeGuard ? ` and ${writeGuard.sql}` : ""}`,
+  )
+    .bind(id, v, ...(writeGuard?.params ?? []))
+    .first<
+      {
+        entry: string;
+        manifest: string;
+        language: string | null;
+      } & VersionFormatStorage
+    >();
+  if (!stored) throw notFound();
+  const src = { ...stored, format: decodeVersionFormat(stored) };
+  if (native !== (src.format === "design")) throw notFound();
+  if (src.format === "design") {
+    const caller = who;
+    const sourceAt = async (version: number) => {
+      const { version: _version, ...source } = await nativeSnapshot(
+        env,
+        await authorizePage(env, who, id, "version.file"),
+        version,
+      );
+      return source;
+    };
+    const target = await sourceAt(v);
+    if (target.native) {
+      const files = JSON.parse(src.manifest) as ManifestEntry[];
+      let head = artifact.currentVersion;
+      for (let attempt = 0; ; attempt++) {
+        const current = head === v ? target : await sourceAt(head);
+        const elements = { ...target.native.elements };
+        for (const elementId of Object.keys(current.native?.elements ?? {})) {
+          if (!elements[elementId])
+            elements[elementId] = {
+              value: null,
+              revision: crypto.randomUUID(),
+            };
+        }
+        if (Object.keys(elements).length > DESIGN_ELEMENT_HISTORY_LIMIT)
+          throw new ApiError(
+            "bad_request",
+            "Design element ID history is full.",
+            {
+              reason: "design_element_history_full",
+              limit: DESIGN_ELEMENT_HISTORY_LIMIT,
+            },
+          );
+        const native = { ...target.native, elements };
+        try {
+          projectDesignComponents(native);
+        } catch (error) {
+          if (!(error instanceof DesignComponentError)) throw error;
+          throw new ApiError("bad_request", error.message, {
+            reason: error.reason,
+            target: error.target,
+            ...error.counts,
+          });
+        }
+        const retainedRenderBytes = files.reduce(
+          (bytes, file) =>
+            file.path === DESIGN_SOURCE ||
+            file.path.startsWith("design/assets/")
+              ? bytes
+              : bytes + file.size,
+          0,
+        );
+        const plan = planDesignFiles(
+          DESIGN_SOURCE,
+          {
+            [DESIGN_SOURCE]: JSON.stringify({ ...target, native }, null, 2),
+          },
+          retainedRenderBytes,
+        );
+        for (const file of files) {
+          if (file.path !== DESIGN_SOURCE)
+            plan.files.push({ path: file.path, source: { keep: file } });
+        }
+        try {
+          return await publishNative(
+            env,
+            user,
+            {
+              id,
+              expectedVersion: head,
+              message: `Restored v${v}`,
+            },
+            agent,
+            ctx,
+            "version",
+            {
+              design: {
+                plan,
+                restoredFrom: v,
+                restoreProof: await authorizePage(env, who, id, "restore"),
+              },
+            },
+          );
+        } catch (e) {
+          if (
+            !(e instanceof ApiError) ||
+            e.code !== "version_conflict" ||
+            attempt === 4
+          )
+            throw e;
+          head = (await authorize(env, caller, id, "restore")).artifact
+            .currentVersion;
+        }
+      }
+    }
+  }
+  const now = Date.now();
+  const res = await env.DB.batch<{ current_version: number }>([
+    ...allocateVersion(env.DB, {
+      id,
+      now,
+      agent,
+      userId: user.id,
+      format: src.format,
+      entry: src.entry,
+      manifest: src.manifest,
+      language: src.language,
+      message: `Restored v${v}`,
+      guard: writeGuard ? ` and ${writeGuard.sql}` : undefined,
+      guardArgs: writeGuard?.params,
+    }),
+    seedSearchStmt(
+      env.DB,
+      id,
+      src.format === "design" ? src.manifest : undefined,
+      src.format === "design",
+    ),
+  ]);
+  const version = res[0]?.results[0]?.current_version;
+  if (version === undefined) throw notFound();
+  // #1292: a restore is a new version, so followers hear `changed`.
+  await later(
+    ctx,
+    Promise.all([
+      enqueueIndex(env, id, version, true, versionEvent(user, agent, now, v)),
+      changedNotices(env, id, version, user.id),
+    ]),
+  );
+  return {
+    id,
+    version,
+    ...(src.format === "design" ? { format: src.format } : {}),
+    url: appOrigin(env) + viewerPath(id),
+  };
+}
+
+/** Ordinary legacy requests cannot opt into the native writer. */
+export async function publishOrdinary(
+  env: Env,
+  user: Member,
+  input: PublishPlanInput,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+  mode: PublishMode = "any",
+  opts: { noCreator?: boolean; sealedFolderId?: string } = {},
+): Promise<PublishResult> {
+  return await publishNative(env, user, input, agent, ctx, mode, opts);
+}

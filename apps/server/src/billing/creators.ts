@@ -52,13 +52,23 @@ export function creatorStmt(
   userId: string,
   artifactId: string,
   now: number,
+  nativeDesign: number,
+  manifest?: string,
 ): D1PreparedStatement | null {
   if (!billingActive(env)) return null;
   return env.DB.prepare(
     `insert or ignore into creator_months (month, user_id, source, first_at)
      select ?1, ?2, 'version', ?3
-     where exists (select 1 from versions where artifact_id = ?4 and created_by = ?2 and created_at = ?3)`,
-  ).bind(monthOf(now), userId, now, artifactId);
+     where exists (select 1 from versions where artifact_id = ?4 and created_by = ?2
+       and created_at = ?3 and native_design = ?5${manifest === undefined ? "" : " and manifest = ?6"})`,
+  ).bind(
+    monthOf(now),
+    userId,
+    now,
+    artifactId,
+    nativeDesign,
+    ...(manifest === undefined ? [] : [manifest]),
+  );
 }
 
 /** Already recorded in this isolate (month:user): skips the D1 write. */

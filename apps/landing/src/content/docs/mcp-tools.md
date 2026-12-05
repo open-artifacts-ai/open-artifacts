@@ -35,6 +35,17 @@ Only the artifact's creator can change `visibility`, `capabilities`, or `dataWri
 
 It returns the artifact's `id`, the new `version` (the current one for a settings-only update), and its view URL.
 
+## Design
+
+Design tools edit a typed canvas and publish its saved previews together. Use the returned version number to inspect or share a fixed snapshot.
+
+- `design_create` creates a Design and returns its artifact ID, version and view URL. Pass a title and a UUID `requestId`. Use `template: "blank"` for an empty canvas or pass `pages` to author named artboards and layers in one call. With no template or pages, the Design starts with two sample boards. Set `spaceId` to create it in a shared space you can publish to.
+- `design_inspect` reads a Design by `id`, at the current version unless you pass `version`. It returns the editable fields and their opaque revisions. Use `boardId` for a single artboard or omit it before editing the full layout. With `boardId` and `preview: true`, a configured preview browser returns a WebP and overflow diagnostics for that saved artboard. Use `includeComments: true` to inspect open threads.
+- `design_apply` takes `id`, `baseVersion`, a UUID `requestId`, and exactly one of `changes` or `componentOp`. A change carries `field`, `revision` and `value`. Use the versions and revisions from inspection and send related layout and appearance edits in the same atomic batch. A component operation supports linked components and measured grouping, ungrouping and alignment. For a new image, use `create_upload` and send the upload ID in `uploads`, keyed by the same asset path used in the appearance change.
+- `design_undo` takes `id`, the `version` of your change and a new UUID `requestId`. It reverses that change only if its revision guards still hold and the result is valid. Later edits to unrelated fields remain in place.
+
+Reuse the same request ID only when retrying identical inputs. If a revision conflict is returned, inspect the current state before preparing a new command.
+
 ## Large files
 
 Inline `content` and `files` are capped at {LIMIT_INLINE} in total. Send anything larger as an upload, one file at a time. A file can be up to {LIMIT_FILE}, and one publish up to {LIMIT_PUBLISH}.

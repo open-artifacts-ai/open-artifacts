@@ -323,6 +323,7 @@ const TEXT_FORMATS: ReadonlySet<Format> = new Set([
   "markdown",
   "html",
   "doc",
+  "design",
 ]);
 const NAME: Record<Format, string> = {
   html: "HTML",
@@ -331,6 +332,7 @@ const NAME: Record<Format, string> = {
   code: "code",
   pdf: "a PDF",
   image: "an image",
+  design: "a Design source",
 };
 
 /**

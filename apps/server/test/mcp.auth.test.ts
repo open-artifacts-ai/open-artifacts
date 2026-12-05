@@ -25,11 +25,13 @@ import { api, login } from "./helpers.js";
 import {
   APP,
   authorizeUrl,
+  BUS_TOOLS,
   callWorker,
   connect,
   consentPage,
   decide,
   E,
+  GITHUB_TOOLS,
   limiter,
   MCP_URL,
   nextIp,
@@ -37,6 +39,7 @@ import {
   pkce,
   REDIRECT,
   register,
+  TOOLS,
   tool,
 } from "./mcp-helpers.js";
 import { pinMiddayUtc } from "./midday.js";
@@ -63,8 +66,9 @@ describe("MCP auth: PAT", () => {
     const u = await login(`auth-rev-${tag}@x.com`);
     const { id, token } = await createPat(env, u.userId, "rev");
     const c = await connect(token);
-    // 21 plus the bus's bus_role_propose: the test pool binds BUS_HUB (#1372).
-    expect((await c.listTools()).tools.length).toBe(36);
+    expect((await c.listTools()).tools.map(({ name }) => name).sort()).toEqual(
+      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+    );
     await c.close();
     await env.DB.prepare("update tokens set revoked_at = ? where id = ?")
       .bind(Date.now(), id)
@@ -430,7 +434,9 @@ describe("MCP auth: OAuth", () => {
       modern: true,
       clientInfo: { name: "self-reported", version: "4.5.6" },
     });
-    expect((await c.listTools()).tools).toHaveLength(36);
+    expect((await c.listTools()).tools.map(({ name }) => name).sort()).toEqual(
+      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+    );
     const pub = (
       await tool(c, "publish_artifact", {
         title: "oauth",

@@ -139,6 +139,13 @@ export const doAsPaid = (stub: unknown) =>
   runInDurableObject(stub as DurableObjectStub, (i) => {
     (i as unknown as { env: object }).env = PAID_ENV;
   });
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 /**
  * `c` as the request's auth step would mint it (the session middleware or the

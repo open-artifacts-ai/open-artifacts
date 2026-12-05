@@ -232,38 +232,41 @@ function compact(
   };
 }
 
+export async function openComments<
+  A extends "comments.read" | "comments.write",
+>(t: ToolEnv, id: string, action: A) {
+  const { env, caller } = t;
+  const proof = await authorizePage(env, caller, id, action);
+  const { level, artifact } = proof;
+  if (artifact.comments !== 1)
+    throw new ApiError(
+      "comments_off",
+      "Comments are off for this artifact. The owner can turn them on in its settings.",
+    );
+  const viewer: CommentViewer = {
+    agent: t.agentNow() ?? null,
+    userId: t.user.id,
+    short: null,
+    guest: isGuestRole(t.user.role),
+    capped: capsReads(capOfCaller(caller)),
+    moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
+    caller,
+  };
+  const who: CommentWho = {
+    kind: "user",
+    id: t.user.id,
+    agent: t.agentNow(),
+  };
+  return { artifact, viewer, who, proof };
+}
+
 export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
-  /** The REST gate: access for `action`, then comments on (403 comments_off). */
-  async function open<A extends "comments.read" | "comments.write">(
+  const open = <A extends "comments.read" | "comments.write">(
     id: string,
     action: A,
-  ) {
-    // The proof travels to the readers that release page content (page-reads).
-    const proof = await authorizePage(env, caller, id, action);
-    const { level, artifact } = proof;
-    if (artifact.comments !== 1)
-      throw new ApiError(
-        "comments_off",
-        "Comments are off for this artifact. The owner can turn them on in its settings.",
-      );
-    const viewer: CommentViewer = {
-      agent: t.agentNow() ?? null,
-      userId: t.user.id,
-      short: null,
-      guest: isGuestRole(t.user.role),
-      capped: capsReads(capOfCaller(caller)),
-      moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
-      caller,
-    };
-    const who: CommentWho = {
-      kind: "user",
-      id: t.user.id,
-      agent: t.agentNow(),
-    };
-    return { artifact, viewer, who, proof };
-  }
+  ) => openComments(t, id, action);
 
   server.registerTool(
     "list_user_decisions",

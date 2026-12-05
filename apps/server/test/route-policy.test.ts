@@ -134,6 +134,14 @@ describe("enforcement", () => {
   it.each(artifactTools)("a non-member's %s → not_found", async (name) => {
     const c = await connect(strangerPat);
     const args: Record<string, unknown> = { id };
+    const requestId = "d61fb5cd-0291-4d37-ad8c-e2bd3565e95b";
+    if (name === "design_apply")
+      Object.assign(args, {
+        requestId,
+        baseVersion: 1,
+        changes: [{ field: "token.spacing", revision: requestId, value: 20 }],
+      });
+    if (name === "design_undo") Object.assign(args, { requestId, version: 1 });
     if (name === "restore_version") args.version = 1;
     if (name === "share_artifact")
       Object.assign(args, { email: "z@y.com", role: "viewer" });

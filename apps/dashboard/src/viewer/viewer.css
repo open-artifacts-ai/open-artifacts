@@ -43,6 +43,10 @@
   border: 1px solid var(--oa-divider);
   background: #fff;
 }
+.oa-dpreview iframe[data-design-surface-preview] {
+  border: 0;
+  background: transparent;
+}
 .oa-details {
   display: flex;
   flex-direction: column;
@@ -102,6 +106,9 @@
   }
   .oa-dpreview figure {
     height: 60vh;
+  }
+  .oa-dpreview figure[data-mobile-inactive] {
+    display: none;
   }
 }
 

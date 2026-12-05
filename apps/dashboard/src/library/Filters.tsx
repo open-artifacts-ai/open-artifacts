@@ -18,6 +18,7 @@ const LABEL: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
 };
 // Radix items can't hold "", so "All" travels as a sentinel.
 const ALL = "__all";

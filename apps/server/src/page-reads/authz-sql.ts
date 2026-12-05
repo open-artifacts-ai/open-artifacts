@@ -124,6 +124,7 @@ export function listFilterSql(
   scope: ListQuery["scope"],
   includeDeleted = false,
   spaceId?: string,
+  format?: ListQuery["format"],
 ): SQL {
   if (c.kind !== "user") return sql`0`;
   const { user } = c;
@@ -175,7 +176,21 @@ export function listFilterSql(
       ),
     );
   const filter = or(...branches) ?? sql`0`;
-  return spaceId === undefined
-    ? filter
-    : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
+  const scoped =
+    spaceId === undefined
+      ? filter
+      : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
+  const kind =
+    format === "doc"
+      ? eq(artifacts.doc, 1)
+      : format === "design"
+        ? eq(artifacts.nativeDesign, 1)
+        : format
+          ? and(
+              eq(artifacts.format, format),
+              eq(artifacts.doc, 0),
+              eq(artifacts.nativeDesign, 0),
+            )
+          : undefined;
+  return and(scoped, kind) as SQL;
 }

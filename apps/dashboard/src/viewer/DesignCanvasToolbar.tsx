@@ -1,0 +1,355 @@
+import type { DesignElementKind } from "@oa/shared";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@oa/ui/shadcn";
+import {
+  Circle,
+  Copy,
+  Frame,
+  Hand,
+  MoreHorizontal,
+  MousePointer2,
+  Shapes,
+  Square,
+  Trash2,
+  Type,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { DesignToolHint, designIcon } from "./DesignWorkspaceControls";
+import type { Artboard } from "./designGeometry";
+
+export function DesignCanvasToolbar({
+  selectedArtboard,
+  addArtboard,
+  addDisabled,
+  duplicateArtboard,
+  duplicateDisabled,
+  duplicateDisabledReason,
+  deleteArtboard,
+  addElement,
+  addElementDisabled,
+  hand,
+  setHand,
+}: {
+  selectedArtboard?: string;
+  addArtboard?: (device: Artboard["device"]) => Promise<void>;
+  addDisabled: boolean;
+  duplicateArtboard?: () => Promise<void>;
+  duplicateDisabled: boolean;
+  duplicateDisabledReason?: string;
+  deleteArtboard?: {
+    name: string;
+    remove: () => Promise<boolean>;
+    disabled: boolean;
+    open: boolean;
+    restoreKeyboardFocus: (restore?: boolean) => boolean;
+    setOpen: (open: boolean) => void;
+  };
+  addElement?: (kind: DesignElementKind) => Promise<void>;
+  addElementDisabled: boolean;
+  hand: boolean;
+  setHand: (value: boolean) => void;
+}) {
+  const insertTrigger = useRef<HTMLButtonElement>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [restoreInsertFocus, setRestoreInsertFocus] = useState(false);
+  const [deleteDialogClosed, setDeleteDialogClosed] = useState(false);
+  const confirmingDelete = useRef(false);
+  const frameTools = addArtboard
+    ? "Artboard and container"
+    : "Insert container";
+  useEffect(() => {
+    // The dialog can unmount as soon as the final board disappears. Wait for
+    // its focus scope to close as well as for the saved source to be editable.
+    const trigger = insertTrigger.current;
+    if (!restoreInsertFocus || !deleteDialogClosed || addDisabled || !trigger)
+      return;
+    trigger.focus();
+    confirmingDelete.current = false;
+    setRestoreInsertFocus(false);
+  }, [restoreInsertFocus, deleteDialogClosed, addDisabled]);
+  return (
+    <fieldset
+      className="flex min-w-0 items-center gap-1 border-0 p-0"
+      aria-label="Canvas controls"
+    >
+      <fieldset
+        aria-label="Canvas tools"
+        className="flex min-w-0 max-w-full items-center gap-1 border-0 p-0"
+      >
+        <Button
+          size="icon"
+          variant={hand ? "ghost" : "secondary"}
+          className="group/tool relative size-10 aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+          aria-label="Select"
+          title="Select (V)"
+          aria-keyshortcuts="V"
+          aria-pressed={!hand}
+          onClick={() => setHand(false)}
+        >
+          <MousePointer2 {...designIcon} />
+          <DesignToolHint>Select (V)</DesignToolHint>
+        </Button>
+        {(addArtboard || addElement) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                ref={insertTrigger}
+                className="group/tool relative size-10"
+                aria-label={frameTools}
+                title={
+                  addDisabled && addElementDisabled
+                    ? "Resolve the current change before inserting"
+                    : frameTools
+                }
+              >
+                <Frame {...designIcon} />
+                <DesignToolHint>
+                  {addDisabled && addElementDisabled
+                    ? "Resolve the current change before inserting"
+                    : frameTools}
+                </DesignToolHint>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="top"
+              align="start"
+              className="data-[state=open]:animate-none!"
+            >
+              {addArtboard &&
+                (["desktop", "mobile"] as const).map((device) => (
+                  <DropdownMenuItem
+                    key={device}
+                    disabled={addDisabled}
+                    onSelect={() => {
+                      setHand(false);
+                      void addArtboard(device);
+                    }}
+                  >
+                    {device === "desktop" ? "Desktop" : "Mobile"} Artboard
+                  </DropdownMenuItem>
+                ))}
+              <DropdownMenuItem
+                disabled={addElementDisabled}
+                onSelect={() => {
+                  setHand(false);
+                  void addElement?.("container");
+                }}
+              >
+                Container
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {addElement &&
+          (
+            [
+              {
+                name: "Text",
+                icon: Type,
+                groups: [{ label: "Text", kinds: ["heading", "text"] }],
+              },
+              {
+                name: "Shapes and controls",
+                icon: Shapes,
+                groups: [
+                  { label: "Shapes", kinds: ["rectangle", "ellipse"] },
+                  {
+                    label: "Controls and media",
+                    kinds: ["button", "input", "image"],
+                  },
+                ],
+              },
+            ] as const
+          ).map(({ name, icon: Icon, groups }) => (
+            <DropdownMenu key={name}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="group/tool relative size-10"
+                  aria-label={name}
+                  title={
+                    addElementDisabled
+                      ? "Add or select an Artboard and resolve any unsaved Canvas change"
+                      : name
+                  }
+                >
+                  <Icon {...designIcon} />
+                  <DesignToolHint>
+                    {addElementDisabled
+                      ? "Select an Artboard or resolve the Canvas change"
+                      : name}
+                  </DesignToolHint>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                side="top"
+                align="start"
+                className="data-[state=open]:animate-none!"
+              >
+                {groups.map(({ label, kinds }, index) => (
+                  <DropdownMenuGroup key={label} aria-label={label}>
+                    {index > 0 && <DropdownMenuSeparator />}
+                    {groups.length > 1 && (
+                      <DropdownMenuLabel>{label}</DropdownMenuLabel>
+                    )}
+                    {kinds.map((kind) => (
+                      <DropdownMenuItem
+                        key={kind}
+                        disabled={addElementDisabled}
+                        onSelect={() => {
+                          setHand(false);
+                          void addElement(kind);
+                        }}
+                      >
+                        {kind === "rectangle" && <Square {...designIcon} />}
+                        {kind === "ellipse" && <Circle {...designIcon} />}
+                        {kind[0].toUpperCase() + kind.slice(1)}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ))}
+        <Button
+          size="icon"
+          variant={hand ? "secondary" : "ghost"}
+          className="group/tool relative size-10 aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+          aria-label="Pan Canvas"
+          aria-pressed={hand}
+          title="Pan Canvas (H, Escape to exit)"
+          aria-keyshortcuts="H"
+          onClick={() => setHand(true)}
+        >
+          <Hand {...designIcon} />
+          <DesignToolHint>Pan Canvas (H)</DesignToolHint>
+        </Button>
+      </fieldset>
+      {selectedArtboard && (
+        <div className="absolute right-0 bottom-full mb-2 flex gap-1">
+          {(duplicateArtboard || deleteArtboard) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  ref={actionsTrigger}
+                  aria-label="Artboard actions"
+                  title="Artboard actions"
+                  disabled={
+                    (!duplicateArtboard || duplicateDisabled) &&
+                    (!deleteArtboard || deleteArtboard.disabled)
+                  }
+                >
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="data-[state=open]:animate-none!"
+                onCloseAutoFocus={(event) => {
+                  if (deleteArtboard?.open) event.preventDefault();
+                }}
+              >
+                {duplicateArtboard && (
+                  <DropdownMenuItem
+                    disabled={duplicateDisabled}
+                    onSelect={() => {
+                      setHand(false);
+                      void duplicateArtboard();
+                    }}
+                  >
+                    <Copy /> Duplicate Artboard
+                    {duplicateDisabledReason && (
+                      <span className="text-xs text-muted-foreground">
+                        {duplicateDisabledReason}
+                      </span>
+                    )}
+                  </DropdownMenuItem>
+                )}
+                {deleteArtboard && (
+                  <DropdownMenuItem
+                    disabled={deleteArtboard.disabled}
+                    onSelect={() => {
+                      deleteArtboard.setOpen(true);
+                    }}
+                  >
+                    <Trash2 /> Delete Artboard
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+      )}
+      {deleteArtboard && (
+        <Dialog
+          open={deleteArtboard.open}
+          onOpenChange={(open) => {
+            if (deleting) return;
+            deleteArtboard.setOpen(open);
+          }}
+        >
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (confirmingDelete.current) {
+                deleteArtboard.restoreKeyboardFocus(false);
+                setDeleteDialogClosed(true);
+                return;
+              }
+              if (!deleteArtboard.restoreKeyboardFocus())
+                (actionsTrigger.current ?? insertTrigger.current)?.focus();
+            }}
+          >
+            <DialogTitle>Delete {deleteArtboard.name}?</DialogTitle>
+            <DialogDescription>
+              This removes its layers and incoming prototype links. You can undo
+              this in Properties.
+            </DialogDescription>
+            <div className="flex flex-wrap justify-end gap-2">
+              <DialogClose asChild>
+                <Button variant="outline" disabled={deleting}>
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button
+                variant="destructive"
+                disabled={deleting}
+                onClick={async () => {
+                  confirmingDelete.current = true;
+                  setDeleteDialogClosed(false);
+                  setDeleting(true);
+                  const saved = await deleteArtboard.remove();
+                  if (!saved) confirmingDelete.current = false;
+                  setDeleting(false);
+                  deleteArtboard.setOpen(false);
+                  if (saved) setRestoreInsertFocus(true);
+                }}
+              >
+                {deleting ? "Deleting…" : "Delete Artboard"}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+    </fieldset>
+  );
+}

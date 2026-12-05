@@ -663,11 +663,16 @@ describe("skill.md drift", () => {
         "create a new upload instead of reusing that id",
       ])
         expect(doc, `${label}: ${phrase}`).toContain(phrase);
-      // `edits` shipped with #1548 (the tool description teaches it). The
-      // check is named expectedVersion; the issue's working name never ships.
-      expect(doc).not.toContain("baseVersion");
+      expect(doc, label).not.toContain("baseVersion");
     }
-    expect(await skill()).not.toContain("baseVersion");
+    const publishing = (await skill()).match(
+      /^## Publishing\n([\s\S]*?)(?=^## )/m,
+    )?.[1];
+    const tool = toolSections(await skillPart("tools")).get("publish_artifact");
+    for (const section of [publishing, tool]) {
+      expect(section).toContain("expectedVersion");
+      expect(section).not.toContain("baseVersion");
+    }
   });
 
   for (const plan of ["free", "paid"] as Plan[]) {

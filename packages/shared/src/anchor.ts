@@ -29,6 +29,8 @@ export const textAnchorSchema = z.strictObject({
   prefix: z.string().max(ANCHOR_LIMITS.context),
   suffix: z.string().max(ANCHOR_LIMITS.context),
   block: blockHintSchema.optional(),
+  /** Native Design target. The quote is the label when the comment was made. */
+  elementId: z.uuid().optional(),
 });
 
 export const pinAnchorSchema = z.strictObject({

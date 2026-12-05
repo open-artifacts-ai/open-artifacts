@@ -22,12 +22,14 @@ import {
   trial,
   uniq,
 } from "./auth-helpers.js";
+import { backgroundWork } from "./drain.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { login } from "./helpers.js";
 
 // P2 Task 6: providers endpoint, Google routes, Me sign-in fields.
 const app = createApp();
-const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+let work = backgroundWork();
+let ctx = work.ctx as never;
 const APP = "http://app.localhost";
 const SESSION = sessionCookieName(env);
 const get = (path: string, e: Env = env, cookie?: string) =>
@@ -55,9 +57,17 @@ const cookieVal = (r: Response, name: string) =>
 
 let g: FakeGoogle;
 beforeEach(async () => {
+  work = backgroundWork();
+  ctx = work.ctx as never;
   g = await fakeGoogle();
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  try {
+    await work.drain();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 /** Starts a Google sign-in and mints a code; returns the callback path and cookie. */
 async function googleCallback(
