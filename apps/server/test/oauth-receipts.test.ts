@@ -3935,12 +3935,20 @@ for (const mode of ["d1", "dual"])
     try {
       const ids: string[] = [];
       let firstCode = "";
+      const cimdUrl = new URL(`${APP}/oauth/authorize`);
+      cimdUrl.search = new URLSearchParams({
+        client_id: cimd,
+        redirect_uri: REDIRECT,
+        response_type: "code",
+        code_challenge: f.proof.challenge,
+        code_challenge_method: "S256",
+      }).toString();
+      const cimdRequest = await oauthApi(f.e).parseAuthRequest(
+        new Request(cimdUrl),
+      );
       for (let n = 0; n < 3; n++) {
         const result = await oauthApi(f.e).completeAuthorization({
-          request: {
-            ...f.approved.request,
-            clientId: n === 2 ? cimd : f.client.clientId,
-          },
+          request: n === 2 ? cimdRequest : f.approved.request,
           userId: f.user.id,
           scope: f.approved.request.scope,
           props: { userId: f.user.id, issuedAt: Date.now(), sessionEpoch: 0 },
@@ -4089,6 +4097,7 @@ for (const mode of ["d1", "dual"])
         generation: root.generation,
         closer: owner,
       });
+      Object.assign(context.task.meta, { physicalSQLCensus: histogram });
       await context.annotate(JSON.stringify(histogram), "physical-sql-census");
       console.info("user_cleanup_census", mode, JSON.stringify(histogram));
     } finally {
