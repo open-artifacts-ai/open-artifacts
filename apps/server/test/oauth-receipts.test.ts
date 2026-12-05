@@ -15,6 +15,7 @@ import {
   advanceAuthorizationManifest,
   advanceAuthorizationRecoveryClose,
   advanceClientRetirementEffects,
+  advanceTerminalRetirementHandoff,
   advanceUngrantedClientRetirement,
   beginAuthorizationReceipt,
   beginAuthorizationRecoveryClose,
@@ -78,7 +79,7 @@ async function jsonDigest(value: unknown) {
 }
 
 async function writerGC(e: Env) {
-  const budget = maintenanceBudget(e.DB, 32);
+  const budget = maintenanceBudget(e.DB, 35);
   const result = await withMaintenanceBudget(budget, () =>
     collectTerminalOAuthWriter(e),
   );
@@ -88,10 +89,27 @@ async function writerGC(e: Env) {
   expect(result.value.complete).toBe(false);
   expect(result.value.checkpointed).toBe(true);
   expect(result.value.census).toEqual(budget.census);
-  expect(budget.census.statements).toBeLessThanOrEqual(32);
+  expect(budget.census.statements).toBeLessThanOrEqual(35);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
   return result.value;
+}
+
+async function retirementHandoff(e: Env) {
+  const budget = maintenanceBudget(e.DB, 32);
+  const out = await withMaintenanceBudget(budget, () =>
+    advanceTerminalRetirementHandoff(e),
+  );
+  expect(out.admitted).toBe(true);
+  if (!out.admitted)
+    throw new Error("ordinary terminal handoff admission refused");
+  expect(out.value.error).toBeUndefined();
+  expect(out.value.complete).toBe(false);
+  expect(out.value.checkpointed).toBe(true);
+  expect(budget.census.statements).toBeLessThanOrEqual(32);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  return out.value;
 }
 
 beforeEach(async () => {
@@ -808,7 +826,7 @@ it("recovers a settled DCR handoff from its exact positive effect without remint
       .first(),
   ).toBeNull();
   expect(await oauthApi(f.e).lookupClient(client.client_id)).toEqual(stored);
-  const empty = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 32), () =>
+  const empty = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 35), () =>
     runAuthorizationMaintenanceStage(f.e, "writer-gc"),
   );
   expect(empty).toMatchObject({
@@ -878,6 +896,19 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
     () => beginUngrantedClientRetirement(f.e),
   );
   expect(admission.admitted && admission.value.outcome).toBe("closed");
+  const parentRow = await env.DB.prepare(
+    "select key,value from settings where key>='oauth:retirement:' and key<'oauth:retirement;' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(client.client_id)
+    .first<{ key: string; value: string }>();
+  if (!parentRow) throw new Error("missing original retirement parent");
+  expect(JSON.parse(parentRow.value)).toMatchObject({
+    incomingProducer: {
+      family: "writer",
+      owner: JSON.parse(root as string).owner,
+    },
+    parentHandoff: { state: "pending" },
+  });
   expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
   await waitOnExecutionContext(ctx);
   expect(
@@ -915,9 +946,29 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
   expect(after.phase).toBe("open");
   expect(after.generation).toBe(before.generation);
   expect(after.producer).toBeUndefined();
+  const terminalWriter = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(`oauth:writer:${JSON.parse(root as string).owner}`)
+    .first<string>("value");
   expect((await writerGC(f.e)).outcome).toBe("reference-collected");
+  const parentCheckpoint = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(parentRow.key)
+    .first<string>("value");
+  expect(JSON.parse(parentCheckpoint as string).parentHandoff).toEqual({
+    state: "released",
+    phase: "committed",
+    proof: await jsonDigest(JSON.parse(terminalWriter as string)),
+  });
   expect((await writerGC(f.e)).outcome).toBe("effect-collected");
   expect((await writerGC(f.e)).outcome).toBe("root-collected");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(parentRow.key)
+      .first<string>("value"),
+  ).toBe(parentCheckpoint);
   expect(await oauthApi(f.e).lookupClient(client.client_id)).not.toBeNull();
 });
 
@@ -1278,6 +1329,200 @@ it("cancels a never-producing admitted owner only under true retirement and leav
   await expect(
     beginAuthorizationReceipt(f.e, f.user, f.approved),
   ).rejects.toThrow();
+});
+
+it("retains a positive receipt ref until an atomic terminal parent handoff survives receipt GC", async () => {
+  const f = await consent(),
+    receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const producer = await env.DB.prepare(
+    "select key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;' order by key limit 1",
+  ).first<{ key: string; value: string }>();
+  if (!producer) throw new Error("missing actual receipt producer");
+  const owner = JSON.parse(producer.value).owner;
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01') on conflict(key) do update set n=0,day=excluded.day",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const start = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginUngrantedClientRetirement(f.e),
+  );
+  expect(start.admitted && start.value.outcome).toBe("closed");
+  const parent = await env.DB.prepare(
+    "select key,value from settings where key>='oauth:retirement:' and key<'oauth:retirement;' order by key limit 1",
+  ).first<{ key: string; value: string }>();
+  if (!parent) throw new Error("missing exact receipt consumer");
+  const parentOwner = JSON.parse(parent.value).owner;
+  expect(JSON.parse(parent.value)).toMatchObject({
+    incomingProducer: { family: "receipt", owner },
+    parentHandoff: { state: "pending" },
+  });
+  const close = async () => {
+    const budget = maintenanceBudget(f.e.DB, 47),
+      out = await withMaintenanceBudget(budget, () =>
+        advanceUngrantedClientRetirement(f.e),
+      );
+    expect(out.admitted).toBe(true);
+    if (!out.admitted) throw new Error("ordinary receipt close deferred");
+    expect(out.value.error).toBeUndefined();
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    return out.value.outcome;
+  };
+  expect(await close()).toBe("producer-committed");
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  await finishAuthorizationHandoff(receipt);
+  expect(await close()).toBe("producer-drained");
+  const refKey = `oauth:receipt-ref:${owner}:retirement:${parentOwner}`;
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(refKey)
+      .first(),
+  ).not.toBeNull();
+  expect(
+    await withMaintenanceBudget(maintenanceBudget(f.e.DB, 33), () =>
+      maintainAuthorizationReceipts(f.e),
+    ),
+  ).toMatchObject({ outcome: "retained", reason: "referenced" });
+  // Parent still closing is not a releasable handoff, even with both exact
+  // producer root/proof and a positively drained producer control.
+  expect((await retirementHandoff(f.e)).outcome).toBe("empty");
+  expect(await close()).toBe("cancelled");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(refKey)
+      .first(),
+  ).not.toBeNull();
+  const terminal = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(producer.key)
+    .first<string>("value");
+  expect((await retirementHandoff(f.e)).outcome).toBe("handoff-released");
+  const checkpoint = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(parent.key)
+    .first<string>("value");
+  expect(JSON.parse(checkpoint as string).parentHandoff).toEqual({
+    state: "released",
+    phase: "committed",
+    proof: await jsonDigest(JSON.parse(terminal as string)),
+  });
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(refKey)
+      .first(),
+  ).toBeNull();
+  for (const outcome of [
+    "effect-collected",
+    "manifest-collected",
+    "collected",
+  ]) {
+    expect(
+      await withMaintenanceBudget(maintenanceBudget(f.e.DB, 33), () =>
+        maintainAuthorizationReceipts(f.e),
+      ),
+    ).toMatchObject({ outcome, checkpointed: true });
+  }
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(producer.key)
+      .first(),
+  ).toBeNull();
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(parent.key)
+      .first<string>("value"),
+  ).toBe(checkpoint);
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+});
+
+it("retains old missing incoming metadata instead of inferring none from an empty control", async () => {
+  const f = await consent();
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01') on conflict(key) do update set n=0,day=excluded.day",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const start = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginUngrantedClientRetirement(f.e),
+  );
+  expect(start.admitted && start.value.outcome).toBe("closed");
+  const parent = await env.DB.prepare(
+    "select key,value from settings where key>='oauth:retirement:' and key<'oauth:retirement;' order by key limit 1",
+  ).first<{ key: string; value: string }>();
+  if (!parent) throw new Error("missing canonical none producer snapshot");
+  expect(JSON.parse(parent.value)).toMatchObject({
+    incomingProducer: null,
+    parentHandoff: { state: "pending" },
+  });
+  const old = (value: string) => {
+    const parsed = JSON.parse(value);
+    delete parsed.incomingProducer;
+    delete parsed.parentHandoff;
+    return JSON.stringify(parsed);
+  };
+  const legacy = old(parent.value);
+  await env.DB.prepare("update settings set value=? where key=? and value=?")
+    .bind(legacy, parent.key, parent.value)
+    .run();
+  const held = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    advanceUngrantedClientRetirement(f.e),
+  );
+  expect(held.admitted && held.value.outcome).toBe("unknown");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(parent.key)
+      .first<string>("value"),
+  ).toBe(legacy);
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+  // Compare the two known static input schemas, without changing a provider
+  // operation, pausing work, fault injection or a concurrent writer.
+  await env.DB.prepare("update settings set value=? where key=? and value=?")
+    .bind(parent.value, parent.key, legacy)
+    .run();
+  await markClientGranted(f.e, f.client.clientId);
+  const cancel = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => advanceUngrantedClientRetirement(f.e),
+  );
+  expect(cancel.admitted && cancel.value.outcome).toBe("cancelled");
+  const known = await env.DB.prepare("select value from settings where key=?")
+    .bind(parent.key)
+    .first<string>("value");
+  const terminalLegacy = old(known as string);
+  await env.DB.prepare("update settings set value=? where key=? and value=?")
+    .bind(terminalLegacy, parent.key, known)
+    .run();
+  expect((await retirementHandoff(f.e)).outcome).toBe("unknown-legacy");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(parent.key)
+      .first<string>("value"),
+  ).toBe(terminalLegacy);
+  await env.DB.prepare("update settings set value=? where key=? and value=?")
+    .bind(known, parent.key, terminalLegacy)
+    .run();
+  expect((await retirementHandoff(f.e)).outcome).toBe("handoff-released");
+  expect(
+    JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(parent.key)
+        .first<string>("value")) as string,
+    ).parentHandoff,
+  ).toEqual({ state: "released", proof: "no-producer" });
 });
 
 it("preserves a true retirement closer when a producer commits positively", async () => {

@@ -2469,8 +2469,73 @@ type ClientRetirement = {
   authority: string;
   day: string;
   phase: "closing" | "cancelled" | "ready-to-delete" | "retired";
+  /** Absent on historical private candidates: never infer none from absence. */
+  incomingProducer?: null | { family: "writer" | "receipt"; owner: string };
+  parentHandoff?:
+    | { state: "pending" }
+    | { state: "released"; proof: "no-producer" }
+    | {
+        state: "released";
+        phase: "committed" | "aborted" | "interrupted";
+        proof: string;
+      };
 };
 const retirementKey = (owner: string) => `oauth:retirement:${owner}`;
+function parseClientRetirement(
+  row: ReceiptRow,
+  authority: string,
+): ClientRetirement {
+  const r = JSON.parse(row.value) as ClientRetirement;
+  const keys = Object.keys(r).sort().join(",");
+  if (
+    (keys !== "authority,clientId,day,generation,kind,owner,phase,v" &&
+      keys !==
+        "authority,clientId,day,generation,incomingProducer,kind,owner,parentHandoff,phase,v") ||
+    r.v !== 1 ||
+    r.kind !== "ungranted-client" ||
+    !canonicalId(r.owner) ||
+    row.key !== retirementKey(r.owner) ||
+    !canonicalId(r.generation) ||
+    r.authority !== authority ||
+    typeof r.clientId !== "string" ||
+    !r.clientId ||
+    r.clientId.length > 256 ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(r.day) ||
+    !["closing", "cancelled", "ready-to-delete", "retired"].includes(r.phase)
+  )
+    throw unavailable();
+  if (keys === "authority,clientId,day,generation,kind,owner,phase,v") return r;
+  const p = r.incomingProducer,
+    h = r.parentHandoff;
+  if (
+    p !== null &&
+    (!p ||
+      Object.keys(p).sort().join(",") !== "family,owner" ||
+      !["writer", "receipt"].includes(p.family) ||
+      !canonicalId(p.owner))
+  )
+    throw unavailable();
+  if (
+    !h ||
+    (h.state === "pending"
+      ? Object.keys(h).join(",") !== "state"
+      : h.state !== "released" ||
+        !["cancelled", "retired"].includes(r.phase) ||
+        (p === null
+          ? Object.keys(h).sort().join(",") !== "proof,state" ||
+            h.proof !== "no-producer"
+          : Object.keys(h).sort().join(",") !== "phase,proof,state" ||
+            !("phase" in h) ||
+            !(
+              p?.family === "writer"
+                ? ["committed", "aborted", "interrupted"]
+                : ["committed", "aborted"]
+            ).includes(h.phase) ||
+            !/^[a-f0-9]{64}$/.test(h.proof)))
+  )
+    throw unavailable();
+  return r;
+}
 const retirementReference = (producer: string, owner: string) => ({
   key: `oauth:receipt-ref:${producer}:retirement:${owner}`,
   value: JSON.stringify({
@@ -2531,9 +2596,10 @@ export async function beginUngrantedClientRetirement(env: Env) {
           control,
           JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
         ),
-        e.DB.prepare(`insert into settings(key,value) select ?,json_object('v',1,'kind','ungranted-client','owner',?,'clientId',?,'generation',json_extract(c.value,'$.generation'),'authority',?,'day',?,'phase','closing')
+        e.DB.prepare(`insert into settings(key,value) select ?,json_object('v',1,'kind','ungranted-client','owner',?,'clientId',?,'generation',json_extract(c.value,'$.generation'),'authority',?,'day',?,'phase','closing',
+          'incomingProducer',json(case when json_type(c.value,'$.producer') is null then 'null' else json_object('family',case when json_extract(c.value,'$.producerKind')='writer' then 'writer' else 'receipt' end,'owner',json_extract(c.value,'$.producer')) end),'parentHandoff',json_object('state','pending'))
         from settings c where c.key=? and json_valid(c.value) and json_extract(c.value,'$.v')=1 and json_type(c.value,'$.generation')='text'
-        and json_extract(c.value,'$.phase')='open' and (json_type(c.value,'$.producer') is null or json_type(c.value,'$.producer')='text')
+        and json_extract(c.value,'$.phase')='open' and (json_type(c.value,'$.producer') is null or (json_type(c.value,'$.producer')='text' and length(json_extract(c.value,'$.producer')) between 1 and 128 and json_extract(c.value,'$.producer') not glob '*[^A-Za-z0-9_-]*' and (json_type(c.value,'$.producerKind') is null or json_extract(c.value,'$.producerKind')='writer')))
         and exists(select 1 from counters where key=? and n=0 and day=?)`).bind(
           key,
           owner,
@@ -2630,23 +2696,15 @@ export async function advanceUngrantedClientRetirement(env: Env) {
       error?: unknown;
     } = { outcome: "pending", complete: false };
     try {
-      const r = JSON.parse(row.value) as ClientRetirement,
+      const r = parseClientRetirement(
+          row,
+          (await oauthStoreAuthority(e)).authority,
+        ),
         controlKeyValue = controlKey("client", r.clientId);
       if (
-        r.v !== 1 ||
-        r.kind !== "ungranted-client" ||
-        Object.keys(r).sort().join(",") !==
-          "authority,clientId,day,generation,kind,owner,phase,v" ||
-        typeof r.clientId !== "string" ||
-        !r.clientId ||
-        r.clientId.length > 256 ||
-        typeof r.day !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(r.day) ||
-        !canonicalId(r.owner) ||
-        !canonicalId(r.generation) ||
-        row.key !== retirementKey(r.owner) ||
         r.phase !== "closing" ||
-        (await oauthStoreAuthority(e)).authority !== r.authority
+        r.incomingProducer === undefined ||
+        r.parentHandoff?.state !== "pending"
       )
         throw unavailable();
       const current = await e.DB.prepare(
@@ -2667,6 +2725,13 @@ export async function advanceUngrantedClientRetirement(env: Env) {
       let drained = control.producer === undefined;
       if (!drained) {
         if (!canonicalId(control.producer)) throw unavailable();
+        if (
+          !r.incomingProducer ||
+          r.incomingProducer.owner !== control.producer ||
+          r.incomingProducer.family !==
+            (control.producerKind === "writer" ? "writer" : "receipt")
+        )
+          throw unavailable();
         if (control.producerKind === "writer") {
           // This is a separate fixed frame, never appended to receipt
           // tracking or to final eligibility/deletion in the same invocation.
@@ -2806,17 +2871,8 @@ export async function advanceUngrantedClientRetirement(env: Env) {
                   proofReferences(writer, terminal)[0].key,
                   proofReferences(writer, terminal)[0].value,
                 ),
-                e.DB.prepare(
-                  `delete from settings where key=? and value=? and not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)`,
-                ).bind(
-                  retirementReference(writer.owner, r.owner).key,
-                  retirementReference(writer.owner, r.owner).value,
-                  controlKey("user", writer.userId),
-                  controlKeyValue,
-                  writer.owner,
-                ),
               ]);
-              if (result[1]?.meta.changes === 1)
+              if ((result[0]?.meta.changes ?? 0) > 0)
                 report.outcome = "producer-drained";
               // A new invocation performs the independent no-writer/queue/n1
               // stage; there is no opaque continuation loop in this frame.
@@ -3660,7 +3716,8 @@ export type AuthorizationMaintenanceStage =
   | "client-close"
   | "client-effects"
   | "writer-recovery"
-  | "writer-gc";
+  | "writer-gc"
+  | "retirement-handoff";
 
 /**
  * One fixed child in the existing owned/credentialed parent frame. There is
@@ -3700,7 +3757,9 @@ export async function runAuthorizationMaintenanceStage(
                       ? await recoverSettledOAuthWriter(env)
                       : stage === "writer-gc"
                         ? await collectTerminalOAuthWriter(env)
-                        : undefined;
+                        : stage === "retirement-handoff"
+                          ? await advanceTerminalRetirementHandoff(env)
+                          : undefined;
       if (!child) throw unavailable();
       if (!child.admitted)
         return {
@@ -5318,13 +5377,348 @@ export async function recoverSettledOAuthWriter(env: Env) {
 }
 
 /** One reference-safe terminal SDK collection stage, with no provider entry. */
+/** Fixed two-root terminal handoff; no caller-selected SQL or work callback. */
+async function releaseRetirementConsumer(
+  env: OAuthEnv,
+  parentRow: ReceiptRow,
+  authority: string,
+  supplied?: { family: "writer" | "receipt"; row: ReceiptRow },
+): Promise<boolean> {
+  const parent = parseClientRetirement(parentRow, authority),
+    incoming = parent.incomingProducer;
+  if (
+    incoming === undefined ||
+    parent.parentHandoff?.state !== "pending" ||
+    !["cancelled", "retired"].includes(parent.phase)
+  )
+    return false;
+  let producer: ReceiptRow | undefined,
+    phase: "committed" | "aborted" | "interrupted" | undefined;
+  let proofSQL = "1",
+    proofArgs: unknown[] = [];
+  let targets = [{ key: controlKey("client", parent.clientId) }];
+  let reference: { key: string; value: string } | undefined;
+  if (incoming !== null) {
+    const key =
+      incoming.family === "writer"
+        ? sdkWriterKey(incoming.owner)
+        : `oauth:receipt:${incoming.owner}`;
+    if (
+      supplied &&
+      (supplied.family !== incoming.family || supplied.row.key !== key)
+    )
+      throw unavailable();
+    producer =
+      supplied?.row ??
+      (await env.DB.prepare("select key,value from settings where key=?")
+        .bind(key)
+        .first<ReceiptRow>()) ??
+      undefined;
+    if (!producer) return false;
+    if (incoming.family === "writer") {
+      const root = parseTerminalSDKRecord(producer, authority);
+      if (
+        root.owner !== incoming.owner ||
+        root.clientId !== parent.clientId ||
+        root.clientGeneration !== parent.generation
+      )
+        throw unavailable();
+      targets = writerTargets(root).map((t) => ({ key: t.key }));
+      phase = root.phase as "committed" | "aborted" | "interrupted";
+      reference = writerRetirementReference(root.owner, parent.owner);
+    } else {
+      const r = JSON.parse(producer.value) as RecordValue;
+      if (
+        r.v !== 1 ||
+        r.owner !== incoming.owner ||
+        producer.key !== `oauth:receipt:${r.owner}` ||
+        r.clientId !== parent.clientId ||
+        r.clientGeneration !== parent.generation ||
+        r.authority !== authority ||
+        !canonicalId(r.userId) ||
+        !canonicalId(r.userGeneration) ||
+        !canonicalId(r.auditId) ||
+        !["committed", "aborted"].includes(r.phase)
+      )
+        return false;
+      phase = r.phase as "committed" | "aborted";
+      targets = [
+        { key: controlKey("user", r.userId) },
+        { key: controlKey("client", r.clientId) },
+      ];
+      reference = retirementReference(r.owner, parent.owner);
+      // Same fixed positive committed proof as collectReceiptRow. Aborted
+      // receipts rely on their canonical never-producing terminal state.
+      proofSQL = `(?='aborted' or exists(select 1 from counters c where c.key=? and c.n=1 and (exists
+        (select 1 from audit_events a where a.id=? and a.actor_kind='user' and a.actor_id=?
+          and a.action='agent.grant' and a.target_type='agent_grant' and a.target_id=?
+          and json_extract(a.detail,'$.clientId')=? and json_extract(a.detail,'$.clientName')=?)
+        or exists(select 1 from settings where key=? and value=?))))`;
+      const stable = proofReferences(r, producer.value)[0];
+      proofArgs = [
+        r.phase,
+        `client:${r.clientId}`,
+        r.auditId,
+        r.userId,
+        r.grantId ?? null,
+        r.clientId,
+        r.clientName ?? null,
+        stable.key,
+        stable.value,
+      ];
+    }
+  } else if (supplied) return false;
+  const controls = (
+    await env.DB.prepare(
+      "select key,value from settings where key in (select json_extract(value,'$.key') from json_each(?))",
+    )
+      .bind(JSON.stringify(targets))
+      .all<ReceiptRow>()
+  ).results;
+  const snapshots = targets.map((t) => {
+    const row = controls.find((c) => c.key === t.key);
+    if (!row) throw unavailable();
+    const c = JSON.parse(row.value);
+    if (
+      c.v !== 1 ||
+      !canonicalId(c.generation) ||
+      !["open", "closing", "retired"].includes(c.phase)
+    )
+      throw unavailable();
+    if (
+      c.producer === parent.owner ||
+      c.closer === parent.owner ||
+      (incoming &&
+        (c.producer === incoming.owner || c.closer === incoming.owner))
+    )
+      return undefined;
+    return row;
+  });
+  if (snapshots.some((s) => s === undefined)) return false;
+  const current = snapshots as ReceiptRow[];
+  const next: ClientRetirement = {
+    ...parent,
+    parentHandoff:
+      incoming === null
+        ? { state: "released", proof: "no-producer" }
+        : {
+            state: "released",
+            phase: phase as "committed" | "aborted" | "interrupted",
+            proof: await digestText((producer as ReceiptRow).value),
+          },
+  };
+  const value = JSON.stringify(next);
+  // Recheck the current canonical marker tuple after all lookups, including
+  // the full read-retry bound in the frame reservation.
+  if ((await oauthStoreAuthority(env)).authority !== authority)
+    throw unavailable();
+  const guard = current
+    .map(() => "exists(select 1 from settings where key=? and value=?)")
+    .join(" and ");
+  const args = current.flatMap((c) => [c.key, c.value]);
+  const writes = [
+    env.DB.prepare(`update settings set value=? where key=? and value=? and ${guard}
+    ${producer ? "and exists(select 1 from settings where key=? and value=?)" : ""}
+    ${reference ? "and exists(select 1 from settings where key=? and value=?)" : ""} and ${proofSQL}`).bind(
+      value,
+      parentRow.key,
+      parentRow.value,
+      ...args,
+      ...(producer ? [producer.key, producer.value] : []),
+      ...(reference ? [reference.key, reference.value] : []),
+      ...proofArgs,
+    ),
+  ];
+  if (reference && producer)
+    writes.push(
+      env.DB.prepare(
+        "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+      ).bind(
+        reference.key,
+        reference.value,
+        parentRow.key,
+        value,
+        producer.key,
+        producer.value,
+      ),
+    );
+  const out = await env.DB.batch(writes);
+  if (out.every((v) => v.meta.changes === 0)) return false;
+  if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+  return true;
+}
+
+/** One owned parent handoff, never a namespace scan for a missing producer. */
+export async function advanceTerminalRetirementHandoff(env: Env) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  // cursor10 + authority9 + producer3 + controls3 + final authority3 +
+  // checkpoint/ref batch2 + cursor1 =31 (null producer branch is smaller).
+  return maintenanceUnit(env, 32, async (reserved) => {
+    const e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const cursor = "oauth:receipt-maintenance:retirement-handoff-cursor";
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (after === null || (after && !after.startsWith("oauth:retirement:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(
+        `select key,value from settings where key>? and key>='oauth:retirement:' and key<'oauth:retirement;' and case when json_valid(value) then json_extract(value,'$.phase') in ('retired','cancelled') and coalesce(json_extract(value,'$.parentHandoff.state'),'')<>'released' else 1 end order by key limit 1`,
+      )
+        .bind(from)
+        .first<ReceiptRow>();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    const report: {
+      complete: false;
+      outcome: string;
+      checkpointed: boolean;
+      error?: unknown;
+    } = { complete: false, outcome: "empty", checkpointed: true };
+    if (row)
+      try {
+        const parent = parseClientRetirement(row, authority);
+        report.outcome =
+          parent.incomingProducer === undefined
+            ? "unknown-legacy"
+            : (await releaseRetirementConsumer(e, row, authority))
+              ? "handoff-released"
+              : "pending";
+      } catch (error) {
+        report.outcome = "pending-error";
+        report.error = error;
+      }
+    if (row)
+      try {
+        const out = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, cursor, after)
+          .run();
+        report.checkpointed = out.meta.changes === 1;
+      } catch (error) {
+        throw Object.assign(
+          new AggregateError(
+            report.error === undefined ? [error] : [report.error, error],
+            "retirement_handoff_and_cursor_failed",
+          ),
+          { progress: report },
+        );
+      }
+    return report;
+  });
+}
+
+function parseTerminalSDKRecord(
+  row: ReceiptRow,
+  authority: string,
+): SDKWriterRecord {
+  const root = JSON.parse(row.value) as SDKWriterRecord;
+  if (
+    Object.keys(root).some(
+      (k) =>
+        ![
+          "v",
+          "owner",
+          "kind",
+          "clientId",
+          "userId",
+          "grantId",
+          "authority",
+          "clientGeneration",
+          "userGeneration",
+          "digest",
+          "phase",
+          "count",
+          "registrationDay",
+          "lifetimeSettled",
+          "recovery",
+          "gc",
+          "claim",
+        ].includes(k),
+    ) ||
+    ![
+      "authorization-code",
+      "refresh",
+      "token-revoke",
+      "grant-revoke",
+      "client-register",
+      "client-create",
+      "client-update",
+      "client-renew",
+    ].includes(root.kind) ||
+    root.v !== 1 ||
+    !canonicalId(root.owner) ||
+    row.key !== sdkWriterKey(root.owner) ||
+    root.authority !== authority ||
+    !canonicalId(root.clientGeneration) ||
+    typeof root.clientId !== "string" ||
+    !root.clientId ||
+    (root.userId != null &&
+      (!canonicalId(root.userId) || !canonicalId(root.userGeneration))) ||
+    !Number.isSafeInteger(root.count) ||
+    root.count < 0
+  )
+    throw unavailable();
+  const userKind = [
+    "authorization-code",
+    "refresh",
+    "token-revoke",
+    "grant-revoke",
+  ].includes(root.kind);
+  if (
+    !/^[a-f0-9]{64}$/.test(root.digest) ||
+    (root.claim !== undefined && !canonicalId(root.claim)) ||
+    (root.lifetimeSettled !== undefined && root.lifetimeSettled !== true) ||
+    (userKind
+      ? !canonicalId(root.userId) ||
+        !canonicalId(root.grantId) ||
+        !canonicalId(root.userGeneration)
+      : root.userId != null ||
+        root.grantId != null ||
+        root.userGeneration != null) ||
+    (root.phase === "interrupted"
+      ? !root.recovery ||
+        Object.keys(root.recovery).sort().join(",") !==
+          "checked,complete,count,v"
+      : root.recovery !== undefined)
+  )
+    throw unavailable();
+  const terminal =
+    root.phase === "committed"
+      ? root.lifetimeSettled === true
+      : root.phase === "interrupted"
+        ? root.lifetimeSettled === true &&
+          root.recovery?.v === 1 &&
+          root.recovery.complete === true &&
+          root.recovery.count === root.count &&
+          root.recovery.checked === root.count
+        : root.phase === "aborted" &&
+          root.count === 0 &&
+          (root.lifetimeSettled === true || root.claim === undefined);
+  if (!terminal) throw unavailable();
+  const removed = root.gc?.removed ?? 0;
+  if (
+    (root.gc &&
+      (root.gc.v !== 1 ||
+        Object.keys(root.gc).sort().join(",") !== "removed,v")) ||
+    !Number.isSafeInteger(removed) ||
+    removed < 0 ||
+    removed > root.count
+  )
+    throw unavailable();
+  return root;
+}
+
 export async function collectTerminalOAuthWriter(env: Env) {
   assertRawAuthorizationBindings(env);
   if (!maintenanceCensus()) throw unavailable();
-  // authority9 + cursor init/read/forward/wrap10 + ref3 + child3 +
-  // registered proof3 + child/checkpoint2 + cursor1 =31. A reference frame
-  // reads its exact retirement3 instead of child/proof and is smaller.
-  return maintenanceUnit(env, 32, async (reserved) => {
+  // Ordinary child/tail remains31. The terminal reference branch is now34:
+  // authority9 + cursor10 + ref3 + parent3 + controls3 + fresh authority3
+  // + parent-CAS/ref-delete2 + cursor1. Reserve the WHOLE new branch first.
+  return maintenanceUnit(env, 35, async (reserved) => {
     const before = maintenanceCensus(),
       e = oauthEnv(reserved);
     const authority = (await oauthStoreAuthority(e)).authority;
@@ -5351,101 +5745,8 @@ export async function collectTerminalOAuthWriter(env: Env) {
     } = { complete: false, outcome: "empty", checkpointed: true };
     if (row)
       try {
-        const root = JSON.parse(row.value) as SDKWriterRecord;
-        if (
-          Object.keys(root).some(
-            (k) =>
-              ![
-                "v",
-                "owner",
-                "kind",
-                "clientId",
-                "userId",
-                "grantId",
-                "authority",
-                "clientGeneration",
-                "userGeneration",
-                "digest",
-                "phase",
-                "count",
-                "registrationDay",
-                "lifetimeSettled",
-                "recovery",
-                "gc",
-                "claim",
-              ].includes(k),
-          ) ||
-          ![
-            "authorization-code",
-            "refresh",
-            "token-revoke",
-            "grant-revoke",
-            "client-register",
-            "client-create",
-            "client-update",
-            "client-renew",
-          ].includes(root.kind) ||
-          root.v !== 1 ||
-          !canonicalId(root.owner) ||
-          row.key !== sdkWriterKey(root.owner) ||
-          root.authority !== authority ||
-          !canonicalId(root.clientGeneration) ||
-          typeof root.clientId !== "string" ||
-          !root.clientId ||
-          (root.userId != null &&
-            (!canonicalId(root.userId) || !canonicalId(root.userGeneration))) ||
-          !Number.isSafeInteger(root.count) ||
-          root.count < 0
-        )
-          throw unavailable();
-        const userKind = [
-          "authorization-code",
-          "refresh",
-          "token-revoke",
-          "grant-revoke",
-        ].includes(root.kind);
-        if (
-          !/^[a-f0-9]{64}$/.test(root.digest) ||
-          (root.claim !== undefined && !canonicalId(root.claim)) ||
-          (root.lifetimeSettled !== undefined &&
-            root.lifetimeSettled !== true) ||
-          (userKind
-            ? !canonicalId(root.userId) ||
-              !canonicalId(root.grantId) ||
-              !canonicalId(root.userGeneration)
-            : root.userId != null ||
-              root.grantId != null ||
-              root.userGeneration != null) ||
-          (root.phase === "interrupted"
-            ? !root.recovery ||
-              Object.keys(root.recovery).sort().join(",") !==
-                "checked,complete,count,v"
-            : root.recovery !== undefined)
-        )
-          throw unavailable();
-        const terminal =
-          root.phase === "committed"
-            ? root.lifetimeSettled === true
-            : root.phase === "interrupted"
-              ? root.lifetimeSettled === true &&
-                root.recovery?.v === 1 &&
-                root.recovery.complete === true &&
-                root.recovery.count === root.count &&
-                root.recovery.checked === root.count
-              : root.phase === "aborted" &&
-                root.count === 0 &&
-                (root.lifetimeSettled === true || root.claim === undefined);
-        if (!terminal) throw unavailable();
+        const root = parseTerminalSDKRecord(row, authority);
         const removed = root.gc?.removed ?? 0;
-        if (
-          (root.gc &&
-            (root.gc.v !== 1 ||
-              Object.keys(root.gc).sort().join(",") !== "removed,v")) ||
-          !Number.isSafeInteger(removed) ||
-          removed < 0 ||
-          removed > root.count
-        )
-          throw unavailable();
         report.owner = root.owner;
         report.outcome = "retained";
         const targets = JSON.stringify(writerTargets(root));
@@ -5475,34 +5776,16 @@ export async function collectTerminalOAuthWriter(env: Env) {
             )
               .bind(retirementKey(value.retirement))
               .first<string>("value");
-            if (retirement) {
-              const r = JSON.parse(retirement) as ClientRetirement;
-              if (
-                r.v === 1 &&
-                r.kind === "ungranted-client" &&
-                r.owner === value.retirement &&
-                r.clientId === root.clientId &&
-                r.generation === root.clientGeneration &&
-                r.authority === root.authority &&
-                ["retired", "cancelled"].includes(r.phase)
-              ) {
-                const out = await e.DB.prepare(
-                  `delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and ${noControl}`,
-                )
-                  .bind(
-                    ref.key,
-                    ref.value,
-                    row.key,
-                    row.value,
-                    retirementKey(r.owner),
-                    retirement,
-                    ...controlArgs,
-                  )
-                  .run();
-                if (out.meta.changes === 1)
-                  report.outcome = "reference-collected";
-              }
-            }
+            if (
+              retirement &&
+              (await releaseRetirementConsumer(
+                e,
+                { key: retirementKey(value.retirement), value: retirement },
+                authority,
+                { family: "writer", row },
+              ))
+            )
+              report.outcome = "reference-collected";
           }
         } else {
           const effectPrefix = `oauth:writer-effect:${root.owner}:`,
@@ -5868,21 +6151,11 @@ export async function advanceClientRetirementEffects(env: Env) {
     let frame: RetireFrame | undefined;
     if (row)
       try {
-        const root = JSON.parse(row.value) as ClientRetirement;
+        const root = parseClientRetirement(row, authority);
         if (
-          Object.keys(root).sort().join(",") !==
-            "authority,clientId,day,generation,kind,owner,phase,v" ||
-          root.v !== 1 ||
-          root.kind !== "ungranted-client" ||
-          !canonicalId(root.owner) ||
-          !canonicalId(root.generation) ||
-          typeof root.clientId !== "string" ||
-          !root.clientId ||
-          root.clientId.length > 256 ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(root.day) ||
+          root.incomingProducer === undefined ||
+          root.parentHandoff?.state !== "pending" ||
           root.phase !== "ready-to-delete" ||
-          row.key !== retirementKey(root.owner) ||
-          root.authority !== authority ||
           !row.control
         )
           throw unavailable();
