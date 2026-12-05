@@ -3,6 +3,7 @@ import { createHandlers } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -19,6 +20,7 @@ import {
   useTopFolders,
 } from "../src/api/folders";
 import { qk, useDeleteArtifact, useRestoreDeleted } from "../src/api/queries";
+import { TEAM_FOLDERS_BANNER_KEY } from "../src/folders/TeamFoldersBanner";
 import {
   arts,
   calls,
@@ -71,6 +73,28 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         seen.filter((u) => u.searchParams.get("inherited") === "1"),
       ).toEqual([]);
+    });
+
+    it("keeps Spaces rail label untouched and renders no transition banner on hosted installs", async () => {
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+      mountHosted("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      const spacesNav = await screen.findByRole("navigation", {
+        name: "Spaces",
+      });
+      expect(
+        within(spacesNav).getByRole("link", { name: "Personal" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Team folders" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "My Artifacts" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
     });
   });
 
@@ -1427,6 +1451,68 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(rootLink).toHaveAttribute("href", "/shared");
       expect(
         within(breadcrumb).queryByRole("link", { name: "My Artifacts" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("labels rail as My Artifacts + Team folders, keeps Inbox, and shows one-time dismissible transition banner on hosted installs", async () => {
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+      enableFolders({ hosted: true });
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      // Primary rail still includes Inbox.
+      const primary = screen.getByRole("navigation", { name: "Primary" });
+      expect(
+        await within(primary).findByRole("link", { name: /Inbox/i }),
+      ).toBeInTheDocument();
+
+      // Personal space stays My Artifacts with FolderTree nested under it.
+      const personalNav = await screen.findByRole("navigation", {
+        name: "My Artifacts",
+      });
+      expect(
+        within(personalNav).getByRole("link", { name: "My Artifacts" }),
+      ).toBeInTheDocument();
+      await within(personalNav).findByRole("link", { name: "Q4 Launch" });
+
+      // Shared spaces section is labeled "Team folders" instead of "Spaces".
+      const teamNav = screen.getByRole("navigation", { name: "Team folders" });
+      expect(within(teamNav).getByText("Team folders")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Spaces" }),
+      ).not.toBeInTheDocument();
+
+      // One-time dismissible transition banner renders on Library.
+      const bannerTitle = await screen.findByText(
+        "Spaces are now team folders",
+      );
+      const status = bannerTitle.closest('[role="status"]');
+      expect(status).not.toBeNull();
+      fireEvent.click(
+        within(status as HTMLElement).getByRole("button", { name: "Dismiss" }),
+      );
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+      expect(localStorage.getItem(TEAM_FOLDERS_BANNER_KEY)).toBe("1");
+
+      // Stays dismissed on a fresh mount.
+      cleanup();
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+    });
+
+    it("does not show the Team folders transition banner when the install has no Spaces feature", async () => {
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+      enableFolders({ hosted: false });
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      expect(
+        screen.queryByText("Spaces are now team folders"),
       ).not.toBeInTheDocument();
     });
   });

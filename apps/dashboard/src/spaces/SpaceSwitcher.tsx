@@ -34,6 +34,7 @@ function SpaceLink({
   label,
   active,
   foldersEnabled,
+  defaultExpanded = false,
   activeFolderId,
   activeSpaceId,
   ancestorIds,
@@ -42,6 +43,7 @@ function SpaceLink({
   label: string;
   active: boolean;
   foldersEnabled: boolean;
+  defaultExpanded?: boolean;
   activeFolderId?: string;
   activeSpaceId?: string;
   ancestorIds: ReadonlySet<string>;
@@ -50,7 +52,8 @@ function SpaceLink({
   const { setOpenMobile } = useSidebar();
   const inActiveFolderSpace = activeSpaceId === id;
   const [toggled, setToggled] = useState<boolean | null>(null);
-  const expanded = toggled ?? (active || inActiveFolderSpace);
+  const expanded =
+    toggled ?? (defaultExpanded || active || inActiveFolderSpace);
   const href = `/?space=${encodeURIComponent(id)}`;
   const go = (e: MouseEvent) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
@@ -146,81 +149,139 @@ export function SpaceSwitcher({ path }: { path: string }) {
     setOpenMobile(false);
     void navigate({ to } as never);
   };
-  return (
-    <nav aria-label="Spaces">
-      <SidebarGroup>
-        <SidebarGroupLabel>Spaces</SidebarGroupLabel>
-        <SidebarGroupContent>
-          <SidebarMenu>
-            {me.personalSpaceId && (
-              <SpaceLink
-                id={me.personalSpaceId}
-                label="Personal"
-                active={here(me.personalSpaceId)}
-                foldersEnabled={foldersEnabled}
-                activeFolderId={activeFolderId}
-                activeSpaceId={activeSpaceId}
-                ancestorIds={ancestorIds}
-              />
-            )}
-            {shown.map((s) => (
-              <SpaceLink
-                key={s.id}
-                id={s.id}
-                label={sharedSpaceName(s.name)}
-                active={here(s.id)}
-                foldersEnabled={foldersEnabled}
-                activeFolderId={activeFolderId}
-                activeSpaceId={activeSpaceId}
-                ancestorIds={ancestorIds}
-              />
-            ))}
-            {spaces.length > VISIBLE && !all && (
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  aria-expanded={false}
-                  className="text-muted-foreground"
-                  onClick={() => setAll(true)}
-                >
-                  Show all ({spaces.length})
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            )}
-          </SidebarMenu>
-          {spaces.length === 0 && solo && admin && (
-            <div className="grid gap-[6px] px-[var(--oa-space-2)] pt-[var(--oa-space-1)] text-[length:var(--oa-text-xs)] text-muted-foreground">
-              <b className="font-medium text-foreground">{SOLO_SPACES_TITLE}</b>
-              <span>{SOLO_SPACES_LINE}</span>
-              <a
-                href={SEE_PLANS.to}
-                className="w-fit underline underline-offset-2"
-                onClick={go(SEE_PLANS.to)}
-              >
-                {SEE_PLANS.label}
-              </a>
-            </div>
+  const emptyNotice = (
+    <>
+      {spaces.length === 0 && solo && admin && (
+        <div className="grid gap-[6px] px-[var(--oa-space-2)] pt-[var(--oa-space-1)] text-[length:var(--oa-text-xs)] text-muted-foreground">
+          <b className="font-medium text-foreground">{SOLO_SPACES_TITLE}</b>
+          <span>{SOLO_SPACES_LINE}</span>
+          <a
+            href={SEE_PLANS.to}
+            className="w-fit underline underline-offset-2"
+            onClick={go(SEE_PLANS.to)}
+          >
+            {SEE_PLANS.label}
+          </a>
+        </div>
+      )}
+      {spaces.length === 0 && !solo && (
+        <div className="grid gap-[6px] px-[var(--oa-space-2)] pt-[var(--oa-space-1)] text-[length:var(--oa-text-xs)] text-muted-foreground">
+          <b className="font-medium text-foreground">No spaces yet</b>
+          <span>
+            {admin
+              ? "You haven't set up spaces. What you publish stays in Personal until you do."
+              : "Your admin hasn't set up spaces. What you publish stays in Personal until they do."}
+          </span>
+          {admin && (
+            <a
+              href="/settings/spaces"
+              className="w-fit underline underline-offset-2"
+              onClick={go("/settings/spaces")}
+            >
+              Set up spaces
+            </a>
           )}
-          {spaces.length === 0 && !solo && (
-            <div className="grid gap-[6px] px-[var(--oa-space-2)] pt-[var(--oa-space-1)] text-[length:var(--oa-text-xs)] text-muted-foreground">
-              <b className="font-medium text-foreground">No spaces yet</b>
-              <span>
-                {admin
-                  ? "You haven't set up spaces. What you publish stays in Personal until you do."
-                  : "Your admin hasn't set up spaces. What you publish stays in Personal until they do."}
-              </span>
-              {admin && (
-                <a
-                  href="/settings/spaces"
-                  className="w-fit underline underline-offset-2"
-                  onClick={go("/settings/spaces")}
-                >
-                  Set up spaces
-                </a>
+        </div>
+      )}
+    </>
+  );
+
+  const showAllItem = spaces.length > VISIBLE && !all && (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        aria-expanded={false}
+        className="text-muted-foreground"
+        onClick={() => setAll(true)}
+      >
+        Show all ({spaces.length})
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+
+  if (!foldersEnabled) {
+    return (
+      <nav aria-label="Spaces">
+        <SidebarGroup>
+          <SidebarGroupLabel>Spaces</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {me.personalSpaceId && (
+                <SpaceLink
+                  id={me.personalSpaceId}
+                  label="Personal"
+                  active={here(me.personalSpaceId)}
+                  foldersEnabled={false}
+                  activeFolderId={activeFolderId}
+                  activeSpaceId={activeSpaceId}
+                  ancestorIds={ancestorIds}
+                />
               )}
-            </div>
-          )}
-        </SidebarGroupContent>
-      </SidebarGroup>
-    </nav>
+              {shown.map((s) => (
+                <SpaceLink
+                  key={s.id}
+                  id={s.id}
+                  label={sharedSpaceName(s.name)}
+                  active={here(s.id)}
+                  foldersEnabled={false}
+                  activeFolderId={activeFolderId}
+                  activeSpaceId={activeSpaceId}
+                  ancestorIds={ancestorIds}
+                />
+              ))}
+              {showAllItem}
+            </SidebarMenu>
+            {emptyNotice}
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </nav>
+    );
+  }
+
+  return (
+    <>
+      {me.personalSpaceId && (
+        <nav aria-label="My Artifacts">
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <SpaceLink
+                  id={me.personalSpaceId}
+                  label="My Artifacts"
+                  active={here(me.personalSpaceId)}
+                  foldersEnabled
+                  defaultExpanded
+                  activeFolderId={activeFolderId}
+                  activeSpaceId={activeSpaceId}
+                  ancestorIds={ancestorIds}
+                />
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </nav>
+      )}
+      <nav aria-label="Team folders">
+        <SidebarGroup>
+          <SidebarGroupLabel>Team folders</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {shown.map((s) => (
+                <SpaceLink
+                  key={s.id}
+                  id={s.id}
+                  label={sharedSpaceName(s.name)}
+                  active={here(s.id)}
+                  foldersEnabled
+                  activeFolderId={activeFolderId}
+                  activeSpaceId={activeSpaceId}
+                  ancestorIds={ancestorIds}
+                />
+              ))}
+              {showAllItem}
+            </SidebarMenu>
+            {emptyNotice}
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </nav>
+    </>
   );
 }

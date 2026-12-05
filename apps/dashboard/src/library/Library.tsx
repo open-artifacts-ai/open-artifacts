@@ -23,6 +23,7 @@ import { useFlag } from "../api/useFlag";
 import { useFrozen, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
+import { TeamFoldersBanner } from "../folders/TeamFoldersBanner";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import {
   AgentSetupBody,
@@ -530,6 +531,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   return (
     <section className={PAGE}>
+      {foldersEnabled && <TeamFoldersBanner />}
       <div className={BAR}>
         <div className="min-w-0">
           {/* #2590: a guest's home is what was shared with them. */}
