@@ -266,8 +266,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const open = <A extends "comments.read" | "comments.write">(
     id: string,
     action: A,
-  ) =>
-    openComments(t, id, action);
+  ) => openComments(t, id, action);
 
   server.registerTool(
     "list_user_decisions",

@@ -12,12 +12,12 @@ import { type Context, Hono } from "hono";
 import { methodNotAllowed, ROBOTS } from "../app.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { enforceContentPolicy, mw } from "../auth/route-policy.js";
+import { sealedRaw } from "../auth/sealed.js";
 import {
   decodeArtifactFormat,
   decodeVersionKind,
   type PhysicalFormat,
 } from "../db/artifact-format.js";
-import { sealedRaw } from "../auth/sealed.js";
 import type { Env } from "../env.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
