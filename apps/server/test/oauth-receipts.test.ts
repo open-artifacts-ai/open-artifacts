@@ -214,7 +214,7 @@ it("advances one durable selector page or seal per invocation without minting pr
     if (!result.admitted) throw new Error("stage was not admitted");
     expect(result.value.error).toBeUndefined();
     outcomes.push(result.value.outcome);
-    expect(result.value.census.statements).toBe(budget.census.statements);
+    expect(result.value.census?.statements).toBe(budget.census.statements);
     expect(budget.census.statements).toBeLessThanOrEqual(48);
     expect(budget.census.rejected).toBe(0);
     expect(budget.held).toBe(0);

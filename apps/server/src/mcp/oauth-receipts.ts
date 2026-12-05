@@ -10,8 +10,9 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import {
+  type MaintenanceCensus,
   type MaintenanceReservation,
-  maintenanceBudget,
+  maintenanceCensus,
   maintenanceUnit,
   reserveMaintenanceUnit,
 } from "../services/maintenance-budget.js";
@@ -340,7 +341,7 @@ type ManifestAdvance = {
   owner?: string;
   /** Original error is retained for the internal owner, never an HTTP DTO. */
   error?: unknown;
-  census: ReturnType<typeof maintenanceBudget>["census"];
+  census?: MaintenanceCensus;
 };
 
 /** One fixed durable selector-page or seal stage; never an opaque provider loop. */
@@ -350,14 +351,20 @@ export async function advanceAuthorizationManifest(env: Env) {
     env,
     48,
     async (reserved): Promise<ManifestAdvance> => {
-      const meter = maintenanceBudget(reserved.DB, 48);
+      const initial = maintenanceCensus();
       const route: { DB?: D1Database } = {};
-      const e = oauthEnv(
-        withRetries({ ...reserved, DB: receiptDatabase(meter.DB, route) }),
-      );
-      const report: ManifestAdvance = {
-        outcome: "empty",
-        census: meter.census,
+      // The reserved DB already retries through the parent physical ledger.
+      // A second facade here would create nested retries and hidden attempts.
+      const e = oauthEnv(reserved);
+      const report: ManifestAdvance = { outcome: "empty" };
+      const finish = () => {
+        const current = maintenanceCensus();
+        if (initial && current) {
+          report.census = { ...current };
+          for (const key of Object.keys(current) as (keyof MaintenanceCensus)[])
+            report.census[key] -= initial[key];
+        }
+        return report;
       };
       // Whole-stage cold bound: cursor init/read 4, forward/wrap selection 6,
       // header+refs 6, authority 9, scan CAS 1, canonical page incl two dual
@@ -383,7 +390,7 @@ export async function advanceAuthorizationManifest(env: Env) {
           .first<ReceiptRow>();
       let row = await select(after);
       if (!row && after) row = await select("");
-      if (!row) return report;
+      if (!row) return finish();
       let r: Receipt | undefined;
       try {
         const record = JSON.parse(row.value) as RecordValue;
@@ -508,7 +515,7 @@ export async function advanceAuthorizationManifest(env: Env) {
       await e.DB.prepare("update settings set value=? where key=? and value=?")
         .bind(row.key, MANIFEST_CURSOR, after)
         .run();
-      return report;
+      return finish();
     },
   );
 }

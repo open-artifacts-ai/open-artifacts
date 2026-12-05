@@ -162,6 +162,12 @@ export function withMaintenanceBudget<T>(budget: Budget, fn: () => T): T {
   return currentBudget.run(budget, fn);
 }
 
+/** Snapshot the existing physical-statement ledger; never adds a DB/retry layer. */
+export function maintenanceCensus(): MaintenanceCensus | undefined {
+  const budget = currentBudget.getStore();
+  return budget ? { ...budget.census } : undefined;
+}
+
 /** Limits selection before any effects; each selected unit is still reserved. */
 export function maintenanceUnitLimit(cost: number, limit: number, setup = 0) {
   const budget = currentBudget.getStore();
