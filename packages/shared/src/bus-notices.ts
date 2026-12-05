@@ -122,7 +122,7 @@ export const BUS_ROLE_MAX = 100;
  * holder is set or its row is gone. `vacant`: a send to the role is refused
  * now (no holder, or the holder is closed, gone or out of the namespace).
  */
-export const BusRoleSchema = z.strictObject({
+export const BusRoleSchema = z.object({
   id: z.string(),
   namespace: BusAddressSchema.shape.namespace,
   name: BusAddressSchema.shape.name,
@@ -159,7 +159,7 @@ export const BUS_REACH_PER_ROLE = 10;
  * message each other. Stored once as a sorted pair (`a` < `b`) and read both
  * ways; never transitive.
  */
-export const BusLinkSchema = z.strictObject({
+export const BusLinkSchema = z.object({
   id: z.string(),
   a: BusAddressSchema.shape.namespace,
   b: BusAddressSchema.shape.namespace,
@@ -168,7 +168,7 @@ export const BusLinkSchema = z.strictObject({
 export type BusLink = z.infer<typeof BusLinkSchema>;
 
 /** GET R.busLinks, ordered by `a` then `b`. `live` false: the bus could not be asked (links is then []). */
-export const BusLinksSchema = z.strictObject({
+export const BusLinksSchema = z.object({
   links: z.array(BusLinkSchema).max(BUS_LINK_MAX),
   live: z.boolean(),
 });
@@ -204,9 +204,9 @@ export type BusLinkPut = z.infer<typeof BusLinkPutSchema>;
  * `namespace`, and they may reply to its holder. One per role and target
  * namespace; the role is the key, never the agent. Never transitive.
  */
-export const BusReachSchema = z.strictObject({
+export const BusReachSchema = z.object({
   id: z.string(),
-  role: z.strictObject({
+  role: z.object({
     namespace: BusAddressSchema.shape.namespace,
     name: BusAddressSchema.shape.name,
   }),
@@ -216,7 +216,7 @@ export const BusReachSchema = z.strictObject({
 export type BusReach = z.infer<typeof BusReachSchema>;
 
 /** GET R.busReach, by role then namespace. `live` false: the bus could not be asked (reach is then []). */
-export const BusReachListSchema = z.strictObject({
+export const BusReachListSchema = z.object({
   reach: z.array(BusReachSchema).max(BUS_REACH_MAX),
   live: z.boolean(),
 });
@@ -248,7 +248,7 @@ export const BusLinkProposeSchema = z.strictObject({
 export type BusLinkPropose = z.infer<typeof BusLinkProposeSchema>;
 
 /** The proposal route's answer: the one-time confirm URL and when it expires. */
-export const BusLinkProposedSchema = z.strictObject({
+export const BusLinkProposedSchema = z.object({
   confirmUrl: z.string(),
   expiresAt: z.string(),
 });
@@ -294,14 +294,14 @@ export type BusRoleProposalStatus = z.infer<typeof BusRoleProposalStatusSchema>;
  * confirm link.
  */
 /** #3314: what a role handover moves to the successor (open asks, queued mentions, followed pages). */
-export const RoleTransferCountsSchema = z.strictObject({
+export const RoleTransferCountsSchema = z.object({
   asks: z.number().int().min(0),
   mentions: z.number().int().min(0),
   pages: z.number().int().min(0),
 });
 export type RoleTransferCounts = z.infer<typeof RoleTransferCountsSchema>;
 
-export const BusRoleProposalSchema = z.strictObject({
+export const BusRoleProposalSchema = z.object({
   id: z.string(),
   action: BusRoleProposalActionSchema,
   namespace: BusAddressSchema.shape.namespace,
@@ -327,7 +327,7 @@ export const BusRoleProposalSchema = z.strictObject({
 });
 export type BusRoleProposal = z.infer<typeof BusRoleProposalSchema>;
 
-export const BusNameReservationSchema = z.strictObject({
+export const BusNameReservationSchema = z.object({
   name: z.string(),
   namespace: z.string().nullable(),
   holder: z.string(),
@@ -336,7 +336,7 @@ export const BusNameReservationSchema = z.strictObject({
   expiresAt: z.string().nullable(),
 });
 export type BusNameReservation = z.infer<typeof BusNameReservationSchema>;
-export const BusNameLookupSchema = z.strictObject({
+export const BusNameLookupSchema = z.object({
   reservations: z.array(BusNameReservationSchema),
 });
 
@@ -345,7 +345,7 @@ export const BusNameLookupSchema = z.strictObject({
  * could not be asked (roles and proposals are then []). `proposals`: the
  * newest BUS_ROLE_PROPOSALS_LISTED role proposals, newest first (#1372).
  */
-export const BusRolesSchema = z.strictObject({
+export const BusRolesSchema = z.object({
   roles: z.array(BusRoleSchema).max(BUS_ROLE_MAX),
   proposals: z.array(BusRoleProposalSchema).max(BUS_ROLE_PROPOSALS_LISTED),
   live: z.boolean(),
@@ -376,7 +376,7 @@ export const BusRoleProposalDecideSchema = z.strictObject({
 export type BusRoleProposalDecide = z.infer<typeof BusRoleProposalDecideSchema>;
 
 /** The decided proposal, and the role as set (null after a clear or a refusal). */
-export const BusRoleProposalDecidedSchema = z.strictObject({
+export const BusRoleProposalDecidedSchema = z.object({
   proposal: BusRoleProposalSchema,
   role: BusRoleSchema.nullable(),
 });
@@ -407,7 +407,7 @@ export type BusRoleProposeInput = z.infer<typeof BusRoleProposeInputSchema>;
  * lists these under "Cleared N roles that came from session names", each
  * restorable or dismissable.
  */
-export const BusClearedRoleSchema = z.strictObject({
+export const BusClearedRoleSchema = z.object({
   id: z.string(),
   namespace: BusAddressSchema.shape.namespace,
   name: BusAddressSchema.shape.name,
@@ -421,7 +421,7 @@ export const BusClearedRoleSchema = z.strictObject({
 export type BusClearedRole = z.infer<typeof BusClearedRoleSchema>;
 
 /** GET R.busRolesCleared: the roles the migration cleared, newest first. */
-export const BusRolesClearedSchema = z.strictObject({
+export const BusRolesClearedSchema = z.object({
   cleared: z.array(BusClearedRoleSchema).max(BUS_ROLE_MAX),
   acknowledged: z.boolean(),
   live: z.boolean(),
@@ -462,7 +462,7 @@ export const BusReachProposeSchema = z.strictObject({
 export type BusReachPropose = z.infer<typeof BusReachProposeSchema>;
 
 /** The reach proposal route's answer: the one-time confirm URL and when it expires. */
-export const BusReachProposedSchema = z.strictObject({
+export const BusReachProposedSchema = z.object({
   confirmUrl: z.string(),
   expiresAt: z.string(),
 });
