@@ -15,6 +15,7 @@ import {
   advanceAuthorizationManifest,
   advanceAuthorizationRecoveryClose,
   advanceClientRetirementEffects,
+  advanceCutoffUserGrantRetirement,
   advanceTerminalRetirementHandoff,
   advanceUngrantedClientRetirement,
   beginAuthorizationReceipt,
@@ -707,6 +708,229 @@ it("captures the actual receipt producer and a separate user-retirement referenc
       )
       .first<string>("value"),
   ).toBe(ref);
+});
+
+async function userDrain(e: Env) {
+  const budget = maintenanceBudget(e.DB, 40);
+  const result = await withMaintenanceBudget(budget, () =>
+    advanceCutoffUserGrantRetirement(e),
+  );
+  expect(result.admitted).toBe(true);
+  if (!result.admitted) throw new Error("ordinary user drain deferred");
+  expect(result.value.error).toBeUndefined();
+  expect(result.value.operationFailed).toBe(false);
+  expect(result.value.complete).toBe(false);
+  expect(result.value.checkpointed).toBe(true);
+  expect(result.value.census).toEqual(budget.census);
+  expect(budget.census.statements).toBeLessThanOrEqual(40);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  return result.value;
+}
+
+async function suspendForUserRetirement(e: Env, userId: string) {
+  const adminId = await seedUser(
+      `drain-admin-${newId()}@example.test`,
+      "admin",
+    ),
+    admin = await getUser(e, adminId);
+  if (!admin) throw new Error("missing admin");
+  const ctx = createExecutionContext();
+  await setUserStatus(e, userId, "suspended", "admin_suspend", admin, ctx);
+  await waitOnExecutionContext(ctx);
+}
+
+it("cancels only never-entered user tickets and keeps their incoming reference after known writer drain", async () => {
+  const f = await consent();
+  const first = await beginAuthorizationReceipt(f.e, f.user, f.approved),
+    second = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect(await claimAuthorizationProducer(first)).toMatchObject({
+    claimed: true,
+  });
+  expect(await claimAuthorizationProducer(second)).toMatchObject({
+    claimed: false,
+    outcome: "queued",
+  });
+  const before = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value")) as string,
+  );
+  await suspendForUserRetirement(f.e, f.user.id);
+  const admission = await cutoffAdmission(f.e, f.user.id, "status");
+  const ref = `oauth:receipt-ref:${before.producer}:user-retirement:${admission.owner}`;
+  const refValue = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(ref)
+    .first<string>("value");
+  expect((await userDrain(f.e)).outcome).toBe(
+    "producer-never-entered-cancelled",
+  );
+  expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+  expect((await userDrain(f.e)).outcome).toBe("queued-ticket-cancelled");
+  expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+  await expect(claimAuthorizationProducer(second)).rejects.toThrow();
+  const roots = await env.DB.prepare(
+    "select json_extract(value,'$.phase') phase from settings where key>='oauth:receipt:' and key<'oauth:receipt;'",
+  ).all<{ phase: string }>();
+  expect(roots.results.map((r) => r.phase)).toEqual(["aborted", "aborted"]);
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(ref)
+      .first<string>("value"),
+  ).toBe(refValue);
+  const parentValue = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(`oauth:user-retirement:${admission.owner}`)
+    .first<string>("value");
+  expect(JSON.parse(parentValue as string)).toMatchObject({
+    phase: "drained",
+    producerProof: { family: "receipt", phase: "aborted" },
+    parentHandoff: { state: "pending" },
+  });
+  expect((await cutoffAdmission(f.e, f.user.id, "status")).outcome).toBe(
+    "pending",
+  );
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:user-retirement:${admission.owner}`)
+      .first<string>("value"),
+  ).toBe(parentValue);
+  expect((await retirementHandoff(f.e)).outcome).toBe("empty");
+  expect(await oauthApi(f.e).listUserGrants(f.user.id)).toMatchObject({
+    items: [],
+  });
+});
+
+it("drains the original SDK lifetime without opening the user or foreign client retirement", async () => {
+  const f = await consent();
+  const issued = await oauthApi(f.e).completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: { userId: f.user.id },
+    metadata: {},
+    revokeExistingGrants: false,
+  });
+  const grantId = (
+    new URL(issued.redirectTo).searchParams.get("code") as string
+  ).split(":")[1];
+  const live = prepareOAuthWriterEnv(f.e);
+  await oauthApi(live).revokeGrant(grantId, f.user.id);
+  const original = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value")) as string,
+  );
+  expect(original.producerKind).toBe("writer");
+  await suspendForUserRetirement(f.e, f.user.id);
+  const admission = await cutoffAdmission(f.e, f.user.id, "status");
+  const userRef = `oauth:writer-ref:${original.producer}:user-retirement:${admission.owner}`;
+  const refValue = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(userRef)
+    .first<string>("value");
+  expect(refValue).not.toBeNull();
+  // An ordinary separate client retirement is a foreign closer. Neither
+  // original request completion nor user drain may reopen its target.
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01')",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const clientAdmission = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => beginUngrantedClientRetirement(f.e),
+  );
+  expect(clientAdmission).toMatchObject({
+    admitted: true,
+    value: { outcome: "closed" },
+  });
+  const clientBefore = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:client:${f.client.clientId}`)
+      .first<string>("value")) as string,
+  );
+  expect((await userDrain(f.e)).outcome).toBe("pending-original-lifetime");
+  expect(await finishOAuthWriterRequest(live)).toMatchObject({
+    complete: true,
+  });
+  expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+  expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+  const userAfter = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value")) as string,
+  );
+  const clientAfter = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:client:${f.client.clientId}`)
+      .first<string>("value")) as string,
+  );
+  expect(userAfter).toMatchObject({
+    phase: "closing",
+    closingPurpose: "user-retirement",
+    closer: admission.owner,
+    generation: original.generation,
+  });
+  expect(clientAfter).toMatchObject({
+    phase: "closing",
+    closingPurpose: "retirement",
+    closer: clientBefore.closer,
+    generation: clientBefore.generation,
+  });
+  expect(userAfter.producer).toBeUndefined();
+  expect(clientAfter.producer).toBeUndefined();
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(userRef)
+      .first<string>("value"),
+  ).toBe(refValue);
+  expect((await writerGC(f.e)).outcome).toBe("retained");
+  const parent = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:user-retirement:${admission.owner}`)
+      .first<string>("value")) as string,
+  );
+  expect(parent).toMatchObject({
+    phase: "drained",
+    incomingProducer: { family: "writer", owner: original.producer },
+    producerProof: { family: "writer", phase: "committed" },
+    parentHandoff: { state: "pending" },
+  });
+});
+
+it("keeps captured no-producer authority local to known user generation and never reports cleanup complete", async () => {
+  const f = await consent();
+  await suspendForUserRetirement(f.e, f.user.id);
+  const admission = await cutoffAdmission(f.e, f.user.id, "status");
+  expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+  expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+  const root = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:user-retirement:${admission.owner}`)
+      .first<string>("value")) as string,
+  );
+  expect(root).toMatchObject({
+    phase: "drained",
+    incomingProducer: null,
+    producerProof: { family: "none", proof: "captured-none" },
+    parentHandoff: { state: "pending" },
+  });
+  const budget = maintenanceBudget(f.e.DB, 40);
+  expect(
+    await withMaintenanceBudget(budget, () =>
+      runAuthorizationMaintenanceStage(f.e, "user-close"),
+    ),
+  ).toMatchObject({ complete: false, localEmpty: true });
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:user-retirement:${admission.owner}`)
+      .first(),
+  ).not.toBeNull();
 });
 
 it("does not lend post-cutoff authority to an active member or an identity reset shortcut", async () => {

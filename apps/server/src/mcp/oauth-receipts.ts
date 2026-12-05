@@ -3775,7 +3775,8 @@ export type AuthorizationMaintenanceStage =
   | "writer-recovery"
   | "writer-gc"
   | "retirement-handoff"
-  | "retirement-gc";
+  | "retirement-gc"
+  | "user-close";
 
 /**
  * One fixed child in the existing owned/credentialed parent frame. There is
@@ -3819,7 +3820,9 @@ export async function runAuthorizationMaintenanceStage(
                           ? await advanceTerminalRetirementHandoff(env)
                           : stage === "retirement-gc"
                             ? await collectTerminalClientRetirement(env)
-                            : undefined;
+                            : stage === "user-close"
+                              ? await advanceCutoffUserGrantRetirement(env)
+                              : undefined;
       if (!child) throw unavailable();
       if (!child.admitted)
         return {
@@ -5217,9 +5220,12 @@ export async function recoverSettledOAuthWriter(env: Env) {
               !["open", "closing"].includes(v.phase) ||
               (v.phase === "closing" &&
                 (!canonicalId(v.closer) ||
-                  !["retirement", "replacement", "sdk-recovery"].includes(
-                    v.closingPurpose,
-                  )))
+                  ![
+                    "retirement",
+                    "replacement",
+                    "sdk-recovery",
+                    "user-retirement",
+                  ].includes(v.closingPurpose)))
             )
               throw unavailable();
             return { ...c, parsed: v };
@@ -5556,9 +5562,12 @@ async function releaseRetirementConsumer(
         (c.producer === undefined || c.producerKind !== "writer")) ||
       (c.phase === "closing"
         ? !canonicalId(c.closer) ||
-          !["replacement", "retirement", "sdk-recovery"].includes(
-            c.closingPurpose,
-          )
+          ![
+            "replacement",
+            "retirement",
+            "sdk-recovery",
+            "user-retirement",
+          ].includes(c.closingPurpose)
         : c.closer !== undefined || c.closingPurpose !== undefined) ||
       (c.phase === "retired" &&
         (c.legacyAllowed !== false || c.producer !== undefined))
@@ -7013,9 +7022,12 @@ export async function collectTerminalClientRetirement(env: Env) {
                 control.producerKind !== "writer")) ||
             (control.phase === "closing"
               ? !canonicalId(control.closer) ||
-                !["replacement", "retirement", "sdk-recovery"].includes(
-                  control.closingPurpose,
-                )
+                ![
+                  "replacement",
+                  "retirement",
+                  "sdk-recovery",
+                  "user-retirement",
+                ].includes(control.closingPurpose)
               : control.closer !== undefined ||
                 control.closingPurpose !== undefined) ||
             (control.phase === "retired" &&
@@ -7484,7 +7496,14 @@ type UserGrantRetirementRoot = {
   authority: string;
   cutoff: UserGrantCutoff;
   cutoffDigest: string;
-  phase: "closing";
+  phase: "closing" | "drained";
+  producerProof?:
+    | { family: "none"; proof: "captured-none" }
+    | {
+        family: "writer" | "receipt";
+        phase: "committed" | "aborted" | "interrupted";
+        proof: string;
+      };
   incomingProducer: null | { family: "writer" | "receipt"; owner: string };
   parentHandoff: { state: "pending" };
 };
@@ -7645,27 +7664,17 @@ export async function beginCutoffUserGrantRetirement(
     if (existing !== null) {
       // Exact retries cannot adopt a different shape/purpose/generation,
       // fabricate none from a later empty control or reopen a closed target.
-      const prior = JSON.parse(existing) as UserGrantRetirementRoot;
+      const prior = await parseUserGrantRetirement(
+        { key, value: existing },
+        authority,
+      );
       if (
-        Object.keys(prior).sort().join(",") !==
-          "authority,cutoff,cutoffDigest,generation,incomingProducer,kind,owner,parentHandoff,phase,purpose,userId,v" ||
-        prior.v !== 1 ||
-        prior.kind !== "user-grants" ||
-        prior.purpose !== fixed.purpose ||
         prior.owner !== owner ||
         prior.userId !== cutoff.id ||
         prior.generation !== c.generation ||
-        prior.authority !== authority ||
+        prior.purpose !== fixed.purpose ||
         prior.cutoffDigest !== cutoffDigest ||
-        JSON.stringify(prior.cutoff) !== JSON.stringify(cutoff) ||
-        prior.phase !== "closing" ||
-        JSON.stringify(prior.parentHandoff) !== '{"state":"pending"}' ||
-        (prior.incomingProducer !== null &&
-          (!prior.incomingProducer ||
-            Object.keys(prior.incomingProducer).sort().join(",") !==
-              "family,owner" ||
-            !["writer", "receipt"].includes(prior.incomingProducer.family) ||
-            !canonicalId(prior.incomingProducer.owner)))
+        JSON.stringify(prior.cutoff) !== JSON.stringify(cutoff)
       )
         throw unavailable();
       // Pending always, including an earlier positive close. Subsequent fixed
@@ -7786,5 +7795,544 @@ export async function beginCutoffUserGrantRetirement(
     // Negative/failed readback never cancels a potentially committed root,
     // drops a reference or releases the admission fence. No timestamp expiry.
     return finish();
+  });
+}
+
+async function parseUserGrantRetirement(
+  row: ReceiptRow,
+  authority: string,
+): Promise<UserGrantRetirementRoot> {
+  const r = JSON.parse(row.value) as UserGrantRetirementRoot;
+  const keys = Object.keys(r).sort().join(",");
+  if (
+    (keys !==
+      "authority,cutoff,cutoffDigest,generation,incomingProducer,kind,owner,parentHandoff,phase,purpose,userId,v" &&
+      keys !==
+        "authority,cutoff,cutoffDigest,generation,incomingProducer,kind,owner,parentHandoff,phase,producerProof,purpose,userId,v") ||
+    r.v !== 1 ||
+    r.kind !== "user-grants" ||
+    ![
+      "status",
+      "role-guest",
+      "erase",
+      "guest-lapse",
+      "directory",
+      "outbox",
+    ].includes(r.purpose) ||
+    !canonicalId(r.userId) ||
+    !canonicalId(r.generation) ||
+    r.authority !== authority ||
+    !/^[a-f0-9]{64}$/.test(r.owner) ||
+    row.key !== userRetirementKey(r.owner) ||
+    !["closing", "drained"].includes(r.phase) ||
+    !validUserGrantCutoff(r.cutoff, r.purpose) ||
+    r.cutoff.id !== r.userId ||
+    r.cutoffDigest !== (await digestText(JSON.stringify(r.cutoff))) ||
+    r.owner !==
+      (await digestText(
+        JSON.stringify([
+          "oa.user-grants.cutoff.v1",
+          authority,
+          r.generation,
+          r.purpose,
+          r.cutoffDigest,
+        ]),
+      )) ||
+    JSON.stringify(r.parentHandoff) !== '{"state":"pending"}'
+  )
+    throw unavailable();
+  const p = r.incomingProducer;
+  if (
+    p !== null &&
+    (!p ||
+      Object.keys(p).sort().join(",") !== "family,owner" ||
+      !["writer", "receipt"].includes(p.family) ||
+      !canonicalId(p.owner))
+  )
+    throw unavailable();
+  const proof = r.producerProof;
+  if (Object.hasOwn(r, "producerProof") && !proof) throw unavailable();
+  if (
+    proof &&
+    (p === null
+      ? Object.keys(proof).sort().join(",") !== "family,proof" ||
+        proof.family !== "none" ||
+        proof.proof !== "captured-none"
+      : Object.keys(proof).sort().join(",") !== "family,phase,proof" ||
+        proof.family !== p.family ||
+        !("phase" in proof) ||
+        !(
+          p.family === "writer"
+            ? ["committed", "aborted", "interrupted"]
+            : ["committed", "aborted"]
+        ).includes(proof.phase) ||
+        !/^[a-f0-9]{64}$/.test(proof.proof))
+  )
+    throw unavailable();
+  if (r.phase === "drained" && !proof) throw unavailable();
+  return r;
+}
+
+/** Only this current closed receipt shape can prove provider entry never began. */
+function neverEnteredUserReceipt(value: RecordValue): boolean {
+  return (
+    Object.keys(value).every((k) =>
+      [
+        "v",
+        "owner",
+        "phase",
+        "userId",
+        "clientId",
+        "userGeneration",
+        "clientGeneration",
+        "authority",
+        "auditId",
+        "requestDigest",
+        "queued",
+        "producer",
+        "producerClaim",
+      ].includes(k),
+    ) &&
+    value.v === 1 &&
+    value.phase === "admitted" &&
+    canonicalId(value.owner) &&
+    canonicalId(value.userId) &&
+    typeof value.clientId === "string" &&
+    !!value.clientId &&
+    canonicalId(value.userGeneration) &&
+    canonicalId(value.clientGeneration) &&
+    canonicalId(value.auditId) &&
+    typeof value.requestDigest === "string" &&
+    /^[a-f0-9]{64}$/.test(value.requestDigest) &&
+    (value.queued === undefined || value.queued === true) &&
+    (value.producer === true
+      ? canonicalId(value.producerClaim)
+      : value.producer === undefined && value.producerClaim === undefined) &&
+    value.operation === undefined
+  );
+}
+
+/** One known user-family ticket/producer stage. No provider effect is replayed. */
+export async function advanceCutoffUserGrantRetirement(env: Env) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  // Whole largest suffix: cold authority9 + fair cursor10 + user control3 +
+  // producer3 + provider commit authority3/batch5/readback3/unknown label1 +
+  // cursor1 =38. Other branches (controls3/queued3/authority3/batch2) <=38.
+  return maintenanceUnit(env, 40, async (reserved) => {
+    const before = maintenanceCensus(),
+      e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const cursor = "oauth:receipt-maintenance:user-retirement-cursor";
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (
+      after === null ||
+      (after && !after.startsWith("oauth:user-retirement:"))
+    )
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(
+        `select key,value from settings where key>? and key>='oauth:user-retirement:' and key<'oauth:user-retirement;' and case when json_valid(value) then json_extract(value,'$.phase')='closing' else 1 end order by key limit 1`,
+      )
+        .bind(from)
+        .first<ReceiptRow>();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    const report: {
+      outcome: string;
+      complete: false;
+      checkpointed: boolean;
+      operationFailed: boolean;
+      owner?: string;
+      error?: unknown;
+      errors?: unknown[];
+      census?: MaintenanceCensus;
+    } = {
+      outcome: "empty",
+      complete: false,
+      checkpointed: true,
+      operationFailed: false,
+    };
+    if (row)
+      try {
+        const root = await parseUserGrantRetirement(row, authority);
+        report.owner = root.owner;
+        report.outcome = "pending";
+        const userKey = controlKey("user", root.userId);
+        const userValue = await e.DB.prepare(
+          "select value from settings where key=?",
+        )
+          .bind(userKey)
+          .first<string>("value");
+        if (userValue === null) throw unavailable();
+        const user = JSON.parse(userValue);
+        if (
+          user.v !== 1 ||
+          user.generation !== root.generation ||
+          user.phase !== "closing" ||
+          user.closingPurpose !== "user-retirement" ||
+          user.closer !== root.owner ||
+          (user.producer !== undefined &&
+            (!root.incomingProducer ||
+              user.producer !== root.incomingProducer.owner ||
+              user.producerKind !==
+                (root.incomingProducer.family === "writer"
+                  ? "writer"
+                  : undefined)))
+        )
+          throw unavailable();
+        const ownGuard =
+          "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)";
+        const ownArgs = [row.key, row.value, userKey, userValue];
+        const ref = userRetirementReference(root);
+        let producer: ReceiptRow | undefined,
+          terminalPhase: "committed" | "aborted" | "interrupted" | undefined;
+        let targets: { key: string; generation: string }[] = [
+          { key: userKey, generation: root.generation },
+        ];
+        let terminalSQL = "1",
+          terminalArgs: unknown[] = [];
+        if (root.incomingProducer !== null) {
+          const incoming = root.incomingProducer;
+          const key =
+            incoming.family === "writer"
+              ? sdkWriterKey(incoming.owner)
+              : `oauth:receipt:${incoming.owner}`;
+          producer =
+            (await e.DB.prepare(
+              "select key,value from settings where key=? and exists(select 1 from settings where key=? and value=?)",
+            )
+              .bind(key, ref?.key, ref?.value)
+              .first<ReceiptRow>()) ?? undefined;
+          if (!producer) report.outcome = "pending-positive-producer";
+          else if (incoming.family === "writer") {
+            const value = JSON.parse(producer.value) as SDKWriterRecord;
+            if (["committed", "aborted", "interrupted"].includes(value.phase)) {
+              const terminal = parseTerminalSDKRecord(producer, authority);
+              if (
+                terminal.owner !== incoming.owner ||
+                terminal.userId !== root.userId ||
+                terminal.userGeneration !== root.generation
+              )
+                throw unavailable();
+              terminalPhase = terminal.phase as typeof terminalPhase;
+              targets = writerTargets(terminal) as typeof targets;
+            } else {
+              // A fresh request/tracker, absent KV key or count0 is not the
+              // original writer's completion witness. Dedicated owned recovery
+              // is a separate stage; never nest a new47 frame here.
+              report.outcome = "pending-original-lifetime";
+            }
+          } else {
+            const value = JSON.parse(producer.value) as RecordValue;
+            if (
+              value.v !== 1 ||
+              value.owner !== incoming.owner ||
+              producer.key !== `oauth:receipt:${incoming.owner}` ||
+              value.userId !== root.userId ||
+              value.userGeneration !== root.generation ||
+              value.authority !== authority ||
+              !canonicalId(value.clientGeneration) ||
+              !canonicalId(value.auditId) ||
+              typeof value.clientId !== "string" ||
+              !value.clientId
+            )
+              throw unavailable();
+            targets = [
+              { key: userKey, generation: root.generation },
+              {
+                key: controlKey("client", value.clientId),
+                generation: value.clientGeneration,
+              },
+            ];
+            if (neverEnteredUserReceipt(value) && value.producer === true) {
+              const aborted = JSON.stringify({ ...value, phase: "aborted" });
+              if ((await oauthStoreAuthority(e)).authority !== authority)
+                throw unavailable();
+              const out = await e.DB.batch([
+                e.DB.prepare(
+                  `update settings set value=? where key=? and value=? and ${ownGuard} and exists(select 1 from settings where key=? and value=?)`,
+                ).bind(
+                  aborted,
+                  producer.key,
+                  producer.value,
+                  ...ownArgs,
+                  ref?.key,
+                  ref?.value,
+                ),
+                releaseHandoffReference(e, value.owner, producer.key, aborted),
+              ]);
+              if (out[0]?.meta.changes !== 1) throw unavailable();
+              report.outcome = "producer-never-entered-cancelled";
+            } else if (value.phase === "provider") {
+              // Positive durable provider-returned record, not a replay of the
+              // original consent or a freshly invented store/lifetime witness.
+              await recoverHandoffRow(e, producer, false);
+              report.outcome = "producer-committed";
+            } else if (
+              value.phase === "committed" ||
+              value.phase === "aborted"
+            ) {
+              terminalPhase = value.phase;
+              const stable = proofReferences(value, producer.value)[0];
+              terminalSQL = `(?='aborted' or exists(select 1 from counters c where c.key=? and c.n=1 and (exists(select 1 from audit_events a where a.id=? and a.actor_kind='user' and a.actor_id=? and a.action='agent.grant' and a.target_type='agent_grant' and a.target_id=? and json_extract(a.detail,'$.clientId')=? and json_extract(a.detail,'$.clientName')=?) or exists(select 1 from settings where key=? and value=?))))`;
+              terminalArgs = [
+                value.phase,
+                `client:${value.clientId}`,
+                value.auditId,
+                value.userId,
+                value.grantId ?? null,
+                value.clientId,
+                value.clientName ?? null,
+                stable.key,
+                stable.value,
+              ];
+            } else report.outcome = "pending-positive-producer";
+          }
+        } else {
+          if (user.producer !== undefined || user.producerKind !== undefined)
+            throw unavailable();
+        }
+        const positive =
+          root.incomingProducer === null || terminalPhase !== undefined;
+        if (positive) {
+          const proof: NonNullable<UserGrantRetirementRoot["producerProof"]> =
+            root.incomingProducer === null
+              ? { family: "none", proof: "captured-none" }
+              : {
+                  family: root.incomingProducer.family,
+                  phase: terminalPhase as
+                    | "committed"
+                    | "aborted"
+                    | "interrupted",
+                  proof: await digestText((producer as ReceiptRow).value),
+                };
+          if (
+            root.producerProof &&
+            JSON.stringify(root.producerProof) !== JSON.stringify(proof)
+          )
+            throw unavailable();
+          const baseSQL = `${ownGuard} ${producer ? "and exists(select 1 from settings where key=? and value=?)" : ""} ${ref ? "and exists(select 1 from settings where key=? and value=?)" : ""} and ${terminalSQL}`;
+          const baseArgs = [
+            ...ownArgs,
+            ...(producer ? [producer.key, producer.value] : []),
+            ...(ref ? [ref.key, ref.value] : []),
+            ...terminalArgs,
+          ];
+          if (!root.producerProof) {
+            const snapshots = (
+              await e.DB.prepare(
+                "select key,value from settings where key in (select json_extract(value,'$.key') from json_each(?))",
+              )
+                .bind(JSON.stringify(targets))
+                .all<ReceiptRow>()
+            ).results;
+            const next = targets.map((target) => {
+              const snapshot = snapshots.find((s) => s.key === target.key);
+              if (!snapshot) throw unavailable();
+              const c = JSON.parse(snapshot.value);
+              if (
+                c.v !== 1 ||
+                !canonicalId(c.generation) ||
+                !["open", "closing", "retired"].includes(c.phase) ||
+                (c.producer !== undefined && !canonicalId(c.producer)) ||
+                (c.producerKind !== undefined &&
+                  (c.producer === undefined || c.producerKind !== "writer")) ||
+                (c.phase === "closing"
+                  ? !canonicalId(c.closer) ||
+                    ![
+                      "replacement",
+                      "retirement",
+                      "sdk-recovery",
+                      "user-retirement",
+                    ].includes(c.closingPurpose)
+                  : c.closer !== undefined || c.closingPurpose !== undefined) ||
+                (c.phase === "retired" &&
+                  (c.legacyAllowed !== false || c.producer !== undefined))
+              )
+                throw unavailable();
+              if (
+                root.incomingProducer !== null &&
+                c.producer === root.incomingProducer.owner
+              ) {
+                if (
+                  c.generation !== target.generation ||
+                  c.producerKind !==
+                    (root.incomingProducer.family === "writer"
+                      ? "writer"
+                      : undefined)
+                )
+                  throw unavailable();
+                delete c.producer;
+                delete c.producerKind;
+              }
+              return {
+                key: target.key,
+                old: snapshot.value,
+                value: JSON.stringify(c),
+              };
+            });
+            const snapshotGuard = next
+              .map(
+                () => "exists(select 1 from settings where key=? and value=?)",
+              )
+              .join(" and ");
+            const snapshotArgs = next.flatMap((s) => [s.key, s.old]);
+            const afterGuard = next
+              .map(
+                () => "exists(select 1 from settings where key=? and value=?)",
+              )
+              .join(" and ");
+            const afterArgs = next.flatMap((s) => [s.key, s.value]);
+            const guardWithoutOldUser = `exists(select 1 from settings where key=? and value=?) ${producer ? "and exists(select 1 from settings where key=? and value=?)" : ""} ${ref ? "and exists(select 1 from settings where key=? and value=?)" : ""} and ${terminalSQL}`;
+            const afterBase = [
+              row.key,
+              row.value,
+              ...(producer ? [producer.key, producer.value] : []),
+              ...(ref ? [ref.key, ref.value] : []),
+              ...terminalArgs,
+            ];
+            if ((await oauthStoreAuthority(e)).authority !== authority)
+              throw unavailable();
+            const out = await e.DB.batch([
+              e.DB.prepare(
+                `update settings set value=case key ${next.map(() => "when ? then ?").join(" ")} end where key in (select json_extract(value,'$.key') from json_each(?)) and ${baseSQL} and ${snapshotGuard}`,
+              ).bind(
+                ...next.flatMap((s) => [s.key, s.value]),
+                JSON.stringify(targets),
+                ...baseArgs,
+                ...snapshotArgs,
+              ),
+              e.DB.prepare(
+                `update settings set value=? where key=? and value=? and changes()=? and ${guardWithoutOldUser} and ${afterGuard}`,
+              ).bind(
+                JSON.stringify({ ...root, producerProof: proof }),
+                row.key,
+                row.value,
+                next.length,
+                ...afterBase,
+                ...afterArgs,
+              ),
+            ]);
+            if (out.every((s) => s.meta.changes === 0))
+              report.outcome = "pending";
+            else if (
+              out[0]?.meta.changes !== next.length ||
+              out[1]?.meta.changes !== 1
+            )
+              throw unavailable();
+            else report.outcome = "producer-drained";
+            // Keep BOTH incoming ref and parent handoff pending. A drained
+            // producer is not a terminal grant-cleanup parent or GC permission.
+          } else {
+            if (user.producer !== undefined || user.producerKind !== undefined)
+              throw unavailable();
+            const queued = await e.DB.prepare(`select family,key,value from (
+            select 'receipt' family,key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and json_extract(value,'$.phase') not in ('committed','aborted') else 1 end
+            union all select 'writer' family,key,value from settings where key>='oauth:writer:' and key<'oauth:writer;' and case when json_valid(value) then json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=? and json_extract(value,'$.phase') not in ('committed','aborted','interrupted') else 1 end
+          ) order by key limit 1`)
+              .bind(root.userId, root.generation, root.userId, root.generation)
+              .first<ReceiptRow & { family: "writer" | "receipt" }>();
+            if (queued) {
+              const q = JSON.parse(queued.value);
+              const neverEntered =
+                q.v === 1 &&
+                canonicalId(q.owner) &&
+                q.userId === root.userId &&
+                q.userGeneration === root.generation &&
+                q.authority === authority &&
+                q.phase === "admitted" &&
+                (queued.family === "receipt"
+                  ? queued.key === `oauth:receipt:${q.owner}` &&
+                    q.producer === undefined &&
+                    q.operation === undefined
+                  : queued.key === sdkWriterKey(q.owner) &&
+                    q.claim === undefined &&
+                    q.count === 0);
+              if (neverEntered) {
+                if (
+                  typeof q.clientId !== "string" ||
+                  !q.clientId ||
+                  !canonicalId(q.clientGeneration)
+                )
+                  throw unavailable();
+                const noProducer =
+                  "not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)";
+                const aborted = JSON.stringify({ ...q, phase: "aborted" });
+                if (queued.family === "writer")
+                  parseTerminalSDKRecord(
+                    { key: queued.key, value: aborted },
+                    authority,
+                  );
+                else if (!neverEnteredUserReceipt(q)) throw unavailable();
+                if ((await oauthStoreAuthority(e)).authority !== authority)
+                  throw unavailable();
+                const out = await e.DB.batch([
+                  e.DB.prepare(
+                    `update settings set value=? where key=? and value=? and ${baseSQL} and ${noProducer}`,
+                  ).bind(
+                    aborted,
+                    queued.key,
+                    queued.value,
+                    ...baseArgs,
+                    userKey,
+                    controlKey("client", q.clientId),
+                    q.owner,
+                  ),
+                  ...(queued.family === "receipt"
+                    ? [releaseHandoffReference(e, q.owner, queued.key, aborted)]
+                    : []),
+                ]);
+                if (out[0]?.meta.changes !== 1) throw unavailable();
+                report.outcome = "queued-ticket-cancelled";
+              } else report.outcome = "pending-unresolved-ticket";
+            } else {
+              if ((await oauthStoreAuthority(e)).authority !== authority)
+                throw unavailable();
+              const out = await e.DB.prepare(
+                `update settings set value=? where key=? and value=? and ${baseSQL}`,
+              )
+                .bind(
+                  JSON.stringify({ ...root, phase: "drained" }),
+                  row.key,
+                  row.value,
+                  ...baseArgs,
+                )
+                .run();
+              report.outcome =
+                out.meta.changes === 1 ? "writers-drained" : "pending";
+            }
+          }
+        }
+      } catch (error) {
+        report.outcome = "unknown";
+        report.operationFailed = true;
+        report.error = error;
+        report.errors = [error];
+      }
+    if (row)
+      try {
+        const out = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, cursor, after)
+          .run();
+        report.checkpointed = out.meta.changes === 1;
+      } catch (error) {
+        const errors = [...(report.errors ?? []), error];
+        throw Object.assign(
+          new AggregateError(errors, "user_retirement_and_cursor_failed"),
+          { progress: { ...report, checkpointed: false }, errors },
+        );
+      }
+    const current = maintenanceCensus();
+    if (before && current) {
+      report.census = { ...current };
+      for (const key of Object.keys(current) as (keyof MaintenanceCensus)[])
+        report.census[key] -= before[key];
+    }
+    return report;
   });
 }
