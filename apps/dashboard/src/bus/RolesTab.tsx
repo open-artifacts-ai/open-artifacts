@@ -54,8 +54,8 @@ export function roleStatus(
 ): RoleStatus {
   if (role.awayHolder) return "away";
   if (role.vacant) return "vacant";
-  if (holder) return holder.state === "live" ? "live" : "away";
-  return agentsKnown ? "live" : "checking";
+  if (!agentsKnown || !holder) return "checking";
+  return holder.state === "live" ? "live" : "away";
 }
 
 /** A dot plus the word, in the same tones the design uses (never colour alone). */

@@ -980,4 +980,35 @@ describe("@ mention picker ordering (#3933)", () => {
       ]);
     });
   });
+
+  it("shows Checking instead of Live when a live agents response omits a held role holder", async () => {
+    withBus(true);
+    const heldRole: BusRole = {
+      id: "BrOmittedHold001",
+      namespace: OA,
+      name: "OmittedHolderRole",
+      agentId: "BaClosedBetween1",
+      holderName: "recently-closed-session",
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-05T05:00:00.000Z",
+    };
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [heldRole], proposals: [] }),
+      ),
+    );
+
+    mount("/agents/roles");
+
+    const list = await screen.findByRole("list", { name: "Roles list" });
+    const row = within(list).getByRole("listitem");
+    expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
+    expect(within(row).getByText("Checking")).toBeInTheDocument();
+    expect(within(row).queryByText("Live")).toBeNull();
+  });
 });
