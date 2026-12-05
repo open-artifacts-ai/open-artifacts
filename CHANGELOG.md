@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.347.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.346.0...v0.347.0) (2026-12-05)
+
+
+### Features
+
+* **bus:** on-purpose roles, one-tap confirm, move frees old role & cleared-roles migration ([#3933](https://github.com/open-artifacts-ai/open-artifacts/issues/3933) PR 1) ([#3946](https://github.com/open-artifacts-ai/open-artifacts/issues/3946)) ([3a41c85](https://github.com/open-artifacts-ai/open-artifacts/commit/3a41c85d70f361c7c0a1b28def712f6a1d9be6a4))
+
 ## [0.346.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.345.0...v0.346.0) (2026-12-05)
 
 
