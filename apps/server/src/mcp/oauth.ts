@@ -71,6 +71,7 @@ import {
   providerOptions,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
+import { checkOAuthWriterAccess } from "./oauth-receipts.js";
 import {
   type OAuthEnv,
   OAuthStoreConfigError,
@@ -170,13 +171,24 @@ async function apiFetch(
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
       return mcpUnauthorized(env, "Only members can connect agents");
+    const grantId = grantIdOf(
+      (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
+    );
+    // Identity, issuance epoch and status time came from the canonical
+    // provider's verified/decrypted props, never HTTP JSON or current epoch.
+    if (
+      (await checkOAuthWriterAccess(env, {
+        userId: user.id,
+        grantId,
+        issuedAt: props?.issuedAt,
+        sessionEpoch: props?.sessionEpoch,
+      })) === false
+    )
+      return mcpUnauthorized(env);
     const capped0 = await capMcpBody(req, env);
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
     const capped = link.req;
-    const grantId = grantIdOf(
-      (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
-    );
     const verdict = grantId
       ? await reportLink(env, user.id, `grant:${grantId}`, link)
       : "never";

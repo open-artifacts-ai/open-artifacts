@@ -4167,6 +4167,39 @@ type SDKRequest = {
   deferred: boolean;
 };
 const sdkRequests = new WeakMap<object, SDKRequest>();
+
+/** Only the provider's verified bearer handler calls this fixed checker. */
+export async function checkOAuthWriterAccess(
+  env: Env,
+  input: {
+    userId: string;
+    grantId: string | null;
+    issuedAt: number | undefined;
+    sessionEpoch: number | undefined;
+  },
+): Promise<boolean | undefined> {
+  if (!sdkRequests.has(env.OAUTH_KV as object)) return undefined;
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !==
+      "grantId,issuedAt,sessionEpoch,userId" ||
+    !canonicalId(input.userId) ||
+    !canonicalId(input.grantId)
+  )
+    return false;
+  const user = await getUserWithEpoch(env, input.userId);
+  if (
+    !user ||
+    (input.sessionEpoch !== undefined &&
+      input.sessionEpoch !== user.sessionEpoch)
+  )
+    return false;
+  return checkAuthorizationAccess(env, {
+    userId: input.userId,
+    grantId: input.grantId,
+    issuedAt: input.issuedAt,
+  });
+}
 const sdkWriterKey = (owner: string) => `oauth:writer:${owner}`;
 const sdkEffectKey = (owner: string, index: number) =>
   `oauth:writer-effect:${owner}:${String(index).padStart(16, "0")}`;

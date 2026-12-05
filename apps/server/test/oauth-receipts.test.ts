@@ -3,11 +3,12 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { withRetries } from "../src/db/retry.js";
 import { oauthProvider } from "../src/mcp/oauth.js";
-import { oauthApi } from "../src/mcp/oauth-api.js";
+import { oauthApi, providerOptions } from "../src/mcp/oauth-api.js";
 import {
   advanceAuthorizationEffects,
   advanceAuthorizationManifest,
@@ -19,6 +20,7 @@ import {
   beginUngrantedClientRetirement,
   cancelAdmittedAuthorizationReceipt,
   checkAuthorizationAccess,
+  checkOAuthWriterAccess,
   claimAuthorizationProducer,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
@@ -129,6 +131,11 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
   });
   const code = new URL(original.redirectTo).searchParams.get("code") as string;
   const grantId = code.split(":")[1];
+  await env.DB.prepare(
+    "update oauth_kv set value=json_set(value,'$.registrationExpiresAt',?) where key=?",
+  )
+    .bind(Math.floor(Date.now() / 1000) + 86400, `client:${f.client.clientId}`)
+    .run();
   const token = async (body: Record<string, string>) => {
     const e = prepareOAuthWriterEnv(f.e),
       ctx = createExecutionContext();
@@ -163,6 +170,63 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
     refresh_token: first.refresh_token,
   });
   expect(second.access_token).not.toBe(first.access_token);
+  const client = (await oauthApi(f.e).lookupClient(
+    f.client.clientId,
+  )) as unknown as { registrationExpiresAt: number };
+  expect(client.registrationExpiresAt).toBeGreaterThan(
+    Math.floor(Date.now() / 1000) + 86400,
+  );
+  const verifiedAccess = async () => {
+    const e = prepareOAuthWriterEnv(f.e),
+      ctx = createExecutionContext();
+    const app = { fetch: () => new Response(null, { status: 404 }) };
+    const provider = new OAuthProvider(
+      providerOptions(
+        e,
+        {
+          fetch: async (_req, actual, context) => {
+            const c = context as ExecutionContext & {
+              props?: {
+                userId: string;
+                issuedAt: number;
+                sessionEpoch: number;
+              };
+              auth?: { token: string };
+            };
+            const id = c.auth?.token?.split(":")[1] ?? null;
+            const allowed = await checkOAuthWriterAccess(actual, {
+              userId: c.props?.userId ?? "",
+              grantId: id,
+              issuedAt: c.props?.issuedAt,
+              sessionEpoch: c.props?.sessionEpoch,
+            });
+            return new Response(null, { status: allowed === true ? 200 : 401 });
+          },
+        },
+        app,
+      ),
+    );
+    const res = await provider.fetch(
+      new Request(`${APP}/mcp`, {
+        headers: { authorization: `Bearer ${second.access_token}` },
+      }),
+      e,
+      oauthWriterExecutionContext(e, ctx),
+    );
+    expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+    await waitOnExecutionContext(ctx);
+    return res.status;
+  };
+  expect(await verifiedAccess()).toBe(200);
+  await env.DB.prepare(
+    "update users set session_epoch=session_epoch+1 where id=?",
+  )
+    .bind(f.user.id)
+    .run();
+  expect(await verifiedAccess()).toBe(401);
+  await env.DB.prepare("update users set session_epoch=? where id=?")
+    .bind(current?.sessionEpoch, f.user.id)
+    .run();
   const e = prepareOAuthWriterEnv(f.e);
   await oauthApi(e).revokeGrant(grantId, f.user.id);
   expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });

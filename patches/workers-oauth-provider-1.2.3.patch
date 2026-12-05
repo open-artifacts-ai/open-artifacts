@@ -290,8 +290,9 @@
  		if (ttl === void 0 || client.registrationExpiresAt === void 0) return;
  		if (client.registrationExpiresAt - now > ttl / 2) return;
  		try {
+-			const current = await env.OAUTH_KV.get(`client:${client.clientId}`, { type: "json" });
 +			return await withOAWriter(env,{kind:"client-renew",clientId:client.clientId,clientDigest:await hashSecret(JSON.stringify(client))},async()=>{
- 			const current = await env.OAUTH_KV.get(`client:${client.clientId}`, { type: "json" });
++			const current = await readOAWriterClient(env,client.clientId);
  			if (current) await this.putRegisteredClient(env, current, now);
 +		
 +			});
