@@ -4140,7 +4140,7 @@ for (const family of ["receipt", "writer"] as const)
     const grantId = (
       new URL(issued.redirectTo).searchParams.get("code") as string
     ).split(":")[1];
-    let live: Env | undefined;
+    let live: ReturnType<typeof prepareOAuthWriterEnv> | undefined;
     if (family === "receipt") {
       const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
       expect(await claimAuthorizationProducer(receipt)).toMatchObject({
@@ -4171,7 +4171,8 @@ for (const family of ["receipt", "writer"] as const)
       );
     else {
       expect((await userDrain(f.e)).outcome).toBe("pending-original-lifetime");
-      expect(await finishOAuthWriterRequest(live as Env)).toMatchObject({
+      if (!live) throw new Error("missing original SDK lifetime");
+      expect(await finishOAuthWriterRequest(live)).toMatchObject({
         complete: true,
       });
     }
@@ -4227,7 +4228,7 @@ for (const family of ["receipt", "writer"] as const)
           maintenanceBudget(f.e.DB, 47),
           () => maintainAuthorizationReceipts(f.e),
         );
-        expect(out.admitted && out.value.error).toBeUndefined();
+        expect(out.error).toBeUndefined();
       }
       if (
         (await env.DB.prepare("select value from settings where key=?")
@@ -4290,7 +4291,7 @@ for (const family of ["receipt", "writer"] as const)
       admin = await getUser(f.e, adminId);
     if (!admin) throw new Error("missing admin");
     const ctx = createExecutionContext();
-    await setUserStatus(f.e, f.user.id, "active", "admin_activate", admin, ctx);
+    await setUserStatus(f.e, f.user.id, "active", "admin_restore", admin, ctx);
     await waitOnExecutionContext(ctx);
     const reopened = await withMaintenanceBudget(
       maintenanceBudget(f.e.DB, 30),
