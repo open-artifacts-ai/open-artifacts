@@ -11,6 +11,7 @@ import {
   type Caller,
   callerOf,
   capOfCaller,
+  checkListSpace,
   RANK_ROLE,
   roleRankQuery,
 } from "../auth/authz.js";
@@ -322,6 +323,77 @@ async function requireRight(
     rank >= need &&
     orgCan(user, "space.publish", { spaceRole: role, cap: cap ?? null });
   if (!ok) throw spaceForbidden();
+}
+
+/**
+ * The caller's access to a folder, trashed ones included for the owner of a
+ * personal space or a shared space's Manager. A plan lock never narrows the
+ * owner of My Artifacts (requireRight below), but the trash is read for
+ * callers with no cap: their own trashed folder is theirs to restore. Only
+ * their own personal space; a shared space's trash stays with its uncapped
+ * Managers. 404 for no level, and for a shared space with the spaces feature
+ * off.
+ */
+async function accessFor(
+  env: Env,
+  who: Caller,
+  user: Member,
+  folderId: string,
+): Promise<FolderAccess> {
+  let access = await folderLevel(env, who, folderId, { allowDeleted: true });
+  access ??= await folderLevel(env, who, folderId);
+  if (!access && who.kind === "user" && who.cap === "plan") {
+    const lifted = await folderLevel(env, { ...who, cap: null }, folderId, {
+      allowDeleted: true,
+    });
+    if (lifted?.personal && lifted.folder.spaceId === user.id) access = lifted;
+  }
+  if (!access) throw notFound();
+  if (!access.personal && !spacesOn(env)) throw notFound();
+  return access;
+}
+
+/**
+ * The folder a new page is created in (publish, copy): 404 when the caller
+ * has no level on it, 400 `folder_space_mismatch` when `spaceId` names another
+ * space, then the add right (403 `folder_add_owner_only` in My Artifacts,
+ * `space_forbidden` in a shared space, for someone who can open it), 403
+ * `sealed_folder` and 409 `parent_in_trash`. The insert re-checks all of it.
+ */
+// page-read-ok: reads one folder's level (rule 9) and its space for the add right; yields the folder row, no words
+export async function folderTarget(
+  env: Env,
+  user: Member,
+  folderId: string,
+  spaceId?: string,
+): Promise<FolderRow> {
+  const who = callerOf(user);
+  const access = await accessFor(env, who, user, folderId);
+  const { folder } = access;
+  // A `spaceId` sent with a `folderId`: the folder fixes the space, so a
+  // different one is 400. A caller who reaches the folder only through a
+  // share row answers like the space check alone would (a 404 for every space
+  // they cannot see), never which space the folder is in (rule 10).
+  if (spaceId !== undefined) {
+    if (!access.viaSpace)
+      try {
+        await checkListSpace(env, who, spaceId);
+      } catch (e) {
+        // Another person's personal space is one more space they cannot see.
+        if (e instanceof ApiError && e.code === "space_personal")
+          throw notFound();
+        throw e;
+      }
+    if (spaceId !== folder.spaceId)
+      throw new ApiError("bad_request", "That folder is in another space", {
+        path: "spaceId",
+        reason: "folder_space_mismatch",
+      });
+  }
+  await requireRight(env, who, user, folder.spaceId, 2, true);
+  if (isSealedKind(folder.kind)) throw sealedRefusal("takes nothing in");
+  if (folder.deletedAt !== null) throw parentInTrash();
+  return folder as FolderRow;
 }
 
 // ------------------------------------------------------------------- make

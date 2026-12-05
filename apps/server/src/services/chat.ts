@@ -14,7 +14,7 @@ import {
 import type { Caller } from "../auth/authz.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { type FlagUser, runtimeFlags } from "../flags/index.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import {
@@ -88,11 +88,6 @@ export const CHAT_LIST_MAX = 500;
  */
 export const pageChatOn = (env: Pick<Env, "FEATURES">): boolean =>
   parseFeatures(env.FEATURES).includes("page_chat");
-
-const flagUserOf = (caller: Caller): FlagUser =>
-  caller.kind === "user"
-    ? { id: caller.user.id, role: caller.user.role, email: caller.user.email }
-    : { id: "anon", role: "guest", email: "" };
 
 /**
  * #3947: page chat is the runtime flag `comments.page_chat`, decided by the

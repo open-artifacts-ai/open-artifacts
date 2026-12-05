@@ -52,6 +52,7 @@ import {
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
+import type { FolderAccess } from "../auth/folders.js";
 import {
   commenterPathSql,
   distinctGranteeCountSql,
@@ -133,6 +134,7 @@ import {
 } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import {
   type ManifestEntry,
@@ -259,6 +261,14 @@ export function versionEvent(
  */
 export type PublishMode = "create" | "version" | "any";
 
+/** 400 for a create-mode id that is neither reserved for the caller nor theirs to publish to. */
+const notReserved = () =>
+  new ApiError(
+    "bad_request",
+    "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
+    { path: "id", reason: "not_reserved" },
+  );
+
 /**
  * Creates an artifact or adds a version (editor+; sharing fields owner-only).
  * Everything happens in one D1 batch (a transaction). The version number comes
@@ -286,6 +296,14 @@ export async function publish(
     sealedFolderId?: string;
   } = {},
 ): Promise<PublishResult> {
+  // #1499: `folderId` on a create (or a stale use_move on an existing id) is
+  // the folders surface. Off (the runtime flag) it is the same 404 as a
+  // folder that does not exist; non-folder publishes pay no flag lookup.
+  if (input.folderId !== undefined) {
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+      throw new ApiError("not_found", "Not found");
+  }
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
   // An unpaid Solo is view-only: no new artifact and no new version.
@@ -342,7 +360,9 @@ export async function publish(
     id = input.id;
     // spaceId with an existing artifact's id is 400 use_move, in any mode.
     const exists =
-      mode === "create" && input.spaceId === undefined
+      mode === "create" &&
+      input.spaceId === undefined &&
+      input.folderId === undefined
         ? null
         : await db
             .prepare("select 1 from artifacts where id = ?")
@@ -350,7 +370,17 @@ export async function publish(
             .first();
     if (exists) {
       const who = callerOf(user);
-      const access = await authorize(env, who, id, "publish");
+      // Create mode (with spaceId or folderId) answers an artifact the caller
+      // cannot publish to like a missing, unreserved id: no oracle for ids.
+      const access = await authorize(env, who, id, "publish").catch((e) => {
+        if (
+          mode === "create" &&
+          e instanceof ApiError &&
+          e.code === "not_found"
+        )
+          throw notReserved();
+        throw e;
+      });
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
@@ -359,6 +389,12 @@ export async function publish(
           "use_move",
           "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
           { path: "spaceId", reason: "use_move" },
+        );
+      if (input.folderId !== undefined)
+        throw new ApiError(
+          "use_move",
+          "folderId is only for a new page. Leave folderId out to publish a new version.",
+          { path: "folderId", reason: "use_move" },
         );
       create = false;
       // #1100: a doc changes through edit_doc; other artifacts never become docs.
@@ -415,12 +451,7 @@ export async function publish(
         .bind(id, user.id)
         .first();
       if (!r) {
-        if (mode === "create")
-          throw new ApiError(
-            "bad_request",
-            "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
-            { path: "id", reason: "not_reserved" },
-          );
+        if (mode === "create") throw notReserved();
         throw notFound();
       }
       reserved = true;
@@ -485,16 +516,30 @@ export async function publish(
         reason: "missing",
       },
     );
-  // A shared space (or the caller's own personal one, by id): 404 when not
-  // theirs to see, 403 space_forbidden when seen but not allowed.
-  if (create && input.spaceId !== undefined && input.spaceId !== user.id) {
-    // Another space needs the spaces feature (404 without it).
+  /** #1499: the folder a create goes in; it fixes the space. */
+  let inFolder: string | null = null;
+  if (create && input.folderId !== undefined && !opts.sealedFolderId) {
+    // 404 without a level on it, 400 folder_space_mismatch, then the add
+    // right, sealed and trash (the insert re-checks all of it).
+    const { folderTarget } = await import("./folders.js");
+    const f = await folderTarget(env, user, input.folderId, input.spaceId);
+    inFolder = f.id;
+    spaceId = f.spaceId;
+  } else if (
+    // A shared space (or the caller's own personal one, by id): 404 when not
+    // theirs to see, 403 space_forbidden when seen but not allowed.
+    create &&
+    input.spaceId !== undefined &&
+    input.spaceId !== user.id
+  ) {
+    spaceId = input.spaceId;
+  }
+  // A shared space (by folder or by id): the spaces feature, the team plan,
+  // the publish right and the public-links toggle, re-checked.
+  if (create && spaceId !== user.id) {
     requireSpaces(env);
-    // Hosted billing: a shared space is a team feature.
     requireTeamPlan(planOfMember(user));
-    spaceId = (
-      await publishTarget(env, callerOf(user), input.spaceId, "create")
-    ).id;
+    spaceId = (await publishTarget(env, callerOf(user), spaceId, "create")).id;
     await refusePublicLinksOff(
       env,
       { spaceId, visibility: "" },
@@ -534,6 +579,7 @@ export async function publish(
 
   const stmts: D1PreparedStatement[] = [];
   if (create) {
+    const folderIn = opts.sealedFolderId ?? inFolder;
     // A public create into a shared space re-checks the space's public-links
     // toggle in the insert itself, so a racing toggle-off writes nothing.
     const links =
@@ -554,8 +600,8 @@ export async function publish(
            select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${
-             opts.sealedFolderId
-               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})`
+             folderIn
+               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})`
                : ""
            }${guard}`,
         )
@@ -581,10 +627,10 @@ export async function publish(
           asDoc ? 1 : 0,
           now,
           now,
-          opts.sealedFolderId ?? null,
+          folderIn,
           ...(links ? [spaceId] : []),
           ...role.params,
-          ...(opts.sealedFolderId ? [opts.sealedFolderId, spaceId] : []),
+          ...(folderIn ? [folderIn, spaceId] : []),
           ...guardArgs,
         ),
     );
@@ -1833,7 +1879,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
     eq(artifacts.archived, q.archived ? 1 : 0),
-    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId),
+    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
   conds.push(...artifactFilterConditions(caller, q));
@@ -1912,12 +1958,25 @@ const AGENT_SCAN_BATCH_MAX = 200;
 export async function list(
   env: Env,
   caller: Caller,
-  q: ListQuery,
-  opts?: { maxBytes?: number },
+  qIn: ListQuery,
+  /** `folder`: the folder as already opened for this request (listFolderChildren). */
+  opts?: { maxBytes?: number; folder?: FolderAccess },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  if (q.spaceId !== undefined) {
+  let q = qIn;
+  if (q.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The HTTP route and MCP tool gate earlier; this is the last line.
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, caller)))
+      throw new ApiError("not_found", "Not found");
+    // #1499: the folder level decides (rule 9), not the space list check; a
+    // folder the caller cannot open is a 404. The folder fixes the space.
+    const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));
+    await checkFolderSpace(env, caller, access, q.spaceId);
+    q = { ...q, scope: "all", spaceId: access.folder.spaceId };
+  } else if (q.spaceId !== undefined) {
     await checkListSpace(env, caller, q.spaceId);
     // mine is the caller's personal space: inside a shared one it can only
     // be empty, so say so (the dashboard's "Mine" tab sends owner=me).

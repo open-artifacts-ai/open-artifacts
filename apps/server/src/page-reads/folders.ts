@@ -7,7 +7,7 @@ import type {
   ShareRole,
   SpaceRole,
 } from "@oa/shared";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, type SQL, sql } from "drizzle-orm";
 import {
   accessOf,
   accessQuery,
@@ -214,6 +214,35 @@ export async function folderRefs(
 }
 
 /**
+ * One snapshot of a folder: the caller's access (rule 9) and the breadcrumb
+ * they may see (rule 10), from a single `readFolder`, so a grant removed a
+ * moment later cannot leave a trail computed for a level the caller no longer
+ * has. The folder routes and list by folderId read it once per request.
+ */
+export async function folderRead(
+  env: Env,
+  c: Caller,
+  folderId: string,
+  opts: { allowDeleted?: boolean } = {},
+): Promise<{ access: FolderAccess; refs: FolderRefs | null } | null> {
+  const read = await readFolder(env, c, folderId, opts);
+  if (!read || c.kind !== "user") return null;
+  const { access, trail: all } = read;
+  const first = access.viaSpace ? 0 : all.findIndex((r) => r.held === 1);
+  // No row left in the same snapshot that granted the level: nothing to show,
+  // never the whole trail (names the reader could never see).
+  if (first < 0) return { access, refs: null };
+  const trail = all.slice(first).map((r, i) => ({
+    id: r.id,
+    name: r.name,
+    // The first entry's parent is hidden unless the caller opens it (the space reaches all).
+    parentId: i === 0 && !access.viaSpace ? null : r.parentId,
+  }));
+  const ref = trail[trail.length - 1];
+  return { access, refs: ref ? { ref, trail } : null };
+}
+
+/**
  * The folder reference of a page, by the same rule: only when the page's folder
  * is live, in the page's own space (a stale `folder_id` shows nothing) and the
  * caller has a level on it. A page the caller reaches by a direct share, a
@@ -276,6 +305,16 @@ export function openedAncestors(
     if (openLevel(c, user, r.f, { ...r, rowRank: r.rowRank ?? null }))
       out.add(r.f.id);
   return out;
+}
+
+/**
+ * The whole subtree under one folder as a set membership: the pages whose
+ * folder sits anywhere under `folderId`, in the folder's space. One
+ * uncorrelated pass over the closure (its ancestor key) then the pages by
+ * `artifacts_folder_live` (search by folderId, #1499).
+ */
+export function folderSubtreeSql(folderId: string, spaceId: string): SQL {
+  return sql`${artifacts.id} in (select fa.id from ${folderPaths} fp cross join ${artifacts} fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${folderId} and fa.space_id = ${spaceId})`;
 }
 
 const MAX_INHERITED_SHARES = 200;

@@ -567,6 +567,20 @@ const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/artifacts\/[^/]+$/],
 ];
 
+/**
+ * #1499: make, rename, trash and restore of a folder are the owner's own page
+ * edits in My Artifacts, so a plan lock leaves them (the share-row contract,
+ * "Who can do what with folders"). Only the plan cap, and not under a
+ * suspension. The route is the same for every caller: the service decides
+ * personal versus shared (a shared space stays refused under the cap), so
+ * REST, PAT and MCP answer alike.
+ */
+const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
+  ["POST", /^\/api\/v1\/folders$/],
+  ["PATCH", /^\/api\/v1\/folders\/[^/]+$/],
+  ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore)$/],
+];
+
 /** The billing routes a plan-capped owner or admin may still POST. */
 const BILLING_POSTS: ReadonlySet<string> = new Set([
   R.billingCheckout,
@@ -609,6 +623,12 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
           re.test(path) &&
           (m === "DELETE" || !suspendedMember(c.var.user)),
       )
+    )
+      return next();
+    if (
+      cap === "plan" &&
+      !suspendedMember(c.var.user) &&
+      PLAN_CAP_FOLDERS.some(([am, re]) => am === m && re.test(path))
     )
       return next();
     // Hosted billing's plan cap: the owner and admins can still pay
