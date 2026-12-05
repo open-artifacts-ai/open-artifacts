@@ -48,6 +48,7 @@ import {
   saveDocVersion,
 } from "../services/doc-edit.js";
 import { listFolderChildren } from "../services/folder-read.js";
+import { isFoldersEnabled } from "../services/folders.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { putExtractedText } from "../services/search.js";
 import {
@@ -164,8 +165,11 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    // #1499: a folder's direct children, folders then pages.
-    if (q.data.folderId !== undefined)
+    // #1499: a folder's direct children, folders then pages. Off (the
+    // runtime flag) it is the same 404 as a folder the caller cannot open.
+    if (q.data.folderId !== undefined) {
+      if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+        throw notFound();
       return c.json(
         await listFolderChildren(
           c.env,
@@ -174,6 +178,7 @@ export function mountArtifacts(app: AppType): void {
           q.data,
         ),
       );
+    }
     return c.json(await list(c.env, callerOf(user), q.data));
   });
 

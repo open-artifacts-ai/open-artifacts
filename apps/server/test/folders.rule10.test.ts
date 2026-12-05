@@ -27,7 +27,13 @@ import { close, connect, tool } from "./mcp-helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
-const ON = { ...(env as object), PLAN: "paid", FEATURES: "spaces" } as Env;
+const ON = {
+  ...(env as object),
+  PLAN: "paid",
+  FEATURES: "spaces",
+  // #1499: folders are runtime-flagged off in production; exercise the on path.
+  FLAG_OVERRIDES: "folders.enabled=true",
+} as Env;
 
 type P = { id: string; email: string; cookie: string; m: Member };
 async function person(name: string): Promise<P> {

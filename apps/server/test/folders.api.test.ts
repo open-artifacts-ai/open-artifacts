@@ -39,8 +39,19 @@ import { close, connect, type ToolResult, tool } from "./mcp-helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
-const ON = { ...(env as object), PLAN: "paid", FEATURES: "spaces" } as Env;
-const NO_SPACES = { ...(env as object), PLAN: "paid", FEATURES: "" } as Env;
+const ON = {
+  ...(env as object),
+  PLAN: "paid",
+  FEATURES: "spaces",
+  // #1499: folders are runtime-flagged off in production; exercise the on path.
+  FLAG_OVERRIDES: "folders.enabled=true",
+} as Env;
+const NO_SPACES = {
+  ...(env as object),
+  PLAN: "paid",
+  FEATURES: "",
+  FLAG_OVERRIDES: "folders.enabled=true",
+} as Env;
 const db = () => getDb(env);
 
 type P = { id: string; email: string; cookie: string; m: Member };
@@ -388,7 +399,7 @@ describe("a person who holds only a share row (personal space)", () => {
     ).rejects.toMatchObject({ code: "folder_add_owner_only" });
     await expect(
       publish(
-        env,
+        ON,
         guest.m,
         { title: "p", format: "markdown", content: "x", folderId: top.id },
         null,
@@ -630,7 +641,7 @@ describe("publish and copy with folderId", () => {
       ).rejects.toBeInstanceOf(ApiError);
       await expect(
         publish(
-          env,
+          ON,
           capped,
           { title: "p", format: "markdown", content: "x", folderId: f.id },
           null,
@@ -654,7 +665,7 @@ describe("caps and principals", () => {
     ).rejects.toBeInstanceOf(ApiError);
     await expect(
       publish(
-        env,
+        ON,
         restricted,
         { title: "p", format: "markdown", content: "x", folderId: f.id },
         null,

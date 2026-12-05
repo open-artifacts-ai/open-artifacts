@@ -296,6 +296,14 @@ export async function publish(
     sealedFolderId?: string;
   } = {},
 ): Promise<PublishResult> {
+  // #1499: `folderId` on a create (or a stale use_move on an existing id) is
+  // the folders surface. Off (the runtime flag) it is the same 404 as a
+  // folder that does not exist; non-folder publishes pay no flag lookup.
+  if (input.folderId !== undefined) {
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+      throw new ApiError("not_found", "Not found");
+  }
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
   // An unpaid Solo is view-only: no new artifact and no new version.
@@ -1958,6 +1966,11 @@ export async function list(
     throw new ApiError("unauthorized", "Login required");
   let q = qIn;
   if (q.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The HTTP route and MCP tool gate earlier; this is the last line.
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, caller)))
+      throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
     const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));

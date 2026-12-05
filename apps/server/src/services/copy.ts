@@ -111,6 +111,13 @@ export async function copyArtifact(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ): Promise<ArtifactSummary> {
+  // #1499: `folderId` names the folders surface. Off (the runtime flag) it is
+  // the same 404 as a folder that does not exist; non-folder copies pay no lookup.
+  if (input.folderId !== undefined) {
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+      throw new ApiError("not_found", "Not found");
+  }
   refuseViewOnly(planOfMember(user));
   const who = callerOf(user);
   const access = await accessLevel(env, who, id);

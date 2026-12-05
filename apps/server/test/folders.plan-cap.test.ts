@@ -24,6 +24,9 @@ import { pinMiddayUtc } from "./midday.js";
 
 const tag = newId().slice(0, 6).toLowerCase();
 const { s: fake, props } = fakeBilling();
+// #1499: folders are runtime-flagged off in production; these tests exercise
+// the enabled path.
+const HF = { ...H, FLAG_OVERRIDES: "folders.enabled=true" } as typeof H;
 const base = { trialEndsAt: 1, graceUntil: null, version: 1 };
 const LAPSED: BillingRow = { ...base, tier: "team", status: "lapsed" };
 const SUSPENDED: BillingRow = { ...base, tier: "team", status: "suspended" };
@@ -80,7 +83,7 @@ afterAll(async () => {
 });
 
 const rest = (auth: string, path: string, method: string, body?: unknown) =>
-  send(props, path, auth, { method, body });
+  send(props, path, auth, { method, body, e: HF });
 const folderOf = async (r: Response) => (await r.json()) as Folder;
 
 describe.each([
@@ -131,7 +134,7 @@ describe.each([
 
 describe("a plan-capped member over MCP", () => {
   it("answers as REST does: personal space allowed, shared space refused", async () => {
-    const c = await connect(pat, { env: H, props });
+    const c = await connect(pat, { env: HF, props });
     try {
       const made = await tool(c, "create_folder", { name: uniq() });
       expect(made.isError).toBeFalsy();

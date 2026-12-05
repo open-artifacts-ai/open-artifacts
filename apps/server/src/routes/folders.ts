@@ -18,6 +18,7 @@ import {
   listTopFolders,
 } from "../services/folder-read.js";
 import {
+  isFoldersEnabled,
   makeFolder,
   renameFolder,
   restoreFolder,
@@ -62,6 +63,8 @@ function query<T>(
 export function mountFolders(app: AppType): void {
   app.get(R.folders, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     const q = query(c, TopFoldersQuerySchema);
     return c.json(
       await listTopFolders(c.env, callerOf(user), q.spaceId, {
@@ -73,17 +76,23 @@ export function mountFolders(app: AppType): void {
 
   app.post(R.folders, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     const body = await jsonBody(c, MakeFolderInputSchema);
     return c.json(toFolder(await makeFolder(c.env, user, body)), 201);
   });
 
   app.get(FOLDER, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     return c.json(await getFolder(c.env, callerOf(user), idParam(c)));
   });
 
   app.patch(FOLDER, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     const id = idParam(c);
     const body = await jsonBody(c, RenameFolderInputSchema);
     return c.json(toFolder(await renameFolder(c.env, user, id, body.name)));
@@ -91,6 +100,8 @@ export function mountFolders(app: AppType): void {
 
   app.get(`${FOLDER}/children`, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     const q = query(c, FolderChildrenQuerySchema);
     return c.json(
       await listFolderChildren(c.env, callerOf(user), idParam(c), q),
@@ -99,11 +110,15 @@ export function mountFolders(app: AppType): void {
 
   app.post(`${FOLDER}/trash`, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     return c.json(await trashFolder(c.env, user, idParam(c), execCtx(c)));
   });
 
   app.post(`${FOLDER}/restore`, async (c) => {
     const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
     return c.json(
       toFolder(await restoreFolder(c.env, user, idParam(c), execCtx(c))),
     );
