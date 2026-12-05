@@ -152,6 +152,7 @@ it("advances one durable selector page or seal per invocation without minting pr
       userId: f.user.id,
       scope: f.approved.request.scope,
       props: { userId: f.user.id },
+      metadata: {},
       revokeExistingGrants: false,
     });
     old.push(
