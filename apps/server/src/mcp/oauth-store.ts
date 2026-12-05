@@ -949,15 +949,19 @@ async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   try {
     await syncMarkers(env, mode, rollback);
   } catch (err) {
-    if (requested.get(env.DB)?.gen !== gen) {
+    const cur = requested.get(env.DB);
+    if (cur?.gen !== gen) {
       synced.delete(env.DB);
+      if (cur) requested.set(env.DB, { ...cur, gen: cur.gen + 1 });
     }
     throw err;
   }
-  if (requested.get(env.DB)?.gen === gen) {
+  const cur = requested.get(env.DB);
+  if (cur?.gen === gen) {
     synced.set(env.DB, { mode, rollback });
   } else {
     synced.delete(env.DB);
+    if (cur) requested.set(env.DB, { ...cur, gen: cur.gen + 1 });
   }
 }
 

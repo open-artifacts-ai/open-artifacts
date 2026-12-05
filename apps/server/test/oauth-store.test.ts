@@ -2014,4 +2014,97 @@ describe("syncStoreMarkers cross-request resilience", () => {
     );
     expect(reads).toBe(3);
   });
+
+  it("stale d1 completion advances generation so a second in-flight dual caller cannot repopulate synced", async () => {
+    let reads = 0;
+    const gate = () => {
+      let open!: () => void;
+      const done = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { open, done };
+    };
+    const d1BeforeStamp = gate();
+    const releaseD1Stamp = gate();
+    const dual1Snapshotted = gate();
+    const releaseDual1 = gate();
+    const dual2Snapshotted = gate();
+    const releaseDual2 = gate();
+
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return async (...a: unknown[]) => {
+              reads++;
+              const n = reads;
+              const result = await (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+              if (n === 2) {
+                dual1Snapshotted.open();
+                await releaseDual1.done;
+              } else if (n === 3) {
+                dual2Snapshotted.open();
+                await releaseDual2.done;
+              }
+              return result;
+            };
+          if (p === "run" && sql.includes("insert into settings"))
+            return async (...a: unknown[]) => {
+              d1BeforeStamp.open();
+              await releaseD1Stamp.done;
+              return (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. `d1` reads markers and pauses before stamping KV_WRITES_OFF.
+    const d1Call = syncStoreMarkers(inMode("d1", { DB: db }));
+    await d1BeforeStamp.done;
+    expect(reads).toBe(1);
+
+    // 2. `dual-1` and `dual-2` both snapshot markers before `d1` stamps.
+    const dual1 = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dual1Snapshotted.done;
+    const dual2 = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dual2Snapshotted.done;
+    expect(reads).toBe(3);
+
+    // 3. `dual-1` finishes and caches `dual`.
+    releaseDual1.open();
+    await dual1;
+
+    // 4. `d1` stamps KV_WRITES_OFF and finishes (clears `synced` and advances `gen`).
+    releaseD1Stamp.open();
+    await d1Call;
+    expect(await offSince()).not.toBeNull();
+
+    // 5. `dual-2` finishes with its pre-stamp snapshot; must NOT repopulate `synced`.
+    releaseDual2.open();
+    await dual2;
+
+    // 6. Next `dual` call must re-read D1 markers and refuse.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      OAuthStoreMarkersError,
+    );
+    expect(reads).toBe(4);
+  });
 });
