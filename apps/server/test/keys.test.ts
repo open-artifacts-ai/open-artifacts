@@ -45,6 +45,7 @@ describe("deriveKey", () => {
       "oa:code-email",
       "oa:glink-cookie",
       "oa:audit-cursor",
+      "oa:confirm-token",
       "oa:comment-unsub",
       "oa:setup-remind-off",
       "oa:share-optout",
