@@ -8,6 +8,7 @@ import {
   firstThumbnailEligible,
   withPlan,
 } from "../src/auth/authz.js";
+import type { PolicyAction } from "../src/auth/policy.js";
 import type { EffectivePlan } from "../src/billing/plan.js";
 import {
   artifactMoveEffectSql,
@@ -15,7 +16,9 @@ import {
   folderShareEffectSql,
   PAGE_EFFECT_ACTIONS,
   runEffectParts,
+  summarizeEffect,
 } from "../src/page-reads/confirm-effect.js";
+import { folderLevel } from "../src/page-reads/folders.js";
 import { makeFolder } from "../src/page-reads/folders-lifecycle.js";
 import { decide as decideAgentRequest } from "../src/services/agent-requests.js";
 import { getUser, upsertWithRole } from "../src/services/users.js";
@@ -104,6 +107,45 @@ async function authorizeBits(
 }
 
 describe("confirm-effect parity with authorize() and agent-requests decide()", () => {
+  it("covers every PolicyAction exhaustively (including undelete)", () => {
+    // Compile-time exhaustiveness guard: adding a PolicyAction without updating
+    // PAGE_EFFECT_ACTIONS and this map fails TypeScript compilation.
+    const exhaustive: Record<PolicyAction, true> = {
+      view: true,
+      "comments.write": true,
+      "data.write": true,
+      publish: true,
+      versions: true,
+      "version.file": true,
+      "thumbnail.read": true,
+      "content.mint": true,
+      "data.read": true,
+      events: true,
+      subscribe: true,
+      "comments.read": true,
+      "comments.moderate": true,
+      "version.text": true,
+      restore: true,
+      upload: true,
+      "thumbnail.write": true,
+      storage: true,
+      copy: true,
+      share: true,
+      unshare: true,
+      visibility: true,
+      delete: true,
+      undelete: true,
+      "data.reset": true,
+      move: true,
+      transfer: true,
+      "data.seed": true,
+      anonId: true,
+    };
+    const expected = Object.keys(exhaustive).sort();
+    expect([...PAGE_EFFECT_ACTIONS].sort()).toEqual(expected);
+    expect(PAGE_EFFECT_ACTIONS).toContain("undelete");
+  });
+
   it("preserves legacy_viewer_comments on direct page shares (acts matches authorize())", async () => {
     const owner = await makeUser(`ce-own-${tag}@x.com`, "owner");
     const grantee = await makeUser(`ce-gr-${tag}@x.com`, "member");
@@ -445,5 +487,268 @@ describe("confirm-effect parity with authorize() and agent-requests decide()", (
       before: "deliver",
       after: "hold",
     });
+  });
+
+  it("matches Trash / undelete authority and as-if-restored acts for trashed pages and trashed folders", async () => {
+    const owner = await makeUser(`ce-tr-own-${tag}@x.com`, "owner");
+    const mgr = await makeUser(`ce-tr-mgr-${tag}@x.com`, "member");
+    const grantee = await makeUser(`ce-tr-gr-${tag}@x.com`, "member");
+    const guest = await makeUser(`ce-tr-gst-${tag}@x.com`, "guest");
+    const ownerUser = await getUser(env, owner.id);
+    if (!ownerUser) throw new Error("owner missing");
+
+    const spaceId = newId();
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into spaces (id, name, kind, created_at) values (?, ?, 'shared', ?)",
+    )
+      .bind(spaceId, `ce-tr-sp-${tag}`, now)
+      .run();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', ?)",
+    )
+      .bind(spaceId, owner.id, now)
+      .run();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', ?)",
+    )
+      .bind(spaceId, mgr.id, now)
+      .run();
+
+    // Live parent folder holding a trashed subfolder and a trashed page.
+    const parentF = await makeFolder(SPACES_ON, ownerUser, {
+      name: `tr-par-${tag}`,
+      spaceId,
+    });
+    const trashedF = await makeFolder(SPACES_ON, ownerUser, {
+      name: `tr-sub-${tag}`,
+      parentId: parentF.id,
+      spaceId,
+    });
+    const trashedArtId = newId();
+    await makeArtifact({
+      id: trashedArtId,
+      ownerId: owner.id,
+      spaceId,
+      visibility: "private",
+    });
+    await env.DB.prepare(
+      "update artifacts set folder_id = ?, deleted_at = ?, deleted_via = ? where id = ?",
+    )
+      .bind(trashedF.id, now, trashedF.id, trashedArtId)
+      .run();
+    await env.DB.prepare("update folders set deleted_at = ? where id = ?")
+      .bind(now, trashedF.id)
+      .run();
+
+    // Personal-space trashed page + trashed subfolder (owner keeps undelete even under plan lock).
+    const pParent = await makeFolder(env, ownerUser, {
+      name: `tr-ppar-${tag}`,
+    });
+    const pTrashedF = await makeFolder(env, ownerUser, {
+      name: `tr-psub-${tag}`,
+      parentId: pParent.id,
+    });
+    const pTrashedArtId = newId();
+    await makeArtifact({
+      id: pTrashedArtId,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare(
+      "update artifacts set folder_id = ?, deleted_at = ?, deleted_via = ? where id = ?",
+    )
+      .bind(pTrashedF.id, now, pTrashedF.id, pTrashedArtId)
+      .run();
+    await env.DB.prepare("update folders set deleted_at = ? where id = ?")
+      .bind(now, pTrashedF.id)
+      .run();
+
+    const hostedEnv = {
+      ...env,
+      HOSTED: "1",
+      OWNER_EMAIL: owner.email,
+      BILLING_API_URL: "https://billing.invalid",
+    } as typeof env;
+
+    const undeleteIdx = PAGE_EFFECT_ACTIONS.indexOf("undelete");
+    expect(undeleteIdx).toBeGreaterThanOrEqual(0);
+
+    // 1. Shared space: share parentF with grantee (member), guest (guest), and mgr (manager)
+    // across unlocked and solo-lock plans.
+    for (const plan of [
+      null,
+      makePlan("solo", false),
+      makePlan("readOnly", true),
+    ]) {
+      if (plan) {
+        await env.DB.prepare(
+          "insert or replace into settings (key, value) values ('billing.plan', ?)",
+        )
+          .bind(
+            JSON.stringify({
+              version: 1,
+              tier: plan.tier,
+              status: plan.status,
+              trialEndsAt: null,
+              graceUntil: null,
+              asOf: now,
+            }),
+          )
+          .run();
+      } else {
+        await env.DB.prepare(
+          "delete from settings where key = 'billing.plan'",
+        ).run();
+      }
+
+      for (const target of [mgr, grantee, guest]) {
+        const parts = folderShareEffectSql({
+          env: hostedEnv,
+          folderId: parentF.id,
+          spaceId,
+          email: target.email,
+          nextRole: "editor",
+          now,
+          plan,
+        });
+        const rows = await runEffectParts(hostedEnv, parts);
+
+        const artRow = rows.find(
+          (r) =>
+            r.resource_kind === "artifact" && r.resource_id === trashedArtId,
+        );
+        const fRow = rows.find(
+          (r) => r.resource_kind === "folder" && r.resource_id === trashedF.id,
+        );
+        expect(artRow, `trashed art row for ${target.email}`).toBeTruthy();
+        expect(fRow, `trashed folder row for ${target.email}`).toBeTruthy();
+        if (!artRow || !fRow) throw new Error("missing trashed effect row");
+
+        const artBefore = JSON.parse(artRow.before) as {
+          d: number;
+          tlvl: string | null;
+          acts: string;
+        };
+        const fBefore = JSON.parse(fRow.before) as {
+          d: number;
+          tlvl: string | null;
+        };
+        expect(artBefore.d).toBe(1);
+        expect(fBefore.d).toBe(1);
+
+        const u = await getUser(env, target.id);
+        if (!u) throw new Error("missing target user");
+        const cap =
+          target.id === guest.id
+            ? ("guest" as const)
+            : plan?.lock
+              ? ("plan" as const)
+              : null;
+        const caller = {
+          kind: "user" as const,
+          user: plan ? withPlan(u, plan) : u,
+          cap,
+        };
+
+        // Trash level parity on trashed page and trashed folder.
+        const accTrash = await accessLevel(hostedEnv, caller, trashedArtId, {
+          allowDeleted: true,
+        });
+        expect(artBefore.tlvl).toBe(accTrash?.level ?? null);
+
+        const fTrash = await folderLevel(hostedEnv, caller, trashedF.id, {
+          allowDeleted: true,
+        });
+        expect(fBefore.tlvl).toBe(fTrash?.level ?? null);
+
+        // Undelete bit parity on trashed page with allowDeleted: true.
+        let canUndelete = false;
+        try {
+          await authorize(hostedEnv, caller, trashedArtId, "undelete", {
+            allowDeleted: true,
+          });
+          canUndelete = true;
+        } catch {
+          canUndelete = false;
+        }
+        expect(artBefore.acts[undeleteIdx]).toBe(canUndelete ? "1" : "0");
+
+        // Manager unlocked can undelete; manager under plan lock or non-manager cannot.
+        if (target.id === mgr.id && plan === null) {
+          expect(artBefore.tlvl).toBe("manager");
+          expect(fBefore.tlvl).toBe("manager");
+          expect(artBefore.acts[undeleteIdx]).toBe("1");
+        } else {
+          expect(artBefore.tlvl).toBeNull();
+          expect(fBefore.tlvl).toBeNull();
+          expect(artBefore.acts[undeleteIdx]).toBe("0");
+        }
+
+        // Summarize counts trashedOpens for non-manager gaining access on restore.
+        if (target.id === grantee.id && plan === null) {
+          const summary = summarizeEffect(rows, {
+            confirmToken: null,
+            expiresAt: null,
+          });
+          expect(summary.trashedOpens.pages).toBe(1);
+          expect(summary.trashedOpens.folders).toBe(1);
+          expect(summary.trashedOpens.people).toBe(1);
+        }
+      }
+    }
+
+    // 2. Verify as-if-restored `after.acts` matches live `authorize()` once restored.
+    await env.DB.prepare(
+      "delete from settings where key = 'billing.plan'",
+    ).run();
+    const previewRows = await runEffectParts(
+      env,
+      folderShareEffectSql({
+        env,
+        folderId: pParent.id,
+        spaceId: owner.id,
+        email: grantee.email,
+        nextRole: "commenter",
+        now,
+        plan: null,
+      }),
+    );
+    const pArtRow = previewRows.find(
+      (r) => r.resource_kind === "artifact" && r.resource_id === pTrashedArtId,
+    );
+    expect(pArtRow).toBeTruthy();
+    if (!pArtRow) throw new Error("pArtRow missing");
+    const pAfter = JSON.parse(pArtRow.after) as {
+      d: number;
+      acts: string;
+      tlvl: string | null;
+    };
+    expect(pAfter.d).toBe(1);
+    expect(pAfter.tlvl).toBeNull();
+    expect(pAfter.acts[undeleteIdx]).toBe("0");
+
+    // Apply share and restore the page + folder, then verify live authorizeBits === after.acts!
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'commenter', ?, ?)",
+    )
+      .bind(newId(), pParent.id, grantee.email, owner.id, now)
+      .run();
+    await env.DB.prepare("update folders set deleted_at = null where id = ?")
+      .bind(pTrashedF.id)
+      .run();
+    await env.DB.prepare(
+      "update artifacts set deleted_at = null, deleted_via = null where id = ?",
+    )
+      .bind(pTrashedArtId)
+      .run();
+    const restoredBits = await authorizeBits(
+      env,
+      grantee.id,
+      pTrashedArtId,
+      null,
+    );
+    expect(pAfter.acts).toBe(restoredBits);
   });
 });

@@ -7,6 +7,7 @@ import {
 } from "@oa/shared";
 import { isSuspended } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
+import { currentCred } from "../auth/cred.js";
 import { deriveKey } from "../auth/keys.js";
 import {
   type CanCtx,
@@ -188,6 +189,21 @@ export const confirmInApp = () =>
     "confirm_in_app",
     "Confirm this change in the Open Artifacts web app.",
   );
+
+/**
+ * Enforces that a widening commit runs in a member's browser session — never
+ * under an OAuth grant or PAT credential, even if the caller passed
+ * `interactive: true`.
+ */
+export function requireInteractiveCommit(opts: { interactive: boolean }): void {
+  const cred = currentCred();
+  if (
+    !opts.interactive ||
+    (cred !== null && (cred.kind === "oauth_grant" || cred.kind === "pat"))
+  ) {
+    throw confirmInApp();
+  }
+}
 
 export const isPreviewStaleError = (e: unknown): boolean =>
   /CHECK constraint failed: (?:confirm_effects_kind_check|resource_kind IN \('artifact', 'folder', 'account', 'delivery'\))/i.test(
@@ -414,29 +430,51 @@ const WRAP_FOLDER_VECTORS = (
   select principal, resource_kind, resource_id, before, after from fe where before <> after`;
 
 /**
- * Ordered list of PolicyActions encoded in `acts` on page effect vectors.
- * Covers every distinct signed-in equivalence class across `can()`,
- * `planRefuses()`, `SEALED_REFUSED`, and `sharingCaller()` (`liftsPlanCap`).
- * Indices 0..3 are read, comment, liveWrite, edit.
+ * Compile-time exhaustive map of every `PolicyAction` (from `auth/policy.ts`).
+ * Any new `PolicyAction` added without updating this map is a TypeScript error.
+ * Indices 0..3 MUST remain `view`, `comments.write`, `data.write`, `publish`
+ * (read, comment, liveWrite, edit — indexed by `summarizeEffect`'s `actBit`).
  */
-export const PAGE_EFFECT_ACTIONS: readonly PolicyAction[] = [
-  "view",
-  "comments.write",
-  "data.write",
-  "publish",
-  "version.text",
-  "thumbnail.write",
-  "storage",
-  "copy",
-  "share",
-  "unshare",
-  "visibility",
-  "delete",
-  "data.reset",
-  "move",
-  "transfer",
-  "data.seed",
-] as const;
+const ALL_POLICY_ACTIONS_MAP: Record<PolicyAction, true> = {
+  view: true,
+  "comments.write": true,
+  "data.write": true,
+  publish: true,
+  versions: true,
+  "version.file": true,
+  "thumbnail.read": true,
+  "content.mint": true,
+  "data.read": true,
+  events: true,
+  subscribe: true,
+  "comments.read": true,
+  "comments.moderate": true,
+  "version.text": true,
+  restore: true,
+  upload: true,
+  "thumbnail.write": true,
+  storage: true,
+  copy: true,
+  share: true,
+  unshare: true,
+  visibility: true,
+  delete: true,
+  undelete: true,
+  "data.reset": true,
+  move: true,
+  transfer: true,
+  "data.seed": true,
+  anonId: true,
+};
+
+/**
+ * Ordered list of every `PolicyAction` encoded in `acts` on page effect
+ * vectors — factoring in `can()`, `planRefuses()`, `SEALED_REFUSED`, and
+ * `sharingCaller()` (`liftsPlanCap`).
+ */
+export const PAGE_EFFECT_ACTIONS = Object.keys(
+  ALL_POLICY_ACTIONS_MAP,
+) as readonly PolicyAction[];
 
 function pageActionBitExpr(
   action: PolicyAction,
@@ -528,9 +566,9 @@ function pageActionBitExpr(
 
 /**
  * Compact page capability JSON object over short column aliases:
- * `acts` is a 16-char bitstring matching `PAGE_EFFECT_ACTIONS` — factoring in
- * `can()`, `planRefuses()`, `SEALED_REFUSED`, and per-action `sharingCaller()`
- * normalization (`liftsPlanCap`).
+ * `acts` is a bitstring matching `PAGE_EFFECT_ACTIONS` (every `PolicyAction`) —
+ * factoring in `can()`, `planRefuses()`, `SEALED_REFUSED`, and per-action
+ * `sharingCaller()` normalization (`liftsPlanCap`).
  */
 const PAGE_JSON_SIDE = (
   r: string,

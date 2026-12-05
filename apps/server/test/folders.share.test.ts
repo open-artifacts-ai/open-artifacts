@@ -1391,6 +1391,279 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     }
   });
 
+  it("blocks mid-request outside_sharing disable and Manager demotion inside the D1 batch (widening and narrowing, zero outbox/audit writes)", async () => {
+    const envWithBatchRace = <E extends { DB: D1Database }>(
+      baseEnv: E,
+      onBeforeBatch: () => Promise<void>,
+    ): E => {
+      let fired = false;
+      const wrappedDb = new Proxy(baseEnv.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!fired) {
+                fired = true;
+                await onBeforeBatch();
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+      return { ...baseEnv, DB: wrappedDb };
+    };
+
+    const OUT_ON = {
+      ...ON,
+      AUTH_ALLOWED_DOMAINS: "x.com",
+    } as typeof env;
+    const ownerMember = await getUser(OUT_ON, ownerId);
+    if (!ownerMember) throw new Error("ownerMember missing");
+
+    const f = await makeFolderApi(ownerCookie, { name: `out-race-${tag}` });
+    const pendingOut = `pending-race-${tag}@external.test`;
+
+    // Seed pending outside viewer share while outside sharing is on.
+    await env.DB.prepare(
+      "insert or replace into settings (key, value) values ('outside_sharing', 'true')",
+    ).run();
+    const p1 = (await putFolderShare(
+      OUT_ON,
+      ownerMember,
+      f.id,
+      { email: pendingOut, role: "viewer" },
+      { interactive: true },
+    )) as AccessChangePreview;
+    expect(p1.confirmToken).toBeTruthy();
+    await putFolderShare(
+      OUT_ON,
+      ownerMember,
+      f.id,
+      {
+        email: pendingOut,
+        role: "viewer",
+        confirmToken: p1.confirmToken ?? undefined,
+      },
+      { interactive: true },
+    );
+
+    const countOutbox = async () =>
+      (
+        await env.DB.prepare("select count(*) as n from revoke_outbox").first<{
+          n: number;
+        }>()
+      )?.n ?? 0;
+    const countAudits = async (folderId: string) =>
+      (
+        await env.DB.prepare(
+          "select count(*) as n from audit_events where action = 'folder.share' and target_id = ?",
+        )
+          .bind(folderId)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+
+    try {
+      // 1. Widening mid-request race: preview succeeds, precheck passes, then
+      // outside_sharing flips to 'false' right before env.DB.batch executes.
+      const pWiden = (await putFolderShare(
+        OUT_ON,
+        ownerMember,
+        f.id,
+        { email: pendingOut, role: "editor" },
+        { interactive: true },
+      )) as AccessChangePreview;
+      expect(pWiden.confirmToken).toBeTruthy();
+
+      const outboxBeforeWiden = await countOutbox();
+      const auditsBeforeWiden = await countAudits(f.id);
+      const widenRaceEnv = envWithBatchRace(OUT_ON, async () => {
+        await env.DB.prepare(
+          "insert or replace into settings (key, value) values ('outside_sharing', 'false')",
+        ).run();
+      });
+
+      await expect(
+        putFolderShare(
+          widenRaceEnv,
+          ownerMember,
+          f.id,
+          {
+            email: pendingOut,
+            role: "editor",
+            confirmToken: pWiden.confirmToken ?? undefined,
+          },
+          { interactive: true },
+        ),
+      ).rejects.toMatchObject({ code: "outside_sharing_off" });
+
+      const roleAfterWidenRace = await env.DB.prepare(
+        "select role from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+      )
+        .bind(f.id, pendingOut)
+        .first<{ role: string }>();
+      expect(roleAfterWidenRace?.role).toBe("viewer");
+      expect(await countOutbox()).toBe(outboxBeforeWiden);
+      expect(await countAudits(f.id)).toBe(auditsBeforeWiden);
+
+      // Re-enable outside_sharing and commit the upgrade to editor so we can test narrowing race.
+      await env.DB.prepare(
+        "insert or replace into settings (key, value) values ('outside_sharing', 'true')",
+      ).run();
+      await putFolderShare(
+        OUT_ON,
+        ownerMember,
+        f.id,
+        {
+          email: pendingOut,
+          role: "editor",
+          confirmToken: pWiden.confirmToken ?? undefined,
+        },
+        { interactive: true },
+      );
+
+      // 2. Narrowing mid-request race (editor -> viewer, tokenless): precheck passes,
+      // then outside_sharing flips to 'false' right before env.DB.batch executes.
+      const outboxBeforeNarrow = await countOutbox();
+      const auditsBeforeNarrow = await countAudits(f.id);
+      const narrowRaceEnv = envWithBatchRace(OUT_ON, async () => {
+        await env.DB.prepare(
+          "insert or replace into settings (key, value) values ('outside_sharing', 'false')",
+        ).run();
+      });
+
+      await expect(
+        putFolderShare(
+          narrowRaceEnv,
+          ownerMember,
+          f.id,
+          { email: pendingOut, role: "viewer" },
+          { interactive: true },
+        ),
+      ).rejects.toMatchObject({ code: "outside_sharing_off" });
+
+      const roleAfterNarrowRace = await env.DB.prepare(
+        "select role from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+      )
+        .bind(f.id, pendingOut)
+        .first<{ role: string }>();
+      expect(roleAfterNarrowRace?.role).toBe("editor");
+      expect(await countOutbox()).toBe(outboxBeforeNarrow);
+      expect(await countAudits(f.id)).toBe(auditsBeforeNarrow);
+    } finally {
+      await env.DB.prepare(
+        "delete from settings where key = 'outside_sharing'",
+      ).run();
+    }
+
+    // 3. Manager demotion mid-request race: Manager passes precheck, then is
+    // demoted to viewer right before env.DB.batch runs (both widening & narrowing).
+    const sp = newId();
+    const now = Date.now();
+    await env.DB.prepare(
+      "insert into spaces (id, name, kind, created_at) values (?, ?, 'shared', ?)",
+    )
+      .bind(sp, `mgr-race-sp-${tag}`, now)
+      .run();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', ?)",
+    )
+      .bind(sp, ownerId, now)
+      .run();
+    await env.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', ?)",
+    )
+      .bind(sp, memberId, now)
+      .run();
+
+    const sf = await makeFolderApi(ownerCookie, {
+      name: `mgr-race-f-${tag}`,
+      spaceId: sp,
+    });
+    const mgrMember = await getUser(ON, memberId);
+    if (!mgrMember) throw new Error("mgrMember missing");
+    const targetEmail = `mgr-race-grantee-${tag}@x.com`;
+
+    // 3a. Widening commit blocked by mid-request Manager demotion.
+    const pMgr = (await putFolderShare(
+      ON,
+      mgrMember,
+      sf.id,
+      { email: targetEmail, role: "editor" },
+      { interactive: true },
+    )) as AccessChangePreview;
+    const outboxBeforeDemote = await countOutbox();
+    const auditsBeforeDemote = await countAudits(sf.id);
+    const demoteWidenEnv = envWithBatchRace(ON, async () => {
+      await env.DB.prepare(
+        "update space_members set role = 'viewer' where space_id = ? and user_id = ?",
+      )
+        .bind(sp, memberId)
+        .run();
+    });
+    await expect(
+      putFolderShare(
+        demoteWidenEnv,
+        mgrMember,
+        sf.id,
+        {
+          email: targetEmail,
+          role: "editor",
+          confirmToken: pMgr.confirmToken ?? undefined,
+        },
+        { interactive: true },
+      ),
+    ).rejects.toMatchObject({ code: "preview_stale" });
+    const rowAfterDemoteWiden = await env.DB.prepare(
+      "select id from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+    )
+      .bind(sf.id, targetEmail)
+      .first();
+    expect(rowAfterDemoteWiden).toBeNull();
+    expect(await countOutbox()).toBe(outboxBeforeDemote);
+    expect(await countAudits(sf.id)).toBe(auditsBeforeDemote);
+
+    // 3b. Re-promote Manager, seed editor share, then test narrowing mid-request demotion.
+    await env.DB.prepare(
+      "update space_members set role = 'manager' where space_id = ? and user_id = ?",
+    )
+      .bind(sp, memberId)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), sf.id, targetEmail, ownerId, now)
+      .run();
+
+    const outboxBeforeNarrowDemote = await countOutbox();
+    const auditsBeforeNarrowDemote = await countAudits(sf.id);
+    const demoteNarrowEnv = envWithBatchRace(ON, async () => {
+      await env.DB.prepare(
+        "update space_members set role = 'viewer' where space_id = ? and user_id = ?",
+      )
+        .bind(sp, memberId)
+        .run();
+    });
+    await expect(
+      putFolderShare(
+        demoteNarrowEnv,
+        mgrMember,
+        sf.id,
+        { email: targetEmail, role: "viewer" },
+        { interactive: true },
+      ),
+    ).rejects.toMatchObject({ code: "preview_stale" });
+    const rowAfterDemoteNarrow = await env.DB.prepare(
+      "select role from share_rows where resource_kind = 'folder' and resource_id = ? and grantee_id = ?",
+    )
+      .bind(sf.id, targetEmail)
+      .first<{ role: string }>();
+    expect(rowAfterDemoteNarrow?.role).toBe("editor");
+    expect(await countOutbox()).toBe(outboxBeforeNarrowDemote);
+    expect(await countAudits(sf.id)).toBe(auditsBeforeNarrowDemote);
+  });
+
   it("same-snapshot authority check on inherited shares refuses revoked Manager with zero leaked rows, and paginates across 200-row boundary with duplicate emails", async () => {
     const sp = newId();
     await env.DB.prepare(
@@ -1533,7 +1806,8 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     );
     const grantId = accessToken.split(":")[1] ?? "grant";
 
-    // Prove the issued OAuth bearer token is genuinely authenticated against /mcp.
+    // Prove the issued OAuth bearer token is genuinely authenticated against /mcp
+    // and that NO folder share/move MCP tools are listed (docs/design/share-row.md).
     const mcpCheck = await callWorker(
       new Request(MCP_URL, {
         method: "POST",
@@ -1547,6 +1821,19 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
       ON,
     );
     expect(mcpCheck.status).toBe(200);
+    const mcpText = await mcpCheck.text();
+    const mcpJsonLine = mcpText
+      .split("\n")
+      .map((l) => (l.startsWith("data:") ? l.slice(5).trim() : l.trim()))
+      .find((l) => l.startsWith("{"));
+    const mcpPayload = JSON.parse(mcpJsonLine ?? "{}") as {
+      result?: { tools?: Array<{ name: string }> };
+    };
+    const toolNames = (mcpPayload.result?.tools ?? []).map((t) => t.name);
+    expect(toolNames.length).toBeGreaterThan(0);
+    for (const name of toolNames) {
+      expect(name).not.toMatch(/folder.*(share|move)|(share|move).*folder/i);
+    }
 
     const f = await makeFolderApi(ownerCookie, { name: `oauth-f-${tag}` });
     const ownerMember = await getUser(ON, ownerId);
@@ -1554,6 +1841,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     if (!ownerMember) throw new Error("ownerMember missing");
 
     // 1. Authenticated OAuth caller: preview succeeds (returns confirmToken).
+    // Pass { interactive: true } to prove the entry point itself checks currentCred().
     const oauthPrev = (await withCred(
       { kind: "oauth_grant", id: grantId },
       () =>
@@ -1562,13 +1850,14 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
           ownerMember,
           f.id,
           { email: memberEmail, role: "editor" },
-          { interactive: false },
+          { interactive: true },
         ),
     )) as AccessChangePreview;
     expect(oauthPrev.preview).toBe(true);
     expect(oauthPrev.confirmToken).toBeTruthy();
 
-    // 2. Authenticated OAuth caller: widening commit with valid token is refused 403 confirm_in_app.
+    // 2. Authenticated OAuth caller: widening commit with valid token is refused
+    // 403 confirm_in_app via currentCred(), even when opts.interactive is true.
     await expect(
       withCred({ kind: "oauth_grant", id: grantId }, () =>
         putFolderShare(
@@ -1580,7 +1869,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
             role: "editor",
             confirmToken: oauthPrev.confirmToken ?? undefined,
           },
-          { interactive: false },
+          { interactive: true },
         ),
       ),
     ).rejects.toMatchObject({ code: "confirm_in_app" });
@@ -1629,7 +1918,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
         ownerMember,
         f.id,
         { email: memberEmail, role: "viewer" },
-        { interactive: false },
+        { interactive: true },
       ),
     )) as Share;
     expect(narrowed.role).toBe("viewer");

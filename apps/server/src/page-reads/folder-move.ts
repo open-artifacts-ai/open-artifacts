@@ -27,13 +27,13 @@ import { accessQuery } from "./authz-sql.js";
 import {
   artifactMoveEffectSql,
   type ConfirmOp,
-  confirmInApp,
   countSubtreeSize,
   folderMoveEffectSql,
   folderTooLarge,
   isFolderTooLargeError,
   isPreviewStaleError,
   previewStale,
+  requireInteractiveCommit,
   storePreviewAndSign,
   verifyConfirmToken,
   verifyEffectStmts,
@@ -293,7 +293,7 @@ export async function moveFolder(
   }
 
   // Step 2: Commit (browser session only + valid confirmToken).
-  if (!opts.interactive) throw confirmInApp();
+  requireInteractiveCommit(opts);
   const { tokenId, opHash } = await verifyConfirmToken(
     env,
     input.confirmToken,
@@ -510,7 +510,7 @@ export async function moveArtifactFolder(
   }
 
   // Step 2: Commit (browser session only + valid confirmToken).
-  if (!opts.interactive) throw confirmInApp();
+  requireInteractiveCommit(opts);
   const { tokenId, opHash } = await verifyConfirmToken(
     env,
     input.confirmToken,

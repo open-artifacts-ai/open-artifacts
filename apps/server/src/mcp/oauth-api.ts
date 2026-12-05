@@ -139,10 +139,12 @@ export const revokeGrantBounds = {
 /**
  * Revokes every OAuth grant (and its tokens) the user holds, up to
  * `revokeGrantBounds.maxPages` batches of `revokeGrantBounds.pageSize`.
- * Re-lists from the start each round, since revoked grants drop out of the
- * listing. Returns `{ complete: true }` only when no grants remain;
- * `{ complete: false }` when the batch cap was hit with a remaining cursor so
- * callers (such as `revoke_outbox` draining) retain the entry and retry.
+ * Advances via `cursor` across pages so an empty page with a non-empty cursor
+ * (e.g. disappeared/expired values omitted by the provider) never returns
+ * early or loops on the same keys. Returns `{ complete: true }` only when no
+ * cursor remains; `{ complete: false }` when `maxPages` is exhausted with a
+ * cursor still present so callers (such as `revoke_outbox` draining) retain
+ * the entry and retry.
  */
 export async function revokeAllGrants(
   env: Env,
@@ -151,13 +153,17 @@ export async function revokeAllGrants(
   // One store for every page: its cache and batched deletes keep a large
   // revocation within D1's per-invocation query limit.
   const oauth = oauthApi(env);
+  let cursor: string | undefined;
   for (let page = 0; page < revokeGrantBounds.maxPages; page++) {
-    const { items, cursor } = await oauth.listUserGrants(userId, {
+    const { items, cursor: nextCursor } = await oauth.listUserGrants(userId, {
       limit: revokeGrantBounds.pageSize,
+      ...(cursor ? { cursor } : {}),
     });
-    if (items.length === 0) return { complete: true };
-    await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
-    if (!cursor) return { complete: true };
+    if (items.length > 0) {
+      await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
+    }
+    if (!nextCursor) return { complete: true };
+    cursor = nextCursor;
   }
   return { complete: false };
 }

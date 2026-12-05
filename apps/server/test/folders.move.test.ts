@@ -842,7 +842,8 @@ describe("same-space page-into-folder move", () => {
     );
     const grantId = accessToken.split(":")[1] ?? "grant";
 
-    // Prove the issued OAuth bearer token is genuinely authenticated against /mcp.
+    // Prove the issued OAuth bearer token is genuinely authenticated against /mcp
+    // and that NO folder share/move MCP tools are listed (docs/design/share-row.md).
     const mcpCheck = await callWorker(
       new Request(MCP_URL, {
         method: "POST",
@@ -856,6 +857,19 @@ describe("same-space page-into-folder move", () => {
       ON,
     );
     expect(mcpCheck.status).toBe(200);
+    const mcpText = await mcpCheck.text();
+    const mcpJsonLine = mcpText
+      .split("\n")
+      .map((l) => (l.startsWith("data:") ? l.slice(5).trim() : l.trim()))
+      .find((l) => l.startsWith("{"));
+    const mcpPayload = JSON.parse(mcpJsonLine ?? "{}") as {
+      result?: { tools?: Array<{ name: string }> };
+    };
+    const toolNames = (mcpPayload.result?.tools ?? []).map((t) => t.name);
+    expect(toolNames.length).toBeGreaterThan(0);
+    for (const name of toolNames) {
+      expect(name).not.toMatch(/folder.*(share|move)|(share|move).*folder/i);
+    }
 
     const patHdr = {
       "content-type": "application/json",
@@ -896,6 +910,7 @@ describe("same-space page-into-folder move", () => {
     expect((await errOf(fcPat)).code).toBe("confirm_in_app");
 
     // 2. Folder move: authenticated OAuth caller preview -> succeeds, commit -> 403 confirm_in_app.
+    // Pass { interactive: true } to prove moveFolder itself enforces currentCred().
     const fPrevOAuth = (await withCred(
       { kind: "oauth_grant", id: grantId },
       () =>
@@ -904,7 +919,7 @@ describe("same-space page-into-folder move", () => {
           ownerMember,
           src.id,
           { parentId: dest.id },
-          { interactive: false },
+          { interactive: true },
         ),
     )) as AccessChangePreview;
     expect(fPrevOAuth.preview).toBe(true);
@@ -920,10 +935,28 @@ describe("same-space page-into-folder move", () => {
             parentId: dest.id,
             confirmToken: fPrevOAuth.confirmToken ?? undefined,
           },
-          { interactive: false },
+          { interactive: true },
         ),
       ),
     ).rejects.toMatchObject({ code: "confirm_in_app" });
+
+    // OAuth bearer token sent directly to REST /api/v1/folders/*/move is refused 401.
+    const restFolderMoveOAuth = await callWorker(
+      new Request(`${APP}${R.moveFolder(src.id)}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${accessToken}`,
+          cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          parentId: dest.id,
+          confirmToken: fPrevOAuth.confirmToken,
+        }),
+      }),
+      ON,
+    );
+    expect(restFolderMoveOAuth.status).toBe(401);
 
     // 3. Page move: PAT preview -> 200, PAT commit -> 403 confirm_in_app.
     const ppPat = await app.fetch(
@@ -953,6 +986,7 @@ describe("same-space page-into-folder move", () => {
     expect((await errOf(pcPat)).code).toBe("confirm_in_app");
 
     // 4. Page move: authenticated OAuth caller preview -> succeeds, commit -> 403 confirm_in_app.
+    // Pass { interactive: true } to prove moveArtifactFolder itself enforces currentCred().
     const pPrevOAuth = (await withCred(
       { kind: "oauth_grant", id: grantId },
       () =>
@@ -961,7 +995,7 @@ describe("same-space page-into-folder move", () => {
           ownerMember,
           page.id,
           { folderId: dest.id },
-          { interactive: false },
+          { interactive: true },
         ),
     )) as AccessChangePreview;
     expect(pPrevOAuth.preview).toBe(true);
@@ -977,9 +1011,27 @@ describe("same-space page-into-folder move", () => {
             folderId: dest.id,
             confirmToken: pPrevOAuth.confirmToken ?? undefined,
           },
-          { interactive: false },
+          { interactive: true },
         ),
       ),
     ).rejects.toMatchObject({ code: "confirm_in_app" });
+
+    // OAuth bearer token sent directly to REST /api/v1/artifacts/*/folder is refused 401.
+    const restPageMoveOAuth = await callWorker(
+      new Request(`${APP}${R.moveArtifactFolder(page.id)}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${accessToken}`,
+          cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          folderId: dest.id,
+          confirmToken: pPrevOAuth.confirmToken,
+        }),
+      }),
+      ON,
+    );
+    expect(restPageMoveOAuth.status).toBe(401);
   });
 });

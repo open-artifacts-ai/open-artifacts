@@ -45,7 +45,6 @@ import { guestRecipients, shareReach } from "../services/reach.js";
 import { MAX_SHARES } from "../services/shares.js";
 import {
   type ConfirmOp,
-  confirmInApp,
   countSubtreeSize,
   folderShareEffectSql,
   folderTooLarge,
@@ -53,6 +52,7 @@ import {
   isPreviewStaleError,
   isWideningShareChange,
   previewStale,
+  requireInteractiveCommit,
   runEffectParts,
   storePreviewAndSign,
   summarizeEffect,
@@ -484,6 +484,13 @@ export async function putFolderShare(
   const now = Date.now();
   const right = shareRightFrag(env, who, user.id, folder.spaceId);
   const sizeTarget = { folderId, spaceId: folder.spaceId };
+  // Recheck outside-sharing eligibility inside BOTH widening and narrowing
+  // guarded writes so an owner disabling outside sharing while a write is
+  // in-flight blocks pending outside recipients atomically.
+  const outsideOkFrag = isOutside
+    ? q`(exists (select 1 from users ou where ou.email = ${email})
+        or coalesce((select st.value from settings st where st.key = ${OUTSIDE_SHARING_KEY}), 'true') = 'true')`
+    : q`1 = 1`;
 
   if (widening) {
     // 200-row cap check before previewing or committing a new share.
@@ -535,7 +542,7 @@ export async function putFolderShare(
     }
 
     // Step 2: Commit (requires browser session + valid confirmToken).
-    if (!opts.interactive) throw confirmInApp();
+    requireInteractiveCommit(opts);
     const { tokenId, opHash } = await verifyConfirmToken(
       env,
       input.confirmToken as string,
@@ -570,14 +577,6 @@ export async function putFolderShare(
         },
       },
     );
-
-    // Recheck outside-sharing eligibility inside BOTH the guarded INSERT and
-    // guarded UPDATE so an owner disabling outside sharing while a commit is
-    // in-flight blocks pending outside recipients atomically.
-    const outsideOkFrag = isOutside
-      ? q`(exists (select 1 from users ou where ou.email = ${email})
-          or coalesce((select st.value from settings st where st.key = ${OUTSIDE_SHARING_KEY}), 'true') = 'true')`
-      : q`1 = 1`;
 
     // Abort the entire D1 batch if the guarded INSERT/UPDATE matched 0 rows
     // (rolling back token consumption and revoke_outbox capture).
@@ -726,6 +725,7 @@ export async function putFolderShare(
           from users u where u.email = ${email}
             and exists (select 1 from share_rows sr where sr.id = ${existing.id} and sr.role = ${existing.role})
             and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+            and ${outsideOkFrag}
             and ${right}`,
       ),
       prepFrag(
@@ -733,6 +733,7 @@ export async function putFolderShare(
         q`update share_rows set role = ${nextRole}
           where id = ${existing.id} and role = ${existing.role}
             and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+            and ${outsideOkFrag}
             and ${right}
           returning grantee_id as email, role, created_at as createdAt`,
       ),
@@ -759,7 +760,16 @@ export async function putFolderShare(
   );
 
   const written = updRes?.results[0];
-  if (!written) throw previewStale();
+  if (!written) {
+    if (
+      isOutside &&
+      !(await stmt(env.DB, IS_USER).bind(email).first()) &&
+      !(await outsideSharingOn(env))
+    ) {
+      throw outsideOffError();
+    }
+    throw previewStale();
+  }
   return toShare(written);
 }
 
