@@ -5069,8 +5069,7 @@ export async function recoverSettledOAuthWriter(env: Env) {
         report.owner = root.owner;
         if (root.lifetimeSettled !== true)
           report.outcome = "pending-original-lifetime";
-        else if (root.count === 0)
-          report.outcome = "pending-positive-effect";
+        else if (root.count === 0) report.outcome = "pending-positive-effect";
         else {
           const targets = writerTargets(root),
             encodedTargets = JSON.stringify(targets);
