@@ -92,6 +92,7 @@ import { type NotifyRecipient, WhoIsNotified } from "./notifyMenu";
 import { PersonCard } from "./PersonCard";
 import {
   isPersonKey,
+  isRoleKey,
   mentionsWithPeople,
   peopleIds,
   personAsAgent,
@@ -852,11 +853,14 @@ function CommentComposer({
     if (query === null || menuOff) return null;
     // A finished mention ("@OA Design ") closes the list.
     if (matchAgents(pool, query) === null) return null;
+    const agentMatches = matchAgents(pickerAgents, query) ?? [];
     const list = [
       ...candidates
         .map(personAsAgent)
         .filter((p) => !mentionedNow.includes(p.key)),
-      ...(matchAgents(pickerAgents, query) ?? []),
+      // #3933: Roles first (live / away / vacant), then sessions without a role.
+      ...agentMatches.filter((a) => isRoleKey(a.key)),
+      ...agentMatches.filter((a) => !isRoleKey(a.key)),
     ];
     if (list.length > 0) return list;
     // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.

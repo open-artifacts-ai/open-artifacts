@@ -737,6 +737,8 @@ export const ArtifactAgentSchema = z.object({
   name: z.string(),
   /** #3132: with a role as `name`, the session's own bus name, for the small print. */
   session: z.string().optional(),
+  /** #3933: for a role entry, true when the role has no holder (vacant) and false when held (even if away or omitted from a capped agent list). */
+  vacant: z.boolean().optional(),
   /** `state === "online"`; kept for readers that predate `state`. */
   online: z.boolean(),
   /** The session itself: online (live now) or away (listed on the bus, not live). Ended sessions are not listed. */
