@@ -2239,7 +2239,28 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
               .bind(close.receipt, ...args)
               .first();
           if (blocker) report.outcome = "pending";
-          else {
+          else if (record.phase === "committed") {
+            // The original admitted caller may finish its exact atomic
+            // handoff while this close drains. Preserve that committed value
+            // and its proof; do not invent a new root/redirect/nonce for it.
+            await recoverHandoffRow(e, { key: close.receipt, value }, true);
+            const marked = await e.DB.prepare(
+              `update settings set value=? where key=? and value=? and ${CLOSING_TARGETS}`,
+            )
+              .bind(
+                JSON.stringify({
+                  ...close,
+                  phase: "committed",
+                  checkpoint: value,
+                }),
+                row.key,
+                row.value,
+                ...closingArgs(close),
+              )
+              .run();
+            if (marked.meta.changes !== 1) throw unavailable();
+            report.outcome = "committed";
+          } else {
             // Positive canonical proof, never a missing grant/token/page.
             const op = record.operation;
             if (
@@ -2636,8 +2657,10 @@ const RECEIPT_CURSOR = "oauth:receipt-maintenance:cursor";
 export async function maintainAuthorizationReceipts(
   env: Env,
 ): Promise<ReceiptMaintenanceReport> {
-  // Cold envelope: cursor init/read/reset 5 + forward/wrap selection 6 +
-  // recovery body 16 + positive finish/ref release 4 + checkpoint 1 = 32.
+  // Cold envelope: cursor init/read/reset5 + forward/wrap6 + authority9 +
+  // commit4 + positive readback3 + finish/ref4 + checkpoint1 =32. The
+  // unknown-label1 branch excludes finish/ref4, so is smaller. Every batch
+  // member is charged; the owned commit proof does not raise this ceiling.
   // This is reserved in full before any processing/checkpoint side effect.
   const unit = await maintenanceUnit(env, 32, async (e) => {
     const initial = JSON.stringify({ v: 1, after: "" });

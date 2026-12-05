@@ -152,7 +152,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(40);
+  expect(budget.census.statements).toBe(41);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
@@ -319,6 +319,48 @@ it("closes real admissions and recovers an owned positive handoff without replay
   ).toBe(
     JSON.stringify({ v: 1, owner: record.owner, committed: committed.value }),
   );
+});
+
+it("preserves a handoff the original caller committed while the close was draining", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const issued = await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginAuthorizationRecoveryClose(receipt),
+  );
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  const before = await env.DB.prepare(
+    "select value from settings where key like 'oauth:receipt:%'",
+  ).first<string>("value");
+  const budget = maintenanceBudget(f.e.DB, 47);
+  const done = await withMaintenanceBudget(budget, () =>
+    advanceAuthorizationRecoveryClose(f.e),
+  );
+  expect(done.admitted && done.value.outcome).toBe("committed");
+  expect(budget.census.statements).toBeLessThanOrEqual(47);
+  expect(budget.held).toBe(0);
+  expect(
+    await env.DB.prepare(
+      "select value from settings where key like 'oauth:receipt:%'",
+    ).first("value"),
+  ).toBe(before);
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from audit_events where target_id=?",
+    )
+      .bind(issued.grantId)
+      .first("n"),
+  ).toBe(1);
 });
 
 it("keeps a genuinely writing owner pending instead of guessing drain from metadata-only preparation", async () => {
@@ -500,7 +542,7 @@ it("charges cached marker and provider statements to the admitted effect reserva
     });
     await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   });
-  expect(budget.census.statements).toBe(40);
+  expect(budget.census.statements).toBe(41);
   expect(admitted).toContainEqual({ size: 22, submitted: 25 });
   expect(budget.census.rejected).toBe(0);
   expect(budget.census.deferred).toBe(0);
@@ -1366,7 +1408,7 @@ it("meters a fixed positive recovery and its own terminal collection without los
     checkpointed: true,
     complete: false,
   });
-  expect(budget.census.statements).toBe(11);
+  expect(budget.census.statements).toBe(12);
   expect(budget.held).toBe(0);
   expect(
     await withMaintenanceBudget(budget, () =>
@@ -1376,7 +1418,7 @@ it("meters a fixed positive recovery and its own terminal collection without los
     outcome: "effect-collected",
     checkpointed: true,
   });
-  expect(budget.census.statements).toBe(20);
+  expect(budget.census.statements).toBe(21);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
   const final = maintenanceBudget(f.e.DB);
