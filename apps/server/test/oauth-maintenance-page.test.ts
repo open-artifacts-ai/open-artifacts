@@ -44,13 +44,15 @@ it("selects one canonical global client page with metadata legacy and filtered c
       ],
       list_complete: true,
     });
-  const get = vi.fn(async (key: string, options?: { type: string } | string) => {
-    if (key !== legacy) return null;
-    const value = { id: b, userId: other, clientId: client };
-    return typeof options === "object" && options.type === "json"
-      ? value
-      : JSON.stringify(value);
-  });
+  const get = vi.fn(
+    async (key: string, options?: { type: string } | string) => {
+      if (key !== legacy) return null;
+      const value = { id: b, userId: other, clientId: client };
+      return typeof options === "object" && options.type === "json"
+        ? value
+        : JSON.stringify(value);
+    },
+  );
   const e = {
     ...env,
     OAUTH_STORE: "kv",
