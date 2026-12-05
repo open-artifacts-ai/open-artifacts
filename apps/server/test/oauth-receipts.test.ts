@@ -138,6 +138,34 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   });
 });
 
+it("charges cached marker and provider statements to the admitted effect reservation", async () => {
+  const f = await consent();
+  // The normal prefix is15 statements and the new-grant unit reserves22.
+  // A cached statement still bound to the unreserved DB would fail at this
+  // exact edge; the private descriptor routes execution to the held unit.
+  const budget = maintenanceBudget(f.e.DB, 37);
+  const e = withRetries({ ...f.e, DB: budget.DB });
+  await withMaintenanceBudget(budget, async () => {
+    const receipt = await beginAuthorizationReceipt(e, f.user, f.approved);
+    await completeAuthorizationWithReceipt(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    });
+    await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  });
+  expect(budget.census.statements).toBe(28);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.census.deferred).toBe(0);
+  expect(budget.held).toBe(0);
+});
+
 it("cancels an exact admitted owner before it can enter the provider", async () => {
   const f = await consent();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
