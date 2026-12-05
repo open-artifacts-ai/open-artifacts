@@ -42,6 +42,7 @@ import {
   unmatchedMentions,
   unmatchedMessage,
 } from "../src/viewer/comments/asks";
+import { clockTime } from "../src/viewer/versionDate";
 import { installClock, settle } from "./clock";
 import {
   calls,
@@ -1773,18 +1774,59 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).getByText("2 options not picked")).toBeInTheDocument();
   });
 
+  it("#3797: behind comments.ask_cards_v2, team ask decided in own words with zero weigh-ins lists options above the green box", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [me, maya],
+          decider: me,
+          role: "decide",
+          closed: false,
+          picks: [],
+          answer: {
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+            ownWords: { text: "Keep it simple." },
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const ownBox = await waitFor(() => {
+      const el = c.querySelector("[data-own-decided]");
+      if (!el) throw new Error("missing own-decided box");
+      return el as HTMLElement;
+    });
+    expect(c.querySelector("[data-unpicked]")).toBeNull();
+    expect(within(c).queryByText("2 options not picked")).toBeNull();
+    const firstOpt = c.querySelector("[data-option]");
+    expect(firstOpt).not.toBeNull();
+    expect(
+      (firstOpt as HTMLElement).compareDocumentPosition(ownBox) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  const answerAt = "2026-11-05T14:02:00Z";
+  const deliveryAt = "2026-11-05T14:09:05Z";
+  const decidedClock = clockTime(answerAt);
   for (const [label, author, answerDelivery, expected] of [
     [
       "agent asker, answerDelivery absent -> Decided HH:MM. alone",
       { kind: "agent", id: "a-maya", name: "Maya's Claude", me: false },
       undefined,
-      /^Decided \d{2}:\d{2}\.$/,
+      `Decided ${decidedClock}.`,
     ],
     [
-      "teammate's agent asker, answerDelivery delivered -> appends agent name",
+      "teammate's agent asker, answerDelivery delivered -> appends agent name and uses answer.at",
       { kind: "agent", id: "a-maya", name: "Maya's Claude", me: false },
-      { state: "delivered" as const, at: "2026-11-05T14:02:05Z" },
-      /^Decided \d{2}:\d{2}\. Maya's Claude was told\.$/,
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Maya's Claude was told.`,
     ],
     [
       "viewer's own agent asker, answerDelivery delivered -> reuses ownAgentLabel",
@@ -1795,14 +1837,26 @@ describe("#2381 deciders on the card", () => {
         product: "Codex",
         me: true,
       },
-      { state: "delivered" as const, at: "2026-11-05T14:02:05Z" },
-      /^Decided \d{2}:\d{2}\. Your Codex was told\.$/,
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Your Codex was told.`,
+    ],
+    [
+      "viewer's own unnamed agent asker, answerDelivery delivered -> Your agent was told.",
+      { kind: "agent", id: "a-me-anon", name: "", me: true },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Your agent was told.`,
+    ],
+    [
+      "teammate's unnamed agent asker, answerDelivery delivered -> omits empty agent name",
+      { kind: "agent", id: "a-anon", name: "  ", me: false },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}.`,
     ],
     [
       "person asker (no agent) -> Decided HH:MM. alone even if answerDelivery is present",
       { kind: "user", id: "u-maya", name: "Maya", me: false },
-      { state: "delivered" as const, at: "2026-11-05T14:02:05Z" },
-      /^Decided \d{2}:\d{2}\.$/,
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}.`,
     ],
   ] as const) {
     it(`#3797: behind comments.ask_cards_v2, footer (${label})`, async () => {
@@ -1819,7 +1873,7 @@ describe("#2381 deciders on the card", () => {
             answer: {
               optionId: "b",
               by: maya,
-              at: "2026-11-05T14:02:00Z",
+              at: answerAt,
               typed: true,
               yes: false,
             },
@@ -1835,7 +1889,8 @@ describe("#2381 deciders on the card", () => {
         if (!el) throw new Error("missing decided footer");
         return el as HTMLElement;
       });
-      expect(foot.textContent).toMatch(expected);
+      expect(foot.textContent).toBe(expected);
+      expect(foot.textContent).not.toContain(clockTime(deliveryAt));
     });
   }
 

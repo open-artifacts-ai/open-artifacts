@@ -1670,12 +1670,16 @@ export function AskBlock({
   const inFoot = decidedCard && !!ask.decider && !risky;
   // A team ask keeps its options, weigh-ins inside, above the green box (the mock's Try it); a personal ask folds them.
   const teamOwn =
-    askCardsV2 && ownDecided && views.some((p) => optionIdOf(p) !== ownId);
+    askCardsV2 &&
+    ownDecided &&
+    !risky &&
+    (ask.to.filter((p) => p.kind !== "agent").length > 1 ||
+      (!!decider && people > 0));
   const askerAgentName =
     c.author.kind === "agent"
       ? c.author.me
         ? `Your ${ownAgentLabel(c.author)}`
-        : c.author.name.trim()
+        : (c.author.name ?? "").trim()
       : "";
   const ownBox =
     ownDecided && ask.answer ? (
