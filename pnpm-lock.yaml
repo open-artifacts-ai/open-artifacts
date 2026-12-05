@@ -347,6 +347,9 @@ importers:
       '@oa/dashboard':
         specifier: workspace:*
         version: link:../dashboard
+      '@oa/demo-ops':
+        specifier: workspace:*
+        version: link:../demo-ops
       '@oa/directory-broker':
         specifier: workspace:*
         version: link:../directory-broker

@@ -1214,6 +1214,74 @@ describe("leaving d1 is refused", () => {
     resetOAuthStoreMarkers();
     expect((await robots(inMode("kv"))).status).toBe(200);
   });
+
+  it("starting a mode transition invalidates the cached mode before syncMarkers settles", async () => {
+    let markerReads = 0;
+    let notifyD1Started!: () => void;
+    const d1Started = new Promise<void>((r) => {
+      notifyD1Started = r;
+    });
+    let releaseD1!: () => void;
+    const d1Gate = new Promise<void>((r) => {
+      releaseD1 = r;
+    });
+
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => {
+            const prepared = t.prepare(sql);
+            if (!/^select key, value from settings/.test(sql)) return prepared;
+            return new Proxy(prepared, {
+              get(st, sp) {
+                if (sp === "bind")
+                  return (...args: unknown[]) => {
+                    const bound = st.bind(...args);
+                    return new Proxy(bound, {
+                      get(bt, bp) {
+                        if (bp === "all")
+                          return async () => {
+                            const readIndex = ++markerReads;
+                            if (readIndex === 2) {
+                              notifyD1Started();
+                              await d1Gate;
+                            }
+                            return bt.all();
+                          };
+                        const v = Reflect.get(bt, bp);
+                        return typeof v === "function" ? v.bind(bt) : v;
+                      },
+                    });
+                  };
+                const v = Reflect.get(st, sp);
+                return typeof v === "function" ? v.bind(st) : v;
+              },
+            });
+          };
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. Prime and confirm the `dual` cache hit.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(1);
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(1);
+
+    // 2. Start transitioning to `d1` and hold it unsettled mid-flight.
+    const d1Transition = syncStoreMarkers(inMode("d1", { DB: db }));
+    await d1Started;
+    expect(markerReads).toBe(2);
+
+    // 3. An overlapping `dual` caller must re-read D1 markers, not reuse stale cache.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(3);
+
+    // 4. Let the `d1` transition complete cleanly.
+    releaseD1();
+    await d1Transition;
+  });
 });
 
 describe("d1 needs a completed copy only while OAUTH_KV is bound", () => {

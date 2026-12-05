@@ -239,7 +239,11 @@ export async function vapidHeader(
   if (cached && now >= cached.created && now - cached.created < VAPID_REUSE_MS)
     return cached.value;
   const value = await signVapidHeader(key, publicKey, audience, subject, now);
-  if (!cache.has(cacheKey) && cache.size >= MAX_VAPID_AUDIENCES) {
+  const existing = cache.get(cacheKey);
+  if (existing && existing.created >= now) {
+    return existing.created === now ? existing.value : value;
+  }
+  if (!existing && cache.size >= MAX_VAPID_AUDIENCES) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
   }

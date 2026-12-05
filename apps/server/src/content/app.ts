@@ -88,7 +88,7 @@ async function readManifest(
 ): Promise<Record<string, ViteEntry> | null> {
   const r = await env.ASSETS.fetch(new Request(new URL(path, ASSET_ORIGIN)));
   if (!r.ok) {
-    await r.body?.cancel();
+    await r.body?.cancel().catch(() => {});
     if (r.status === 404) return null;
     throw new Error(`ASSETS ${path}: ${r.status}`);
   }
@@ -374,10 +374,16 @@ async function serveFile(
   else if (image) headers.set("Content-Disposition", "inline");
   if (image) headers.set("Content-Security-Policy", IMAGE_CSP);
   if (html) {
-    const { runtimeTag } = await loadOa(c.env);
     // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
+    let runtimeTag: string | null;
+    try {
+      ({ runtimeTag } = await loadOa(c.env));
+    } catch (err) {
+      await obj.body?.cancel().catch(() => {});
+      throw err;
+    }
     return injectRuntime(new Response(obj.body, { headers }), runtimeTag);
   }
   headers.set("Accept-Ranges", "bytes");

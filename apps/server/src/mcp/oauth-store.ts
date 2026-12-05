@@ -931,6 +931,7 @@ async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   const rollback = rollbackOn(env);
   const c = synced.get(env.DB);
   if (c && c.mode === mode && c.rollback === rollback) return;
+  if (c) synced.delete(env.DB);
   await syncMarkers(env, mode, rollback);
   synced.set(env.DB, { mode, rollback });
 }
