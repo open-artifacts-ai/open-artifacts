@@ -7,6 +7,7 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { withRetries } from "../src/db/retry.js";
+import type { Env } from "../src/env.js";
 import { oauthProvider } from "../src/mcp/oauth.js";
 import { oauthApi, providerOptions } from "../src/mcp/oauth-api.js";
 import {
@@ -23,6 +24,7 @@ import {
   checkAuthorizationAccess,
   checkOAuthWriterAccess,
   claimAuthorizationProducer,
+  collectTerminalOAuthWriter,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
   finishAuthorizationHandoff,
@@ -73,6 +75,23 @@ async function jsonDigest(value: unknown) {
   ]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+async function writerGC(e: Env) {
+  const budget = maintenanceBudget(e.DB, 32);
+  const result = await withMaintenanceBudget(budget, () =>
+    collectTerminalOAuthWriter(e),
+  );
+  expect(result.admitted).toBe(true);
+  if (!result.admitted) throw new Error("ordinary writer GC admission refused");
+  expect(result.value.error).toBeUndefined();
+  expect(result.value.complete).toBe(false);
+  expect(result.value.checkpointed).toBe(true);
+  expect(result.value.census).toEqual(budget.census);
+  expect(budget.census.statements).toBeLessThanOrEqual(32);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  return result.value;
 }
 
 beforeEach(async () => {
@@ -725,6 +744,36 @@ it("recovers a settled DCR handoff from its exact positive effect without remint
         .first<string>("value")) as string,
     ),
   ).toMatchObject({ phase: "open", generation: initial.clientGeneration });
+  expect((await writerGC(f.e)).outcome).toBe("effect-collected");
+  const afterChild = JSON.parse((await read()) as string);
+  expect(afterChild).toMatchObject({
+    phase: "interrupted",
+    count: 1,
+    gc: { v: 1, removed: 1 },
+  });
+  expect(
+    await env.DB.prepare("select 1 from settings where key=?")
+      .bind(`oauth:writer-proof:${initial.owner}:registered`)
+      .first(),
+  ).not.toBeNull();
+  expect((await writerGC(f.e)).outcome).toBe("root-collected");
+  expect(await read()).toBeNull();
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:writer-proof:${initial.owner}:registered`)
+      .first(),
+  ).toBeNull();
+  expect(await oauthApi(f.e).lookupClient(client.client_id)).toEqual(stored);
+  const empty = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 32), () =>
+    runAuthorizationMaintenanceStage(f.e, "writer-gc"),
+  );
+  expect(empty).toMatchObject({
+    stage: "writer-gc",
+    admitted: true,
+    complete: false,
+    localEmpty: true,
+    progress: { outcome: "empty" },
+  });
 });
 
 it("keeps DCR owned through original daily tracking and postresponse tasks", async () => {
@@ -754,6 +803,14 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
     .bind(client.client_id)
     .first<string>("value");
   expect(JSON.parse(root as string).phase).toBe("writing");
+  expect((await writerGC(f.e)).outcome).toBe("empty");
+  expect(
+    await env.DB.prepare(
+      "select value from settings where key like 'oauth:writer:%' and json_extract(value,'$.clientId')=?",
+    )
+      .bind(client.client_id)
+      .first<string>("value"),
+  ).toBe(root);
   await trackRegisteredClient(e, response);
   const count = await env.DB.prepare(
     "select n from counters where key='oauth_register'",
@@ -790,6 +847,7 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
       .first<string>("value")) as string,
   );
   expect(before.producerKind).toBe("writer");
+  expect((await writerGC(f.e)).outcome).toBe("retained");
   const budget = maintenanceBudget(f.e.DB, 47);
   const drained = await withMaintenanceBudget(budget, () =>
     advanceUngrantedClientRetirement(f.e),
@@ -798,6 +856,7 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
   expect(budget.census.statements).toBeLessThanOrEqual(47);
   expect(budget.held).toBe(0);
   console.info("sdk_writer_retirement_census", JSON.stringify(budget.census));
+  expect((await writerGC(f.e)).outcome).toBe("retained");
   await markClientGranted(f.e, client.client_id);
   const cancelled = await withMaintenanceBudget(
     maintenanceBudget(f.e.DB, 47),
@@ -812,6 +871,10 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
   expect(after.phase).toBe("open");
   expect(after.generation).toBe(before.generation);
   expect(after.producer).toBeUndefined();
+  expect((await writerGC(f.e)).outcome).toBe("reference-collected");
+  expect((await writerGC(f.e)).outcome).toBe("effect-collected");
+  expect((await writerGC(f.e)).outcome).toBe("root-collected");
+  expect(await oauthApi(f.e).lookupClient(client.client_id)).not.toBeNull();
 });
 
 it("retries the exact nonproducing SDK ticket without blocking later legitimate updates", async () => {
