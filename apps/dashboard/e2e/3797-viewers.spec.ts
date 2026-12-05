@@ -353,7 +353,7 @@ test.describe("decided card per viewer", () => {
     await expect(c.locator("[data-option]:not([disabled])")).toHaveCount(0);
     const openAsk = page
       .locator("[data-comment]")
-      .filter({ hasText: "Which pricing table goes on the landing page?" })
+      .filter({ hasText: "Which logo goes on the docs?" })
       .first();
     await openAsk.waitFor();
     await expect(openAsk.locator("[data-option]").first()).toBeVisible();
