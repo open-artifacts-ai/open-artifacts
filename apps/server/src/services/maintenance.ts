@@ -74,6 +74,7 @@ export async function runMaintenance(
   request: MaintenanceRequest,
 ): Promise<MaintenanceReport> {
   validateMaintenance(request);
+  request = Object.freeze({ ...request });
   const budget = maintenanceBudget(raw.DB);
   let r2Failures = 0;
   let emailFailures = 0;

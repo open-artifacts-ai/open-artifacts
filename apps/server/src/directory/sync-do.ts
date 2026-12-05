@@ -56,10 +56,11 @@ export class DirectorySync extends DurableObject<Env> {
 
   /** Separate fixed maintenance calls, serialized without request authority. */
   maintenance(request: MaintenanceRequest) {
-    validateMaintenance(request);
+    const fixed = Object.freeze({ ...request });
+    validateMaintenance(fixed);
     const task = this.maintenanceTail.then(() =>
       withoutCred(() =>
-        withoutBrokerProps(() => runMaintenance(this.maintenanceEnv, request)),
+        withoutBrokerProps(() => runMaintenance(this.maintenanceEnv, fixed)),
       ),
     );
     // Keep the queue healthy, but return this job's actual result/rejection.
