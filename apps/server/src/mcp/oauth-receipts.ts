@@ -7458,3 +7458,348 @@ export async function collectTerminalClientRetirement(env: Env) {
     return report;
   });
 }
+
+/** Fixed post-cutoff callers only. Active identity reset has separate authority. */
+type UserGrantRetirementPurpose =
+  | "status"
+  | "role-guest"
+  | "erase"
+  | "guest-lapse"
+  | "directory"
+  | "outbox";
+type UserGrantCutoff = {
+  id: string;
+  epoch: number;
+  status: string;
+  changed: number | null;
+  role: string;
+  erased: number | null;
+  guestLapsed: number;
+};
+type UserGrantRetirementRoot = {
+  v: 1;
+  kind: "user-grants";
+  purpose: UserGrantRetirementPurpose;
+  owner: string;
+  userId: string;
+  generation: string;
+  authority: string;
+  cutoff: UserGrantCutoff;
+  cutoffDigest: string;
+  phase: "closing";
+  incomingProducer: null | { family: "writer" | "receipt"; owner: string };
+  parentHandoff: { state: "pending" };
+};
+const userRetirementKey = (owner: string) => `oauth:user-retirement:${owner}`;
+const USER_GRANT_CUTOFF = `select id,session_epoch as epoch,status,status_changed_at as changed,
+  role,erased_at as erased,guest_lapsed as guestLapsed from users where id=?`;
+function validUserGrantCutoff(
+  value: UserGrantCutoff,
+  purpose: UserGrantRetirementPurpose,
+): boolean {
+  if (
+    !value ||
+    Object.keys(value).sort().join(",") !==
+      "changed,epoch,erased,guestLapsed,id,role,status" ||
+    !canonicalId(value.id) ||
+    !Number.isSafeInteger(value.epoch) ||
+    value.epoch < 0 ||
+    !["active", "suspended", "removed"].includes(value.status) ||
+    !["guest", "member", "admin", "owner"].includes(value.role) ||
+    ![value.changed, value.erased].every(
+      (n) => n === null || (Number.isSafeInteger(n) && n >= 0),
+    ) ||
+    ![0, 1].includes(value.guestLapsed)
+  )
+    return false;
+  switch (purpose) {
+    case "status":
+    case "directory":
+      return value.status !== "active" && value.changed !== null;
+    case "role-guest":
+      return value.role === "guest";
+    case "erase":
+      return value.erased !== null;
+    case "guest-lapse":
+    case "outbox":
+      return (
+        value.role === "guest" &&
+        value.status === "removed" &&
+        value.guestLapsed === 1 &&
+        value.changed !== null
+      );
+  }
+}
+const userRetirementReference = (r: UserGrantRetirementRoot) => {
+  const p = r.incomingProducer;
+  return p === null
+    ? null
+    : {
+        key: `oauth:${p.family === "writer" ? "writer" : "receipt"}-ref:${p.owner}:user-retirement:${r.owner}`,
+        value: JSON.stringify({
+          v: 1,
+          kind: "user-retirement",
+          owner: p.owner,
+          retirement: r.owner,
+          userId: r.userId,
+          generation: r.generation,
+        }),
+      };
+};
+
+/**
+ * Inactive integration seam for real post-cutoff callers. Derives the entire
+ * authority from current canonical D1 fields: no actor/system/canConnect flag,
+ * supplied epoch, SQL, callback or client n0 eligibility. It only closes one
+ * user admission target and captures its exact incoming producer atomically.
+ * It does not certify drainage, deletion, reopening, parent ACK or HTTP success.
+ */
+export async function beginCutoffUserGrantRetirement(
+  env: Env,
+  input: { userId: string; purpose: UserGrantRetirementPurpose },
+) {
+  assertRawAuthorizationBindings(env);
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !== "purpose,userId" ||
+    !canonicalId(input.userId) ||
+    ![
+      "status",
+      "role-guest",
+      "erase",
+      "guest-lapse",
+      "directory",
+      "outbox",
+    ].includes(input.purpose)
+  )
+    throw unavailable();
+  const fixed = Object.freeze({ ...input });
+  if (!maintenanceCensus()) throw unavailable();
+  // Cold authority9 + canonical cutoff3 + control init1/read3 + root3 +
+  // fresh authority3 + three atomic members3 + positive readback3 =28.
+  // Reserve the readback/error suffix before closing admission or writing refs.
+  return maintenanceUnit(env, 29, async (reserved) => {
+    const before = maintenanceCensus(),
+      e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const report: {
+      outcome: "not-eligible" | "pending" | "closed" | "unknown";
+      complete: false;
+      owner?: string;
+      error?: unknown;
+      errors?: unknown[];
+      operationFailed: boolean;
+      census?: MaintenanceCensus;
+    } = { outcome: "not-eligible", complete: false, operationFailed: false };
+    const finish = () => {
+      const current = maintenanceCensus();
+      if (before && current) {
+        report.census = { ...current };
+        for (const key of Object.keys(current) as (keyof MaintenanceCensus)[])
+          report.census[key] -= before[key];
+      }
+      return report;
+    };
+    const cutoff = await e.DB.prepare(USER_GRANT_CUTOFF)
+      .bind(fixed.userId)
+      .first<UserGrantCutoff>();
+    if (!cutoff || !validUserGrantCutoff(cutoff, fixed.purpose))
+      return finish();
+    const ckey = controlKey("user", cutoff.id);
+    await e.DB.prepare(INIT_CONTROL)
+      .bind(ckey, JSON.stringify({ v: 1, generation: newId(), phase: "open" }))
+      .run();
+    const controlValue = await e.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(ckey)
+      .first<string>("value");
+    if (controlValue === null) throw unavailable();
+    const c = JSON.parse(controlValue);
+    if (
+      c.v !== 1 ||
+      !canonicalId(c.generation) ||
+      !["open", "closing", "retired"].includes(c.phase) ||
+      (c.producer !== undefined && !canonicalId(c.producer)) ||
+      (c.producerKind !== undefined &&
+        (c.producer === undefined || c.producerKind !== "writer")) ||
+      (c.phase === "open" &&
+        (c.closer !== undefined || c.closingPurpose !== undefined)) ||
+      (c.phase === "closing" &&
+        (!canonicalId(c.closer) ||
+          ![
+            "replacement",
+            "retirement",
+            "sdk-recovery",
+            "user-retirement",
+          ].includes(c.closingPurpose))) ||
+      (c.phase === "retired" &&
+        (c.legacyAllowed !== false || c.producer !== undefined))
+    )
+      throw unavailable();
+    const cutoffDigest = await digestText(JSON.stringify(cutoff));
+    // Stable nonsecret identity makes a lost admission response discoverable
+    // by a fresh canonical retry; a process-local random owner is not a receipt.
+    const owner = await digestText(
+      JSON.stringify([
+        "oa.user-grants.cutoff.v1",
+        authority,
+        c.generation,
+        fixed.purpose,
+        cutoffDigest,
+      ]),
+    );
+    report.owner = owner;
+    report.outcome = "pending";
+    const key = userRetirementKey(owner);
+    const existing = await e.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(key)
+      .first<string>("value");
+    if (existing !== null) {
+      // Exact retries cannot adopt a different shape/purpose/generation,
+      // fabricate none from a later empty control or reopen a closed target.
+      const prior = JSON.parse(existing) as UserGrantRetirementRoot;
+      if (
+        Object.keys(prior).sort().join(",") !==
+          "authority,cutoff,cutoffDigest,generation,incomingProducer,kind,owner,parentHandoff,phase,purpose,userId,v" ||
+        prior.v !== 1 ||
+        prior.kind !== "user-grants" ||
+        prior.purpose !== fixed.purpose ||
+        prior.owner !== owner ||
+        prior.userId !== cutoff.id ||
+        prior.generation !== c.generation ||
+        prior.authority !== authority ||
+        prior.cutoffDigest !== cutoffDigest ||
+        JSON.stringify(prior.cutoff) !== JSON.stringify(cutoff) ||
+        prior.phase !== "closing" ||
+        JSON.stringify(prior.parentHandoff) !== '{"state":"pending"}' ||
+        (prior.incomingProducer !== null &&
+          (!prior.incomingProducer ||
+            Object.keys(prior.incomingProducer).sort().join(",") !==
+              "family,owner" ||
+            !["writer", "receipt"].includes(prior.incomingProducer.family) ||
+            !canonicalId(prior.incomingProducer.owner)))
+      )
+        throw unavailable();
+      // Pending always, including an earlier positive close. Subsequent fixed
+      // steps must prove writer/branch drainage; this read is never an ACK.
+      return finish();
+    }
+    if (c.phase !== "open") return finish();
+    const root: UserGrantRetirementRoot = {
+      v: 1,
+      kind: "user-grants",
+      purpose: fixed.purpose,
+      owner,
+      userId: cutoff.id,
+      generation: c.generation,
+      authority,
+      cutoff,
+      cutoffDigest,
+      phase: "closing",
+      incomingProducer:
+        c.producer === undefined
+          ? null
+          : {
+              family: c.producerKind === "writer" ? "writer" : "receipt",
+              owner: c.producer,
+            },
+      parentHandoff: { state: "pending" },
+    };
+    const value = JSON.stringify(root),
+      ref = userRetirementReference(root),
+      closed = JSON.stringify({
+        ...c,
+        phase: "closing",
+        closingPurpose: "user-retirement",
+        closer: owner,
+      });
+    if ((await oauthStoreAuthority(e)).authority !== authority)
+      throw unavailable();
+    // The current canonical cutoff is compared again inside the closing
+    // transaction. A restored user/changed epoch cannot lend stale authority.
+    const unchanged = `exists(select 1 from users where id=? and session_epoch=? and status=?
+      and status_changed_at is ? and role=? and erased_at is ? and guest_lapsed=?)`;
+    let batchFailed = false;
+    try {
+      const result = await e.DB.batch([
+        e.DB.prepare(
+          `insert into settings(key,value) select ?,? where ${unchanged} and exists(select 1 from settings where key=? and value=?)`,
+        ).bind(
+          key,
+          value,
+          cutoff.id,
+          cutoff.epoch,
+          cutoff.status,
+          cutoff.changed,
+          cutoff.role,
+          cutoff.erased,
+          cutoff.guestLapsed,
+          ckey,
+          controlValue,
+        ),
+        e.DB.prepare(
+          "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+        ).bind(closed, ckey, controlValue, key, value),
+        e.DB.prepare(
+          "insert into settings(key,value) select ?,? where changes()=1 and ? is not null and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+        ).bind(
+          ref?.key ?? null,
+          ref?.value ?? null,
+          ref?.key ?? null,
+          key,
+          value,
+          ckey,
+          closed,
+        ),
+      ]);
+      const expected = [1, 1, ref === null ? 0 : 1];
+      if (
+        !result.every((row, index) => row.meta.changes === expected[index]) &&
+        !result.every((row) => row.meta.changes === 0)
+      )
+        throw unavailable();
+    } catch (error) {
+      batchFailed = true;
+      report.operationFailed = true;
+      report.errors = [error];
+      report.error = error;
+      report.outcome = "unknown";
+    }
+    try {
+      const proof = await e.DB.prepare(`select
+        (select value from settings where key=?) root,
+        (select value from settings where key=?) control,
+        (select value from settings where key=?) reference`)
+        .bind(key, ckey, ref?.key ?? null)
+        .first<{
+          root: string | null;
+          control: string | null;
+          reference: string | null;
+        }>();
+      if (!batchFailed)
+        report.outcome =
+          proof?.root === value &&
+          proof.control === closed &&
+          proof.reference === (ref?.value ?? null)
+            ? "closed"
+            : "pending";
+    } catch (error) {
+      report.outcome = "unknown";
+      report.operationFailed = true;
+      report.errors = [...(report.errors ?? []), error];
+      report.error =
+        report.errors.length === 1
+          ? error
+          : new AggregateError(
+              report.errors,
+              "user_retirement_admission_and_readback_failed",
+            );
+    }
+    // Negative/failed readback never cancels a potentially committed root,
+    // drops a reference or releases the admission fence. No timestamp expiry.
+    return finish();
+  });
+}

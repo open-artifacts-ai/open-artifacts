@@ -19,6 +19,7 @@ import {
   advanceUngrantedClientRetirement,
   beginAuthorizationReceipt,
   beginAuthorizationRecoveryClose,
+  beginCutoffUserGrantRetirement,
   beginPreparedAuthorizationClose,
   beginUngrantedClientRetirement,
   cancelAdmittedAuthorizationReceipt,
@@ -62,6 +63,7 @@ import {
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
+import { setUserStatus } from "../src/services/members.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
@@ -141,7 +143,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%'",
   ).run();
   // The eligibility selector also owns this disposable file's client counters.
   // Clearing protocol controls alone leaves prior scenarios' expired n=0
@@ -430,6 +432,293 @@ it("seals global client membership before bounded token grant and client retirem
   ).not.toBeNull();
   console.info("client_retirement_stage_census", counts);
   await context.annotate(JSON.stringify(counts), "physical-sql-census");
+});
+
+it("collects only a cancelled partial selector snapshot without deleting unvisited grants", async () => {
+  const f = await consent(),
+    other = await consent();
+  const grants: { userId: string; grantId: string }[] = [];
+  for (let n = 0; n < 3; n++) {
+    const a = await oauthApi(f.e).completeAuthorization({
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      props: { userId: f.user.id },
+      metadata: {},
+      revokeExistingGrants: false,
+    });
+    grants.push({
+      userId: f.user.id,
+      grantId: (new URL(a.redirectTo).searchParams.get("code") as string).split(
+        ":",
+      )[1],
+    });
+  }
+  const foreign = await oauthApi(other.e).completeAuthorization({
+    request: other.approved.request,
+    userId: other.user.id,
+    scope: other.approved.request.scope,
+    props: { userId: other.user.id },
+    metadata: {},
+    revokeExistingGrants: false,
+  });
+  const foreignId = (
+    new URL(foreign.redirectTo).searchParams.get("code") as string
+  ).split(":")[1];
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01')",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const stage = async (fn: () => Promise<unknown>) =>
+    withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), fn);
+  expect(await stage(() => beginUngrantedClientRetirement(f.e))).toMatchObject({
+    admitted: true,
+    value: { outcome: "closed" },
+  });
+  expect(
+    await stage(() => advanceUngrantedClientRetirement(f.e)),
+  ).toMatchObject({ admitted: true, value: { outcome: "ready" } });
+  expect(await stage(() => advanceClientRetirementEffects(f.e))).toMatchObject({
+    admitted: true,
+    value: { outcome: "manifest-initialized" },
+  });
+  expect(await stage(() => advanceClientRetirementEffects(f.e))).toMatchObject({
+    admitted: true,
+    value: { outcome: "manifest-page", checkpointed: true },
+  });
+  const h = JSON.parse(
+    (await env.DB.prepare(
+      "select value from settings where key like 'oauth:retire-manifest:%:header'",
+    ).first<string>("value")) as string,
+  );
+  expect(h.phase).toBe("building");
+  expect(h.pages).toBe(1);
+  expect(h.cursor).not.toBeNull();
+  expect(h.count).toBeGreaterThan(0);
+  expect(h.count).toBeLessThan(3);
+  expect(h.effects).toBe(0);
+  const membersBefore = await env.DB.prepare(
+    "select key from settings where key like ?",
+  )
+    .bind(`oauth:retire-manifest:${h.owner}:member:%`)
+    .all();
+  expect(membersBefore.results).toHaveLength(h.count);
+  expect(
+    await env.DB.prepare("select key from settings where key=?")
+      .bind(`oauth:retire-proof:${h.owner}:seal`)
+      .first(),
+  ).toBeNull();
+  await markClientGranted(f.e, f.client.clientId);
+  expect(await stage(() => advanceClientRetirementEffects(f.e))).toMatchObject({
+    admitted: true,
+    value: { outcome: "cancelled", targetComplete: true },
+  });
+  expect((await retirementHandoff(f.e)).outcome).toBe("handoff-released");
+  expect((await parentGC(f.e)).outcome).toBe("collection-checkpointed");
+  const rootKey = `oauth:retirement:${h.owner}`;
+  const snapshot = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(rootKey)
+      .first<string>("value")) as string,
+  ).collection;
+  expect(snapshot).toMatchObject({
+    terminal: "cancelled",
+    count: h.count,
+    remaining: h.count,
+    digest: h.digest,
+    pages: 1,
+    effects: 0,
+    effectsRemaining: 0,
+    sealRemoved: true,
+    manifestRemoved: false,
+  });
+  expect(Object.hasOwn(snapshot, "selectorComplete")).toBe(false);
+  for (let n = 0; n < h.count; n++)
+    expect((await parentGC(f.e)).outcome).toBe("member-collected");
+  expect((await parentGC(f.e)).outcome).toBe("manifest-collected");
+  expect((await parentGC(f.e)).outcome).toBe("root-collected");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(rootKey)
+      .first(),
+  ).toBeNull();
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+  expect(
+    await oauthApi(other.e).lookupClient(other.client.clientId),
+  ).not.toBeNull();
+  for (const g of [...grants, { userId: other.user.id, grantId: foreignId }])
+    expect(
+      await oauthEnv(f.e).OAUTH_KV.get(`grant:${g.userId}:${g.grantId}`),
+    ).not.toBeNull();
+});
+
+async function cutoffAdmission(
+  e: Env,
+  userId: string,
+  purpose:
+    | "status"
+    | "role-guest"
+    | "erase"
+    | "guest-lapse"
+    | "directory"
+    | "outbox",
+) {
+  const budget = maintenanceBudget(e.DB, 29);
+  const result = await withMaintenanceBudget(budget, () =>
+    beginCutoffUserGrantRetirement(e, { userId, purpose }),
+  );
+  expect(result.admitted).toBe(true);
+  if (!result.admitted)
+    throw new Error("ordinary user cutoff admission deferred");
+  expect(result.value.error).toBeUndefined();
+  expect(result.value.operationFailed).toBe(false);
+  expect(result.value.complete).toBe(false);
+  expect(result.value.census).toEqual(budget.census);
+  expect(budget.census.statements).toBeLessThanOrEqual(29);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  return result.value;
+}
+
+it("binds a distinct user retirement to a real admin status cutoff and retries without inventing completion", async () => {
+  const f = await consent(),
+    adminId = await seedUser(`cutoff-admin-${newId()}@example.test`, "admin"),
+    admin = await getUser(f.e, adminId);
+  if (!admin) throw new Error("missing admin");
+  const ctx = createExecutionContext();
+  await setUserStatus(f.e, f.user.id, "suspended", "admin_suspend", admin, ctx);
+  await waitOnExecutionContext(ctx);
+  const row = await env.DB.prepare(
+    "select session_epoch epoch,status,status_changed_at changed from users where id=?",
+  )
+    .bind(f.user.id)
+    .first<{ epoch: number; status: string; changed: number }>();
+  const result = await cutoffAdmission(f.e, f.user.id, "status");
+  expect(result.outcome).toBe("closed");
+  const key = `oauth:user-retirement:${result.owner}`;
+  const value = await env.DB.prepare("select value from settings where key=?")
+    .bind(key)
+    .first<string>("value");
+  expect(JSON.parse(value as string)).toMatchObject({
+    kind: "user-grants",
+    purpose: "status",
+    userId: f.user.id,
+    phase: "closing",
+    cutoff: row,
+    incomingProducer: null,
+    parentHandoff: { state: "pending" },
+  });
+  expect(await cutoffAdmission(f.e, f.user.id, "status")).toMatchObject({
+    owner: result.owner,
+    outcome: "pending",
+    complete: false,
+  });
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(key)
+      .first<string>("value"),
+  ).toBe(value);
+  const control = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value")) as string,
+  );
+  expect(control).toMatchObject({
+    phase: "closing",
+    closingPurpose: "user-retirement",
+    closer: result.owner,
+  });
+  expect(
+    await env.DB.prepare(
+      "select key from settings where key like 'oauth:retirement:%'",
+    ).first(),
+  ).toBeNull();
+});
+
+it("captures the actual receipt producer and a separate user-retirement reference after the canonical cutoff", async () => {
+  const f = await consent(),
+    receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect(await claimAuthorizationProducer(receipt)).toMatchObject({
+    claimed: true,
+  });
+  const before = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value")) as string,
+  );
+  const adminId = await seedUser(
+      `cutoff-admin-${newId()}@example.test`,
+      "admin",
+    ),
+    admin = await getUser(f.e, adminId);
+  if (!admin) throw new Error("missing admin");
+  const ctx = createExecutionContext();
+  await setUserStatus(f.e, f.user.id, "suspended", "admin_suspend", admin, ctx);
+  await waitOnExecutionContext(ctx);
+  const result = await cutoffAdmission(f.e, f.user.id, "status");
+  expect(result.outcome).toBe("closed");
+  const root = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:user-retirement:${result.owner}`)
+      .first<string>("value")) as string,
+  );
+  expect(root.incomingProducer).toEqual({
+    family: "receipt",
+    owner: before.producer,
+  });
+  const ref = await env.DB.prepare("select value from settings where key=?")
+    .bind(
+      `oauth:receipt-ref:${before.producer}:user-retirement:${result.owner}`,
+    )
+    .first<string>("value");
+  expect(JSON.parse(ref as string)).toMatchObject({
+    kind: "user-retirement",
+    owner: before.producer,
+    retirement: result.owner,
+    userId: f.user.id,
+    generation: before.generation,
+  });
+  expect((await retirementHandoff(f.e)).outcome).toBe("empty");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(
+        `oauth:receipt-ref:${before.producer}:user-retirement:${result.owner}`,
+      )
+      .first<string>("value"),
+  ).toBe(ref);
+});
+
+it("does not lend post-cutoff authority to an active member or an identity reset shortcut", async () => {
+  const f = await consent();
+  expect(await cutoffAdmission(f.e, f.user.id, "status")).toMatchObject({
+    outcome: "not-eligible",
+    complete: false,
+  });
+  expect(await cutoffAdmission(f.e, f.user.id, "outbox")).toMatchObject({
+    outcome: "not-eligible",
+    complete: false,
+  });
+  expect(
+    await env.DB.prepare(
+      "select key from settings where key like 'oauth:user-retirement:%'",
+    ).first(),
+  ).toBeNull();
+  expect(
+    await env.DB.prepare("select key from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first(),
+  ).toBeNull();
+  const budget = maintenanceBudget(f.e.DB, 29);
+  await expect(
+    withMaintenanceBudget(budget, () =>
+      beginCutoffUserGrantRetirement(f.e, {
+        userId: f.user.id,
+        purpose: "identity-reset",
+      } as never),
+    ),
+  ).rejects.toThrow();
+  expect(budget.census.statements).toBe(0);
 });
 
 it.each([
