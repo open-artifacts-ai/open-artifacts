@@ -3,12 +3,13 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
+const FLAGS = "flags=comments.ask_cards_v2";
 
 test("Ready, Waiting, Not yet: the card names everyone still needed", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   // The card where Maya and I are Ready and the third signer has not answered.
   const card0 = page
@@ -60,7 +61,7 @@ test("the asker closes and asks one person on a split with an unanswered signer"
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   const card = page
     .locator("[data-comment]")
@@ -75,10 +76,27 @@ test("the asker closes and asks one person on a split with an unanswered signer"
     els.map((e) => e.querySelector("[data-signoff-tag]")?.textContent),
   );
   expect(tags).toEqual(["✓ Ready", "Waiting", "Not yet"]);
-  await card.getByRole("button", { name: "Close and ask one person" }).click();
+  const origId = await card.getAttribute("data-comment");
+  expect(origId).toBeTruthy();
+  const orig = page.locator(`[data-comment="${origId}"]`);
+  await orig.getByRole("button", { name: "Close and ask one person" }).click();
+  const select = orig.getByLabel("New decider");
   await expect(
-    card.getByRole("button", { name: "Close and ask one person" }),
-  ).toHaveCount(0);
+    select.locator("option", { hasText: "Sam Rivera" }),
+  ).toBeAttached();
+  await select.selectOption({ label: "Sam Rivera" });
+  await orig.getByRole("button", { name: "Close and re-ask" }).click();
+
+  await expect(orig.locator("[data-ask-withdrawn]")).toBeVisible();
+  const newCardLink = orig.locator("[data-ask-new-card]");
+  await expect(newCardLink).toBeVisible();
+  const href = await newCardLink.getAttribute("href");
+  expect(href).toMatch(/^#.+/);
+  const replacement = page.locator(`[data-comment="${href?.slice(1)}"]`);
+  await expect(replacement).toBeVisible();
+  await expect(replacement).toContainText("Is the waitlist ready to open?");
+  await expect(replacement).toContainText("Sam Rivera");
+  await expect(replacement.locator("[data-signoff-head]")).toHaveCount(0);
 });
 
 // Shots of the reviewer's scenario at each width and theme; PNGs only when DESIGN_SHOTS_DIR is set.
@@ -89,7 +107,7 @@ for (const width of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
       await page
         .getByRole("button", { name: /asks? for you$|comments/i })
         .first()

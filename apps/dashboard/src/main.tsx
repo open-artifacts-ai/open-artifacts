@@ -20,10 +20,12 @@ async function startMocks() {
   const [
     { setupWorker },
     { createArtifactEvents, createHandlers, fixtures },
+    { parseFlagOverrides },
     { HttpResponse, getResponse, http, ws },
   ] = await Promise.all([
     import("msw/browser"),
     import("@oa/shared/mocks"),
+    import("@oa/shared"),
     import("msw"),
   ]);
   const params = new URLSearchParams(location.search);
@@ -974,6 +976,8 @@ async function startMocks() {
       params.get("signoff") === "viewers",
     // &signoff=viewers (#3798 audit): the sign-off card as each viewer sees it.
     commentSignoffViewers: params.get("signoff") === "viewers",
+    // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
+    flags: parseFlagOverrides(params.get("flags") ?? undefined),
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
     // ?mock=withdrawn (#2511): asks in each withdrawn state.
@@ -997,6 +1001,8 @@ async function startMocks() {
     awayName: params.get("mock") === "bus" && params.has("awayName"),
     // &chatPicker (#3829): gone sessions and auto-name roles, for the chat's agent picker.
     chatPicker: params.get("mock") === "bus" && params.has("chatPicker"),
+    // ?mock=chat-off (#3910): an install with page chat off (the server reports chat false).
+    pageChat: !params.getAll("mock").includes("chat-off"),
     handoverAfter:
       params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's

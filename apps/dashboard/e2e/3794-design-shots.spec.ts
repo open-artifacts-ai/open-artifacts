@@ -54,12 +54,10 @@ for (const width of [1280, 390]) {
       await expect(face).toHaveText("P");
 
       // After picking B: your view sits in B, A keeps full contrast, and the
-      // footer reads "Your view is in. Maya Chen decides. Change".
+      // footer reads "Your view is in. Change".
       await box(weigh, "b").click();
       const foot = weigh.locator("[data-ask-answer]");
-      await expect(foot).toHaveText(
-        /^Your view is in\. Maya Chen decides\.Change$/,
-      );
+      await expect(foot).toHaveText(/^Your view is in\. · Change$/);
       await expect(box(weigh, "b").locator("[data-weigh-ins]")).toContainText(
         "You",
       );
@@ -89,6 +87,7 @@ for (const width of [1280, 390]) {
         .getByRole("button")
         .click();
       const done = page.locator("[data-decision-thread]");
+      await done.locator("[data-ask-decided]").click();
       await expect(box(done, "a").locator("[data-weigh-ins]")).toHaveText(
         /^PPriya Nair weighed in$/,
       );
@@ -125,6 +124,7 @@ for (const width of [1280, 390]) {
           .getByRole("button")
           .click();
         const t = page.locator("[data-decision-thread]");
+        await t.locator("[data-ask-decided]").click();
         await expect(t.locator("[data-decided-tag]")).toHaveText(who);
         await expect(t.locator("[data-option] [data-decided-tag]")).toHaveCount(
           1,
@@ -180,6 +180,7 @@ for (const width of [1280, 720, 390]) {
           .getByRole("button")
           .click();
         const done = page.locator("[data-decision-thread]");
+        await done.locator("[data-ask-decided]").click();
         const da = box(done, "a");
         await expect(da.locator("[data-avatar]")).toHaveCount(2);
         const drow = da.locator("[data-weigh-ins]");

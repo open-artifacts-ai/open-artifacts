@@ -581,7 +581,7 @@ describe("rename (R393b)", () => {
     d.close();
   });
 
-  it("close reserves former names; revocation releases session names and keeps the chosen role", async () => {
+  it("close reserves former names; revocation releases session names (#3933)", async () => {
     const d = await at();
     const n = ns("rn");
     await reg(d, "s", uniq("Sender"), n);
@@ -629,7 +629,8 @@ describe("rename (R393b)", () => {
     await renamed(v, "rv", c2);
     expect(await (await hubOf()).revokeMachine(m.id)).toBe(true);
     expect(await reg(d, "z", c, n)).toBe(c);
-    expect(await reg(d, "z2", c2, n)).toBe(`${c2}-2`);
+    // A session name is never a role, so the renamed-to name is free too.
+    expect(await reg(d, "z2", c2, n)).toBe(c2);
     expect(await formerRows(c2)).toEqual([]);
     d.close();
   });
@@ -2397,8 +2398,9 @@ describe("#3028: a session the daemon reports closed is away, not gone", () => {
     });
     const r = await renamed(d, "ref-b", "OA Manager L");
     expect(r.bus_name).toBe("OA Manager L-2");
-    // A legacy sender sees the away role as unknown.
+    // The name is a session name now, not a role: mail to it queues for the
+    // away holder and never reaches the asker.
     const rc = await send(d, "ref-c", "OA Manager L");
-    expect(rc).toMatchObject({ state: "refused", reason: "unknown_agent" });
+    expect(rc).toMatchObject({ state: "pending" });
   });
 });

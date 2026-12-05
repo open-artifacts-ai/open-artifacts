@@ -4,6 +4,7 @@
 // manager (uncapped; decide()'s trash rule). Org admins have no implicit
 // access: one who self-added as manager counts through that role. Newest
 // deletedAt first.
+
 import {
   type AccessLevel,
   LIMITS,
@@ -22,7 +23,12 @@ import {
   type SQL,
   sql,
 } from "drizzle-orm";
-import { type Caller, capOfCaller, roleRankSql } from "../auth/authz.js";
+import {
+  type Caller,
+  capOfCaller,
+  notSealedPageSql,
+  roleRankSql,
+} from "../auth/authz.js";
 import { getDb } from "../db/client.js";
 import { artifacts, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -36,6 +42,7 @@ import {
   shownLastAgent,
   toSummary,
 } from "./artifacts.js";
+import { isPageChatEnabled } from "./chat.js";
 import { spacesOn } from "./spaces.js";
 
 const DAY = 86_400_000;
@@ -105,7 +112,12 @@ export async function listTrash(
         sql`+${artifacts.spaceId} = ${user.id}`,
       ) as SQL,
     );
-  if (shared) branches.push(sql`${artifacts.spaceId} in ${shared}`);
+  // A sealed page (memory) is its personal owner's alone: a shared space's
+  // trash never lists one, whatever its rows say.
+  if (shared)
+    branches.push(
+      and(sql`${artifacts.spaceId} in ${shared}`, notSealedPageSql()) as SQL,
+    );
   const conds: (SQL | undefined)[] = [
     isNotNull(artifacts.deletedAt),
     // Past the window it can't be restored; the purge cron removes it.
@@ -140,6 +152,8 @@ export async function listTrash(
     c,
     page.map((r) => r.lastPub),
   );
+  // #3947: page chat is a runtime flag; resolve it once for every row.
+  const pageChat = await isPageChatEnabled(env, c);
   const items = page.map((r): TrashItem => {
     const own = r.kind !== "shared";
     const level: AccessLevel = own ? "owner" : "manager";
@@ -157,6 +171,7 @@ export async function listTrash(
         c,
       ),
       level,
+      pageChat,
     );
     s.lastAgent = shownLastAgent(r.lastPub, c, lastFaces);
     return {

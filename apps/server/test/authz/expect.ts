@@ -230,7 +230,9 @@ export type SurfaceAction =
   /** /p/: served to anyone while public and live, whoever asks. */
   | "public.link"
   /** Not artifact-scoped: any caller who reaches the surface at all. */
-  | "reach";
+  | "reach"
+  /** #1499: a folder write in the caller's own My Artifacts (the owner's right): a session the cap leaves writable. */
+  | "folder.write";
 
 const READS: readonly SurfaceAction[] = [
   "view",
@@ -289,6 +291,7 @@ export function expected(
   if (via === "mcp" && !t.mcp) return "deny";
   if (action === "reach") return "allow";
   const writer = t.session && !t.capped;
+  if (action === "folder.write") return yes(writer);
   if (action === "trash") return yes(a.deleted && writer && isFull(level));
   if (a.deleted) return yes(action === "undelete" && writer && isFull(level));
   if (level === null) return "deny";
@@ -349,6 +352,7 @@ const ADMIN_ACTIONS = new Set([
  */
 export const CAPPED_WRITES: readonly string[] = [
   "PATCH /api/v1/me",
+  "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",

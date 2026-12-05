@@ -27,18 +27,21 @@ import {
   AwayRoleActionSchema,
   BUS_LINK_MAX,
   BUS_LINKS_PER_NAMESPACE,
+  type BusClearedRole,
   type BusLink,
   BusLinkPutSchema,
   type BusRole,
   type BusRoleProposal,
   BusRoleProposalDecideSchema,
   BusRolePutSchema,
+  BusRolesClearedAcknowledgeSchema,
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
   CHAT_MAX_BYTES,
   type ChatMessage,
   ChatPostBodySchema,
+  UNREAD_AFTER_MS,
 } from "../chat.js";
 import { CommentPictureTypeSchema } from "../comments.js";
 import {
@@ -47,6 +50,7 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
+import type { RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import { artifactCan } from "../hosted/core.js";
@@ -194,6 +198,12 @@ export type MockOptions = {
    * so the page chat's agent picker has gone sessions to leave out.
    */
   chatPicker?: boolean;
+  /**
+   * #3910: false answers like a server whose install has page chat off (the
+   * default is on): every artifact reports chat false and can.chat false, and
+   * the chat routes refuse as chat_off.
+   */
+  pageChat?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -228,6 +238,8 @@ export type MockOptions = {
   passkeys?: PasskeyMockState;
   /** #2619: initial GitHub App and connected repositories state. */
   github?: GithubMockOptions;
+  /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
+  flags?: Partial<RuntimeFlags>;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -449,6 +461,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   me.instance.plan = plan;
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
+  if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -462,6 +475,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
    * page for a team member (guests are refused above).
    */
   const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (opts.pageChat === false) return false;
     if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
       return false;
     if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
@@ -472,7 +486,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     );
   };
 
-  const chatOn = (a: ArtifactSummary) => a.chat ?? a.comments === true;
+  const chatOn = (a: ArtifactSummary) =>
+    opts.pageChat !== false && (a.chat ?? a.comments === true);
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -586,6 +601,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         : a,
     );
   let busRoles: BusRole[] = opts.bus ? f.busRoles.map(at) : [];
+  const busClearedRoles: BusClearedRole[] = opts.bus
+    ? f.busClearedRoles.map(at)
+    : [];
+  let busClearedAcknowledged = false;
   let busLinks: BusLink[] = opts.bus ? f.busLinks.map(at) : [];
   let busRoleProposals: BusRoleProposal[] = opts.bus
     ? f.busRoleProposals.map((p) => ({
@@ -624,6 +643,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         holderName: agent.name,
         autoName: true,
         vacant: gone,
+        lastHolderName: null,
+        freedAt: null,
         ...(gone ? { awayHolder: true as const } : {}),
         setAt: agent.updatedAt,
       });
@@ -819,6 +840,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const publishTo = (
     a: ArtifactSummary,
     input: z.infer<typeof PublishInputSchema>,
+    creating = false,
   ): Response => {
     const bodies = new Map<string, string>();
     let entry: string;
@@ -837,6 +859,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
+    // #3828: comments and the page's own chat switch, as the server does.
+    const cs = commentsSettingOf(input.comments);
+    // The pin is for turning comments off on an existing page; a new page
+    // with chat unset follows its comments setting.
+    // Only on an on-to-off change: an off-to-off update keeps following.
+    if (
+      !creating &&
+      cs.comments === false &&
+      input.chat === undefined &&
+      a.comments !== false
+    )
+      a.chat ??= true;
+    if (cs.comments !== undefined) a.comments = cs.comments;
+    if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -967,6 +1003,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         isAnon,
       })
     : null;
+  // #1499: a folder's pages are filtered and decorated as the flat list's items.
+  h?.folders.bind({
+    decorate: withShareCount,
+    filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
+  });
 
   const pre: HttpHandler[] = [
     http.all("*/api/v1/*", async ({ request }) => {
@@ -1239,6 +1280,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const was = busRoles.find(
         (x) => x.namespace === namespace && x.name === name,
       );
+      const conflict =
+        agentId === null
+          ? undefined
+          : busRoles.find(
+              (x) => x.agentId === agentId && !x.autoName && x !== was,
+            );
       const role: BusRole = {
         id: was?.id ?? newId(),
         namespace,
@@ -1246,10 +1293,76 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         agentId,
         holderName: holder?.name ?? null,
         vacant: holder === null,
+        lastHolderName: holder === null ? (was?.holderName ?? null) : null,
+        freedAt: holder === null ? iso() : null,
         setAt: iso(),
       };
-      busRoles = [...busRoles.filter((x) => x !== was), role];
+      busRoles = [
+        ...busRoles
+          .filter((x) => x !== was)
+          .map((x) =>
+            x === conflict
+              ? {
+                  ...x,
+                  agentId: null,
+                  holderName: null,
+                  vacant: true,
+                  lastHolderName: conflict.holderName,
+                  freedAt: iso(),
+                  setAt: iso(),
+                }
+              : x,
+          ),
+        role,
+      ];
       return HttpResponse.json({ role });
+    }),
+    // #3933: cleared auto-name roles banner — list, acknowledge, restore, dismiss.
+    http.get(`*${R.busRolesCleared}`, () =>
+      HttpResponse.json({
+        cleared: busClearedRoles.filter(
+          (c) => c.restoredAt === null && c.dismissedAt === null,
+        ),
+        acknowledged: busClearedAcknowledged,
+        live: opts.bus === true,
+      }),
+    ),
+    http.post(`*${R.busRolesClearedAcknowledge}`, async ({ request }) => {
+      const r = await body(request, BusRolesClearedAcknowledgeSchema);
+      if (r.error) return r.error;
+      busClearedAcknowledged = r.data.acknowledged;
+      return noContent();
+    }),
+    http.post(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (!c || c.restoredAt !== null) return err("not_found", "Not found");
+      c.restoredAt = iso();
+      const holder = c.holderId
+        ? busAgents.find(
+            (a) =>
+              a.id === c.holderId &&
+              a.state === "live" &&
+              (a.namespace === c.namespace || a.global),
+          )
+        : undefined;
+      const role: BusRole = {
+        id: newId(),
+        namespace: c.namespace,
+        name: c.name,
+        agentId: holder?.id ?? null,
+        holderName: holder?.name ?? null,
+        vacant: !holder,
+        lastHolderName: holder ? null : c.holderName,
+        freedAt: holder ? null : c.clearedAt,
+        setAt: iso(),
+      };
+      busRoles = [...busRoles, role];
+      return HttpResponse.json({ role });
+    }),
+    http.delete(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (c) c.dismissedAt = iso();
+      return noContent();
     }),
     // #3132: the handover card's answer. Yes re-points the role, No refuses; either way the card leaves.
     http.post(
@@ -1336,6 +1449,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
+      // #1499: one folder's direct children, folders then pages.
+      if (h && p.data.folderId !== undefined)
+        return h.folders.list(
+          p.data.folderId,
+          request,
+          q.get("spaceId") ?? undefined,
+        );
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
       return paginate(
@@ -1360,8 +1480,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.error) return r.error;
       const refused = formatRefusal(r.data);
       if (refused) return refused;
+      // A page the caller cannot see answers like a missing id (the server's
+      // create mode: no oracle for ids, with or without a spaceId or folderId).
       const existing = r.data.id
-        ? artifacts.find((a) => a.id === r.data.id)
+        ? artifacts.find((a) => a.id === r.data.id && !h?.hidden(a.id))
         : undefined;
       const placed = h?.checkPublish(r.data, existing);
       if (placed instanceof Response) return placed;
@@ -1427,8 +1549,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
+      if (h && placed?.folderId) h.folders.file(a.id, placed.folderId);
       versions[a.id] = [];
-      return publishTo(a, r.data);
+      return publishTo(a, r.data, true);
     }),
     http.get(
       A,
@@ -1470,7 +1593,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
         if (!srcVer) return notFound();
         const placed = h?.checkPublish(
-          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          { spaceId: r.data.spaceId, folderId: r.data.folderId } as z.infer<
+            typeof PublishInputSchema
+          >,
           undefined,
         );
         if (placed instanceof Response) return placed;
@@ -1508,6 +1633,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         };
         artifacts.unshift(copy);
         h?.placeNew(copy, placed?.space ?? null);
+        if (h && placed?.folderId) h.folders.file(id, placed.folderId);
         versions[id] = [
           {
             ...srcVer,
@@ -1576,10 +1702,38 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const target = busAgents.find(
           (agent) => agent.id === (role?.agentId ?? ref),
         );
+        const messages = chatMessages.get(a.id) ?? [];
+        const answering = target?.state === "live";
+        // As the server does (unreadOf): the newest owner message, older than
+        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
+        // it, or replies to nothing in particular after it; a reply to another
+        // message (a page event) or another member's message does not clear it.
+        const answered = (m: ChatMessage, i: number) =>
+          messages.some(
+            (r, j) =>
+              r.author.kind === "agent" &&
+              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
+          );
+        let last: ChatMessage | undefined;
+        messages.forEach((m, i) => {
+          if (
+            m.author.kind === "user" &&
+            m.author.id === a.owner.id &&
+            !answered(m, i)
+          )
+            last = m;
+        });
+        const unread =
+          answering &&
+          last &&
+          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
+            ? { messageId: last.id, since: last.createdAt }
+            : null;
         return HttpResponse.json({
-          messages: chatMessages.get(a.id) ?? [],
+          messages,
           agent: role?.name ?? target?.name ?? null,
-          answering: target?.state === "live",
+          answering,
+          unread,
         });
       }),
     ),
@@ -1687,6 +1841,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           }
         }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
+        // #3828: turning comments off keeps a following chat (and its history) on.
+        // Only on an on-to-off change: an off-to-off update keeps following.
+        if (
+          rest.comments === false &&
+          rest.chat === undefined &&
+          a.comments !== false
+        )
+          rest.chat = a.chat ?? true;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;
@@ -1698,7 +1860,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (dataWriters) a.dataWriters = dataWriters;
         if (capabilities) Object.assign(a.capabilities, capabilities);
         if (gone) opts.events?.emitGone(a.id, "changed");
-        return HttpResponse.json(a);
+        return HttpResponse.json({ ...a, chat: chatOn(a) });
       }, "write")(ctx);
     }),
     http.delete(
@@ -1767,7 +1929,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const managed = typeof scope === "function" ? scope(a) : null;
       const sharedSpace = a.space !== undefined && a.space.kind === "shared";
       if (h && sharedSpace ? !managed : !full(a)) return notFound();
+      // #1499: a page in a trashed folder comes back with the folder, never alone.
+      if (h && a.deletedAt !== null) {
+        const refused = h.folders.undeleteRefusal(a.id);
+        if (refused) return refused;
+      }
       a.deletedAt = null;
+      (a as { deletedVia?: string }).deletedVia = undefined;
       return HttpResponse.json(a);
     }),
     http.get(
@@ -2090,18 +2258,28 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!parsed.success)
         return err("bad_request", "Invalid query", parsed.error.issues);
       const filters = parsed.data;
-      const inSpace = filters.spaceId
-        ? h?.listScope("space", filters.spaceId)
-        : null;
+      // #1499: the folder's whole subtree (404 for a folder the caller cannot
+      // open, 400 for another space). The folder fixes the space and the
+      // scope is all, as on the server: no space or scope filter then.
+      const inFolder =
+        h && filters.folderId !== undefined
+          ? h.folders.subtreePages(filters.folderId, filters.spaceId)
+          : null;
+      if (inFolder instanceof Response) return inFolder;
+      const inSpace =
+        filters.spaceId && !inFolder
+          ? h?.listScope("space", filters.spaceId)
+          : null;
       if (inSpace instanceof Response) return inSpace;
       const scope = filters.scope ?? "all";
-      const inScope = h?.listScope(scope, filters.spaceId);
+      const inScope = inFolder ? null : h?.listScope(scope, filters.spaceId);
       if (inScope instanceof Response) return inScope;
-      const criteria = inScope ? withScope(q, "all") : q;
+      const criteria = inScope || inFolder ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
             !h?.hidden(a.id) &&
+            (!inFolder || inFolder.has(a.id)) &&
             (!inSpace || inSpace(a.space)) &&
             (!inScope || inScope(a.space)) &&
             matches(a, criteria),

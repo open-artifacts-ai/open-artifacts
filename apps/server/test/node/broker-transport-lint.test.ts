@@ -40,15 +40,20 @@ const FETCHES: Record<string, string> = {
     "the default fetcher for the GitHub releases API and latest-release page",
   "services/github-app.ts: githubApiFetch: url.toString()":
     "SSRF-pinned https://api.github.com client (#2619 Step 2); never calls any broker",
+  "flags/index.ts: refresh: alias":
+    "the Quonfig config fetcher (only reached with an injected fetcher; the global fetch stands in)",
+  "flags/index.ts: runtimeFlags: alias":
+    "the Quonfig config fetcher (only reached with an injected fetcher; the global fetch stands in)",
 };
 
 /** Identifiers only the helper (and env.ts, the declaration) may name. */
 const HELPER_ONLY = ["BROKER", "DIRECTORY_BROKER", "AUTH_BROKER"];
-/** The broker URL variables: read only where a transport is resolved. */
+/** The broker URL variables: read only where a transport is resolved or validated (no fetch). */
 const URL_READS = new Set([
   "auth/config.ts",
   "directory/transport.ts",
   "env.ts",
+  "hosted-env.ts",
 ]);
 
 function files(dir: string): string[] {

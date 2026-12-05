@@ -24,6 +24,8 @@ const READS: Record<string, string> = {
     "fail closed: hosted Google login requires the broker transport",
   "services/hosted-optout.ts: hostedOptoutOn":
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
+  "services/identity.ts: codesAvailable":
+    "fail closed: hosted code login requires Turnstile, so email sign-in is not usable without it (#3087)",
   "services/login.ts: loginEditable":
     "tightens (#2520, #2802): only a hosted install whose invocation carries the platform's LOGIN gate and LOGIN_EDITABLE prop may change its login domains; self-host sets them in setup, hosted without the gate (prod, until it is bound) changes nothing",
   "services/shares.ts: emailShare":
@@ -76,6 +78,10 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs do not run self-hosted GitHub App manifest setup or hold an App private key (#2619)",
   "services/github-app.ts: githubReadsConfigured":
     "type only + fails closed via githubAppSelfHostOnly: hosted installs do not mint self-hosted App tokens (#2619)",
+  "flags/index.ts: buildFlagContexts":
+    "reports: the install.hosted attribute of the Quonfig evaluation context (#3947); the flag evaluator never enables a feature or loosens a check from it",
+  "hosted-env.ts: validateHostedEnv":
+    "fail closed: enforces hosted cross-field env invariants (opt-out platform, Google broker, directory broker) only when HOSTED=1",
 };
 
 function files(dir: string): string[] {

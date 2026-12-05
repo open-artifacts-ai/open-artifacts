@@ -1,0 +1,320 @@
+// #1499 PR: the folders surface is runtime-flagged off in production. This
+// file runs against the default env (no FLAG_OVERRIDES, `folders.enabled`
+// false) and proves every folder surface is a 404 / disabled MCP result, then
+// flips FLAG_OVERRIDES on and proves the same surfaces open cleanly.
+import { env } from "cloudflare:workers";
+import { newId, R } from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
+import { api, errOf, login } from "./helpers.js";
+import { close, connect, textOf, tool } from "./mcp-helpers.js";
+
+const app = createApp();
+const OFF = { ...(env as object), FLAG_OVERRIDES: undefined } as Env;
+const ON = {
+  ...(env as object),
+  FLAG_OVERRIDES: "folders.enabled=true",
+} as Env;
+const DISABLED = "Folders are not enabled on this instance.";
+
+const tag = newId().slice(0, 6).toLowerCase();
+let cookie: string;
+let userId: string;
+let pat: string;
+/** A page made with no folderId, for the use_move / copy 404 paths. */
+let page: string;
+
+const folderId = () => newId();
+
+const notFound = async (r: Response) => {
+  expect(r.status).toBe(404);
+  expect((await errOf(r)).code).toBe("not_found");
+};
+
+beforeAll(async () => {
+  ({ cookie, userId } = await login(`flag-off-${tag}@x.com`, "owner"));
+  pat = (await createPat(env, userId, "folders-flag")).token;
+  // A plain page under the off env: normal non-folder publish still works.
+  const r = await api(
+    app,
+    R.artifacts,
+    cookie,
+    {
+      method: "POST",
+      body: { title: "plain", format: "markdown", content: "# hi" },
+    },
+    OFF,
+  );
+  expect(r.status).toBe(201);
+  page = ((await r.json()) as { id: string }).id;
+});
+
+describe("folders off: the 7 folder HTTP routes are 404", () => {
+  it("GET /api/v1/folders", async () => {
+    await notFound(await api(app, R.folders, cookie, {}, OFF));
+  });
+  it("POST /api/v1/folders", async () => {
+    await notFound(
+      await api(
+        app,
+        R.folders,
+        cookie,
+        { method: "POST", body: { name: "x" } },
+        OFF,
+      ),
+    );
+  });
+  it("GET /api/v1/folders/:id", async () => {
+    await notFound(await api(app, R.folder(folderId()), cookie, {}, OFF));
+  });
+  it("PATCH /api/v1/folders/:id", async () => {
+    await notFound(
+      await api(
+        app,
+        R.folder(folderId()),
+        cookie,
+        { method: "PATCH", body: { name: "x" } },
+        OFF,
+      ),
+    );
+  });
+  it("GET /api/v1/folders/:id/children", async () => {
+    await notFound(
+      await api(app, R.folderChildren(folderId()), cookie, {}, OFF),
+    );
+  });
+  it("POST /api/v1/folders/:id/trash", async () => {
+    await notFound(
+      await api(
+        app,
+        R.trashFolder(folderId()),
+        cookie,
+        { method: "POST" },
+        OFF,
+      ),
+    );
+  });
+  it("POST /api/v1/folders/:id/restore", async () => {
+    await notFound(
+      await api(
+        app,
+        R.restoreFolder(folderId()),
+        cookie,
+        { method: "POST" },
+        OFF,
+      ),
+    );
+  });
+  it("POST /api/v1/folders/:id/move", async () => {
+    await notFound(
+      await api(
+        app,
+        R.moveFolder(folderId()),
+        cookie,
+        { method: "POST", body: { parentId: null } },
+        OFF,
+      ),
+    );
+  });
+  it("GET /api/v1/folders/:id/shares", async () => {
+    await notFound(await api(app, R.folderShares(folderId()), cookie, {}, OFF));
+  });
+  it("PUT /api/v1/folders/:id/shares", async () => {
+    await notFound(
+      await api(
+        app,
+        R.folderShares(folderId()),
+        cookie,
+        { method: "PUT", body: { email: "a@x.com", role: "viewer" } },
+        OFF,
+      ),
+    );
+  });
+  it("DELETE /api/v1/folders/:id/shares/:email", async () => {
+    await notFound(
+      await api(
+        app,
+        R.folderShare(folderId(), "a@x.com"),
+        cookie,
+        { method: "DELETE" },
+        OFF,
+      ),
+    );
+  });
+  it("POST /api/v1/artifacts/:id/folder", async () => {
+    await notFound(
+      await api(
+        app,
+        R.moveArtifactFolder(page),
+        cookie,
+        { method: "POST", body: { folderId: null } },
+        OFF,
+      ),
+    );
+  });
+});
+
+describe("folders off: folderId params on artifact and search routes are 404", () => {
+  it("GET /api/v1/artifacts?folderId", async () => {
+    await notFound(
+      await api(app, `${R.artifacts}?folderId=${folderId()}`, cookie, {}, OFF),
+    );
+  });
+  it("POST /api/v1/artifacts with folderId (create)", async () => {
+    await notFound(
+      await api(
+        app,
+        R.artifacts,
+        cookie,
+        {
+          method: "POST",
+          body: {
+            title: "t",
+            format: "markdown",
+            content: "# hi",
+            folderId: folderId(),
+          },
+        },
+        OFF,
+      ),
+    );
+  });
+  it("POST /api/v1/artifacts with an existing id and folderId (use_move)", async () => {
+    await notFound(
+      await api(
+        app,
+        R.artifacts,
+        cookie,
+        {
+          method: "POST",
+          body: {
+            id: page,
+            folderId: folderId(),
+            title: "t",
+            format: "markdown",
+            content: "# hi",
+          },
+        },
+        OFF,
+      ),
+    );
+  });
+  it("POST /api/v1/artifacts/:id/copy with folderId", async () => {
+    await notFound(
+      await api(
+        app,
+        R.copyArtifact(page),
+        cookie,
+        { method: "POST", body: { folderId: folderId() } },
+        OFF,
+      ),
+    );
+  });
+  it("GET /api/v1/search?folderId", async () => {
+    await notFound(
+      await api(app, `${R.search}?folderId=${folderId()}`, cookie, {}, OFF),
+    );
+  });
+  it("normal create, list and search without folderId still succeed", async () => {
+    const created = await api(
+      app,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: { title: "normal", format: "markdown", content: "# hi" },
+      },
+      OFF,
+    );
+    expect(created.status).toBe(201);
+    expect((await api(app, R.artifacts, cookie, {}, OFF)).status).toBe(200);
+    expect(
+      (await api(app, `${R.search}?q=normal`, cookie, {}, OFF)).status,
+    ).toBe(200);
+  });
+});
+
+describe("folders off: folder MCP tools are disabled", () => {
+  it("every folder tool and folderId input answers the disabled line", async () => {
+    const c = await connect(pat, { env: OFF });
+    try {
+      for (const [name, args] of [
+        ["create_folder", { name: "x" }],
+        ["get_folder", { id: folderId() }],
+        ["rename_folder", { id: folderId(), name: "x" }],
+        ["trash_folder", { id: folderId() }],
+        ["restore_folder", { id: folderId() }],
+        [
+          "publish_artifact",
+          {
+            title: "t",
+            format: "markdown",
+            content: "x",
+            folderId: folderId(),
+          },
+        ],
+        ["list_artifacts", { folderId: folderId() }],
+        ["search_artifacts", { folderId: folderId() }],
+      ] as const) {
+        const r = await tool(c, name, args as never);
+        expect(r.isError, `${name} isError`).toBe(true);
+        expect(textOf(r), `${name} text`).toBe(DISABLED);
+      }
+    } finally {
+      await close(c);
+    }
+  });
+});
+
+describe("folders on: FLAG_OVERRIDES opens the same surfaces", () => {
+  it("HTTP folder routes open", async () => {
+    expect((await api(app, R.folders, cookie, {}, ON)).status).toBe(200);
+    const made = await api(
+      app,
+      R.folders,
+      cookie,
+      { method: "POST", body: { name: `on-${tag}` } },
+      ON,
+    );
+    expect(made.status).toBe(201);
+    const f = (await made.json()) as { id: string };
+    expect((await api(app, R.folder(f.id), cookie, {}, ON)).status).toBe(200);
+    expect((await api(app, R.folderShares(f.id), cookie, {}, ON)).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await api(
+          app,
+          R.moveFolder(f.id),
+          cookie,
+          { method: "POST", body: { parentId: null } },
+          ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.moveArtifactFolder(page),
+          cookie,
+          { method: "POST", body: { folderId: null } },
+          ON,
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it("MCP folder tools open", async () => {
+    const c = await connect(pat, { env: ON });
+    try {
+      const r = await tool(c, "create_folder", { name: `mcp-${tag}` });
+      expect(r.isError).toBeFalsy();
+    } finally {
+      await close(c);
+    }
+  });
+});

@@ -31,6 +31,10 @@
   --oa-danger-soft: #fbe7e3;
   --oa-warning: #8a5a00;
   --oa-warning-soft: #fbf0d9;
+  --oa-me: #7a5600;
+  --oa-me-soft: #fde9a6;
+  --oa-highlight: #fffaeb;
+  --oa-highlight-bar: #e8b22c;
   --oa-scrim: rgb(0 0 0 / 0.32);
 
   --oa-font-sans:
@@ -91,6 +95,10 @@
     --oa-danger-soft: #3a1e1a;
     --oa-warning: #e7b44f;
     --oa-warning-soft: #352914;
+    --oa-me: #ffe08a;
+    --oa-me-soft: #5a4510;
+    --oa-highlight: #262113;
+    --oa-highlight-bar: #c99a1e;
     --oa-scrim: rgb(0 0 0 / 0.6);
 
     --oa-shadow-1: 0 0 0 1px var(--oa-border);
@@ -125,6 +133,10 @@
   --oa-danger-soft: #3a1e1a;
   --oa-warning: #e7b44f;
   --oa-warning-soft: #352914;
+  --oa-me: #ffe08a;
+  --oa-me-soft: #5a4510;
+  --oa-highlight: #262113;
+  --oa-highlight-bar: #c99a1e;
   --oa-scrim: rgb(0 0 0 / 0.6);
 
   --oa-shadow-1: 0 0 0 1px var(--oa-border);

@@ -1,0 +1,190 @@
+{
+  "version": 1,
+  "bindings": {
+    "ACCESS_CLIENT_ID": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Cloudflare Access OIDC client ID; only required when Cloudflare Access sign-in is enabled."
+    },
+    "ACCESS_TEAM_DOMAIN": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Cloudflare Access team domain; only required when Cloudflare Access sign-in is enabled."
+    },
+    "AI": {
+      "category": "optional_provisioned",
+      "section": "ai",
+      "reason": "Workers AI binding for semantic recall embeddings; recall degrades to keyword search when omitted."
+    },
+    "APP_HOST": {
+      "category": "required",
+      "section": "vars",
+      "reason": "Primary application hostname; required for host routing and fail-closed foreign-host checks."
+    },
+    "ARTIFACT_RUNTIME": {
+      "category": "required",
+      "section": "durable_objects",
+      "reason": "Core Durable Object namespace for live artifact data documents, sockets, and alarms."
+    },
+    "ASSETS": {
+      "category": "required",
+      "section": "assets",
+      "reason": "Static assets fetcher serving the SPA shell and client bundles."
+    },
+    "AUDIT_TEAM_WINDOW_DAYS": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional override for the hosted Team audit log read/export window in days; defaults when unset."
+    },
+    "BROWSER": {
+      "category": "optional_provisioned",
+      "section": "browser",
+      "reason": "Cloudflare Browser Rendering binding for server-side thumbnails; thumbnails stay off when omitted."
+    },
+    "BUS_HUB": {
+      "category": "optional_provisioned",
+      "section": "durable_objects",
+      "reason": "Optional Durable Object namespace for the agent message bus; /bus routes return 404 when unbound."
+    },
+    "CF_ACCOUNT_ID": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Cloudflare account ID; only read by usage analytics when ANALYTICS_TOKEN is set."
+    },
+    "CONTENT_HOST": {
+      "category": "required",
+      "section": "vars",
+      "reason": "Isolated content hostname serving rendered artifacts."
+    },
+    "DATA_DAILY_WRITES": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional per-artifact daily live-data write cap override; defaults to plan limit when unset."
+    },
+    "DATA_DOC_BYTES": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional per-document live-data byte limit override; defaults to plan limit when unset."
+    },
+    "DB": {
+      "category": "required",
+      "section": "d1_databases",
+      "reason": "Primary D1 database storing users, artifacts, versions, shares, sessions, and audit logs."
+    },
+    "DIRECTORY_SYNC": {
+      "category": "optional_provisioned",
+      "section": "durable_objects",
+      "reason": "Optional Durable Object namespace for Google Workspace directory sync; sync stays off when unbound."
+    },
+    "DOC_ROOM": {
+      "category": "optional_provisioned",
+      "section": "durable_objects",
+      "reason": "Optional Durable Object namespace for collaborative document rooms; doc room routes stay off when unbound."
+    },
+    "EMAIL": {
+      "category": "optional_provisioned",
+      "section": "send_email",
+      "reason": "Cloudflare Email Service send binding; invite, share, and login-code emails stay off when omitted."
+    },
+    "EMAIL_FROM": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional sender address for outgoing emails; email sending stays off when unset."
+    },
+    "EMBED_ALLOW_SAME_SITE": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional feature flag keeping same-site origins in EMBED_ORIGINS; defaults off when unset."
+    },
+    "EMBED_ORIGINS": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional space-separated HTTPS origins allowed to frame /a/:id/full; defaults to none when unset."
+    },
+    "ENVIRONMENT": {
+      "category": "required",
+      "section": "vars",
+      "reason": "Runtime environment selector (dev or production); governs cookie security, host checks, and fail-closed guards."
+    },
+    "FILES": {
+      "category": "required",
+      "section": "r2_buckets",
+      "reason": "Primary R2 bucket storing artifact version bundles, uploads, and thumbnails."
+    },
+    "OAUTH_KV": {
+      "category": "optional_provisioned",
+      "section": "kv_namespaces",
+      "reason": "OAuth provider KV namespace; optional when OAUTH_STORE=d1, required under kv or dual modes."
+    },
+    "OAUTH_KV_ID": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional KV namespace ID used to filter KV write analytics; metrics omit kv_writes when unset."
+    },
+    "OWNER_EMAIL": {
+      "category": "required",
+      "section": "vars",
+      "reason": "Install owner email address used for initial owner admission and recovery."
+    },
+    "PLAN": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional Workers plan hint (paid or free); defaults to free when unset."
+    },
+    "PUBLIC_HOME": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional public artifact ID for signed-out root redirects; root stays unchanged when unset."
+    },
+    "RECALL_INDEX": {
+      "category": "optional_provisioned",
+      "section": "vectorize",
+      "reason": "Cloudflare Vectorize index for semantic recall embeddings; recall degrades to keyword search when omitted."
+    },
+    "RL_ANON": {
+      "category": "required",
+      "section": "ratelimits",
+      "reason": "Primary anonymous and OAuth rate limiter; anonymous endpoints fail closed (503) outside dev when unbound."
+    },
+    "RL_ANON_WRITES": {
+      "category": "optional_zero_cost",
+      "section": "ratelimits",
+      "reason": "Optional install-wide anonymous write rate limiter (120/min); falls back to RL_ANON when unbound."
+    },
+    "RL_AUTH": {
+      "category": "required",
+      "section": "ratelimits",
+      "reason": "Sign-in code and broker check rate limiter; fails closed (503) outside dev when unbound."
+    },
+    "RL_DIRECTORY": {
+      "category": "optional_zero_cost",
+      "section": "ratelimits",
+      "reason": "Optional per-caller directory groups rate limiter; unlimited when unbound."
+    },
+    "RL_HOOKS": {
+      "category": "test_only",
+      "section": "ratelimits",
+      "reason": "Test-only rate limiter for /__test/* hooks; never needed in hosted production."
+    },
+    "SERVER_THUMBNAILS": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional feature flag enabling server-side thumbnails when BROWSER is bound; off when unset."
+    },
+    "SITE_HOSTS": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional comma-separated custom site hostnames; defaults to none when unset."
+    },
+    "USER_PRESENCE": {
+      "category": "optional_provisioned",
+      "section": "durable_objects",
+      "reason": "Optional Durable Object namespace for instant socket revocation; falls back to 10-minute TTL when unbound."
+    },
+    "WORKER_NAME": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional Worker script name used to filter CPU analytics; metrics omit CPU when unset."
+    }
+  }
+}

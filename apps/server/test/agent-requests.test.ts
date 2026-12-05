@@ -61,7 +61,7 @@ import {
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { api, fetchAndWait, login, viewerProof } from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
 import { png } from "./picture-fixtures.js";
 
@@ -189,7 +189,14 @@ const toOwnerAgent = (id: string) =>
 const held = async (id: string, u: U = owner) =>
   (await listHeld(E, u.userId)).requests.filter((r) => r.artifact.id === id);
 const listAs = async (id: string, v: CommentViewer) =>
-  (await listComments(E, id, "all", v)).threads;
+  (
+    await listComments(
+      E,
+      await viewerProof(E, v, id, "comments.read"),
+      "all",
+      v,
+    )
+  ).threads;
 
 describe("holding", () => {
   it("a mention of someone else's agent posts, sends nothing, and reads waiting to the asker", async () => {
@@ -812,6 +819,33 @@ describe("held on every path, and read nowhere (#2577)", () => {
       await api(app, R.comments(s.id), owner.cookie)
     ).text();
     expect(viaSession).toContain("rest secret");
+  });
+
+  it("a held ask carries no decider reason to the receiver's agent (#3801)", async () => {
+    const s = await setup();
+    await addThread(
+      E,
+      art(s.id),
+      typed(editor),
+      view(editor),
+      {
+        anchor: NOTE,
+        body: "ask",
+        ask: {
+          question: "q?",
+          options: [
+            { id: "a", label: "yes" },
+            { id: "b", label: "no" },
+          ],
+          to: [{ key: s.claude }],
+          decider: { key: owner.userId, reason: "secret reason words" },
+        },
+      },
+      { moderator: true },
+    );
+    const seen = (await listAs(s.id, asAgent(owner)))[0]?.comments[0];
+    expect(seen?.ask?.chosenReason).toBeUndefined();
+    expect(JSON.stringify(seen)).not.toContain("secret reason words");
   });
 
   it("an ask held for the receiver is masked in its question and options, and out of the asks index until allowed", async () => {
@@ -1932,13 +1966,25 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     const s = await setup();
     await post(s.id, typed(editor), editor, "secret words", mention(s.claude));
     expect((await held(s.id))[0]?.items).toHaveLength(1);
-    const small = await listComments(E, s.id, "all", asAgent(owner), {
-      ...since,
-      compact: true,
-    });
+    const small = await listComments(
+      E,
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
+      "all",
+      asAgent(owner),
+      {
+        ...since,
+        compact: true,
+      },
+    );
     expect(JSON.stringify(small)).not.toContain("secret words");
     expect(small).toEqual({ mentions: [], truncated: false });
-    const full = await listComments(E, s.id, "all", asAgent(owner), since);
+    const full = await listComments(
+      E,
+      await viewerProof(E, asAgent(owner), s.id, "comments.read"),
+      "all",
+      asAgent(owner),
+      since,
+    );
     expect(JSON.stringify(full)).not.toContain("secret words");
     expect(JSON.stringify(full)).toContain("is waiting for your person");
   });
@@ -1961,13 +2007,26 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     };
     await post(s.id, agent, editor, "hi guest", { people: [g.userId] });
     const gv: CommentViewer = { userId: g.userId, short: null, guest: true };
-    const plain = (await listComments(E, s.id, "all", gv)).threads
+    const plain = (
+      await listComments(
+        E,
+        await viewerProof(E, gv, s.id, "comments.read"),
+        "all",
+        gv,
+      )
+    ).threads
       .flatMap((t) => t.comments)
       .find((c) => c.body === "hi guest");
-    const small = (await listComments(E, s.id, "all", gv, {
-      ...since,
-      compact: true,
-    })) as { mentions?: { by: string; excerpt: string }[] };
+    const small = (await listComments(
+      E,
+      await viewerProof(E, gv, s.id, "comments.read"),
+      "all",
+      gv,
+      {
+        ...since,
+        compact: true,
+      },
+    )) as { mentions?: { by: string; excerpt: string }[] };
     expect(small.mentions).toHaveLength(1);
     expect(small.mentions?.[0]?.by).toBe(plain?.author.name);
     expect(small.mentions?.[0]?.by).not.toBe("Codex");

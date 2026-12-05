@@ -16,16 +16,18 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
+  sealedSql,
 } from "../auth/authz.js";
+import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
+import { folderSubtreeSql } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -40,6 +42,8 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
+import { isPageChatEnabled } from "./chat.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
 import { imageThumbnail } from "./thumbs.js";
 
@@ -376,6 +380,7 @@ export async function indexVersionOrThrow(
   artifactId: string,
   version: number,
 ): Promise<void> {
+  // page-read-ok: system FTS indexing job
   const row = await env.DB.prepare(
     `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
@@ -396,6 +401,7 @@ export async function indexVersionOrThrow(
     if (entry) await imageThumbnail(env, artifactId, version, entry);
   } else if (pdf) {
     if (row.text_indexed === 1) {
+      // page-read-ok: system FTS indexing job
       const old = await env.DB.prepare(
         "select body from artifact_search where rowid = ?",
       )
@@ -405,6 +411,7 @@ export async function indexVersionOrThrow(
     }
   } else {
     // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
+    // page-read-ok: system FTS indexing job
     const obj = entry
       ? await env.FILES.get(
           entry.key,
@@ -416,6 +423,7 @@ export async function indexVersionOrThrow(
     if (obj) body = await extractText(row.format, obj.body);
   }
   const guard = [artifactId, version] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     // One FTS write instead of delete + insert (#248: each bills a row), and
     // none when the row already holds this text and title/description.
@@ -440,6 +448,7 @@ export async function indexVersionOrThrow(
  * empty body (searchable by title before its body is indexed). A no-op when a
  * row exists; joins the publish/undelete batch.
  */
+// page-read-ok: system FTS indexing job
 export const seedSearchStmt = (db: D1Database, id: string) =>
   db
     .prepare(
@@ -451,6 +460,7 @@ export const seedSearchStmt = (db: D1Database, id: string) =>
     .bind(id);
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
+// page-read-ok: system FTS indexing job
 export const syncTitleStmt = (env: Env, id: string) =>
   env.DB.prepare(
     `update artifact_search set
@@ -479,9 +489,11 @@ export async function putExtractedText(
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, LIMITS.searchBodyChars);
+  // page-read-ok: system FTS indexing job
   const ok = `exists (select 1 from versions where artifact_id = ? and version = ? and text_indexed = 0)
     and exists (select 1 from artifacts where id = ? and current_version = ? and format = 'pdf' and deleted_at is null)`;
   const args = [id, v, id, v] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     env.DB.prepare(
       `delete from artifact_search where rowid = (select rowid from artifacts where id = ?) and ${ok}`,
@@ -588,12 +600,19 @@ export function searchQuery(
   limit: number,
   spaceId?: string,
   agentVia?: string,
-  filters: Partial<SearchQuery> = {},
+  /**
+   * `folderSpaceId`: the space of `folderId`, set with it. The space check
+   * goes inside the subtree set, not the outer filter, so the set drives the
+   * query (a space equality outside makes the planner read every live page of
+   * the space instead).
+   */
+  filters: Partial<SearchQuery> & { folderSpaceId?: string } = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
+  // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
   const base = getDb(env)
     .select({
       a: artifacts,
@@ -602,7 +621,9 @@ export function searchQuery(
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
-      shareRole: shareRoleSql(),
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
+      sealed: sealedSql(),
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
@@ -633,6 +654,10 @@ export function searchQuery(
         m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
         listFilterSql(caller, filters.scope ?? "all", false, spaceId),
+        // #1499: the whole subtree, by the closure table (one uncorrelated set).
+        filters.folderId === undefined
+          ? undefined
+          : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
@@ -662,7 +687,7 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: Partial<SearchQuery> & { maxBytes?: number },
+  opts?: Partial<SearchQuery> & { maxBytes?: number; folderSpaceId?: string },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -670,7 +695,21 @@ export async function search(
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
-  if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The search route and MCP tool gate earlier; this is the last line.
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, caller)))
+      throw new ApiError("not_found", "Not found");
+    // #1499: the folder level decides (rule 9); 404 for a folder the caller
+    // cannot open. The folder fixes the space, and the search covers its subtree.
+    const access = await openFolder(env, caller, opts.folderId);
+    await checkFolderSpace(env, caller, access, spaceId);
+    // The folder's space is checked inside the subtree set (searchQuery), not
+    // as a space filter on every page of the space.
+    spaceId = undefined;
+    opts = { ...opts, scope: "all", folderSpaceId: access.folder.spaceId };
+  } else if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
   if (opts?.scope === "space" && !spaceId)
     throw bad("space scope requires spaceId", "spaceId");
   if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)
@@ -702,6 +741,8 @@ export async function search(
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
+  // #3947: page chat is a runtime flag; resolve it once for every hit.
+  const pageChat = await isPageChatEnabled(env, caller);
   for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
@@ -718,6 +759,7 @@ export async function search(
         caller,
       ),
       level,
+      pageChat,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
     if (
@@ -733,6 +775,10 @@ export async function search(
       r.a.spaceId,
       r.space,
       r.shareRole,
+      r.space?.rank ?? 0,
+      r.commenterPath === 1,
+      r.sealed === 1,
+      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     const hit: SearchHit = {

@@ -130,17 +130,40 @@ export async function lookupUserGrant(
   return g && g.id === grantId && g.userId === userId ? g : null;
 }
 
+/** Runtime batch bounds for `revokeAllGrants`; tests may override and restore in finally. */
+export const revokeGrantBounds = {
+  maxPages: MAX_GRANT_PAGES,
+  pageSize: 100,
+};
+
 /**
- * Revokes every OAuth grant (and its tokens) the user holds. Re-lists from the
- * start each round, since revoked grants drop out of the listing.
+ * Revokes every OAuth grant (and its tokens) the user holds, up to
+ * `revokeGrantBounds.maxPages` batches of `revokeGrantBounds.pageSize`.
+ * Advances via `cursor` across pages so an empty page with a non-empty cursor
+ * (e.g. disappeared/expired values omitted by the provider) never returns
+ * early or loops on the same keys. Returns `{ complete: true }` only when no
+ * cursor remains; `{ complete: false }` when `maxPages` is exhausted with a
+ * cursor still present so callers (such as `revoke_outbox` draining) retain
+ * the entry and retry.
  */
-export async function revokeAllGrants(env: Env, userId: string): Promise<void> {
+export async function revokeAllGrants(
+  env: Env,
+  userId: string,
+): Promise<{ complete: boolean }> {
   // One store for every page: its cache and batched deletes keep a large
   // revocation within D1's per-invocation query limit.
   const oauth = oauthApi(env);
-  for (let page = 0; page < MAX_GRANT_PAGES; page++) {
-    const { items } = await oauth.listUserGrants(userId, { limit: 100 });
-    if (items.length === 0) return;
-    await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
+  let cursor: string | undefined;
+  for (let page = 0; page < revokeGrantBounds.maxPages; page++) {
+    const { items, cursor: nextCursor } = await oauth.listUserGrants(userId, {
+      limit: revokeGrantBounds.pageSize,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (items.length > 0) {
+      await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
+    }
+    if (!nextCursor) return { complete: true };
+    cursor = nextCursor;
   }
+  return { complete: false };
 }

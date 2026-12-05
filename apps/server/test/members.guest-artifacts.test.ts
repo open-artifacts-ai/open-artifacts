@@ -6,6 +6,7 @@ import { publish } from "../src/services/artifacts.js";
 import { listMembers } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
 import { uniq } from "./auth-helpers.js";
+import { insertFolder } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 
 /** A member who published, then became a guest: how a guest owns anything. */
@@ -48,6 +49,23 @@ describe("R.members", () => {
     expect(of(withOne.userId)?.personalArtifacts).toBe(true);
     for (const u of [none, member, trashed, notTheirs])
       expect(of(u.userId)).not.toHaveProperty("personalArtifacts");
+  });
+
+  it("does not flag a guest whose only live page is in a sealed folder (Memory)", async () => {
+    const sealedOnly = await owner("guest");
+    const plain = await owner("guest");
+    const folder = await insertFolder({
+      spaceId: sealedOnly.userId,
+      createdBy: sealedOnly.userId,
+      kind: "sealed",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(folder, sealedOnly.id)
+      .run();
+    const rows = await listMembers(env, ["active"]);
+    const of = (id: string) => rows.find((r) => r.id === id);
+    expect(of(plain.userId)?.personalArtifacts).toBe(true);
+    expect(of(sealedOnly.userId)).not.toHaveProperty("personalArtifacts");
   });
 
   it("is one statement, however many rows", async () => {

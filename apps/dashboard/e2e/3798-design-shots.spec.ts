@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 const ID = "Cd5fGhJkLm6nPqRs";
 const OUT = process.env.DESIGN_SHOTS_DIR;
 const QUESTION = "Is the waitlist ready to open?";
+const FLAGS = "flags=comments.ask_cards_v2";
 
 for (const width of [1280, 390]) {
   for (const theme of ["light", "dark"] as const) {
@@ -17,7 +18,7 @@ for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         await page.emulateMedia({ colorScheme: theme });
         await page.goto(
-          `/a/${ID}?mock=deciders${state === "waiting" ? "&signoff=waiting" : ""}`,
+          `/a/${ID}?mock=deciders${state === "waiting" ? "&signoff=waiting" : ""}&${FLAGS}`,
         );
         await page.getByRole("button", { name: /asks? for you$/ }).click();
         const card = page
@@ -114,3 +115,19 @@ for (const width of [1280, 390]) {
     }
   }
 }
+
+test("flag off preserves legacy sign-off summary", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/a/${ID}?mock=deciders`);
+  await page.getByRole("button", { name: /asks? for you$/ }).click();
+  const card = page
+    .locator("[data-comment]")
+    .filter({ has: page.getByText(QUESTION, { exact: true }) });
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Split · 2 of 3 Ready");
+  await expect(card.locator("[data-signoff-head]")).toHaveCount(0);
+  await expect(card.locator("[data-signoff-row]")).toHaveCount(0);
+  await expect(card).toContainText(
+    "Sign-off records readiness. Actions need a separate ask.",
+  );
+});

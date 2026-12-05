@@ -2,6 +2,7 @@
 // inside the card, in full, with its author, at phone and desktop widths in both
 // themes, under the green written decision and on an open card.
 import { expect, test } from "@playwright/test";
+import { openAsks } from "./3804-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const URL_ = `https://example.org/${"a".repeat(250)}`;
@@ -26,20 +27,18 @@ for (const w of [390, 1280]) {
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
         const panel = page.getByRole("complementary", { name: "Comments" });
-        if (w < 600)
-          await page.getByRole("button", { name: /asks? for you$/ }).click();
-        else if (!(await panel.isVisible()))
-          await page.getByRole("button", { name: /^Comments/ }).click();
+        if (w < 600 || !(await panel.isVisible())) await openAsks(page);
         const folded = page.getByRole("button", {
           name: new RegExp(
             `^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
           ),
         });
-        if (await folded.count()) await folded.first().click();
         const card = page
           .locator("[data-comment]")
           .filter({ has: page.getByText(c.q, { exact: true }) })
           .first();
+        await expect(card.or(folded).first()).toBeVisible();
+        if (await folded.first().isVisible()) await folded.first().click();
         await expect(card).toBeVisible();
         const row = card.locator("[data-own-words-row]");
         await expect(row).toHaveCount(1);
@@ -134,20 +133,18 @@ for (const w of [390, 1280]) {
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
         await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
         const panel = page.getByRole("complementary", { name: "Comments" });
-        if (w < 600)
-          await page.getByRole("button", { name: /asks? for you$/ }).click();
-        else if (!(await panel.isVisible()))
-          await page.getByRole("button", { name: /^Comments/ }).click();
+        if (w < 600 || !(await panel.isVisible())) await openAsks(page);
         const folded = page.getByRole("button", {
           name: new RegExp(
             `^${c.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} .*Show$`,
           ),
         });
-        if (await folded.count()) await folded.first().click();
         const card = page
           .locator("[data-comment]")
           .filter({ has: page.getByText(c.q, { exact: true }) })
           .first();
+        await expect(card.or(folded).first()).toBeVisible();
+        if (await folded.first().isVisible()) await folded.first().click();
         await expect(card).toBeVisible();
         const author = card.locator("[data-weigh-names]").first();
         await expect(author).toBeVisible();

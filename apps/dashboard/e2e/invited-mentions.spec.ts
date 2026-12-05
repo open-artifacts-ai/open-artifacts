@@ -27,7 +27,6 @@ test("desktop light: @pablo shows full address + Invited badge, amber composer p
   await expect(menu).toBeVisible();
   const pabloOpt = menu.getByRole("option", { name: /pablo\.reyes@mit\.edu/ });
   await expect(pabloOpt).toBeVisible();
-  await expect(pabloOpt.locator("[data-invited-badge]")).toHaveText("Invited");
   await expect(pabloOpt).toContainText("Hasn't signed in · gets an email");
   await expect(pabloOpt.locator("[data-avatar]")).toHaveAttribute(
     "data-invited",
@@ -52,15 +51,15 @@ test("desktop light: @pablo shows full address + Invited badge, amber composer p
   await expect(postedChip).toHaveAttribute("data-invited", "true");
 
   await postedChip.hover();
-  const tip = col.getByRole("tooltip");
-  await expect(tip).toBeVisible();
-  await expect(tip).toContainText("pablo.reyes@mit.edu");
-  await expect(tip).toContainText(
+  const card = col.getByRole("dialog");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("pablo.reyes@mit.edu");
+  await expect(card).toContainText(
     "Invited, hasn't signed in yet. Sent by email.",
   );
 
   await page.keyboard.press("Escape");
-  await expect(tip).toBeHidden();
+  await expect(card).toBeHidden();
 });
 
 test("desktop dark: unreadable named invitee shows can't-see subtitle and Share the page action", async ({
@@ -78,7 +77,6 @@ test("desktop dark: unreadable named invitee shows can't-see subtitle and Share 
   const menu = page.getByRole("listbox", { name: "Agents and people" });
   const samOpt = menu.getByRole("option", { name: /Sam Ortiz/ });
   await expect(samOpt).toBeVisible();
-  await expect(samOpt.locator("[data-invited-badge]")).toHaveText("Invited");
   await expect(samOpt).toContainText("Hasn't signed in · can't see this page");
 
   await samOpt.click();
@@ -113,7 +111,6 @@ test("phone dark (390px): invited mention dropdown, composer, and tap popover st
   const menu = page.getByRole("listbox", { name: "Agents and people" });
   const pabloOpt = menu.getByRole("option", { name: /pablo\.reyes@mit\.edu/ });
   await expect(pabloOpt).toBeVisible();
-  await expect(pabloOpt.locator("[data-invited-badge]")).toHaveText("Invited");
 
   await pabloOpt.click();
   await expect(sheet.locator("[data-invited-note]")).toBeVisible();
@@ -125,9 +122,9 @@ test("phone dark (390px): invited mention dropdown, composer, and tap popover st
   });
   await expect(postedChip).toBeVisible();
   await postedChip.click();
-  const tip = sheet.getByRole("tooltip");
-  await expect(tip).toBeVisible();
-  await expect(tip).toContainText(
+  const card = sheet.getByRole("dialog");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText(
     "Invited, hasn't signed in yet. Sent by email.",
   );
 

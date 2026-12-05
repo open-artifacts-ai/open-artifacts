@@ -43,6 +43,8 @@ export class Lane {
   readonly upIds = new Map<string, { ref: string; kind: string }>();
   /** rename ids awaiting the hub's answer, to their agent_ref; cleared with the link. */
   readonly renameIds = new Map<string, { ref: string; prevSent?: string }>();
+  /** #3938: the id of the last `sessions` frame sent; an error on it is logged, never dropped silently. */
+  sessionsId?: string;
 
   constructor(
     readonly name: string,
@@ -79,6 +81,7 @@ export class Lane {
   resetLink(): void {
     this.upIds.clear();
     this.renameIds.clear();
+    this.sessionsId = undefined;
     this.version = undefined;
     this.ids = false;
     // A replay before the next hello_ok must not carry `replaces`.

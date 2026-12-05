@@ -58,12 +58,20 @@ import { logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
+  checkNothingLeft,
+  notSealedSql,
+  purgeSealed as purgeSealedImpl,
+  SEALED_PURGE_LIMITS,
+  type SealedPurgeLimits,
+} from "../page-reads/index.js";
+import {
   closeRuntimeSockets,
   MAX_CLOSE,
   revokeFanoutCap,
   revokeUserLive,
   revokeUsersLive,
 } from "../runtime/revoke.js";
+import { purgeNow } from "./artifacts.js";
 import {
   type AuditActor,
   audit,
@@ -87,9 +95,10 @@ import {
 import { directoryMode } from "./spaces.js";
 import { insertUser, toMember } from "./users.js";
 
-/** A guest with a live artifact in their personal space (notices' guestOwners). */
+/** A guest with a live artifact in their personal space (notices' guestOwners); Memory (a sealed folder's pages) does not count: an admin is not told it is there. */
 const GUEST_OWNS_SQL = `(users.role = 'guest' and exists (select 1 from artifacts a
-  where a.space_id = users.id and a.owner_id = users.id and a.deleted_at is null))`;
+  where a.space_id = users.id and a.owner_id = users.id and a.deleted_at is null
+    and ${notSealedSql("a")}))`;
 
 /**
  * Member.transferable: a suspended or removed person (any status but active,
@@ -98,8 +107,8 @@ const GUEST_OWNS_SQL = `(users.role = 'guest' and exists (select 1 from artifact
  * services/spaces.ts), on the same indexes, as an exists per row.
  */
 const TRANSFERABLE_SQL = `(users.status <> 'active' and (
-  exists (select 1 from artifacts a where a.space_id = users.id and a.deleted_at is null and not ${untouchedWelcomeSql("a")})
-  or exists (select 1 from artifacts a where a.owner_id = users.id and a.deleted_at is not null and a.space_id = users.id and not ${untouchedWelcomeSql("a")})))`;
+  exists (select 1 from artifacts a where a.space_id = users.id and a.deleted_at is null and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")})
+  or exists (select 1 from artifacts a where a.owner_id = users.id and a.deleted_at is not null and a.space_id = users.id and not ${untouchedWelcomeSql("a")} and ${notSealedSql("a")})))`;
 
 const STATUSES: readonly MemberStatus[] = ["active", "suspended", "removed"];
 /** A stored status; anything unknown reads as suspended (fail closed). */
@@ -235,6 +244,12 @@ const addressReleased = () =>
 /** An erased person (#1204): never restored. */
 const erasedMember = () =>
   new ApiError("member_erased", "This person was erased. Invite them instead.");
+
+const eraseInProgress = () =>
+  new ApiError(
+    "erase_in_progress",
+    "Erasing this account has begun, so it can't be restored. Erase again to finish.",
+  );
 
 const guestLapsed = () =>
   new ApiError(
@@ -914,6 +929,7 @@ export async function removeMember(
       "Only an owner can leave their own account",
     );
   // Belt and braces for the artifacts shared with them (best effort, capped).
+  // page-read-ok: writer closes the removed member's sockets over their page shares; accessLevel rechecks every read
   const shared = await getDb(env)
     .select({ id: shares.artifactId })
     .from(shares)
@@ -965,7 +981,7 @@ const RESTORE_SET = `update users set status = 'active',
   guest_lapsed = 0, removed_by_sync = 0,
   status_changed_at = ?2, session_epoch = session_epoch + 1`;
 const RESTORE_TARGET = `id = ?1 and status = 'removed' and guest_lapsed = 0
-  and role <> 'owner' and (role <> 'admin' or ?3 = 1)`;
+  and erase_claimed_at is null and role <> 'owner' and (role <> 'admin' or ?3 = 1)`;
 // An admin's restore: never a directory removal while sync manages the
 // install (?4 = 1), never a row whose address was released (?5, placeholder).
 // ?6 = 1: restore as a guest whatever the row held (an invite that asked for
@@ -1023,6 +1039,7 @@ export async function restoreMember(
   if (statusOf(row.status) !== "removed" || row.role === "owner")
     throw new ApiError("member_active", "This member isn't removed");
   if (row.erasedAt !== null) throw erasedMember();
+  if (row.eraseClaimedAt !== null) throw eraseInProgress();
   if (row.guestLapsed) throw guestLapsed();
   const synced = (await syncManages(env)) ? 1 : 0;
   if (synced && row.removedBySync) throw directoryManaged();
@@ -1056,6 +1073,7 @@ export async function restoreMember(
     if (synced && statusOf(now.status) === "removed" && now.removedBySync)
       throw directoryManaged();
     if (now.erasedAt !== null) throw erasedMember();
+    if (now.eraseClaimedAt !== null) throw eraseInProgress();
     if (now.email === placeholder(id)) throw addressReleased();
     throw new ApiError("member_active", "This member isn't removed");
   }
@@ -1116,59 +1134,71 @@ const NOTHING_LEFT = `not exists (select 1 from artifacts
     where space_id = ?1 and deleted_at is null)
   and not exists (select 1 from artifacts
     where space_id = ?1 and deleted_at is not null)`;
-const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW})
+// A claimed erase (erase_claimed_at): restore and revive refuse a claimed row,
+// so once the claim is held nothing can bring the person back mid-purge.
+const ERASABLE = `exists (select 1 from users where id = ?1 and ${ERASABLE_ROW}
+    and erase_claimed_at is not null)
   and ${NOTHING_LEFT}`;
+// Takes the erase before anything is purged (?4 = now). A retry keeps the
+// first claim time. Changes no row unless the person is still erasable, so a
+// restore that committed first leaves their pages and runtime untouched.
+const ERASE_CLAIM = `update users set erase_claimed_at = coalesce(erase_claimed_at, ?4)
+  where id = ?1 and ${ERASABLE_ROW}`;
+// Gives the claim back when the erase refuses before it purged anything.
+const ERASE_UNCLAIM = `update users set erase_claimed_at = null
+  where id = ?1 and erased_at is null`;
 // Shares are keyed by address only (email-move.ts): the shares a person
 // holds are those on their current address, read before it changes.
+// page-read-ok: writer member erase deletes held requests; emits nothing
 const ERASE_WIPES = [
-  `delete from shares where email = (select email from users where id = ?1)
-    and ${ERASABLE}`,
-  `delete from space_members where user_id = ?1 and ${ERASABLE}`,
-  `delete from frozen_edits where user_id = ?1 and ${ERASABLE}`,
-  `delete from directory_members where user_id = ?1 and ${ERASABLE}`,
+  `delete from shares where email = (select email from users where id = ?1)`,
+  // #1499: and the email grants on folders, in the same batch.
+  `delete from share_rows where grantee_kind = 'email'
+    and grantee_id = (select lower(trim(email)) from users where id = ?1)`,
+  `delete from space_members where user_id = ?1`,
+  `delete from frozen_edits where user_id = ?1`,
+  `delete from directory_members where user_id = ?1`,
   // The Google identity stays: it blocks that Google account on sync
   // (CREATE_USERS skips a known subject) and on Google sign-in until an admin
   // resets the Google link; then it comes back as a new, empty person.
-  `delete from identities where user_id = ?1 and provider <> 'google'
-    and ${ERASABLE}`,
-  `delete from tokens where user_id = ?1 and ${ERASABLE}`,
+  `delete from identities where user_id = ?1 and provider <> 'google'`,
+  `delete from tokens where user_id = ?1`,
   // #2263: their passkeys, pending challenges and switches (the row stays, so
   // the users cascade never fires).
-  `delete from passkeys where user_id = ?1 and ${ERASABLE}`,
-  `delete from pick_assertions where user_id = ?1 and ${ERASABLE}`,
-  `delete from passkey_settings where user_id = ?1 and ${ERASABLE}`,
-  `delete from notification_prefs where user_id = ?1 and ${ERASABLE}`,
-  `delete from inbox_mutes where user_id = ?1 and ${ERASABLE}`,
-  `delete from settings where key = 'inbox:away_read:' || ?1 and ${ERASABLE}`,
-  `delete from agent_grants where user_id = ?1 and ${ERASABLE}`,
+  `delete from passkeys where user_id = ?1`,
+  `delete from pick_assertions where user_id = ?1`,
+  `delete from passkey_settings where user_id = ?1`,
+  `delete from notification_prefs where user_id = ?1`,
+  `delete from inbox_mutes where user_id = ?1`,
+  `delete from settings where key = 'inbox:away_read:' || ?1`,
+  `delete from agent_grants where user_id = ?1`,
   // #2577: requests held for or from them, and what went straight to their
   // agents: ids and times, but they name the person (the users row stays, so
   // no cascade fires).
   `delete from held_request_items where request_id in
-    (select id from held_requests where (receiver_id = ?1 or sender_id = ?1)) and ${ERASABLE}`,
-  `delete from held_requests where (receiver_id = ?1 or sender_id = ?1) and ${ERASABLE}`,
-  `delete from listed_deliveries where (receiver_id = ?1 or sender_id = ?1) and ${ERASABLE}`,
+    (select id from held_requests where (receiver_id = ?1 or sender_id = ?1))`,
+  `delete from held_requests where (receiver_id = ?1 or sender_id = ?1)`,
+  `delete from listed_deliveries where (receiver_id = ?1 or sender_id = ?1)`,
   // #1291: their bus machines are revoked and emptied (labels are
   // client-chosen hostnames; the token hash goes too), not deleted: the row
   // (id, last_used_at) is how revokeUserLive below finds their BusHub to
   // close its sockets. Any device code they decided goes.
   `update bus_machines set label = '', token_hash = 'erased:' || id,
     revoked_at = coalesce(revoked_at, cast(strftime('%s', 'now') as integer) * 1000)
-    where user_id = ?1 and ${ERASABLE}`,
-  `delete from bus_device_codes where user_id = ?1 and ${ERASABLE}`,
-  `delete from reserved_artifacts where user_id = ?1 and ${ERASABLE}`,
+    where user_id = ?1`,
+  `delete from bus_device_codes where user_id = ?1`,
+  `delete from reserved_artifacts where user_id = ?1`,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
-  `delete from follows where user_id = ?1 and ${ERASABLE}`,
-  `delete from github_follows where user_id = ?1 and ${ERASABLE}`,
-  `delete from github_repo_access where user_id = ?1 and ${ERASABLE}`,
-  `delete from share_notice_agents where user_id = ?1 and ${ERASABLE}`,
+  `delete from follows where user_id = ?1`,
+  `delete from github_follows where user_id = ?1`,
+  `delete from github_repo_access where user_id = ?1`,
+  `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
-  `delete from artifact_ask_slots where placed_by = ?1 and ${ERASABLE}`,
+  `delete from artifact_ask_slots where placed_by = ?1`,
   // The users_personal_space trigger copied their name or address into it.
-  `update spaces set name = '' where id = ?1 and kind = 'personal'
-    and ${ERASABLE}`,
-];
+  `update spaces set name = '' where id = ?1 and kind = 'personal'`,
+].map((w) => `${w} and ${ERASABLE}`);
 // Last: it makes ERASABLE false (erased_at). Clearing removed_by_sync,
 // guest_lapsed and google_relink means no revive, share or relink can take
 // the row back; restricted_manual has nothing left to cap.
@@ -1176,36 +1206,49 @@ const ERASE_USER = `update users set email = ?4, name = '', display_name = null,
   last_seen_at = null, removed_by_sync = 0, guest_lapsed = 0, google_relink = 0,
   restricted_manual = 0, session_epoch = session_epoch + 1,
   status_changed_at = ?5, erased_at = ?5
-  where id = ?1 and ${ERASABLE_ROW} and ${NOTHING_LEFT}`;
-const ERASE_COUNTS = `select
-    (select count(*) from artifacts where space_id = ?1 and deleted_at is null) as live,
-    (select count(*) from artifacts where space_id = ?1 and deleted_at is not null) as deleted`;
+  where id = ?1 and ${ERASABLE_ROW} and erase_claimed_at is not null
+  and ${NOTHING_LEFT}`;
 
-/** 409 member_owns_artifacts while their personal space holds anything. */
-async function checkNothingLeft(env: Env, id: string): Promise<void> {
-  const c = await stmt(env.DB, ERASE_COUNTS)
-    .bind(id)
-    .first<MemberOwnsArtifactsDetails>();
-  const details: MemberOwnsArtifactsDetails = {
-    live: c?.live ?? 0,
-    deleted: c?.deleted ?? 0,
-  };
-  if (details.live + details.deleted > 0)
-    throw new ApiError(
-      "member_owns_artifacts",
-      "Transfer their artifacts first",
-      details,
-    );
+export { SEALED_PURGE_LIMITS, type SealedPurgeLimits };
+
+export function purgeSealed(
+  env: Env,
+  userId: string,
+  limits: SealedPurgeLimits = SEALED_PURGE_LIMITS,
+): Promise<boolean> {
+  return purgeSealedImpl(env, userId, purgeNow, limits);
 }
 
 /**
- * POST R.memberErase(id) (#1204): erases a removed person with nothing left
- * in their personal space, in one guarded D1 batch (ERASE_WIPES, then
+ * Takes the erase of `id` (users.erase_claimed_at) before anything is purged:
+ * true when this call holds the claim (a retry's too). False when the row is
+ * no longer erasable (restored, erased) and nothing was purged or claimed.
+ * Restore, directory revive and a lapsed guest's share revive refuse a
+ * claimed row, so exactly one of a restore and the purge ever wins.
+ */
+export async function claimErase(
+  env: Env,
+  id: string,
+  admins: 0 | 1,
+  ownerEmail: string,
+): Promise<boolean> {
+  const r = await stmt(env.DB, ERASE_CLAIM)
+    .bind(id, admins, ownerEmail, Date.now())
+    .run();
+  return (r.meta.changes ?? 0) > 0;
+}
+
+/**
+ * POST R.memberErase(id) (#1204): erases a removed person with nothing a
+ * transfer could move left in their personal space (their sealed folders are
+ * purged first, #1499), in one guarded D1 batch (ERASE_WIPES, then
  * ERASE_USER, then the user.erased audit row only when the row changed).
  * The row id stays (authorship), with its Google identity. 404 unknown; 403
  * owner_only for an admin target unless the actor is the owner; 409
  * member_active when not removed, the owner, or the owner's configured
- * address; 409 member_owns_artifacts { live, deleted }. Idempotent: an
+ * address; 409 member_owns_artifacts { live, deleted }; 409
+ * erase_in_progress when a bounded purge of their sealed folders left more
+ * (the claim holds, restore is refused, the retry resumes). Idempotent: an
  * erased row resolves with nothing written. The route allows only an
  * interactive cookie session; SYSTEM_ACTOR is the test hooks' people purge
  * (#2680), audited as system.
@@ -1230,7 +1273,30 @@ export async function eraseMember(
     throw active();
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
   if (row.erasedAt !== null) return wipeUserBus(env, id);
-  await purgeSeededWelcome(env, id);
+  // Claim first: from here a restore or revive is refused, so nothing purged
+  // below can belong to a person who came back. A claim that does not take
+  // means they did (or were erased): nothing was touched.
+  if (!(await claimErase(env, id, admins, ownerEmail))) {
+    await raceCheck(env, id, admins);
+    const now = await getRow(env, id);
+    if (now.erasedAt !== null) return;
+    throw active();
+  }
+  try {
+    await purgeSeededWelcome(env, id);
+    await checkNothingLeft(env, id, true);
+  } catch (e) {
+    // Refused before any Memory was purged: a fresh claim is given back, so
+    // the person can still be restored. A resumed one stays.
+    if (row.eraseClaimedAt === null)
+      await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
+    throw e;
+  }
+  if (!(await purgeSealed(env, id)))
+    throw new ApiError(
+      "erase_in_progress",
+      "Erasing this account isn't finished. Erase again to continue.",
+    );
   await checkNothingLeft(env, id);
   const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
   const out = await env.DB.batch([

@@ -54,6 +54,7 @@ import {
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
   isFallbackName,
+  LIMITS,
   MAX_WAITING_QUERY,
   type SendFrame,
   type ServerFrame,
@@ -895,12 +896,21 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** The sessions registered on one link: an agent is on its folder's instance only. */
   const sessions = (lane: Lane) => {
     const mine = (r: string) => laneOfRef(r) === lane;
-    const closed = agents.closedRefs().filter(mine);
+    // #3938: the hub refuses a `sessions` frame whose `open` or `closed` list
+    // passes the roster cap (bad_frame), and then every close in it is lost.
+    // Never build one that big: keep the newest (last seen) refs up to the cap.
+    // The hub ends any live row not in `open`, so a ref dropped from `closed`
+    // here is still closed at the hub on the same frame.
+    const newest = (refs: string[]) =>
+      refs
+        .sort((a, b) => (seenAt.get(b) ?? 0) - (seenAt.get(a) ?? 0))
+        .slice(0, LIMITS.maxRosterAgents);
+    const closed = newest(agents.closedRefs().filter(mine));
     const gone = lane.sessionsGone
       ? closed.filter((r) => agents.byRef(r)?.gone === true)
       : [];
     return {
-      open: agents.openRefs().filter((r) => mine(r) && !held(r)),
+      open: newest(agents.openRefs().filter((r) => mine(r) && !held(r))),
       closed,
       ...(gone.length > 0 ? { gone } : {}),
     };
@@ -1048,21 +1058,51 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
   /**
+   * #3938: a machine that runs thousands of short-lived sessions would keep a
+   * closed record for each forever, and its `sessions` frame would exceed the
+   * hub's roster cap and be refused (bad_frame), losing every close in it.
+   * Prune closed records past the cap, newest last seen first, holding `gone`
+   * records (their close ends the hub's mail) over plain closes.
+   */
+  const pruneClosedAgents = () => {
+    const dropped = agents.pruneClosed(
+      LIMITS.maxRosterAgents,
+      (ref) => seenAt.get(ref) ?? 0,
+      (a) => a.gone === true,
+    );
+    if (dropped.length > 0)
+      log(
+        `pruned ${dropped.length} closed agent record(s) past the ${LIMITS.maxRosterAgents} roster cap`,
+      );
+  };
+  /**
    * #3208: a gone ref stays marked (and in announced.json) until its record
    * leaves the table: a written frame may still sit in the pacer when the
    * daemon dies, so each sessions_gone link gets it again after hello_ok.
    * The hub's handling of a repeated gone ref is a no-op.
    */
-  const sendSessions = (lane: Lane) =>
-    sendOn(lane, {
+  const sendSessions = (lane: Lane) => {
+    const frame: Extract<ClientFrame, { type: "sessions" }> = {
       v: 1,
       id: frameId(),
       type: "sessions",
       ...sessions(lane),
-    });
+    };
+    // #3938: never send a frame the hub's strict decoder would refuse and
+    // answer with bad_frame (every close in it would then be lost silently).
+    if (!ClientFrameSchema.safeParse(frame).success) {
+      log(
+        `not sending a sessions frame the hub would refuse (${frame.id}): ${frame.open.length} open, ${frame.closed.length} closed`,
+      );
+      return;
+    }
+    lane.sessionsId = frame.id;
+    sendOn(lane, frame);
+  };
   const announceSessions = () => {
     // #3028: the file follows the table, so a restart knows every ref the hub
     // may still hold for this machine.
+    pruneClosedAgents();
     persistAnnounced();
     // Every close goes through here: a closed agent's rate limit mark goes with it.
     for (const ref of limited.keys())
@@ -3604,6 +3644,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               }
               log(
                 `the hub did not rename ${renamedRef} to its session name: ${frame.code} ${frame.message}`,
+              );
+              return;
+            }
+            // #3938: a sessions frame the hub refused (bad_frame from a
+            // roster cap, or otherwise) is logged here, never dropped silently.
+            if (lane.sessionsId === frame.id) {
+              lane.sessionsId = undefined;
+              log(
+                `the hub refused a sessions frame (${frame.id}): ${frame.code} ${frame.message}`,
               );
               return;
             }
@@ -6764,6 +6813,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : {}),
     });
   }
+  pruneClosedAgents();
   persistAnnounced();
   const watcher = setInterval(sync, cl.syncMs ?? 2000);
   watcher.unref();

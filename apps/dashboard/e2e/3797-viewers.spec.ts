@@ -2,16 +2,18 @@
 // VIEWERS_DIR is set; the assertions are what no viewer may get.
 import { appendFileSync, mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { openAsks } from "./3801-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.VIEWERS_DIR;
 
 type Card = { state: string; q: string };
 type Viewer = { name: string; url: string; cards: Card[] };
+const FLAGS = "flags=comments.ask_cards_v2";
 const VIEWERS: Viewer[] = [
   {
     name: "decider",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which hero image goes on the launch post?" },
       { state: "decided", q: "Which footer goes on the docs?" },
@@ -19,7 +21,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "weigher",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which pricing table goes on the landing page?" },
       { state: "decided", q: "Which plan card is shown first?" },
@@ -28,7 +30,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "reader",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which logo goes on the docs?" },
       { state: "decided", q: "Which badge goes on the docs?" },
@@ -36,7 +38,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "asker",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Monthly or yearly shown first?" },
       { state: "decided", q: "Monthly or yearly on the invoice?" },
@@ -44,7 +46,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "askerdecider",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which sidebar order?" },
       { state: "decided", q: "Which sidebar icon set?" },
@@ -52,7 +54,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "guest",
-    url: "mock=deciders&matrix=1&ownwords=1&role=guest",
+    url: `mock=deciders&matrix=1&ownwords=1&role=guest&${FLAGS}`,
     cards: [
       { state: "open", q: "Which pricing table goes on the landing page?" },
       { state: "decided", q: "Which plan card is shown first?" },
@@ -62,7 +64,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "signedout",
-    url: "mock=signed-out&matrix=1&ownwords=1",
+    url: `mock=signed-out&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which logo goes on the docs?" },
       { state: "decided", q: "Which badge goes on the docs?" },
@@ -71,13 +73,9 @@ const VIEWERS: Viewer[] = [
   },
 ];
 
-async function open(page: Page, url: string, w: number) {
+async function open(page: Page, url: string) {
   await page.goto(`/a/${ID}?${url}`);
-  await page
-    .getByRole("button", { name: /asks? for you$|comments/i })
-    .first()
-    .click();
-  void w;
+  await openAsks(page);
 }
 
 test.use({ timezoneId: "UTC" });
@@ -89,7 +87,7 @@ for (const w of [1280, 720, 390]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: 1800 });
-        await open(page, v.url, w);
+        await open(page, v.url);
         if (OUT) mkdirSync(OUT, { recursive: true });
         for (const c of v.cards) {
           const card = page
@@ -99,18 +97,21 @@ for (const w of [1280, 720, 390]) {
           await card.waitFor();
           const decided = c.state.startsWith("decided");
           if (decided) {
-            await expect(card.locator("[data-ask-from]")).toContainText(
-              "asked",
-            );
-          }
-          // no viewer of a decided card gets the old surfaces
-          if (decided) {
-            await expect(card.locator("[data-ask-decided]")).toHaveCount(0);
-            await expect(
-              card.getByText("Reply to ask for a change"),
-            ).toHaveCount(0);
-            await expect(card.getByText(/you can weigh in/)).toHaveCount(0);
-            await expect(card.getByText(/Something else/)).toHaveCount(0);
+            if (v.name === "signedout") {
+              // Signed-out /me returns 401 so comments.ask_cards_v2 is false (legacy fold).
+              await expect(card.locator("[data-ask-decided]")).toHaveCount(1);
+            } else {
+              await expect(card.locator("[data-ask-from]")).toContainText(
+                "asked",
+              );
+              // no signed-in viewer of a decided card gets the old surfaces
+              await expect(card.locator("[data-ask-decided]")).toHaveCount(0);
+              await expect(
+                card.getByText("Reply to ask for a change"),
+              ).toHaveCount(0);
+              await expect(card.getByText(/you can weigh in/)).toHaveCount(0);
+              await expect(card.getByText(/Something else/)).toHaveCount(0);
+            }
           }
           const buttons = await card
             .locator("button")
@@ -147,7 +148,7 @@ for (const w of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: 1800 });
-      await open(page, "mock=deciders&matrix=1&ownwords=1", w);
+      await open(page, `mock=deciders&matrix=1&ownwords=1&${FLAGS}`);
       const q = "Which hero image goes on the launch post?";
       const card = page
         .locator("[data-comment]")
@@ -178,7 +179,7 @@ for (const w of [1280, 720, 390]) {
       const t2 = page.locator("[data-thread]").filter({ has: c2 }).first();
       await c2.getByRole("button", { name: "Something else…" }).click();
       await c2.getByPlaceholder(/./).fill("Weekly Wrap");
-      await c2.getByRole("button", { name: "Decide: my own answer" }).click();
+      await c2.getByRole("button", { name: "Send", exact: true }).click();
       await expect(c2.locator("[data-own-decided]")).toBeVisible();
       await expect(
         c2.getByRole("button", { name: "Change", exact: true }),
@@ -206,12 +207,12 @@ test.describe("decided card per viewer", () => {
   test.use({ viewport: { width: 1280, height: 1800 } });
   const card = async (page: Page, url: string, q: string) => {
     await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
-    await open(page, url, 1280);
+    await open(page, url);
     const c = page.locator("[data-comment]").filter({ hasText: q }).first();
     await c.waitFor();
     return c;
   };
-  const U = "mock=deciders&matrix=1&ownwords=1";
+  const U = `mock=deciders&matrix=1&ownwords=1&${FLAGS}`;
 
   test("a weigher sees the decider's own words in the green box", async ({
     page,
@@ -321,20 +322,25 @@ test.describe("decided card per viewer", () => {
     await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
   });
 
-  test("a signed-out visitor sees one footer and no Change", async ({
+  test("a signed-out visitor sees the legacy decided fold and no Change", async ({
     page,
   }) => {
     const c = await card(
       page,
-      "mock=signed-out&matrix=1&ownwords=1",
+      `mock=signed-out&matrix=1&ownwords=1&${FLAGS}`,
       "Which badge goes on the docs?",
     );
-    await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided]")).toBeVisible();
+    await expect(c.locator("[data-ask-decided-foot]")).toHaveCount(0);
     await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
-    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+    await c.locator("[data-ask-decided]").click();
+    await expect(c.locator("[data-ask-answer]")).toBeVisible();
+    await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
   });
 
-  test("a guest sees one footer and no Change", async ({ page }) => {
+  test("a guest sees one footer, no Change, and read-only disabled options on open and closed asks", async ({
+    page,
+  }) => {
     const c = await card(
       page,
       `${U}&role=guest`,
@@ -342,5 +348,17 @@ test.describe("decided card per viewer", () => {
     );
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
     await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+    await expect(c.locator("[data-option]").first()).toBeVisible();
+    await expect(c.locator("[data-option]:not([disabled])")).toHaveCount(0);
+    const openAsk = page
+      .locator("[data-comment]")
+      .filter({ hasText: "Which logo goes on the docs?" })
+      .first();
+    await openAsk.waitFor();
+    await expect(openAsk.locator("[data-option]").first()).toBeVisible();
+    await expect(openAsk.locator("[data-option]:not([disabled])")).toHaveCount(
+      0,
+    );
   });
 });

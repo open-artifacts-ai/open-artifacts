@@ -678,7 +678,7 @@ describe("callback failure logging", () => {
   it("aud (multi-audience)", async () => {
     await run("aud", (b) => callback(b, b.oidc), {
       email: EMAIL,
-      aud: [env.ACCESS_CLIENT_ID, "other"],
+      aud: [env.ACCESS_CLIENT_ID ?? "", "other"],
     });
   });
   it("nonce", async () => {

@@ -332,7 +332,7 @@ describe("in the viewer", () => {
   const noteCard = (c: HTMLElement) => {
     const card = within(c)
       .getByRole("textbox", { name: "Comment on the whole page" })
-      .closest<HTMLElement>(".person-composer");
+      .closest<HTMLElement>("[data-oa-composer]");
     if (!card) throw new Error("Missing whole-page comment composer");
     return card;
   };
@@ -396,7 +396,7 @@ describe("in the viewer", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     const card = noteCard(c);
-    const chip = () => card.querySelector("[data-notify-chip]");
+    const chip = () => card.querySelector("[data-notify-trigger]");
     await waitFor(() => expect(chip()).not.toBeNull());
     const input = card.querySelector("[data-attach-input]") as HTMLInputElement;
     fireEvent.change(input, { target: { files: [png()] } });
@@ -405,8 +405,8 @@ describe("in the viewer", () => {
         card.querySelector('[data-attached-picture="done"]'),
       ).not.toBeNull(),
     );
-    // A picture and no words: the chip goes.
-    expect(chip()).toBeNull();
+    // A picture and no words: the page agent leaves the dropdown.
+    expect(chip()?.getAttribute("aria-label")).toBe("No one is notified");
     try {
       fireEvent.click(within(card).getByRole("button", { name: "Comment" }));
       await waitFor(() =>

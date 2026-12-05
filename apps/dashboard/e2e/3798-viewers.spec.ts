@@ -1,25 +1,35 @@
 // #3798 audit: the sign-off card as each viewer sees it. PNGs only when DESIGN_SHOTS_DIR is set.
 import { mkdirSync, writeFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const OUT = process.env.DESIGN_SHOTS_DIR;
 const Q = "Is the waitlist ready to open?";
+const FLAGS = "flags=comments.ask_cards_v2";
 
-// The viewer of a card, read from what it draws: who is asked, who asked, my row's tag.
-const nameOf = (txt: string): string => {
-  const split = txt.includes("| Split |");
+// The viewer of a card, read from semantic attributes and tags: who is asked, who asked, my row's tag.
+const nameOf = async (c: Locator): Promise<string> => {
+  const headTag = (
+    await c.locator("[data-signoff-head] [data-signoff-tag]").textContent()
+  )?.trim();
+  const split = headTag === "Split";
   const state = split ? "split" : "waiting";
-  const you = txt.match(/\(you\) \| (?:"[^"]*" \| )?(✓ Ready|Not yet|Waiting)/);
-  const asker = txt.startsWith("AL |");
-  const pend = split && txt.includes("Waiting") ? "-pending" : "";
-  if (you) {
+  const asker =
+    (await c.locator("[data-ask-head][data-ask-by-me]").count()) > 0;
+  const youRow = c.locator("[data-signoff-row][data-signoff-me]");
+  const pend =
+    split &&
+    (await c
+      .locator("[data-signoff-row] [data-signoff-tag]", { hasText: "Waiting" })
+      .count()) > 0
+      ? "-pending"
+      : "";
+  if ((await youRow.count()) > 0) {
+    const tag = (
+      await youRow.locator("[data-signoff-tag]").textContent()
+    )?.trim();
     const mine =
-      you[1] === "✓ Ready"
-        ? "signed"
-        : you[1] === "Not yet"
-          ? "notyet"
-          : "waiting";
+      tag === "✓ Ready" ? "signed" : tag === "Not yet" ? "notyet" : "waiting";
     return `signer-${mine}-${state}${asker ? "-asker" : ""}`;
   }
   return `${asker ? "asker" : "reader"}-${state}${pend}`;
@@ -33,7 +43,7 @@ test("viewer matrix shots", async ({ page }) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
       await page
         .getByRole("button", { name: /asks? for you$|comments/i })
         .first()
@@ -47,7 +57,7 @@ test("viewer matrix shots", async ({ page }) => {
       for (let i = 0; i < n; i++) {
         const c = cards.nth(i);
         const txt = (await c.innerText()).replace(/\n+/g, " | ");
-        const name = nameOf(txt);
+        const name = await nameOf(c);
         facts.push(`${width}-${theme} ${name}: ${txt}`);
         if (OUT) {
           mkdirSync(OUT, { recursive: true });
@@ -58,12 +68,14 @@ test("viewer matrix shots", async ({ page }) => {
       }
     }
   }
-  // Signed out: the page chrome is the visitor's; the server sends the card the reader's data (no `me`, no canSignOff).
+  // Signed out: /me returns 401 so comments.ask_cards_v2 is false (legacy SignoffSummary, no controls).
   for (const width of [1280, 720, 390]) {
     for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&as=signed-out`);
+      await page.goto(
+        `/a/${ID}?mock=deciders&signoff=viewers&as=signed-out&${FLAGS}`,
+      );
       await expect(page.getByText("Log in").first()).toBeVisible();
       await page
         .getByRole("button", { name: /asks? for you$|comments/i })
@@ -71,18 +83,25 @@ test("viewer matrix shots", async ({ page }) => {
         .click();
       const cards = page
         .locator("[data-comment]")
-        .filter({ has: page.locator("[data-signoff-head]") });
+        .filter({ has: page.getByText(Q, { exact: true }) });
       await expect(cards.first()).toBeVisible();
-      for (let i = 0; i < (await cards.count()); i++) {
+      await expect(page.locator("[data-signoff-head]")).toHaveCount(0);
+      await expect(page.locator("[data-signoff-row]")).toHaveCount(0);
+      const count = await cards.count();
+      expect(count).toBeGreaterThanOrEqual(2);
+      for (let i = 0; i < count; i++) {
         const c = cards.nth(i);
-        const txt = (await c.innerText()).replace(/\n+/g, " | ");
-        const name = nameOf(txt);
-        if (!name.startsWith("reader")) continue;
-        facts.push(`${width}-${theme} signedout-${name}: ${txt}`);
-        if (OUT)
-          await c.screenshot({
-            path: `${OUT}/product-signedout-${name.replace("reader-", "")}-${width}-${theme}.png`,
-          });
+        await expect(c).toContainText(/· \d+ of 3 Ready/);
+        await expect(c).not.toContainText("You ·");
+        await expect(
+          c.getByRole("button", { name: "Ready", exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          c.getByRole("button", { name: "Not yet", exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          c.getByRole("button", { name: "Close and ask one person" }),
+        ).toHaveCount(0);
       }
     }
   }
@@ -93,7 +112,7 @@ test("viewer matrix shots", async ({ page }) => {
 // What each viewer can do: the people asked get Ready / Not yet; the asker gets the close link; a reader nothing.
 test("viewer actions", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
   await page
     .getByRole("button", { name: /asks? for you$|comments/i })
     .first()
@@ -104,8 +123,7 @@ test("viewer actions", async ({ page }) => {
   await expect(cards.first()).toBeVisible();
   const by: Record<string, ReturnType<typeof cards.nth>> = {};
   for (let i = 0; i < (await cards.count()); i++)
-    by[nameOf((await cards.nth(i).innerText()).replace(/\n+/g, " | "))] =
-      cards.nth(i);
+    by[await nameOf(cards.nth(i))] = cards.nth(i);
   const acts: string[] = [];
   const disabled = await by["signer-signed-waiting"]
     .getByRole("button", { name: "Ready", exact: true })

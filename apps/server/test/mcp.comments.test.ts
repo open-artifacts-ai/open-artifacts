@@ -228,48 +228,16 @@ describe("comment tools over MCP", () => {
     expect(await find()).toEqual([]);
   });
 
-  it("pins a heading and element text in the stored HTML and reads both anchors over MCP", async () => {
+  it("rejects element anchors in add_comment over MCP", async () => {
     const id = await pub({
-      content:
-        "<h2 hidden>Plans &amp; costs</h2><h2>Plans <em>&amp; costs</em></h2><table><tr><td>Monthly total</table>",
+      content: "<h2>Plans &amp; costs</h2><p>Monthly total</p>",
     });
-    const labels: string[] = [];
-    for (const [anchor, expected] of [
-      [
-        { kind: "element", heading: "Plans & costs" },
-        {
-          label: "heading: Plans & costs",
-          path: "html > body:nth-of-type(1) > h2:nth-of-type(2)",
-        },
-      ],
-      [
-        { kind: "element", text: "Monthly total" },
-        {
-          label: "td: Monthly total",
-          path: "html > body:nth-of-type(1) > table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(1) > td:nth-of-type(1)",
-        },
-      ],
-    ] as const) {
-      const { threadId } = sc<{ threadId: string }>(
-        await tool(owner.client, "add_comment", {
-          id,
-          body: "Please review",
-          anchor,
-        }),
-      );
-      const result = await tool(owner.client, "list_comments", { id });
-      const list = sc<CommentList>(result);
-      labels.push(`${threadId}: "${expected.label}"`);
-      for (const label of labels) expect(textOf(result)).toContain(label);
-      expect(list.threads.find((t) => t.id === threadId)?.anchor).toEqual({
-        kind: "element",
-        version: 1,
-        x: 0.5,
-        y: 0.5,
-        heading: "Plans & costs",
-        ...expected,
-      });
-    }
+    const res = await tool(owner.client, "add_comment", {
+      id,
+      body: "Please review",
+      anchor: { kind: "element", heading: "Plans & costs" },
+    });
+    expect(res.isError).toBe(true);
   });
   it("notifies the readable person by handle and keeps their id across a rename", async () => {
     const id = await pub();

@@ -259,7 +259,7 @@ describe("summary, patch, delete", () => {
     expect((await api(app, R.artifact(id), null)).status).toBe(404);
   });
 
-  it("chat follows the comments setting until the page sets its own (#3624)", async () => {
+  it("chat follows the comments setting until comments go off or the page sets its own (#3624, #3828)", async () => {
     const a = await api(app, R.artifact(id), owner.cookie);
     const summary = (x: unknown) =>
       ArtifactSummarySchema.parse(x) as { chat?: boolean; comments?: boolean };
@@ -268,12 +268,21 @@ describe("summary, patch, delete", () => {
       comments: true,
       chat: true,
     });
-    // Comments off and no own setting: chat is off too.
+    // Comments off and no own setting: chat stays on, pinned to its value (#3828).
     const off = await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",
       body: { comments: false },
     });
     expect(summary(await off.json())).toMatchObject({
+      comments: false,
+      chat: true,
+    });
+    // Its own switch: off, with comments still off.
+    const own = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { chat: false },
+    });
+    expect(summary(await own.json())).toMatchObject({
       comments: false,
       chat: false,
     });
