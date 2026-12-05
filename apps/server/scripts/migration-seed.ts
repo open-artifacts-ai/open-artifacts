@@ -45,6 +45,8 @@ export const SHAPE = {
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
   uploads: 100_000,
+  user_words: 12_000,
+  user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
@@ -53,6 +55,13 @@ export const SHAPE = {
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
+  folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
+  folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
+  share_rows: 10_000, // email rows on folders
+  revoke_outbox: 100, // drained after each write; a few left by a lost drain
+  confirm_effects: 50, // swept 10 minutes after a preview
+  confirm_effect_members: 50,
+  chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
@@ -107,6 +116,7 @@ export interface Ctx {
   users: { id: string; email: string; status: string; reason: string }[];
   /** The users that aren't active (filled on first use). */
   changed?: Ctx["users"];
+  photoMessages: { id: string; artifactId: string; userId: string }[];
   sharedSpaces: string[];
   artifacts: { id: string; owner: string; deleted: boolean }[];
   groups: { id: string; email: string }[];
@@ -618,6 +628,52 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  user_words_copy_origins: {
+    rows: (c) => Math.min(1, c.artifacts.length),
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page ? { artifact_id: page.id, imported_through: null } : null;
+    },
+  },
+  user_words: {
+    rows: (c) => c.count("user_words"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      const body = words(c, 12);
+      return {
+        artifact_id: a.id,
+        thread_id: c.id("th"),
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        text: body,
+        guest_text: body,
+        keywords: JSON.stringify([...new Set(body.split(" "))]),
+        guest_keywords: JSON.stringify([...new Set(body.split(" "))]),
+        eligible: 0,
+      };
+    },
+  },
+  user_word_vectors: {
+    rows: (c) => c.count("user_word_vectors"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      return {
+        vector_id: `w:${c.id("vec")}`,
+        artifact_id: a.id,
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        model: "seed",
+      };
+    },
+  },
   artifact_asks: {
     rows: (c) => c.count("artifact_asks"),
     row(i, c) {
@@ -758,9 +814,12 @@ export const RULES: Record<string, Rule> = {
       const a = c.artifacts[(i * 31) % c.artifacts.length];
       const u = c.users[(i * 13) % c.users.length];
       if (!a || !u) return null;
-      const kind = c.pick(["user", "agent", "page"]);
+      const kind = i === 0 ? "user" : c.pick(["user", "agent", "page"]);
+      const id = c.id("chm");
+      if (kind === "user")
+        c.photoMessages.push({ id, artifactId: a.id, userId: u.id });
       return {
-        id: c.id("chm"),
+        id,
         artifact_id: a.id,
         seq: Math.floor(i / Math.max(1, c.artifacts.length)) + 1,
         author_kind: kind,
@@ -772,6 +831,129 @@ export const RULES: Record<string, Rule> = {
         done: 0,
         suggested_by_page: c.rand() < 0.1 ? 1 : 0,
         created_at: Date.now() - c.int(7 * 86_400_000),
+      };
+    },
+  },
+  // #1499: folders come in chains of 4 (depth 1 to 4), each chain in one
+  // personal space. Ids are derived from i so folder_paths and share_rows
+  // can name them without a lookup.
+  folders: {
+    rows: (c) => c.count("folders"),
+    row(i, c) {
+      const u = c.users[Math.floor(i / 4) % c.users.length];
+      if (!u) return null;
+      const depth = (i % 4) + 1;
+      const at = c.time();
+      return {
+        id: `fld-${i}`,
+        space_id: u.id,
+        parent_id: depth > 1 ? `fld-${i - 1}` : null,
+        name: `folder ${i}`,
+        kind: "normal",
+        depth,
+        created_by: u.id,
+        created_at: at,
+        updated_at: at,
+        deleted_at: c.rand() < 0.05 ? at : null,
+        deleted_via: null,
+      };
+    },
+  },
+  folder_paths: {
+    rows: (c) => c.count("folder_paths"),
+    row(i, c) {
+      const f = Math.floor(i / 4);
+      const k = i % 4;
+      if (f >= c.count("folders") || k > f % 4) return null;
+      return {
+        folder_id: `fld-${f}`,
+        ancestor_id: `fld-${f - k}`,
+        distance: k,
+      };
+    },
+  },
+  share_rows: {
+    rows: (c) => c.count("share_rows"),
+    row(i, c) {
+      const u = c.users[(i * 48271) % c.users.length];
+      if (!u || i >= c.count("folders")) return null;
+      const f = c.users[Math.floor(i / 4) % c.users.length];
+      return {
+        id: `shr-${i}`,
+        resource_kind: "folder",
+        resource_id: `fld-${i}`,
+        grantee_kind: "email",
+        grantee_id: u.email.toLowerCase(),
+        role: ["viewer", "commenter", "editor"][i % 3],
+        created_by: f ? f.id : u.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effects: {
+    rows: (c) => c.count("confirm_effects"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        principal: u.id,
+        resource_kind: "artifact",
+        resource_id: `art-${i}`,
+        before: "{}",
+        after: '{"view":true}',
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effect_members: {
+    rows: (c) => c.count("confirm_effect_members"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        class_key: "class:member",
+        user_id: u.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #1499: a few undrained entries, as after a lost drain.
+  revoke_outbox: {
+    rows: (c) => c.count("revoke_outbox"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: `rvk-${i}`,
+        kind: "user",
+        target_id: u.id,
+        reason: "folder_unshare",
+        created_at: c.time(),
+        attempts: 0,
+      };
+    },
+  },
+  chat_pictures: {
+    rows: (c) => c.count("chat_pictures"),
+    row(i, c) {
+      const m = c.photoMessages[i % c.photoMessages.length];
+      if (!m) return null;
+      const id = c.id("photo");
+      return {
+        id,
+        artifact_id: m.artifactId,
+        user_id: m.userId,
+        message_id: m.id,
+        position: Math.floor(i / c.photoMessages.length),
+        type: "image/jpeg",
+        r2_key: `files/${m.artifactId}/${id}`,
+        bytes: 10_000 + c.int(2_000_000),
+        w: 1_280,
+        h: 960,
+        created_at: c.time(),
+        received_at: c.time(),
       };
     },
   },
@@ -1272,6 +1454,9 @@ export function seedableTables(db: DatabaseSync): string[] {
         !n.startsWith("sqlite_") &&
         !n.startsWith("_cf_") &&
         n !== "d1_migrations" &&
+        n !== "user_word_vector_deletes" && // 0071: filled only by the drain, empty at migration time.
+        n !== "user_words_embed_queue" && // 0071 fills the queue from user_words by trigger.
+        n !== "user_words_search" && // 0070 populates the keyword index when seeding user_words.
         n !== "legacy_viewer_comments" && // 0054 populates these when seeding shares.
         !virtual.some((v) => n.startsWith(`${v}_`)),
     );
@@ -1323,6 +1508,7 @@ function context(scale: number): Ctx {
     scale,
     count: (t) => Math.max(1, Math.round(SHAPE[t] * scale)),
     users: [],
+    photoMessages: [],
     sharedSpaces: [],
     artifacts: [],
     groups: [],

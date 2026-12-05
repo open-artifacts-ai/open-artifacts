@@ -5,9 +5,16 @@ import { env } from "cloudflare:workers";
 import { type ListQuery, type Member, newId } from "@oa/shared";
 import { sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
+import { accessQuery, listFilterSql } from "../src/auth/authz.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts } from "../src/db/schema.js";
+import {
+  pageGranteeIsGuestRaw,
+  SPACE_COVER_COUNT_SQL,
+} from "../src/services/agent-requests.js";
 import { encodeCursor, listQuery } from "../src/services/artifacts.js";
+import { subtreePages } from "../src/services/folders.js";
+import { myGuestShares } from "../src/services/notices.js";
 import { searchQuery } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
@@ -29,6 +36,13 @@ const list = (q: Partial<ListQuery>) =>
     includeDeleted: false,
     ...q,
   }).toSQL();
+// The list filter alone (no projection): no correlated subquery per row.
+const filterOnly = (scope: ListQuery["scope"]) =>
+  getDb(env)
+    .select({ id: artifacts.id })
+    .from(artifacts)
+    .where(listFilterSql(user(), scope))
+    .toSQL();
 // The member-removal transfer (services/members.ts), live and deleted halves.
 const transfer = (deleted: boolean) =>
   getDb(env)
@@ -43,6 +57,9 @@ const OWNER = "artifacts_owner_updated_live_idx";
 const SPACE = "artifacts_space_live_idx";
 const VIS = "artifacts_visibility_updated_live_idx";
 const TRASH = "artifacts_owner_deleted_idx";
+/** A share_rows row by its whole unique key (kind, id, grantee kind, grantee). */
+const SR_BY_KEY =
+  "SEARCH sr USING INDEX share_rows_key \\(resource_kind=\\? AND resource_id=\\? AND grantee_kind=\\? AND grantee_id=\\?\\)";
 const s = (...parts: string[]) => new RegExp(parts.join("[\\s\\S]*"));
 /** The spaces branches: role rows, then allMembersRole and Every-space spaces. */
 const SPACES = [
@@ -131,6 +148,102 @@ const queries: Record<string, { q: () => Q; plan: RegExp; not?: RegExp }> = {
     q: () => searchQuery(env, user(), '"hello"', 0, 25).toSQL(),
     plan: s("SEARCH artifacts USING INTEGER PRIMARY KEY"),
   },
+  // #1499: the folder branch is uncorrelated and walks the closure by its
+  // ancestor index: the grantee index for the caller's rows, the folder_live
+  // partial index for the pages (the scan checks below fail on a table scan).
+  "list shared reaches pages through folder rows": {
+    q: () => list({ scope: "shared" }),
+    plan: s(
+      "MULTI-INDEX OR",
+      "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1",
+      "SEARCH sr USING (COVERING )?INDEX share_rows_grantee",
+      "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+      "SEARCH pa USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
+    ),
+    // Folders are reached by primary key, never by walking a whole space.
+    not: /SEARCH (pf|f) USING INDEX folders_(sibling_name_live|space_deleted|parent_live)/,
+  },
+  "list all reaches pages through folder rows": {
+    q: () => list({ scope: "all" }),
+    plan: s(
+      "SEARCH pa USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
+    ),
+  },
+  // #1499: the sealed predicate (a sealed folder's pages list only for their
+  // owner) is one uncorrelated pass over the partial index of sealed folders.
+  "list all excludes sealed pages by an uncorrelated set": {
+    q: () => filterOnly("all"),
+    plan: s("MULTI-INDEX OR", "SCAN sf USING COVERING INDEX folders_sealed"),
+    not: /CORRELATED/,
+  },
+  "list team excludes sealed pages by an uncorrelated set": {
+    q: () => filterOnly("team"),
+    plan: s(
+      `SEARCH artifacts USING INDEX ${VIS}`,
+      "SCAN sf USING COVERING INDEX folders_sealed",
+    ),
+    not: /CORRELATED/,
+  },
+  "search walks up through folder rows per returned row": {
+    q: () => searchQuery(env, user(), '"hello"', 0, 25).toSQL(),
+    plan: s(
+      "SEARCH artifacts USING INTEGER PRIMARY KEY",
+      "SEARCH fp USING PRIMARY KEY \\(folder_id=\\?",
+      SR_BY_KEY,
+    ),
+  },
+  "accessQuery walks up from the page's folder": {
+    q: () => accessQuery(env, user(), newId()).toSQL(),
+    plan: s(
+      "SEARCH artifacts USING INDEX sqlite_autoindex_artifacts_1",
+      "SEARCH fp USING PRIMARY KEY \\(folder_id=\\?",
+      SR_BY_KEY,
+    ),
+  },
+  // #1499: a folder trash reads the pages under it through the closure and
+  // artifacts_folder_live, never by walking every live page of the space (its
+  // rows read then grow with the space, not with the folder).
+  "folder trash reaches its pages through the closure": {
+    q: () => {
+      const f = subtreePages("f", "s");
+      return { sql: `select a.id ${f.sql}`, params: f.params };
+    },
+    plan: s(
+      "SEARCH fp USING (COVERING )?INDEX folder_paths_ancestor",
+      "SEARCH a USING (COVERING )?INDEX artifacts_folder_live \\(folder_id=\\? AND space_id=\\?",
+    ),
+    not: /SEARCH a USING INDEX artifacts_space_live_idx/,
+  },
+  // #1499: the guest-share notice starts from the caller's own live pages and
+  // walks to share rows by key; it never scans the shares or share_rows tables.
+  "my guest shares start from the owner's pages": {
+    q: () => myGuestShares(env, member, 6).toSQL(),
+    plan: s(
+      `SEARCH a USING INDEX ${OWNER}`,
+      "SEARCH s USING (COVERING )?INDEX (shares_artifact|sqlite_autoindex_shares_1|shares_[a-z_]+)",
+      "SEARCH fp USING PRIMARY KEY \\(folder_id=\\?",
+      "SEARCH sr USING INDEX share_rows_key \\(resource_kind=\\? AND resource_id=\\? AND grantee_kind=\\?",
+    ),
+    not: /SCAN (shares|s)\b/,
+  },
+  // #1499: the guest check starts from the page's grantees and looks each user
+  // up by the unique email index; it never scans users.
+  "agent request: page open to a guest": {
+    q: () => ({
+      sql: `select 1 as x where ${pageGranteeIsGuestRaw("?1")}`,
+      params: [newId()],
+    }),
+    plan: s("SEARCH u USING (COVERING )?INDEX users_email_unique \\(email=\\?"),
+    not: /SCAN (users|u)\b/,
+  },
+  "agent request: pages a space entry covers": {
+    q: () => ({ sql: SPACE_COVER_COUNT_SQL, params: ["s", "r"] }),
+    plan: s(
+      "SEARCH a USING INDEX artifacts_space_live_idx",
+      "SEARCH u USING (COVERING )?INDEX users_email_unique \\(email=\\?",
+    ),
+    not: /SCAN (users|u)\b/,
+  },
   "purge cron": {
     q: () => ({
       sql: `select id, rowid as rid, purge_attempts as attempts from artifacts
@@ -176,6 +289,13 @@ describe("artifacts query plans (#248)", () => {
       const p = await plan(q());
       // A bare "SCAN artifacts" (or its alias a) reads the whole table.
       expect(p).not.toMatch(/^SCAN (artifacts|a)$/m);
+      // #1499: the share rows and the closure are only ever searched by key:
+      // never scanned, and never a share_rows search keyed on resource_kind alone.
+      expect(p).not.toMatch(/SCAN (share_rows|folder_paths|sr|fp)\b/);
+      // ... and a share_rows search never rides on its first column alone,
+      // nor on the grantee index's first column alone (a whole-kind walk).
+      expect(p).not.toMatch(/share_rows_grantee \(grantee_kind=\?\)\s*$/m);
+      expect(p).not.toMatch(/share_rows[^\n]*\(resource_kind=\?\)\s*$/m);
       expect(p).toMatch(want);
       if (not) expect(p).not.toMatch(not);
     });

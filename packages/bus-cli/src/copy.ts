@@ -632,7 +632,7 @@ export function copy(
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
-      "  start        --name <role>, --app <claude|codex|pi>, --dir <folder>, --message <text>",
+      "  start        --name <role>, --app <claude|codex|pi|opencode>, --dir <folder>, --message <text>",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
     ],
     skipped: (h: HarnessName, reason: string) => [
@@ -803,6 +803,9 @@ export function copy(
       fail("Daemon is not responding"),
       next(`Try again in a moment, or run ${bus} to restart it.`),
     ],
+    // Plain info line like the habits one: not a check, so it is never counted.
+    hubRecall: (byMeaning: boolean) =>
+      byMeaning ? "Recall: by meaning and keywords" : "Recall: keywords only",
     hubReachable: (host: string) => done(`Hub reachable at ${clip(host, 20)}`),
     wired: (h: HarnessName, version?: string) =>
       done(
@@ -1484,7 +1487,7 @@ export function copy(
     ],
     startBadApp: (given: string) =>
       fail(
-        `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), or OpenCode (4).`,
       ),
     startMissingFields: () =>
       fail("Enter a role name, folder and first message."),

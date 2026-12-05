@@ -349,6 +349,7 @@ const ADMIN_ACTIONS = new Set([
  */
 export const CAPPED_WRITES: readonly string[] = [
   "PATCH /api/v1/me",
+  "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
@@ -361,6 +362,13 @@ export const CAPPED_WRITES: readonly string[] = [
   "DELETE /api/v1/artifacts/:id/data/:col/:doc",
   "POST /api/v1/artifacts/:id/comments",
   "POST /api/v1/artifacts/:id/comments/:threadId/replies",
+];
+
+/** Additional middleware exceptions for a guest cap with per-share authorization. */
+export const GUEST_CAPPED_WRITES = [
+  ...CAPPED_WRITES,
+  "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
 ];
 
 /**

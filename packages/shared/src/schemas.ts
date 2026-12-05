@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_RUNTIME_FLAGS, RuntimeFlagsSchema } from "./flags.js";
 import { FORMATS, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
 import {
@@ -204,6 +205,17 @@ const publishShape = (format: typeof FormatSchema) =>
      * string sets both: "everyone" | "signed-in" (on) or "off".
      */
     comments: CommentsSettingSchema.optional(),
+    /**
+     * #3828: the page's own chat switch (owner only, like comments). Absent: a
+     * new page follows its comments setting; turning comments off keeps chat as
+     * it was. true gives the page a chat with its agent even with comments off.
+     */
+    chat: z
+      .boolean()
+      .optional()
+      .describe(
+        "Chat with the page's agent on or off, separate from comments. If never set, chat is on while comments are on, and turning comments off leaves chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
+      ),
     /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
@@ -434,6 +446,12 @@ export const ArtifactSummarySchema = z.object({
   comments: z.boolean().optional(),
   /** #2080: who may post when comments are on. Absent: older server, read as "everyone". */
   commenters: CommentersSchema.optional(),
+  /**
+   * #3624: whether this page has a chat with its agent, as it stands now: the
+   * page's own setting when it has one, else its comments setting. Absent:
+   * an older server, so the shell shows no chat.
+   */
+  chat: z.boolean().optional(),
   /** #1535: open asks addressed to the caller. Absent reads as 0. */
   asksForYou: z.number().int().min(0).optional(),
   /** #2512: open asks on this page waiting on the caller (their own agent, blocked now): how many and the oldest wait (ISO). Absent when none. */
@@ -529,6 +547,24 @@ export const AudienceFilterSchema = z.enum([
 ]);
 export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
 
+export const MAX_FILTER_OWNERS = 16;
+/** Stable IDs in a URL filter. Each owner ID is 16 characters. */
+export const OwnerIdsSchema = z
+  .string()
+  .max(MAX_FILTER_OWNERS * 17 - 1)
+  .refine(
+    (value) => value.split(",").every(isId),
+    "Expected comma-separated owner IDs",
+  );
+export const OwnerCandidatesSchema = z.object({
+  items: z.array(
+    z.object({ id: IdSchema, name: z.string(), handle: z.string().nullable() }),
+  ),
+});
+export const OwnerCandidateQuerySchema = z.strictObject({
+  q: z.string().trim().max(40).optional(),
+  owners: OwnerIdsSchema.optional(),
+});
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -552,6 +588,9 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
       audience: AudienceFilterSchema.optional(),
       /** An owner's email, or the literal "me" for the caller. */
       owner: z.string().optional(),
+      owners: OwnerIdsSchema.optional(),
+      updatedBefore: z.string().optional(),
+      madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
       agent: z.string().optional(),
       q: z.string().optional(),
       updatedSince: z.string().optional(),
@@ -633,6 +672,30 @@ export const ShareSchema = z.object({
   memberId: z.string().nullable().optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
+
+/**
+ * #1499: one grant a page inherits from a live folder above it: one entry per
+ * (address, source folder) row, never merged with a direct share or another
+ * folder's row. Read-only: the share panel's role selector and Remove act on
+ * direct rows (GET R.shares) only. `from` names the source folder only when
+ * the viewer can open that folder (rule 10); otherwise it is absent and the
+ * panel says "Inherited access" and nothing about where it comes from.
+ */
+export const InheritedShareSchema = z.object({
+  email: z.string().email(),
+  role: ShareRoleSchema,
+  createdAt: z.string(),
+  from: z.object({ id: z.string(), name: z.string() }).optional(),
+});
+export type InheritedShare = z.infer<typeof InheritedShareSchema>;
+
+/** GET R.shares?inherited=1: every inherited path, a page of them at a time. */
+export const InheritedSharesSchema = z.object({
+  inherited: z.array(InheritedShareSchema),
+  /** Pass as ?cursor= for the next page; null on the last. */
+  nextCursor: z.string().nullable(),
+});
+export type InheritedShares = z.infer<typeof InheritedSharesSchema>;
 
 /**
  * One way an address can log in here (#2520).
@@ -740,6 +803,13 @@ export const ArtifactPatchSchema = z
     allowAnonymousWrites: z.boolean(),
     /** #682, #2080: owner and managers; a boolean, or "everyone" | "signed-in" | "off". */
     comments: CommentsSettingSchema,
+    /**
+     * #3624: the page's own chat switch (owner and managers). Absent leaves it
+     * as it is; a page that never sets it follows its comments setting.
+     */
+    chat: z.boolean(),
+    /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
+    chatAgent: z.string().min(1).max(256).nullable(),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
@@ -783,6 +853,8 @@ export const MemberSetupSchema = z.object({
 export type MemberSetup = z.infer<typeof MemberSetupSchema>;
 
 export const MemberSchema = z.object({
+  /** On the hosted billing contact in the Members list. */
+  billingContact: z.literal(true).optional(),
   id: z.string(),
   /** A stored value, never input: `removed+<id>@invalid` after a directory deletion or an erase (R.memberErase). */
   email: z.string(),
@@ -819,8 +891,8 @@ export type Member = z.infer<typeof MemberSchema>;
 
 /** The roles an invite may name (#2520: a guest invite too). */
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
-/** The roles a role change may name: an invite's, but never guest. */
-export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
+/** Roles available for a member role change. Only an owner may grant ownership. */
+export const MemberPatchRoleSchema = RoleSchema.exclude(["guest"]);
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
@@ -1040,6 +1112,8 @@ export const MeSchema = z.object({
       unreadUpdates: z.number().int().min(0),
     })
     .optional(),
+  /** #3947: evaluated runtime rollout flags. Booleans only: never raw rules, segments or SDK keys. */
+  flags: RuntimeFlagsSchema.default(DEFAULT_RUNTIME_FLAGS),
 });
 export type Me = z.infer<typeof MeSchema>;
 
@@ -1782,29 +1856,65 @@ export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
 
 /** GET R.search. spaceId narrows the hits to one space (as the list's). */
-export const SearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1).max(500),
+const searchInput = z.strictObject({
+  q: z.string().trim().max(500).default(""),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
-  /** Narrows the hits to the caller's own connection (as the list's). */
+  owner: z.string().optional(),
+  owners: OwnerIdsSchema.optional(),
+  format: FormatSchema.optional(),
+  scope: z
+    .enum(["mine", "shared", "team", "all", "space", "spaces"])
+    .optional(),
+  agent: z.string().optional(),
+  madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
+  updatedSince: z.string().optional(),
+  updatedBefore: z.string().optional(),
+  sort: z.enum(["best", "updated"]).optional(),
+  // Preserve the published schema order for connection-scoped searches.
   agentVia: AgentViaSchema.optional(),
 });
+export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
+  return !!(
+    q.q?.trim() ||
+    q.spaceId ||
+    q.owner ||
+    q.owners ||
+    q.agent ||
+    q.agentVia ||
+    q.madeByAgent ||
+    q.scope ||
+    q.updatedSince ||
+    q.updatedBefore ||
+    q.format ||
+    q.sort
+  );
+}
+export const SearchQuerySchema = searchInput.refine(
+  hasSearchCriteria,
+  "Enter keywords or choose a filter",
+);
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
-/** MCP search_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
-export const McpSearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1).max(500),
-  cursor: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-  spaceId: z.string().optional(),
-  /** Narrows the hits to the caller's own connection (as the list's). */
-  agentVia: AgentViaSchema.optional(),
-});
+/** An omitted MCP limit selects the response byte budget. */
+export const McpSearchQuerySchema = searchInput
+  .extend({ limit: mcpListLimit })
+  .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
 export const IdInputSchema = z.strictObject({ id: IdSchema });
+
+export const ListChatInputSchema = IdInputSchema.extend({
+  messageId: IdSchema.optional(),
+});
+export const PostChatInputSchema = IdInputSchema.extend({
+  text: z.string().optional(),
+  inReplyTo: IdSchema.optional(),
+  done: z.boolean().optional(),
+  data: z.json().optional(),
+});
 export type IdInput = z.infer<typeof IdInputSchema>;
 
 /**
@@ -2089,6 +2199,10 @@ export const LoginSettingsPutSchema = z.strictObject({
   autoJoin: z.boolean(),
   domains: z.array(z.string().min(1).max(253)).max(20),
   seatLimit: SeatLimit.optional(),
+});
+export const LoginProviderPutSchema = z.strictObject({
+  provider: z.enum(["microsoft", "github", "apple"]),
+  enabled: z.boolean(),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 

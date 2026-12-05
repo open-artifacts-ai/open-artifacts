@@ -1,4 +1,5 @@
-import type { NoticeId } from "./hosted/core.js";
+import type { SignInMethodProvider } from "./hosted/auth.js";
+import type { IdentityProvider, NoticeId } from "./hosted/core.js";
 
 const A = "/api/v1/artifacts";
 // "." and ".." segments (even percent-encoded) are collapsed by URL parsers, so they cannot be
@@ -12,6 +13,11 @@ const seg = (s: string): string => {
 export const R = {
   /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. */
   me: "/api/v1/me",
+  /** GET -> SignInMethods (#3087 slice 7): the caller's linked identities plus "email" when eligible. Any signed-in user, guests included. */
+  meSignInMethods: "/api/v1/me/sign-in-methods",
+  /** DELETE -> SignInMethodRemoved (`{ signedOut }`) (#3087 slice 7): removes one linked identity for the caller (409 conflict `{ reason: "last_method" }` if no other way in remains; 404 for unknown/unlinked provider or non-interactive token). Audited auth.method_removed. */
+  meSignInMethod: (provider: SignInMethodProvider) =>
+    `/api/v1/me/sign-in-methods/${seg(provider)}`,
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
@@ -135,6 +141,7 @@ export const R = {
    * document's entry file is indexed: text past that never matches.
    */
   search: "/api/v1/search",
+  searchOwners: "/api/v1/search/owners",
   /** GET -> Member[]; POST MemberInvite -> Member. Uncapped org owner or admin only (anyone else 404); space managers use spaceCandidates. */
   members: "/api/v1/members",
   /** GET ?email= -> InviteReach (#2520): the ways in for one address, for the invite box. Owner or admin. */
@@ -309,7 +316,7 @@ export const R = {
   busLinkReport: "/api/v1/bus/link-report",
   /** GET -> Settings; PATCH SettingsPatch -> Settings (hosted: spaceManagerMappings, settings.manage, audited settings.space_manager_mappings) */
   settings: "/api/v1/settings",
-  /** GET -> LoginSettings (owner or admin); PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
+  /** GET -> LoginSettings (owner or admin); PUT LoginProviderPut { provider, enabled } updates one link-only provider and returns LoginSettings. PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */
   loginSettings: "/api/v1/settings/login",
   /** POST -> 204: marks the first-invite question answered for the caller. #2520 */
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
@@ -385,6 +392,9 @@ export const R = {
   /** #3624: GET -> Chat (the page's conversation with its agent, oldest first); POST ChatPostBody -> 201 ChatMessage. Follows the page's comment settings; a guest may read but not write. */
   chat: (id: string) => `${A}/${seg(id)}/chat`,
   /** POST CommentPictureReserve -> 201 CommentPictureReserved (#2508): reserves one comment picture. Comment rights on the page, signed in, never a guest (403). */
+  chatPictures: (id: string) => `${A}/${seg(id)}/chat/pictures`,
+  chatPicture: (id: string, pictureId: string) =>
+    `${A}/${seg(id)}/chat/pictures/${seg(pictureId)}`,
   commentPictures: (id: string) => `${A}/${seg(id)}/pictures`,
   /** GET -> the picture's bytes (access as reading the page's comments, on every request; 404 for an unknown or foreign one). PUT raw bytes (signed: ?exp=&sig=, from CommentPictureReserved.url) -> 200 CommentPicture. */
   commentPicture: (id: string, pictureId: string) =>
@@ -414,7 +424,7 @@ export const R = {
    */
   commentAnswerChallenge: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/answer/challenge`,
-  /** POST TakeBackBody { takeBack: true } -> Comment (#2381). Only the ask's own asker (the person the asking agent acts for) while someone else decides; 409 already_decided / conflict once closed. */
+  /** POST TakeBackBody, PassAskBody, or { reaskTo: editorId } on a split sign-off -> Comment. The current decider can pass an open work ask to an eligible editor. expectedMoves is the length of the card's handoffs array (zero when absent). */
   commentAskDecider: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/ask/decider`,
   /** POST WithdrawBody { replacedBy? } -> Comment (#2511). The ask's own asker (the asking agent, or the person it acts for) while it has no decision; 409 already_answered once decided; 409 already_replaced when another card replaced it. Idempotent; a retry with replacedBy finishes a cross-page replace. */
@@ -561,7 +571,9 @@ export const R = {
    * admin target needs the owner (403 owner_only). 404 unknown; 409
    * member_active (not removed, the owner, or the owner's address); 409
    * member_owns_artifacts (details MemberOwnsArtifactsDetails: transfer
-   * them first). Idempotent: an erased row is 204 again, audited once
+   * them first); 409 erase_in_progress (a bounded batch of their Memory was
+   * purged and more is left: call again until 204; restore is refused
+   * meanwhile). Idempotent: an erased row is 204 again, audited once
    * (user.erased). Erased rows leave GET R.members?status=removed.
    */
   memberErase: (id: string) => `/api/v1/members/${seg(id)}/erase`,
@@ -572,8 +584,8 @@ export const R = {
    * Org owners and admins can't be restricted: PUT on one is 400 restrict_admin.
    */
   memberRestricted: (id: string) => `/api/v1/members/${seg(id)}/restricted`,
-  /** DELETE -> 204: reset a member's Google link (owner, admin; never the owner's link). */
-  memberIdentity: (id: string, provider: "google") =>
+  /** DELETE -> 204: reset a member's provider link (owner, admin; never the owner's link). */
+  memberIdentity: (id: string, provider: IdentityProvider) =>
     `/api/v1/members/${seg(id)}/identities/${seg(provider)}`,
   /**
    * POST -> 200 { auth, directory }, each { ok, reached, status, ms,

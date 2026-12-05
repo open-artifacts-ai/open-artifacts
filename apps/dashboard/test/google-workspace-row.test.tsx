@@ -1,5 +1,5 @@
 // Connections: Disconnect Google Workspace for a frozen directory (#2149).
-import { BUSINESS_CONTACT_URL, type Me } from "@oa/shared";
+import type { Me } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
@@ -36,7 +36,9 @@ it("frozen Team owner: the row shows with the button", async () => {
   // #2404: "Business" goes to Contact us, not the Plan page.
   expect(screen.getByRole("link", { name: "Business" })).toHaveAttribute(
     "href",
-    BUSINESS_CONTACT_URL,
+    expect.stringContaining(
+      "https://signup.open-artifacts.app/contact?source=dashboard",
+    ),
   );
 });
 

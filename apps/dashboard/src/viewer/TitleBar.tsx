@@ -267,6 +267,7 @@ export function TitleBar({
   explicitVersion,
   authed,
   onShare,
+  onPrint,
   versionsOpen,
   onVersions,
   live,
@@ -292,6 +293,7 @@ export function TitleBar({
   asks?: { count: number; onClick: () => void; inPanel?: boolean };
   /** The Comments button (#682): the open count, and what it toggles. Absent when comments are off. */
   comments?: {
+    chatOnly?: boolean;
     open: number;
     expanded: boolean;
     onClick: () => void;
@@ -303,6 +305,7 @@ export function TitleBar({
   explicitVersion: boolean;
   authed: boolean;
   onShare: () => void;
+  onPrint: () => void;
   /** The Versions panel is open (the chip's aria-expanded). */
   versionsOpen: boolean;
   /** The chip and ••• Versions: open the Versions panel, or close it. */
@@ -329,7 +332,8 @@ export function TitleBar({
   );
   // #2622: on a phone the asks are the Comments button itself (gold, with the count).
   const waiting = !!comments && !!asks && asks.count > 0;
-  const goldComments = phone && waiting && !comments?.selecting;
+  const goldComments =
+    phone && waiting && !asks.inPanel && !comments?.selecting;
   const pill = waiting && !asks.inPanel && !phone;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
   const stage = useBarStage(
@@ -469,6 +473,7 @@ export function TitleBar({
         onSelect: () => void;
       }
   )[] = [
+    { label: "Print / Save as PDF", disabled: gone, onSelect: onPrint },
     {
       label: "Copy link",
       onSelect: () =>
@@ -684,7 +689,9 @@ export function TitleBar({
                     : "Comment on selection"
                   : comments.open > 0
                     ? `Comments, ${comments.open} open`
-                    : "Comments"
+                    : comments.chatOnly
+                      ? "Chat"
+                      : "Comments"
             }
             aria-expanded={
               comments.selecting || goldComments ? undefined : comments.expanded
@@ -712,7 +719,7 @@ export function TitleBar({
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
               <span className={stage >= 1 ? "sr-only" : undefined}>
-                Comments
+                {comments.chatOnly ? "Chat" : "Comments"}
               </span>
             )}{" "}
             {!comments.selecting && !goldComments && comments.open > 0 && (

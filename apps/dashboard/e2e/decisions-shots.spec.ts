@@ -29,9 +29,10 @@ for (const w of [1280]) {
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
       const rows = page.locator("[data-decision]");
-      await expect(rows).toHaveCount(7);
+      await expect(rows).toHaveCount(10);
       // Newest decision first; the composer and "Show resolved" are gone.
-      await expect(rows.first()).toContainText("Which pricing table");
+      await expect(rows.first()).toContainText("Waiting on you");
+      await expect(rows.nth(1)).toContainText("Split");
       await expect(page.getByText(/^Show resolved/)).toHaveCount(0);
       await expect(page.locator("[data-send-hint]")).toBeHidden();
       await expect(
@@ -57,7 +58,39 @@ for (const w of [1280]) {
         .locator("[data-decision-thread]")
         .getByRole("button", { name: "Decisions" })
         .click();
-      await expect(rows).toHaveCount(7);
+      await expect(rows).toHaveCount(10);
     });
   }
 }
+
+test("the comment composer has no Ask mode switcher (asks are agent-only)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`/a/De6gHjKmNp7qRsTu?mock=decisions`);
+  await page.getByRole("button", { name: /^Comments/ }).click();
+  const field = page.getByRole("textbox", {
+    name: "Comment on the whole page",
+  });
+  await field.fill("We will cap the beta waitlist at 20 a day.");
+  await expect(page.getByRole("group", { name: "Post type" })).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Question", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Post ask" })).toHaveCount(0);
+});
+
+test("the Select/Pin surface keeps the Ask switch off the composer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/a/Fg8jKmNpQr9sTuVw?mock=decisions");
+  await page.getByRole("button", { name: /^Comments/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Pin", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("group", { name: "Post type" })).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Comment on the whole page" }),
+  ).toBeVisible();
+});

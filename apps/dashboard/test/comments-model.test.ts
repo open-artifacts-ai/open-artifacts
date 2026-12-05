@@ -67,6 +67,20 @@ describe("frameThreads", () => {
     expect(json).not.toContain("private words");
     expect(json).not.toContain("Sam Secret");
   });
+  it("omits legacy element-anchored threads from frame messages", () => {
+    const anchor = {
+      kind: "element",
+      path: "#heading",
+      label: "heading",
+      x: 0.5,
+      y: 0.5,
+      version: 2,
+    } as const;
+    const threads = [thread("q", text), thread("one", anchor)];
+    expect(frameThreads(threads, null)).toEqual([
+      { id: "q", anchor: text, n: 1 },
+    ]);
+  });
   it("marks resolved threads and skips ids the frame schema would refuse", () => {
     const out = frameThreads(
       [thread("a", text, { status: "resolved" }), thread("bad id!", text)],

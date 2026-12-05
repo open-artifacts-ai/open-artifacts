@@ -1,0 +1,233 @@
+/*
+ * Chat styles, ported verbatim from the design of record:
+ *   Q4sDbMHTGRbFn2LC (step 2 chat mock) and TUCoH3j1CB6Bs2pA (calorie tracker).
+ * Where both mocks define a rule, the TUC version is used.
+ * Later chat PRs use these classes and do not restyle.
+ * Mock names: .chat -> .oa-chat .chat-log, .bar/.top -> .oa-chat-bar.
+ */
+
+:root {
+  --oa-chat-bg: #fbfaf7;
+  --oa-chat-fg: #1d1c1a;
+  --oa-chat-mut: #6b675f;
+  --oa-chat-card: #fff;
+  --oa-chat-line: #e6e2d9;
+  --oa-chat-acc: #2f5bd3;
+  --oa-chat-grn: #1d7a46;
+  --oa-chat-amb: #8a5a00;
+  --oa-chat-ambs: #fdf3dc;
+  --oa-chat-bub: #eef2fc;
+  --oa-chat-me: #e8f4ec;
+  --oa-chat-sys: #f3f1ec;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --oa-chat-bg: #161614;
+    --oa-chat-fg: #ecebe6;
+    --oa-chat-mut: #a29e94;
+    --oa-chat-card: #1f1f1c;
+    --oa-chat-line: #34332e;
+    --oa-chat-acc: #86a6ff;
+    --oa-chat-grn: #6fd49a;
+    --oa-chat-amb: #f0c674;
+    --oa-chat-ambs: #3a3020;
+    --oa-chat-bub: #1e2740;
+    --oa-chat-me: #17301f;
+    --oa-chat-sys: #26251f;
+  }
+}
+
+:root[data-theme="dark"] {
+  --oa-chat-bg: #161614;
+  --oa-chat-fg: #ecebe6;
+  --oa-chat-mut: #a29e94;
+  --oa-chat-card: #1f1f1c;
+  --oa-chat-line: #34332e;
+  --oa-chat-acc: #86a6ff;
+  --oa-chat-grn: #6fd49a;
+  --oa-chat-amb: #f0c674;
+  --oa-chat-ambs: #3a3020;
+  --oa-chat-bub: #1e2740;
+  --oa-chat-me: #17301f;
+  --oa-chat-sys: #26251f;
+}
+
+/* The strip: page title left, "Comments · <b>Chat</b>" right. One line.
+   TUC's .top, verbatim (Q4s .bar is the same strip at 12px, 6px 10px). */
+.oa-chat-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--oa-chat-line);
+  font-size: 12.5px;
+  color: var(--oa-chat-mut);
+  font-weight: 600;
+}
+.oa-chat-bar b {
+  color: var(--oa-chat-fg);
+}
+
+/* TUC `.chat{font-size:13.5px}` holds the bar, and TUC's body gives it
+   `line-height:1.55` (body{font:16px/1.55 system-ui}), so the field computes
+   13.5px / 20.925px. The panel root is the column that holds the bar here. */
+.oa-chat {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+/* Mock .chat: the scrolling column. */
+.oa-chat .chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--oa-chat-bg);
+  font-size: 13.5px;
+  overflow: auto;
+}
+
+.oa-chat .b {
+  border-radius: 12px;
+  padding: 7px 10px;
+  max-width: 88%;
+}
+.oa-chat .b.ag {
+  background: var(--oa-chat-bub);
+}
+.oa-chat .b.me {
+  background: var(--oa-chat-me);
+  align-self: flex-end;
+}
+.oa-chat .b small {
+  display: block;
+  color: var(--oa-chat-mut);
+  font-size: 11px;
+  font-weight: 600;
+}
+.oa-chat .b p {
+  margin: 3px 0;
+}
+
+.oa-chat .pic {
+  display: block;
+  border-radius: 9px;
+  overflow: hidden;
+  margin: 3px 0 4px;
+  width: 200px;
+  max-width: 100%;
+  border: 1px solid var(--oa-chat-line);
+}
+.oa-chat .pic svg,
+.oa-chat .pic img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.oa-chat .att {
+  display: flex;
+  gap: 6px;
+  margin-top: auto;
+  margin-bottom: -2px;
+}
+.oa-chat .att .pic {
+  width: 64px;
+  margin: 0;
+}
+
+/* Composer. The mock draws a span for the field; an input or textarea
+   inside .inp looks the same. */
+.oa-chat .inp {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  border: 1px solid var(--oa-chat-line);
+  border-radius: 10px;
+  padding: 6px 8px;
+  color: var(--oa-chat-mut);
+  margin-top: auto;
+  background: var(--oa-chat-card);
+}
+.oa-chat .inp span:nth-child(2),
+.oa-chat .inp input,
+.oa-chat .inp textarea {
+  flex: 1;
+}
+.oa-chat .inp input,
+.oa-chat .inp textarea {
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  /* The mock's span is the placeholder, in --mut; typed words read as text. */
+  color: var(--oa-chat-fg);
+  font: inherit;
+  padding: 0;
+  resize: none;
+}
+.oa-chat .inp input::placeholder,
+.oa-chat .inp textarea::placeholder {
+  color: var(--oa-chat-mut);
+  opacity: 1;
+}
+/* The field has no outline of its own, so the bar shows the product's focus
+   ring (the mock is static and draws no focus state). */
+.oa-chat .inp:has(:focus-visible) {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.oa-chat .ico:focus-visible,
+.oa-chat .btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.oa-chat .ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: var(--oa-chat-sys);
+  font-size: 14px;
+}
+
+.oa-chat .stop {
+  align-self: stretch;
+  font-size: 12.5px;
+  background: var(--oa-chat-ambs);
+  color: var(--oa-chat-amb);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+.oa-chat .stop .btn {
+  margin-left: 8px;
+}
+
+.oa-chat .sys {
+  align-self: stretch;
+  font-size: 12px;
+  color: var(--oa-chat-mut);
+  background: var(--oa-chat-sys);
+  border: 1px dashed var(--oa-chat-line);
+  border-radius: 8px;
+  padding: 4px 9px;
+}
+
+.oa-chat .btn {
+  display: inline-block;
+  border: 1px solid var(--oa-chat-line);
+  border-radius: 7px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--oa-chat-card);
+}
+.oa-chat .btn.p {
+  background: var(--oa-chat-acc);
+  color: var(--oa-chat-card);
+  border-color: var(--oa-chat-acc);
+}

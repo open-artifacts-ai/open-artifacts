@@ -200,10 +200,13 @@ describe("reserve and upload", () => {
     const id = await pub();
     const h = await reserve(owner, id, { type: "image/heic", bytes: 100 });
     expect(h.status).toBe(400);
-    expect(await errOf(h)).toMatchObject({
+    const heicError = {
       code: "unsupported_format",
-      message: "This photo is in HEIC format. Save it as JPEG and try again.",
-    });
+      message:
+        "Convert this HEIC photo to JPEG locally before uploading it. See /skill/files.md#heic-pictures.",
+      details: { reason: "heic" },
+    };
+    expect(await errOf(h)).toMatchObject(heicError);
     const s = await reserve(owner, id, { type: "image/svg+xml", bytes: 100 });
     expect((await errOf(s)).code).toBe("unsupported_format");
     // HEIC bytes reserved as a PNG.
@@ -213,7 +216,7 @@ describe("reserve and upload", () => {
     ).json()) as CommentPictureReserved;
     const ph = await put(rh.url, hb);
     expect(ph.status).toBe(400);
-    expect((await errOf(ph)).code).toBe("unsupported_format");
+    expect(await errOf(ph)).toMatchObject(heicError);
     // SVG bytes reserved as a PNG.
     const sb = svg();
     const rs = (await (
@@ -846,4 +849,73 @@ describe("delete and storage", () => {
     const { pic } = await upload(owner, id);
     expect(await storedBytes(env)).toBe(before + pic.bytes);
   });
+});
+
+it("binds an option picture to its ask without duplicating it in the comment gallery", async () => {
+  const id = await pub({ visibility: "private" });
+  const { pic } = await upload(owner, id, "image/jpeg");
+  const client = await connect(
+    (await createPat(env, owner.userId, "pictured ask")).token,
+  );
+  try {
+    const option = {
+      id: "split",
+      label: "Split",
+      detail: "Headline on the left",
+      picture: { pictureId: pic.id },
+    };
+    const ask = {
+      question: "Which layout?",
+      options: [option, { id: "keep", label: "Keep it" }],
+      to: [{ key: "me" }],
+    };
+    const result = await tool(client, "add_comment", {
+      id,
+      body: "Compare layouts",
+      ask,
+    });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    const row = await stored(pic.id);
+    expect(row?.comment_id).toBeTruthy();
+    const list = await api(app, R.comments(id), owner.cookie);
+    const { threads } = (await list.json()) as { threads: Thread[] };
+    const root = threads[0]?.comments[0];
+    expect(root?.ask?.options[0]).toEqual(option);
+    expect(root?.pictures ?? []).toEqual([]);
+    // Replies can use all six option slots, independently of the four-picture gallery.
+    const options = [];
+    for (let i = 0; i < 6; i++) {
+      const { pic: next } = await upload(owner, id);
+      options.push({
+        ...option,
+        id: `layout-${i}`,
+        picture: { pictureId: next.id },
+      });
+    }
+    const reply = await tool(client, "add_comment", {
+      id,
+      threadId: row?.thread_id,
+      body: "Second round",
+      ask: { ...ask, options },
+      verbose: true,
+    });
+    expect(reply.isError, textOf(reply)).toBeFalsy();
+    for (const o of options) {
+      expect((await stored(o.picture.pictureId))?.thread_id).toBe(
+        row?.thread_id,
+      );
+    }
+    expect(
+      (await api(app, R.commentPicture(id, pic.id), stranger.cookie)).ok,
+    ).toBe(false);
+    expect(
+      (await tool(client, "get_comment_picture", { id, pictureId: pic.id }))
+        .content[0]?.type,
+    ).toBe("image");
+    expect(
+      textOf(await tool(client, "add_comment", { id, body: "Reuse", ask })),
+    ).toMatch(/^bad_request/);
+  } finally {
+    await close(client);
+  }
 });

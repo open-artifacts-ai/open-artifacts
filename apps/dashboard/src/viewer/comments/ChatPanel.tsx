@@ -1,0 +1,144 @@
+import { ChatMessageSchema, R } from "@oa/shared";
+import { Button } from "@oa/ui/shadcn";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { api } from "../../api/client";
+import { ChatReadOnly } from "./chat/ChatReadOnly";
+import "./chat/chat.css";
+import { AgentPicker } from "./chat/AgentPicker";
+import { ChatComposer, type ChatSendInput } from "./chat/ChatComposer";
+import { ChatMessages } from "./chat/ChatMessages";
+import { ChatStopped } from "./chat/ChatStopped";
+import { ChatUnread } from "./chat/ChatUnread";
+import { chatKey, useChat } from "./useChat";
+import type { CommentsApi } from "./useComments";
+
+export function ChatPanel({ comments }: { comments: CommentsApi }) {
+  const id = comments.artifactId;
+  const chat = useChat(id, "open");
+  const qc = useQueryClient();
+  const [picking, setPicking] = useState(false);
+  const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
+  const say = useMutation({
+    mutationFn: (input: ChatSendInput) =>
+      api.send(
+        "POST",
+        R.chat(id),
+        {
+          text: input.text,
+          ...(input.pictures.length ? { pictures: input.pictures } : {}),
+        },
+        ChatMessageSchema,
+      ),
+    // The shell holds the in-flight mark, so a remounted panel cannot send the same draft twice.
+    onMutate: ({ draftId }) => comments.markChatSending(draftId, true),
+    onError: (_error, { draftId }) => comments.markChatSending(draftId, false),
+    onSuccess: (_message, { draftId }) => {
+      // Only the draft that was sent: words typed since (even the same ones) stay.
+      comments.clearChatDraft(draftId);
+      return refresh();
+    },
+  });
+  const conversation = chat.data;
+  if (!conversation || chat.error)
+    return <p role="status">{chat.error?.message ?? "Loading chat…"}</p>;
+  return (
+    <div
+      id="oa-panel-chat"
+      role="tabpanel"
+      aria-label="Chat"
+      className="oa-chat -mb-4 flex min-w-0 flex-1 flex-col gap-4"
+    >
+      {!conversation.answering && conversation.agent === null && (
+        <div className="flex flex-col items-start gap-2">
+          <p>No agent is answering.</p>
+          {comments.chatOwner &&
+            !comments.capped &&
+            (picking ? (
+              <AgentPicker
+                id={id}
+                onSaved={() => {
+                  setPicking(false);
+                  void refresh();
+                }}
+              />
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setPicking(true)}
+              >
+                Pick an agent
+              </Button>
+            ))}
+        </div>
+      )}
+      <ChatMessages
+        artifactId={id}
+        messages={conversation.messages}
+        viewerId={comments.viewerId}
+        ownerId={comments.chatOwnerId}
+        ownerName={comments.chatOwnerName}
+      />
+      {/* #3823: after the messages, as the mock draws it. */}
+      {!conversation.answering && conversation.agent !== null && (
+        <>
+          <ChatStopped
+            agent={conversation.agent}
+            owner={!!comments.chatOwner}
+            action={
+              !comments.capped &&
+              !picking && (
+                <button
+                  type="button"
+                  className="btn p"
+                  onClick={() => setPicking(true)}
+                >
+                  Pick an agent
+                </button>
+              )
+            }
+          />
+          {comments.chatOwner && !comments.capped && picking && (
+            <AgentPicker
+              id={id}
+              onSaved={() => {
+                setPicking(false);
+                void refresh();
+              }}
+            />
+          )}
+        </>
+      )}
+      <ChatUnread
+        chat={conversation}
+        id={id}
+        owner={Boolean(comments.chatOwner) && !comments.capped}
+        onSaved={refresh}
+      />
+      {!comments.chatCanWrite && (
+        <ChatReadOnly
+          who={
+            comments.guest
+              ? "signed-out"
+              : comments.outsider
+                ? "guest"
+                : "member"
+          }
+          agent={conversation.agent}
+        />
+      )}
+      {comments.chatCanWrite && (
+        <ChatComposer
+          artifactId={id}
+          agent={conversation.agent}
+          say={say}
+          text={comments.chatText}
+          setText={comments.setChatText}
+          draftId={comments.chatDraftId}
+          sending={comments.chatSending}
+        />
+      )}
+    </div>
+  );
+}

@@ -255,6 +255,14 @@ describe("ci.yml", () => {
       "scripts/ci/released-migrations-frozen.sh",
     );
   });
+  it("migrations-additive runs the removal check on a full-history checkout (#3711)", () => {
+    const job = w.jobs["migrations-additive"];
+    expect(job.if).toBeUndefined();
+    expect(job.steps[0].with["fetch-depth"]).toBe(0);
+    expect(JSON.stringify(job.steps)).toContain(
+      "pnpm check-migrations-additive",
+    );
+  });
   it("defines at least the five required jobs", () => {
     expect(Object.keys(w.jobs)).toEqual(
       expect.arrayContaining(["build", "e2e", "lint", "test", "typecheck"]),
@@ -714,6 +722,7 @@ describe("ci.yml", () => {
       expect(job.needs).toEqual([
         "test-shard",
         "released-migrations-frozen",
+        "migrations-additive",
         "pack-bus",
       ]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
@@ -729,10 +738,13 @@ describe("ci.yml", () => {
       expect(gate.env.FROZEN).toBe(
         "${{ needs.released-migrations-frozen.result }}",
       );
+      // #3711: the two-release removal check gates through `test` too.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.ADDITIVE).toBe("${{ needs.migrations-additive.result }}");
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.PACKED).toBe("${{ needs.pack-bus.result }}");
       expect(gate.run).toMatch(
-        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$PACKED" = success \]$/m,
+        /^\[ "\$SHARDS" = success \] && \[ "\$FROZEN" = success \] && \[ "\$ADDITIVE" = success \] && \[ "\$PACKED" = success \]$/m,
       );
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });

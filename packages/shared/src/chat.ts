@@ -6,6 +6,12 @@
  */
 import { z } from "zod";
 
+import {
+  COMMENT_PICTURES_MAX,
+  CommentPictureRefSchema,
+  CommentPictureSchema,
+} from "./comments.js";
+
 const Iso = z.string().datetime({ offset: true });
 
 /** Who wrote one message: a person, the page's agent, or the page's own code. */
@@ -20,6 +26,7 @@ export type ChatAuthor = z.infer<typeof ChatAuthorSchema>;
 export const ChatMessageSchema = z.object({
   id: z.string(),
   author: ChatAuthorSchema,
+  pictures: z.array(CommentPictureSchema).optional(),
   text: z.string(),
   /** An agent's reply may carry data for the page's code. */
   data: z.unknown().optional(),
@@ -40,8 +47,20 @@ export const ChatSchema = z.object({
   agent: z.string().nullable(),
   /** Whether anyone answers: false when the page's agent is gone. */
   answering: z.boolean(),
+  /**
+   * The newest person message the agent has not read after UNREAD_AFTER_MS
+   * (its session may predate page chat); null when none.
+   */
+  // Optional on the wire so a dashboard newer than its server (mid-deploy) still reads the chat.
+  unread: z
+    .object({ messageId: z.string(), since: Iso })
+    .nullable()
+    .default(null),
 });
 export type Chat = z.infer<typeof ChatSchema>;
+
+/** How long a delivered chat message may go unread before the page says so. */
+export const UNREAD_AFTER_MS = 60_000;
 
 /**
  * The most bytes (UTF-8) one message may hold, text and data together: text or
@@ -54,7 +73,11 @@ export const CHAT_MAX_BYTES = 8192;
  * the text is exactly what the page suggested and the person did not edit it.
  */
 export const ChatPostBodySchema = z.object({
-  text: z.string().min(1).max(CHAT_MAX_BYTES),
+  text: z.string().max(CHAT_MAX_BYTES),
+  pictures: z
+    .array(CommentPictureRefSchema)
+    .max(COMMENT_PICTURES_MAX)
+    .optional(),
   /** The page suggested this text; the server drops the flag when it was edited. */
   suggested: z.string().max(CHAT_MAX_BYTES).optional(),
 });

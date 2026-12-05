@@ -63,6 +63,8 @@ def main(root, tag, directory, target="HEAD"):
         if marker != "-- oa:non-additive" and needs_non_additive_marker(sql, reviewed):
             sys.exit(
                 f"{path}: destructive or unclassified SQL requires -- oa:non-additive. "
+                "A drop or rename also passes the two-release check only "
+                "(pnpm check-migrations-additive, see CONTRIBUTING.md). "
                 "For reviewed insert-only backfills or triggers use -- oa:additive-reviewed "
                 "on line 1 with a verification plan."
             )

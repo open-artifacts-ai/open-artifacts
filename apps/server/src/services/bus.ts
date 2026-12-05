@@ -23,6 +23,7 @@ import {
   type BusLink,
   type BusLinkProposed,
   type BusMachine,
+  type BusNameReservation,
   type BusNotice,
   type BusReach,
   type BusReachProposed,
@@ -207,6 +208,13 @@ export type BusHubRpc = {
   ): Promise<
     "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
   >;
+  chatBinding(selection: string): Promise<string | null>;
+  chatTarget(ref: string): Promise<{
+    namespace: string;
+    name: string;
+    identityId: string;
+    answering: boolean;
+  } | null>;
   /** #1890: the identity id and kind of this member's agent at the address (live or away), else null. */
   identityOf(
     namespace: string,
@@ -252,6 +260,7 @@ export type BusHubRpc = {
   wipe(): Promise<void>;
   /** #1296: the member's role addresses. */
   listRoles(): Promise<BusRole[]>;
+  nameReservations(name: string): Promise<BusNameReservation[]>;
   actOnAwayRole(
     action: AwayRoleAction,
   ): Promise<{ ok: boolean; moved: RoleMove | null }>;
@@ -459,7 +468,7 @@ export async function reportLink(
         ...(link.identity ? { ref: link.identity.identityId } : {}),
         ...(link.why ? { why: link.why } : {}),
       }),
-      LINK_VERDICT_MS,
+      lookupBounds.verdict,
     );
   } catch (e) {
     logError("bus_link_verdict_failed", e);
@@ -1005,12 +1014,14 @@ export async function agentsBusyOn(
 export const LINK_LOOKUP_MS = 300;
 
 /**
- * The bound the lookups above read at call time (#2700). Production never
- * changes it, so a slow hub still fails soft after LINK_LOOKUP_MS. A test that
- * asserts live faces sets `link` to null: the lookup then awaits the hub's
- * actual reply, and the test runner's own timeout bounds a hung hub.
+ * Production deadlines for identity lookups and credential link verdicts.
+ * Tests can set the relevant bound to null to await the real hub response.
+ * The test runner still bounds a hung RPC.
  */
-export const lookupBounds: { link: number | null } = { link: LINK_LOOKUP_MS };
+export const lookupBounds: { link: number | null; verdict: number | null } = {
+  link: LINK_LOOKUP_MS,
+  verdict: LINK_VERDICT_MS,
+};
 
 /**
  * #2110: the most /mcp waits for a proof lookup (lookupProof only) before the
@@ -1777,6 +1788,32 @@ async function roleCall<T>(p: Promise<T>): Promise<T> {
   }
 }
 
+export async function lookupBusName(env: Env, userId: string, name: string) {
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return [];
+  const hub = busHub(env, userId);
+  return hub ? roleCall(hub.nameReservations(name)) : [];
+}
+
+async function nameConflict(hub: BusHubRpc, namespace: string, name: string) {
+  // Preserve the original conflict if its follow-up explanation is temporarily unavailable.
+  const rows = await roleCall(hub.nameReservations(name)).catch(() => []);
+  const reservations = rows.filter(
+    (r) => r.namespace === null || r.namespace === namespace,
+  );
+  const owners = reservations.map((r) => {
+    const holder = r.machine ? `${r.holder} on ${r.machine}` : r.holder;
+    if (r.expiresAt) return `Reserved for ${holder} until ${r.expiresAt}.`;
+    return r.kind === "minted"
+      ? `Reserved for ${holder} with no expiry.`
+      : `In use by ${holder} while live.`;
+  });
+  return new ApiError(
+    "conflict",
+    [ROLE_REFUSALS.name_taken + ".", ...owners].join(" "),
+    { reason: "name_taken", reservations },
+  );
+}
+
 /**
  * #1296: the member's role addresses, or [] with live false when the hub
  * can't be read in BUS_HUB_TIMEOUT_MS (or none can exist yet: no machine
@@ -1862,6 +1899,7 @@ export async function putBusRole(
       reason: r.reason,
       currentRole: r.currentRole,
     });
+  if (r.reason === "name_taken") throw await nameConflict(hub, namespace, name);
   throw refuse(r.reason);
 }
 
@@ -1902,6 +1940,8 @@ export async function handOverBusRole(
       reason: r.reason,
       currentRole: r.currentRole,
     });
+  if (r.reason === "name_taken")
+    throw await nameConflict(hub, input.namespace, input.name);
   throw new ApiError("conflict", ROLE_REFUSALS[r.reason], {
     reason: r.reason,
   });
@@ -2513,6 +2553,8 @@ export async function proposeBusRole(
       throw new ApiError("bad_request", `Invalid ${r.field}`, {
         field: r.field,
       });
+    if (r.reason === "name_taken")
+      throw await nameConflict(hub, input.namespace, input.name);
     throw new ApiError(
       "conflict",
       r.reason in ROLE_REFUSALS
@@ -2557,13 +2599,20 @@ export async function viewBusRoleProposal(
   env: Env,
   userId: string,
   secret: string,
-): Promise<ViewResult | null> {
+): Promise<(ViewResult & { conflictMessage?: string }) | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
   const hub = busHub(env, userId);
   if (!hub) return null;
   await sweepRevokedProposers(env, userId, hub);
   const r = await roleCall(hub.viewRoleProposal(await sha256Hex(secret)));
   await auditExpired(env, userId, r.expired);
+  if (!r.ok && r.reason === "name_taken" && r.proposal)
+    return {
+      ...r,
+      conflictMessage: (
+        await nameConflict(hub, r.proposal.namespace, r.proposal.name)
+      ).message,
+    };
   return r;
 }
 
@@ -2579,7 +2628,7 @@ export async function decideBusRoleProposal(
   userId: string,
   secret: string,
   decision: "confirm" | "reject",
-): Promise<DecideResult | null> {
+): Promise<(DecideResult & { conflictMessage?: string }) | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
   const hub = busHub(env, userId);
   if (!hub) return null;
@@ -2609,6 +2658,13 @@ export async function decideBusRoleProposal(
         r.reason,
       ),
     }).run();
+  if (!r.ok && r.reason === "name_taken" && r.proposal)
+    return {
+      ...r,
+      conflictMessage: (
+        await nameConflict(hub, r.proposal.namespace, r.proposal.name)
+      ).message,
+    };
   return r;
 }
 
@@ -2656,6 +2712,8 @@ export async function decideBusRoleProposalById(
     ),
   }).run();
   if (r.reason === "rejected") return { proposal: r.proposal, role: null };
+  if (r.reason === "name_taken")
+    throw await nameConflict(hub, r.proposal.namespace, r.proposal.name);
   throw new ApiError("conflict", DECIDE_REFUSALS[r.reason], {
     reason: r.reason,
   });

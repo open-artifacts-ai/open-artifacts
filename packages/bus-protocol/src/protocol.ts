@@ -693,6 +693,7 @@ const ReceiptFrame = z
   );
 
 const RosterAgent = z.strictObject({
+  name_chosen: z.boolean().optional(),
   bus_name: BusNameSchema,
   /** Any kind token, so a future kind never fails the whole roster. Shown by its own token. */
   kind: KindTokenSchema,

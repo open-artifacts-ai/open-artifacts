@@ -639,9 +639,11 @@ export function hostedContract(d: ContractDriver): ContractCases {
       );
       expect(t).toMatchObject({
         access: "editor",
-        space: { id: bob },
         owner: { id: bob },
       });
+      // The former owner is an Editor now: a personal space is named only to
+      // its owner (#1499 rule 11).
+      expect(t.space).toBeUndefined();
       expect(
         z
           .array(Strict.Member)
@@ -2314,7 +2316,7 @@ export function hostedContract(d: ContractDriver): ContractCases {
     });
 
     t(
-      "the owner changes an admin's role and removes them; the owner on themselves stays 400",
+      "the owner can demote and remove an admin, but the billing contact cannot leave",
       async () => {
         await d.fresh({ hosted: true });
         const erin = await byEmail("erin@example.com");
@@ -2342,7 +2344,7 @@ export function hostedContract(d: ContractDriver): ContractCases {
         ).toBe(400);
         expect(
           (await d.call("DELETE", R.member(ada?.id as string))).status,
-        ).toBe(400);
+        ).toBe(409);
       },
     );
   });

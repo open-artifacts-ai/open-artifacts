@@ -54,6 +54,7 @@ import {
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
   isFallbackName,
+  LIMITS,
   MAX_WAITING_QUERY,
   type SendFrame,
   type ServerFrame,
@@ -225,6 +226,7 @@ import {
 import { proposeReach, REACH_COPY } from "./reach.ts";
 import {
   isRestorableKind,
+  isStartableKind,
   mergeRestoreSessions,
   PendingLaunches,
   RESTORE_MAX_AGE_MS,
@@ -894,12 +896,21 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** The sessions registered on one link: an agent is on its folder's instance only. */
   const sessions = (lane: Lane) => {
     const mine = (r: string) => laneOfRef(r) === lane;
-    const closed = agents.closedRefs().filter(mine);
+    // #3938: the hub refuses a `sessions` frame whose `open` or `closed` list
+    // passes the roster cap (bad_frame), and then every close in it is lost.
+    // Never build one that big: keep the newest (last seen) refs up to the cap.
+    // The hub ends any live row not in `open`, so a ref dropped from `closed`
+    // here is still closed at the hub on the same frame.
+    const newest = (refs: string[]) =>
+      refs
+        .sort((a, b) => (seenAt.get(b) ?? 0) - (seenAt.get(a) ?? 0))
+        .slice(0, LIMITS.maxRosterAgents);
+    const closed = newest(agents.closedRefs().filter(mine));
     const gone = lane.sessionsGone
       ? closed.filter((r) => agents.byRef(r)?.gone === true)
       : [];
     return {
-      open: agents.openRefs().filter((r) => mine(r) && !held(r)),
+      open: newest(agents.openRefs().filter((r) => mine(r) && !held(r))),
       closed,
       ...(gone.length > 0 ? { gone } : {}),
     };
@@ -961,9 +972,26 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     replaces?: string;
     fromLaunch?: "replace" | "start";
   } => {
-    if (!hasPrev && isRestorableKind(kind)) {
+    if (isStartableKind(kind)) {
+      const prev = agents.byRef(ref);
+      if (
+        prev?.kind === kind &&
+        prev.sessionName === baseProposed &&
+        prev.proposedName !== baseProposed
+      )
+        return {
+          proposedName: prev.proposedName,
+          nameChosen: prev.nameChosen === true,
+        };
+    }
+    if (!hasPrev && isStartableKind(kind)) {
       const saved = restoreRows.find((r) => r.ref === ref && r.kind === kind);
       if (saved) {
+        if (saved.sessionName === baseProposed)
+          return {
+            proposedName: saved.name,
+            nameChosen: saved.nameChosen === true,
+          };
         if (
           saved.nameChosen &&
           (!baseChosen ||
@@ -1030,21 +1058,51 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
   /**
+   * #3938: a machine that runs thousands of short-lived sessions would keep a
+   * closed record for each forever, and its `sessions` frame would exceed the
+   * hub's roster cap and be refused (bad_frame), losing every close in it.
+   * Prune closed records past the cap, newest last seen first, holding `gone`
+   * records (their close ends the hub's mail) over plain closes.
+   */
+  const pruneClosedAgents = () => {
+    const dropped = agents.pruneClosed(
+      LIMITS.maxRosterAgents,
+      (ref) => seenAt.get(ref) ?? 0,
+      (a) => a.gone === true,
+    );
+    if (dropped.length > 0)
+      log(
+        `pruned ${dropped.length} closed agent record(s) past the ${LIMITS.maxRosterAgents} roster cap`,
+      );
+  };
+  /**
    * #3208: a gone ref stays marked (and in announced.json) until its record
    * leaves the table: a written frame may still sit in the pacer when the
    * daemon dies, so each sessions_gone link gets it again after hello_ok.
    * The hub's handling of a repeated gone ref is a no-op.
    */
-  const sendSessions = (lane: Lane) =>
-    sendOn(lane, {
+  const sendSessions = (lane: Lane) => {
+    const frame: Extract<ClientFrame, { type: "sessions" }> = {
       v: 1,
       id: frameId(),
       type: "sessions",
       ...sessions(lane),
-    });
+    };
+    // #3938: never send a frame the hub's strict decoder would refuse and
+    // answer with bad_frame (every close in it would then be lost silently).
+    if (!ClientFrameSchema.safeParse(frame).success) {
+      log(
+        `not sending a sessions frame the hub would refuse (${frame.id}): ${frame.open.length} open, ${frame.closed.length} closed`,
+      );
+      return;
+    }
+    lane.sessionsId = frame.id;
+    sendOn(lane, frame);
+  };
   const announceSessions = () => {
     // #3028: the file follows the table, so a restart knows every ref the hub
     // may still hold for this machine.
+    pruneClosedAgents();
     persistAnnounced();
     // Every close goes through here: a closed agent's rate limit mark goes with it.
     for (const ref of limited.keys())
@@ -1976,7 +2034,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (name === "" || name === `claude-${filePid}`) return;
     rec.sessionName = name;
     if (name === was) {
-      if (chosen) rec.nameChosen = true;
+      if (chosen && name === rec.proposedName) rec.nameChosen = true;
       // A change held back (the hub's hour, a failed send) goes when it can.
       if (rec.sentName !== rec.proposedName) flushRename(rec);
       return;
@@ -1995,10 +2053,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     name: string,
     chosen: boolean,
   ) => {
-    const was = rec.sessionName ?? rec.proposedName;
+    const was =
+      rec.kind === "opencode" && chosen
+        ? rec.proposedName
+        : (rec.sessionName ?? rec.proposedName);
     if (name === "" || (rec.kind !== "codex" && name === rec.kind && !chosen))
       return;
     rec.sessionName = name;
+    // OpenCode's automatic first-turn title can arrive after a named launch.
+    if (rec.kind === "opencode" && rec.nameChosen && !chosen) return;
     if (name === was) {
       // A person can choose the existing title. Report the new provenance
       // once, without sending a duplicate rename.
@@ -2987,9 +3050,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const replacesRef =
         old && old.instance === instance ? handoverOf(old) : launched?.replaces;
       const resolvedProposed = old?.busName ?? launched?.proposedName ?? s.name;
-      const resolvedChosen = Boolean(
-        s.nameChosen || launched?.nameChosen || old?.nameChosen,
-      );
+      const resolvedChosen =
+        launched?.nameChosen ?? Boolean(s.nameChosen || old?.nameChosen);
       const rec = agents.up({
         ...(replacesRef !== undefined ? { replaces: replacesRef } : {}),
         ref: s.ref,
@@ -3585,6 +3647,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               );
               return;
             }
+            // #3938: a sessions frame the hub refused (bad_frame from a
+            // roster cap, or otherwise) is logged here, never dropped silently.
+            if (lane.sessionsId === frame.id) {
+              lane.sessionsId = undefined;
+              log(
+                `the hub refused a sessions frame (${frame.id}): ${frame.code} ${frame.message}`,
+              );
+              return;
+            }
             const up = lane.upIds.get(frame.id);
             lane.upIds.delete(frame.id);
             if (up !== undefined) {
@@ -4036,24 +4107,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           }),
         ),
       );
-      const saved = restoreRows
-        .filter(
-          (s) =>
-            !liveRefs.has(s.ref) &&
-            !liveRoleKeys.has(roleScopeKey(s)) &&
-            now - s.savedAt <= RESTORE_MAX_AGE_MS,
+      const saved = restoreRows.flatMap((s) => {
+        if (
+          !isRestorableKind(s.kind) ||
+          liveRefs.has(s.ref) ||
+          liveRoleKeys.has(roleScopeKey(s)) ||
+          now - s.savedAt > RESTORE_MAX_AGE_MS
         )
-        .map((s) => ({
-          ref: s.ref,
-          kind: s.kind,
-          name: s.name,
-          cwd: s.cwd,
-          namespace: s.namespace,
-          global: s.global,
-          ...(s.instance !== undefined ? { instance: s.instance } : {}),
-          ...(s.nameChosen ? { name_chosen: true } : {}),
-          saved_at: s.savedAt,
-        }));
+          return [];
+        return [
+          {
+            ref: s.ref,
+            kind: s.kind,
+            name: s.name,
+            cwd: s.cwd,
+            namespace: s.namespace,
+            global: s.global,
+            ...(s.instance !== undefined ? { instance: s.instance } : {}),
+            ...(s.nameChosen ? { name_chosen: true } : {}),
+            saved_at: s.savedAt,
+          },
+        ];
+      });
 
       let cwdNs: Namespace | undefined;
       let cwdInst: string | undefined;
@@ -4332,7 +4407,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               (!lanes.multi || a.instance === inst),
           );
           const label = lanes.get(inst)?.cfg.label ?? cfg.label;
-          const mine = new Map(local.map((a) => [a.busName, a.kind]));
+          const mine = new Map(local.map((a) => [a.busName, a]));
           const roster =
             local[0] && laneOfRef(local[0].ref)?.hub.open
               ? await hubRoster(local[0].ref)
@@ -4341,30 +4416,43 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           const rows = roster
             ? roster
                 .filter((a) => a.state !== "away")
-                .map((a) => ({
-                  name: a.name,
-                  kind: a.kind,
-                  machine:
-                    a.machine_label ??
-                    (mine.get(a.name) === a.kind ? label : ""),
-                  state:
-                    a.state === "away"
-                      ? ("queued" as const)
-                      : (a.state ?? ("live" as const)),
-                  ...(a.status === undefined ? {} : { status: a.status }),
-                  ...(a.status_label === undefined
-                    ? {}
-                    : { status_label: a.status_label }),
-                  ...(a.status_at === undefined
-                    ? {}
-                    : { status_at: a.status_at }),
-                  ...(a.waiting_permission === undefined
-                    ? {}
-                    : { waiting: a.waiting_permission }),
-                }))
+                .map((a) => {
+                  const own =
+                    a.namespace === namespace ? mine.get(a.name) : undefined;
+                  const localClaude =
+                    a.kind === "claude-code" && own?.kind === a.kind;
+                  const chosen =
+                    a.name_chosen ??
+                    (localClaude ? own.nameChosen === true : undefined);
+                  return {
+                    ...(chosen === undefined ? {} : { name_chosen: chosen }),
+                    name: a.name,
+                    kind: a.kind,
+                    machine:
+                      a.machine_label ??
+                      (mine.get(a.name)?.kind === a.kind ? label : ""),
+                    state:
+                      a.state === "away"
+                        ? ("queued" as const)
+                        : (a.state ?? ("live" as const)),
+                    ...(a.status === undefined ? {} : { status: a.status }),
+                    ...(a.status_label === undefined
+                      ? {}
+                      : { status_label: a.status_label }),
+                    ...(a.status_at === undefined
+                      ? {}
+                      : { status_at: a.status_at }),
+                    ...(a.waiting_permission === undefined
+                      ? {}
+                      : { waiting: a.waiting_permission }),
+                  };
+                })
             : local.map((a) => ({
                 name: a.busName,
                 kind: a.kind,
+                ...(a.kind === "claude-code"
+                  ? { name_chosen: a.nameChosen === true }
+                  : {}),
                 machine: label,
                 state: "live" as const,
               }));
@@ -4792,9 +4880,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const finalProposed = keepOldName
           ? old.busName
           : (launched?.proposedName ?? proposedName);
-        const finalChosen = Boolean(
-          mine?.nameChosen || adapterChoseName || launched?.nameChosen,
-        );
+        const finalChosen =
+          launched?.nameChosen ?? Boolean(mine?.nameChosen || adapterChoseName);
         const finalReplaces = replaceOld
           ? handoverOf(replaceOld)
           : launched?.replaces;
@@ -4819,7 +4906,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               : prev?.pid === pid && prev.procStart !== undefined
                 ? { procStart: prev.procStart }
                 : {}),
-          ...(mine ? { sessionName: mine.name } : {}),
+          ...(mine
+            ? { sessionName: mine.name }
+            : finalProposed !== proposedName
+              ? { sessionName: proposedName }
+              : {}),
           ...(finalChosen ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
           ...(carryLinks(instance, prev, replaceOld) !== undefined
@@ -6722,6 +6813,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : {}),
     });
   }
+  pruneClosedAgents();
   persistAnnounced();
   const watcher = setInterval(sync, cl.syncMs ?? 2000);
   watcher.unref();

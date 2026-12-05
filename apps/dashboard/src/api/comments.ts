@@ -607,13 +607,17 @@ export const useAnswerAsk = (id: string) =>
         comment: string;
         optionId?: string;
         ownWords?: { text: string };
+        addToAnswer?: string;
+        reason?: string;
       },
       x,
     ) =>
       api.send(
         "POST",
         R.commentAnswer(id, v.thread, v.comment),
-        v.ownWords ? { ownWords: v.ownWords } : { optionId: v.optionId },
+        v.ownWords
+          ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
+          : { optionId: v.optionId, reason: v.reason },
         CommentSchema,
         undefined,
         x,
@@ -626,6 +630,8 @@ export const useAnswerAsk = (id: string) =>
             c.id !== v.comment ||
             !c.ask ||
             c.ask.closed ||
+            c.ask.shape === "signoff" ||
+            v.addToAnswer ||
             // #2381: a weigh-in is not the decision; it shows when the server confirms.
             c.ask.role === "weigh"
               ? c
@@ -649,9 +655,12 @@ export const useAnswerAsk = (id: string) =>
           ),
         })),
       undo: (list, v, prev) => {
-        const was = prev.threads
+        if (v.addToAnswer) return list;
+        const priorAsk = prev.threads
           .find((t) => t.id === v.thread)
-          ?.comments.find((c) => c.id === v.comment)?.ask?.answer;
+          ?.comments.find((c) => c.id === v.comment)?.ask;
+        if (priorAsk?.shape) return list;
+        const was = priorAsk?.answer;
         return mapThread(list, v.thread, (t) => ({
           ...t,
           comments: t.comments.map((c) =>
@@ -675,6 +684,47 @@ export const useTakeBackAsk = (id: string) =>
       undefined,
       x,
     ),
+  );
+
+export const useReaskSplit = (id: string) =>
+  useRefetching(
+    id,
+    false,
+    false,
+    (v: { thread: string; comment: string; decider: string }, x) =>
+      api.send(
+        "POST",
+        R.commentAskDecider(id, v.thread, v.comment),
+        { reaskTo: v.decider },
+        CommentSchema,
+        undefined,
+        x,
+      ),
+  );
+
+export const usePassAsk = (id: string) =>
+  useRefetching(
+    id,
+    false,
+    false,
+    (
+      v: {
+        thread: string;
+        comment: string;
+        passTo: string;
+        reason: string;
+        expectedMoves: number;
+      },
+      x,
+    ) =>
+      api.send(
+        "POST",
+        R.commentAskDecider(id, v.thread, v.comment),
+        { passTo: v.passTo, reason: v.reason, expectedMoves: v.expectedMoves },
+        CommentSchema,
+        undefined,
+        x,
+      ),
   );
 
 export const useSetThreadStatus = (id: string, guest = false) =>
@@ -728,7 +778,11 @@ export const useEditComment = (id: string, guest = false) =>
         x,
       ),
   );
-export const useDeleteComment = (id: string, guest = false) =>
+export const useDeleteComment = (
+  id: string,
+  guest = false,
+  guestShare = false,
+) =>
   useRefetching(
     id,
     guest,
@@ -747,6 +801,7 @@ export const useDeleteComment = (id: string, guest = false) =>
       apply: (list, v) => {
         const t = list.threads.find((x) => x.id === v.thread);
         if (!t) return list;
+        if (guestShare && t.comments[0]?.id === v.comment) return list;
         if (t.comments[0]?.id === v.comment)
           return {
             ...list,

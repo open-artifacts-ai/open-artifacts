@@ -42,3 +42,13 @@ the reviewer has confirmed it preserves existing rows and rights. This marker
 permits the normal deployment path. Both markers require a leading
 `-- oa:verify` comment describing the before/after evidence to check.
 Released migration files are immutable.
+
+Database migrations are additive. To remove or rename a column or table, first
+ship a release that no longer reads or writes it (no SQL in `apps/server/src`
+and no Drizzle declaration in `db/schema.ts`), then drop it in a later release.
+CI enforces this with no person in the loop: `pnpm check-migrations-additive`
+applies the newest release's migrations and this branch's to an empty SQLite,
+and fails any column or table that disappears while this branch or that
+release still names it. A rename is a removal of the old name, so add the new
+column, move readers and writers to it, and drop the old one a release later.
+A table rebuild that keeps every column removes nothing and passes.

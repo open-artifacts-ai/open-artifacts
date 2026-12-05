@@ -262,7 +262,7 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
-    const { artifact: a } = await authorize(
+    const { artifact: a, sealed } = await authorize(
       c.env,
       caller(c),
       id,
@@ -271,6 +271,7 @@ export function mountArtifacts(app: AppType): void {
     const q = c.req.query("v");
     if (q !== undefined && !VERSION_NUM.test(q)) throw notFound();
     const v = q === undefined ? a.currentVersion : Number(q);
+    // page-read-ok: after-authorize content mint: authorize(content.mint) runs first; the versions row is immutable
     const exists = await c.env.DB.prepare(
       "select 1 as ok from versions where artifact_id = ? and version = ?",
     )
@@ -284,6 +285,7 @@ export function mountArtifacts(app: AppType): void {
       isPubliclyServable({
         visibility: a.visibility,
         deleted: a.deletedAt != null,
+        sealed,
       })
     )
       return c.json({

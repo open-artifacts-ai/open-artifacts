@@ -2,11 +2,7 @@
 // view-only lock in the dashboard. The owner carries no cap under that lock,
 // so useCan and the Library read the billing reason.
 
-import {
-  type ArtifactSummary,
-  BUSINESS_CONTACT_URL,
-  type Me,
-} from "@oa/shared";
+import type { ArtifactSummary, Me } from "@oa/shared";
 import {
   act,
   cleanup,
@@ -199,7 +195,9 @@ it("Plan and billing: a Solo trial shows its end and the two upgrades", async ()
   // #2404: Business is by contact only.
   expect(screen.getByRole("link", { name: "Contact us" })).toHaveAttribute(
     "href",
-    BUSINESS_CONTACT_URL,
+    expect.stringContaining(
+      "https://signup.open-artifacts.app/contact?source=dashboard",
+    ),
   );
   expect(
     screen.queryByRole("button", { name: "Upgrade to Business" }),
@@ -1018,7 +1016,12 @@ describe("plan cards and comparison (#2007)", () => {
     // #2404: Business is a Contact us link, not a portal or checkout trip.
     expect(
       within(card("business")).getByRole("link", { name: "Contact us" }),
-    ).toHaveAttribute("href", BUSINESS_CONTACT_URL);
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining(
+        "https://signup.open-artifacts.app/contact?source=dashboard",
+      ),
+    );
     expect(
       within(card("business")).queryByRole("button", {
         name: "Upgrade to Business",
@@ -1057,7 +1060,12 @@ describe("plan cards and comparison (#2007)", () => {
     ).toBeEnabled();
     expect(
       within(card("business")).getByRole("link", { name: "Contact us" }),
-    ).toHaveAttribute("href", BUSINESS_CONTACT_URL);
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining(
+        "https://signup.open-artifacts.app/contact?source=dashboard",
+      ),
+    );
     expect(screen.queryByRole("button", { name: "Current plan" })).toBeNull();
   });
 
@@ -1176,7 +1184,14 @@ describe("yearly Team and Business seat step", () => {
     const link = await within(
       await screen.findByTestId("plan-card-business"),
     ).findByRole("link", { name: "Contact us" });
-    expect(link).toHaveAttribute("href", BUSINESS_CONTACT_URL);
+    const url = new URL(link.getAttribute("href") ?? "");
+    expect(url.origin + url.pathname).toBe(
+      "https://signup.open-artifacts.app/contact",
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      source: "dashboard",
+      instance: "app.example.com",
+    });
     expect(link).not.toHaveAttribute("target");
     expect(screen.queryByLabelText("Creators")).toBeNull();
     expect(checkout(posts)).toBeUndefined();

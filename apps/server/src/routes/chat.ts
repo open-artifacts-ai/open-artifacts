@@ -7,33 +7,40 @@
  */
 import { ChatPostBodySchema, ChatSchema, isId } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller, interactiveSession } from "../auth/authz.js";
+import { interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
-import { chatOn, listChat, postChat } from "../services/chat.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import { authorizePage } from "../page-reads/index.js";
+import {
+  chatOn,
+  isPageChatEnabled,
+  listChat,
+  postChat,
+} from "../services/chat.js";
 import type { AppType } from "./index.js";
 
 /** The page, the caller's level on it, and its row; chat off is a refusal here. */
-async function open(c: Context<AppEnv>) {
+export async function openChat(c: Context<AppEnv>) {
   const id = c.req.param("id") ?? "";
   if (!isId(id)) throw new ApiError("not_found", "Not found");
-  const who = caller(c);
-  const { level, artifact } = await authorize(c.env, who, id, "comments.read");
-  if (!chatOn(artifact))
+  const who = requestCaller(c);
+  const proof = await authorizePage(c.env, who, id, "comments.read");
+  const { level, artifact } = proof;
+  if (!(await isPageChatEnabled(c.env, who, execCtx(c))) || !chatOn(artifact))
     throw new ApiError("chat_off", "Chat is off for this page");
-  return { id, who, level, artifact };
+  return { id, who, level, artifact, proof };
 }
 
 export function mountChat(app: AppType): void {
   app.get("/api/v1/artifacts/:id/chat", async (c) => {
-    const { artifact } = await open(c);
-    return c.json(ChatSchema.parse(await listChat(c.env, artifact)));
+    const { proof } = await openChat(c);
+    return c.json(ChatSchema.parse(await listChat(c.env, proof)));
   });
 
   app.post("/api/v1/artifacts/:id/chat", async (c) => {
-    const { who, artifact } = await open(c);
+    const { who, artifact } = await openChat(c);
     // The body is checked before who may write, so a malformed request is the
     // same 400 for every caller the policy admits (as comments do).
     const body = await jsonBody(c, ChatPostBodySchema);
@@ -53,6 +60,9 @@ export function mountChat(app: AppType): void {
         guest: isGuestRole(who.user.role),
       },
       body,
+      undefined,
+      who,
+      execCtx(c),
     );
     if ("skipped" in msg)
       throw new ApiError("bad_request", "A message needs text");

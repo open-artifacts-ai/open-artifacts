@@ -197,7 +197,16 @@ export type SessionPayload = {
   uid: string;
   exp: number;
   iat: number;
-  p: "access" | "google" | "code" | "dev" | "test";
+  /** microsoft, github, apple: a code-verified link of that account (#3087). */
+  p:
+    | "access"
+    | "google"
+    | "microsoft"
+    | "github"
+    | "apple"
+    | "code"
+    | "dev"
+    | "test";
   t?: string;
   /**
    * The signature-checked Google token's `hd` (lowercase), set at the Google
@@ -207,6 +216,8 @@ export type SessionPayload = {
    * AUTH_DOMAINS.
    */
   h?: string;
+  /** Generation of an enabled Microsoft, GitHub or Apple method, checked on every read. */
+  g?: string;
   e: number;
   /**
    * When a forced re-authentication (?reauth=1) completed (ms), set at that
@@ -222,3 +233,41 @@ export type SessionPayload = {
    */
   m?: 1;
 };
+
+/** Every sign-in method GET R.meSignInMethods may list (#3087 slice 7). */
+export const SignInMethodProviderSchema = z.enum([
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+  "access",
+  "email",
+]);
+export type SignInMethodProvider = z.infer<typeof SignInMethodProviderSchema>;
+
+/** One sign-in method on the caller's own account (GET R.meSignInMethods). */
+export const SignInMethodSchema = z.object({
+  provider: SignInMethodProviderSchema,
+  /** ISO timestamp when the identity was linked; always null for "email". */
+  linkedAt: z.string().nullable(),
+  /** True when the current request's session signed in with this provider. */
+  current: z.boolean(),
+  /** True when this method can sign in now (provider on, entry point, codes sendable). */
+  usable: z.boolean(),
+  /** True when Me may remove it: a link that is not directory-managed. */
+  removable: z.boolean(),
+});
+export type SignInMethod = z.infer<typeof SignInMethodSchema>;
+
+/** GET R.meSignInMethods response (#3087 slice 7). */
+export const SignInMethodsSchema = z.object({
+  methods: z.array(SignInMethodSchema),
+});
+export type SignInMethods = z.infer<typeof SignInMethodsSchema>;
+
+/** DELETE R.meSignInMethod(provider) response (#3087 slice 7). */
+export const SignInMethodRemovedSchema = z.object({
+  /** True when removing the method also ended the caller's current session. */
+  signedOut: z.boolean(),
+});
+export type SignInMethodRemoved = z.infer<typeof SignInMethodRemovedSchema>;

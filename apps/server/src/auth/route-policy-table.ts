@@ -24,6 +24,8 @@ type EnvFlag = (typeof ENV_FEATURE_FLAGS)[number];
 export type Policy =
   | {
       artifact: PolicyAction;
+      /** Alternate floor for guest-capped callers. */
+      guestArtifact?: PolicyAction;
       signedIn?: true;
       allowDeleted?: true;
       /** Anonymous callers who can view get this 401 instead of 404 (the handler's order). */
@@ -40,14 +42,7 @@ export type Policy =
 
 const art = (
   action: PolicyAction,
-  extra: {
-    signedIn?: true;
-    allowDeleted?: true;
-    anon401?: string;
-    ctx?: { firstThumbnail?: boolean };
-    /** Sharing is free: the billing plan cap doesn't stop this route at the gate (the handler decides). */
-    planSharing?: true;
-  } = {},
+  extra: Omit<Extract<Policy, { artifact: PolicyAction }>, "artifact"> = {},
 ): Policy => ({ artifact: action, ...extra });
 const SAVE = "Log in to save changes";
 const COMMENT = "Log in to comment";
@@ -119,6 +114,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "GET /api/v1/me/handle": { user: "the caller" },
   "GET /api/v1/me": { user: "the caller" },
+  // #3087 slice 7: the caller's own sign-in methods; DELETE browser sessions only (handler).
+  "GET /api/v1/me/sign-in-methods": { user: "the caller" },
+  "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
@@ -152,7 +150,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/members/:id/transfer": { org: "transfer.departed" },
   "POST /api/v1/members/:id/transfer": { org: "transfer.departed" },
   // The handler requires a manager and 404s for the owner's own link.
-  "DELETE /api/v1/members/:id/identities/google": { org: "members.manage" },
+  "DELETE /api/v1/members/:id/identities/:provider": { org: "members.manage" },
   "GET /api/v1/settings": { org: "settings.read" },
   // #2520: login for invited people. Reach and login settings: owner or admin;
   // changing them: the owner, and the handler needs a fresh login.
@@ -331,6 +329,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/pictures/:pictureId`]: art("comments.read"),
   "POST /api/v1/uploads": { user: "authorizes the target artifact itself" },
   "PUT /api/v1/uploads/:uploadId": { signed: "upload URL signature" },
+  "GET /api/v1/search/owners": {
+    user: "owners of artifacts visible through listFilterSql",
+  },
   "GET /api/v1/search": { user: "search, filtered by listFilterSql" },
   // Runtime: the floor is read access; gate() applies the write, storage and
   // anonymous rules (401s and capability_denied) on top.
@@ -371,6 +372,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // settings (or its own chat setting): the handler applies chat_off, and a
   // guest may read but never write.
   [`GET ${ARTS}/chat`]: art("comments.read"),
+  [`POST ${ARTS}/chat/pictures`]: art("comments.write", { anon401: COMMENT }),
+  [`PUT ${ARTS}/chat/pictures/:pictureId`]: {
+    signed: "picture reservation signature",
+  },
+  [`GET ${ARTS}/chat/pictures/:pictureId`]: art("comments.read"),
   [`POST ${ARTS}/chat`]: art("comments.write", { anon401: COMMENT }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
@@ -415,8 +421,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/comments/:threadId/agents/:key`]: art("comments.write", {
     anon401: COMMENT,
   }),
-  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId`]:
-    art("comments.read"),
+  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId`]: art(
+    "comments.read",
+    { guestArtifact: "comments.write" },
+  ),
   // #2263: passkeys; the handlers refuse anything but a browser session.
   "GET /api/v1/passkeys": { user: "the caller's passkeys" },
   "POST /api/v1/passkeys/register/begin": { user: "the caller's passkeys" },
@@ -697,7 +705,13 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   artifact_data_set: art("data.write"),
   artifact_data_update: art("data.write"),
   artifact_data_delete: art("data.write"),
+  list_chat: art("comments.read"),
+  post_chat: art("comments.write"),
+  list_user_decisions: {
+    user: "filtered by user ID and current comment access",
+  },
   list_comments: art("comments.read"),
+  get_chat_picture: art("comments.read"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),
   resolve_comment: art("comments.write"),
