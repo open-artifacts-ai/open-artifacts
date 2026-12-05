@@ -1456,6 +1456,7 @@ export function AskBlock({
   next,
   reply,
   guest = false,
+  outsider = false,
   body,
   from = true,
   boxed = true,
@@ -1470,6 +1471,8 @@ export function AskBlock({
   body?: React.ReactNode;
   /** A guest sees the masked name and no tile (#1890). */
   guest?: boolean;
+  /** A signed-in guest (outside the team): weighs in, never decides (72J9). */
+  outsider?: boolean;
   thread: CommentThread;
   c: CommentT;
   /** Jump to the next unanswered ask, when there is one. */
@@ -2429,9 +2432,14 @@ export function AskBlock({
                           <Button
                             type="submit"
                             size="xs"
+                            className={
+                              askCardsV2
+                                ? "h-auto rounded-lg border border-[var(--oa-accent)] bg-[var(--oa-accent)] px-3 py-1.5 text-[13.5px] font-semibold text-white hover:bg-[var(--oa-accent)] hover:opacity-90 dark:text-[#0d1220]"
+                                : undefined
+                            }
                             disabled={!ownText.trim() || answer.isPending}
                           >
-                            Send
+                            {askCardsV2 ? "Decide: my own answer" : "Send"}
                           </Button>
                           {ownText.length >= OWN_WORDS_COUNT_FROM && (
                             <span
@@ -2550,24 +2558,50 @@ export function AskBlock({
               ask={ask}
             />
           )}
-          {weighing && myPick && !answer.isPending && (
-            <p className={TXT} data-ask-answer="">
-              Your view is in.
-              {canAnswer && locked && (
-                <>
-                  {" · "}
+          {weighing &&
+            myPick &&
+            (!askCardsV2 || !ask.answer) &&
+            !answer.isPending &&
+            (askCardsV2 ? (
+              <p
+                className={`${TXT} flex flex-wrap items-center gap-2`}
+                data-ask-answer=""
+              >
+                <span>
+                  Your view is in.{decider ? ` ${decider.name} decides.` : ""}
+                  {outsider
+                    ? " As a guest you weigh in; you don't decide."
+                    : ""}
+                </span>
+                {canAnswer && locked && (
                   <Button
                     size="xs"
                     variant="link"
-                    className="h-auto p-0"
+                    className="h-auto p-0 text-[length:inherit] text-[var(--oa-accent-fg)] underline"
                     onClick={() => setChanging(true)}
                   >
                     Change
                   </Button>
-                </>
-              )}
-            </p>
-          )}
+                )}
+              </p>
+            ) : (
+              <p className={TXT} data-ask-answer="">
+                Your view is in.
+                {canAnswer && locked && (
+                  <>
+                    {" · "}
+                    <Button
+                      size="xs"
+                      variant="link"
+                      className="h-auto p-0"
+                      onClick={() => setChanging(true)}
+                    >
+                      Change
+                    </Button>
+                  </>
+                )}
+              </p>
+            ))}
           {!weighing &&
             ask.answer &&
             pickedOpt &&
