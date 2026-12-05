@@ -555,6 +555,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PUT /api/v1/bus/roles": { org: "mcp.connect" },
   "DELETE /api/v1/bus/roles/:id": { org: "mcp.connect" },
   "POST /api/v1/bus/roles/proposals/:id": { org: "mcp.connect" },
+  // #3933: the roles cleared from session names (GET browser session; writes
+  // are the roleWriter gate in the handler).
+  "GET /api/v1/bus/roles/cleared": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/cleared/acknowledge": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/cleared/:id": { org: "mcp.connect" },
+  "DELETE /api/v1/bus/roles/cleared/:id": { org: "mcp.connect" },
   // #1567 project links; PUT and DELETE browser sessions only (handler).
   "GET /api/v1/bus/links": { org: "mcp.connect" },
   "PUT /api/v1/bus/links": { org: "mcp.connect" },

@@ -627,6 +627,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         holderName: agent.name,
         autoName: true,
         vacant: gone,
+        lastHolderName: null,
+        freedAt: null,
         ...(gone ? { awayHolder: true as const } : {}),
         setAt: agent.updatedAt,
       });
@@ -1265,6 +1267,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         agentId,
         holderName: holder?.name ?? null,
         vacant: holder === null,
+        lastHolderName: holder === null ? (was?.holderName ?? null) : null,
+        freedAt: holder === null ? iso() : null,
         setAt: iso(),
       };
       busRoles = [...busRoles.filter((x) => x !== was), role];

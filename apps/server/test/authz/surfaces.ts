@@ -2931,6 +2931,33 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // #3933: the roles the migration cleared from session names. Acknowledge
+  // validates its body; dismiss is idempotent (an unknown id answers 204 too).
+  "POST /api/v1/bus/roles/cleared/acknowledge": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { acknowledged: false } }),
+      allow: ok(204),
+    },
+  },
+  // #3933: an allowed caller gets 400 for a bad id before any restore lookup
+  // (a capped caller's 404 is the cap's, so a 404 could not tell them apart).
+  "POST /api/v1/bus/roles/cleared/:id": {
+    refuse: {
+      req: async () => ({ path: "/api/v1/bus/roles/cleared/probe.invalid" }),
+      allow: code("bad_request"),
+    },
+    real: {
+      req: () => ({ path: "/api/v1/bus/roles/cleared/probe.invalid" }),
+      allow: code("bad_request"),
+    },
+  },
+  "DELETE /api/v1/bus/roles/cleared/:id": {
+    real: {
+      req: () => ({ path: "/api/v1/bus/roles/cleared/probe-role" }),
+      allow: ok(204),
+    },
+  },
   // #1567: the caller's own links; the conflict while they have no bus.
   "PUT /api/v1/bus/links": {
     refuse: invalid(),
@@ -3267,6 +3294,12 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/bus/roles", org("mcp.connect")],
   ["DELETE /api/v1/bus/roles/:id", org("mcp.connect")],
   ["POST /api/v1/bus/roles/proposals/:id", org("mcp.connect")],
+  // #3933: the roles the migration cleared from session names; writes also
+  // need a cookie session (the handler's roleWriter gate).
+  ["GET /api/v1/bus/roles/cleared", org("mcp.connect"), [200]],
+  ["POST /api/v1/bus/roles/cleared/acknowledge", org("mcp.connect")],
+  ["POST /api/v1/bus/roles/cleared/:id", org("mcp.connect")],
+  ["DELETE /api/v1/bus/roles/cleared/:id", org("mcp.connect")],
   // #3313: custom-domain sites. Owner or admin; writes also need a cookie
   // session (the handler), so a PAT gets 404 while the org rule allows.
   ["GET /api/v1/sites", org("sites.manage"), [200]],
