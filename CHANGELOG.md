@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.349.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.0...v0.349.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** chosen decider card names who chose, one row ([#3801](https://github.com/open-artifacts-ai/open-artifacts/issues/3801)) ([#3835](https://github.com/open-artifacts-ai/open-artifacts/issues/3835)) ([983780a](https://github.com/open-artifacts-ai/open-artifacts/commit/983780a140fbf71743caa139ea88db753a7f37a6))
+
 ## [0.349.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.348.0...v0.349.0) (2026-12-05)
 
 
