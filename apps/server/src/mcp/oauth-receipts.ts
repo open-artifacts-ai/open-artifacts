@@ -71,7 +71,7 @@ type Manifest = {
   authority: string;
   requestDigest: string;
   grantId: string;
-  phase: "building" | "scan" | "sealed";
+  phase: "building" | "scan" | "ready";
   pages: number;
   count: number;
   digest: string;
@@ -376,7 +376,7 @@ function bindAuthorizationIntent(r: Receipt) {
       if (
         old?.stage !== "prepared" ||
         old.grantId !== v.grantId ||
-        r.manifest?.header.phase !== "sealed" ||
+        r.manifest?.header.phase !== "ready" ||
         (r.replacementsDone ?? 0) !== old.count
       )
         throw unavailable();
@@ -627,7 +627,7 @@ async function authorizationManifest(
     holdMetadata(r, 16);
     try {
       await sameAuthority(r);
-      const header: Manifest = { ...state.header, phase: "sealed" };
+      const header: Manifest = { ...state.header, phase: "ready" };
       const value = JSON.stringify(header);
       const record: RecordValue = {
         ...r.record,
@@ -661,7 +661,7 @@ async function authorizationManifest(
   }
   if (v.stage === "next") {
     if (
-      state.header.phase !== "sealed" ||
+      state.header.phase !== "ready" ||
       v.after !== (r.manifestAfter ?? null) ||
       (r.replacementsDone ?? 0) !== (r.manifestReturned ?? 0)
     )
@@ -1087,7 +1087,7 @@ async function collectReceiptRow(
       header.remaining < 0 ||
       header.remaining > header.count ||
       (r.phase === "committed" &&
-        (header.phase !== "sealed" ||
+        (header.phase !== "ready" ||
           header.count !== r.operation?.count ||
           header.digest !== r.operation?.digest)))
   )

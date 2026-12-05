@@ -404,7 +404,7 @@ it("seals all canonical replacement members across bounded pages and retires the
       .first<string>("value")) as string,
   );
   expect(header).toMatchObject({
-    phase: "sealed",
+    phase: "ready",
     pages: 3,
     count: 5,
     remaining: 5,
