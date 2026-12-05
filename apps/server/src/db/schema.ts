@@ -1583,6 +1583,7 @@ export const githubRepos = sqliteTable(
     suspendedAt: integer("suspended_at"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    verificationGeneration: text("verification_generation"),
   },
   (t) => [
     index("github_repos_installation_idx").on(t.installationId),
