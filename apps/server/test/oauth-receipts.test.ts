@@ -35,6 +35,19 @@ import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
+async function jsonDigest(value: unknown) {
+  return [
+    ...new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify(value)),
+      ),
+    ),
+  ]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 beforeEach(async () => {
   resetOAuthStoreMarkers();
   // The fixed reconciler scans this install's receipts rather than one
@@ -107,6 +120,15 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
     manifest: `oauth:manifest:${pending.owner}:header`,
     count: 0,
     digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    requestDigest: await jsonDigest(f.approved.request),
+    selectorDigest: await jsonDigest({
+      v: 1,
+      policy: "oa-replacement-v1",
+      userId: f.user.id,
+      clientId: f.client.clientId,
+      resource: mcpResource(f.e),
+      redirectUri: null,
+    }),
     stage: "provider-returned",
   });
   expect(pending).not.toHaveProperty("redirectTo");
@@ -349,6 +371,15 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
     manifest: `oauth:manifest:${record.owner}:header`,
     count: 1,
     digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    requestDigest: await jsonDigest(f.approved.request),
+    selectorDigest: await jsonDigest({
+      v: 1,
+      policy: "oa-replacement-v1",
+      userId: f.user.id,
+      clientId: f.client.clientId,
+      resource: mcpResource(f.e),
+      redirectUri: null,
+    }),
     stage: "provider-returned",
   });
   const members = await env.DB.prepare(
