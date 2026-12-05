@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.343.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.1...v0.343.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bus:** link Claude Code chats started from VS Code ([#3924](https://github.com/open-artifacts-ai/open-artifacts/issues/3924)) ([d53a568](https://github.com/open-artifacts-ai/open-artifacts/commit/d53a568f6e3370d0843f342e45ccb43ba91dc71f))
+
 ## [0.343.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.0...v0.343.1) (2026-12-05)
 
 
