@@ -152,3 +152,17 @@ export {
   PIN_CHAT_SQL,
   slidesFilterConditions,
 } from "./slide-writes.js";
+export {
+  CONFIRM_TOKEN_TTL_MS,
+  isWideningShareChange,
+  WIDEN_MAX_FOLDERS,
+  WIDEN_MAX_PAGES,
+  widenBounds,
+} from "./confirm-effect.js";
+export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  deleteFolderShare,
+  listFolderInheritedShares,
+  listFolderShares,
+  putFolderShare,
+} from "./folder-shares.js";

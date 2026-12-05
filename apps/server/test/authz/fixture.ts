@@ -801,6 +801,38 @@ export async function buildWorld(): Promise<World> {
     // writes stop at the gate or the folder's 404.
     folderId: (who) => makeOwnFolder(who, false),
     trashedFolderId: (who) => makeOwnFolder(who, true),
+    sharedFolderId: async (who) => {
+      const id = await makeOwnFolder(who, false);
+      if (id === "AAAAAAAAAAAAAAAA") return id;
+      await E.DB.prepare(
+        `insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at)
+         values (?, 'folder', ?, 'email', 'probe-share@example.com', 'viewer', ?, ?)`,
+      )
+        .bind(newId(), id, u(who), Date.now())
+        .run();
+      return id;
+    },
+    ownArtifactId: async (who) => {
+      if (!TRAITS[who].session) return "AAAAAAAAAAAAAAAA";
+      const member = await getUser(E, u(who));
+      if (!member) return "AAAAAAAAAAAAAAAA";
+      try {
+        const res = await publish(
+          E,
+          member,
+          {
+            title: uniq("mx-art"),
+            format: "markdown",
+            content: "# hi",
+            visibility: "private",
+          } as never,
+          null,
+        );
+        return res.id;
+      } catch {
+        return "AAAAAAAAAAAAAAAA";
+      }
+    },
   };
   const makeOwnFolder = async (who: CallerName, trashed: boolean) => {
     if (!TRAITS[who].session) return "AAAAAAAAAAAAAAAA";

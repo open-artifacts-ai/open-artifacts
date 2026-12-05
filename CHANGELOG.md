@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.350.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.2...v0.350.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder sharing and same-space move with preview/confirm behind folders.enabled ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499) PR 4) ([#3958](https://github.com/open-artifacts-ai/open-artifacts/issues/3958)) ([9d5cebe](https://github.com/open-artifacts-ai/open-artifacts/commit/9d5cebebab8fe176e30be548eed57ce64ef2a6cf))
+
 ## [0.349.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.1...v0.349.2) (2026-12-05)
 
 

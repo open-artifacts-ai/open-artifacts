@@ -107,6 +107,53 @@ describe("folders off: the 7 folder HTTP routes are 404", () => {
       ),
     );
   });
+  it("POST /api/v1/folders/:id/move", async () => {
+    await notFound(
+      await api(
+        app,
+        R.moveFolder(folderId()),
+        cookie,
+        { method: "POST", body: { parentId: null } },
+        OFF,
+      ),
+    );
+  });
+  it("GET /api/v1/folders/:id/shares", async () => {
+    await notFound(await api(app, R.folderShares(folderId()), cookie, {}, OFF));
+  });
+  it("PUT /api/v1/folders/:id/shares", async () => {
+    await notFound(
+      await api(
+        app,
+        R.folderShares(folderId()),
+        cookie,
+        { method: "PUT", body: { email: "a@x.com", role: "viewer" } },
+        OFF,
+      ),
+    );
+  });
+  it("DELETE /api/v1/folders/:id/shares/:email", async () => {
+    await notFound(
+      await api(
+        app,
+        R.folderShare(folderId(), "a@x.com"),
+        cookie,
+        { method: "DELETE" },
+        OFF,
+      ),
+    );
+  });
+  it("POST /api/v1/artifacts/:id/folder", async () => {
+    await notFound(
+      await api(
+        app,
+        R.moveArtifactFolder(page),
+        cookie,
+        { method: "POST", body: { folderId: null } },
+        OFF,
+      ),
+    );
+  });
 });
 
 describe("folders off: folderId params on artifact and search routes are 404", () => {
@@ -234,6 +281,31 @@ describe("folders on: FLAG_OVERRIDES opens the same surfaces", () => {
     expect(made.status).toBe(201);
     const f = (await made.json()) as { id: string };
     expect((await api(app, R.folder(f.id), cookie, {}, ON)).status).toBe(200);
+    expect((await api(app, R.folderShares(f.id), cookie, {}, ON)).status).toBe(
+      200,
+    );
+    expect(
+      (
+        await api(
+          app,
+          R.moveFolder(f.id),
+          cookie,
+          { method: "POST", body: { parentId: null } },
+          ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.moveArtifactFolder(page),
+          cookie,
+          { method: "POST", body: { folderId: null } },
+          ON,
+        )
+      ).status,
+    ).toBe(200);
   });
 
   it("MCP folder tools open", async () => {

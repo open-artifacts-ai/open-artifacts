@@ -185,6 +185,18 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`POST ${FOLDERS}/restore`]: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
   },
+  [`POST ${FOLDERS}/move`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`GET ${FOLDERS}/shares`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`PUT ${FOLDERS}/shares`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`DELETE ${FOLDERS}/shares/:email`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   [`GET ${SPACES}`]: { user: "member or org admin (the service)" },
   [`PATCH ${SPACES}`]: { user: "space manager or org admin (the service)" },
   [`DELETE ${SPACES}`]: { user: "org admin; personal 400 first (the service)" },
@@ -320,6 +332,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // P3 T10 (404 without the spaces feature); the service checks the target
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
+  // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
+  [`POST ${ARTS}/folder`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),

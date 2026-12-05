@@ -57,6 +57,9 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "artifact.purge": "pages",
   "folder.make": "pages",
   "folder.rename": "pages",
+  "folder.move": "pages",
+  "folder.share": "sharing",
+  "folder.unshare": "sharing",
   "folder.trash": "pages",
   "folder.restore": "pages",
   "folder.purge": "pages",
@@ -520,6 +523,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   // Folders (#1499): names are not stored in the row, so the sentence says "a folder".
   "folder.make": () => "Made a folder",
   "folder.rename": () => "Renamed a folder",
+  "folder.move": () => "Moved a folder",
+  "folder.share": (e) => {
+    const role = str(e.detail?.role);
+    return role ? `Shared a folder as ${role}` : "Shared a folder";
+  },
+  "folder.unshare": () => "Removed a person from a folder",
   "folder.trash": (e) => {
     const n = num(e.detail?.pages);
     return n === null

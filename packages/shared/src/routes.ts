@@ -66,6 +66,13 @@ export const R = {
   trashFolder: (id: string) => `/api/v1/folders/${seg(id)}/trash`,
   /** POST -> Folder: brings back what that trash took, together. 409 parent_in_trash / folder_name_taken. */
   restoreFolder: (id: string) => `/api/v1/folders/${seg(id)}/restore`,
+  /** POST MoveFolderInput -> AccessChangePreview (without confirmToken) or Folder (with confirmToken, browser session only). Same-space folder move (#1499). */
+  moveFolder: (id: string) => `/api/v1/folders/${seg(id)}/move`,
+  /** GET -> Share[] (direct shares on the folder; ?inherited=1 -> InheritedShares); PUT FolderShareInput -> AccessChangePreview (widening without token) or Share (committed). (#1499) */
+  folderShares: (id: string) => `/api/v1/folders/${seg(id)}/shares`,
+  /** DELETE -> 204: removes a direct folder share row (narrowing; no token or size bound). (#1499) */
+  folderShare: (id: string, email: string) =>
+    `/api/v1/folders/${seg(id)}/shares/${seg(email)}`,
   /**
    * GET TrashQuery (?spaceId=&cursor=&limit=) -> Page<TrashItem>, newest
    * deletedAt first. The caller's personal trash plus, with spaces on, the
@@ -473,6 +480,8 @@ export const R = {
   // Hosted M1 (packages/shared/HOSTED_CONTRACT.md). No access is 404.
   /** POST MoveArtifactInput -> ArtifactSummary (shared target only: 400 space_personal; 403 space_forbidden). */
   moveArtifact: (id: string) => `${A}/${seg(id)}/move`,
+  /** POST MoveArtifactFolderInput -> AccessChangePreview (without confirmToken) or ArtifactSummary (with confirmToken, browser session only). Same-space page filing into/out of a folder (#1499). */
+  moveArtifactFolder: (id: string) => `${A}/${seg(id)}/folder`,
   /** POST TransferArtifactInput -> ArtifactSummary (personal owner only; 400 invalid_successor). */
   transferArtifact: (id: string) => `${A}/${seg(id)}/transfer`,
   /** GET SpacesQuery -> Page<Space>; POST SpaceCreate -> 201 Space (org owner, admin). */

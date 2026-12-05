@@ -1893,6 +1893,10 @@ export type OrgReal = {
   folderId: string;
   /** #1499: a trashed folder in the caller's My Artifacts. */
   trashedFolderId: string;
+  /** #1499: a live folder in the caller's My Artifacts with a share row for probe-share@example.com. */
+  sharedFolderId: string;
+  /** #1499: a live page in the caller's My Artifacts (a placeholder if they cannot publish one). */
+  ownArtifactId: string;
 };
 
 /**
@@ -2842,6 +2846,48 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  "POST /api/v1/folders/:id/move": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/move`,
+        body: { parentId: null },
+      }),
+      allow: ok(200),
+    },
+  },
+  "PUT /api/v1/folders/:id/shares": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/shares`,
+        body: { email: "preview-check@example.com", role: "viewer" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/folders/:id/shares/:email": {
+    real: {
+      needs: ["sharedFolderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.sharedFolderId}/shares/probe-share%40example.com`,
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/artifacts/:id/folder": {
+    refuse: invalid(),
+    real: {
+      needs: ["ownArtifactId"],
+      req: (r) => ({
+        path: `/api/v1/artifacts/${r.ownArtifactId}/folder`,
+        body: { folderId: null },
+      }),
+      allow: ok(200),
+    },
+  },
   // #2552: the owner names the version machines run. Refusal mode sends an
   // invalid body (400 after the owner check); real mode clears it (204).
   // #3313: a site write. Refusal sends an invalid body (400 after the org
@@ -3136,6 +3182,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/folders/:id/children", U, [404]],
   ["POST /api/v1/folders/:id/trash", U],
   ["POST /api/v1/folders/:id/restore", U],
+  ["POST /api/v1/folders/:id/move", U],
+  ["GET /api/v1/folders/:id/shares", U, [404]],
+  ["PUT /api/v1/folders/:id/shares", U],
+  ["DELETE /api/v1/folders/:id/shares/:email", U],
+  ["POST /api/v1/artifacts/:id/folder", U],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],
