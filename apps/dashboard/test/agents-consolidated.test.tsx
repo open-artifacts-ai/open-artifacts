@@ -7,6 +7,7 @@ import {
   type BusRole,
   type BusRoleProposal,
   R,
+  viewerPath,
 } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import {
@@ -192,7 +193,8 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
         name: "Product",
         agentId: awayAgent.id,
         holderName: awayAgent.name,
-        vacant: false,
+        // Real production API sets BOTH vacant: true AND awayHolder: true when a holder closes.
+        vacant: true,
         awayHolder: true,
         awaySince: new Date(Date.now() - 2 * 3600_000).toISOString(),
         lastHolderName: null,
@@ -253,7 +255,8 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     expect(list.querySelectorAll('[data-role-status="away"]').length).toBe(1);
     expect(list.querySelectorAll('[data-role-status="vacant"]').length).toBe(1);
 
-    // Held role has Move & Free; Vacant role has Assign
+    // Held role has Move & Free; Away role (vacant: true + awayHolder: true)
+    // shows holder, away age, Move & Free (NOT Vacant / Assign); Vacant role has Assign.
     const managerRow = rows[0] as HTMLElement;
     expect(
       within(managerRow).getByRole("button", { name: "Move" }),
@@ -261,6 +264,23 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     expect(
       within(managerRow).getByRole("button", { name: "Free" }),
     ).toBeTruthy();
+
+    const productRow = rows[2] as HTMLElement;
+    expect(
+      productRow.querySelector('[data-role-status="away"]'),
+    ).not.toBeNull();
+    expect(productRow.textContent).toContain(awayAgent.name);
+    expect(productRow.textContent).toMatch(/away 2\s*h/i);
+    expect(productRow.textContent).not.toContain("Vacant");
+    expect(
+      within(productRow).getByRole("button", { name: "Move" }),
+    ).toBeTruthy();
+    expect(
+      within(productRow).getByRole("button", { name: "Free" }),
+    ).toBeTruthy();
+    expect(
+      within(productRow).queryByRole("button", { name: "Assign" }),
+    ).toBeNull();
 
     const designRow = rows[3] as HTMLElement;
     expect(
@@ -402,7 +422,168 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
       expect(restored).toEqual(["BcClear000000001"]);
     });
 
-    // Dismiss all acknowledges the banner
+    // Per-item Dismiss calls DELETE /api/v1/bus/roles/cleared/:id
+    const dismissButtons = await waitFor(() => {
+      const btns = within(banner).getAllByRole("button", { name: "Dismiss" });
+      expect(btns).toHaveLength(1);
+      return btns;
+    });
+    fireEvent.click(dismissButtons[0] as HTMLElement);
+    await waitFor(() => {
+      expect(dismissed).toEqual(["BcClear000000002"]);
+    });
+
+    // Banner disappears once all cleared items are handled
+    await waitFor(() => {
+      expect(document.querySelector("[data-cleared-roles]")).toBeNull();
+    });
+  });
+
+  it("surfaces inline errors for Restore, Free, Dismiss all, and Cleared-roles GET failure", async () => {
+    withBus(true);
+    const liveAgent = A.find(
+      (a) => a.state === "live" && a.namespace === OA,
+    ) as BusAgent;
+    const heldRole: BusRole = {
+      id: "BrErr00000000001",
+      namespace: OA,
+      name: "Manager",
+      agentId: liveAgent.id,
+      holderName: liveAgent.name,
+      vacant: false,
+      lastHolderName: null,
+      freedAt: null,
+      setAt: "2026-12-05T07:00:00.000Z",
+    };
+
+    let clearedShouldFail = true;
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [liveAgent] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: true, roles: [heldRole], proposals: [] }),
+      ),
+      http.get(`*${R.busRolesCleared}`, () => {
+        if (clearedShouldFail) {
+          return HttpResponse.json(
+            { error: "internal", message: "cleared read failed" },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({
+          live: true,
+          acknowledged: false,
+          cleared: [
+            {
+              id: "BcErr00000000001",
+              namespace: OA,
+              name: "taken-role",
+              holderId: null,
+              holderName: "oa-old",
+              clearedAt: "2026-12-04T09:00:00.000Z",
+              restoredAt: null,
+              dismissedAt: null,
+            },
+          ],
+        });
+      }),
+      http.post(`*${R.busRolesCleared}/:id`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "conflict",
+              message: "Role name already taken",
+              details: { reason: "name_taken" },
+            },
+          },
+          { status: 409 },
+        ),
+      ),
+      http.put(`*${R.busRoles}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "conflict",
+              message: "Cannot free right now",
+              details: { reason: "no_bus" },
+            },
+          },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    mount("/agents/roles");
+
+    // Cleared-roles GET error shows a recoverable LoadError with Retry
+    expect(
+      await screen.findByText(/Couldn't load cleared roles\./i),
+    ).toBeTruthy();
+    clearedShouldFail = false;
+    fireEvent.click(screen.getByRole("button", { name: /retry|try again/i }));
+
+    const banner = await waitFor(() => {
+      const el = document.querySelector("[data-cleared-roles]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+
+    // Restore failure surfaces inline error alert
+    fireEvent.click(within(banner).getByRole("button", { name: "Restore" }));
+    const restoreAlert = await within(banner).findByRole("alert");
+    expect(restoreAlert.textContent).toContain("That name is taken");
+
+    // Free failure keeps dialog open and surfaces inline error alert
+    const list = screen.getByRole("list", { name: "Roles list" });
+    fireEvent.click(within(list).getByRole("button", { name: "Free" }));
+    const freeDialog = await screen.findByRole("alertdialog", {
+      name: "Free Manager?",
+    });
+    fireEvent.click(within(freeDialog).getByRole("button", { name: "Free" }));
+    const freeAlert = await within(freeDialog).findByRole("alert");
+    expect(freeAlert.textContent).toContain("Connect a machine first.");
+    // Dialog remains open so the user can retry or cancel
+    expect(
+      screen.getByRole("alertdialog", { name: "Free Manager?" }),
+    ).toBeTruthy();
+  });
+
+  it("Dismiss all acknowledges the cleared-roles banner", async () => {
+    withBus(true);
+    let acked: unknown = null;
+    server.use(
+      http.get(`*${R.busRolesCleared}`, () =>
+        HttpResponse.json({
+          live: true,
+          acknowledged: acked === true,
+          cleared: [
+            {
+              id: "BcAck00000000001",
+              namespace: OA,
+              name: "old-name-ack",
+              holderId: null,
+              holderName: "oa-old",
+              clearedAt: "2026-12-04T09:00:00.000Z",
+              restoredAt: null,
+              dismissedAt: null,
+            },
+          ],
+        }),
+      ),
+      http.post(`*${R.busRolesClearedAcknowledge}`, async ({ request }) => {
+        const b = (await request.json()) as { acknowledged: boolean };
+        acked = b.acknowledged;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    mount("/agents/roles");
+    const banner = await waitFor(() => {
+      const el = document.querySelector("[data-cleared-roles]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
     fireEvent.click(
       within(banner).getByRole("button", { name: "Dismiss all" }),
     );
@@ -438,6 +619,12 @@ describe("@ mention picker ordering (#3933)", () => {
       online: false,
       state: "away",
     };
+    const privateLiveRole: ArtifactAgent = {
+      key: "role:BrPrivRole000004:abcdef0123456789abcdef0123456789",
+      name: "Security",
+      online: true,
+      state: "online",
+    };
     const unroledSession: ArtifactAgent = {
       key: "agent:abcdef0123456789abcdef0123456789",
       name: "Implement HTML pin layer",
@@ -450,11 +637,18 @@ describe("@ mention picker ordering (#3933)", () => {
     expect(roleStatus(liveRole)).toBe("live");
     expect(roleStatus(awayRole)).toBe("away");
     expect(roleStatus(vacantRole)).toBe("vacant");
+    expect(roleStatus(privateLiveRole)).toBe("live");
 
     const { container } = render(
       <MentionMenu
         id="mention-test"
-        matches={[liveRole, awayRole, vacantRole, unroledSession]}
+        matches={[
+          liveRole,
+          awayRole,
+          vacantRole,
+          privateLiveRole,
+          unroledSession,
+        ]}
         active={0}
         onPick={vi.fn()}
       />,
@@ -467,15 +661,17 @@ describe("@ mention picker ordering (#3933)", () => {
 
     const rolesGroup = groups[0] as HTMLElement;
     const roleOptions = within(rolesGroup).getAllByRole("option");
-    expect(roleOptions).toHaveLength(3);
+    expect(roleOptions).toHaveLength(4);
     expect(roleOptions[0]?.textContent).toContain("Product");
     expect(roleOptions[0]?.textContent).toContain("claude-code-24e2");
+    expect(roleOptions[0]?.textContent).toContain("(live)");
     expect(
       roleOptions[0]?.querySelector('[data-role-status="live"]'),
     ).not.toBeNull();
 
     expect(roleOptions[1]?.textContent).toContain("Manager");
     expect(roleOptions[1]?.textContent).toContain("oa-manager");
+    expect(roleOptions[1]?.textContent).toContain("(away)");
     expect(
       roleOptions[1]?.querySelector('[data-role-status="away"]'),
     ).not.toBeNull();
@@ -484,8 +680,21 @@ describe("@ mention picker ordering (#3933)", () => {
     expect(roleOptions[2]?.textContent).toContain(
       "vacant: saved until someone holds it",
     );
+    expect(roleOptions[2]?.textContent).toContain("(vacant)");
     expect(
       roleOptions[2]?.querySelector('[data-role-status="vacant"]'),
+    ).not.toBeNull();
+
+    // Live role with private routing name (session omitted) must NOT appear vacant
+    expect(roleOptions[3]?.textContent).toContain("Security");
+    expect(roleOptions[3]?.textContent).toContain("active session");
+    expect(roleOptions[3]?.textContent).not.toContain("vacant");
+    expect(roleOptions[3]?.textContent).toContain("(live)");
+    expect(
+      roleOptions[3]?.querySelector('[data-role-status="live"]'),
+    ).not.toBeNull();
+    expect(
+      roleOptions[3]?.querySelector('[data-presence="on"]'),
     ).not.toBeNull();
 
     const sessionsGroup = groups[1] as HTMLElement;
@@ -494,5 +703,83 @@ describe("@ mention picker ordering (#3933)", () => {
     expect(sessionOptions[0]?.textContent).toContain(
       "Implement HTML pin layer",
     );
+  });
+
+  it("composer sorts unsorted roster (Roles before Sessions), navigates across groups with ArrowDown, and picks on Enter", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (q: string) =>
+        ({
+          matches: q === "(min-width: 960px)",
+          media: q,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        }) as unknown as MediaQueryList,
+    );
+    const owned = (
+      fixtures.artifacts.find((a) => a.title === "Landing page") as {
+        id: string;
+      }
+    ).id;
+    // Intentionally unsorted: sessions BEFORE roles
+    const unsortedRoster: ArtifactAgent[] = [
+      {
+        key: "agent:11111111111111111111111111111111",
+        name: "Alpha Session",
+        online: true,
+        state: "online",
+        product: "Codex",
+        machine: "Workstation",
+      },
+      {
+        key: "role:BrRoleNav0000001:22222222222222222222222222222222",
+        name: "Zeta Role",
+        session: "claude-code-24e2",
+        online: true,
+        state: "online",
+        machine: "Laptop",
+      },
+    ];
+    server.use(
+      http.get(`*${R.artifactAgents(owned)}`, () =>
+        HttpResponse.json(unsortedRoster),
+      ),
+      http.post(`*${R.artifactMentionCandidates(owned)}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+      ...createHandlers({ bus: true }),
+    );
+
+    mount(viewerPath(owned));
+    const toggle = await screen.findByRole("button", { name: /^Comments/ });
+    if (!screen.queryByRole("complementary", { name: "Comments" })) {
+      fireEvent.click(toggle);
+    }
+    const panel = await screen.findByRole("complementary", {
+      name: "Comments",
+    });
+    const box = await within(panel).findByRole("textbox");
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+
+    const menu = await within(panel).findByRole("listbox");
+    const groups = [...menu.querySelectorAll("fieldset")];
+    expect(
+      groups.map((g) => g.querySelector("legend")?.textContent?.trim()),
+    ).toEqual(["Roles", "Sessions"]);
+
+    const options = within(menu).getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]?.textContent).toContain("@Zeta Role");
+    expect(options[0]).toHaveAttribute("aria-selected", "true");
+    expect(options[1]?.textContent).toContain("@Alpha Session");
+
+    // ArrowDown moves from the last role to the first session
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(options[0]).toHaveAttribute("aria-selected", "false");
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+
+    // Enter selects the session cleanly
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(box).toHaveValue("@Alpha Session ");
   });
 });

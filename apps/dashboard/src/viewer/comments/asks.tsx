@@ -2518,8 +2518,18 @@ const isOnline = (a: ArtifactAgent) =>
 
 /** A role row's status for the @ picker (#3933): live, away, or vacant (no holder). */
 export function roleStatus(a: ArtifactAgent): "live" | "away" | "vacant" {
-  if (!a.session) return "vacant";
-  return isOnline(a) ? "live" : "away";
+  if (isOnline(a)) return "live";
+  if (
+    a.session ||
+    a.lastActiveAt ||
+    a.machine ||
+    a.product ||
+    a.appKind ||
+    a.startedAt
+  ) {
+    return "away";
+  }
+  return "vacant";
 }
 
 const isUnknown = (a: ArtifactAgent) => a.state === undefined && !a.online;
@@ -2693,32 +2703,57 @@ export function MentionMenu({
       return a.personName ?? a.name;
     }
     // #3933: a role row shows its holder in grey (or "vacant" when nobody
-    // holds it), never the session's app and machine again.
+    // holds it); when the holder has a private routing name, `session` is
+    // omitted so we fall back to its app or a generic "active session" label.
     if (isRoleKey(a.key)) {
+      const status = roleStatus(a);
+      if (status === "vacant") {
+        return "vacant: saved until someone holds it";
+      }
+      const parts: ReactNode[] = [];
       if (a.session) {
-        const parts: ReactNode[] = [
+        parts.push(
           <span key="s" className="whitespace-nowrap">
             {a.session}
           </span>,
-        ];
-        if (a.machine) parts.push(<span key="m">{a.machine}</span>);
-        if (a.state === "away") {
-          const when = ago(a.lastActiveAt);
-          parts.push(<span key="a">away{when ? ` ${when}` : ""}</span>);
-        }
-        return (
-          <>
-            {parts.map((p, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
-              <span key={i} className="whitespace-nowrap">
-                {i > 0 && <span aria-hidden="true">{" \u00b7 "}</span>}
-                {p}
-              </span>
-            ))}
-          </>
+        );
+      } else if (a.product || a.appKind) {
+        const label = appName({ kind: a.appKind ?? "", product: a.product });
+        parts.push(
+          <span key="app" className="whitespace-nowrap">
+            <AppMark
+              product={a.product}
+              kind={a.appKind}
+              name={label}
+              className="me-[3px] size-[12px] align-[-2px]"
+            />
+            {label}
+          </span>,
+        );
+      } else {
+        parts.push(
+          <span key="s" className="whitespace-nowrap">
+            active session
+          </span>,
         );
       }
-      return "vacant: saved until someone holds it";
+      if (a.machine) parts.push(<span key="m">{a.machine}</span>);
+      if (a.owner) parts.push(<span key="o">for {a.owner}</span>);
+      if (status === "away") {
+        const when = ago(a.lastActiveAt);
+        parts.push(<span key="a">away{when ? ` ${when}` : ""}</span>);
+      }
+      return (
+        <>
+          {parts.map((p, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
+            <span key={i} className="whitespace-nowrap">
+              {i > 0 && <span aria-hidden="true">{" \u00b7 "}</span>}
+              {p}
+            </span>
+          ))}
+        </>
+      );
     }
     const parts: ReactNode[] = [];
     if (a.product || a.appKind) {
@@ -2793,20 +2828,27 @@ export function MentionMenu({
             medium
           />
         ) : isRoleKey(a.key) ? (
-          <span className="relative inline-flex shrink-0">
-            <PartyFace p={a} medium robot />
-            <span
-              aria-hidden="true"
-              data-role-status={roleStatus(a)}
-              className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-background ${
-                roleStatus(a) === "live"
-                  ? "bg-[var(--oa-success-fg,#157a3a)]"
-                  : roleStatus(a) === "away"
-                    ? "shadow-[inset_0_0_0_1.5px_var(--oa-warning)]"
-                    : "shadow-[inset_0_0_0_1.5px_var(--oa-border)]"
-              }`}
-            />
-          </span>
+          (() => {
+            const status = roleStatus(a);
+            return (
+              <span className="relative inline-flex shrink-0">
+                <PartyFace p={a} medium robot />
+                <span
+                  aria-hidden="true"
+                  data-role-status={status}
+                  data-presence={status === "live" ? "on" : "off"}
+                  className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-background ${
+                    status === "live"
+                      ? "bg-[var(--oa-success-fg,#157a3a)]"
+                      : status === "away"
+                        ? "shadow-[inset_0_0_0_1.5px_var(--oa-warning)]"
+                        : "shadow-[inset_0_0_0_1.5px_var(--oa-border)]"
+                  }`}
+                />
+                <span className="sr-only"> ({status})</span>
+              </span>
+            );
+          })()
         ) : (
           <span className="relative inline-flex shrink-0">
             <PartyFace p={a} medium robot />

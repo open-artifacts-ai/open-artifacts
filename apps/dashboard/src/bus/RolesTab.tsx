@@ -48,8 +48,9 @@ import { LIVE_DOWN } from "./ui";
 export type RoleStatus = "live" | "away" | "vacant";
 
 export function roleStatus(role: BusRole, holder?: BusAgent): RoleStatus {
+  if (role.awayHolder) return "away";
   if (role.vacant) return "vacant";
-  if (role.awayHolder || holder?.state !== "live") return "away";
+  if (holder && holder.state !== "live") return "away";
   return "live";
 }
 
@@ -83,12 +84,14 @@ function HolderLine({
   role,
   holder,
   all,
+  status,
 }: {
   role: BusRole;
   holder?: BusAgent;
   all: string[];
+  status: RoleStatus;
 }) {
-  if (role.vacant) {
+  if (status === "vacant") {
     return (
       <span className={muted}>
         Vacant
@@ -98,10 +101,14 @@ function HolderLine({
       </span>
     );
   }
-  const status = roleStatus(role, holder);
+  const machine = holder
+    ? shortMachine(holder.machineLabel)
+    : role.awayMachine
+      ? shortMachine(role.awayMachine)
+      : undefined;
   const parts = [
     roleHolderLabel(role, holder),
-    holder ? shortMachine(holder.machineLabel) : undefined,
+    machine,
     status === "away" ? awayAge(role.awaySince) : undefined,
     shortName(role.namespace, all),
   ].filter(Boolean);
@@ -167,13 +174,14 @@ function HolderDialog({
     const base = sessionLabel(a, true);
     return held ? `${base} · holds ${held.name}` : base;
   };
+  const isVacant = role !== null && roleStatus(role) === "vacant";
   return (
     <Modal
       onClose={onClose}
       title={
         role === null
           ? "Add a role"
-          : role.vacant
+          : isVacant
             ? `Assign ${role.name}`
             : `Move ${role.name}`
       }
@@ -184,7 +192,7 @@ function HolderDialog({
             Cancel
           </Button>
           <Button disabled={!ok || put.isPending} onClick={() => void save()}>
-            {role === null ? "Add role" : role.vacant ? "Assign" : "Move"}
+            {role === null ? "Add role" : isVacant ? "Assign" : "Move"}
           </Button>
         </>
       }
@@ -288,9 +296,9 @@ function RoleRow({
           </b>
           <RoleDot status={status} />
         </span>
-        <HolderLine role={role} holder={holder} all={all} />
+        <HolderLine role={role} holder={holder} all={all} status={status} />
         <span className="flex flex-wrap gap-[var(--oa-space-1)] sm:justify-end">
-          {role.vacant ? (
+          {status === "vacant" ? (
             <Button size="sm" variant="outline" onClick={onMove}>
               Assign
             </Button>
@@ -330,10 +338,29 @@ function ClearedBanner({ ns }: { ns: string[] }) {
   const restore = useRestoreClearedRole();
   const dismiss = useDismissClearedRole();
   const acknowledge = useAcknowledgeClearedRoles();
+  const [error, setError] = useState<string | null>(null);
   if (cleared.isPending) return null;
-  if (cleared.isError || !cleared.data?.live) return null;
+  if (cleared.isError) {
+    return (
+      <LoadError
+        title="Couldn't load cleared roles."
+        error={cleared.error}
+        busy={cleared.isFetching}
+        onRetry={() => void cleared.refetch()}
+      />
+    );
+  }
+  if (!cleared.data?.live) return null;
   const list = cleared.data.cleared;
   if (cleared.data.acknowledged || list.length === 0) return null;
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(roleError(e));
+    }
+  };
   return (
     <Notice tone="warning">
       <div data-cleared-roles="" className="grid gap-[var(--oa-space-2)]">
@@ -357,7 +384,7 @@ function ClearedBanner({ ns }: { ns: string[] }) {
                 size="sm"
                 variant="outline"
                 disabled={restore.isPending}
-                onClick={() => restore.mutate(c.id)}
+                onClick={() => void run(() => restore.mutateAsync(c.id))}
               >
                 Restore
               </Button>
@@ -365,19 +392,24 @@ function ClearedBanner({ ns }: { ns: string[] }) {
                 size="sm"
                 variant="ghost"
                 disabled={dismiss.isPending}
-                onClick={() => dismiss.mutate(c.id)}
+                onClick={() => void run(() => dismiss.mutateAsync(c.id))}
               >
                 Dismiss
               </Button>
             </li>
           ))}
         </ul>
+        {error && (
+          <p role="alert" className={`m-0 ${errorText}`}>
+            {error}
+          </p>
+        )}
         <span>
           <Button
             size="sm"
             variant="ghost"
             disabled={acknowledge.isPending}
-            onClick={() => acknowledge.mutate(true)}
+            onClick={() => void run(() => acknowledge.mutateAsync(true))}
           >
             Dismiss all
           </Button>
@@ -398,6 +430,7 @@ export function RolesTab({ proposal }: { proposal?: string }) {
   const scrolled = useRef<string | null>(null);
   const [editing, setEditing] = useState<BusRole | "new" | null>(null);
   const [freeing, setFreeing] = useState<BusRole | null>(null);
+  const [freeError, setFreeError] = useState<string | null>(null);
   const target = proposal ?? targetProposal ?? undefined;
   useEffect(() => {
     if (!target || !roles.data?.live) return;
@@ -472,7 +505,10 @@ export function RolesTab({ proposal }: { proposal?: string }) {
                 holder={holders.get(r.agentId ?? "")}
                 all={all}
                 onMove={() => setEditing(r)}
-                onFree={() => setFreeing(r)}
+                onFree={() => {
+                  setFreeError(null);
+                  setFreeing(r);
+                }}
                 proposals={onRow(r)}
                 agents={live}
                 target={target}
@@ -521,23 +557,43 @@ export function RolesTab({ proposal }: { proposal?: string }) {
       {freeing && (
         <ConfirmDialog
           open
-          onClose={() => setFreeing(null)}
+          onClose={() => {
+            if (put.isPending) return;
+            setFreeing(null);
+            setFreeError(null);
+          }}
           title={`Free ${freeing.name}?`}
           body={
-            <p>
-              {freeing.name} becomes vacant. Mentions and asks to it are kept
-              for its next holder.
-            </p>
+            <>
+              <p>
+                {freeing.name} becomes vacant. Mentions and asks to it are kept
+                for its next holder.
+              </p>
+              {freeError && (
+                <p role="alert" className={`m-0 ${errorText}`}>
+                  {freeError}
+                </p>
+              )}
+            </>
           }
           confirm="Free"
+          pending="Freeing…"
+          busy={put.isPending}
           danger
           onConfirm={() => {
-            void put.mutateAsync({
-              namespace: freeing.namespace,
-              name: freeing.name,
-              agentId: null,
-            });
-            setFreeing(null);
+            void (async () => {
+              setFreeError(null);
+              try {
+                await put.mutateAsync({
+                  namespace: freeing.namespace,
+                  name: freeing.name,
+                  agentId: null,
+                });
+                setFreeing(null);
+              } catch (e) {
+                setFreeError(roleError(e));
+              }
+            })();
           }}
         />
       )}

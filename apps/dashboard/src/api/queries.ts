@@ -596,7 +596,7 @@ export const useRestoreClearedRole = () => {
       ),
     onSettled: () =>
       Promise.all(
-        [qk.busRolesCleared, qk.busRoles].map((queryKey) =>
+        [qk.busRolesCleared, qk.busRoles, qk.busAgents].map((queryKey) =>
           qc.invalidateQueries({ queryKey }),
         ),
       ),
