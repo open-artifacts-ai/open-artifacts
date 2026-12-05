@@ -297,6 +297,13 @@ export function UploadDialog({
             value={space}
             onChange={onSpaceChange}
             disabled={busy || Boolean(targetFolderId)}
+            help={
+              targetFolderId
+                ? folderName
+                  ? `Inherits access from ${folderName}.`
+                  : "Inherits access from this folder."
+                : undefined
+            }
           />
         )}
         <div>

@@ -117,7 +117,8 @@ export function FolderShareDialog({
   const inheritedRows = foldersEnabled
     ? (inheritedQ.data?.pages.flatMap((p) => p.inherited) ?? [])
     : [];
-  const loadError = directQ.isError || inheritedQ.isError;
+  const loadError =
+    directQ.isError || (inheritedQ.isError && !inheritedQ.isFetchNextPageError);
   if (!foldersEnabled) return null;
 
   return (
@@ -251,7 +252,9 @@ export function FolderShareDialog({
                     variant="outline"
                     onClick={() => {
                       if (directQ.isError) void directQ.refetch();
-                      if (inheritedQ.isError) void inheritedQ.refetch();
+                      if (inheritedQ.isFetchNextPageError)
+                        void inheritedQ.fetchNextPage();
+                      else if (inheritedQ.isError) void inheritedQ.refetch();
                     }}
                   >
                     Retry
@@ -354,6 +357,22 @@ export function FolderShareDialog({
                         ? "Loading…"
                         : "Load more inherited access"}
                     </Button>
+                  )}
+                  {inheritedQ.isFetchNextPageError && (
+                    <div
+                      role="alert"
+                      className="flex items-center justify-between gap-2 rounded-md border border-[var(--oa-danger)]/30 bg-[var(--oa-danger)]/5 p-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+                    >
+                      <span>Could not load more inherited access.</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void inheritedQ.fetchNextPage()}
+                      >
+                        Retry
+                      </Button>
+                    </div>
                   )}
                 </>
               )}

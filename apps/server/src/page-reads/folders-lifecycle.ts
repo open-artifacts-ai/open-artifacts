@@ -42,7 +42,12 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
-import { enqueueIndex, publish } from "../services/artifacts.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  enqueueIndex,
+  publish,
+} from "../services/artifacts.js";
 import { invalidateAskSlotsCacheAll } from "../services/ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "../services/audit.js";
 import { pageDb } from "./db.js";
@@ -1118,16 +1123,17 @@ export async function createSealedPage(
 
 /**
  * #1499: directly trashed folders the caller may restore (`POST /folders/:id/restore`),
- * newest `deletedAt` first. Personal owner (including under a plan cap, matching
- * `authorizeFolder`) or shared-space Manager (uncapped). Excludes sealed folders and
- * subfolders taken with a trashed parent (`deleted_via = id`).
+ * newest `deletedAt` first, cursor-paginated. Personal owner (including under a plan cap,
+ * matching `authorizeFolder`) or shared-space Manager (uncapped). Excludes sealed folders,
+ * subfolders taken with a trashed parent (`deleted_via = id`), and any folder that has a
+ * trashed ancestor (since `restoreFolder` refuses restoring while an ancestor is trashed).
  */
 export async function listTrashedFolders(
   env: Env,
   c: Caller,
-  opts: { spaceId?: string },
-): Promise<TrashFolder[]> {
-  if (c.kind !== "user") return [];
+  opts: { spaceId?: string; cursor?: string; limit?: number } = {},
+): Promise<{ folders: TrashFolder[]; nextCursor: string | null }> {
+  if (c.kind !== "user") return { folders: [], nextCursor: null };
   const { user } = c;
   const cap = capOfCaller(c);
   const on = spacesOn(env);
@@ -1144,7 +1150,7 @@ export async function listTrashedFolders(
     } else {
       personal = false;
       allManaged = false;
-      if (!sharedAllowed) return [];
+      if (!sharedAllowed) return { folders: [], nextCursor: null };
       sharedId = opts.spaceId;
     }
   }
@@ -1171,10 +1177,27 @@ export async function listTrashedFolders(
       ) as SQL,
     );
   }
-  if (branches.length === 0) return [];
+  if (branches.length === 0) return { folders: [], nextCursor: null };
 
+  const limit = Math.max(1, Math.min(100, opts.limit ?? 25));
   const trashMs = LIMITS.softDeleteDays * DAY;
   const cutoff = Date.now() - trashMs;
+  const conds: (SQL | undefined)[] = [
+    isNotNull(folders.deletedAt),
+    eq(folders.deletedVia, folders.id),
+    eq(folders.kind, "normal"),
+    gte(folders.deletedAt, cutoff),
+    // Exclude folders with any trashed ancestor (e.g. child trashed first, then parent trashed):
+    // `restoreFolder` refuses restoring a folder while an ancestor is still in Trash.
+    sql`not exists (select 1 from folder_paths fp join folders anc on anc.id = fp.ancestor_id where fp.folder_id = ${folders.id} and fp.distance > 0 and anc.deleted_at is not null)`,
+    or(...branches),
+  ];
+  if (opts.cursor !== undefined) {
+    const k = decodeCursor(opts.cursor);
+    conds.push(
+      sql`(${folders.deletedAt} < ${k.u} or (${folders.deletedAt} = ${k.u} and ${folders.id} < ${k.i}))`,
+    );
+  }
   // page-read-ok: system trashed folders the caller may restore (personal owner or shared-space Manager); names no page
   const rows = await pageDb(env)
     .select({
@@ -1191,33 +1214,35 @@ export async function listTrashedFolders(
       spaces,
       and(eq(spaces.id, folders.spaceId), isNull(spaces.deletedAt)),
     )
-    .where(
-      and(
-        isNotNull(folders.deletedAt),
-        eq(folders.deletedVia, folders.id),
-        eq(folders.kind, "normal"),
-        gte(folders.deletedAt, cutoff),
-        or(...branches),
-      ),
-    )
+    .where(and(...conds))
     .orderBy(desc(folders.deletedAt), desc(folders.id))
-    .limit(200);
+    .limit(limit + 1);
 
-  return rows.map((r): TrashFolder => {
-    const own = r.spaceKind !== "shared";
-    const deletedAt = r.deletedAt as number;
-    return {
-      id: r.id,
-      name: r.name,
-      spaceId: r.spaceId,
-      parentId: r.parentId,
-      deletedAt: new Date(deletedAt).toISOString(),
-      purgeAt: new Date(deletedAt + trashMs).toISOString(),
-      space: {
-        id: r.spaceId,
-        name: own ? "Personal" : r.spaceName,
-        personal: own,
-      },
-    };
-  });
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const nextCursor =
+    rows.length > limit && last
+      ? encodeCursor({ u: last.deletedAt as number, i: last.id })
+      : null;
+
+  return {
+    folders: page.map((r): TrashFolder => {
+      const own = r.spaceKind !== "shared";
+      const deletedAt = r.deletedAt as number;
+      return {
+        id: r.id,
+        name: r.name,
+        spaceId: r.spaceId,
+        parentId: r.parentId,
+        deletedAt: new Date(deletedAt).toISOString(),
+        purgeAt: new Date(deletedAt + trashMs).toISOString(),
+        space: {
+          id: r.spaceId,
+          name: own ? "Personal" : r.spaceName,
+          personal: own,
+        },
+      };
+    }),
+    nextCursor,
+  };
 }

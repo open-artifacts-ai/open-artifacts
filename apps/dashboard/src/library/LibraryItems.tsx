@@ -25,14 +25,34 @@ import { useArchive } from "./useArchive";
 
 /**
  * Exact POST /api/v1/artifacts/:id/folder authority (apps/server/src/page-reads/folder-move.ts):
- * personal owner (including plan-capped) or shared-space Manager (uncapped).
- * Never a row-only Editor!
+ * personal owner (including plan-capped) or shared-space Manager (uncapped), never on a sealed page,
+ * and never a row-only Editor.
  */
-function canMoveArtifactToFolder(a: ArtifactSummary, hosted: Hosted): boolean {
+function canMoveArtifactToFolder(
+  a: ArtifactSummary,
+  hosted: Hosted,
+  meId?: string,
+  folderSealed = false,
+): boolean {
+  if (folderSealed) return false;
+  // Sealed pages (and pages the caller cannot manage/share) have `can.share === false`
+  // from server `artifactCan` / `sharingFree`.
+  if (a.can && !a.can.share) return false;
   if (a.space?.kind === "shared") {
     return a.access === "manager" && hosted.cap === null;
   }
-  return a.access === "owner" && (hosted.cap === null || hosted.cap === "plan");
+  if (hosted.cap === null) return a.access === "owner";
+  if (hosted.cap === "plan") {
+    // Under a plan lock, decide() lowers the personal owner's `access` to "viewer",
+    // while folder-move still allows the personal owner to file their own non-sealed
+    // pages in My Artifacts (and sharingFree keeps `can.share = true`).
+    return (
+      a.access === "owner" ||
+      a.space?.kind === "personal" ||
+      (Boolean(meId) && a.owner.id === meId)
+    );
+  }
+  return false;
 }
 
 export function LibraryItems({
@@ -41,12 +61,14 @@ export function LibraryItems({
   view,
   showSpace,
   currentFolderId,
+  folderSealed = false,
 }: {
   items: ArtifactSummary[];
   meId?: string;
   view: "grid" | "list";
   showSpace: boolean;
   currentFolderId?: string | null;
+  folderSealed?: boolean;
 }) {
   const hosted = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
@@ -135,7 +157,8 @@ export function LibraryItems({
         {items.map((a) => {
           const can = artifactPermissions(a, hosted);
           const canMoveFolder =
-            foldersEnabled && canMoveArtifactToFolder(a, hosted);
+            foldersEnabled &&
+            canMoveArtifactToFolder(a, hosted, meId, folderSealed);
           const controls = selected ? (
             <input
               key={a.id}

@@ -1,8 +1,23 @@
 import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  fk,
+  useDeleteFolderShare,
+  usePutFolderShare,
+  useTopFolders,
+} from "../src/api/folders";
+import { qk, useDeleteArtifact, useRestoreDeleted } from "../src/api/queries";
 import {
   arts,
   calls,
@@ -10,6 +25,7 @@ import {
   installHarness,
   lastClient,
   mount,
+  mountHosted,
   seen,
   server,
 } from "./harness";
@@ -622,8 +638,483 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       });
       expect(within(dlg).getByText(/Uploading to/i)).toBeInTheDocument();
       expect(within(dlg).getByText("Q4 Launch")).toBeInTheDocument();
+      expect(
+        within(dlg).getByText("Inherits access from Q4 Launch."),
+      ).toBeInTheDocument();
+      expect(
+        within(dlg).queryByText(/Only you can see it/i),
+      ).not.toBeInTheDocument();
       const spaceTrigger = within(dlg).getByRole("combobox");
       expect(spaceTrigger).toBeDisabled();
+    });
+
+    it("cancels scheduled folder query retries when folders.enabled flips false mid-session", async () => {
+      vi.useFakeTimers();
+      try {
+        let fetches = 0;
+        let onFirstFetch!: () => void;
+        const firstFetch = new Promise<void>((resolve) => {
+          onFirstFetch = resolve;
+        });
+        server.use(
+          http.get(`*${R.folders}`, () => {
+            fetches++;
+            if (fetches === 1) onFirstFetch();
+            return HttpResponse.json(
+              { error: { code: "internal", message: "transient" } },
+              { status: 500 },
+            );
+          }),
+        );
+        const qc = new QueryClient({
+          defaultOptions: {
+            queries: { retry: 2, retryDelay: 50 },
+          },
+        });
+        const baseMe = {
+          user: {
+            id: "usr_demo",
+            email: "demo@example.com",
+            name: "Demo",
+            role: "admin",
+          },
+          instance: {
+            name: "Acme",
+            tier: "team",
+            features: ["spaces"],
+            docs: "off",
+          },
+          auth: { readOnly: false, cap: null },
+          personalSpaceId: "usr_demo",
+          spaces: [],
+        };
+        qc.setQueryData(qk.me, {
+          ...baseMe,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        });
+
+        function Probe() {
+          useTopFolders();
+          return null;
+        }
+
+        render(
+          <QueryClientProvider client={qc}>
+            <Probe />
+          </QueryClientProvider>,
+        );
+
+        await firstFetch;
+        expect(fetches).toBe(1);
+
+        // Flip folders.enabled off before the retry timer fires.
+        act(() => {
+          qc.setQueryData(qk.me, {
+            ...baseMe,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+          });
+        });
+
+        // Advance well past retryDelay; zero additional /api/v1/folders fetches may occur.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(fetches).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows Move to folder and New folder for plan-capped personal owner, hides Move to folder on sealed pages", async () => {
+      enableFolders({ hosted: true });
+      const sealedArt = {
+        ...arts[0],
+        id: "ArtSealed0000001",
+        title: "Memory Note",
+        access: "owner" as const,
+        space: {
+          id: "usr_demo",
+          kind: "personal" as const,
+          name: "Personal",
+          publicLinks: true,
+        },
+        can: {
+          edit: true,
+          share: false,
+          setVisibility: false,
+          delete: true,
+          transfer: false,
+          move: false,
+          dataWrite: true,
+        },
+      };
+      const cappedPersonalArt = {
+        ...arts[0],
+        id: "ArtPlanCap000001",
+        title: "Plan Capped Personal Page",
+        access: "viewer" as const,
+        owner: { id: "usr_demo", email: "demo@example.com", name: "Demo" },
+        space: {
+          id: "usr_demo",
+          kind: "personal" as const,
+          name: "Personal",
+          publicLinks: true,
+        },
+        can: {
+          edit: false,
+          share: true,
+          setVisibility: true,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: false,
+        },
+      };
+
+      // Case 1: uncapped owner with sealed page -> Move to folder is hidden.
+      server.use(
+        http.get(`*${R.artifacts}`, () =>
+          HttpResponse.json({ items: [sealedArt], nextCursor: null }),
+        ),
+      );
+      mount("/");
+      openDropdown(
+        await screen.findByRole("button", { name: "Actions for Memory Note" }),
+      );
+      await screen.findByRole("menuitem", { name: "Delete" });
+      expect(
+        screen.queryByRole("menuitem", { name: "Move to folder…" }),
+      ).not.toBeInTheDocument();
+
+      // Case 2: plan-capped personal owner -> New folder at personal root AND Move to folder are shown.
+      const planMe = (
+        m: Parameters<NonNullable<Parameters<typeof mountHosted>[2]>>[0],
+      ) => ({
+        ...m,
+        auth: m.auth
+          ? { ...m.auth, readOnly: true, cap: "plan" as const }
+          : m.auth,
+        flags: { ...m.flags, "folders.enabled": true },
+      });
+      const cappedPersonalForMe = (userId: string) => ({
+        ...cappedPersonalArt,
+        owner: { ...cappedPersonalArt.owner, id: userId },
+        space: {
+          id: userId,
+          kind: "personal" as const,
+          name: "Personal",
+          publicLinks: true,
+        },
+      });
+      let sharedSpaceId = "";
+      mountHosted(
+        "/",
+        true,
+        (m) => {
+          const shared = m.spaces?.find((s) => s.kind === "shared");
+          if (shared) sharedSpaceId = shared.id;
+          return planMe(m);
+        },
+        [
+          http.get(`*${R.artifacts}`, () =>
+            HttpResponse.json({
+              items: [cappedPersonalForMe(arts[0]?.owner.id ?? "usr_demo")],
+              nextCursor: null,
+            }),
+          ),
+        ],
+      );
+      const cappedActions = await screen.findByRole("button", {
+        name: "Actions for Plan Capped Personal Page",
+      });
+      await screen.findByRole("button", { name: /New folder/i });
+      openDropdown(cappedActions);
+      await screen.findByRole("menuitem", { name: "Move to folder…" });
+
+      // Plan-capped manager in a shared space -> New folder is hidden.
+      expect(sharedSpaceId).toBeTruthy();
+      mountHosted(`/?space=${sharedSpaceId}`, true, planMe, [
+        http.get(`*${R.artifacts}`, () =>
+          HttpResponse.json({ items: [], nextCursor: null }),
+        ),
+      ]);
+      await screen.findByRole("heading", {
+        level: 1,
+        name: /Engineering|Design|Product/i,
+      });
+      expect(
+        screen.queryByRole("button", { name: /New folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("disables sealed folders as destinations in FolderMoveDialog", async () => {
+      enableFolders();
+      server.use(
+        http.get(`*${R.folders}`, () =>
+          HttpResponse.json({
+            items: [
+              {
+                id: "FldMemory0000001",
+                spaceId: "usr_demo",
+                parentId: null,
+                name: "Memory",
+                kind: "sealed",
+                depth: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+              {
+                id: "FldNormal0000001",
+                spaceId: "usr_demo",
+                parentId: null,
+                name: "Projects",
+                kind: "normal",
+                depth: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            nextCursor: null,
+          }),
+        ),
+      );
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Move…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Move "Q4 Launch"',
+      });
+      const sealedBtn = await within(dlg).findByRole("button", {
+        name: /Memory.*Sealed/i,
+      });
+      expect(sealedBtn).toBeDisabled();
+      const normalBtn = within(dlg).getByRole("button", { name: "Projects" });
+      expect(normalBtn).toBeEnabled();
+    });
+
+    it("retries fetchNextPage (not refetch) when Load more inherited shares fails in FolderShareDialog and Share panel", async () => {
+      enableFolders();
+      let failFolderNext = true;
+      let folderNextAttempts = 0;
+      let folderFirstAttempts = 0;
+      server.use(
+        http.get(`*${R.folderShares("FldQ4Launch00001")}`, ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("inherited") !== "1") {
+            return HttpResponse.json([]);
+          }
+          const cursor = url.searchParams.get("cursor");
+          if (!cursor) {
+            folderFirstAttempts++;
+            return HttpResponse.json({
+              inherited: [
+                {
+                  email: "first@example.com",
+                  role: "viewer",
+                  createdAt: new Date().toISOString(),
+                  from: { id: "FldTop0000000001", name: "Top" },
+                },
+              ],
+              nextCursor: "c2",
+            });
+          }
+          folderNextAttempts++;
+          if (failFolderNext) {
+            return HttpResponse.json(
+              { error: { code: "bad_request", message: "page 2 failed" } },
+              { status: 400 },
+            );
+          }
+          return HttpResponse.json({
+            inherited: [
+              {
+                email: "second@example.com",
+                role: "editor",
+                createdAt: new Date().toISOString(),
+                from: { id: "FldTop0000000001", name: "Top" },
+              },
+            ],
+            nextCursor: null,
+          });
+        }),
+      );
+
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Share "Q4 Launch"',
+      });
+      await within(dlg).findByText("first@example.com");
+      expect(folderFirstAttempts).toBe(1);
+
+      fireEvent.click(
+        within(dlg).getByRole("button", {
+          name: /Load more inherited access/i,
+        }),
+      );
+      await within(dlg).findByText(/Could not load more inherited access/i);
+      const nextBeforeRetry = folderNextAttempts;
+      expect(nextBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      // Clicking Retry must retry fetchNextPage (cursor=c2), NOT refetch page 1.
+      failFolderNext = false;
+      fireEvent.click(within(dlg).getByRole("button", { name: "Retry" }));
+      await within(dlg).findByText("second@example.com");
+      expect(folderNextAttempts).toBe(nextBeforeRetry + 1);
+      expect(folderFirstAttempts).toBe(1);
+
+      // Same for artifact Share panel.
+      let failArtNext = true;
+      let artNextAttempts = 0;
+      let artFirstAttempts = 0;
+      const artId = arts[0]?.id ?? "";
+      server.use(
+        http.get(`*${R.shares(artId)}`, ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("inherited") !== "1") {
+            return HttpResponse.json([]);
+          }
+          const cursor = url.searchParams.get("cursor");
+          if (!cursor) {
+            artFirstAttempts++;
+            return HttpResponse.json({
+              inherited: [
+                {
+                  email: "art1@example.com",
+                  role: "viewer",
+                  createdAt: new Date().toISOString(),
+                  from: { id: "FldQ4Launch00001", name: "Q4 Launch" },
+                },
+              ],
+              nextCursor: "a2",
+            });
+          }
+          artNextAttempts++;
+          if (failArtNext) {
+            return HttpResponse.json(
+              { error: { code: "bad_request", message: "next failed" } },
+              { status: 400 },
+            );
+          }
+          return HttpResponse.json({
+            inherited: [
+              {
+                email: "art2@example.com",
+                role: "editor",
+                createdAt: new Date().toISOString(),
+                from: { id: "FldQ4Launch00001", name: "Q4 Launch" },
+              },
+            ],
+            nextCursor: null,
+          });
+        }),
+      );
+
+      mount(`/a/${artId}?panel=open&tab=share`);
+      await screen.findByText("art1@example.com");
+      expect(artFirstAttempts).toBe(1);
+      fireEvent.click(
+        screen.getByRole("button", { name: /Load more folder access/i }),
+      );
+      await screen.findByText(/Could not load folder access/i);
+      const artNextBeforeRetry = artNextAttempts;
+      expect(artNextBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      failArtNext = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("art2@example.com");
+      expect(artNextAttempts).toBe(artNextBeforeRetry + 1);
+      expect(artFirstAttempts).toBe(1);
+    });
+
+    it("invalidates folder children on delete/restore and artifacts on folder share mutations", async () => {
+      enableFolders();
+      const artId = arts[0]?.id ?? "ArtTest000000001";
+      server.use(
+        http.delete(
+          `*${R.artifact(artId)}`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+        http.post(`*${R.restoreDeleted(artId)}`, () =>
+          HttpResponse.json(arts[0]),
+        ),
+        http.put(`*${R.folderShares("FldQ4Launch00001")}`, () =>
+          HttpResponse.json({
+            email: "new@example.com",
+            role: "viewer",
+            createdAt: new Date().toISOString(),
+          }),
+        ),
+        http.delete(
+          `*${R.folderShare("FldQ4Launch00001", "new@example.com")}`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const spy = vi.spyOn(qc, "invalidateQueries");
+
+      let runDelete!: () => Promise<unknown>;
+      let runRestore!: () => Promise<unknown>;
+      let runPutShare!: () => Promise<unknown>;
+      let runDelShare!: () => Promise<unknown>;
+
+      function Mutations() {
+        const del = useDeleteArtifact(artId);
+        const restore = useRestoreDeleted();
+        const putShare = usePutFolderShare("FldQ4Launch00001");
+        const delShare = useDeleteFolderShare("FldQ4Launch00001");
+        runDelete = () => del.mutateAsync();
+        runRestore = () =>
+          restore.mutateAsync({
+            ...(arts[0] as NonNullable<(typeof arts)[0]>),
+            deletedAt: new Date().toISOString(),
+            purgeAt: new Date().toISOString(),
+            space: { id: "usr_demo", name: "Personal", personal: true },
+          });
+        runPutShare = () =>
+          putShare.mutateAsync({ email: "new@example.com", role: "viewer" });
+        runDelShare = () => delShare.mutateAsync("new@example.com");
+        return null;
+      }
+
+      render(
+        <QueryClientProvider client={qc}>
+          <Mutations />
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await runDelete();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: fk.childrenAll });
+
+      spy.mockClear();
+      await act(async () => {
+        await runRestore();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: fk.childrenAll });
+
+      spy.mockClear();
+      await act(async () => {
+        await runPutShare();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+
+      spy.mockClear();
+      await act(async () => {
+        await runDelShare();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
     });
   });
 });

@@ -1938,18 +1938,39 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      const trashedFolders = opts.flags?.["folders.enabled"]
+      const foldersOn = Boolean(opts.flags?.["folders.enabled"]);
+      const trashedFolders = foldersOn
         ? folders.trashedFolders(spaceId)
         : undefined;
-      const paged = paginate(items, q);
-      if (!trashedFolders || trashedFolders.length === 0) return paged;
-      const pageJson = (await paged.json()) as {
-        items: TrashItem[];
-        nextCursor: string | null;
-      };
+      const folderCursor = q.get("folderCursor");
+      const artifactCursor = q.get("cursor");
+      const pageJson =
+        foldersOn && folderCursor && !artifactCursor
+          ? { items: [] as TrashItem[], nextCursor: null as string | null }
+          : ((await paginate(items, q).json()) as {
+              items: TrashItem[];
+              nextCursor: string | null;
+            });
+      if (!foldersOn) return HttpResponse.json(pageJson);
+      const limit = p.data.limit;
+      const allFolders = trashedFolders ?? [];
+      if (artifactCursor && !folderCursor) {
+        return HttpResponse.json({
+          ...pageJson,
+          folders: [],
+          nextFolderCursor: null,
+        });
+      }
+      const startIdx = folderCursor
+        ? Math.max(0, Number.parseInt(folderCursor, 10) || 0)
+        : 0;
+      const folderPage = allFolders.slice(startIdx, startIdx + limit);
+      const nextFolderCursor =
+        startIdx + limit < allFolders.length ? String(startIdx + limit) : null;
       return HttpResponse.json({
         ...pageJson,
-        folders: q.get("cursor") ? [] : trashedFolders,
+        folders: folderPage,
+        nextFolderCursor,
       });
     }),
     http.post(`${A}/undelete`, ({ params }) => {

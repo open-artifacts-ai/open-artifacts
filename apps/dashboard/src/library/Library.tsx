@@ -151,7 +151,7 @@ function useConnectionName(via: string | undefined): string | undefined {
 export function Library({ scope }: { scope: Scope }) {
   const me = useMe();
   const { space } = useCurrentSpace();
-  const { spaces } = useHosted();
+  const { spaces, cap } = useHosted();
   const personal = space?.kind === "personal";
   const spaceName = space
     ? personal
@@ -262,6 +262,15 @@ export function Library({ scope }: { scope: Scope }) {
   const filtered = Boolean(s.format || agent || agentVia || filter || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
+  // Personal-root folder creation is permitted for the personal owner even under a plan cap
+  // (apps/server/src/page-reads/folders-lifecycle.ts:326); shared spaces keep uncapped publish rules.
+  const canCreateFolder =
+    foldersEnabled &&
+    me.status === "authed" &&
+    !guest &&
+    (!space || personal
+      ? cap === null || cap === "plan"
+      : canCreate && canPublishHere);
   const showTopFolders =
     foldersEnabled &&
     !guest &&
@@ -534,7 +543,7 @@ export function Library({ scope }: { scope: Scope }) {
           )}
         </div>
         <span className="flex-1" />
-        {foldersEnabled && canCreate && (!space || canPublishHere) && (
+        {canCreateFolder && (
           <Button
             type="button"
             variant="outline"

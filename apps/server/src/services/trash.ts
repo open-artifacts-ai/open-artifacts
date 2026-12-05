@@ -73,7 +73,12 @@ export async function listTrash(
   c: Caller,
   q: TrashQuery,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<Page<TrashItem> & { folders?: TrashFolder[] }> {
+): Promise<
+  Page<TrashItem> & {
+    folders?: TrashFolder[];
+    nextFolderCursor?: string | null;
+  }
+> {
   if (c.kind !== "user") throw new ApiError("unauthorized", "Login required");
   const { user } = c;
   const capped = capOfCaller(c) != null;
@@ -101,18 +106,42 @@ export async function listTrash(
       .limit(1);
     // Unknown, someone else's personal space, or a shared one the caller
     // doesn't manage (or can't see): 404 alike, no existence oracle.
-    if (!sp || sp.kind !== "shared" || capped || !sp.managed) throw notFound();
+    if (sp?.kind !== "shared" || capped || !sp.managed) throw notFound();
     personal = false;
     shared = sql`(${q.spaceId})`;
   } else if (q.spaceId !== undefined) shared = null;
   // Trash is for those who can restore: never capped callers (except plan-capped personal folders).
   if (capped) {
     if (!foldersOn) return { items: [], nextCursor: null };
-    const folders =
-      q.cursor === undefined
-        ? await listTrashedFolders(env, c, { spaceId: q.spaceId })
-        : [];
-    return { items: [], nextCursor: null, folders };
+    const f =
+      q.folderCursor !== undefined || q.cursor === undefined
+        ? await listTrashedFolders(env, c, {
+            spaceId: q.spaceId,
+            cursor: q.folderCursor,
+            limit: q.limit,
+          })
+        : { folders: [], nextCursor: null };
+    return {
+      items: [],
+      nextCursor: null,
+      folders: f.folders,
+      nextFolderCursor: f.nextCursor,
+    };
+  }
+
+  // Paginating trashed folders only (artifact stream already exhausted).
+  if (foldersOn && q.folderCursor !== undefined && q.cursor === undefined) {
+    const f = await listTrashedFolders(env, c, {
+      spaceId: q.spaceId,
+      cursor: q.folderCursor,
+      limit: q.limit,
+    });
+    return {
+      items: [],
+      nextCursor: null,
+      folders: f.folders,
+      nextFolderCursor: f.nextCursor,
+    };
   }
 
   const branches: SQL[] = [];
@@ -198,7 +227,10 @@ export async function listTrash(
     };
   });
   const last = page[page.length - 1];
-  const out: Page<TrashItem> & { folders?: TrashFolder[] } = {
+  const out: Page<TrashItem> & {
+    folders?: TrashFolder[];
+    nextFolderCursor?: string | null;
+  } = {
     items,
     nextCursor:
       rows.length > q.limit && last
@@ -206,10 +238,16 @@ export async function listTrash(
         : null,
   };
   if (foldersOn) {
-    out.folders =
-      q.cursor === undefined
-        ? await listTrashedFolders(env, c, { spaceId: q.spaceId })
-        : [];
+    const f =
+      q.folderCursor !== undefined || q.cursor === undefined
+        ? await listTrashedFolders(env, c, {
+            spaceId: q.spaceId,
+            cursor: q.folderCursor,
+            limit: q.limit,
+          })
+        : { folders: [], nextCursor: null };
+    out.folders = f.folders;
+    out.nextFolderCursor = f.nextCursor;
   }
   return out;
 }

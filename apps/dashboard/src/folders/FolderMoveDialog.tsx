@@ -31,7 +31,7 @@ type Target =
       currentFolderId?: string | null;
     };
 
-type Crumb = { id: string | null; name: string };
+type Crumb = { id: string | null; name: string; sealed?: boolean };
 
 /**
  * Drive-style one-level-at-a-time Move dialog (Gap 2: `levels`).
@@ -99,9 +99,10 @@ export function FolderMoveDialog({
         current.id === target.currentFolderId;
 
   const openSubfolder = (f: Folder) => {
+    if (f.kind === "sealed") return;
     setPreview(null);
     setError(null);
-    setTrail((t) => [...t, { id: f.id, name: f.name }]);
+    setTrail((t) => [...t, { id: f.id, name: f.name, sealed: false }]);
   };
 
   const goToCrumb = (index: number) => {
@@ -206,7 +207,7 @@ export function FolderMoveDialog({
             </Button>
             <Button
               type="button"
-              disabled={busy || sameAsCurrent}
+              disabled={busy || sameAsCurrent || Boolean(current.sealed)}
               aria-busy={busy}
               onClick={() => void runPreview(current.id, current.name)}
             >
@@ -293,27 +294,37 @@ export function FolderMoveDialog({
                   aria-label={`Folders in ${current.name}`}
                   className="m-0 list-none divide-y divide-[var(--oa-divider)] p-0"
                 >
-                  {folders.map((f) => (
-                    <li key={f.id}>
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[length:var(--oa-text-sm)] hover:bg-[var(--oa-surface-2)]"
-                        onClick={() => openSubfolder(f)}
-                      >
-                        <FolderIcon
-                          className="size-4 flex-none text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          {f.name}
-                        </span>
-                        <ChevronRight
-                          className="size-4 flex-none text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </li>
-                  ))}
+                  {folders.map((f) => {
+                    const isSealed = f.kind === "sealed";
+                    return (
+                      <li key={f.id}>
+                        <button
+                          type="button"
+                          disabled={isSealed}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-[length:var(--oa-text-sm)] hover:bg-[var(--oa-surface-2)] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
+                          onClick={() => openSubfolder(f)}
+                        >
+                          <FolderIcon
+                            className="size-4 flex-none text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            {f.name}
+                          </span>
+                          {isSealed ? (
+                            <span className="flex-none text-[length:var(--oa-text-xs)] text-muted-foreground">
+                              Sealed
+                            </span>
+                          ) : (
+                            <ChevronRight
+                              className="size-4 flex-none text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {hasMore && (

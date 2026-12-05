@@ -921,7 +921,11 @@ export function Share({
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => void inheritedShares.refetch()}
+              onClick={() =>
+                void (inheritedShares.isFetchNextPageError
+                  ? inheritedShares.fetchNextPage()
+                  : inheritedShares.refetch())
+              }
             >
               Retry
             </Button>

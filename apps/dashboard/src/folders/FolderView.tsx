@@ -565,6 +565,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             meId={meId}
             showSpace={false}
             currentFolderId={folder.id}
+            folderSealed={folder.kind === "sealed"}
           />
         </div>
       )}
