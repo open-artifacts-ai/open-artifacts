@@ -207,21 +207,20 @@ for (const w of [1280, 390]) {
         if (clickable) {
           rec("disabled", String(await opt.first().isDisabled()));
           if (await opt.first().isDisabled()) return;
+          if (r.viewer === "asker") {
+            await expect(card.getByText("Something else")).toHaveCount(0);
+            return;
+          }
           await opt.first().click({ timeout: 4000 });
           rec("text", ((await card.innerText()) ?? "").replace(/\n+/g, " / "));
           const ans = card.locator("[data-ask-answer]");
-          await ans
-            .first()
-            .waitFor({ timeout: 3000 })
-            .catch(() => undefined);
-          rec(
-            "footer",
-            (await ans.count())
-              ? (
-                  (await ans.first().textContent({ timeout: 2000 })) ?? ""
-                ).trim()
-              : "(none)",
-          );
+          await expect(ans.first()).toBeVisible();
+          const expectedFooter =
+            r.viewer === "guest"
+              ? "Your view is in. Maya Chen decides. As a guest you weigh in; you don't decide.Change"
+              : "Your view is in. Maya Chen decides.Change";
+          await expect(ans.first()).toHaveText(expectedFooter);
+          rec("footer", ((await ans.first().textContent()) ?? "").trim());
           rec(
             "buttons",
             (await card.getByRole("button").allTextContents()).join(" | "),
@@ -303,11 +302,15 @@ for (const w of [1280, 390]) {
 const LINE = "Your view is in. Maya Chen decides.Change";
 for (const w of [1280, 720, 390]) {
   for (const theme of ["light", "dark"] as const) {
-    const open = async (page: import("@playwright/test").Page, q: string) => {
+    const open = async (
+      page: import("@playwright/test").Page,
+      q: string,
+      query = DEC,
+    ) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-      await page.goto(`/a/${ID}?${DEC}`);
+      await page.goto(`/a/${ID}?${query}`);
       if (
         !(await page
           .getByRole("complementary", { name: "Comments" })
@@ -388,6 +391,30 @@ for (const w of [1280, 720, 390]) {
       await expect(reader.getByText(/Your view is in/)).toHaveCount(0);
       await expect(
         reader.getByRole("button", { name: /Something else/ }),
+      ).toHaveCount(0);
+
+      const guest = await open(
+        page,
+        "Which pricing table goes on the landing page?",
+        `${DEC}&role=guest`,
+      );
+      await expect(
+        guest.getByRole("button", { name: "Decide: my own answer" }),
+      ).toHaveCount(0);
+      await expect(
+        guest.getByRole("button", { name: /Something else/ }),
+      ).toHaveCount(0);
+      await guest.getByRole("button", { name: /two columns/ }).click();
+      const guestLine = guest.locator("[data-ask-answer]");
+      await expect(guestLine).toBeVisible();
+      await expect(guestLine).toHaveText(
+        "Your view is in. Maya Chen decides. As a guest you weigh in; you don't decide.Change",
+      );
+      await expect(
+        guest.getByRole("button", { name: "Decide: my own answer" }),
+      ).toHaveCount(0);
+      await expect(
+        guest.getByRole("button", { name: /Something else/ }),
       ).toHaveCount(0);
     });
   }

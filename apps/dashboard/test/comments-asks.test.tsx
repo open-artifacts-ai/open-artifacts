@@ -1227,6 +1227,8 @@ describe("#2381 deciders on the card", () => {
 
   it("#3795: behind comments.ask_cards_v2, a person weighing in never sees the decision action, before or after their pick", async () => {
     enableAskCardsV2();
+    let picks = [pick(priya, "b")];
+    let sent: unknown = null;
     serveThreads(() => [
       askThread(
         {},
@@ -1234,13 +1236,18 @@ describe("#2381 deciders on the card", () => {
           to: [maya, priya, me],
           decider: maya,
           role: "weigh",
-          picks: [pick(priya, "b")],
+          picks,
         },
       ),
     ]);
     server.use(
-      http.post(`*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`, async () =>
-        HttpResponse.json({}),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          picks = [pick(priya, "b"), pick(me, "a")];
+          return HttpResponse.json({});
+        },
       ),
     );
     mount(viewerPath(OWNED));
@@ -1255,8 +1262,47 @@ describe("#2381 deciders on the card", () => {
     };
     noDecisionAction();
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
-    await waitFor(() => expect(within(c).queryByText(/decided/)).toBeNull());
+    await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-answer]")?.textContent).toBe(
+        "Your view is in. Maya decides.Change",
+      ),
+    );
+    expect(within(c).queryByText(/decided/)).toBeNull();
     noDecisionAction();
+  });
+
+  it("#3795: behind comments.ask_cards_v2, a former weigher on a decided ask sees only the Decided footer, never 'Your view is in.'", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [maya, priya, me],
+          decider: maya,
+          role: "weigh",
+          closed: true,
+          picks: [pick(me, "a"), pick(maya, "b")],
+          answer: {
+            optionId: "b",
+            by: maya,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const foot = await waitFor(() => {
+      const el = c.querySelector("[data-ask-decided-foot]");
+      if (!el) throw new Error("missing decided footer");
+      return el as HTMLElement;
+    });
+    expect(foot.textContent).toMatch(/^Decided \d{2}:\d{2}\.$/);
+    expect(c.querySelector("[data-ask-answer]")).toBeNull();
+    expect(within(c).queryByText(/Your view is in/)).toBeNull();
   });
 
   it("#3795: behind comments.ask_cards_v2, an unaddressed reader never sees the decision action", async () => {
