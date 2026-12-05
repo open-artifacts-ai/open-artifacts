@@ -27,7 +27,7 @@ import { follow } from "../src/services/follows.js";
 import { getUser } from "../src/services/users.js";
 import { FakeHubs } from "./comment-hub.js";
 import { listenEachOther } from "./held-listens.js";
-import { api as baseApi, errOf, login } from "./helpers.js";
+import { api as baseApi, errOf, login, viewerProof } from "./helpers.js";
 
 // #2688: list_comments answeredSince, mentionedSince and compact. The caller
 // reads what it missed on one artifact, only its own asks and mentions of it.
@@ -166,12 +166,12 @@ const answerIt = (id: string, t: { threadId: string; commentId: string }) =>
     body: { optionId: "wide" },
   });
 const iso = (ms: number) => new Date(ms).toISOString();
-const compact = (
+const compact = async (
   id: string,
   v: CommentViewer,
   since: { answeredSince?: string; mentionedSince?: string },
 ) =>
-  listComments(E, id, "all", v, {
+  listComments(E, await viewerProof(E, v, id, "comments.read"), "all", v, {
     ...since,
     compact: true,
   }) as Promise<CompactCommentList>;
@@ -206,7 +206,7 @@ describe("answeredSince (#2688)", () => {
     ).toBe(200);
     const all = (await listComments(
       E,
-      id,
+      await viewerProof(E, viewerOf(owner, mine), id, "comments.read"),
       "all",
       viewerOf(owner, mine),
     )) as CommentList;
@@ -299,9 +299,15 @@ describe("answeredSince (#2688)", () => {
     const a = await askBy(id, asAgent(owner, mine), viewerOf(owner), "Mine?");
     await askBy(id, asAgent(owner, mine), viewerOf(owner), "Open?");
     await answerIt(id, a);
-    const out = (await listComments(E, id, "all", viewerOf(owner, mine), {
-      answeredSince: iso(0),
-    })) as CommentList;
+    const out = (await listComments(
+      E,
+      await viewerProof(E, viewerOf(owner, mine), id, "comments.read"),
+      "all",
+      viewerOf(owner, mine),
+      {
+        answeredSince: iso(0),
+      },
+    )) as CommentList;
     expect(out.threads.map((t) => t.id)).toEqual([a.threadId]);
     expect(out.threads[0]?.comments[0]?.ask?.answer?.optionId).toBe("wide");
   });

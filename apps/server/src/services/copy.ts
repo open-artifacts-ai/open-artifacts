@@ -12,10 +12,9 @@ import {
 } from "@oa/shared";
 import { eq } from "drizzle-orm";
 import {
+  accessCtx,
   accessLevel,
   callerOf,
-  canCtx,
-  inheritedCommentAccess,
   planOfMember,
   planRefusal,
   publishTarget,
@@ -112,21 +111,19 @@ export async function copyArtifact(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ): Promise<ArtifactSummary> {
+  // #1499: `folderId` names the folders surface. Off (the runtime flag) it is
+  // the same 404 as a folder that does not exist; non-folder copies pay no lookup.
+  if (input.folderId !== undefined) {
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+      throw new ApiError("not_found", "Not found");
+  }
   refuseViewOnly(planOfMember(user));
   const who = callerOf(user);
   const access = await accessLevel(env, who, id);
   if (!access) throw notFound();
   const orig = access.artifact;
-  const origCtx = {
-    ...canCtx(who, orig),
-    personal: access.personal,
-    shareRole: access.shareRole,
-    inheritedCommentAccess: inheritedCommentAccess(
-      who,
-      orig.visibility,
-      access.spaceRank,
-    ),
-  };
+  const origCtx = accessCtx(who, access);
   if (!can(access.level, "copy", origCtx)) {
     throw planRefusal(who, access.level, "copy", origCtx) ?? notFound();
   }
@@ -145,6 +142,7 @@ export async function copyArtifact(
 
   // Resolve requested version (default: currentVersion); missing -> 404.
   const srcVersionNum = input.version ?? orig.currentVersion;
+  // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
   const srcVersion = await env.DB.prepare(
     `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
      from versions v join artifacts a on a.id = v.artifact_id
@@ -157,7 +155,20 @@ export async function copyArtifact(
   // Resolve target space (default: caller's personal space).
   let spaceId = user.id;
   let targetPublicLinks = true;
-  if (input.spaceId !== undefined && input.spaceId !== user.id) {
+  /** #1499: the folder the copy goes in; it fixes the space. */
+  let folderIn: string | null = null;
+  if (input.folderId !== undefined) {
+    const { folderTarget } = await import("./folders.js");
+    const f = await folderTarget(env, user, input.folderId, input.spaceId);
+    folderIn = f.id;
+    spaceId = f.spaceId;
+    if (spaceId !== user.id) {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
+      targetPublicLinks = (await publishTarget(env, who, spaceId, "create"))
+        .publicLinks;
+    }
+  } else if (input.spaceId !== undefined && input.spaceId !== user.id) {
     requireSpaces(env);
     requireTeamPlan(planOfMember(user));
     const target = await publishTarget(env, who, input.spaceId, "create");
@@ -197,9 +208,11 @@ export async function copyArtifact(
         const mdEntry = srcManifest.find((f) => f.path === DOC_ENTRY);
         let fallbackMd = "";
         if (mdEntry) {
+          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
           const obj = await env.FILES.get(mdEntry.key);
           if (obj) fallbackMd = await obj.text();
         }
+        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
         const liveMd = await env.DOC_ROOM.get(env.DOC_ROOM.idFromName(orig.id))
           .markdown()
           .catch(() => fallbackMd);
@@ -229,6 +242,7 @@ export async function copyArtifact(
         totalBytes = list.reduce((s, f) => s + f.size, 0);
         await requireFreeStorage(env, Math.max(1, totalBytes));
         for (const f of list) {
+          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
           const obj = await env.FILES.get(f.key);
           if (!obj) throw notFound();
           const data = new Uint8Array(await obj.arrayBuffer());
@@ -250,6 +264,7 @@ export async function copyArtifact(
       totalBytes = srcManifest.reduce((s, f) => s + f.size, 0);
       await requireFreeStorage(env, Math.max(1, totalBytes));
       for (const f of srcManifest) {
+        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
         const obj = await env.FILES.get(f.key);
         if (!obj) throw notFound();
         const data = new Uint8Array(await obj.arrayBuffer());
@@ -271,6 +286,7 @@ export async function copyArtifact(
     // Best-effort thumbnail copy when copying the current version.
     let copiedThumb = false;
     if (srcVersionNum === orig.currentVersion && orig.hasThumbnail === 1) {
+      // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
       const thumbObj = await env.FILES.get(`thumbs/${orig.id}.webp`).catch(
         () => null,
       );
@@ -291,6 +307,7 @@ export async function copyArtifact(
     // Collect shares to copy if requested.
     const sharesToCopy: { email: string; role: ShareRole }[] = [];
     if (wantShares) {
+      // page-read-ok: after-authorize copyArtifact lists the source page's own share rows after authorize(copy), to carry them over when asked
       const rows = await getDb(env)
         .select({
           email: shares.email,
@@ -337,9 +354,13 @@ export async function copyArtifact(
       env.DB.prepare(
         `insert into artifacts (id, owner_id, space_id, title, description, copied_from_id, format, visibility,
            current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc,
-           has_thumbnail, thumbnail_version, created_at, updated_at)
-         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+           has_thumbnail, thumbnail_version, created_at, updated_at, folder_id)
+         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
            role.sql ? ` and ${role.sql} >= 2` : ""
+         }${
+           folderIn
+             ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'normal')"
+             : ""
          }`,
       ).bind(
         newArtifactId,
@@ -361,8 +382,10 @@ export async function copyArtifact(
         copiedThumb ? 1 : null,
         now,
         now,
+        folderIn,
         ...(links ? [spaceId] : []),
         ...role.params,
+        ...(folderIn ? [folderIn, spaceId] : []),
       ),
     ];
 
@@ -399,6 +422,7 @@ export async function copyArtifact(
           shareId,
         ),
       );
+      // page-read-ok: after-authorize the audit detail of a copied share row, written for the copy the caller just made after authorize(copy)
       stmts.push(
         audit(
           env,
@@ -493,6 +517,7 @@ async function copyComments(
   toId: string,
   now: number,
 ): Promise<void> {
+  // page-read-ok: after-authorize copies threads after authorize(copy)
   const listed = await runtimeStub(env, fromId).commentsList("all");
   const srcThreads = listed.threads.filter((t) => t.comments.length > 0);
   if (srcThreads.length === 0) return;
@@ -517,6 +542,7 @@ async function copyComments(
         id: newCommentId,
         body: c.body || c.ask?.question || "",
         author: c.author,
+        deleted: c.deleted,
         createdAt: nextIso(),
       };
     });
@@ -541,6 +567,7 @@ async function copyComments(
   const picRows: PictureRow[] = [];
   for (let i = 0; i < oldCommentIds.length; i += 50) {
     const chunk = oldCommentIds.slice(i, i + 50);
+    // page-read-ok: after-authorize copies threads after authorize(copy)
     const { results } = await stmt(
       env.DB,
       `select id, user_id, type, r2_key, bytes, w, h, alt, comment_id
@@ -558,6 +585,7 @@ async function copyComments(
   for (const p of picRows) {
     const mapped = commentMap.get(p.comment_id);
     if (!mapped) continue;
+    // page-read-ok: after-authorize copies threads after authorize(copy)
     const obj = await env.FILES.get(p.r2_key).catch(() => null);
     if (!obj) continue;
     const data = new Uint8Array(await obj.arrayBuffer());
@@ -589,5 +617,11 @@ async function copyComments(
   }
 
   await runtimeStub(env, toId).commentsImport(toImport);
-  if (picStmts.length > 0) await env.DB.batch(picStmts);
+  picStmts.push(
+    stmt(
+      env.DB,
+      "insert into user_words_copy_origins(artifact_id, imported_through) values (?, ?)",
+    ).bind(toId, tick - 1),
+  );
+  await env.DB.batch(picStmts);
 }

@@ -95,3 +95,28 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
   });
 }
+
+test("the collaborative document prints in full without editor controls", async ({
+  page,
+}) => {
+  await page.goto(`/a/${LANDING}?mock=doc`);
+  const editor = page.locator(".ProseMirror");
+  await expect(editor).toContainText("Launch plan");
+  await page.evaluate(() => {
+    window.print = () => document.body.setAttribute("data-printed", "");
+  });
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Print / Save as PDF" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-printed", "");
+  await page.emulateMedia({ media: "print" });
+  await expect(editor).toBeVisible();
+  await expect(page.getByRole("toolbar")).toBeHidden();
+  await expect(page.getByRole("button", { name: "More actions" })).toBeHidden();
+  await expect(page.locator(".oa-doc-scroll")).toHaveCSS(
+    "overflow-y",
+    "visible",
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+  await expect(editor).toBeHidden();
+  await expect(page.getByText(/choose Print \/ Save as PDF/i)).toBeVisible();
+});

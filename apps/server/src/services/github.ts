@@ -1076,7 +1076,7 @@ export async function handleGithubWebhook(
     if (action === "unsuspend") {
       await stmt(
         env.DB,
-        "update github_repos set suspended_at = null, updated_at = max(updated_at + 1, ?2) where installation_id = ?1",
+        "update github_repos set suspended_at = null, updated_at = ?2 where installation_id = ?1",
       )
         .bind(installationId, now)
         .run();

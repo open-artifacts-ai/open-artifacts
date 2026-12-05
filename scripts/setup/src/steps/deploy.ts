@@ -46,6 +46,8 @@ function renderedVars(ctx: Ctx, accessOn: boolean): Record<string, string> {
 
 type Rendered = {
   browser?: unknown;
+  ai?: { binding?: string };
+  vectorize?: { binding: string }[];
   send_email?: { name: string }[];
   vars?: Record<string, string>;
 };
@@ -88,6 +90,33 @@ function drops(ctx: Ctx, live: Live, cfg: Rendered) {
   if (lost.length && ctx.opts.browserFlag !== false)
     out.push(
       `${lost.join(" and ")} (thumbnails): pass --browser to keep them, or --no-browser to remove them`,
+    );
+  // Binding type strings "ai" and "vectorize" match what wrangler uploads in
+  // the Worker metadata (wrangler source, bindings for AI and Vectorize).
+  const recallLost = [
+    has("ai", "AI") && cfg.ai?.binding !== "AI" && "AI",
+    has("vectorize", "RECALL_INDEX") &&
+      !cfg.vectorize?.some((b) => b.binding === "RECALL_INDEX") &&
+      "RECALL_INDEX",
+  ].filter(Boolean);
+  // The live binding's own index, read from the live settings; undefined when unreadable.
+  const liveIndex = (live ?? []).find(
+    (b) => b.type === "vectorize" && b.name === "RECALL_INDEX",
+  )?.index_name;
+  const confirmed =
+    !!ctx.opts.recallIncompatible &&
+    liveIndex !== undefined &&
+    liveIndex === ctx.opts.recallIncompatibleIndex;
+  if (recallLost.length && confirmed && ctx.opts.recallFlag !== false)
+    // The index is the cause, not the token: recall goes keyword-only and the deploy goes on.
+    ctx.notes.push(
+      `recall by meaning is turned off: the recall index does not fit (${ctx.opts.recallIncompatible}); the deploy removes ${recallLost.join(" and ")}, and search stays keyword-only`,
+    );
+  else if (recallLost.length && ctx.opts.recallFlag !== false)
+    out.push(
+      ctx.opts.recallIncompatible && liveIndex !== undefined
+        ? `${recallLost.join(" and ")} (recall by meaning): the live Worker uses the recall index ${liveIndex}, but setup checked ${ctx.opts.recallIncompatibleIndex} and could not confirm ${liveIndex}; pass --no-recall to remove the bindings, or rerun with a token that can read ${liveIndex}`
+        : `${recallLost.join(" and ")} (recall by meaning): setup could not confirm the recall index this run (the deploy token needs Vectorize Write to read it, or the index read was incomplete); fix that and rerun, or pass --no-recall to remove it`,
     );
   return out;
 }
@@ -289,48 +318,16 @@ function planGuard(
  * non-deterministic bundle, a failed dry run or any missing piece gives
  * undefined, and an unknown hash never skips a deploy.
  */
-export async function deployHash(
-  ctx: Pick<Ctx, "fs" | "root" | "wrangler">,
-  requireMaintenance = false,
-): Promise<string | undefined> {
+async function deployHash(ctx: Ctx): Promise<string | undefined> {
   const fs = ctx.fs;
   const config = fs.read(join(ctx.root, CONFIG));
   if (config === null || !fs.hashTree || !fs.tempDir) return undefined;
-  if (requireMaintenance) {
-    const rendered = JSON.parse(stripComments(config));
-    if (
-      !rendered.durable_objects?.bindings?.some(
-        (b: { name: string; class_name: string }) =>
-          b.name === "DIRECTORY_SYNC" && b.class_name === "DirectorySync",
-      ) ||
-      !rendered.migrations?.some(
-        (m: { tag: string; new_sqlite_classes?: string[] }) =>
-          m.tag === "v3" && m.new_sqlite_classes?.includes("DirectorySync"),
-      )
-    )
-      return undefined;
-  }
   const bundle = async () => {
     const dir = fs.tempDir?.() as string;
     try {
       await ctx.wrangler(["deploy", "--dry-run", "--outdir", dir]);
       // Only the code: source maps embed the outdir and README.md a timestamp.
-      const found = new Set<string>();
-      const hash = fs.hashTree?.(dir, ["."], (rel) => {
-        const code = /\.(m?js|wasm)$/.test(rel);
-        if (requireMaintenance && /\.m?js$/.test(rel)) {
-          const text = fs.read(join(dir, rel)) ?? "";
-          for (const marker of [
-            "cron_daily_report",
-            "maintenance_statement_budget_exhausted",
-            "invalid_maintenance_request",
-          ])
-            if (text.includes(marker)) found.add(marker);
-          if (/maintenance\s*\(/.test(text)) found.add("entrypoint");
-        }
-        return code;
-      });
-      return requireMaintenance && found.size !== 4 ? undefined : hash;
+      return fs.hashTree?.(dir, ["."], (rel) => /\.(m?js|wasm)$/.test(rel));
     } finally {
       fs.removeTree?.(dir);
     }

@@ -23,6 +23,8 @@ import { installClock, settle } from "./clock";
 import { calls, installHarness, mount, mountHosted, server } from "./harness";
 
 // jsdom draws nothing: shrinking is the browser's, so it is stood in for here.
+const decode = vi.hoisted(() => vi.fn());
+vi.mock("heic2any", () => ({ default: decode }));
 const shrunk = vi.hoisted(() => ({ size: 1000 }));
 vi.mock("../src/viewer/comments/pictures/shrink", async (orig) => {
   const real =
@@ -125,6 +127,7 @@ const uploads = () => [
 ];
 
 beforeEach(() => {
+  decode.mockReset();
   putFails = 0;
   shrunk.size = 1000;
   URL.createObjectURL = vi.fn(() => "blob:x");
@@ -155,11 +158,24 @@ describe("shrink rules", () => {
 });
 
 describe("the drawer", () => {
-  it("uploads, and refuses HEIC and a fifth picture with Product's words", async () => {
+  it("uploads a HEIC as JPEG when the browser needs the fallback", async () => {
+    decode.mockResolvedValue(new Blob(["decoded"], { type: "image/jpeg" }));
+    server.use(...uploads());
+    const { result } = renderHook(() => usePictureDrawer(OWNED));
+    await act(() => result.current.add([png("IMG.HEIC", "")]));
+    await waitFor(() => expect(result.current.refs).toHaveLength(1));
+    expect(result.current.items[0]?.blob?.type).toBe("image/jpeg");
+    expect(result.current.notes).toEqual([]);
+  });
+
+  it("keeps other pictures when HEIC decoding fails and enforces the limit", async () => {
+    decode.mockRejectedValue(new Error("invalid HEIC"));
     server.use(...uploads());
     const { result } = renderHook(() => usePictureDrawer(OWNED));
     await act(() => result.current.add([png(), png("IMG.HEIC", "image/heic")]));
-    expect(result.current.notes).toEqual([PICTURE_WORDS.heic]);
+    await waitFor(() =>
+      expect(result.current.notes).toEqual([PICTURE_WORDS.heic]),
+    );
     await waitFor(() => expect(result.current.refs).toHaveLength(1));
     expect(result.current.ready).toBe(true);
     await act(() => result.current.add([png(), png(), png(), png()]));
@@ -283,7 +299,7 @@ describe("the drawer", () => {
     await act(() => result.current.add([png("notes.pdf", "application/pdf")]));
     expect(result.current.items).toHaveLength(0);
     expect(result.current.notes).toEqual([
-      "Only pictures can go in a comment: PNG, JPEG, GIF or WebP.",
+      "Only pictures can go in a comment: PNG, JPEG, GIF, WebP or HEIC.",
     ]);
   });
 
@@ -313,10 +329,13 @@ describe("in the viewer", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     return screen.findByRole("complementary", { name: "Comments" });
   };
-  const noteCard = (c: HTMLElement) =>
-    within(c)
+  const noteCard = (c: HTMLElement) => {
+    const card = within(c)
       .getByRole("textbox", { name: "Comment on the whole page" })
-      .closest("div.flex.flex-col.gap-2.rounded-lg") as HTMLElement;
+      .closest<HTMLElement>("[data-oa-composer]");
+    if (!card) throw new Error("Missing whole-page comment composer");
+    return card;
+  };
 
   it("a member attaches a picture and the new thread carries it", async () => {
     server.use(...uploads());
@@ -377,7 +396,7 @@ describe("in the viewer", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     const card = noteCard(c);
-    const chip = () => card.querySelector("[data-notify-chip]");
+    const chip = () => card.querySelector("[data-notify-trigger]");
     await waitFor(() => expect(chip()).not.toBeNull());
     const input = card.querySelector("[data-attach-input]") as HTMLInputElement;
     fireEvent.change(input, { target: { files: [png()] } });
@@ -386,8 +405,8 @@ describe("in the viewer", () => {
         card.querySelector('[data-attached-picture="done"]'),
       ).not.toBeNull(),
     );
-    // A picture and no words: the chip goes.
-    expect(chip()).toBeNull();
+    // A picture and no words: the page agent leaves the dropdown.
+    expect(chip()?.getAttribute("aria-label")).toBe("No one is notified");
     try {
       fireEvent.click(within(card).getByRole("button", { name: "Comment" }));
       await waitFor(() =>

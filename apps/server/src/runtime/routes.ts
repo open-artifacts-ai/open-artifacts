@@ -17,11 +17,11 @@ import {
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
+  accessCtx,
   accessLevel,
   authorize,
   type Caller,
   caller,
-  canCtx,
   dataWriteRefusal,
   planOfMember,
   planRefusal,
@@ -250,11 +250,7 @@ async function gate(
     who.kind !== "user" && kind === "write" ? await planNow(c.env) : null;
   // Each gate kind is one policy action; checked after the anonymous 401s
   // below so their messages keep their order.
-  const ctx = {
-    ...canCtx(who, a, plan),
-    personal: r.personal,
-    shareRole: r.shareRole,
-  };
+  const ctx = accessCtx(who, r, plan);
   const allowed = () => can(r.level, GATE_ACTION[kind], ctx);
   /**
    * A refused write: plan_required / plan_read_only when only the plan lock
@@ -645,11 +641,7 @@ export function mountRuntime(app: AppType): void {
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
     const role: DocRole =
-      who.kind === "user" &&
-      can(r.level, "publish", {
-        ...canCtx(who, r.artifact, null),
-        personal: r.personal,
-      })
+      who.kind === "user" && can(r.level, "publish", accessCtx(who, r, null))
         ? "edit"
         : "read";
     return rooms

@@ -1,9 +1,10 @@
 import { Buffer } from "node:buffer";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { CommentThread, Comment as CommentView } from "@oa/shared";
-import { authorize, canCtx, capOfCaller } from "../../auth/authz.js";
+import { canCtx, capOfCaller } from "../../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
+import { authorizePage } from "../../page-reads/index.js";
 import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
 import {
   getPicture,
@@ -22,6 +23,7 @@ import {
 } from "../../services/comments.js";
 import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
+import { listUserDecisions } from "../../services/user-words.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -70,6 +72,22 @@ function threadsForTool<T extends { threads: CommentThread[] }>(list: T) {
 type ToolThread = ReturnType<typeof threadForTool>;
 type ToolComment = ReturnType<typeof commentForTool>;
 
+function elementLabel(thread: {
+  id: string;
+  anchor: { kind: string; label?: string };
+}) {
+  return thread.anchor.kind === "element"
+    ? ` ${thread.id}: ${JSON.stringify(thread.anchor.label)}`
+    : "";
+}
+
+function threadListResult(
+  summary: string,
+  list: Pick<ReturnType<typeof budgetThreads>, "threads">,
+) {
+  return ok(summary + list.threads.map(elementLabel).join(""), list);
+}
+
 /** Bounded (< 2.5 KiB) summary/reference for a single oversized thread on default `list_comments`. */
 function summarizeOversizedThread(thread: ToolThread) {
   const first = thread.comments[0];
@@ -95,7 +113,19 @@ function summarizeOversizedThread(thread: ToolThread) {
           ask: {
             question: clipJsonUtf8(c.ask.question, 200),
             closed: c.ask.closed,
+            ...(c.ask.shape
+              ? {
+                  shape: c.ask.shape,
+                  signoffState: c.ask.signoffState,
+                  ...(c.ask.signoffAction
+                    ? { signoffAction: c.ask.signoffAction }
+                    : {}),
+                }
+              : {}),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.answerDelivery
+              ? { answerDelivery: c.ask.answerDelivery }
+              : {}),
             ...(c.ask.withdrawn
               ? { withdrawn: { at: c.ask.withdrawn.at } }
               : {}),
@@ -112,6 +142,11 @@ function summarizeOversizedThread(thread: ToolThread) {
                           },
                         }
                       : {}),
+                    ...(c.ask.answer.startedFromOptionId
+                      ? {
+                          startedFromOptionId: c.ask.answer.startedFromOptionId,
+                        }
+                      : {}),
                     by: previewAuthor(c.ask.answer.by),
                     at: c.ask.answer.at,
                     typed: c.ask.answer.typed,
@@ -120,6 +155,7 @@ function summarizeOversizedThread(thread: ToolThread) {
                       ? { verified: c.ask.answer.verified }
                       : {}),
                     yes: c.ask.answer.yes,
+                    ...(c.ask.answer.workChoice ? { workChoice: true } : {}),
                   },
                 }
               : {}),
@@ -128,6 +164,7 @@ function summarizeOversizedThread(thread: ToolThread) {
       : {}),
   });
   const anchor =
+    thread.anchor.kind === "element" ||
     utf8Bytes(JSON.stringify(thread.anchor)) <= 512
       ? thread.anchor
       : { kind: thread.anchor.kind };
@@ -163,6 +200,8 @@ function budgetThreads<T extends { threads: ToolThread[]; truncated: boolean }>(
     wrapperBytes,
     MCP_DEFAULT_JSON_BUDGET_BYTES,
     summarizeOversizedThread,
+    (thread) =>
+      utf8Bytes(JSON.stringify(thread)) + utf8Bytes(elementLabel(thread)),
   );
   return trimmed || oversized ? { ...list, threads, truncated: true } : list;
 }
@@ -197,8 +236,13 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
   /** The REST gate: access for `action`, then comments on (403 comments_off). */
-  async function open(id: string, action: "comments.read" | "comments.write") {
-    const { level, artifact } = await authorize(env, caller, id, action);
+  async function open<A extends "comments.read" | "comments.write">(
+    id: string,
+    action: A,
+  ) {
+    // The proof travels to the readers that release page content (page-reads).
+    const proof = await authorizePage(env, caller, id, action);
+    const { level, artifact } = proof;
     if (artifact.comments !== 1)
       throw new ApiError(
         "comments_off",
@@ -218,12 +262,21 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
       id: t.user.id,
       agent: t.agentNow(),
     };
-    return { artifact, viewer, who };
+    return { artifact, viewer, who, proof };
   }
 
+  server.registerTool(
+    "list_user_decisions",
+    toolConfig("list_user_decisions"),
+    (i) =>
+      guard(async () => {
+        const result = await listUserDecisions(env, caller, t.agentNow(), i);
+        return ok(`Found ${result.entries.length} entries.`, result);
+      }),
+  );
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
-      const { viewer } = await open(i.id, "comments.read");
+      const { viewer, proof } = await open(i.id, "comments.read");
       if (i.commentId !== undefined && i.threadId === undefined)
         throw new ApiError("bad_request", "commentId needs threadId.");
       if (i.threadId !== undefined) {
@@ -246,7 +299,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           { withCursor: true },
         );
         const n = one.threads[0]?.comments.length ?? 0;
-        return ok(
+        return threadListResult(
           `Thread ${i.threadId} on ${i.id}: ${plural(n, "comment")}${
             i.commentId !== undefined
               ? " (that comment, the one before it and the first)"
@@ -266,13 +319,13 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             "bad_request",
             "since combines with status only; leave out answeredSince, mentionedSince and compact.",
           );
-        const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+        const out = await listComments(env, proof, i.status ?? "all", viewer, {
           since: i.since,
           withCursor: true,
         });
         if (out.threads.length === 0)
           return ok(`No changes on ${i.id} since your cursor.`, out);
-        return ok(
+        return threadListResult(
           `${plural(out.threads.length, "changed thread")} on ${i.id} since your cursor (${out.open} open)${
             out.truncated ? ", more exist than are shown" : ""
           }.`,
@@ -289,18 +342,24 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           "compact needs answeredSince or mentionedSince.",
         );
       if (i.answeredSince !== undefined || i.mentionedSince !== undefined) {
-        const found = await listComments(env, i.id, i.status ?? "all", viewer, {
-          ...(i.answeredSince !== undefined
-            ? { answeredSince: i.answeredSince }
-            : {}),
-          ...(i.mentionedSince !== undefined
-            ? { mentionedSince: i.mentionedSince }
-            : {}),
-          ...(i.compact ? { compact: true } : {}),
-          withCursor: true,
-        });
+        const found = await listComments(
+          env,
+          proof,
+          i.status ?? "all",
+          viewer,
+          {
+            ...(i.answeredSince !== undefined
+              ? { answeredSince: i.answeredSince }
+              : {}),
+            ...(i.mentionedSince !== undefined
+              ? { mentionedSince: i.mentionedSince }
+              : {}),
+            ...(i.compact ? { compact: true } : {}),
+            withCursor: true,
+          },
+        );
         if ("threads" in found) {
-          return ok(
+          return threadListResult(
             `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
               found.truncated ? ", more exist than are shown" : ""
             }.`,
@@ -312,11 +371,11 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           found,
         );
       }
-      const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+      const out = await listComments(env, proof, i.status ?? "all", viewer, {
         withCursor: true,
       });
       const capped = budgetThreads(threadsForTool(out), i.verbose);
-      return ok(
+      return threadListResult(
         `${plural(capped.threads.length, "thread")} on ${i.id} (${capped.open} open)${
           capped.truncated ? ", more exist than are shown" : ""
         }.`,
@@ -490,12 +549,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool("resolve_comment", toolConfig("resolve_comment"), (i) =>
     guard(async () => {
-      const { viewer, who } = await open(i.id, "comments.write");
+      const { viewer, who, proof } = await open(i.id, "comments.write");
       const resolved = i.resolved ?? true;
       const thread = await threadOf(
         setStatus(
           env,
-          i.id,
+          proof,
           i.threadId,
           who,
           viewer,

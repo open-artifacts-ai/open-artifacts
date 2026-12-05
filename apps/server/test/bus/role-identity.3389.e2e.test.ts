@@ -22,12 +22,13 @@ import {
   type Member,
   R,
 } from "@oa/shared";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { OWNER_ORG_ID } from "../../src/bus/hub.js";
 import { migrateHub } from "../../src/bus/schema.js";
 import { publish } from "../../src/services/artifacts.js";
+import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
 import { resetNameClashCache } from "../../src/services/comments.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -118,7 +119,15 @@ async function ask(
 
 describe("one identity per session (#3389, #3132)", () => {
   const clients: Awaited<ReturnType<typeof connect>>[] = [];
-  afterAll(() => Promise.all(clients.map((c) => close(c))));
+  // #2700: live role/name lookups are bounded at LINK_LOOKUP_MS and fail soft;
+  // on a loaded runner that drops a face, so wait for the hub's real answer.
+  beforeAll(() => {
+    lookupBounds.link = null;
+  });
+  afterAll(async () => {
+    lookupBounds.link = LINK_LOOKUP_MS;
+    await Promise.all(clients.map((c) => close(c)));
+  });
 
   it("assigning Manager to a named session renames it everywhere, frees the name-role, and hands every surface to a second session", async () => {
     const m = await member();
@@ -168,13 +177,11 @@ describe("one identity per session (#3389, #3132)", () => {
       "followed",
     );
 
-    // Precondition: #3252 auto-created the name-role "OA Manager L".
+    // Precondition: a chosen session name makes no role (#3933).
     const rolesBefore = (await (
       await api(app, R.busRoles, m.cookie)
     ).json()) as BusRoles;
-    expect(rolesBefore.roles).toMatchObject([
-      { name: "OA Manager L", agentId: s1.agentId, autoName: true },
-    ]);
+    expect(rolesBefore.roles).toEqual([]);
 
     // 1. Assign "Manager" in the UI to the named session "OA Manager L".
     const put1 = await api(app, R.busRoles, m.cookie, {
@@ -198,13 +205,12 @@ describe("one identity per session (#3389, #3132)", () => {
     } as ClientFrame);
     expect((await waitFor(s1.d, "agent_ok")).bus_name).toBe("Manager");
 
-    // Roles table has ONLY "Manager" (the old name-role "OA Manager L" is freed).
+    // Roles table has ONLY "Manager".
     const rolesAfter1 = (await (
       await api(app, R.busRoles, m.cookie)
     ).json()) as BusRoles;
     expect(rolesAfter1.roles).toHaveLength(1);
     expect(rolesAfter1.roles[0]).toMatchObject({
-      id: rolesBefore.roles[0]?.id,
       name: "Manager",
       agentId: s1.agentId,
       holderName: "Manager",
@@ -340,7 +346,6 @@ describe("one identity per session (#3389, #3132)", () => {
     ).json()) as BusRoles;
     expect(rolesAfter2.roles).toHaveLength(1);
     expect(rolesAfter2.roles[0]).toMatchObject({
-      id: rolesBefore.roles[0]?.id,
       name: "Manager",
       agentId: s2.agentId,
       holderName: "Manager",
@@ -420,7 +425,7 @@ describe("one identity per session (#3389, #3132)", () => {
     peer.d.close();
   });
 
-  it("refuses stacking a separately created role until confirmed with replace: true", async () => {
+  it("assigning a second role frees the first instead of refusing holds_role (#3933)", async () => {
     const m = await member();
     const { token: pat } = await createPat(e, m.userId, "replace-3389");
     const space = ns("replace");
@@ -435,7 +440,7 @@ describe("one identity per session (#3389, #3132)", () => {
       true,
     );
 
-    // Assign first separately created role "Backend" (silently replaces auto name-role "OA Dev").
+    // Assign first separately created role "Backend".
     const r1 = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
       body: { namespace: space, name: "Backend", agentId: s1.agentId },
@@ -443,26 +448,10 @@ describe("one identity per session (#3389, #3132)", () => {
     expect(r1.status).toBe(200);
     expect((await waitFor(s1.d, "renamed")).bus_name).toBe("Backend");
 
-    // Trying to assign a new role "Manager" without replace refuses 409 holds_role.
-    const refusedNew = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "Manager", agentId: s1.agentId },
-    });
-    expect(refusedNew.status).toBe(409);
-    expect((await errOf(refusedNew)).details).toEqual({
-      reason: "holds_role",
-      currentRole: "Backend",
-    });
-
-    // Confirmed with replace: true -> vacates Backend, creates Manager, renames session.
+    // Assigning a new role "Manager" frees "Backend" (no holds_role refusal).
     const replacedNew = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
-      body: {
-        namespace: space,
-        name: "Manager",
-        agentId: s1.agentId,
-        replace: true,
-      },
+      body: { namespace: space, name: "Manager", agentId: s1.agentId },
     });
     expect(replacedNew.status).toBe(200);
     expect((await waitFor(s1.d, "renamed")).bus_name).toBe("Manager");
@@ -475,26 +464,10 @@ describe("one identity per session (#3389, #3132)", () => {
       ["Manager", s1.agentId, false],
     ]);
 
-    // Assigning an existing vacant role ("Backend") without replace refuses holds_role.
-    const refusedExisting = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "Backend", agentId: s1.agentId },
-    });
-    expect(refusedExisting.status).toBe(409);
-    expect((await errOf(refusedExisting)).details).toEqual({
-      reason: "holds_role",
-      currentRole: "Manager",
-    });
-
-    // Confirmed with replace: true -> vacates Manager, points Backend at s1, renames to Backend.
+    // Assigning the now-vacant role "Backend" frees "Manager" too.
     const replacedExisting = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
-      body: {
-        namespace: space,
-        name: "Backend",
-        agentId: s1.agentId,
-        replace: true,
-      },
+      body: { namespace: space, name: "Backend", agentId: s1.agentId },
     });
     expect(replacedExisting.status).toBe(200);
     expect((await waitFor(s1.d, "renamed")).bus_name).toBe("Backend");
@@ -746,15 +719,12 @@ describe("one identity per session (#3389, #3132)", () => {
     expect(reachAfter.map((g) => [g.roleName, g.namespace])).toEqual([
       ["Frontend", targetNs],
     ]);
-    // Assigning another role to refTwo refuses 409 holds_role until confirmed.
-    const conflictTwo = await api(app, R.busRoles, m.cookie, {
+    // Assigning another role frees the held roles (no holds_role) (#3933).
+    const assignTwo = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
       body: { namespace: space, name: "Lead", agentId: agentTwo.id },
     });
-    expect(conflictTwo.status).toBe(409);
-    expect((await errOf(conflictTwo)).details).toMatchObject({
-      reason: "holds_role",
-    });
+    expect(assignTwo.status).toBe(200);
 
     d.close();
   });
@@ -839,20 +809,17 @@ describe("one identity per session (#3389, #3132)", () => {
       "OA Manager L",
     ]);
 
-    // Assigning another role still asks (409 holds_role) rather than silently deleting.
-    const conflict = await api(app, R.busRoles, m.cookie, {
+    // Assigning another role frees the held roles (no holds_role) (#3933).
+    const assign = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
       body: { namespace: space, name: "Director", agentId: agent.id },
     });
-    expect(conflict.status).toBe(409);
-    expect((await errOf(conflict)).details).toMatchObject({
-      reason: "holds_role",
-    });
+    expect(assign.status).toBe(200);
 
     d.close();
   });
 
-  it("ignores non-chosen renames (false or omitted) for non-global and global holders, while person /rename renames in place", async () => {
+  it("a session holding a role renames freely; the role stays put (#3933)", async () => {
     const m = await member();
     const mach = await machine("Laptop", m.userId);
     const d = await daemon(mach.token);
@@ -867,17 +834,10 @@ describe("one identity per session (#3389, #3132)", () => {
       name_chosen: true,
     } as ClientFrame);
     await waitFor(d, "agent_ok");
-    // Also a global agent holding a role (#3389 review #10).
-    d.send({
-      ...up(id("ug"), "refG", "GlobalHelper", ns("ghome"), true),
-      name_chosen: true,
-    } as ClientFrame);
-    await waitFor(d, "agent_ok");
     const hub = await hubOf(m.userId);
     const snap = await hub.snapshot();
     const agent = snap.agents.find((a) => a.name === "OA Manager L");
-    const globalAgent = snap.agents.find((a) => a.name === "GlobalHelper");
-    if (!agent || !globalAgent) throw new Error("missing agents");
+    if (!agent) throw new Error("missing agent");
 
     const put = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
@@ -886,19 +846,12 @@ describe("one identity per session (#3389, #3132)", () => {
     expect(put.status).toBe(200);
     await waitFor(d, "renamed");
 
-    const putG = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "Coord", agentId: globalAgent.id },
-    });
-    expect(putG.status).toBe(200);
-    expect((await waitFor(d, "renamed")).bus_name).toBe("Coord");
-
     const roleId = (await hub.listRoles()).find(
       (r) => r.name === "Manager",
     )?.id;
     expect(roleId).toBeTruthy();
 
-    // Harness auto-title (name_chosen: false) does not overwrite the role.
+    // A harness auto-title never overwrites a role-holding session's name.
     const autoReply = (await ask(
       d,
       {
@@ -910,8 +863,11 @@ describe("one identity per session (#3389, #3132)", () => {
       "renamed",
     )) as Extract<ServerFrame, { type: "renamed" }>;
     expect(autoReply.bus_name).toBe("Manager");
+    expect((await hub.listRoles()).find((r) => r.id === roleId)?.name).toBe(
+      "Manager",
+    );
 
-    // Older daemon omitting `name_chosen` also does not overwrite the role (#3389 review #8).
+    // Older daemons omitting `name_chosen` never overwrite a held role either.
     const omittedReply = (await ask(
       d,
       {
@@ -926,25 +882,7 @@ describe("one identity per session (#3389, #3132)", () => {
       "Manager",
     );
 
-    // Global holder keeps "Coord" on reconnect with old title AND ignores auto-title rename (#3389 review #10).
-    d.send({
-      ...up(id("reupG"), "refG", "GlobalHelper", ns("ghome"), true),
-      name_chosen: true,
-    } as ClientFrame);
-    expect((await waitFor(d, "agent_ok")).bus_name).toBe("Coord");
-    const globalAuto = (await ask(
-      d,
-      {
-        type: "rename",
-        agent_ref: "refG",
-        proposed_name: "Auto Global Title",
-        name_chosen: false,
-      },
-      "renamed",
-    )) as Extract<ServerFrame, { type: "renamed" }>;
-    expect(globalAuto.bus_name).toBe("Coord");
-
-    // Person /rename (name_chosen: true) renames the non-global role in place.
+    // A person /rename renames the session, never the role.
     const chosenReply = (await ask(
       d,
       {
@@ -960,12 +898,12 @@ describe("one identity per session (#3389, #3132)", () => {
       former: "Manager",
     });
     expect((await hub.listRoles()).find((r) => r.id === roleId)?.name).toBe(
-      "Director",
+      "Manager",
     );
     d.close();
   });
 
-  it("preserves auto_name on plain re-save, protects reach from silent fold, and keeps session name when deleting an auto role", async () => {
+  it("reach stays on the role it was granted to when a new role frees it (#3933)", async () => {
     const m = await member();
     const mach = await machine("Laptop", m.userId);
     const d = await daemon(mach.token);
@@ -976,156 +914,40 @@ describe("one identity per session (#3389, #3132)", () => {
     await waitFor(d, "hello_ok");
     const space = ns("edge");
 
-    // 1. Plain re-save of an auto name-role preserves auto_name = 1 (#3389 review #13).
     d.send({
-      ...up(id("u1"), "ref1", "AutoOne", space),
+      ...up(id("u2"), "ref2", "ReachSession", space),
       name_chosen: true,
     } as ClientFrame);
     await waitFor(d, "agent_ok");
     const hub = await hubOf(m.userId);
-    const id1 = (await hub.snapshot()).agents.find(
-      (a) => a.name === "AutoOne",
-    )?.id;
-    if (!id1) throw new Error("missing AutoOne");
-    const resave = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "AutoOne", agentId: id1 },
-    });
-    expect(resave.status).toBe(200);
-    expect(
-      ((await resave.json()) as { role: { autoName?: true } }).role.autoName,
-    ).toBe(true);
-    // Assigning "Manager" still renames silently (no 409 holds_role).
-    const assignAfterResave = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "Manager", agentId: id1 },
-    });
-    expect(assignAfterResave.status).toBe(200);
-    expect((await waitFor(d, "renamed")).bus_name).toBe("Manager");
-
-    // 2. Granting explicit reach to an auto name-role marks it non-auto (#3389 review #3):
-    //    next assign asks 409 holds_role and never widens reach to another role.
-    d.send({
-      ...up(id("u2"), "ref2", "AutoReach", space),
-      name_chosen: true,
-    } as ClientFrame);
-    await waitFor(d, "agent_ok");
     const id2 = (await hub.snapshot()).agents.find(
-      (a) => a.name === "AutoReach",
+      (a) => a.name === "ReachSession",
     )?.id;
-    if (!id2) throw new Error("missing AutoReach");
+    if (!id2) throw new Error("missing ReachSession");
+    const reachRole = uniq("ReachRole");
+    // Explicitly create the role, then grant it reach.
+    expect(
+      (
+        await api(app, R.busRoles, m.cookie, {
+          method: "PUT",
+          body: { namespace: space, name: reachRole, agentId: id2 },
+        })
+      ).status,
+    ).toBe(200);
+    await waitFor(d, "renamed");
     const targetNs = ns("other");
-    expect((await hub.putReach(space, "AutoReach", targetNs)).ok).toBe(true);
-    const tryReplace = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "OtherRole", agentId: id2 },
-    });
-    expect(tryReplace.status).toBe(409);
-    expect((await errOf(tryReplace)).details).toEqual({
-      reason: "holds_role",
-      currentRole: "AutoReach",
-    });
-    // Confirming replace: true vacates AutoReach (keeping its reach on AutoReach, NOT widening to OtherRole).
+    expect((await hub.putReach(space, reachRole, targetNs)).ok).toBe(true);
+    // Assigning a new role frees the old one (no holds_role); reach stays on
+    // the old role, never widens to the new role.
     const confirmed = await api(app, R.busRoles, m.cookie, {
       method: "PUT",
-      body: {
-        namespace: space,
-        name: "OtherRole",
-        agentId: id2,
-        replace: true,
-      },
+      body: { namespace: space, name: "OtherRole", agentId: id2 },
     });
     expect(confirmed.status).toBe(200);
     expect(
       (await hub.listReach()).map((g) => [g.roleName, g.namespace]),
-    ).toEqual([["AutoReach", targetNs]]);
+    ).toEqual([[reachRole, targetNs]]);
 
-    // 3. Deleting an auto name-role drops only the role and keeps the session's name (#3389 review #11).
-    d.send({
-      ...up(id("u3"), "ref3", "KeepMyName", space),
-      name_chosen: true,
-    } as ClientFrame);
-    await waitFor(d, "agent_ok");
-    const autoRole3 = (await hub.listRoles()).find(
-      (r) => r.name === "KeepMyName",
-    );
-    expect(autoRole3?.autoName).toBe(true);
-    expect(await hub.deleteRole(autoRole3?.id ?? "")).toBe(true);
-    expect(
-      (await hub.snapshot()).agents.some((a) => a.name === "KeepMyName"),
-    ).toBe(true);
-
-    // 4. Folding a post-#3389 auto name-role into an existing role merges clashing `:roleId` notices and role_follows (#3389 review #12).
-    d.send({
-      ...up(id("u4"), "ref4", "AutoFoldSrc", space),
-      name_chosen: true,
-    } as ClientFrame);
-    await waitFor(d, "agent_ok");
-    const id4 = (await hub.snapshot()).agents.find(
-      (a) => a.name === "AutoFoldSrc",
-    )?.id;
-    if (!id4) throw new Error("missing AutoFoldSrc");
-    const srcAutoRole = (await hub.listRoles()).find(
-      (r) => r.name === "AutoFoldSrc",
-    );
-    const dstExistingRole = (await hub.listRoles()).find(
-      (r) => r.name === "AutoReach",
-    );
-    if (!srcAutoRole || !dstExistingRole) throw new Error("missing fold roles");
-    const foldNow = Date.now();
-    await runInDurableObject(hub, (_, state) => {
-      const sql = state.storage.sql;
-      sql.exec(
-        "insert into role_follows (role_id, artifact_id) values (?, 'art-fold')",
-        srcAutoRole.id,
-      );
-      sql.exec(
-        `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks)
-         values (?, ?, 'kf', 'nf-old', 'older', ?, ?, 0, 'ack-f1', 0, null, null),
-                (?, ?, 'kf', 'nf-new', 'newer', ?, ?, 0, 'ack-f2', 1, 'art-fold', ?)`,
-        space,
-        `:${dstExistingRole.id}`,
-        foldNow + 20_000,
-        foldNow + 30_000,
-        space,
-        `:${srcAutoRole.id}`,
-        foldNow + 25_000,
-        foldNow + 60_000,
-        JSON.stringify(["ack-f0"]),
-      );
-    });
-    const foldPut = await api(app, R.busRoles, m.cookie, {
-      method: "PUT",
-      body: { namespace: space, name: "AutoReach", agentId: id4 },
-    });
-    expect(foldPut.status).toBe(200);
-    expect((await waitFor(d, "renamed")).bus_name).toBe("AutoReach");
-    const folded = await runInDurableObject(hub, (_, state) => ({
-      follows: state.storage.sql
-        .exec<{ role_id: string }>(
-          "select role_id from role_follows where artifact_id = 'art-fold'",
-        )
-        .toArray(),
-      notices: state.storage.sql
-        .exec<{
-          to_lname: string;
-          id: string;
-          fold_n: number;
-          fold_acks: string | null;
-        }>(
-          "select to_lname, id, fold_n, fold_acks from notices where ckey = 'kf'",
-        )
-        .toArray(),
-    }));
-    expect(folded.follows).toEqual([{ role_id: dstExistingRole.id }]);
-    expect(folded.notices).toEqual([
-      {
-        to_lname: `:${dstExistingRole.id}`,
-        id: "nf-new",
-        fold_n: 2,
-        fold_acks: JSON.stringify(["ack-f1", "ack-f0"]),
-      },
-    ]);
     d.close();
   });
 });

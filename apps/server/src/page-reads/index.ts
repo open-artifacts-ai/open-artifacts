@@ -1,0 +1,145 @@
+// The one module that reads page-linked data for a caller (docs/design/page-reads.md).
+// Files outside src/page-reads/ never import the page-linked tables, never name
+// them in a string, and never touch the runtime, doc room or file stores:
+// test/node/page-reads-module-lint.test.ts holds them to it. Import only
+// from this file; the others are private to the module.
+
+// biome-ignore assist/source/organizeImports: leaf sealed exports must evaluate before modules that import services/spaces.ts
+export {
+  ABOUT_SEALED_AUDIT_SQL,
+  AUDIT_ARTIFACT_DETAIL_ACTIONS,
+  checkNothingLeft,
+  dropAuditOfPage,
+  ERASE_COUNTS_TRANSFERABLE_SQL,
+  HUB_FTS_HITS_SQL,
+  notSealedPageSql,
+  notSealedRaw,
+  notSealedSql,
+  publicServableRaw,
+  publicServableSql,
+  purgeSealed,
+  SEALED_PURGE_LIMITS,
+  type SealedPurgeLimits,
+  sealedArtifactIds,
+  sealedOkRaw,
+  sealedOkSql,
+  sealedRaw,
+  sealedSql,
+} from "./sealed.js";
+
+export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
+export type { RequestCaller } from "./caller.js";
+export {
+  CAPS_ACTIONS,
+  type CapsInput,
+  type CapsRowSql,
+  type CapsStatic,
+  type CapsVector,
+  type CapsVectorSql,
+  CTX_FIELD_SOURCE,
+  capsActionSql,
+  capsAllows,
+  capsInputsSql,
+  capsSql,
+  capsStaticOf,
+  capsVector,
+  capsVectorSql,
+  inheritedCommentAccessSql,
+  SQL_ACTIONS,
+  type SqlAction,
+} from "./caps.js";
+export {
+  markChatMessagesRead,
+  recordChatNoticeOutcome,
+  unreadChatMessage,
+} from "./chat.js";
+export {
+  ancestorLevelsQuery,
+  type FolderAccess,
+  type FolderLevelInput,
+  type FolderRef,
+  type FolderRefs,
+  type FolderRow,
+  folderLevel,
+  folderRead,
+  folderRefs,
+  folderSubtreeSql,
+  inheritedShares,
+  inTrashedFolder,
+  listInheritedShares,
+  openedAncestors,
+  openLevel,
+  pageFolderRefs,
+  sharedByName,
+} from "./folders.js";
+export {
+  ABOVE_VIEWER_GRANTS,
+  anyOutsideGrantRaw,
+  commenterPathSql,
+  distinctGranteeCountSql,
+  folderCommenterSql,
+  folderRankSql,
+  folderSharedIdsSql,
+  folderSharerSql,
+  GUEST_OWNERS_SQL,
+  holdsLiveGrantRaw,
+  holdsLiveGrantSql,
+  inheritedGrantExistsSql,
+  type MergedShare,
+  mergedLevelRankSql,
+  mergedRankSql,
+  mergedShareRoleSql,
+  mergeShares,
+  ownerGrantsSql,
+  type PageRef,
+  pageGranteeIsGuestRaw,
+  pageGranteesRaw,
+  SPACE_COVER_COUNT_SQL,
+  shareRank,
+  shareWordOf,
+} from "./grants.js";
+export { listensFor } from "./listens.js";
+export {
+  authorizePage,
+  callerOfProof,
+  type PageProof,
+  pageOf,
+} from "./proof.js";
+export {
+  captureMovedPages,
+  closeRuntimeTargets,
+  MAX_CLOSE,
+  type MoveGate,
+  moveArtifactGate,
+  type TargetResult,
+  TRANSFER_PERSONAL_REASON,
+  transferPersonalGate,
+} from "./revoke.js";
+export { storeCall } from "./store-call.js";
+export {
+  loadAuditAskThreads,
+  readCommentThreads,
+  setThreadStatus,
+} from "./threads.js";
+export { readableTitles } from "./titles.js";
+// biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
+export {
+  createSealedFolder,
+  createSealedPage,
+  type FolderLifecycleRow,
+  folderName,
+  folderTarget,
+  MAX_FOLDER_DEPTH,
+  MAX_FOLDER_NAME,
+  type MakeFolderInput,
+  makeFolder,
+  PURGE_FOLDER_BATCH,
+  PURGE_PASS_QUERIES,
+  PURGE_QUERIES,
+  purgeFolders,
+  RESTORE_ENQUEUE_MAX,
+  renameFolder,
+  restoreFolder,
+  subtreePages,
+  trashFolder,
+} from "./folders-lifecycle.js";

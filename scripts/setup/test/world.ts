@@ -53,6 +53,20 @@ type World = {
   r2?: { name: string }[];
   kv?: { id: string; title: string }[];
   answers?: string[];
+  /** Vectorize indexes already on the account, with their metadata indexes (property to type). */
+  vectorize?: {
+    name: string;
+    meta?: Record<string, string>;
+    /** The index config; default 256 dimensions, cosine. */
+    dimensions?: number;
+    metric?: string;
+    /** The get answer carries no config object. */
+    noConfig?: boolean;
+  }[];
+  /** Every `wrangler vectorize` call fails with this stderr (a token without Vectorize permission). */
+  vectorizeFails?: string;
+  /** create-metadata-index answers 'already exists' and changes nothing. */
+  metaAlreadyExists?: boolean;
   /** Access organization: 403s for the wrangler token, or none at all. */
   org?: "forbidden" | "none" | "404";
   policies?: Obj[];
@@ -100,10 +114,6 @@ type World = {
   /** Called with each MCP method the app host sees. */
   onMcp?: (method: string) => void;
   /** Any statement matching this fails (earlier statements keep their effects). */
-  uploadProtocol?: string;
-  onRollback?: () => Promise<void>;
-  beforeRollbackClaim?: () => Promise<void>;
-  loseActivationReply?: boolean;
   failOn?: RegExp;
   /** The first d1 command answers with one result fewer than statements. */
   shortResult?: boolean;
@@ -140,7 +150,6 @@ type World = {
   subscriptions?: Obj[];
   /** The deployed Worker's settings omit the send_email binding. */
   dropSendEmail?: boolean;
-  dropDirectorySync?: boolean;
   /** GET worker settings answers 403 (a token without Workers Scripts Read). */
   settingsForbidden?: boolean;
   /** GET worker settings answers 500. */
@@ -174,7 +183,12 @@ type World = {
   /** The live deployment splits traffic 50/50 across two versions. */
   splitDeployment?: boolean;
   /** Extra bindings on the live Worker's settings (send_email, browser, secret_text with a text canary). */
-  workerBindings?: { type: string; name: string; text?: string }[];
+  workerBindings?: {
+    type: string;
+    name: string;
+    text?: string;
+    index_name?: string;
+  }[];
   /** GET deployments answers 403 (a token without Workers Scripts Read). */
   deploymentsForbidden?: boolean;
   /** GET deployments answers 500. */
@@ -253,6 +267,15 @@ export function world(w: World = {}) {
     kv: [],
     ...w,
   };
+  const vec = (w.vectorize ?? []).map((v) => ({
+    name: v.name,
+    meta: { ...v.meta },
+    dimensions: v.dimensions ?? 256,
+    metric: v.metric ?? "cosine",
+    noConfig: v.noConfig ?? false,
+  }));
+  /** Every vectorize create, in order (not in `creates`, which counts the required resources). */
+  const vectorizeOps: string[] = [];
   const dns: Dns[] = [...(w.dns ?? [])];
   let subscriptions = w.subscriptions;
   const policies: Obj[] = [...(w.policies ?? [])];
@@ -305,8 +328,6 @@ export function world(w: World = {}) {
     !st.includes(" AND EXISTS (") ||
     db.users.some((u) => u.email === me && u.role === "owner" && isActive(u));
   /** Runs each statement in order (a failure keeps earlier effects, as D1 does without a transaction). */
-  let uploadProtocol = w.uploadProtocol ?? "1";
-  let uploadEpoch = "idle:initial";
   const d1 = (sql: string) => {
     sqls.push(sql);
     const out: {
@@ -328,47 +349,6 @@ export function world(w: World = {}) {
       if (w.d1Fails && st.includes("INSERT INTO tokens"))
         throw new Error("D1 down");
       if (w.failOn?.test(st)) throw new Error("D1 statement failed");
-      if (st.includes("AS protocol") && st.includes("'upload_protocol'")) {
-        results = [{ protocol: uploadProtocol, epoch: uploadEpoch }];
-        out.push({ results, success: true, meta: { changes: 0 } });
-        continue;
-      }
-      const claim = st.match(
-        /SELECT 'upload_rollback_epoch', '(busy:[0-9a-f-]+)'/,
-      );
-      const release = st.match(
-        /SET value = '(idle:[0-9a-f-]+)' WHERE key = 'upload_rollback_epoch' AND value = '(busy:[0-9a-f-]+)'/,
-      );
-      const activate = st.match(
-        /coalesce\(\(SELECT value FROM settings WHERE key = 'upload_rollback_epoch'\), 'idle:initial'\) = '([^']+)'/,
-      );
-      if (claim || release || activate) {
-        if (
-          claim &&
-          uploadProtocol === "1" &&
-          uploadEpoch.startsWith("idle:")
-        ) {
-          uploadEpoch = claim[1];
-          results = [{ value: uploadEpoch }];
-        } else if (
-          release &&
-          uploadProtocol === "1" &&
-          uploadEpoch === release[2]
-        ) {
-          uploadEpoch = release[1];
-          results = [{ value: uploadEpoch }];
-        } else if (
-          activate &&
-          uploadProtocol === "1" &&
-          uploadEpoch === activate[1]
-        ) {
-          uploadProtocol = "2";
-          if (w.loseActivationReply) throw new Error("activation reply lost");
-          results = [{ value: uploadProtocol }];
-        }
-        out.push({ results, success: true, meta: { changes: results.length } });
-        continue;
-      }
       if (is(/^SELECT id FROM tokens WHERE id = '([^']*)'/)) {
         const id = m[1];
         results = db.tokens.filter((t) => t.id === id && !t.revoked_at);
@@ -571,7 +551,74 @@ export function world(w: World = {}) {
         /^rollback (\S+) --name [\w-]+ --message oa:setup --rollback -y$/,
       );
       const mig = a.match(/^d1 migrations apply ([\w-]+) --remote$/);
-      if (a.startsWith("secret list ")) {
+      if (a.startsWith("vectorize ")) {
+        if (w.vectorizeFails)
+          return { code: 1, stdout: "", stderr: w.vectorizeFails };
+        const vc = a.match(
+          /^vectorize create ([\w-]+) --dimensions=(\d+) --metric=(\w+)$/,
+        );
+        const vm = a.match(
+          /^vectorize create-metadata-index ([\w-]+) --property-name=(\w+) --type=(\w+)$/,
+        );
+        const vl = a.match(/^vectorize list-metadata-index ([\w-]+) --json$/);
+        const vg = a.match(/^vectorize get ([\w-]+) --json$/);
+        if (vg) {
+          const idx = vec.find((v) => v.name === vg[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          // Real wrangler 4.151.1 (cli.js src/vectorize/get.ts:358709): --json prints the index object.
+          stdout = JSON.stringify(
+            {
+              name: idx.name,
+              ...(idx.noConfig
+                ? {}
+                : {
+                    config: { dimensions: idx.dimensions, metric: idx.metric },
+                  }),
+            },
+            null,
+            2,
+          );
+        } else if (a === "vectorize list --json")
+          // Real wrangler 4.151.1 (cli.js src/vectorize/list.ts): --json has no banner and prints a bare array.
+          stdout = JSON.stringify(
+            vec.map((v) => ({ name: v.name })),
+            null,
+            2,
+          );
+        else if (vc) {
+          vectorizeOps.push(a);
+          vec.push({
+            name: vc[1] as string,
+            meta: {},
+            noConfig: false,
+            dimensions: Number(vc[2]),
+            metric: vc[3] as string,
+          });
+        } else if (vm && w.metaAlreadyExists) {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: "vectorize.metadata_index.already_exists: already exists",
+          };
+        } else if (vm) {
+          vectorizeOps.push(a);
+          const idx = vec.find((v) => v.name === vm[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          idx.meta[vm[2] as string] = vm[3] as string;
+        } else if (vl) {
+          const idx = vec.find((v) => v.name === vl[1]);
+          if (!idx) return { code: 1, stdout: "", stderr: "no such index" };
+          // Real wrangler: --json prints [{ propertyName, indexType }] with no banner.
+          stdout = JSON.stringify(
+            Object.entries(idx.meta).map(([k, t]) => ({
+              propertyName: k,
+              indexType: t,
+            })),
+            null,
+            2,
+          );
+        } else return { code: 1, stdout: "", stderr: `unknown: ${a}` };
+      } else if (a.startsWith("secret list ")) {
         if (!secrets)
           return { code: 1, stdout: "", stderr: 'Worker "x" not found.' };
         stdout = `wrangler 4.151.1 [x]\n${JSON.stringify(secrets.filter((n) => !w.hideSecrets?.includes(n)).map((name) => ({ name })))}`;
@@ -590,15 +637,12 @@ export function world(w: World = {}) {
         secrets = secrets?.filter((n) => n !== del[1]);
       } else if (exe) {
         try {
-          if (exe[2].includes("SELECT 'upload_rollback_epoch', 'busy:"))
-            await w.beforeRollbackClaim?.();
           stdout = `wrangler 4.151.1 (update available [4.152])\n${JSON.stringify(d1(exe[2]))}`;
         } catch (e) {
           return { code: 1, stdout: "", stderr: (e as Error).message };
         }
       } else if (mig) ops.push(`migrate ${mig[1]}`);
       else if (rollback) {
-        await w.onRollback?.();
         if (w.rollbackFails)
           return { code: 1, stdout: "", stderr: w.rollbackFails };
         ops.push(`rollback ${rollback[1]}`);
@@ -990,15 +1034,6 @@ export function world(w: World = {}) {
           ...(w.dropSendEmail ? [] : (full?.send_email ?? [])).map(
             (b: { name: string }) => ({ type: "send_email", name: b.name }),
           ),
-          ...(full?.durable_objects?.bindings ?? [])
-            .filter(
-              (b: { name: string }) =>
-                !w.dropDirectorySync || b.name !== "DIRECTORY_SYNC",
-            )
-            .map((b: { name: string }) => ({
-              type: "durable_object_namespace",
-              name: b.name,
-            })),
           ...(full?.browser
             ? [{ type: "browser", name: full.browser.binding }]
             : []),
@@ -1038,6 +1073,8 @@ export function world(w: World = {}) {
     deployed: () => deployedConfig,
     auths,
     creates,
+    vectorizeOps,
+    vectorize: vec,
     zoneQueries,
     dns,
     setSubscriptions: (x: Obj[] | undefined) => {

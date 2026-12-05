@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { main } from "../scripts/authz-probe.ts";
 import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
 import {
   CONTENT_POLICY,
   ROUTE_POLICY,
@@ -24,7 +25,7 @@ import { DIRECTORY_DISCONNECT_CRON, scheduled } from "../src/cron.js";
 import { type AppEnv, readOnlyCap } from "../src/http/middleware.js";
 import worker from "../src/index.js";
 import manifest from "../src/mcp/tool-manifest.json";
-import { busOn } from "../src/services/bus.js";
+import { busOn, lookupBounds } from "../src/services/bus.js";
 import {
   DOC_GATED_TOOLS,
   DOC_SWITCH,
@@ -39,6 +40,7 @@ import {
   type CallerName,
   expected,
   FOREIGN_CALLERS,
+  GUEST_CAPPED_WRITES,
   orgExpected,
   spaceExpected,
   TRAITS,
@@ -74,7 +76,9 @@ import {
   uncovered,
   unlisted,
 } from "./authz/surfaces.ts";
-import { fetchAndWait } from "./helpers.js";
+import { machine } from "./bus/helpers.js";
+import { fetchAndWait, login } from "./helpers.js";
+import { oauthToken } from "./mcp-helpers.js";
 
 let w: World;
 let target: OrgTarget;
@@ -180,33 +184,36 @@ describe("coverage (derived from the router and the registries)", () => {
         .sort(),
     );
   });
-  it("CAPPED_WRITES is readOnlyCap's own list (a capped caller's open writes)", async () => {
-    const member = await getUser(
-      env as never,
-      w.users.restrictedContractor as string,
-    );
-    if (!member) throw new Error("no restricted member");
-    const app = new Hono<AppEnv>();
-    app.use(async (c, next) => {
-      c.set("user", member);
-      await next();
-    });
-    app.use(readOnlyCap());
-    app.all("*", (c) => c.text("open"));
-    const open: string[] = [];
-    for (const k of Object.keys(ROUTE_POLICY)) {
-      const [m = "", path = ""] = k.split(" ");
-      if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
-        continue;
-      const r = await app.request(
-        path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
-        { method: m },
-        env,
-      );
-      if ((await r.text()) === "open") open.push(k);
-    }
-    expect(open.sort()).toEqual([...CAPPED_WRITES].sort());
-  });
+  it.each([
+    ["restrictedContractor", CAPPED_WRITES],
+    ["guestShared", GUEST_CAPPED_WRITES],
+  ] as const)(
+    "CAPPED_WRITES matches readOnlyCap for %s",
+    async (who, writes) => {
+      const member = await getUser(env as never, w.users[who] as string);
+      if (!member) throw new Error("missing matrix caller");
+      const app = new Hono<AppEnv>();
+      app.use(async (c, next) => {
+        c.set("user", member);
+        await next();
+      });
+      app.use(readOnlyCap());
+      app.all("*", (c) => c.text("open"));
+      const open: string[] = [];
+      for (const k of Object.keys(ROUTE_POLICY)) {
+        const [m = "", path = ""] = k.split(" ");
+        if (["GET", "HEAD", "ALL"].includes(m) || !path.startsWith("/api/v1/"))
+          continue;
+        const r = await app.request(
+          path.replace(/:[A-Za-z]+/g, "AAAAAAAAAAAAAAAA").replace("*", "x"),
+          { method: m },
+          env,
+        );
+        if ((await r.text()) === "open") open.push(k);
+      }
+      expect(open.sort()).toEqual([...writes].sort());
+    },
+  );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
     // offWhen (feature-off 404s, T19) is not an access rule.
     for (const s of ORG_SURFACES) {
@@ -652,6 +659,53 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
   });
 });
 
+describe("ownership changes require a browser session", () => {
+  it.each(["PAT", "agent machine", "MCP OAuth"] as const)(
+    "%s cannot promote, demote or leave",
+    async (kind) => {
+      const email = `owner-${kind.split(" ")[0].toLowerCase()}@owner.test`;
+      const actor = await login(email, "owner");
+      const second = await login(`second-${email}`, "owner");
+      const target = await login(`member-${email}`, "member");
+      const token =
+        kind === "PAT"
+          ? (await createPat(E, actor.userId, "ownership matrix")).token
+          : kind === "agent machine"
+            ? (await machine("ownership matrix", actor.userId)).token
+            : (await oauthToken(email, "Ownership Matrix", actor)).accessToken;
+      for (const [method, id, role] of [
+        ["PATCH", target.userId, "owner"],
+        ["PATCH", second.userId, "member"],
+        ["DELETE", actor.userId, undefined],
+      ] as const) {
+        const result = await fetchAndWait(
+          createApp(),
+          new Request(`${BASE}${R.member(id)}`, {
+            method,
+            headers: {
+              authorization: `Bearer ${token}`,
+              "x-oa-request": "1",
+              "content-type": "application/json",
+            },
+            body: role ? JSON.stringify({ role }) : undefined,
+          }),
+          E,
+        );
+        expect(
+          [401, 403, 404],
+          `${kind} ${method} ${role ?? "leave"}`,
+        ).toContain(result.status);
+      }
+      for (const [user, role] of [
+        [actor, "owner"],
+        [second, "owner"],
+        [target, "member"],
+      ] as const)
+        expect((await getUser(E, user.userId))?.role).toBe(role);
+    },
+  );
+});
+
 describe("directory disconnect: cookie sessions only, plus the platform system job", () => {
   it("no bearer token disconnects, the org owner's PAT included", async () => {
     const got: Record<string, number> = {};
@@ -871,6 +925,16 @@ async function probeCell(name: string) {
 const PING_CELL = "GET /api/v1/bus/ping";
 
 describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
+  // The role proposal probe makes a real link-verdict RPC. Await its answer
+  // under concurrent load so the matrix measures access, not hub latency.
+  const verdictBound = lookupBounds.verdict;
+  beforeAll(() => {
+    lookupBounds.verdict = null;
+  });
+  afterAll(() => {
+    lookupBounds.verdict = verdictBound;
+  });
+
   const names = [
     ...SURFACES.filter((s) => !s.mutates && !notOffered(s)).map((s) => s.name),
     // realOnly: no refusal mode holds in this world (the instance routes
@@ -1110,6 +1174,7 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   const SIGNED = [
     "PUT /api/v1/uploads/:uploadId",
     "PUT /api/v1/artifacts/:id/pictures/:pictureId",
+    "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   ];
   const routes = Object.keys(ROUTE_POLICY).filter(
     (k) => WRITE.test(k) && !SIGNED.includes(k),

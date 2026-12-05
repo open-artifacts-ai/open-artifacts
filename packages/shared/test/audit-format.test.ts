@@ -456,6 +456,25 @@ describe("CSV export formatting and formula safety", () => {
         }),
       ),
     ).toBe("Renamed the workspace to Acme");
+    // #2580: the domain join's seat limit, first set and changed.
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "settings.change",
+          detail: { changes: { seatLimit: { from: null, to: 25 } } },
+        }),
+      ),
+    ).toBe("Set the seat limit for people who join by themselves to 25");
+    expect(
+      formatAuditSentence(
+        baseEvent({
+          action: "settings.change",
+          detail: { changes: { seatLimit: { from: 20, to: 25 } } },
+        }),
+      ),
+    ).toBe(
+      "Changed the seat limit for people who join by themselves from 20 to 25",
+    );
     expect(
       formatAuditSentence(
         baseEvent({

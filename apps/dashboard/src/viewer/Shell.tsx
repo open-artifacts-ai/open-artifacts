@@ -3,6 +3,7 @@ import {
   type Capabilities,
   isExpiredMessage,
   type Me,
+  onPrintShortcut,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -59,6 +60,10 @@ import {
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  emptyChatDraft,
+  type Held,
+  type HeldChatDraft,
+  type PanelView,
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
@@ -199,6 +204,8 @@ function Viewer({
   org = "",
   chromeless,
   colState,
+  viewState,
+  chatTextState,
   slot,
   newer = false,
   gone = null,
@@ -216,6 +223,9 @@ function Viewer({
   chromeless: boolean;
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
+  /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
+  viewState: Held<PanelView>;
+  chatTextState: HeldChatDraft;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
@@ -322,7 +332,10 @@ function Viewer({
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
+    viewerId: meId ?? null,
     outsider: authed && role === "guest",
+    viewState,
+    chatTextState,
   });
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
@@ -350,7 +363,8 @@ function Viewer({
         ),
   );
   const commentsOn =
-    cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
+    cmt.chatEnabled ||
+    (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
   // The panel's Comments tab: offered only where comments are on and the list
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
@@ -365,7 +379,7 @@ function Viewer({
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
   // a thread's highlight opens it (each calls openSurface). A list that fails
   // to load opens it too, so the failure and its Retry are seen.
-  const columnShown = colOpen ?? cmt.error != null;
+  const columnShown = colOpen ?? (cmt.enabled && cmt.error != null);
   // Where the list is on screen its Pin button is the cue; otherwise (a closed
   // column, another panel tab, a phone with no sheet) the bar is, so pin mode
   // never runs unannounced. Hidden under the sheet too: it would overlap it.
@@ -510,6 +524,21 @@ function Viewer({
   const isDoc =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
+  const print = useCallback(() => {
+    if (!isDoc) return bridge.current?.print();
+    const root = rootRef.current;
+    if (!root || root.hasAttribute("data-print-doc")) return;
+    root.setAttribute("data-print-doc", "");
+    window.addEventListener(
+      "afterprint",
+      () => root.removeAttribute("data-print-doc"),
+      { once: true },
+    );
+    window.print();
+  }, [isDoc]);
+  useEffect(() => {
+    if (shown && gone === null) return onPrintShortcut(print);
+  }, [shown, gone, print]);
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
   const renameDoc = usePatchArtifact(artifact.id);
   // The room broadcasts saved and restored versions: refresh the version
@@ -904,6 +933,7 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
+    chatOnly: !cmt.enabled,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -912,8 +942,8 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // #2486: between phones and wide windows the open list has its own pill.
-          inPanel: surface === "panel" && panelOpen && tab === "comments",
+          // The visible comments list carries the ask count.
+          inPanel: listShown && cmt.view !== "decisions",
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
@@ -925,6 +955,11 @@ function Viewer({
   return (
     <CommentsProvider value={cmt}>
       <div ref={rootRef} className="oa-viewer">
+        <p className="oa-print-hint">
+          {chromeless || !authed
+            ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
+            : "To print the entire artifact, open More actions (•••) and choose Print / Save as PDF."}
+        </p>
         {!chromeless && (
           <>
             {role === "guest" && authed ? (
@@ -936,6 +971,7 @@ function Viewer({
               <Crumbs title={artifact.title} />
             )}
             <TitleBar
+              onPrint={print}
               meId={meId ?? null}
               org={org}
               outsider={authed && role === "guest"}
@@ -1218,6 +1254,10 @@ function ArtifactShell({
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
+  // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
+  // unsent words; without this a new version reopened on Comments.
+  const viewState = useState<PanelView>("comments");
+  const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -1347,6 +1387,8 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              viewState={viewState}
+              chatTextState={chatTextState}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}

@@ -5,6 +5,7 @@
 import { env } from "cloudflare:workers";
 import { R, ShareResultSchema, ShareSchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createApp } from "../src/app.js";
 import { authConfig } from "../src/auth/config.js";
 import type { Env } from "../src/env.js";
@@ -91,11 +92,22 @@ describe("share recipient reach (review item 37)", () => {
       expect(part).not.toContain("one-time code");
   });
 
+  /** ShareRecipientSchema as v0.312.2 shipped it (before the status field). */
+  const PRE_3633_RECIPIENT = z.object({
+    canSignIn: z.literal(false),
+    reason: z.enum([
+      "needs_invite",
+      "outside_domains",
+      "no_sign_in_method",
+      "workspace_only",
+    ]),
+  });
+
   // #3620: a removed member can't log in, and nothing an invite would do
   // changes that (an invite restores them, deliberately). The share used to
   // answer ways [] and no recipient, so the panel promised a one-time code to
   // someone whose code request is refused as ineligible.
-  it("a removed member: no ways in, recipient says no login method fits, no email", async () => {
+  it("a removed member: no ways in, recipient says removed, no email", async () => {
     const { share, sent } = await setup(direct, HOSTED);
     const email = uniq("gone", "a.com");
     await login(email, "member");
@@ -110,13 +122,17 @@ describe("share recipient reach (review item 37)", () => {
     expect(s.recipient).toEqual({
       canSignIn: false,
       reason: "no_sign_in_method",
+      status: "removed",
     });
+    // An open tab's older dashboard parses recipient with the pre-#3633 enum
+    // and no status field: the new answer must still pass it.
+    expect(PRE_3633_RECIPIENT.safeParse(s.recipient).success).toBe(true);
     // A user row, so the share email never goes (and would promise a login).
     expect(s.emailed).toBe(false);
     expect(sent.find((x) => x.to === email)).toBeUndefined();
   });
 
-  it("a suspended member: same warning", async () => {
+  it("a suspended member: recipient says suspended", async () => {
     const { share } = await setup(direct, HOSTED);
     const email = uniq("susp", "a.com");
     await login(email, "member");
@@ -130,7 +146,9 @@ describe("share recipient reach (review item 37)", () => {
     expect(s.recipient).toEqual({
       canSignIn: false,
       reason: "no_sign_in_method",
+      status: "suspended",
     });
+    expect(PRE_3633_RECIPIENT.safeParse(s.recipient).success).toBe(true);
   });
 
   it("hosted, in-domain member: no flag", async () => {
@@ -386,6 +404,7 @@ describe("guest on a share row, and the email, from one rule", () => {
     expect(await row()).toMatchObject({ role: "editor", guest: true });
     const signedIn = await admit(e, authConfig(e), {
       provider: "google",
+      emailVerified: true,
       subject: uniq("sub", IN),
       email,
       name: null,

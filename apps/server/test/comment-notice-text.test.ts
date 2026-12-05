@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CommentTextKind,
   commentNoticeText,
+  THREAD_ONLY,
 } from "../src/services/comment-agents.js";
 
 const IDS = {
@@ -81,4 +82,29 @@ describe("comment notice fixed text (#3164, #3225)", () => {
     );
     expect(untyped).not.toContain("Reply: add_comment");
   });
+});
+
+describe("#3649: thread-only line on every comment and pick notice", () => {
+  const cases: [string, Parameters<typeof commentNoticeText>][] = [
+    ["mention, ids, typed", ["mention", 3, URL, IDS, true, undefined, "hi"]],
+    ["mention, ids, untyped", ["mention", 3, URL, IDS, false]],
+    ["mention, no ids", ["mention", 3, URL, undefined, true, undefined, "hi"]],
+    [
+      "mention, bad ids",
+      ["mention", 3, URL, { threadId: "x", commentId: "y" }, false],
+    ],
+    ["pick, ids", ["answered", 3, URL, IDS, true, "go"]],
+    ["pick, no ids", ["answered", 3, URL, undefined, true, "go"]],
+    ["pick, no ids, no words", ["answered", 3, URL, undefined, true]],
+    ["others' answer, no ids", ["answered", 3, URL, undefined, false]],
+  ];
+  for (const [name, args] of cases)
+    it(`${name}: once, right before the tier tail`, () => {
+      const lines = commentNoticeText(...args).split("\n");
+      expect(lines.filter((l) => l === THREAD_ONLY)).toHaveLength(1);
+      // A pick with the person's words ends with their words, then the tail.
+      const withWords =
+        args[0] === "answered" && args[4] && args[5] !== undefined;
+      expect(lines.at(withWords ? -3 : -2)).toBe(THREAD_ONLY);
+    });
 });

@@ -1,4 +1,5 @@
 import type { BusLink, BusRole, BusRoleProposal } from "../bus-notices.js";
+import { DEFAULT_RUNTIME_FLAGS } from "../flags.js";
 import type {
   ArtifactSummary,
   BusAgent,
@@ -193,6 +194,7 @@ export const fixtures: {
     suggestedName: null,
     needsDisplayName: false,
     nameHiddenAs: null,
+    flags: DEFAULT_RUNTIME_FLAGS,
   },
   artifacts: [
     art(ID.landing, "Landing page", "html", {
@@ -225,6 +227,7 @@ export const fixtures: {
     art(ID.guide, "Onboarding guide", "markdown", {
       owner: bob,
       access: "viewer",
+      shareRole: "viewer",
       visibility: "team",
     }),
   ],
@@ -469,6 +472,8 @@ export const fixtures: {
       agentId: "BaA1nPqRsTu4vWxY",
       holderName: "oa-manager",
       vacant: false,
+      lastHolderName: null,
+      freedAt: null,
       setAt: "2026-01-02T10:00:00.000Z",
     },
     {
@@ -478,6 +483,8 @@ export const fixtures: {
       agentId: null,
       holderName: null,
       vacant: true,
+      lastHolderName: "oa-review",
+      freedAt: "2025-12-30T10:00:00.000Z",
       setAt: "2026-01-01T10:00:00.000Z",
     },
   ],
@@ -500,6 +507,7 @@ export const fixtures: {
       agentName: "oa-design",
       priorAgentId: "BaA1nPqRsTu4vWxY",
       priorHolderName: "oa-manager",
+      freedRole: null,
       status: "pending",
       reason: null,
       createdAt: "2026-01-03T09:56:00.000Z",

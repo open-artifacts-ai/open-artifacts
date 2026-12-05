@@ -43,7 +43,6 @@ let g: FakeDirectory;
 let owner: { cookie: string; userId: string };
 let admin: { sub: string };
 beforeEach(async () => {
-  await env.DB.prepare("delete from settings where key='cron_daily_ran'").run();
   await resetDirectory();
   await registerInstall();
   g = fakeDirectory();

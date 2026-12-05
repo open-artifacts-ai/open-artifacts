@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_RUNTIME_FLAGS, RuntimeFlagsSchema } from "./flags.js";
 import { FORMATS, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
 import {
@@ -205,12 +206,29 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     comments: CommentsSettingSchema.optional(),
     /**
+     * #3828: the page's own chat switch (owner only, like comments). Absent: a
+     * new page follows its comments setting; turning comments off keeps chat as
+     * it was. true gives the page a chat with its agent even with comments off.
+     */
+    chat: z
+      .boolean()
+      .optional()
+      .describe(
+        "Chat with the page's agent on or off, separate from comments. If never set, chat is on while comments are on, and turning comments off leaves chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
+      ),
+    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403
      * space_forbidden; so is any create by a capped caller.
      */
     spaceId: z.string().optional(),
+    /**
+     * #1499: the folder to create the artifact in (it fixes the space; a
+     * `spaceId` naming another space is 400 folder_space_mismatch). Create
+     * only: with the id of an existing artifact it is 400 use_move.
+     */
+    folderId: z.string().optional(),
     /**
      * #1216: publish only if this is still the artifact's current version, else
      * 409 version_conflict (the message gives the current version). Needs `id`.
@@ -434,6 +452,12 @@ export const ArtifactSummarySchema = z.object({
   comments: z.boolean().optional(),
   /** #2080: who may post when comments are on. Absent: older server, read as "everyone". */
   commenters: CommentersSchema.optional(),
+  /**
+   * #3624: whether this page has a chat with its agent, as it stands now: the
+   * page's own setting when it has one, else its comments setting. Absent:
+   * an older server, so the shell shows no chat.
+   */
+  chat: z.boolean().optional(),
   /** #1535: open asks addressed to the caller. Absent reads as 0. */
   asksForYou: z.number().int().min(0).optional(),
   /** #2512: open asks on this page waiting on the caller (their own agent, blocked now): how many and the oldest wait (ISO). Absent when none. */
@@ -529,6 +553,24 @@ export const AudienceFilterSchema = z.enum([
 ]);
 export type AudienceFilter = z.infer<typeof AudienceFilterSchema>;
 
+export const MAX_FILTER_OWNERS = 16;
+/** Stable IDs in a URL filter. Each owner ID is 16 characters. */
+export const OwnerIdsSchema = z
+  .string()
+  .max(MAX_FILTER_OWNERS * 17 - 1)
+  .refine(
+    (value) => value.split(",").every(isId),
+    "Expected comma-separated owner IDs",
+  );
+export const OwnerCandidatesSchema = z.object({
+  items: z.array(
+    z.object({ id: IdSchema, name: z.string(), handle: z.string().nullable() }),
+  ),
+});
+export const OwnerCandidateQuerySchema = z.strictObject({
+  q: z.string().trim().max(40).optional(),
+  owners: OwnerIdsSchema.optional(),
+});
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -546,12 +588,20 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
         .default("all"),
       /** Narrows any scope to one space. With scope "mine", only the caller's personal space (else 400, path spaceId). */
       spaceId: z.string().optional(),
+      /**
+       * #1499: list one folder's direct children, folders then pages. The
+       * folder level decides access (404 for a folder the caller cannot open).
+       */
+      folderId: z.string().optional(),
       format: format.optional(),
       visibility: VisibilitySchema.optional(),
       /** #3292 S4: "Who can see" audience filter chip. */
       audience: AudienceFilterSchema.optional(),
       /** An owner's email, or the literal "me" for the caller. */
       owner: z.string().optional(),
+      owners: OwnerIdsSchema.optional(),
+      updatedBefore: z.string().optional(),
+      madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
       agent: z.string().optional(),
       q: z.string().optional(),
       updatedSince: z.string().optional(),
@@ -635,6 +685,105 @@ export const ShareSchema = z.object({
 export type Share = z.infer<typeof ShareSchema>;
 
 /**
+ * #1499: one grant a page inherits from a live folder above it: one entry per
+ * (address, source folder) row, never merged with a direct share or another
+ * folder's row. Read-only: the share panel's role selector and Remove act on
+ * direct rows (GET R.shares) only. `from` names the source folder only when
+ * the viewer can open that folder (rule 10); otherwise it is absent and the
+ * panel says "Inherited access" and nothing about where it comes from.
+ */
+export const InheritedShareSchema = z.object({
+  email: z.string().email(),
+  role: ShareRoleSchema,
+  createdAt: z.string(),
+  from: z.object({ id: z.string(), name: z.string() }).optional(),
+});
+export type InheritedShare = z.infer<typeof InheritedShareSchema>;
+
+/**
+ * #1499: one folder as an API response carries it. `kind` is "sealed" only
+ * for the Memory folders the server makes (never an input). `deletedAt` is
+ * set for a folder in the trash.
+ */
+export const FolderSchema = z.object({
+  id: z.string(),
+  /** Absent for a caller who reaches the folder only through a share row (rule 10: the space stays private). */
+  spaceId: z.string().optional(),
+  /** Null at the top of a space, and for the highest folder a row-only caller can open. */
+  parentId: z.string().nullable(),
+  name: z.string(),
+  kind: z.enum(["normal", "sealed"]),
+  depth: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable(),
+});
+export type Folder = z.infer<typeof FolderSchema>;
+
+/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
+export const FolderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+});
+export type FolderSummary = z.infer<typeof FolderSummarySchema>;
+
+/** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
+export const FolderDetailSchema = FolderSchema.extend({
+  /** The caller's level on the folder (rule 9). */
+  access: z.enum(["viewer", "editor", "manager", "owner"]),
+  /** From the highest folder the caller can open, down to this one. */
+  breadcrumb: z.array(FolderSummarySchema),
+});
+export type FolderDetail = z.infer<typeof FolderDetailSchema>;
+
+/** POST R.folders: make a folder in My Artifacts or a shared space. */
+export const MakeFolderInputSchema = z.strictObject({
+  name: z.string(),
+  /** The folder it goes in; omit for the top of the space. */
+  parentId: z.string().optional(),
+  /** The space for a top-level folder; defaults to the caller's own My Artifacts. */
+  spaceId: z.string().optional(),
+});
+export type MakeFolderInput = z.infer<typeof MakeFolderInputSchema>;
+
+/** PATCH R.folder(id). */
+export const RenameFolderInputSchema = z.strictObject({ name: z.string() });
+export type RenameFolderInput = z.infer<typeof RenameFolderInputSchema>;
+
+/** GET R.folderChildren(id) and GET R.folders query. */
+export const FolderChildrenQuerySchema = z.strictObject({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type FolderChildrenQuery = z.infer<typeof FolderChildrenQuerySchema>;
+
+/** GET R.folders query: the top-level folders of a space. */
+export const TopFoldersQuerySchema = FolderChildrenQuerySchema.extend({
+  spaceId: z.string().optional(),
+});
+export type TopFoldersQuery = z.infer<typeof TopFoldersQuerySchema>;
+
+/**
+ * A folder's direct children, folders first and then pages, `limit` entries
+ * a page (folders count toward it). Pass `nextCursor` back for the rest.
+ */
+export const FolderChildrenSchema = z.object({
+  folders: z.array(FolderSchema),
+  items: z.array(ArtifactSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+export type FolderChildren = z.infer<typeof FolderChildrenSchema>;
+
+/** GET R.shares?inherited=1: every inherited path, a page of them at a time. */
+export const InheritedSharesSchema = z.object({
+  inherited: z.array(InheritedShareSchema),
+  /** Pass as ?cursor= for the next page; null on the last. */
+  nextCursor: z.string().nullable(),
+});
+export type InheritedShares = z.infer<typeof InheritedSharesSchema>;
+
+/**
  * One way an address can log in here (#2520).
  * - google: Google works now (Gmail, or an address in the login domains);
  * - google_workspace: works if the address is a Google Workspace account on
@@ -668,7 +817,10 @@ export type InviteReach = z.infer<typeof InviteReachSchema>;
  * sign-in is offered (see InviteUnreachableReasonSchema); workspace_only:
  * only a Google Workspace account at that address can sign in (#2590);
  * no_sign_in_method: nothing offered admits them, including a removed or
- * suspended person (#3620), whose row a code sign-in refuses.
+ * suspended person (#3620), whose row a sign-in refuses. For those, `status`
+ * says which, so the panel can say an admin restores them (Settings,
+ * Members). A separate optional field, not new `reason` values: an open
+ * tab's older dashboard parses this enum, and must keep accepting it.
  */
 export const ShareRecipientSchema = z.object({
   canSignIn: z.literal(false),
@@ -678,6 +830,8 @@ export const ShareRecipientSchema = z.object({
     "no_sign_in_method",
     "workspace_only",
   ]),
+  /** With no_sign_in_method: the address is a removed or suspended person. */
+  status: z.enum(["removed", "suspended"]).optional(),
 });
 export type ShareRecipient = z.infer<typeof ShareRecipientSchema>;
 
@@ -735,6 +889,13 @@ export const ArtifactPatchSchema = z
     allowAnonymousWrites: z.boolean(),
     /** #682, #2080: owner and managers; a boolean, or "everyone" | "signed-in" | "off". */
     comments: CommentsSettingSchema,
+    /**
+     * #3624: the page's own chat switch (owner and managers). Absent leaves it
+     * as it is; a page that never sets it follows its comments setting.
+     */
+    chat: z.boolean(),
+    /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
+    chatAgent: z.string().min(1).max(256).nullable(),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
@@ -745,6 +906,8 @@ export const CopyArtifactInputSchema = z.strictObject({
   title: z.string().trim().min(1).max(200).optional(),
   /** Target space id; defaults to the caller's personal space. */
   spaceId: z.string().optional(),
+  /** #1499: the folder to put the copy in (it fixes the space). */
+  folderId: z.string().optional(),
   /** Source version to copy as v1; defaults to the source's currentVersion. */
   version: z.number().int().min(1).optional(),
   /** Copy open and resolved comment threads (authors kept, fresh history). Default false. */
@@ -778,6 +941,8 @@ export const MemberSetupSchema = z.object({
 export type MemberSetup = z.infer<typeof MemberSetupSchema>;
 
 export const MemberSchema = z.object({
+  /** On the hosted billing contact in the Members list. */
+  billingContact: z.literal(true).optional(),
   id: z.string(),
   /** A stored value, never input: `removed+<id>@invalid` after a directory deletion or an erase (R.memberErase). */
   email: z.string(),
@@ -814,8 +979,8 @@ export type Member = z.infer<typeof MemberSchema>;
 
 /** The roles an invite may name (#2520: a guest invite too). */
 export const MemberRoleInputSchema = RoleSchema.exclude(["owner"]);
-/** The roles a role change may name: an invite's, but never guest. */
-export const MemberPatchRoleSchema = RoleSchema.exclude(["owner", "guest"]);
+/** Roles available for a member role change. Only an owner may grant ownership. */
+export const MemberPatchRoleSchema = RoleSchema.exclude(["guest"]);
 
 /**
  * MemberInviteResult.signIn: present only when the server can't tell whether
@@ -1035,6 +1200,8 @@ export const MeSchema = z.object({
       unreadUpdates: z.number().int().min(0),
     })
     .optional(),
+  /** #3947: evaluated runtime rollout flags. Booleans only: never raw rules, segments or SDK keys. */
+  flags: RuntimeFlagsSchema.default(DEFAULT_RUNTIME_FLAGS),
 });
 export type Me = z.infer<typeof MeSchema>;
 
@@ -1777,29 +1944,80 @@ export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
 
 /** GET R.search. spaceId narrows the hits to one space (as the list's). */
-export const SearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1).max(500),
+const searchInput = z.strictObject({
+  q: z.string().trim().max(500).default(""),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
-  /** Narrows the hits to the caller's own connection (as the list's). */
+  /** #1499: only pages anywhere under this folder (its whole subtree). */
+  folderId: z.string().optional(),
+  owner: z.string().optional(),
+  owners: OwnerIdsSchema.optional(),
+  format: FormatSchema.optional(),
+  scope: z
+    .enum(["mine", "shared", "team", "all", "space", "spaces"])
+    .optional(),
+  agent: z.string().optional(),
+  madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
+  updatedSince: z.string().optional(),
+  updatedBefore: z.string().optional(),
+  sort: z.enum(["best", "updated"]).optional(),
+  // Preserve the published schema order for connection-scoped searches.
   agentVia: AgentViaSchema.optional(),
 });
+export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
+  return !!(
+    q.q?.trim() ||
+    q.spaceId ||
+    q.folderId ||
+    q.owner ||
+    q.owners ||
+    q.agent ||
+    q.agentVia ||
+    q.madeByAgent ||
+    q.scope ||
+    q.updatedSince ||
+    q.updatedBefore ||
+    q.format ||
+    q.sort
+  );
+}
+export const SearchQuerySchema = searchInput.refine(
+  hasSearchCriteria,
+  "Enter keywords or choose a filter",
+);
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 
-/** MCP search_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
-export const McpSearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1).max(500),
-  cursor: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-  spaceId: z.string().optional(),
-  /** Narrows the hits to the caller's own connection (as the list's). */
-  agentVia: AgentViaSchema.optional(),
-});
+/** An omitted MCP limit selects the response byte budget. */
+export const McpSearchQuerySchema = searchInput
+  .extend({ limit: mcpListLimit })
+  .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
 export const IdInputSchema = z.strictObject({ id: IdSchema });
+
+/** #1499 MCP folder tools. */
+export const CreateFolderInputSchema = MakeFolderInputSchema;
+export const RenameFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  name: z.string(),
+});
+export const GetFolderInputSchema = z.strictObject({
+  id: IdSchema,
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+export const ListChatInputSchema = IdInputSchema.extend({
+  messageId: IdSchema.optional(),
+});
+export const PostChatInputSchema = IdInputSchema.extend({
+  text: z.string().optional(),
+  inReplyTo: IdSchema.optional(),
+  done: z.boolean().optional(),
+  data: z.json().optional(),
+});
 export type IdInput = z.infer<typeof IdInputSchema>;
 
 /**
@@ -2062,12 +2280,61 @@ export const LoginSettingsSchema = z.object({
   firstInviteSeen: z.boolean(),
   /** A change was accepted and is still being applied. */
   applying: z.boolean().optional(),
+  /**
+   * #2580: the most members the domain join fills; past it, new people at
+   * the domains need an invite. Null: none set yet (the server sets the
+   * default, members + SEAT_LIMIT_HEADROOM, when the join is next used).
+   */
+  seatLimit: z.number().int().positive().nullable(),
+  /** #2580: members billed now (owner, admins, members who have logged in). */
+  members: z.number().int().nonnegative(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
-/** PUT R.loginSettings body. */
+/** #2580: the largest seat limit an owner can set. */
+export const SEAT_LIMIT_MAX = 100_000;
+/** #2580: the default seat limit is the member count plus this. */
+export const SEAT_LIMIT_HEADROOM = 10;
+const SeatLimit = z.number().int().min(1).max(SEAT_LIMIT_MAX);
+
+/** PUT R.loginSettings body. `seatLimit` (#2580) is set with the join. */
 export const LoginSettingsPutSchema = z.strictObject({
   autoJoin: z.boolean(),
   domains: z.array(z.string().min(1).max(253)).max(20),
+  seatLimit: SeatLimit.optional(),
+});
+export const LoginProviderPutSchema = z.strictObject({
+  provider: z.enum(["microsoft", "github", "apple"]),
+  enabled: z.boolean(),
 });
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
+
+/** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
+export const LoginSeatLimitPutSchema = z.strictObject({
+  seatLimit: SeatLimit,
+});
+export type LoginSeatLimitPut = z.infer<typeof LoginSeatLimitPutSchema>;
+
+/** #3313: one custom-domain site, as GET /api/v1/sites lists it. */
+export const SiteSchema = z.strictObject({
+  host: z.string(),
+  artifactId: z.string(),
+  mode: z.enum(["single", "hub"]),
+  /** #3313: whether crawlers may index this site (default true). */
+  robotsIndex: z.boolean(),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int(),
+});
+export type Site = z.infer<typeof SiteSchema>;
+
+/**
+ * PUT R.site(host) (#3313): the artifact the host serves, and how. `single`
+ * serves one multi-file HTML artifact; `hub` serves a Site Hub artifact.
+ */
+export const SitePutSchema = z.strictObject({
+  artifactId: z.string(),
+  mode: z.enum(["single", "hub"]),
+  /** Absent keeps the site's current answer; a new site defaults to true. */
+  robotsIndex: z.boolean().optional(),
+});
+export type SitePut = z.infer<typeof SitePutSchema>;

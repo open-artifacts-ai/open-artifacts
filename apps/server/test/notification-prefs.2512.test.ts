@@ -78,12 +78,7 @@ describe("GET and PUT /me/notification-prefs", () => {
           .first<{ n: number }>()
       )?.n,
     ).toBe(0);
-    // An old row with Updates on still reads off.
-    await E.DB.prepare(
-      "update notification_prefs set updates_browser = 1 where user_id = ?",
-    )
-      .bind(a.userId)
-      .run();
+    // Updates still read off.
     expect(
       (
         (await (

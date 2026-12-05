@@ -63,6 +63,7 @@ import {
   BUS_REACH_MAX,
   BUS_ROLE_MAX,
   type BusAgent,
+  type BusClearedRole,
   type BusLink,
   type BusNotice,
   type BusRole,
@@ -108,8 +109,14 @@ import {
 } from "../services/push.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
-import { type AgentWithMachine, agentDto, validAgents } from "./dto.js";
+import { type AgentWithMachine, agentDto, iso, validAgents } from "./dto.js";
 import { PendingVersionLinks, type VersionTarget } from "./late-version.js";
+import {
+  type LinkReport,
+  type LinkVerdictArgs,
+  linkReport,
+  linkVerdict,
+} from "./link-creds.js";
 import {
   decideLinkProposal,
   expireLinkProposalsOfMachine,
@@ -160,19 +167,20 @@ import {
   type ProposeInput,
   type ProposeResult,
   propose,
-  refuseFreedRoleProposals,
   type ViewResult,
   viewProposal,
 } from "./role-proposals.js";
 import {
   type AgentNameRow,
-  claimNameRole,
+  clearedRolesAcknowledged,
   closeStaleProposalsForRole,
   deleteRole,
+  dismissClearedRole,
   foldAutoRoleInto,
   formerReservedSql,
   type HandOverResult,
   handOver,
+  listClearedRoles,
   listRoles,
   type MoveAudit,
   moveNotices,
@@ -185,11 +193,13 @@ import {
   type RoleMove,
   resolveRoleAnywhere,
   resolveRoleIn,
+  restoreClearedRole,
   roleFaces,
   roleForward,
   roleHasReach,
   roleIntervals,
   roleTakenSql,
+  setClearedRolesAcknowledged,
   settleMoveAudits,
 } from "./roles.js";
 import {
@@ -459,6 +469,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.codexCheck,
   BUS_CAPS.waitingPermission,
   BUS_CAPS.deliveryMeta,
+  BUS_CAPS.rosterNameChosen,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -2217,14 +2228,17 @@ function agentUp(
     kind: string;
     live: number;
     global: number;
+    releasedName: string | null;
+    lastJoinName: string | null;
   }>(
     sql,
-    "select id, namespace, name, kind, live, global from agents where machine_id = ? and native_ref = ? and org_id = ?",
+    "select id, namespace, name, kind, live, global, released_name as releasedName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     frame.agent_ref,
     OWNER_ORG_ID,
   );
   const id = existing?.id ?? newId();
+  const joinName = candidateName(frame.proposed_name);
   // #1295: a reopen of a closed agent with an unexpired `away` row keeps its
   // session boundary, so the mail pending to it flushes on this agent_up.
   const awayKept =
@@ -2264,6 +2278,20 @@ function agentUp(
         name_kind: undefined,
       }
     : frame;
+  if (
+    !moves &&
+    existing?.releasedName &&
+    candidateName(f.proposed_name).toLowerCase() === existing.releasedName
+  ) {
+    // A reconnect repeats the harness title that preceded the clear. An
+    // explicit rename still goes through the normal rename frame.
+    f = {
+      ...f,
+      proposed_name: existing.name,
+      name_chosen: undefined,
+      name_kind: undefined,
+    };
+  }
   if (moveKept)
     logEvent("move_kept", { machineId, reopen: existing?.live !== 1 });
   // #3389: lazy fold and lazy role-name sync on reconnect / re-announce (both
@@ -2326,18 +2354,19 @@ function agentUp(
         )?.s ?? null;
       const proposedLname = candidateName(f.proposed_name).toLowerCase();
       const existingLname = existing.name.toLowerCase();
-      const unsynced =
-        heldRole.autoName === 0 && existingLname !== heldRole.lname;
+      // A new connection replays local titles. Once registered, a live
+      // session can announce a newly chosen title via agent_up (#3132).
+      const replay =
+        existing.live !== 1 ||
+        existing.lastJoinName === null ||
+        existing.lastJoinName === joinName;
       const shouldSync =
-        (existingLname === heldRole.lname &&
-          (f.name_chosen !== true ||
-            f.name_kind === "default" ||
-            (superseded !== null && proposedLname === superseded))) ||
-        (unsynced &&
-          (f.name_chosen !== true ||
-            f.name_kind === "default" ||
-            proposedLname === existingLname ||
-            (superseded !== null && proposedLname === superseded)));
+        (heldRole.autoName === 0 || existingLname === heldRole.lname) &&
+        (f.name_chosen !== true ||
+          f.name_kind === "default" ||
+          proposedLname === superseded ||
+          (heldRole.autoName === 0 &&
+            (replay || proposedLname === existingLname)));
       if (
         shouldSync &&
         !nameTaken(sql, f.namespace, heldRole.name, f.global, existing.id, now)
@@ -2442,7 +2471,8 @@ function agentUp(
   // served to it (fetch, flush, ack and the inbox cap take rowid > it).
   if (existing)
     sql.exec(
-      "update agents set namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      "update agents set last_join_name = ?, namespace = ?, name = ?, kind = ?, global = ?, live = 1, updated_at = ?, away_since = null, session_started_at = case when live = 1 or ? = 1 then case when session_started_at > 0 then session_started_at else ? end else ? end, session_start_rowid = case when live = 1 or ? = 1 then session_start_rowid else (select coalesce(max(rowid), 0) from receipts) end where id = ?",
+      joinName,
       f.namespace,
       name,
       f.kind,
@@ -2456,8 +2486,8 @@ function agentUp(
     );
   else
     sql.exec(
-      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, session_start_rowid)
-       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
+      `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, session_started_at, last_join_name, session_start_rowid)
+       values (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, (select coalesce(max(rowid), 0) from receipts))`,
       id,
       OWNER_ORG_ID,
       f.namespace,
@@ -2468,6 +2498,7 @@ function agentUp(
       f.global ? 1 : 0,
       now,
       now,
+      joinName,
     );
   // #2311: the harness says a user or a peer named this session. Never undone here.
   if (f.name_chosen === true && f.name_kind !== "default")
@@ -2752,6 +2783,7 @@ function roster(
   withReach = false,
   withWaiting = false,
   withWaitingPermission = false,
+  withNameChosen = false,
 ): ServerFrame {
   const sql = ctx.storage.sql;
   const cap = LIMITS.maxRosterAgents;
@@ -2779,35 +2811,39 @@ function roster(
         : a.namespace < b.namespace
           ? -1
           : 1;
-  let rows: AgentRow[];
+  type RosterRow = AgentRow & { nameChosen?: number };
+  const columns = withNameChosen
+    ? `${AGENT_COLS}, (name_chosen = 1 or exists (select 1 from roles r where r.org_id = agents.org_id and r.agent_id = agents.id)) as nameChosen`
+    : AGENT_COLS;
+  let rows: RosterRow[];
   if (agent.global === 1) {
-    rows = all<AgentRow>(
+    rows = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and live = 1 order by namespace, name limit ?`,
+      `select ${columns} from agents where org_id = ? and live = 1 order by namespace, name limit ?`,
       OWNER_ORG_ID,
       cap,
     );
   } else {
     // Two indexed queries (agents_live_name, agents_global_name), merged here.
-    const local = all<AgentRow>(
+    const local = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and namespace = ? and live = 1 order by name limit ?`,
+      `select ${columns} from agents where org_id = ? and namespace = ? and live = 1 order by name limit ?`,
       OWNER_ORG_ID,
       agent.namespace,
       cap,
     );
-    const globals = all<AgentRow>(
+    const globals = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and live = 1 and global = 1 order by name limit ?`,
+      `select ${columns} from agents where org_id = ? and live = 1 and global = 1 order by name limit ?`,
       OWNER_ORG_ID,
       cap,
     );
     const lived =
       linked.length === 0
         ? []
-        : all<AgentRow>(
+        : all<RosterRow>(
             sql,
-            `select ${AGENT_COLS} from agents where org_id = ? and live = 1 and namespace in (select value from json_each(?)) order by namespace, name limit ?`,
+            `select ${columns} from agents where org_id = ? and live = 1 and namespace in (select value from json_each(?)) order by namespace, name limit ?`,
             OWNER_ORG_ID,
             JSON.stringify(linked),
             cap,
@@ -2825,9 +2861,9 @@ function roster(
       agent.global === 1
         ? ""
         : `and (f.global = 1 or f.namespace in (select value from json_each(?)))`;
-    const away = all<AgentRow>(
+    const away = all<RosterRow>(
       sql,
-      `select ${AGENT_COLS} from agents where org_id = ? and live = 0 and id in
+      `select ${columns} from agents where org_id = ? and live = 0 and id in
          (select f.agent_id from former_names f
             join agents a on a.id = f.agent_id
             left join machines m on m.id = a.machine_id
@@ -2881,6 +2917,9 @@ function roster(
       const former = formers.get(r.id);
       return {
         bus_name: r.name,
+        ...(r.kind === "claude-code" && r.nameChosen !== undefined
+          ? { name_chosen: r.nameChosen === 1 }
+          : {}),
         kind: r.kind as AgentKind,
         namespace: r.namespace,
         global: r.global === 1,
@@ -4352,7 +4391,7 @@ function promotedText(old: string, artifactId: string): string {
 type AckTarget = {
   a: string;
   c: string;
-  k: "mention" | "asker" | "reply";
+  k: "mention" | "asker" | "reply" | "answer";
   key: string;
 };
 
@@ -4401,7 +4440,10 @@ function noticeAckOf(n: BusNotice): string | null {
   const t = n.target;
   if (
     !t ||
-    (t.kind !== "mention" && t.kind !== "asker" && t.kind !== "reply") ||
+    (t.kind !== "mention" &&
+      t.kind !== "asker" &&
+      t.kind !== "reply" &&
+      t.kind !== "answer") ||
     typeof t.key !== "string" ||
     t.key.length === 0 ||
     t.key.length > 256 ||
@@ -4758,12 +4800,81 @@ export class BusHub extends DurableObject<Env> {
 
   #maxRoles = BUS_ROLE_MAX;
 
+  async nameReservations(name: string) {
+    const rows = all<{
+      name: string;
+      namespace: string | null;
+      holder: string;
+      machine: string | null;
+      kind: "live" | "former" | "minted";
+      until: number | null;
+    }>(
+      this.ctx.storage.sql,
+      `
+      with holds(agent_id, name, namespace, kind, until) as (
+        select id, name, case when global = 0 then namespace end, 'live', null
+        from agents where org_id = ?1 and lower(name) = ?2 and live = 1
+        union all
+        select agent_id, name, case when global = 0 then namespace end, 'former', expires_at
+        from former_names where org_id = ?1 and lname = ?2 and kind in ('chosen', 'held', 'away') and expires_at > ?3
+        union all
+        select agent_id, name, null, 'minted', null from minted_names where org_id = ?1 and lname = ?2
+      )
+      select distinct h.name, h.namespace, h.kind, h.until, coalesce(a.name, 'Former session ' || h.agent_id) as holder, m.label as machine
+      from holds h left join agents a on a.id = h.agent_id and a.org_id = ?1
+      left join machines m on m.id = a.machine_id
+      order by h.namespace, h.kind, holder, h.until desc
+    `,
+      OWNER_ORG_ID,
+      name.toLowerCase(),
+      this.#now(),
+    );
+    return rows.map(({ until, ...row }) => ({ ...row, expiresAt: iso(until) }));
+  }
+
   /**
    * #1296: the member's role addresses, for the dashboard (services/bus.ts).
    * Called only by the Worker, for the hub's own member: no frame reaches it.
    */
   async listRoles(): Promise<BusRole[]> {
     return listRoles(this.ctx.storage.sql, OWNER_ORG_ID, this.#maxRoles);
+  }
+
+  /** #3933: the roles the migration cleared, for PR 2's Agents > Roles view. */
+  async listClearedRoles(): Promise<BusClearedRole[]> {
+    return listClearedRoles(this.ctx.storage.sql, OWNER_ORG_ID, this.#maxRoles);
+  }
+
+  /** #3933: whether the member dismissed the cleared-roles notice. */
+  async clearedRolesAcknowledged(): Promise<boolean> {
+    return clearedRolesAcknowledged(this.ctx.storage.sql, OWNER_ORG_ID);
+  }
+
+  /** #3933: restores one cleared role (now explicitly created). */
+  async restoreClearedRole(id: string): Promise<BusRole | null> {
+    const role = this.#withReachNotice(() =>
+      restoreClearedRole(this.ctx.storage.sql, OWNER_ORG_ID, id, this.#now()),
+    );
+    return role;
+  }
+
+  /** #3933: marks one cleared role dismissed. */
+  async dismissClearedRole(id: string): Promise<boolean> {
+    return dismissClearedRole(
+      this.ctx.storage.sql,
+      OWNER_ORG_ID,
+      id,
+      this.#now(),
+    );
+  }
+
+  /** #3933: sets (or clears) the member's dismissal of the cleared-roles notice. */
+  async setClearedRolesAcknowledged(acknowledged: boolean): Promise<void> {
+    setClearedRolesAcknowledged(
+      this.ctx.storage.sql,
+      OWNER_ORG_ID,
+      acknowledged,
+    );
   }
 
   /** #3389: callbacks passed into putRole / handOver / decideProposal for route minting and global name checks. */
@@ -4872,217 +4983,22 @@ export class BusHub extends DurableObject<Env> {
     return out;
   }
 
-  /** A person's rename keeps the ID and held interval of their same-name role. */
+  /**
+   * #3933: a session's name (chosen by /rename, an app title or
+   * `oa-bus start --name`) never creates, renames or blocks a role. Roles
+   * come only from a member in the browser, `oa-bus start --role`, or a
+   * confirmed agent proposal. Kept as a no-op so the rename and agent_up
+   * call sites stay unchanged.
+   */
   #syncChosenRole(
-    before: { namespace: string; name: string } | null,
-    agent: AgentRow,
-    frame: {
+    _before: { namespace: string; name: string } | null,
+    _agent: AgentRow,
+    _frame: {
       proposed_name: string;
       name_chosen?: boolean;
       name_kind?: NameKind;
     },
-  ): void {
-    if (
-      agent.global ||
-      frame.name_chosen !== true ||
-      frame.name_kind === "default" ||
-      candidateName(frame.proposed_name) !== agent.name ||
-      droppedRefusedChars(frame.proposed_name, { harness: false }) ||
-      isFallbackName(agent.name, agent.kind) ||
-      isDefaultAgentName(agent.name, agent.kind, false)
-    )
-      return;
-    const sql = this.ctx.storage.sql;
-    const old =
-      before?.namespace === agent.namespace ? before.name.toLowerCase() : null;
-    const next = agent.name.toLowerCase();
-    const role = one<{ id: string; name: string; lname: string }>(
-      sql,
-      `select r.id, r.name, r.lname from roles r join agents a on a.id = r.agent_id
-       where r.org_id = ? and r.namespace = ? and r.agent_id = ?
-         and (r.lname = ? or (r.id = a.takeover_role_id and a.takeover_route = ?))
-       order by (r.lname = ?) desc limit 1`,
-      OWNER_ORG_ID,
-      agent.namespace,
-      agent.id,
-      old,
-      before?.name ?? null,
-      old,
-    );
-    if (!role) {
-      if (
-        frame.name_chosen === true &&
-        !one(
-          sql,
-          "select 1 from agents where id = ? and takeover_route = name",
-          agent.id,
-        )
-      )
-        claimNameRole(
-          sql,
-          OWNER_ORG_ID,
-          agent,
-          this.#now(),
-          newId,
-          this.#maxRoles,
-        );
-      return;
-    }
-    if (
-      !before ||
-      old === null ||
-      before.name === agent.name ||
-      (role.lname !== next &&
-        one(
-          sql,
-          "select 1 from roles where org_id = ? and namespace = ? and lname = ?",
-          OWNER_ORG_ID,
-          agent.namespace,
-          next,
-        ))
-    )
-      return;
-    if (role.lname !== next) {
-      sql.exec(
-        "update role_moves set retired_from_name = 1 where role_id = ? and from_ns = ? and from_lname = ?",
-        role.id,
-        agent.namespace,
-        role.lname,
-      );
-    }
-    if (role.lname !== old) {
-      const now = this.#now();
-      // The old holder may still be online under the name it handed over.
-      // Give that session its own route before exposing the former role address.
-      const previous = all<{
-        id: string;
-        name: string;
-        kind: string;
-        ownsAddress: number;
-      }>(
-        sql,
-        `select a.id, a.name, a.kind, (a.live = 1 or exists (
-           select 1 from former_names f where f.agent_id = a.id and f.lname = lower(a.name)
-           and f.namespace = a.namespace and f.kind = 'away' and f.expires_at > ?)) as ownsAddress
-         from agents a where a.org_id = ? and a.namespace = ? and a.global = 0 and lower(a.name) = ?
-           and a.id in (select from_agent_id from role_moves where role_id = ?)`,
-        now,
-        OWNER_ORG_ID,
-        agent.namespace,
-        role.lname,
-        role.id,
-      );
-      for (const prior of previous) {
-        const route = mintName(
-          sql,
-          agent.namespace,
-          prior.kind,
-          false,
-          prior.id,
-          now,
-        );
-        sql.exec(
-          "update agents set name = ?, name_chosen = 0 where id = ?",
-          route.name,
-          prior.id,
-        );
-        commitName(
-          sql,
-          prior.id,
-          route,
-          { namespace: agent.namespace, global: false },
-          now,
-        );
-        if (prior.ownsAddress) {
-          sql.exec(
-            `update role_moves set personal_route = ?, route_retired_at = ? where id = (
-              select id from role_moves where role_id = ? and from_agent_id = ?
-                and from_ns = ? and from_lname = ? order by at desc, rowid desc limit 1
-            ) and route_retired_at is null`,
-            route.name,
-            now,
-            role.id,
-            prior.id,
-            agent.namespace,
-            role.lname,
-          );
-          void this.#rekeyFollows(
-            { namespace: agent.namespace, name: prior.name },
-            { namespace: agent.namespace, name: route.name },
-          );
-        }
-      }
-      sql.exec(
-        `delete from former_names where namespace = ? and lname = ? and global = 0
-        and agent_id in (select from_agent_id from role_moves where role_id = ? and from_ns = ? and from_lname = ?)`,
-        agent.namespace,
-        role.lname,
-        role.id,
-        agent.namespace,
-        role.lname,
-      );
-      // The private routing alias occupied this rename's former-name slot.
-      sql.exec(
-        "delete from former_names where agent_id = ? and namespace = ? and lname in (?, ?)",
-        agent.id,
-        agent.namespace,
-        old,
-        role.lname,
-      );
-      if (role.lname !== next) {
-        const until = now + LIMITS.formerNameGraceMs;
-        sql.exec(
-          "insert into former_names (agent_id, org_id, name, lname, kind, expires_at, namespace, global) values (?, ?, ?, ?, 'chosen', ?, ?, 0)",
-          agent.id,
-          OWNER_ORG_ID,
-          role.name,
-          role.lname,
-          until,
-          agent.namespace,
-        );
-        this.#arm(until);
-      }
-    }
-    sql.exec(
-      "update agents set takeover_role_id = null, takeover_route = null, superseded_name = null where id = ?",
-      agent.id,
-    );
-    const now = this.#now();
-    const closedProposals: string[] = [];
-    this.#withReachNotice(() => {
-      sql.exec(
-        "update roles set name = ?, lname = ? where id = ?",
-        agent.name,
-        next,
-        role.id,
-      );
-      sql.exec(
-        "update reach_grants set role_name = ?, lname = ? where org_id = ? and role_ns = ? and lname = ?",
-        agent.name,
-        next,
-        OWNER_ORG_ID,
-        agent.namespace,
-        role.lname,
-      );
-      if (role.lname !== next) {
-        closedProposals.push(
-          ...closeStaleProposalsForRole(
-            sql,
-            OWNER_ORG_ID,
-            {
-              kind: "renamed",
-              roleId: role.id,
-              namespace: agent.namespace,
-              lname: next,
-            },
-            now,
-          ),
-        );
-      }
-    });
-    if (closedProposals.length > 0)
-      this.ctx.waitUntil(this.#dropRolePushes(closedProposals));
-  }
+  ): void {}
 
   /**
    * #3132 (Leo, 2026-11-26: "The name is the role, automatically"; a second
@@ -5114,20 +5030,9 @@ export class BusHub extends DurableObject<Env> {
     if (!a.global && a.namespace !== namespace) return;
     if (!holder.global && holder.namespace !== namespace) return;
     if (p.namespace === undefined && (holder.global || a.global)) return;
-    if (
-      p.namespace === undefined &&
-      holder.name.toLowerCase() === p.asked.toLowerCase()
-    )
-      this.#withReachNotice(() =>
-        claimNameRole(
-          sql,
-          OWNER_ORG_ID,
-          holder,
-          this.#now(),
-          newId,
-          this.#maxRoles,
-        ),
-      );
+    // #3933: a session name never becomes a role. Only an existing role can
+    // be asked to hand over; a plain name is taken as a session name (a
+    // suffix), never auto-claimed as a role.
     const role = one<{ id: string; name: string; agentId: string | null }>(
       sql,
       "select id, name, agent_id as agentId from roles where org_id = ? and namespace = ? and lname = ?",
@@ -5334,8 +5239,12 @@ export class BusHub extends DurableObject<Env> {
       followMove: null,
       closedProposals: [],
     };
-    const mintRoute = this.#roleOpts(now).mintRoute;
     this.#withReachNotice(() => {
+      // #3933: freeing a role on purpose makes it vacant (never deletes it),
+      // with no 1-hour name reservation: release the away holder's name hold,
+      // then vacate the role in place (putRole keeps the record and records
+      // lastHolder). Mentions and asks parked for the role stay for its next
+      // holder.
       sql.exec(
         `delete from former_names where org_id = ? and lname = ? and (namespace = ? or global = 1)
          and (agent_id = ? or agent_id in (
@@ -5350,31 +5259,22 @@ export class BusHub extends DurableObject<Env> {
         role.lname,
         action.roleId,
       );
-      effects.closedProposals.push(
-        ...refuseFreedRoleProposals(sql, OWNER_ORG_ID, action.roleId, now),
-      );
-      sql.exec(
-        "insert into freed_role_names (namespace, lname, freed_at) values (?, ?, ?) on conflict (namespace, lname) do update set freed_at = excluded.freed_at",
-        role.namespace,
-        role.lname,
-        now,
-      );
-      // Unbound notices already held for this address belong to its old
-      // occupant. Notices parked on the deleted role ID can never resolve.
-      for (const held of all<{ lname: string; ckey: string }>(
+      const r = putRole(
         sql,
-        "select to_lname as lname, ckey from notices where to_ns = ? and (to_lname = ? or (to_lname = ? and to_identity is null))",
+        OWNER_ORG_ID,
         role.namespace,
-        roleNoticeName(action.roleId),
-        role.lname,
-      ))
-        this.#dropHeld(role.namespace, held.lname, held.ckey);
-      deleteRole(sql, OWNER_ORG_ID, action.roleId, {
+        role.name,
+        null,
         now,
-        mintRoute,
-        effects,
-        forceFree: true,
-      });
+        newId,
+        this.#maxRoles,
+        this.#roleOpts(now),
+      );
+      if (r.ok) {
+        effects.closedProposals.push(...r.effects.closedProposals);
+        effects.arms.push(...r.effects.arms);
+        effects.renames.push(...r.effects.renames);
+      }
     });
     await this.#dropRolePushes(effects.closedProposals);
     this.#afterRoleEffects(effects, null);
@@ -5662,10 +5562,29 @@ export class BusHub extends DurableObject<Env> {
               );
             const reply = ownReply(r.ckey);
             const answered = answeredOf(r.ckey);
+            // #3797: the decision notice carries its own `answer` target (the
+            // ask's, not an agent's roster key): it goes with the removed
+            // agent's row. Its ask row stays queued, which the view never shows.
+            const ownAnswerTarget = (x: string | null) => {
+              const t = parse(x);
+              return (
+                t !== null &&
+                t.k === "answer" &&
+                t.a === a.artifactId &&
+                t.c === answered
+              );
+            };
+            // A re-decision folds the older decision's ack into fold_acks, so
+            // the ack and every fold must be answer targets of this ask.
+            const ownAnswer =
+              answered !== null &&
+              ownAnswerTarget(r.ack) &&
+              parseAcks(r.foldAcks).every(ownAnswerTarget);
             if (
-              (reply || answered !== null) &&
-              r.ack === null &&
-              r.foldAcks === null
+              ((reply || answered !== null) &&
+                r.ack === null &&
+                r.foldAcks === null) ||
+              ownAnswer
             ) {
               // A thread reply queued before #2059, or an answered notice
               // (none carries a target today): nothing to return or refund.
@@ -6621,6 +6540,58 @@ export class BusHub extends DurableObject<Env> {
     return "unbound";
   }
 
+  /** Translate a picker row from this owner's roster into a durable chat binding. */
+  async chatBinding(selection: string): Promise<string | null> {
+    const sql = this.ctx.storage.sql;
+    if (selection.startsWith("role:")) {
+      const role = one<{ id: string }>(
+        sql,
+        "select id from roles where org_id = ? and id = ?",
+        OWNER_ORG_ID,
+        selection.slice(5),
+      );
+      return role ? selection : null;
+    }
+    const agent = one<{ identity: string | null }>(
+      sql,
+      `select a.identity_id as identity from agents a join machines m on m.id = a.machine_id
+       where a.org_id = ? and a.id = ? and m.revoked_at is null`,
+      OWNER_ORG_ID,
+      selection,
+    );
+    return agent?.identity ?? null;
+  }
+
+  /** Resolve the page owner's selected session or role in this hub only. */
+  async chatTarget(ref: string) {
+    const role = ref.startsWith("role:");
+    const row = one<{
+      namespace: string;
+      name: string;
+      identityId: string;
+      machineId: string;
+      live: number;
+    }>(
+      this.ctx.storage.sql,
+      `select ${role ? "r.namespace" : "a.namespace"} as namespace, ${role ? "r.name" : "a.name"} as name, a.identity_id as identityId, a.machine_id as machineId, a.live
+         from agents a join machines m on m.id = a.machine_id
+         ${role ? "join roles r on r.org_id = a.org_id and r.agent_id = a.id" : ""}
+         where a.org_id = ? and m.revoked_at is null and a.identity_id is not null
+           and ${role ? "r.id" : "a.identity_id"} = ?
+         order by a.live desc, a.updated_at desc limit 1`,
+      OWNER_ORG_ID,
+      role ? ref.slice(5) : ref,
+    );
+    if (!row) return null;
+    const socket = row.live === 1 && liveSocket(this.ctx, row.machineId);
+    return {
+      namespace: row.namespace,
+      name: row.name,
+      identityId: row.identityId,
+      answering: !!socket && noticeGated(socket),
+    };
+  }
+
   /**
    * #1890: the identity of the agent at (namespace, name) in this member's own
    * hub, live or away, or null. Returns ONLY the opaque identity id and the
@@ -6893,6 +6864,16 @@ export class BusHub extends DurableObject<Env> {
         since !== undefined ? { name, since } : { name },
       ),
     };
+  }
+
+  /** #3593: records whether a call of credential `cred` carried a valid link; answers whether the credential is must-link. Worker only. */
+  linkVerdict(a: LinkVerdictArgs): { mustLink: boolean } {
+    return linkVerdict(this.ctx.storage.sql, this.#now(), a);
+  }
+
+  /** #3593: the credentials that linked and the recent proof-less write calls (for `oa-bus doctor`). Worker only. */
+  linkReport(): LinkReport {
+    return linkReport(this.ctx.storage.sql);
   }
 
   /** #1299: answers true. Reads no member data and arms no alarm (the constructor still creates the schema); the hosted canary's liveness probe. */
@@ -7857,6 +7838,11 @@ export class BusHub extends DurableObject<Env> {
         ? { codexVerdicts: true }
         : {}),
     } satisfies Attachment);
+    // The first announcement per ref on this socket establishes its title baseline.
+    this.ctx.storage.sql.exec(
+      "update agents set last_join_name = null where machine_id = ? and live = 1 and last_join_name is not null",
+      machineId,
+    );
     // open-bus #422: online again; the offline clock stops.
     this.ctx.storage.sql.exec(
       "update machines set disconnected_at = null where id = ? and disconnected_at is not null",
@@ -8444,6 +8430,7 @@ export class BusHub extends DurableObject<Env> {
               reachGated(ws),
               waitingGated(ws),
               waitingPermissionGated(ws),
+              hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
             ),
           );
         return;
@@ -11513,8 +11500,9 @@ export class BusHub extends DurableObject<Env> {
         ? "answer"
         : n.kind === "comment" && n.target?.kind === "mention"
           ? "mention"
-          : n.kind === "comment" &&
-              (n.target?.kind === "asker" || n.target?.kind === "reply")
+          : n.kind === "ask_weighed_in" ||
+              (n.kind === "comment" &&
+                (n.target?.kind === "asker" || n.target?.kind === "reply"))
             ? "reply"
             : null;
     if (kind === null) {
@@ -11561,12 +11549,15 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return "dropped";
-    if (!roleId && !forwarded) {
+    if (!roleId && !forwarded && n.kind !== "chat") {
       // An address-only answer cannot cross a Free. Older senders may omit
       // the ask time, in which case the asker cannot be established either.
       if (
         n.toIdentity === undefined &&
-        (n.kind === "ask_answered" || n.kind === "ask_later") &&
+        (n.kind === "ask_answered" ||
+          n.kind === "ask_weighed_in" ||
+          n.kind === "ask_later" ||
+          n.kind === "ask_passed") &&
         one(
           sql,
           "select 1 from freed_role_names where namespace = ? and lname = ? and (? is null or freed_at >= ?)",

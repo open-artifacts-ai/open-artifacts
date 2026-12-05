@@ -66,6 +66,24 @@ describe("claude session discovery", () => {
     expect(findSession(500, deps(dir))?.sessionId).toBe("s400");
   });
 
+  it("a VS Code chat registers whatever its name source; kind alone admits no sdk-cli session", () => {
+    const dir = sessions();
+    for (const nameSource of ["derived", "auto", undefined]) {
+      session(dir, 400, {
+        entrypoint: "claude-vscode",
+        kind: "interactive",
+        nameSource,
+      });
+      expect(findSession(500, deps(dir))?.sessionId).toBe("s400");
+    }
+    session(dir, 400, {
+      entrypoint: "sdk-cli",
+      kind: "interactive",
+      nameSource: "derived",
+    });
+    expect(findSession(500, deps(dir))).toBeNull();
+  });
+
   it("returns null when the process start moved", () => {
     const dir = sessions();
     session(dir, 400);

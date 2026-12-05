@@ -5,7 +5,7 @@
 import { env } from "cloudflare:workers";
 import { MeSchema, newId, R } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DAILY_RAN_KEY, scheduled } from "../src/cron.js";
+import { scheduled } from "../src/cron.js";
 import { renderSkill } from "../src/mcp/skill.js";
 import { RELEASE_KEY, RELEASES_API } from "../src/services/release.js";
 import { backgroundWork } from "./drain.js";
@@ -97,11 +97,6 @@ describe("item 39: hosted gating of the upgrade path", () => {
 
   it("the daily cron skips the release check on HOSTED=1 only", async () => {
     const run = async (e: unknown) => {
-      // These configurations represent separate install runs, not a retry of
-      // the same completed day on one shared test database.
-      await env.DB.prepare("delete from settings where key=?")
-        .bind(DAILY_RAN_KEY)
-        .run();
       const work = backgroundWork();
       const ctx = work.ctx as unknown as ExecutionContext;
       const f = vi

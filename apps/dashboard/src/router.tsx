@@ -2,7 +2,9 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  OwnerIdsSchema,
   type Role,
+  SearchQuerySchema,
 } from "@oa/shared";
 import {
   createRootRoute,
@@ -167,6 +169,17 @@ const search = createRoute({
   path: "/search",
   validateSearch: (s: Record<string, unknown>) => ({
     q: s.q == null ? "" : String(s.q),
+    owner: str(s.owner),
+    owners: OwnerIdsSchema.safeParse(s.owners).data,
+    formats: str(s.formats),
+    format: FormatSchema.safeParse(s.format).data,
+    scope: SearchQuerySchema.shape.scope.safeParse(s.scope).data,
+    agent: str(s.agent),
+    agentVia: AgentViaSchema.safeParse(s.agentVia).data,
+    madeByAgent: String(s.madeByAgent) === "true" || undefined,
+    updatedSince: str(s.updatedSince),
+    updatedBefore: str(s.updatedBefore),
+    sort: SearchQuerySchema.shape.sort.safeParse(s.sort).data,
     ...(str(s.space) && { space: str(s.space) }),
   }),
   component: SearchPage,

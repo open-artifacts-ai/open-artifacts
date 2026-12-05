@@ -36,6 +36,13 @@ import {
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
+  CHAT_MAX_BYTES,
+  type ChatMessage,
+  ChatPostBodySchema,
+  UNREAD_AFTER_MS,
+} from "../chat.js";
+import { CommentPictureTypeSchema } from "../comments.js";
+import {
   type ErrorCode,
   QUOTA_MESSAGE,
   STATUS_FOR,
@@ -43,6 +50,7 @@ import {
 } from "../errors.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
   spaceNameReserved,
@@ -57,7 +65,6 @@ import {
 } from "../limits.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
-  AgentViaSchema,
   ArtifactPatchSchema,
   type ArtifactSummary,
   type BusAgent,
@@ -81,8 +88,10 @@ import {
   OAuthClientPatchSchema,
   type Onboarding,
   OnboardingPatchSchema,
+  OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
+  SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
   ShareInputSchema,
@@ -129,8 +138,13 @@ export type MockOptions = {
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
   commentsRateLimit?: number;
+  commentGuestShare?: "viewer" | "commenter";
   /** Seed an open ask for the caller on "Landing page" (#1535). */
   commentAsks?: boolean;
+  optionPicture?: boolean;
+  /** #3804: seed the pictured ask cards of the Pictures in Comments mock. */
+  picturedAsks?: boolean;
+  picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
@@ -169,6 +183,18 @@ export type MockOptions = {
    */
   bus?: boolean;
   awayName?: boolean;
+  /**
+   * #3829, with `bus`: every agent is linked, a live session also has its
+   * auto-name role, one session has exited (away, its auto-name role vacant),
+   * so the page chat's agent picker has gone sessions to leave out.
+   */
+  chatPicker?: boolean;
+  /**
+   * #3910: false answers like a server whose install has page chat off (the
+   * default is on): every artifact reports chat false and can.chat false, and
+   * the chat routes refuse as chat_off.
+   */
+  pageChat?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -314,6 +340,11 @@ function formatRefusal(
  * (`X-OA-Embed: 1`, or `?embed=1` on the data-subscribe socket), which drops
  * both, as on the server.
  */
+// The dashboard's mock service worker represents its browser cookie as "Bearer mock".
+const tokenRequest = (req: Request) =>
+  req.headers.has("authorization") &&
+  req.headers.get("authorization") !== "Bearer mock";
+
 const isAnon = (req: Request) =>
   req.headers.get("x-oa-embed") === "1" ||
   new URL(req.url).searchParams.get("embed") === "1" ||
@@ -420,6 +451,31 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   const artifacts: ArtifactSummary[] = f.artifacts;
+  const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
+  const chatMessages = new Map<string, ChatMessage[]>();
+  const chatBindings = new Map<string, string>();
+  /**
+   * #3825: the caller may write in the page's chat. Mirrors the server's
+   * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
+   * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
+   * "viewer" share is refused unless the page also gives them inherited access:
+   * a role in the page's shared space (spaceRank > 0), a public page, or a team
+   * page for a team member (guests are refused above).
+   */
+  const mayChat = (a: ArtifactSummary, req: Request) => {
+    if (opts.pageChat === false) return false;
+    if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
+      return false;
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      a.visibility === "team"
+    );
+  };
+
+  const chatOn = (a: ArtifactSummary) =>
+    opts.pageChat !== false && (a.chat ?? a.comments === true);
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -449,6 +505,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const members: Member[] = fresh
     ? f.members.filter((m) => m.role === "owner")
     : f.members;
+  if (opts.hosted) {
+    const contact = members.find((m) => m.role === "owner");
+    if (contact) contact.billingContact = true;
+  }
   const tokens = fresh && !fresh.agentConnected ? [] : f.tokens;
   const clients = fresh ? [] : f.oauthClients;
   // R.onboarding: the caller's own (#2632: any non-guest member; a guest gets 403).
@@ -542,6 +602,44 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : {}),
       }))
     : [];
+  if (opts.bus && opts.chatPicker) {
+    const base = busAgents[0];
+    if (base) {
+      const session = (id: string, name: string, state: BusAgent["state"]) => ({
+        ...base,
+        id,
+        name,
+        state,
+        status: undefined,
+        statusLabel: undefined,
+        statusAt: undefined,
+      });
+      busAgents = [
+        ...busAgents,
+        session("BaP1nPqRsTu4vWxY", "M2PW Chat 3810", "live"),
+        session("BaP2nPqRsTu4vWxY", "M2PW Old 3810", "away"),
+      ].map((a) => ({ ...a, linked: true }));
+      const auto = (agent: BusAgent, gone: boolean): BusRole => ({
+        id: `Br${agent.id.slice(2)}`,
+        namespace: agent.namespace,
+        name: agent.name,
+        agentId: agent.id,
+        holderName: agent.name,
+        autoName: true,
+        vacant: gone,
+        lastHolderName: null,
+        freedAt: null,
+        ...(gone ? { awayHolder: true as const } : {}),
+        setAt: agent.updatedAt,
+      });
+      busRoles = [
+        ...busRoles,
+        ...busAgents
+          .filter((a) => a.id.startsWith("BaP"))
+          .map((a) => auto(a, a.state === "away")),
+      ];
+    }
+  }
   if (opts.awayName && busRoles[0]) {
     const role = busRoles[0];
     busRoles[0] = {
@@ -564,6 +662,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             }
           : a,
       );
+    // #3823: a page shared with the signed-in person, and the first page they
+    // own, are already bound to the away role, so Chat shows the stopped line
+    // (an away role is no longer offered by the picker, and only the owner can
+    // bind a page, so neither state is reachable by clicking).
+    const shared = artifacts.find((x) => x.access !== "owner");
+    if (shared) chatBindings.set(shared.id, `role:${role.id}`);
+    const owned = artifacts.find((x) => x.access === "owner");
+    if (owned) chatBindings.set(owned.id, `role:${role.id}`);
   }
 
   if (opts.handoverAfter && busRoleProposals[0]) {
@@ -718,6 +824,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const publishTo = (
     a: ArtifactSummary,
     input: z.infer<typeof PublishInputSchema>,
+    creating = false,
   ): Response => {
     const bodies = new Map<string, string>();
     let entry: string;
@@ -736,6 +843,20 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
+    // #3828: comments and the page's own chat switch, as the server does.
+    const cs = commentsSettingOf(input.comments);
+    // The pin is for turning comments off on an existing page; a new page
+    // with chat unset follows its comments setting.
+    // Only on an on-to-off change: an off-to-off update keeps following.
+    if (
+      !creating &&
+      cs.comments === false &&
+      input.chat === undefined &&
+      a.comments !== false
+    )
+      a.chat ??= true;
+    if (cs.comments !== undefined) a.comments = cs.comments;
+    if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -804,6 +925,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         (owner.trim().toLowerCase() === "me"
           ? a.owner.id === me.user.id
           : a.owner.id === owner || a.owner.email === owner)) &&
+      (!q.get("owners") || q.get("owners")?.split(",").includes(a.owner.id)) &&
+      (!q.get("updatedSince") ||
+        Date.parse(a.updatedAt) >= Date.parse(q.get("updatedSince") ?? "")) &&
+      (!q.get("updatedBefore") ||
+        Date.parse(a.updatedAt) < Date.parse(q.get("updatedBefore") ?? "")) &&
+      (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
       (!needle ||
@@ -860,6 +987,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         isAnon,
       })
     : null;
+  // #1499: a folder's pages are filtered and decorated as the flat list's items.
+  h?.folders.bind({
+    decorate: withShareCount,
+    filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
+  });
 
   const pre: HttpHandler[] = [
     http.all("*/api/v1/*", async ({ request }) => {
@@ -915,7 +1047,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
+    guestShare: opts.commentGuestShare,
     seedAsk: opts.commentAsks,
+    seedOptionPicture: opts.optionPicture,
+    seedPicturedAsks: opts.picturedAsks,
+    seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
@@ -1028,8 +1164,24 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }),
     ),
     // #1296: role addresses, ordered by namespace then name.
-    http.get(`*${R.busRoles}`, () =>
-      HttpResponse.json({
+    http.get(`*${R.busRoles}`, ({ request }) => {
+      const name = new URL(request.url).searchParams.get("reservedName");
+      if (name !== null)
+        return HttpResponse.json({
+          reservations: busAgents
+            .filter(
+              (a) => a.running && a.name.toLowerCase() === name.toLowerCase(),
+            )
+            .map((a) => ({
+              name: a.name,
+              namespace: a.global ? null : a.namespace,
+              holder: a.name,
+              machine: a.machineLabel,
+              kind: "live",
+              expiresAt: null,
+            })),
+        });
+      return HttpResponse.json({
         roles: [...busRoles].sort(
           (a, b) =>
             a.namespace.localeCompare(b.namespace) ||
@@ -1044,8 +1196,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             ),
         ),
         live: opts.bus === true,
-      }),
-    ),
+      });
+    }),
     http.post(`*${R.busRoles}`, async ({ request }) => {
       const parsed = await body(request, AwayRoleActionSchema);
       if (parsed.error) return parsed.error;
@@ -1115,6 +1267,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         agentId,
         holderName: holder?.name ?? null,
         vacant: holder === null,
+        lastHolderName: holder === null ? (was?.holderName ?? null) : null,
+        freedAt: holder === null ? iso() : null,
         setAt: iso(),
       };
       busRoles = [...busRoles.filter((x) => x !== was), role];
@@ -1205,6 +1359,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
+      // #1499: one folder's direct children, folders then pages.
+      if (h && p.data.folderId !== undefined)
+        return h.folders.list(
+          p.data.folderId,
+          request,
+          q.get("spaceId") ?? undefined,
+        );
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
       return paginate(
@@ -1229,8 +1390,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.error) return r.error;
       const refused = formatRefusal(r.data);
       if (refused) return refused;
+      // A page the caller cannot see answers like a missing id (the server's
+      // create mode: no oracle for ids, with or without a spaceId or folderId).
       const existing = r.data.id
-        ? artifacts.find((a) => a.id === r.data.id)
+        ? artifacts.find((a) => a.id === r.data.id && !h?.hidden(a.id))
         : undefined;
       const placed = h?.checkPublish(r.data, existing);
       if (placed instanceof Response) return placed;
@@ -1296,14 +1459,29 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
+      if (h && placed?.folderId) h.folders.file(a.id, placed.folderId);
       versions[a.id] = [];
-      return publishTo(a, r.data);
+      return publishTo(a, r.data, true);
     }),
     http.get(
       A,
-      withArt((a, { request }) =>
-        HttpResponse.json(withShareCount(a, request)),
-      ),
+      withArt((a, { request }) => {
+        const out = withShareCount(a, request);
+        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
+        const can =
+          out.can ??
+          artifactCan(a.access, {
+            personal: true,
+            dataWriters: a.dataWriters,
+          });
+        return HttpResponse.json({
+          ...out,
+          ...(isAnon(request)
+            ? {}
+            : { can: { ...can, chat: mayChat(a, request) } }),
+          chat: chatOn(a),
+        });
+      }),
     ),
     http.post(`${A}/copy`, async (ctx) => {
       if (isAnon(ctx.request))
@@ -1325,7 +1503,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
         if (!srcVer) return notFound();
         const placed = h?.checkPublish(
-          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          { spaceId: r.data.spaceId, folderId: r.data.folderId } as z.infer<
+            typeof PublishInputSchema
+          >,
           undefined,
         );
         if (placed instanceof Response) return placed;
@@ -1363,6 +1543,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         };
         artifacts.unshift(copy);
         h?.placeNew(copy, placed?.space ?? null);
+        if (h && placed?.folderId) h.folders.file(id, placed.folderId);
         versions[id] = [
           {
             ...srcVer,
@@ -1390,6 +1571,149 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(copy, { status: 201 });
       }, "read")(ctx);
     }),
+    http.post(
+      `${A}/chat/pictures`,
+      withArt((a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (!mayChat(a, ctx.request)) return notFound();
+        const pictureId = newId();
+        chatPhotos.set(pictureId, { page: a.id });
+        return HttpResponse.json(
+          {
+            pictureId,
+            url: new URL(
+              `/__mock-chat-upload/${a.id}/${pictureId}`,
+              ctx.request.url,
+            ).href,
+            expiresAt: iso(),
+          },
+          { status: 201 },
+        );
+      }),
+    ),
+    http.put("*/__mock-chat-upload/:id/:pid", async ({ params, request }) => {
+      const p = chatPhotos.get(String(params.pid));
+      if (!p || p.page !== params.id) return notFound();
+      p.blob = await request.blob();
+      return HttpResponse.json({});
+    }),
+    http.get(`${A}/chat/pictures/:pid`, ({ params }) => {
+      const p = chatPhotos.get(String(params.pid));
+      return p?.page === params.id && p?.blob
+        ? new HttpResponse(p.blob)
+        : notFound();
+    }),
+    http.get(
+      `${A}/chat`,
+      withArt((a) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        const ref = chatBindings.get(a.id);
+        const role = busRoles.find((r) => `role:${r.id}` === ref);
+        const target = busAgents.find(
+          (agent) => agent.id === (role?.agentId ?? ref),
+        );
+        const messages = chatMessages.get(a.id) ?? [];
+        const answering = target?.state === "live";
+        // As the server does (unreadOf): the newest owner message, older than
+        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
+        // it, or replies to nothing in particular after it; a reply to another
+        // message (a page event) or another member's message does not clear it.
+        const answered = (m: ChatMessage, i: number) =>
+          messages.some(
+            (r, j) =>
+              r.author.kind === "agent" &&
+              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
+          );
+        let last: ChatMessage | undefined;
+        messages.forEach((m, i) => {
+          if (
+            m.author.kind === "user" &&
+            m.author.id === a.owner.id &&
+            !answered(m, i)
+          )
+            last = m;
+        });
+        const unread =
+          answering &&
+          last &&
+          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
+            ? { messageId: last.id, since: last.createdAt }
+            : null;
+        return HttpResponse.json({
+          messages,
+          agent: role?.name ?? target?.name ?? null,
+          answering,
+          unread,
+        });
+      }),
+    ),
+    http.post(
+      `${A}/chat`,
+      withArt(async (a, ctx) => {
+        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (!mayChat(a, ctx.request)) return notFound();
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const text = r.data.text.trim();
+        if (
+          r.data.pictures?.some(({ pictureId }) => {
+            const reservation = chatPhotos.get(pictureId);
+            return !reservation?.blob || reservation.page !== a.id;
+          })
+        )
+          return badRequest("Choose photos uploaded to this chat.");
+        const pictures = r.data.pictures?.map(({ pictureId }) => {
+          const blob = chatPhotos.get(pictureId)?.blob;
+          return {
+            id: pictureId,
+            type: CommentPictureTypeSchema.parse(blob?.type),
+            bytes: blob?.size ?? 0,
+            w: 1,
+            h: 1,
+          };
+        });
+        if (!text && !pictures?.length)
+          return badRequest("A message needs text");
+        if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
+          return err("too_large", "A message holds at most 8 KB");
+        const message: ChatMessage = {
+          pictures,
+          id: newId(),
+          text,
+          author: {
+            kind: "user",
+            id: me.user.id,
+            name: me.user.name ?? me.user.email,
+          },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: false,
+          suggestedByPage: r.data.text === r.data.suggested,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
+    // Mock only (#3821): a stand-in for the page's agent calling post_chat, so
+    // a spec can have an agent reply arrive while a person has Chat open.
+    http.post(
+      `${A}/chat/__mock-agent`,
+      withArt(async (a, ctx) => {
+        const r = await body(ctx.request, ChatPostBodySchema);
+        if (r.error) return r.error;
+        const message: ChatMessage = {
+          id: newId(),
+          text: r.data.text,
+          author: { kind: "agent", id: "mock-agent", name: "manager" },
+          createdAt: iso(),
+          inReplyTo: null,
+          done: true,
+          suggestedByPage: false,
+        };
+        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
+        return HttpResponse.json(message, { status: 201 });
+      }),
+    ),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
@@ -1405,8 +1729,36 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           a.visibility,
         );
         if (noPublic) return noPublic;
-        const { capabilities, comments: setting, ...patchRest } = r.data;
+        const {
+          capabilities,
+          comments: setting,
+          chatAgent,
+          ...patchRest
+        } = r.data;
+        if (chatAgent !== undefined) {
+          if (a.owner.id !== me.user.id || a.access !== "owner")
+            return notFound();
+          if (chatAgent === null) chatBindings.delete(a.id);
+          else {
+            if (
+              !busAgents.some(
+                (agent) => agent.linked && agent.id === chatAgent,
+              ) &&
+              !busRoles.some((role) => `role:${role.id}` === chatAgent)
+            )
+              return badRequest("Choose one of your agents or roles");
+            chatBindings.set(a.id, chatAgent);
+          }
+        }
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
+        // #3828: turning comments off keeps a following chat (and its history) on.
+        // Only on an on-to-off change: an off-to-off update keeps following.
+        if (
+          rest.comments === false &&
+          rest.chat === undefined &&
+          a.comments !== false
+        )
+          rest.chat = a.chat ?? true;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;
@@ -1418,7 +1770,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (dataWriters) a.dataWriters = dataWriters;
         if (capabilities) Object.assign(a.capabilities, capabilities);
         if (gone) opts.events?.emitGone(a.id, "changed");
-        return HttpResponse.json(a);
+        return HttpResponse.json({ ...a, chat: chatOn(a) });
       }, "write")(ctx);
     }),
     http.delete(
@@ -1487,7 +1839,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const managed = typeof scope === "function" ? scope(a) : null;
       const sharedSpace = a.space !== undefined && a.space.kind === "shared";
       if (h && sharedSpace ? !managed : !full(a)) return notFound();
+      // #1499: a page in a trashed folder comes back with the folder, never alone.
+      if (h && a.deletedAt !== null) {
+        const refused = h.folders.undeleteRefusal(a.id);
+        if (refused) return refused;
+      }
       a.deletedAt = null;
+      (a as { deletedVia?: string }).deletedVia = undefined;
       return HttpResponse.json(a);
     }),
     http.get(
@@ -1767,37 +2125,88 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     }),
     http.put("*/api/v1/uploads/:uploadId", () => noContent()),
+    http.get(`*${R.searchOwners}`, ({ request }) => {
+      if (isAnon(request))
+        return err("unauthorized", "Authentication required");
+      const parsed = OwnerCandidateQuerySchema.safeParse(
+        params(new URL(request.url).searchParams),
+      );
+      if (!parsed.success) return badRequest("Invalid owner query");
+      const needle = (parsed.data.q ?? "").replace(/^@/, "").toLowerCase();
+      const selected = parsed.data.owners?.split(",");
+      const visible = new Map(
+        artifacts
+          .filter((a) => !h?.hidden(a.id) && !a.deletedAt && !a.archived)
+          .map((a) => [a.owner.id, a.owner]),
+      );
+      const items = [...visible.values()]
+        .map((o) => ({
+          id: o.id,
+          name: o.name ?? "Member",
+          handle: members.find((m) => m.id === o.id)?.handle ?? null,
+        }))
+        .filter(
+          (o) =>
+            (!selected || selected.includes(o.id)) &&
+            (o.name.toLowerCase().includes(needle) ||
+              o.handle?.startsWith(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.id === me.user.id) - Number(a.id === me.user.id) ||
+            a.name.localeCompare(b.name),
+        )
+        .slice(0, 16);
+      return HttpResponse.json({ items });
+    }),
     http.get("*/api/v1/search", ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
       const needle = (q.get("q") ?? "").trim();
-      if (!needle) return badRequest("q is required");
-      const via = q.get("agentVia");
-      if (via !== null && !AgentViaSchema.safeParse(via).success)
-        return badRequest("Invalid agentVia");
-      // spaceId narrows the hits as the list's scope "space" does.
-      const spaceId = q.get("spaceId") ?? undefined;
-      const inSpace = spaceId ? h?.listScope("space", spaceId) : null;
+      const parsed = SearchQuerySchema.safeParse(params(q));
+      if (!parsed.success)
+        return err("bad_request", "Invalid query", parsed.error.issues);
+      const filters = parsed.data;
+      // #1499: the folder's whole subtree (404 for a folder the caller cannot
+      // open, 400 for another space). The folder fixes the space and the
+      // scope is all, as on the server: no space or scope filter then.
+      const inFolder =
+        h && filters.folderId !== undefined
+          ? h.folders.subtreePages(filters.folderId, filters.spaceId)
+          : null;
+      if (inFolder instanceof Response) return inFolder;
+      const inSpace =
+        filters.spaceId && !inFolder
+          ? h?.listScope("space", filters.spaceId)
+          : null;
       if (inSpace instanceof Response) return inSpace;
+      const scope = filters.scope ?? "all";
+      const inScope = inFolder ? null : h?.listScope(scope, filters.spaceId);
+      if (inScope instanceof Response) return inScope;
+      const criteria = inScope || inFolder ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
-            a.deletedAt === null &&
             !h?.hidden(a.id) &&
+            (!inFolder || inFolder.has(a.id)) &&
             (!inSpace || inSpace(a.space)) &&
-            matches(
-              a,
-              new URLSearchParams({ q: needle, ...(via && { agentVia: via }) }),
-            ),
+            (!inScope || inScope(a.space)) &&
+            matches(a, criteria),
         )
         .map((a) => ({
           ...withShareCount(a, request),
-          snippet:
-            mark(a.description ?? "", needle) ??
-            mark(a.title, needle) ??
-            a.title,
+          snippet: !needle
+            ? ""
+            : (mark(a.description ?? "", needle) ??
+              mark(a.title, needle) ??
+              a.title),
         }));
+      if (!needle || filters.sort === "updated")
+        hits.sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+        );
       return paginate(hits, q);
     }),
     http.get("*/api/v1/members", () => HttpResponse.json(members)),
@@ -1829,14 +2238,42 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!m) return notFound();
       const r = await body(request, MemberPatchSchema);
       if (r.error) return r.error;
-      if (m.role === "owner") return badRequest("The owner cannot be demoted");
+      if (
+        (m.role === "owner" || r.data.role === "owner") &&
+        tokenRequest(request)
+      )
+        return notFound();
+      if (r.data.role === "owner") {
+        if (me.user.role !== "owner" || me.auth?.cap != null)
+          return err("owner_only", "Only an owner can grant ownership");
+        if ((m.status ?? "active") !== "active" || m.role === "guest")
+          return err("conflict", "Only an active member can become an owner");
+      }
+      if (
+        m.role === "owner" &&
+        (me.user.role !== "owner" ||
+          m.billingContact ||
+          me.user.id === m.id ||
+          !members.some((other) => other.id !== m.id && other.role === "owner"))
+      )
+        return badRequest("This owner cannot be demoted");
       m.role = r.data.role;
       return HttpResponse.json(m);
     }),
-    http.delete("*/api/v1/members/:id", ({ params }) => {
+    http.delete("*/api/v1/members/:id", ({ params, request }) => {
       const i = byId(members, (m) => m.id, params.id);
-      if (i < 0) return notFound();
-      if (members[i]?.role === "owner")
+      if (i < 0 || (me.user.id === params.id && tokenRequest(request)))
+        return notFound();
+      if (members[i]?.billingContact && me.user.id === params.id)
+        return err("conflict", "You hold billing, so you can't leave yet.");
+      if (
+        members[i]?.role === "owner" &&
+        (me.user.id !== params.id ||
+          members[i]?.billingContact ||
+          !members.some(
+            (other) => other.id !== params.id && other.role === "owner",
+          ))
+      )
         return badRequest("The owner cannot be removed");
       members.splice(i, 1);
       return noContent();

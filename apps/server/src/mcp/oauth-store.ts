@@ -1018,18 +1018,14 @@ const SWEEP_EXPIRED =
  * where a tombstone is what keeps KV's copy of a revoked key dead (a later
  * read, the copy). Returns the rows deleted.
  */
-export async function sweepOAuthStore(
-  env: Env,
-  now: number,
-  maxQueries = OAUTH_SWEEP_QUERIES,
-): Promise<number> {
+export async function sweepOAuthStore(env: Env, now: number): Promise<number> {
   const at = Math.floor(now / 1000);
   const mode = parseOAuthStoreMode(env.OAUTH_STORE);
   const days =
     mode === "d1" ? TOMBSTONE_DAYS : mode === "kv" ? TOMBSTONE_KV_DAYS : null;
   const tombCutoff = days === null ? null : at - days * 86_400;
   let total = 0;
-  for (let i = 0; i < maxQueries; i++) {
+  for (let i = 0; i < OAUTH_SWEEP_QUERIES; i++) {
     const r = await (tombCutoff !== null
       ? stmt(env.DB, SWEEP).bind(at, -tombCutoff, SWEEP_BATCH)
       : stmt(env.DB, SWEEP_EXPIRED).bind(at, SWEEP_BATCH)

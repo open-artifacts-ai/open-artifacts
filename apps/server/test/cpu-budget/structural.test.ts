@@ -16,26 +16,24 @@ import {
   AUDIT_SWEEP_STATEMENTS,
   sweepAuditEvents,
 } from "../../src/services/audit.js";
-import { stagedUploadPrefix } from "../../src/services/upload-staging.js";
 import { fetchAndWait, login } from "../helpers.js";
 
 /** Binding calls by kind, i.e. the subrequests a request makes. */
 type Counts = { d1: number; r2: number; r2Put: number; do: number };
 
 /** env whose DB/FILES/ARTIFACT_RUNTIME count every call. */
-function counted(trace?: string[]): { env: Env; n: Counts } {
+function counted(): { env: Env; n: Counts } {
   const n: Counts = { d1: 0, r2: 0, r2Put: 0, do: 0 };
   const base = env as Env;
-  const stmt = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
+  const stmt = (s: D1PreparedStatement): D1PreparedStatement =>
     new Proxy(s, {
       get(t, k) {
         const v = Reflect.get(t, k, t);
         if (typeof v !== "function") return v;
-        if (k === "bind") return (...a: unknown[]) => stmt(v.apply(t, a), sql);
+        if (k === "bind") return (...a: unknown[]) => stmt(v.apply(t, a));
         if (k === "first" || k === "all" || k === "run" || k === "raw")
           return (...a: unknown[]) => {
             n.d1++;
-            trace?.push(`${String(k)}: ${sql}`);
             return v.apply(t, a);
           };
         return v.bind(t);
@@ -45,14 +43,10 @@ function counted(trace?: string[]): { env: Env; n: Counts } {
     get(t, k) {
       const v = Reflect.get(t, k, t);
       if (typeof v !== "function") return v;
-      if (k === "prepare") return (q: string) => stmt(v.call(t, q), q);
+      if (k === "prepare") return (q: string) => stmt(v.call(t, q));
       if (k === "batch" || k === "exec")
         return (...a: unknown[]) => {
           n.d1++;
-          if (trace && k === "batch") {
-            for (const item of a[0] as D1PreparedStatement[])
-              trace.push(`batch: ${String(Reflect.get(item, "statement"))}`);
-          } else trace?.push(String(k));
           return v.apply(t, a);
         };
       return v.bind(t);
@@ -320,67 +314,13 @@ describe("cron purge", () => {
       for (let f = 0; f < 3; f++)
         await env.FILES.put(`files/${id}/f${f}`, new Uint8Array([f]));
     }
-    const trace: string[] = [];
-    const { env: e, n } = counted(trace);
+    const { env: e, n } = counted();
     expect(await purgeDeleted(e, Date.now())).toBe(50); // PURGE_BATCH
-    // One list and delete per legacy prefix. The 10 D1 calls per artifact
-    // include protocol/fence checks, legacy and lease handling, and the
-    // terminal batch. The scan itself uses two D1 calls.
+    // Per artifact: list + delete + DO destroy + one D1 batch.
     expect(n.r2).toBe(100);
     expect(n.do).toBe(50);
-    expect(n.d1).toBe(2 + 50 * 10);
+    expect(n.d1).toBe(51);
     expect(n.d1 + n.r2 + n.do).toBeLessThan(1000);
-    console.warn(
-      "DIRECT_PURGE_BINDING_AND_SQL_TRACE",
-      JSON.stringify({ n, sqlStatements: trace.length, trace }),
-    );
-    expect(await purgeDeleted(env, Date.now())).toBe(5);
-  }, 30_000);
-
-  it("the active window clears both prefixes, including durable bytes without a lease row", async () => {
-    const old = Date.now() - (LIMITS.softDeleteDays + 1) * 86400_000;
-    const ids: string[] = [];
-    for (let i = 0; i < 13; i++) {
-      const row = await env.DB.prepare(
-        `insert into artifacts (id, owner_id, title, format, created_at, updated_at, deleted_at)
-         values (lower(hex(randomblob(8))), ?, 'old staged artifact', 'html', ?, ?, ?)
-         returning id`,
-      )
-        .bind(userId, old, old, old + i)
-        .first<{ id: string }>();
-      if (!row) throw new Error("Missing staged fixture artifact");
-      const { id } = row;
-      ids.push(id);
-      await env.FILES.put(`files/${id}/v1/index.html`, "<p>old</p>");
-      await env.FILES.put(`${stagedUploadPrefix(id)}prepared`, "durable");
-    }
-    await env.DB.prepare(
-      "insert into settings (key, value) values ('upload_protocol', '2')",
-    ).run();
-    try {
-      const trace: string[] = [];
-      const { env: e, n } = counted(trace);
-      expect(await purgeDeleted(e, Date.now())).toBe(12);
-      expect(n.r2).toBe(48);
-      expect(n.do).toBe(12);
-      expect(n.d1).toBe(2 + 12 * 11);
-      expect(n.d1 + n.r2 + n.do).toBeLessThan(1000);
-      for (const [index, id] of ids.entries()) {
-        for (const prefix of [`files/${id}/`, stagedUploadPrefix(id)])
-          expect((await env.FILES.list({ prefix })).objects).toHaveLength(
-            index === 12 ? 1 : 0,
-          );
-      }
-      console.warn(
-        "DIRECT_ACTIVE_PURGE_BINDING_AND_SQL_TRACE",
-        JSON.stringify({ n, sqlStatements: trace.length, trace }),
-      );
-      expect(await purgeDeleted(env, Date.now())).toBe(1);
-    } finally {
-      await env.DB.prepare(
-        "delete from settings where key = 'upload_protocol'",
-      ).run();
-    }
   }, 30_000);
 
   it("the audit retention sweep over a backlog is AUDIT_SWEEP_STATEMENTS D1 calls", async () => {

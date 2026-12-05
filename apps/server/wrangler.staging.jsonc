@@ -15,6 +15,12 @@
         {
           "pattern": "staging-content.open-artifacts.com",
           "custom_domain": true
+        },
+        // #3313: the staging rehearsal of a custom-domain site (a hub). Every
+        // SITE_HOSTS entry is a custom domain here, and vice versa.
+        {
+          "pattern": "staging-blog.open-artifacts.com",
+          "custom_domain": true
         }
       ],
       "d1_databases": [
@@ -114,9 +120,12 @@
         "EMAIL_FROM": "noreply@mail.open-artifacts.com",
         // Staging is Workers Paid: server-side thumbnails on (BROWSER above).
         "SERVER_THUMBNAILS": "on",
+        // Page chat is on only here until it matches its design (#3910).
+        "FEATURES": "page_chat",
         // Staging runs on Workers Paid: Paid data-doc and /mcp body limits.
         "PLAN": "paid",
         "AUDIT_TEAM_WINDOW_DAYS": "30",
+        "SITE_HOSTS": "staging-blog.open-artifacts.com",
         "ACCESS_TEAM_DOMAIN": "leourbina.cloudflareaccess.com",
         "CF_ACCOUNT_ID": "26ac346086d4405f7a976d48747a2a75",
         "WORKER_NAME": "open-artifacts-staging",

@@ -212,12 +212,6 @@ Never pass \`--allow-downgrade\` unless the user explicitly asks for a downgrade
 
 ## 8. Roll back a failed deploy
 
-Upload staging activation is one-way: once protocol 2 is active, do not reset it to protocol 1 or force an older incompatible Worker. Setup refuses automatic rollback of an active protocol even if it has a saved Worker version ID. A compatibility-floor build permits ordinary inline publication and fixed-version reads, but refuses upload-backed writes, expiry and hard purge. Preserve the current Worker and restore point when rollback is refused; do not report a successful rollback.
-
-The staging foundation build refuses activation until the validated scheduler repair is installed; an operator flag cannot enable that build capability. Do not bypass this refusal with SQL.
-
-Read docs/ops/upload-staging.md in the selected release checkout for activation and recovery. A busy or ambiguous rollback epoch requires positively establishing that the old setup process cannot mutate remotely and that the serving Worker is compatible; use --recover-upload-rollback with the documented serving-version and drain attestation. An active protocol is recovered by forward-deploying a compatible image, not by changing its persisted protocol. Never bypass the epoch/drain proof with SQL or treat elapsed time as proof.
-
 Roll back only when step 7 exits 1 and its last \`error\` line has ${STEPS_JSON}: those steps run after the deploy, so the new version is live and failing. Ask the operator to decide on recovery before running the rollback command. If it failed at any earlier step, nothing was deployed: do not roll back; show the user the \`message\` and stop.
 
 Exit code 2 is never a reason to roll back. Relay the \`message\` verbatim, then:
@@ -232,7 +226,7 @@ Run the rollback in the same directory as step 7: it reads \`.openartifacts/stat
 ${SETUP} --rollback --name ${NAME} --json
 \`\`\`
 
-Only after rollback exits 0 with a successful acknowledgement, tell the user the upgrade was rolled back, with the \`message\` of the failed step, and stop.
+Then tell the user the upgrade was rolled back, with the \`message\` of the failed step, and stop.
 
 ## 9. Report
 
