@@ -263,7 +263,10 @@ export async function openComments<
 export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
-  const open = (id: string, action: "comments.read" | "comments.write") =>
+  const open = <A extends "comments.read" | "comments.write">(
+    id: string,
+    action: A,
+  ) =>
     openComments(t, id, action);
 
   server.registerTool(
