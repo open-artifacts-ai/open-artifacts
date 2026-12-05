@@ -252,7 +252,10 @@ export function SidePanel({
               "share",
               <Share key="share" artifact={artifact} usedCaps={usedCaps} />,
             ],
-            ["details", <Details key="details" artifact={artifact} />],
+            [
+              "details",
+              <Details key="details" artifact={artifact} version={version} />,
+            ],
           ] as const
         )
           .filter(() => authed)

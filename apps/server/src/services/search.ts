@@ -6,6 +6,7 @@ import {
   type Page,
   type SearchHit,
   type SearchQuery,
+  SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
 import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
@@ -27,7 +28,7 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
-import { folderSubtreeSql } from "../page-reads/index.js";
+import { folderSubtreeSql, readSlidesManifest } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -45,6 +46,7 @@ import {
 import { isPageChatEnabled } from "./chat.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
+import { isSlidesEnabled } from "./slides.js";
 import { imageThumbnail } from "./thumbs.js";
 
 /**
@@ -365,7 +367,7 @@ const CURRENT =
  * enqueueIndex, and the artifact's DO runs indexVersionOrThrow from its alarm.
  * Until then the FTS row matches on title/description only (seedSearchStmt
  * gives a new or undeleted artifact a row with an empty body; a new version
- * keeps the previous version's body).
+ * keeps the previous version's body except on Slides version changes).
  */
 
 /**
@@ -382,7 +384,7 @@ export async function indexVersionOrThrow(
 ): Promise<void> {
   // page-read-ok: system FTS indexing job
   const row = await env.DB.prepare(
-    `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
+    `select a.rowid as rid, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
      from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
      where a.id = ? and a.deleted_at is null`,
@@ -392,10 +394,18 @@ export async function indexVersionOrThrow(
   if (!row || row.cv !== version) return;
   let body = "";
   const pdf = row.format === "pdf";
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === row.entry,
-  );
-  if (row.format === "image") {
+  const files = JSON.parse(row.manifest) as ManifestEntry[];
+  const entry = files.find((e) => e.path === row.entry);
+  if (row.format === "slides") {
+    const manifest = files.find((file) => file.path === SLIDES_MANIFEST_PATH);
+    if (!manifest) throw new Error("The Slides version has no slides.json.");
+    const deck = await readSlidesManifest(env, manifest.key);
+    body = stripMarks(
+      deck.slides
+        .flatMap(({ title, text, alt }) => [title, text, ...alt])
+        .join("\n"),
+    );
+  } else if (row.format === "image") {
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
     if (entry) await imageThumbnail(env, artifactId, version, entry);
@@ -691,6 +701,8 @@ export async function search(
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  if (opts?.format === "slides" && !(await isSlidesEnabled(env, caller)))
+    throw new ApiError("not_found", "Not found");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");

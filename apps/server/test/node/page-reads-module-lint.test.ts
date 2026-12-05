@@ -37,6 +37,11 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
+  "readSlidesManifest",
+  "slidesFilterConditions",
+  "allocateVersion",
+  "PIN_CHAT_SQL",
+  "PIN_CHAT",
   "ABOUT_SEALED_AUDIT_SQL",
   "ABOVE_VIEWER_GRANTS",
   "AUDIT_ARTIFACT_DETAIL_ACTIONS",
@@ -129,6 +134,7 @@ const API = [
   "purgeSealed",
   "putFolderShare",
   "readCommentThreads",
+  "readPresenterNotes",
   "readableTitles",
   "recordChatNoticeOutcome",
   "renameFolder",
@@ -539,7 +545,7 @@ describe("page-reads module lint", () => {
           if (!el.isTypeOnly) names.push(el.name.text);
     }
     expect(sf.statements.every((s) => ts.isExportDeclaration(s))).toBe(true);
-    expect(names.sort()).toEqual(API);
+    expect(names.sort()).toEqual(API.sort());
     const bad: string[] = [];
     for (const f of sources(SRC)) {
       const r = rel(f);

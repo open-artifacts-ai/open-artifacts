@@ -16,6 +16,7 @@ import { z } from "zod";
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  */
 export const RUNTIME_FLAGS = [
+  "slides.enabled",
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
@@ -29,6 +30,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
 /** Every runtime flag, compiled to its safe default (all off). */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "slides.enabled": false,
   "folders.enabled": false,
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
@@ -37,6 +39,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
 export const RuntimeFlagsSchema = z.object({
+  "slides.enabled": z.boolean(),
   "folders.enabled": z.boolean(),
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),

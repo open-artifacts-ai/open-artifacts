@@ -465,6 +465,7 @@ const ALL_POLICY_ACTIONS_MAP: Record<PolicyAction, true> = {
   transfer: true,
   "data.seed": true,
   anonId: true,
+  "presenter.notes": true,
 };
 
 /**
@@ -557,6 +558,9 @@ function pageActionBitExpr(
     case "data.reset":
     case "move":
       rule = `(${effCap} is null and ${effLvl} in ('manager','owner'))`;
+      break;
+    case "presenter.notes":
+      rule = `((${effCap} is null or ${effCap} = 'plan') and ${effLvl} <> 'viewer')`;
       break;
     case "anonId":
       return "'0'";
