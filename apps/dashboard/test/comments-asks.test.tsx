@@ -4342,16 +4342,45 @@ describe("@ picker details", () => {
     // Dismiss @OA at offset 0, move caret to offset 0, and paste "@ " before it ("@ @OA").
     fireEvent.keyDown(box, { key: "Escape" });
     expect(within(c).queryByRole("listbox")).toBeNull();
-    fireEvent.select(box, { target: { selectionStart: 0 } });
-    fireEvent.change(box, { target: { value: "@ @OA", selectionStart: 2 } });
+    fireEvent.select(box, { target: { selectionStart: 0, selectionEnd: 0 } });
+    fireEvent.change(box, {
+      target: { value: "@ @OA", selectionStart: 2, selectionEnd: 2 },
+    });
 
     // The new "@" at offset 0 is NOT suppressed: placing the caret at offset 1 opens the picker.
-    fireEvent.select(box, { target: { selectionStart: 1 } });
+    fireEvent.select(box, { target: { selectionStart: 1, selectionEnd: 1 } });
     await within(c).findByRole("listbox");
 
     // Moving the caret back to the end of the original "@OA" (shifted to offset 2) keeps it dismissed.
-    fireEvent.select(box, { target: { selectionStart: 5 } });
+    fireEvent.select(box, { target: { selectionStart: 5, selectionEnd: 5 } });
     expect(within(c).queryByRole("listbox")).toBeNull();
+  });
+
+  it("drops a dismissed @-token when its '@' is replaced by pasting a new '@' over a selection (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    // Ensure React's SelectEventPlugin is not stuck in mouseDown from earlier mouseDown-only tests.
+    fireEvent.mouseUp(box);
+    box.focus();
+    fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
+    await within(c).findByRole("listbox");
+
+    // Dismiss @OA at offset 0, select "@O" ([0, 2]), and replace/paste "@ " ("@ A", caret at 2).
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, {
+      target: { selectionStart: 0, selectionEnd: 2 },
+    });
+    fireEvent.change(box, {
+      target: { value: "@ A", selectionStart: 2, selectionEnd: 2 },
+    });
+
+    // The newly pasted "@" at offset 0 is NOT suppressed: placing the caret at offset 1 opens the picker.
+    fireEvent.select(box, {
+      target: { selectionStart: 1, selectionEnd: 1 },
+    });
+    await within(c).findByRole("listbox");
   });
 
   it("does not reopen the picker after picking a mention name that is a prefix of another roster name (#3984)", async () => {

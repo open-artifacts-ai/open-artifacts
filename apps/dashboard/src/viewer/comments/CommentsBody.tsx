@@ -494,23 +494,41 @@ const pageAgentRecipient = (a: PageAgent): NotifyRecipient => ({
 });
 
 type Dismissed = { at: number; pick?: string };
+type SelRange = { start: number; end: number };
 
 function shiftDismissed(
   prev: string,
   next: string,
   nextCaret: number,
   list: Dismissed[],
+  prevSel?: SelRange,
 ): Dismissed[] {
   if (list.length === 0 || next === "") return [];
   const delta = next.length - prev.length;
-  const maxPre = Math.min(
+  let maxPre = Math.min(
     prev.length,
     next.length,
     Math.max(0, nextCaret - Math.max(0, delta)),
   );
+  const validSel =
+    prevSel !== undefined &&
+    prevSel.start >= 0 &&
+    prevSel.start <= prevSel.end &&
+    prevSel.end <= prev.length &&
+    prevSel.start <= next.length &&
+    prev.length - prevSel.end <= next.length &&
+    prev.slice(0, prevSel.start) === next.slice(0, prevSel.start) &&
+    prev.slice(prevSel.end) ===
+      next.slice(next.length - (prev.length - prevSel.end));
+  if (validSel) {
+    maxPre = Math.min(maxPre, prevSel.start);
+  }
   let pre = 0;
   while (pre < maxPre && prev[pre] === next[pre]) pre++;
-  const maxSuf = Math.min(prev.length - pre, next.length - pre);
+  let maxSuf = Math.min(prev.length - pre, next.length - pre);
+  if (validSel) {
+    maxSuf = Math.min(maxSuf, prev.length - prevSel.end);
+  }
   let suf = 0;
   while (
     suf < maxSuf &&
@@ -696,6 +714,7 @@ function CommentComposer({
     // The panel's own scroller brings it into view (never the page).
     focusField(el);
     el.setSelectionRange(caretTo, caretTo);
+    selRef.current = { start: caretTo, end: caretTo };
     setCaret(caretTo);
     setCaretTo(null);
   }, [caretTo]);
@@ -710,6 +729,10 @@ function CommentComposer({
   const once = useRef(false);
   const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const selRef = useRef<SelRange>({ start: 0, end: 0 });
+  const syncSel = (el: HTMLTextAreaElement) => {
+    selRef.current = { start: el.selectionStart, end: el.selectionEnd };
+  };
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
@@ -949,10 +972,12 @@ function CommentComposer({
     setText(nextText);
     const at = before.length + name.length + 2;
     setCaret(at);
+    selRef.current = { start: at, end: at };
     setDismissed((cur) => {
-      const shifted = shiftDismissed(text, nextText, at, cur).filter(
-        (d) => d.at !== before.length,
-      );
+      const shifted = shiftDismissed(text, nextText, at, cur, {
+        start: before.length,
+        end: text.length - after.length,
+      }).filter((d) => d.at !== before.length);
       return closeMenu
         ? [...shifted, { at: before.length, pick: `@${name} ` }]
         : shifted;
@@ -1272,7 +1297,8 @@ function CommentComposer({
                 }
               : undefined
           }
-          onFocus={() => {
+          onFocus={(e) => {
+            syncSel(e.currentTarget);
             setOpen(true);
             setGrown(true);
             retryAgents();
@@ -1281,11 +1307,16 @@ function CommentComposer({
             if (waitingSubmit) return;
             const nextText = e.target.value;
             const nextCaret = e.target.selectionStart;
+            const prevSel = selRef.current;
             setDismissed((cur) =>
-              shiftDismissed(text, nextText, nextCaret, cur),
+              shiftDismissed(text, nextText, nextCaret, cur, prevSel),
             );
             setText(nextText);
             setCaret(nextCaret);
+            selRef.current = {
+              start: e.target.selectionStart,
+              end: e.target.selectionEnd,
+            };
             setShareConfirm(false);
             setActiveOpt(0);
           }}
@@ -1294,7 +1325,12 @@ function CommentComposer({
           aria-activedescendant={
             menuOpen ? `${menuId}-${activeIdx}` : undefined
           }
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+          onSelect={(e) => {
+            syncSel(e.currentTarget);
+            setCaret(e.currentTarget.selectionStart);
+          }}
+          onKeyUp={(e) => syncSel(e.currentTarget)}
+          onMouseUp={(e) => syncSel(e.currentTarget)}
           onKeyDown={(e) => {
             if (
               e.key === "Backspace" &&
@@ -1317,6 +1353,7 @@ function CommentComposer({
               // edit stays in the browser's undo stack.
               if (cut) t.setSelectionRange(cut.start, cut.end);
             }
+            syncSel(e.currentTarget);
             if (menuOpen) {
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
