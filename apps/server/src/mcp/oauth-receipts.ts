@@ -303,6 +303,7 @@ export async function prepareAuthorizationManifest(
   const r = owned(receipt);
   if (r.record.phase !== "admitted" || r.record.operation) throw unavailable();
   const hold = reserveMaintenanceUnit(47);
+  if (!hold) throw unavailable();
   r.busy = true;
   r.stageHold = true;
   if (hold && r.route) r.route.DB = withRetries({ ...r.env, DB: hold.DB }).DB;
@@ -347,6 +348,7 @@ type ManifestAdvance = {
 /** One fixed durable selector-page or seal stage; never an opaque provider loop. */
 export async function advanceAuthorizationManifest(env: Env) {
   assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
   return maintenanceUnit(
     env,
     47,

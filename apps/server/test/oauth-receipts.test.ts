@@ -185,6 +185,12 @@ it("advances one durable selector page or seal per invocation without minting pr
   }
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   const setup = maintenanceBudget(f.e.DB);
+  await expect(prepareAuthorizationManifest(receipt)).rejects.toThrow();
+  const absentLedger = maintenanceBudget(f.e.DB);
+  await expect(
+    advanceAuthorizationManifest({ ...f.e, DB: absentLedger.DB }),
+  ).rejects.toThrow();
+  expect(absentLedger.census.statements).toBe(0);
   await withMaintenanceBudget(setup, () =>
     prepareAuthorizationManifest(receipt),
   );
