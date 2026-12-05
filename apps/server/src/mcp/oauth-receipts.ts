@@ -5265,10 +5265,12 @@ export async function recoverSettledOAuthWriter(env: Env) {
                   `update settings set value=case when json_extract(value,'$.closingPurpose')='sdk-recovery' and json_extract(value,'$.closer')=? then json_remove(json_set(value,'$.phase','open'),'$.producer','$.producerKind','$.closer','$.closingPurpose') else json_remove(value,'$.producer','$.producerKind') end where key in (select json_extract(value,'$.key') from json_each(?)) and json_extract(value,'$.producer')=? and exists(select 1 from settings where key=? and value=?)`,
                 ).bind(root.owner, encodedTargets, root.owner, row.key, next),
                 e.DB.prepare(
-                  "delete from settings where key in (?,?) and exists(select 1 from settings where key=? and value=?)",
+                  "delete from settings where (key=? and value=? or key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
                 ).bind(
                   refKey,
+                  refValue,
                   `oauth:writer-ref:${root.owner}:request`,
+                  JSON.stringify({ v: 1, owner: root.owner, kind: "request" }),
                   row.key,
                   next,
                 ),
