@@ -2460,6 +2460,21 @@ const recoveryReference = (owner: string) => ({
   }),
 });
 const RECOVERY_CURSOR = "oauth:receipt-maintenance:recovery-cursor";
+type RetirementCollection = {
+  v: 1;
+  terminal: "retired" | "cancelled";
+  count: number;
+  digest: string;
+  pages: number;
+  remaining: number;
+  effects: number;
+  effectsRemaining: number;
+  effectProof: string;
+  proof: string;
+  headerProof: string | null;
+  sealRemoved: boolean;
+  manifestRemoved: boolean;
+};
 type ClientRetirement = {
   v: 1;
   kind: "ungranted-client";
@@ -2479,6 +2494,7 @@ type ClientRetirement = {
         phase: "committed" | "aborted" | "interrupted";
         proof: string;
       };
+  collection?: RetirementCollection;
 };
 const retirementKey = (owner: string) => `oauth:retirement:${owner}`;
 function parseClientRetirement(
@@ -2490,7 +2506,9 @@ function parseClientRetirement(
   if (
     (keys !== "authority,clientId,day,generation,kind,owner,phase,v" &&
       keys !==
-        "authority,clientId,day,generation,incomingProducer,kind,owner,parentHandoff,phase,v") ||
+        "authority,clientId,day,generation,incomingProducer,kind,owner,parentHandoff,phase,v" &&
+      keys !==
+        "authority,clientId,collection,day,generation,incomingProducer,kind,owner,parentHandoff,phase,v") ||
     r.v !== 1 ||
     r.kind !== "ungranted-client" ||
     !canonicalId(r.owner) ||
@@ -2534,6 +2552,41 @@ function parseClientRetirement(
             !/^[a-f0-9]{64}$/.test(h.proof)))
   )
     throw unavailable();
+  if (Object.hasOwn(r, "collection") && !r.collection) throw unavailable();
+  if (r.collection) {
+    const c = r.collection;
+    if (
+      Object.keys(c).sort().join(",") !==
+        "count,digest,effectProof,effects,effectsRemaining,headerProof,manifestRemoved,pages,proof,remaining,sealRemoved,terminal,v" ||
+      c.v !== 1 ||
+      c.terminal !== r.phase ||
+      !["retired", "cancelled"].includes(c.terminal) ||
+      h.state !== "released" ||
+      [c.count, c.pages, c.remaining, c.effects, c.effectsRemaining].some(
+        (n) => !Number.isSafeInteger(n) || n < 0,
+      ) ||
+      c.remaining > c.count ||
+      c.effectsRemaining > c.effects ||
+      ![c.digest, c.proof, c.effectProof].every(
+        (s) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s),
+      ) ||
+      (c.headerProof !== null && !/^[a-f0-9]{64}$/.test(c.headerProof)) ||
+      typeof c.sealRemoved !== "boolean" ||
+      typeof c.manifestRemoved !== "boolean" ||
+      (c.manifestRemoved &&
+        (c.remaining !== 0 || c.effectsRemaining !== 0 || !c.sealRemoved)) ||
+      (c.headerProof === null &&
+        (c.terminal !== "cancelled" ||
+          c.count !== 0 ||
+          c.pages !== 0 ||
+          c.effects !== 0 ||
+          !c.manifestRemoved ||
+          !c.sealRemoved)) ||
+      (c.terminal === "retired" &&
+        (c.pages < 1 || c.effects < 1 || c.headerProof === null))
+    )
+      throw unavailable();
+  }
   return r;
 }
 const retirementReference = (producer: string, owner: string) => ({
@@ -3717,7 +3770,8 @@ export type AuthorizationMaintenanceStage =
   | "client-effects"
   | "writer-recovery"
   | "writer-gc"
-  | "retirement-handoff";
+  | "retirement-handoff"
+  | "retirement-gc";
 
 /**
  * One fixed child in the existing owned/credentialed parent frame. There is
@@ -3759,7 +3813,9 @@ export async function runAuthorizationMaintenanceStage(
                         ? await collectTerminalOAuthWriter(env)
                         : stage === "retirement-handoff"
                           ? await advanceTerminalRetirementHandoff(env)
-                          : undefined;
+                          : stage === "retirement-gc"
+                            ? await collectTerminalClientRetirement(env)
+                            : undefined;
       if (!child) throw unavailable();
       if (!child.admitted)
         return {
@@ -5967,6 +6023,7 @@ type RetireHeader = {
   digest: string;
   cursor: string | null;
   completed: number;
+  effects: number;
   after: string | null;
   member: RetireProgress | null;
   attempt: string | null;
@@ -6060,7 +6117,7 @@ function parseRetireHeader(
   const h = JSON.parse(value) as RetireHeader;
   if (
     Object.keys(h).sort().join(",") !==
-      "after,attempt,authority,clientId,completed,count,cursor,day,digest,generation,member,owner,pages,phase,v" ||
+      "after,attempt,authority,clientId,completed,count,cursor,day,digest,effects,generation,member,owner,pages,phase,v" ||
     h.v !== 1 ||
     h.owner !== root.owner ||
     h.clientId !== root.clientId ||
@@ -6068,10 +6125,11 @@ function parseRetireHeader(
     h.authority !== root.authority ||
     h.day !== root.day ||
     !["building", "manifest-ready", "executing", "retired"].includes(h.phase) ||
-    ![h.pages, h.count, h.completed].every(
+    ![h.pages, h.count, h.completed, h.effects].every(
       (n) => Number.isSafeInteger(n) && n >= 0,
     ) ||
     h.completed > h.count ||
+    (h.phase === "building" && h.effects !== 0) ||
     !/^[a-f0-9]{64}$/.test(h.digest) ||
     (h.cursor !== null && typeof h.cursor !== "string") ||
     (h.after !== null && !h.after.startsWith(retireMemberPrefix(h.owner))) ||
@@ -6278,6 +6336,7 @@ export async function advanceClientRetirementEffects(env: Env) {
               ),
               cursor: null,
               completed: 0,
+              effects: 0,
               after: null,
               member: null,
               attempt: null,
@@ -6648,6 +6707,7 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
         v.index,
       );
   if (!f.effect) {
+    if (f.header.effects >= Number.MAX_SAFE_INTEGER) throw unavailable();
     if (f.header.phase !== "manifest-ready" || v.phase === "definite")
       throw unavailable();
     const attempt = newId(),
@@ -6750,11 +6810,17 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
     outcome,
   });
   const next: RetireHeader = isClient
-    ? { ...f.header, phase: "retired", attempt: null }
+    ? {
+        ...f.header,
+        phase: "retired",
+        attempt: null,
+        effects: f.header.effects + 1,
+      }
     : {
         ...f.header,
         phase: "manifest-ready",
         attempt: null,
+        effects: f.header.effects + 1,
         member:
           v.kind === "replacement-token-page"
             ? {
@@ -6820,4 +6886,575 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
   f.header = next;
   f.headerValue = value;
   f.effect = undefined;
+}
+
+type RetirementGCMetadata = {
+  header: string | null;
+  seal: string | null;
+  reference: string | null;
+  control: string | null;
+  effect: string | null;
+  clientEffect: string | null;
+  member: string | null;
+  outgoing: string | null;
+  foreignRefs: number;
+  foreignProofs: number;
+  unknownManifest: number;
+};
+
+/** One known parent child/proof checkpoint. No OAuth/KV mutation or replay. */
+export async function collectTerminalClientRetirement(env: Env) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  // authority9 + cursor10 + fixed indexed metadata3 + fresh authority3 +
+  // at most three batch members3 + cursor1 =29. Entire suffix admitted first.
+  return maintenanceUnit(env, 30, async (reserved) => {
+    const before = maintenanceCensus(),
+      e = oauthEnv(reserved);
+    const authority = (await oauthStoreAuthority(e)).authority;
+    const cursor = "oauth:receipt-maintenance:retirement-gc-cursor";
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (after === null || (after && !after.startsWith("oauth:retirement:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(
+        `select key,value from settings where key>? and key>='oauth:retirement:' and key<'oauth:retirement;' and case when json_valid(value) then json_extract(value,'$.phase') in ('retired','cancelled') else 1 end order by key limit 1`,
+      )
+        .bind(from)
+        .first<ReceiptRow>();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    const report: {
+      outcome: string;
+      complete: false;
+      checkpointed: boolean;
+      error?: unknown;
+      census?: MaintenanceCensus;
+    } = { outcome: "empty", complete: false, checkpointed: true };
+    if (row)
+      try {
+        const root = parseClientRetirement(row, authority);
+        report.outcome = "retained";
+        if (root.incomingProducer === undefined)
+          report.outcome = "unknown-legacy";
+        else if (root.parentHandoff?.state === "released") {
+          const ownRef = retireReference(root.owner);
+          const mp = `oauth:retire-manifest:${root.owner}:`,
+            members = retireMemberPrefix(root.owner);
+          const effects = `oauth:effect:${root.owner}:`,
+            clients = `oauth:retire-effect:${root.owner}:`;
+          const refs = `oauth:retire-ref:${root.owner}:`,
+            proofs = `oauth:retire-proof:${root.owner}:`;
+          const k = {
+            header: retireHeaderKey(root.owner),
+            seal: `${proofs}seal`,
+            reference: ownRef.key,
+            referenceValue: ownRef.value,
+            control: controlKey("client", root.clientId),
+            mp,
+            mpEnd: `oauth:retire-manifest:${root.owner};`,
+            members,
+            membersEnd: `oauth:retire-manifest:${root.owner}:member;`,
+            effects,
+            effectsEnd: `oauth:effect:${root.owner};`,
+            clients,
+            clientsEnd: `oauth:retire-effect:${root.owner};`,
+            refs,
+            refsEnd: `oauth:retire-ref:${root.owner};`,
+            proofs,
+            proofsEnd: `oauth:retire-proof:${root.owner};`,
+            outgoing:
+              root.incomingProducer === null
+                ? null
+                : (root.incomingProducer.family === "writer"
+                    ? writerRetirementReference(
+                        root.incomingProducer.owner,
+                        root.owner,
+                      )
+                    : retirementReference(
+                        root.incomingProducer.owner,
+                        root.owner,
+                      )
+                  ).key,
+          };
+          const m = await e.DB.prepare(`with input as(select json(?) f) select
+          (select value from settings where key=json_extract(f,'$.header')) header,
+          (select value from settings where key=json_extract(f,'$.seal')) seal,
+          (select value from settings where key=json_extract(f,'$.reference')) reference,
+          (select value from settings where key=json_extract(f,'$.control')) control,
+          (select value from settings where key=json_extract(f,'$.outgoing')) outgoing,
+          (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.effects') and key<json_extract(f,'$.effectsEnd') order by key limit 1) effect,
+          (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.clients') and key<json_extract(f,'$.clientsEnd') order by key limit 1) clientEffect,
+          (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd') order by key limit 1) member,
+          exists(select 1 from settings where key>=json_extract(f,'$.refs') and key<json_extract(f,'$.refsEnd') and not(key=json_extract(f,'$.reference') and value=json_extract(f,'$.referenceValue'))) foreignRefs,
+          exists(select 1 from settings where key>=json_extract(f,'$.proofs') and key<json_extract(f,'$.proofsEnd') and key<>json_extract(f,'$.seal')) foreignProofs,
+          (exists(select 1 from settings where key>=json_extract(f,'$.mp') and key<json_extract(f,'$.header'))
+            or exists(select 1 from settings where key>json_extract(f,'$.header') and key<json_extract(f,'$.members'))
+            or exists(select 1 from settings where key>=json_extract(f,'$.membersEnd') and key<json_extract(f,'$.mpEnd'))) unknownManifest
+          from input`)
+            .bind(JSON.stringify(k))
+            .first<RetirementGCMetadata>();
+          if (!m?.control) throw unavailable();
+          const control = JSON.parse(m.control);
+          if (
+            control.v !== 1 ||
+            !canonicalId(control.generation) ||
+            !["open", "closing", "retired"].includes(control.phase) ||
+            (control.producer !== undefined &&
+              !canonicalId(control.producer)) ||
+            (control.producerKind !== undefined &&
+              (control.producer === undefined ||
+                control.producerKind !== "writer")) ||
+            (control.phase === "closing"
+              ? !canonicalId(control.closer) ||
+                !["replacement", "retirement", "sdk-recovery"].includes(
+                  control.closingPurpose,
+                )
+              : control.closer !== undefined ||
+                control.closingPurpose !== undefined) ||
+            (control.phase === "retired" &&
+              (control.legacyAllowed !== false ||
+                control.producer !== undefined)) ||
+            (root.phase === "retired" &&
+              (control.generation === root.generation ||
+                control.legacyAllowed !== false))
+          )
+            throw unavailable();
+          const active =
+            control.producer === root.owner ||
+            control.closer === root.owner ||
+            (root.incomingProducer &&
+              (control.producer === root.incomingProducer.owner ||
+                control.closer === root.incomingProducer.owner));
+          if (
+            !active &&
+            !m.outgoing &&
+            !m.foreignRefs &&
+            !m.foreignProofs &&
+            !m.unknownManifest
+          ) {
+            const decode = (s: string | null): ReceiptRow | null =>
+              s === null ? null : (JSON.parse(s) as ReceiptRow);
+            const effect = decode(m.effect),
+              client = decode(m.clientEffect),
+              member = decode(m.member);
+            const h =
+              m.header === null ? null : parseRetireHeader(m.header, root);
+            if (m.reference !== null && m.reference !== ownRef.value)
+              throw unavailable();
+            if (
+              h &&
+              (m.reference !== ownRef.value ||
+                h.phase === "executing" ||
+                (root.phase === "retired" &&
+                  (h.phase !== "retired" ||
+                    h.completed !== h.count ||
+                    h.member !== null ||
+                    h.cursor !== null ||
+                    h.attempt !== null)))
+            )
+              throw unavailable();
+            if (h && m.seal !== null && m.seal !== retireSeal(h).value)
+              throw unavailable();
+            if (
+              !h &&
+              (m.reference !== null ||
+                m.seal !== null ||
+                effect ||
+                client ||
+                member) &&
+              !root.collection?.manifestRemoved
+            )
+              throw unavailable();
+            const c = root.collection;
+            if (c) {
+              if (
+                c.manifestRemoved
+                  ? m.header !== null || m.reference !== null
+                  : !h ||
+                    (await digestText(m.header as string)) !== c.headerProof ||
+                    h.count !== c.count ||
+                    h.digest !== c.digest ||
+                    h.pages !== c.pages ||
+                    h.effects !== c.effects
+              )
+                throw unavailable();
+              if (
+                c.sealRemoved
+                  ? m.seal !== null
+                  : !h || m.seal !== retireSeal(h).value
+              )
+                throw unavailable();
+            }
+            const guardSQL = `exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)
+            and (? is null or not exists(select 1 from settings where key=?))
+            and not exists(select 1 from settings where key>=? and key<? and not(key=? and value is ?))
+            and not exists(select 1 from settings where key>=? and key<? and not(key=? and value is ?))
+            and not exists(select 1 from settings where key>=? and key<?)
+            and not exists(select 1 from settings where key>? and key<?)
+            and not exists(select 1 from settings where key>=? and key<?)
+            and ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
+            and ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
+            and ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))`;
+            const guardArgs = [
+              row.key,
+              row.value,
+              k.control,
+              m.control,
+              k.outgoing,
+              k.outgoing,
+              k.refs,
+              k.refsEnd,
+              k.reference,
+              m.reference,
+              k.proofs,
+              k.proofsEnd,
+              k.seal,
+              m.seal,
+              k.mp,
+              k.header,
+              k.header,
+              k.members,
+              k.membersEnd,
+              k.mpEnd,
+              m.header,
+              k.header,
+              k.header,
+              m.header,
+              m.seal,
+              k.seal,
+              k.seal,
+              m.seal,
+              m.reference,
+              k.reference,
+              k.reference,
+              m.reference,
+            ];
+            const emptyEffects = `not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key>=? and key<?)`;
+            const effectArgs = [
+              k.effects,
+              k.effectsEnd,
+              k.clients,
+              k.clientsEnd,
+            ];
+            const emptyMembers = `not exists(select 1 from settings where key>=? and key<?)`;
+            let writes: D1PreparedStatement[] = [];
+            if (!c) {
+              if (
+                root.phase === "retired" &&
+                (!h || m.seal !== retireSeal(h).value || !client)
+              )
+                throw unavailable();
+              if (
+                root.phase === "cancelled" &&
+                (h?.phase === "retired" || client)
+              )
+                throw unavailable();
+              if (root.phase === "retired") {
+                const final = JSON.parse(
+                  (client as ReceiptRow).value,
+                ) as RetireEffect;
+                if (
+                  (client as ReceiptRow).key !== `${k.clients}client` ||
+                  final.v !== 1 ||
+                  final.family !== "client-retirement" ||
+                  final.owner !== root.owner ||
+                  final.generation !== root.generation ||
+                  final.authority !== root.authority ||
+                  !canonicalId(final.attempt) ||
+                  final.kind !== "client-delete" ||
+                  final.phase !== "definite" ||
+                  final.userId !== null ||
+                  final.grantId !== null ||
+                  final.index !== 0 ||
+                  final.cursor !== null ||
+                  final.nextCursor !== null ||
+                  !Array.isArray(final.tokenIds) ||
+                  final.tokenIds.length !== 0 ||
+                  final.outcome?.v !== 1 ||
+                  final.outcome.owner !== root.owner ||
+                  final.outcome.effectId !== (client as ReceiptRow).key ||
+                  final.outcome.method !== "settled" ||
+                  final.outcome.authoritative !== "applied" ||
+                  !(h as RetireHeader).effects
+                )
+                  throw unavailable();
+              }
+              const proof = await digestText(
+                JSON.stringify([
+                  row.value,
+                  m.header,
+                  m.seal,
+                  root.phase === "retired" ? m.clientEffect : null,
+                ]),
+              );
+              const initial: RetirementCollection = {
+                v: 1,
+                terminal: root.phase as "retired" | "cancelled",
+                count: h?.count ?? 0,
+                digest:
+                  h?.digest ??
+                  (await digestText(
+                    JSON.stringify([
+                      "oa.cancelled-empty.v1",
+                      root.owner,
+                      root.generation,
+                    ]),
+                  )),
+                pages: h?.pages ?? 0,
+                remaining: h?.count ?? 0,
+                effects: h?.effects ?? 0,
+                effectsRemaining: h?.effects ?? 0,
+                effectProof: proof,
+                proof,
+                headerProof:
+                  m.header === null ? null : await digestText(m.header),
+                sealRemoved: m.seal === null,
+                manifestRemoved: m.header === null,
+              };
+              writes = [
+                e.DB.prepare(
+                  `update settings set value=? where key=? and value=? and ${guardSQL} ${root.phase === "retired" ? "and exists(select 1 from settings where key=? and value=?)" : ""}`,
+                ).bind(
+                  JSON.stringify({ ...root, collection: initial }),
+                  row.key,
+                  row.value,
+                  ...guardArgs,
+                  ...(root.phase === "retired"
+                    ? [(client as ReceiptRow).key, (client as ReceiptRow).value]
+                    : []),
+                ),
+              ];
+              report.outcome = "collection-checkpointed";
+            } else if (effect || client) {
+              const child = (effect ?? client) as ReceiptRow,
+                x = JSON.parse(child.value) as RetireEffect;
+              if (c.effectsRemaining === 0) throw unavailable();
+              const isClient = x.kind === "client-delete";
+              if (
+                Object.keys(x).sort().join(",") !==
+                  "attempt,authority,cursor,family,generation,grantId,index,kind,nextCursor,outcome,owner,phase,tokenIds,userId,v" ||
+                x.v !== 1 ||
+                x.family !== "client-retirement" ||
+                x.owner !== root.owner ||
+                x.generation !== root.generation ||
+                x.authority !== root.authority ||
+                !canonicalId(x.attempt) ||
+                ![
+                  "replacement-token-page",
+                  "replacement-grant-delete",
+                  "client-delete",
+                ].includes(x.kind) ||
+                !Number.isSafeInteger(x.index) ||
+                x.index < 0 ||
+                !Array.isArray(x.tokenIds) ||
+                x.tokenIds.length > 2 ||
+                !x.tokenIds.every(canonicalId) ||
+                new Set(x.tokenIds).size !== x.tokenIds.length ||
+                (x.cursor !== null && typeof x.cursor !== "string") ||
+                (x.nextCursor !== null && typeof x.nextCursor !== "string") ||
+                (isClient
+                  ? child.key !== `${k.clients}client` ||
+                    x.userId !== null ||
+                    x.grantId !== null ||
+                    x.index !== 0 ||
+                    x.cursor !== null ||
+                    x.nextCursor !== null ||
+                    x.tokenIds.length !== 0
+                  : !canonicalId(x.userId) ||
+                    !canonicalId(x.grantId) ||
+                    child.key !==
+                      effectKey(
+                        root.owner,
+                        x.kind as AuthorizationEffect["kind"],
+                        x.grantId,
+                        x.index,
+                      ) ||
+                    (x.kind === "replacement-grant-delete" &&
+                      (x.tokenIds.length !== 0 ||
+                        x.cursor !== null ||
+                        x.nextCursor !== null)))
+              )
+                throw unavailable();
+              if (
+                x.phase === "definite" &&
+                x.outcome?.v === 1 &&
+                x.outcome.owner === root.owner &&
+                x.outcome.effectId === child.key &&
+                x.outcome.method === "settled" &&
+                (x.outcome.authoritative === "applied" ||
+                  (x.kind === "replacement-token-page" &&
+                    x.tokenIds.length === 0 &&
+                    x.outcome.authoritative === "not-required"))
+              ) {
+                const next = {
+                  ...c,
+                  effectsRemaining: c.effectsRemaining - 1,
+                  effectProof: await digestText(
+                    JSON.stringify([
+                      c.effectProof,
+                      child.key,
+                      await digestText(child.value),
+                    ]),
+                  ),
+                };
+                const memberProof = isClient
+                  ? "1"
+                  : `exists(select 1 from settings where key=? and json_valid(value) and json_extract(value,'$.v')=1 and json_extract(value,'$.owner')=? and json_extract(value,'$.clientId')=? and json_extract(value,'$.generation')=? and json_extract(value,'$.authority')=? and json_extract(value,'$.userId')=? and json_extract(value,'$.grantId')=? and json_remove(value,'$.v','$.owner','$.clientId','$.generation','$.authority','$.userId','$.grantId')='{}')`;
+                writes = [
+                  e.DB.prepare(
+                    `delete from settings where key=? and value=? and ${guardSQL} and ${memberProof}`,
+                  ).bind(
+                    child.key,
+                    child.value,
+                    ...guardArgs,
+                    ...(isClient
+                      ? []
+                      : [
+                          `${k.members}${x.userId}:${x.grantId}`,
+                          root.owner,
+                          root.clientId,
+                          root.generation,
+                          root.authority,
+                          x.userId,
+                          x.grantId,
+                        ]),
+                  ),
+                  e.DB.prepare(
+                    "update settings set value=? where key=? and value=? and changes()=1",
+                  ).bind(
+                    JSON.stringify({ ...root, collection: next }),
+                    row.key,
+                    row.value,
+                  ),
+                ];
+                report.outcome = "effect-collected";
+              }
+            } else if (c.effectsRemaining === 0 && member) {
+              const x = JSON.parse(member.value);
+              if (
+                c.remaining < 1 ||
+                Object.keys(x).sort().join(",") !==
+                  "authority,clientId,generation,grantId,owner,userId,v" ||
+                x.v !== 1 ||
+                x.owner !== root.owner ||
+                x.clientId !== root.clientId ||
+                x.generation !== root.generation ||
+                x.authority !== root.authority ||
+                !canonicalId(x.userId) ||
+                !canonicalId(x.grantId) ||
+                member.key !== `${k.members}${x.userId}:${x.grantId}`
+              )
+                throw unavailable();
+              writes = [
+                e.DB.prepare(
+                  `delete from settings where key=? and value=? and ${guardSQL} and ${emptyEffects}`,
+                ).bind(member.key, member.value, ...guardArgs, ...effectArgs),
+                e.DB.prepare(
+                  "update settings set value=? where key=? and value=? and changes()=1",
+                ).bind(
+                  JSON.stringify({
+                    ...root,
+                    collection: { ...c, remaining: c.remaining - 1 },
+                  }),
+                  row.key,
+                  row.value,
+                ),
+              ];
+              report.outcome = "member-collected";
+            } else if (
+              c.effectsRemaining === 0 &&
+              c.remaining === 0 &&
+              !member
+            ) {
+              const empty = `${emptyEffects} and ${emptyMembers}`,
+                emptyArgs = [...effectArgs, k.members, k.membersEnd];
+              if (!c.sealRemoved) {
+                writes = [
+                  e.DB.prepare(
+                    `delete from settings where key=? and value=? and ${guardSQL} and ${empty}`,
+                  ).bind(k.seal, m.seal, ...guardArgs, ...emptyArgs),
+                  e.DB.prepare(
+                    "update settings set value=? where key=? and value=? and changes()=1",
+                  ).bind(
+                    JSON.stringify({
+                      ...root,
+                      collection: { ...c, sealRemoved: true },
+                    }),
+                    row.key,
+                    row.value,
+                  ),
+                ];
+                report.outcome = "seal-collected";
+              } else if (!c.manifestRemoved) {
+                writes = [
+                  e.DB.prepare(
+                    `delete from settings where key=? and value=? and ${guardSQL} and ${empty}`,
+                  ).bind(k.header, m.header, ...guardArgs, ...emptyArgs),
+                  e.DB.prepare(
+                    "delete from settings where key=? and value=? and changes()=1",
+                  ).bind(k.reference, m.reference),
+                  e.DB.prepare(
+                    "update settings set value=? where key=? and value=? and changes()=1",
+                  ).bind(
+                    JSON.stringify({
+                      ...root,
+                      collection: { ...c, manifestRemoved: true },
+                    }),
+                    row.key,
+                    row.value,
+                  ),
+                ];
+                report.outcome = "manifest-collected";
+              } else {
+                writes = [
+                  e.DB.prepare(
+                    `delete from settings where key=? and value=? and ${guardSQL} and ${empty}`,
+                  ).bind(row.key, row.value, ...guardArgs, ...emptyArgs),
+                ];
+                report.outcome = "root-collected";
+              }
+            }
+            if (writes.length) {
+              if ((await oauthStoreAuthority(e)).authority !== authority)
+                throw unavailable();
+              const out = await e.DB.batch(writes);
+              if (out.every((v) => v.meta.changes === 0))
+                report.outcome = "retained";
+              else if (out.some((v) => v.meta.changes !== 1))
+                throw unavailable();
+            }
+          }
+        }
+      } catch (error) {
+        report.outcome = "pending-error";
+        report.error = error;
+      }
+    if (row)
+      try {
+        const out = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, cursor, after)
+          .run();
+        report.checkpointed = out.meta.changes === 1;
+      } catch (error) {
+        throw Object.assign(
+          new AggregateError(
+            report.error === undefined ? [error] : [report.error, error],
+            "parent_collection_and_cursor_failed",
+          ),
+          { progress: report },
+        );
+      }
+    const now = maintenanceCensus();
+    if (before && now) {
+      report.census = { ...now };
+      for (const key of Object.keys(now) as (keyof MaintenanceCensus)[])
+        report.census[key] -= before[key];
+    }
+    return report;
+  });
 }

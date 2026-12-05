@@ -25,6 +25,7 @@ import {
   checkAuthorizationAccess,
   checkOAuthWriterAccess,
   claimAuthorizationProducer,
+  collectTerminalClientRetirement,
   collectTerminalOAuthWriter,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
@@ -109,6 +110,28 @@ async function retirementHandoff(e: Env) {
   expect(budget.census.statements).toBeLessThanOrEqual(32);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
+  return out.value;
+}
+
+async function parentGC(e: Env) {
+  const budget = maintenanceBudget(e.DB, 30);
+  const out = await withMaintenanceBudget(budget, () =>
+    collectTerminalClientRetirement(e),
+  );
+  expect(out.admitted).toBe(true);
+  if (!out.admitted) throw new Error("ordinary parent GC admission refused");
+  expect(out.value.error).toBeUndefined();
+  expect(out.value.complete).toBe(false);
+  expect(out.value.checkpointed).toBe(true);
+  expect(out.value.census).toEqual(budget.census);
+  expect(budget.census.statements).toBeLessThanOrEqual(30);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  console.info(
+    "parent_gc_census",
+    out.value.outcome,
+    JSON.stringify(budget.census),
+  );
   return out.value;
 }
 
@@ -297,6 +320,84 @@ it("seals global client membership before bounded token grant and client retirem
       .bind(`client:${f.client.clientId}`)
       .first("n"),
   ).toBeNull();
+
+  expect((await retirementHandoff(f.e)).outcome).toBe("handoff-released");
+  const parentKey = `oauth:retirement:${h.owner}`;
+  const readParent = async () => {
+    const value = await env.DB.prepare("select value from settings where key=?")
+      .bind(parentKey)
+      .first<string>("value");
+    return value === null ? null : JSON.parse(value);
+  };
+  expect((await parentGC(f.e)).outcome).toBe("collection-checkpointed");
+  const initial = (await readParent()).collection;
+  expect(initial).toMatchObject({
+    count: 2,
+    remaining: 2,
+    effects: h.effects,
+    effectsRemaining: h.effects,
+    digest: h.digest,
+  });
+  expect(initial.effects).toBeGreaterThan(2);
+  const foreignKey = `oauth:retire-ref:${h.owner}:external`;
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(foreignKey, "ordinary unresolved consumer")
+    .run();
+  expect((await parentGC(f.e)).outcome).toBe("retained");
+  expect((await readParent()).collection).toEqual(initial);
+  await env.DB.prepare("delete from settings where key=? and value=?")
+    .bind(foreignKey, "ordinary unresolved consumer")
+    .run();
+  const collected: string[] = [];
+  let previous = initial;
+  for (let n = 0; n < 40; n++) {
+    const result = await parentGC(f.e);
+    collected.push(result.outcome);
+    const parent = await readParent();
+    if (parent === null) {
+      expect(result.outcome).toBe("root-collected");
+      break;
+    }
+    expect(parent.collection).toMatchObject({
+      count: initial.count,
+      digest: initial.digest,
+      pages: initial.pages,
+      effects: initial.effects,
+      proof: initial.proof,
+    });
+    expect(parent.collection.remaining).toBeLessThanOrEqual(previous.remaining);
+    expect(parent.collection.effectsRemaining).toBeLessThanOrEqual(
+      previous.effectsRemaining,
+    );
+    previous = parent.collection;
+  }
+  expect(collected.at(-1)).toBe("root-collected");
+  expect(collected.filter((x) => x === "effect-collected")).toHaveLength(
+    initial.effects,
+  );
+  expect(collected.filter((x) => x === "member-collected")).toHaveLength(2);
+  expect(collected.slice(-3)).toEqual([
+    "seal-collected",
+    "manifest-collected",
+    "root-collected",
+  ]);
+  expect(
+    await env.DB.prepare(
+      "select key from settings where key like ? or key like ? or key like ? or key like ? or key like ?",
+    )
+      .bind(
+        `oauth:effect:${h.owner}:%`,
+        `oauth:retire-effect:${h.owner}:%`,
+        `oauth:retire-manifest:${h.owner}:%`,
+        `oauth:retire-proof:${h.owner}:%`,
+        `oauth:retire-ref:${h.owner}:%`,
+      )
+      .all(),
+  ).toMatchObject({ results: [] });
+  expect(await oauthApi(g.e).lookupClient(g.client.clientId)).not.toBeNull();
+  expect(
+    await oauthEnv(g.e).OAUTH_KV.get(`grant:${g.user.id}:${otherId}`),
+  ).not.toBeNull();
   console.info("client_retirement_stage_census", counts);
   await context.annotate(JSON.stringify(counts), "physical-sql-census");
 });
@@ -969,6 +1070,13 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
       .bind(parentRow.key)
       .first<string>("value"),
   ).toBe(parentCheckpoint);
+  expect((await parentGC(f.e)).outcome).toBe("collection-checkpointed");
+  expect((await parentGC(f.e)).outcome).toBe("root-collected");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(parentRow.key)
+      .first(),
+  ).toBeNull();
   expect(await oauthApi(f.e).lookupClient(client.client_id)).not.toBeNull();
 });
 
@@ -1446,6 +1554,13 @@ it("retains a positive receipt ref until an atomic terminal parent handoff survi
       .bind(parent.key)
       .first<string>("value"),
   ).toBe(checkpoint);
+  expect((await parentGC(f.e)).outcome).toBe("collection-checkpointed");
+  expect((await parentGC(f.e)).outcome).toBe("root-collected");
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(parent.key)
+      .first(),
+  ).toBeNull();
   expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
 });
 
@@ -1507,6 +1622,7 @@ it("retains old missing incoming metadata instead of inferring none from an empt
     .bind(terminalLegacy, parent.key, known)
     .run();
   expect((await retirementHandoff(f.e)).outcome).toBe("unknown-legacy");
+  expect((await parentGC(f.e)).outcome).toBe("unknown-legacy");
   expect(
     await env.DB.prepare("select value from settings where key=?")
       .bind(parent.key)
