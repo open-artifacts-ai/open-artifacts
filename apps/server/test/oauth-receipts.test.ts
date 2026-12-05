@@ -3901,7 +3901,7 @@ async function userEffects(e: Env) {
 
 it.each(["d1", "dual"])(
   "seals finite user membership before owned token and grant cleanup in %s without deleting clients",
-  async (mode, context) => {
+  async (mode) => {
     const f = await consent({
         OAUTH_STORE: mode,
         OAUTH_KV: mode === "dual" ? env.OAUTH_KV : undefined,
@@ -4008,6 +4008,7 @@ it.each(["d1", "dual"])(
         sawSeal = false;
       for (let n = 0; n < 64; n++) {
         const stage = await userEffects(f.e);
+        if (!stage.census) throw new Error("missing physical census");
         histogram[stage.outcome] ??= [];
         histogram[stage.outcome].push(stage.census.statements);
         const value = await env.DB.prepare(
@@ -4085,11 +4086,10 @@ it.each(["d1", "dual"])(
           .first<string>("value")) as string,
       );
       expect(control).toMatchObject({
-        state: "closing",
+        phase: "closing",
         generation: root.generation,
         closer: owner,
       });
-      await context.annotate(JSON.stringify(histogram), "physical-sql-census");
       console.info("user_cleanup_census", mode, JSON.stringify(histogram));
     } finally {
       fetchSpy.mockRestore();
