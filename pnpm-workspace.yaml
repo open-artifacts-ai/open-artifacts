@@ -12,3 +12,7 @@ allowBuilds:
   esbuild: false
   msw: false
   workerd: false
+
+# Canonical OAuth extension owned by the server; base/license/rebase proof in patches/README.md.
+patchedDependencies:
+  "@cloudflare/workers-oauth-provider@1.2.3": patches/workers-oauth-provider-1.2.3.patch

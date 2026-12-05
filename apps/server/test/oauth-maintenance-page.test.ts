@@ -1,0 +1,143 @@
+import { env } from "cloudflare:workers";
+import { newId } from "@oa/shared";
+import { beforeEach, expect, it, vi } from "vitest";
+import { oauthApi } from "../src/mcp/oauth-api.js";
+import {
+  BACKFILLED_KEY,
+  COPY_GEN_KEY,
+  KV_WRITES_OFF_KEY,
+  oauthMaintenancePage,
+  resetOAuthStoreMarkers,
+} from "../src/mcp/oauth-store.js";
+import { maintenanceBudget } from "../src/services/maintenance-budget.js";
+
+beforeEach(async () => {
+  resetOAuthStoreMarkers();
+  await env.DB.prepare("delete from settings where key in (?, ?, ?)")
+    .bind(BACKFILLED_KEY, COPY_GEN_KEY, KV_WRITES_OFF_KEY)
+    .run();
+});
+
+it("imports the patched canonical API and preserves an empty filtered page", async () => {
+  const userId = newId();
+  const first = `grant:${userId}:child:annotation`;
+  const second = `grant:${userId}:grant`;
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({
+      keys: [{ name: first }],
+      list_complete: false,
+      cursor: "raw-next-page",
+    })
+    .mockResolvedValueOnce({
+      keys: [{ name: second }],
+      list_complete: true,
+    });
+  const get = vi.fn(async (key: string) =>
+    JSON.stringify(
+      key === first
+        ? { annotation: true }
+        : { id: "grant", userId, clientId: "client", scope: [] },
+    ),
+  );
+  const e = {
+    ...env,
+    OAUTH_STORE: "kv",
+    OAUTH_KV: { list, get } as unknown as KVNamespace,
+  };
+  const oauth = oauthApi(e);
+  const empty = await oauth.listUserGrantsPage(userId);
+  expect(empty.items).toEqual([]);
+  expect(empty.cursor).toBeTypeOf("string");
+  expect(list).toHaveBeenCalledTimes(1);
+  const last = await oauth.listUserGrantsPage(userId, {
+    cursor: empty.cursor,
+  });
+  expect(last.items.map((g) => g.id)).toEqual(["grant"]);
+  expect(last.cursor).toBeUndefined();
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list.mock.calls[1]?.[0]).toEqual({
+    prefix: `grant:${userId}:`,
+    limit: 2,
+    cursor: "raw-next-page",
+  });
+});
+
+it("uses one uncached D1 page per call and binds continuation to target and mode", async () => {
+  const userId = newId();
+  for (const id of ["a", "b", "c"])
+    await env.DB.prepare("insert into oauth_kv(key,value) values (?,?)")
+      .bind(
+        `grant:${userId}:${id}`,
+        JSON.stringify({ id, userId, clientId: "client", scope: [] }),
+      )
+      .run();
+  const b = maintenanceBudget(env.DB);
+  const e = {
+    ...env,
+    DB: b.DB,
+    OAUTH_STORE: "d1",
+    OAUTH_KV: undefined,
+  };
+  const page = await oauthMaintenancePage(e, { kind: "user-grants", userId });
+  expect(page.records.map((r) => r.key)).toEqual([
+    `grant:${userId}:a`,
+    `grant:${userId}:b`,
+  ]);
+  expect(b.census.statements).toBe(4); // marker read/stamp + authority + page
+  const last = await oauthMaintenancePage(
+    e,
+    { kind: "user-grants", userId },
+    page.cursor,
+  );
+  expect(last.records.map((r) => r.key)).toEqual([`grant:${userId}:c`]);
+  expect(last.cursor).toBeUndefined();
+  expect(b.census.statements).toBe(6); // fresh authority + one page, no fallback
+  await expect(
+    oauthMaintenancePage(
+      e,
+      { kind: "user-grants", userId: newId() },
+      page.cursor,
+    ),
+  ).rejects.toThrow("mismatched");
+});
+
+it("keeps a dual KV continuation even when D1 tombstones filter the whole page", async () => {
+  const userId = newId();
+  const key = `grant:${userId}:retired`;
+  await env.DB.prepare(
+    "insert into oauth_kv(key,value,expires_at) values (?,'',-1)",
+  )
+    .bind(key)
+    .run();
+  const list = vi.fn().mockResolvedValue({
+    keys: [{ name: key }],
+    list_complete: false,
+    cursor: "after-dead-page",
+  });
+  const get = vi.fn();
+  const e = {
+    ...env,
+    OAUTH_STORE: "dual",
+    OAUTH_KV: { list, get } as unknown as KVNamespace,
+  };
+  const first = await oauthMaintenancePage(e, { kind: "user-grants", userId });
+  expect(first.records).toEqual([]);
+  expect(first.cursor).toBeTypeOf("string");
+  expect(list).not.toHaveBeenCalled();
+  const kv = await oauthMaintenancePage(
+    e,
+    { kind: "user-grants", userId },
+    first.cursor,
+  );
+  expect(kv.records).toEqual([]);
+  expect(kv.cursor).toBeTypeOf("string");
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(get).not.toHaveBeenCalled();
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(COPY_GEN_KEY, "new-copy-generation")
+    .run();
+  await expect(
+    oauthMaintenancePage(e, { kind: "user-grants", userId }, kv.cursor),
+  ).rejects.toThrow("stale");
+});

@@ -1,9 +1,18 @@
+import { sweepLoginCodes } from "../auth/codes.js";
 import { withReadBudget, withRetries } from "../db/retry.js";
+import { sweepEmailCounters } from "../email/send.js";
 import type { Env } from "../env.js";
-import { reconcileHeld } from "./agent-requests.js";
+import { sweepOAuthStore } from "../mcp/oauth-store.js";
+import { lapseHeld, reconcileHeld } from "./agent-requests.js";
 import { backfillActivation } from "./analytics.js";
 import { purgeDeleted } from "./artifacts.js";
+import { sweepAuditEvents } from "./audit.js";
+import { sweepPictures } from "./comment-pictures.js";
+import { sweepConfirmEffects } from "./confirm-effects.js";
+import { sweepEmailEvents } from "./email-events.js";
+import { sweepGithubData } from "./github.js";
 import { refuseGithubInstallation } from "./github-app.js";
+import { sweepInboxLater } from "./inbox-later.js";
 import {
   type MaintenanceCensus,
   maintenanceBudget,
@@ -13,7 +22,15 @@ import {
 import { type ReminderProgress, sendSetupReminders } from "./setup-reminder.js";
 import { sweepUploads } from "./uploads.js";
 
-type SimpleJob = "uploads" | "purge" | "delivery" | "held" | "analytics";
+type SimpleJob =
+  | "uploads"
+  | "purge"
+  | "delivery"
+  | "held"
+  | "analytics"
+  | "retention"
+  | "comment-pictures"
+  | "chat-pictures";
 export type MaintenanceRequest =
   | { job: SimpleJob; at: number }
   | { job: "github-installation-refusal"; at: number; installationId: number };
@@ -41,6 +58,9 @@ export function validateMaintenance(
     "delivery",
     "held",
     "analytics",
+    "retention",
+    "comment-pictures",
+    "chat-pictures",
     "github-installation-refusal",
   ];
   if (
@@ -133,6 +153,28 @@ export async function runMaintenance(
               targets: 2,
               fair: true,
             });
+          case "comment-pictures":
+            return sweepPictures(env, request.at);
+          case "chat-pictures":
+            return sweepPictures(env, request.at, "chat_pictures");
+          case "retention": {
+            // Full current-main bounds, not idle observations: OAuth5 +
+            // audit5 + confirms2 + counters1 + codes1 + email events3 +
+            // GitHub3 + held5 + inbox1 = 26 submitted statements. All writes
+            // get one try; no nested provider grant/client enumeration here.
+            const result = await maintenanceUnit(env, 26, async (e) => {
+              await sweepConfirmEffects(e, request.at);
+              await sweepOAuthStore(e, request.at);
+              await sweepAuditEvents(e, request.at);
+              await sweepEmailCounters(e, request.at);
+              await sweepLoginCodes(e, request.at);
+              await sweepEmailEvents(e, request.at);
+              await sweepGithubData(e, request.at);
+              await lapseHeld(e, request.at);
+              return sweepInboxLater(e, request.at);
+            });
+            return result.admitted ? result.value : 0;
+          }
           case "analytics": {
             // done3 + candidate batch5 + selection3 + claim1 + plan3 + final marker1.
             const result = await maintenanceUnit(env, 16, async (e) => {

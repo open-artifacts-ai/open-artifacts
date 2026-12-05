@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@cloudflare/workers-oauth-provider@1.2.3': 4c68b04eefe8e095f5bddce548f884361aeb2a108a8a7fb174752d0edd3b4576
+
 importers:
 
   .:
@@ -270,7 +273,7 @@ importers:
     dependencies:
       '@cloudflare/workers-oauth-provider':
         specifier: 1.2.3
-        version: 1.2.3
+        version: 1.2.3(patch_hash=4c68b04eefe8e095f5bddce548f884361aeb2a108a8a7fb174752d0edd3b4576)
       '@modelcontextprotocol/server':
         specifier: 2.3.1
         version: 2.3.1
@@ -8244,7 +8247,7 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20261012.1':
     optional: true
 
-  '@cloudflare/workers-oauth-provider@1.2.3': {}
+  '@cloudflare/workers-oauth-provider@1.2.3(patch_hash=4c68b04eefe8e095f5bddce548f884361aeb2a108a8a7fb174752d0edd3b4576)': {}
 
   '@cloudflare/workers-types@5.20261018.1': {}
 

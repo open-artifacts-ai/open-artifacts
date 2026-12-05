@@ -150,7 +150,137 @@ export function oauthEnv(env: Env): OAuthEnv {
   // d1 never reads KV, but the marker check past the provider asks whether
   // it is bound (rawKv): record the binding when there is one.
   if (mode === "d1" && kv) bindings.set(store, kv as KVNamespace);
+  // The canonical provider's bounded page API is deliberately separate from
+  // KV list(): dual list's historical sorted merge may walk many KV pages.
+  Object.defineProperty(store, "oauthMaintenancePage", {
+    value: (target: OAuthPageTarget, cursor?: string) =>
+      oauthMaintenancePage(env, target, cursor),
+  });
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
+}
+
+type OAuthPageTarget = { kind: "user-grants"; userId: string };
+type OAuthPageCursor = {
+  v: 1;
+  target: OAuthPageTarget;
+  authority: string;
+  phase: "d1" | "kv";
+  after: string;
+};
+export type OAuthMaintenancePage = {
+  records: { key: string; value: string }[];
+  cursor?: string;
+};
+
+/**
+ * Exactly one underlying page, at most two records. This is NOT a snapshot
+ * or a revoke-completion primitive. In dual mode D1 and KV are separate
+ * phases; duplicates are intentional, and an empty filtered KV page keeps
+ * its raw continuation. No widening/snapshot fallback or KV prefix rewalk.
+ * Every step rechecks mode/copy/rollback markers; a changed authority refuses
+ * the old cursor instead of accidentally certifying an incomplete scan.
+ */
+export async function oauthMaintenancePage(
+  env: Env,
+  target: OAuthPageTarget,
+  cursor?: string,
+): Promise<OAuthMaintenancePage> {
+  if (
+    !target ||
+    target.kind !== "user-grants" ||
+    typeof target.userId !== "string" ||
+    !target.userId ||
+    target.userId.includes(":") ||
+    Object.keys(target).some((k) => k !== "kind" && k !== "userId")
+  )
+    throw new TypeError("invalid OAuth maintenance target");
+  const mode = checkedStoreMode(env);
+  await checkMarkers(env, mode);
+  const authority = JSON.stringify([
+    mode,
+    rollbackOn(env),
+    await readMarkers(env.DB),
+  ]);
+  const prefix = `grant:${target.userId}:`;
+  let state: OAuthPageCursor = {
+    v: 1,
+    target,
+    authority,
+    phase: mode === "kv" ? "kv" : "d1",
+    after: "",
+  };
+  if (cursor) {
+    const got: unknown = JSON.parse(decodeCursor(cursor));
+    if (
+      !got ||
+      typeof got !== "object" ||
+      Array.isArray(got) ||
+      Object.keys(got).sort().join(",") !== "after,authority,phase,target,v"
+    )
+      throw new TypeError("invalid OAuth maintenance cursor");
+    state = got as OAuthPageCursor;
+    if (
+      state.v !== 1 ||
+      JSON.stringify(state.target) !== JSON.stringify(target) ||
+      state.authority !== authority ||
+      typeof state.after !== "string" ||
+      (state.phase !== "d1" && state.phase !== "kv") ||
+      (mode === "kv" && state.phase !== "kv") ||
+      (mode === "d1" && state.phase !== "d1") ||
+      (state.phase === "d1" &&
+        state.after !== "" &&
+        !state.after.startsWith(prefix))
+    )
+      throw new TypeError("stale or mismatched OAuth maintenance cursor");
+  }
+  const next = (phase: OAuthPageCursor["phase"], after: string) =>
+    encodeCursor(JSON.stringify({ ...state, phase, after }));
+  if (state.phase === "d1") {
+    const result = await stmt(env.DB, RANGE)
+      .bind(prefix, prefixEnd(prefix), state.after, nowS(), 3)
+      .all<Row>();
+    const rows = result.results.slice(0, 2);
+    return {
+      records: rows.map(({ key, value }) => ({ key, value })),
+      ...(result.results.length > 2
+        ? { cursor: next("d1", (rows[1] as Row).key) }
+        : mode === "dual"
+          ? { cursor: next("kv", "") }
+          : {}),
+    };
+  }
+  const kv = rawKv(env.OAUTH_KV);
+  if (!kv) throw new OAuthStoreConfigError("bounded OAuth page needs KV");
+  const page = await kv.list({
+    prefix,
+    limit: 2,
+    ...(state.after ? { cursor: state.after } : {}),
+  });
+  const keys = page.keys.map((k) => k.name);
+  // Only dual uses D1 as the authority over KV values. Read the entire
+  // underlying page in one statement (including tombstones), without cache.
+  const known =
+    mode === "dual" && keys.length
+      ? new Map(
+          (
+            await stmt(env.DB, BY_KEYS).bind(JSON.stringify(keys)).all<Row>()
+          ).results.map((r) => [r.key, r]),
+        )
+      : new Map<string, Row>();
+  const records: OAuthMaintenancePage["records"] = [];
+  for (const key of keys) {
+    const row = known.get(key);
+    const value = row
+      ? live(row, nowS())
+        ? row.value
+        : null
+      : await kv.get(key, "text");
+    if (value !== null) records.push({ key, value });
+  }
+  return {
+    records,
+    ...(!page.list_complete ? { cursor: next("kv", page.cursor) } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- shared
