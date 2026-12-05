@@ -1,6 +1,6 @@
 --- a/dist/oauth-provider.js
 +++ b/dist/oauth-provider.js
-@@ -5603,12 +5603,31 @@
+@@ -5603,12 +5603,32 @@
  		const effectiveResource = this.provider.resolveAuthorizationRequestResource(options.request.resource);
  		validateAuthorizationPkce(this.provider.serverCapabilities, options.request, clientInfo);
  		let grantsToRevoke = [];
@@ -13,7 +13,8 @@
 +		let grantId;
 +		if (managed) {
 +			grantId = generateRandomString(16);
-+			await manifest.call(this.env.OAUTH_KV, { stage: "start", userId: options.userId, clientId, grantId });
++			const selector = { v: 1, policy: "oa-replacement-v1", userId: options.userId, clientId, resource: effectiveResource, redirectUri: isClientIdMetadataDocumentUrl(clientId) ? options.request.redirectUri : null };
++			await manifest.call(this.env.OAUTH_KV, { stage: "start", userId: options.userId, clientId, grantId, selector });
 +			let cursor;
 +			let index = 0;
 +			do {
@@ -34,7 +35,7 @@
  		const { encryptedData, key: encryptionKey } = await encryptProps(options.props);
  		const now = Math.floor(Date.now() / 1e3);
  		const authCodeSecret = generateRandomString(32);
-@@ -5631,15 +5650,49 @@
+@@ -5631,15 +5651,60 @@
  			redirectUri: options.request.redirectUri
  		};
  		const grantKey = `grant:${options.userId}:${grantId}`;
@@ -69,6 +70,17 @@
 +		if (typeof recordIntent === "function") await recordIntent.call(this.env.OAUTH_KV, { ...intent, stage: "provider-returned" });
  		return { redirectTo: redirectUrl.toString() };
 +	}
++	async describeAuthorizationReplacement(request, userId) {
++		if (typeof userId !== "string" || !userId || userId.includes(":")) throw new TypeError("invalid selector user");
++		const client = await this.lookupClient(request.clientId);
++		if (!client || !isValidRedirectUri(request.redirectUri, client.redirectUris)) throw new Error("invalid selector redirect");
++		validateRedirectUri(request.redirectUri, this.provider.serverCapabilities);
++		return { v: 1, policy: "oa-replacement-v1", userId, clientId: request.clientId, resource: this.provider.resolveAuthorizationRequestResource(request.resource), redirectUri: isClientIdMetadataDocumentUrl(request.clientId) ? request.redirectUri : null };
++	}
++	async selectAuthorizationReplacementPage(selector, cursor) {
++		if (!selector || Object.keys(selector).sort().join(",") !== "clientId,policy,redirectUri,resource,userId,v" || selector.v !== 1 || selector.policy !== "oa-replacement-v1" || typeof selector.userId !== "string" || !selector.userId || selector.userId.includes(":") || typeof selector.clientId !== "string" || !selector.clientId || typeof selector.resource !== "string" || this.provider.resolveAuthorizationRequestResource(selector.resource) !== selector.resource || (isClientIdMetadataDocumentUrl(selector.clientId) ? typeof selector.redirectUri !== "string" : selector.redirectUri !== null) || (cursor !== void 0 && typeof cursor !== "string")) throw new TypeError("invalid authorization selector");
++		return this.authorizationReplacementPage(selector.userId, selector.clientId, selector.redirectUri, selector.resource, cursor);
++	}
 +	async authorizationReplacementPage(userId, clientId, redirectUri, resource, cursor) {
 +		const page = this.env.OAUTH_KV.oauthMaintenancePage;
 +		if (typeof page !== "function") throw new Error("bounded OAuth selector unavailable");
@@ -87,7 +99,7 @@
  	}
  	/**
  	* IDs of the user's grants that satisfy `matches`, judged from KV key metadata
-@@ -5830,6 +5883,26 @@
+@@ -5830,6 +5895,26 @@
  	* @param options - Optional pagination parameters (limit and cursor)
  	* @returns A Promise resolving to the list result with grant summaries and optional cursor
  	*/
@@ -114,7 +126,7 @@
  	async listUserGrants(userId, options) {
  		const listOptions = { prefix: `grant:${userId}:` };
  		if (options?.limit !== void 0) listOptions.limit = options.limit;
-@@ -5903,6 +5976,37 @@
+@@ -5903,6 +5988,37 @@
  	/** {@inheritDoc OAuthHelpers.finishUpstream} */
  	finishUpstream(request) {
  		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
@@ -154,7 +166,25 @@
  		const grantKey = `grant:${userId}:${grantId}`;
 --- a/dist/oauth-provider.d.ts
 +++ b/dist/oauth-provider.d.ts
-@@ -1323,6 +1323,8 @@
+@@ -1199,6 +1199,17 @@
+  * Helper methods for OAuth operations provided to handler functions
+  */
+ interface OAuthHelpers {
++  /** Closed nonsecret canonical selector; never contains state/code/token/props. */
++  describeAuthorizationReplacement(request: AuthRequest, userId: string): Promise<{
++    v: 1;
++    policy: "oa-replacement-v1";
++    userId: string;
++    clientId: string;
++    resource: string;
++    redirectUri: string | null;
++  }>;
++  /** One underlying two-record canonical selector page, including empty continuation. */
++  selectAuthorizationReplacementPage(selector: Awaited<ReturnType<OAuthHelpers["describeAuthorizationReplacement"]>>, cursor?: string): Promise<{ grantIds: string[]; cursor?: string }>;
+   /**
+    * Parses an OAuth authorization request from the HTTP request
+    * @param request - The HTTP request containing OAuth parameters
+@@ -1323,6 +1334,8 @@
     * @returns A Promise resolving to the list result with grant summaries and optional cursor
     */
    listUserGrants(userId: string, options?: ListOptions): Promise<ListResult<GrantSummary>>;

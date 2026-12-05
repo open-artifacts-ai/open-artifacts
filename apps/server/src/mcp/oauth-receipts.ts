@@ -11,6 +11,7 @@ import { ApiError } from "../http/errors.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import {
   type MaintenanceReservation,
+  maintenanceBudget,
   maintenanceUnit,
   reserveMaintenanceUnit,
 } from "../services/maintenance-budget.js";
@@ -61,8 +62,14 @@ type AuthorizationOperation = {
   manifest: string;
   count: number;
   digest: string;
+  requestDigest: string;
+  selectorDigest: string;
   stage: "building" | "prepared" | "provider-returned";
+  execution?: "detached";
 };
+type Selector = Awaited<
+  ReturnType<OAuthHelpers["describeAuthorizationReplacement"]>
+>;
 type Manifest = {
   v: 1;
   owner: string;
@@ -70,6 +77,7 @@ type Manifest = {
   clientGeneration: string;
   authority: string;
   requestDigest: string;
+  selector: Selector;
   grantId: string;
   phase: "building" | "scan" | "ready";
   pages: number;
@@ -114,6 +122,8 @@ type Receipt = {
   manifestAfter?: string;
   manifestReturned?: number;
   replacementsDone?: number;
+  detached?: boolean;
+  stageHold?: boolean;
 };
 const receipts = new WeakMap<AuthorizationReceipt, Receipt>();
 const unavailable = () =>
@@ -285,6 +295,224 @@ async function sameAuthority(r: Receipt) {
     throw unavailable();
 }
 
+/** Prepare only nonsecret selection work. Does not mint or return a code. */
+export async function prepareAuthorizationManifest(
+  receipt: AuthorizationReceipt,
+): Promise<void> {
+  const r = owned(receipt);
+  if (r.record.phase !== "admitted" || r.record.operation) throw unavailable();
+  const hold = reserveMaintenanceUnit(48);
+  r.busy = true;
+  r.stageHold = true;
+  if (hold && r.route) r.route.DB = withRetries({ ...r.env, DB: hold.DB }).DB;
+  try {
+    await sameAuthority(r);
+    const selector = await r.api.describeAuthorizationReplacement(
+      JSON.parse(r.request),
+      r.record.userId,
+    );
+    await transition(r, { ...r.record, phase: "writing" });
+    r.detached = true;
+    await authorizationManifest(r, {
+      stage: "start",
+      userId: r.record.userId,
+      clientId: r.record.clientId,
+      grantId: newId(),
+      selector,
+    });
+  } catch (error) {
+    await drainOAuthEffects(r.env);
+    // This entry can create metadata only, never provider material. Retain
+    // uncertain metadata rather than treating a failed response as no effect.
+    await retainUnknown(r);
+    throw error;
+  } finally {
+    r.busy = false;
+    r.stageHold = false;
+    if (r.route) r.route.DB = undefined;
+    hold?.release();
+  }
+}
+
+const MANIFEST_CURSOR = "oauth:receipt-maintenance:manifest-cursor";
+type ManifestAdvance = {
+  outcome: "empty" | "advanced" | "prepared" | "unknown";
+  owner?: string;
+  /** Original error is retained for the internal owner, never an HTTP DTO. */
+  error?: unknown;
+  census: ReturnType<typeof maintenanceBudget>["census"];
+};
+
+/** One fixed durable selector-page or seal stage; never an opaque provider loop. */
+export async function advanceAuthorizationManifest(env: Env) {
+  assertRawAuthorizationBindings(env);
+  return maintenanceUnit(
+    env,
+    48,
+    async (reserved): Promise<ManifestAdvance> => {
+      const meter = maintenanceBudget(reserved.DB, 48);
+      const route: { DB?: D1Database } = {};
+      const e = oauthEnv(
+        withRetries({ ...reserved, DB: receiptDatabase(meter.DB, route) }),
+      );
+      const report: ManifestAdvance = {
+        outcome: "empty",
+        census: meter.census,
+      };
+      // Whole-stage cold bound: cursor init/read 4, forward/wrap selection 6,
+      // header+refs 6, authority 9, scan CAS 1, canonical page incl two dual
+      // legacy reads 12, members/checkpoint 2, unknown suffix 1, cursor 1 =42.
+      // Seal is smaller. The full48 stays reserved through both suffixes.
+      await e.DB.prepare(INIT_CONTROL).bind(MANIFEST_CURSOR, "").run();
+      const after = await e.DB.prepare("select value from settings where key=?")
+        .bind(MANIFEST_CURSOR)
+        .first<string>("value");
+      if (
+        after === null ||
+        (after !== "" && !after.startsWith("oauth:receipt:"))
+      )
+        throw unavailable();
+      const select = (from: string) =>
+        e.DB.prepare(
+          `select key,value from settings where key>? and key>='oauth:receipt:' and key<'oauth:receipt;'
+       and json_valid(value) and json_extract(value,'$.phase')='writing'
+       and json_extract(value,'$.operation.execution')='detached'
+       and json_extract(value,'$.operation.stage')='building' order by key limit 1`,
+        )
+          .bind(from)
+          .first<ReceiptRow>();
+      let row = await select(after);
+      if (!row && after) row = await select("");
+      if (!row) return report;
+      let r: Receipt | undefined;
+      try {
+        const record = JSON.parse(row.value) as RecordValue;
+        const operation = record.operation;
+        if (
+          record.v !== 1 ||
+          !canonicalId(record.owner) ||
+          row.key !== `oauth:receipt:${record.owner}` ||
+          !canonicalId(record.userId) ||
+          typeof record.clientId !== "string" ||
+          !canonicalId(record.userGeneration) ||
+          !canonicalId(record.clientGeneration) ||
+          !operation ||
+          operation.v !== 2 ||
+          operation.kind !== "authorization" ||
+          !canonicalId(operation.grantId) ||
+          operation.manifest !== manifestKey(record.owner)
+        )
+          throw unavailable();
+        report.owner = record.owner;
+        const value = await e.DB.prepare(
+          "select value from settings where key=?",
+        )
+          .bind(operation.manifest)
+          .first<string>("value");
+        if (value === null) throw unavailable();
+        const header = JSON.parse(value) as Manifest;
+        if (
+          header.v !== 1 ||
+          header.owner !== record.owner ||
+          header.authority !== record.authority ||
+          header.userGeneration !== record.userGeneration ||
+          header.clientGeneration !== record.clientGeneration ||
+          header.grantId !== operation.grantId ||
+          header.phase !== "building" ||
+          !Number.isSafeInteger(header.pages) ||
+          header.pages < 0 ||
+          !Number.isSafeInteger(header.count) ||
+          header.count < 0 ||
+          header.remaining !== header.count ||
+          typeof header.requestDigest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(header.requestDigest) ||
+          header.requestDigest !== operation.requestDigest ||
+          (await digestText(JSON.stringify(header.selector))) !==
+            operation.selectorDigest ||
+          typeof header.digest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(header.digest) ||
+          (header.cursor !== null && typeof header.cursor !== "string") ||
+          header.selector?.userId !== record.userId ||
+          header.selector.clientId !== record.clientId
+        )
+          throw unavailable();
+        const refs = await e.DB.prepare(
+          "select key,value from settings where key in (?,?)",
+        )
+          .bind(
+            manifestRef(record.owner).key,
+            handoffReference(record.owner).key,
+          )
+          .all<ReceiptRow>();
+        if (
+          [manifestRef(record.owner), handoffReference(record.owner)].some(
+            (ref) =>
+              !refs.results.some(
+                (found) => found.key === ref.key && found.value === ref.value,
+              ),
+          )
+        )
+          throw unavailable();
+        r = {
+          env: e,
+          api: oauthApi(e),
+          key: row.key,
+          userKey: controlKey("user", record.userId),
+          clientKey: controlKey("client", record.clientId),
+          request: "",
+          record,
+          value: row.value,
+          possibleValues: new Set([row.value]),
+          busy: true,
+          uncertain: false,
+          route,
+          stageHold: true,
+          detached: true,
+          manifest: { key: operation.manifest, value, header },
+        };
+        if (header.pages > 0 && header.cursor === null) {
+          await authorizationManifest(r, {
+            stage: "seal",
+            grantId: header.grantId,
+          });
+          report.outcome = "prepared";
+        } else {
+          await authorizationManifest(r, {
+            stage: "scan",
+            grantId: header.grantId,
+            index: header.pages,
+            cursor: header.cursor,
+          });
+          const page = await r.api.selectAuthorizationReplacementPage(
+            header.selector,
+            header.cursor ?? undefined,
+          );
+          await authorizationManifest(r, {
+            stage: "page",
+            grantId: header.grantId,
+            index: header.pages,
+            cursor: header.cursor,
+            nextCursor: page.cursor ?? null,
+            grantIds: page.grantIds,
+          });
+          report.outcome = "advanced";
+        }
+      } catch (error) {
+        if (r) {
+          await drainOAuthEffects(r.env);
+          await retainUnknown(r);
+        }
+        report.outcome = "unknown";
+        report.error = error;
+      }
+      await e.DB.prepare("update settings set value=? where key=? and value=?")
+        .bind(row.key, MANIFEST_CURSOR, after)
+        .run();
+      return report;
+    },
+  );
+}
+
 async function transition(r: Receipt, record: RecordValue) {
   const value = JSON.stringify(record);
   r.possibleValues.add(value);
@@ -410,11 +638,13 @@ async function digestText(value: string) {
     .join("");
 }
 function releaseMetadataHold(r: Receipt) {
+  if (r.stageHold) return;
   if (r.route) r.route.DB = undefined;
   r.metadataHold?.release();
   r.metadataHold = undefined;
 }
 function holdMetadata(r: Receipt, n: number) {
+  if (r.stageHold) return;
   if (!r.route || r.effect || r.metadataHold) throw unavailable();
   r.metadataHold = reserveMaintenanceUnit(n);
   if (r.metadataHold)
@@ -449,7 +679,7 @@ async function authorizationManifest(
     throw unavailable();
   const v = input as Record<string, unknown>;
   const fields: Record<string, string> = {
-    start: "clientId,grantId,stage,userId",
+    start: "clientId,grantId,selector,stage,userId",
     scan: "cursor,grantId,index,stage",
     page: "cursor,grantId,grantIds,index,nextCursor,stage",
     seal: "grantId,stage",
@@ -468,6 +698,21 @@ async function authorizationManifest(
       r.manifest ||
       v.userId !== r.record.userId ||
       v.clientId !== r.record.clientId
+    )
+      throw unavailable();
+    const selector = v.selector as Selector;
+    const request = JSON.parse(r.request);
+    if (
+      !selector ||
+      Object.keys(selector).sort().join(",") !==
+        "clientId,policy,redirectUri,resource,userId,v" ||
+      selector.v !== 1 ||
+      selector.policy !== "oa-replacement-v1" ||
+      selector.userId !== r.record.userId ||
+      selector.clientId !== r.record.clientId ||
+      typeof selector.resource !== "string" ||
+      (selector.redirectUri !== null &&
+        selector.redirectUri !== request.redirectUri)
     )
       throw unavailable();
     holdMetadata(r, 20);
@@ -490,6 +735,7 @@ async function authorizationManifest(
         clientGeneration: r.record.clientGeneration,
         authority: r.record.authority,
         requestDigest: await digestText(r.request),
+        selector,
         grantId: v.grantId,
         phase: "building",
         pages: 0,
@@ -508,7 +754,10 @@ async function authorizationManifest(
           manifest: key,
           count: 0,
           digest,
+          requestDigest: header.requestDigest,
+          selectorDigest: await digestText(JSON.stringify(selector)),
           stage: "building",
+          ...(r.detached ? { execution: "detached" as const } : {}),
         },
       });
       const value = JSON.stringify(header);

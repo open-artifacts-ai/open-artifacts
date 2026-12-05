@@ -9,12 +9,14 @@ import { withRetries } from "../src/db/retry.js";
 import { oauthProvider } from "../src/mcp/oauth.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
+  advanceAuthorizationManifest,
   beginAuthorizationReceipt,
   cancelAdmittedAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
   finishAuthorizationHandoff,
   maintainAuthorizationReceipts,
+  prepareAuthorizationManifest,
   recoverAuthorizationHandoff,
 } from "../src/mcp/oauth-receipts.js";
 import {
@@ -139,6 +141,100 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
     clientId: f.client.clientId,
     clientName: "Receipt Agent",
   });
+});
+
+it("advances one durable selector page or seal per invocation without minting provider material", async () => {
+  const f = await consent();
+  const old: string[] = [];
+  for (let n = 0; n < 5; n++) {
+    const grant = await oauthApi(f.e).completeAuthorization({
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      props: { userId: f.user.id },
+      revokeExistingGrants: false,
+    });
+    old.push(
+      new URL(grant.redirectTo).searchParams
+        .get("code")
+        ?.split(":")[1] as string,
+    );
+  }
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const setup = maintenanceBudget(f.e.DB);
+  await withMaintenanceBudget(setup, () =>
+    prepareAuthorizationManifest(receipt),
+  );
+  expect(setup.census.rejected).toBe(0);
+  expect(setup.held).toBe(0);
+  const getRoot = () =>
+    env.DB.prepare(
+      "select value from settings where key like 'oauth:receipt:%'",
+    ).first<string>("value");
+  const before = await getRoot();
+  const insufficient = maintenanceBudget(f.e.DB, 47);
+  expect(
+    await withMaintenanceBudget(insufficient, () =>
+      advanceAuthorizationManifest(f.e),
+    ),
+  ).toEqual({ admitted: false });
+  expect(insufficient.census.statements).toBe(0);
+  expect(await getRoot()).toBe(before);
+  const outcomes: string[] = [];
+  for (let n = 0; n < 4; n++) {
+    resetOAuthStoreMarkers();
+    const budget = maintenanceBudget(f.e.DB);
+    const result = await withMaintenanceBudget(budget, () =>
+      advanceAuthorizationManifest(f.e),
+    );
+    expect(result.admitted).toBe(true);
+    if (!result.admitted) throw new Error("stage was not admitted");
+    expect(result.value.error).toBeUndefined();
+    outcomes.push(result.value.outcome);
+    expect(result.value.census.statements).toBe(budget.census.statements);
+    expect(budget.census.statements).toBeLessThanOrEqual(48);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+  }
+  expect(outcomes).toEqual(["advanced", "advanced", "advanced", "prepared"]);
+  const root = JSON.parse((await getRoot()) as string);
+  const header = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(root.operation.manifest)
+      .first<string>("value")) as string,
+  );
+  expect(header).toMatchObject({
+    pages: 3,
+    count: 5,
+    remaining: 5,
+    phase: "ready",
+    selector: {
+      v: 1,
+      policy: "oa-replacement-v1",
+      userId: f.user.id,
+      clientId: f.approved.request.clientId,
+      redirectUri: null,
+      resource: mcpResource(f.e),
+    },
+  });
+  expect(Object.keys(header.selector).sort()).toEqual([
+    "clientId",
+    "policy",
+    "redirectUri",
+    "resource",
+    "userId",
+    "v",
+  ]);
+  expect(root.operation).toMatchObject({
+    execution: "detached",
+    stage: "prepared",
+    count: 5,
+  });
+  expect(
+    (await oauthApi(f.e).listUserGrants(f.user.id)).items
+      .map((grant) => grant.id)
+      .sort(),
+  ).toEqual(old.sort());
 });
 
 it("rejects a prewrapped canonical receipt input before SQL and preserves ordinary idempotence", async () => {
