@@ -7,7 +7,7 @@ together. It does not modify installed packages or replace the provider.
 
 `listUserGrantsPage` reads exactly one underlying store page. It preserves an
 empty filtered page's continuation. Existing `listUserGrants`, `revokeGrant`,
-`deleteClient` and access-token validation remain unchanged. A page's
+`deleteClient` and access-token validation retain their unmanaged behavior. A page's
 end is **not** revocation completion, a concurrency fence or permission to ACK
 outbox/registration work. Those integration requirements remain open.
 
@@ -48,6 +48,20 @@ every HTTP/DCR/renewal writer and checker, legitimate generation reopen,
 shared/concurrent closer participation and the parent invocation ledger must
 be integrated before claiming the full lifecycle or enabling them.
 
+An optional request-private `oauthWriterLifecycle` now enrolls the SDK's real
+code/replay-revocation, refresh, revocation, client create/update/DCR and late
+registration-renewal call paths. Fixed identities/digests describe each method
+and mutation before storage; no callback, record payload, token or SQL escapes
+the canonical SDK. The inactive server adapter retains two-target ownership
+through actual method, store-branch, flush, registration tracking and captured
+`waitUntil` completion. Consent JOINs its existing receipt instead of claiming
+again. A queued nonproducer can retry; a terminal attempt does not permanently
+block a later legitimate request. Decrypted issuance identity is checked before
+minting, and callback props cannot replace its server-bound identity fields.
+The bearer checker is conditional on this private request enrollment; ordinary
+serve paths do not yet construct that request adapter. Destructive retirement,
+all-writer unknown recovery, user retirement and parent50 remain unfinished.
+
 The server supplies a fixed-target page implementation on its OAuth store;
 there is no raw SQL callback. D1 and KV are separate phases in dual mode, with
 tombstones still authoritative and duplicate records permitted. Cursors bind
@@ -58,4 +72,7 @@ this tracked patch to the pinned base, and run
 `apps/server/test/oauth-maintenance-page.test.ts`. The first test imports the
 actual patched helper through the normal server adapter; missing JS/type/API
 patches cannot silently pass. Rebase the source and declaration patch together
-before changing the provider version. Preserve its original MIT license.
+before changing the provider version. Also run the receipt and effect suites:
+their real SDK code/refresh, renewal, DCR/tracking, sequential queued updates,
+retirement handoff and verified-bearer checks exercise these installed hooks.
+Preserve its original MIT license.
