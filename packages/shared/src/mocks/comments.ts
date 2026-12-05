@@ -2408,6 +2408,7 @@ export function createCommentMock({
           ? {
               ...t,
               resolvedBy: t.resolvedBy ? stripMe(t.resolvedBy) : null,
+              agents: t.agents?.map((a) => ({ ...a, canRemove: false })),
               comments: t.comments.map((c) => ({
                 ...c,
                 author: stripMe(c.author),
@@ -2428,7 +2429,11 @@ export function createCommentMock({
                         by: stripMe(p.by),
                       })),
                       answer: c.ask.answer
-                        ? { ...c.ask.answer, by: stripMe(c.ask.answer.by) }
+                        ? {
+                            ...c.ask.answer,
+                            by: stripMe(c.ask.answer.by),
+                            yes: false,
+                          }
                         : undefined,
                       handoffs: c.ask.handoffs?.map((h) => ({
                         ...h,

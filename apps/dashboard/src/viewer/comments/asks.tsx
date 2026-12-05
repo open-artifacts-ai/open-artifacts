@@ -1725,9 +1725,7 @@ export function AskBlock({
           )
         ) : (
           <small>
-            {ask.signoffAction
-              ? `Signing off is a record. It doesn't ${ask.signoffAction}.`
-              : "Sign-off records readiness. Actions need a separate ask."}
+            Sign-off records readiness. Actions need a separate ask.
           </small>
         )}
       </section>
