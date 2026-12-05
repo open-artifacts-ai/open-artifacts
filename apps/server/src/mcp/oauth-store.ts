@@ -296,7 +296,12 @@ export function finishAuthorizationStoreOutcome(
   cap: AuthorizationStoreOutcome,
 ) {
   const r = outcomes.get(cap);
-  if (!r || r.store !== env.OAUTH_KV || activeOutcome.get(r.store) !== cap)
+  if (
+    !(env.OAUTH_KV instanceof StoreBase) ||
+    !r ||
+    r.store !== env.OAUTH_KV ||
+    activeOutcome.get(r.store) !== cap
+  )
     throw new TypeError("unowned canonical outcome");
   activeOutcome.delete(r.store);
   outcomes.delete(cap);
@@ -845,7 +850,13 @@ export class D1KvStore extends StoreBase {
     const r = await this.q(() =>
       stmt(this.db, PUT).bind(key, value, expires_at, metadata).run(),
     );
-    appliedPuts.set(this, { key, applied: (r.meta.changes ?? 1) !== 0 });
+    appliedPuts.set(this, {
+      key,
+      applied:
+        typeof r.meta.changes === "number" && r.meta.changes >= 0
+          ? r.meta.changes > 0
+          : undefined,
+    });
     // No change: a tombstone held the key (PUT), and it stays dead here too.
     this.remember(
       key,
