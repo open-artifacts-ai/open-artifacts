@@ -23,8 +23,11 @@ import {
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
   finishAuthorizationHandoff,
+  finishOAuthWriterRequest,
   maintainAuthorizationReceipts,
+  oauthWriterExecutionContext,
   prepareAuthorizationManifest,
+  prepareOAuthWriterEnv,
   producePreparedAuthorization,
   reconcileAuthorizationProducer,
   recoverAuthorizationHandoff,
@@ -43,6 +46,7 @@ import {
 import {
   markClientGranted,
   sweepUngrantedClients,
+  trackRegisteredClient,
 } from "../src/mcp/registrations.js";
 import { mcpResource } from "../src/mcp/server.js";
 import { audit, sweepAuditEvents, userActor } from "../src/services/audit.js";
@@ -73,7 +77,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%'",
   ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
@@ -106,6 +110,130 @@ async function consent() {
   const approved = { request, headers: new Headers() };
   return { e, user, client, approved, proof };
 }
+
+it("enrolls real code refresh rotation and revoke under one canonical request lifetime", async () => {
+  const f = await consent();
+  const current = await getUserWithEpoch(f.e, f.user.id);
+  const issuedAt = Date.now();
+  const original = await oauthApi(f.e).completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt,
+      sessionEpoch: current?.sessionEpoch,
+    },
+  });
+  const code = new URL(original.redirectTo).searchParams.get("code") as string;
+  const grantId = code.split(":")[1];
+  const token = async (body: Record<string, string>) => {
+    const e = prepareOAuthWriterEnv(f.e),
+      ctx = createExecutionContext();
+    const response = await oauthProvider(e, {
+      fetch: () => new Response(null, { status: 404 }),
+    }).fetch(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...body, client_id: f.client.clientId }),
+      }),
+      e,
+      oauthWriterExecutionContext(e, ctx),
+    );
+    expect(response.status).toBe(200);
+    const value = (await response.json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+    expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+    await waitOnExecutionContext(ctx);
+    return value;
+  };
+  const first = await token({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT,
+    code_verifier: f.proof.verifier,
+  });
+  const second = await token({
+    grant_type: "refresh_token",
+    refresh_token: first.refresh_token,
+  });
+  expect(second.access_token).not.toBe(first.access_token);
+  const e = prepareOAuthWriterEnv(f.e);
+  await oauthApi(e).revokeGrant(grantId, f.user.id);
+  expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+  const roots = await env.DB.prepare(
+    "select value from settings where key like 'oauth:writer:%'",
+  ).all<{ value: string }>();
+  expect(roots.results.map((row) => JSON.parse(row.value).kind).sort()).toEqual(
+    ["authorization-code", "grant-revoke", "refresh"],
+  );
+  expect(
+    roots.results.every((row) => JSON.parse(row.value).phase === "committed"),
+  ).toBe(true);
+  const effects = await env.DB.prepare(
+    "select value from settings where key like 'oauth:writer-effect:%'",
+  ).all<{ value: string }>();
+  expect(effects.results.length).toBeGreaterThan(4);
+  expect(
+    effects.results.every((row) => JSON.parse(row.value).phase === "definite"),
+  ).toBe(true);
+  expect(
+    await env.DB.prepare(
+      "select count(*) as n from settings where key like 'oauth:control:%' and json_type(value,'$.producer') is not null",
+    ).first("n"),
+  ).toBe(0);
+});
+
+it("keeps DCR owned through original daily tracking and postresponse tasks", async () => {
+  const f = await consent(),
+    e = prepareOAuthWriterEnv(f.e),
+    ctx = createExecutionContext();
+  const response = await oauthProvider(e, {
+    fetch: () => new Response(null, { status: 404 }),
+  }).fetch(
+    new Request(`${APP}/oauth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Lifecycle DCR",
+        redirect_uris: [REDIRECT],
+        token_endpoint_auth_method: "none",
+      }),
+    }),
+    e,
+    oauthWriterExecutionContext(e, ctx),
+  );
+  expect(response.status).toBe(201);
+  const client = (await response.clone().json()) as { client_id: string };
+  const root = await env.DB.prepare(
+    "select value from settings where key like 'oauth:writer:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(client.client_id)
+    .first<string>("value");
+  expect(JSON.parse(root as string).phase).toBe("writing");
+  await trackRegisteredClient(e, response);
+  const count = await env.DB.prepare(
+    "select n from counters where key='oauth_register'",
+  ).first("n");
+  // Same positive owner proof is idempotent without incrementing the cap.
+  await trackRegisteredClient(e, response);
+  expect(
+    await env.DB.prepare(
+      "select n from counters where key='oauth_register'",
+    ).first("n"),
+  ).toBe(count);
+  expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
+  await waitOnExecutionContext(ctx);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${client.client_id}`)
+      .first("n"),
+  ).toBe(0);
+});
 
 it("atomically queues overlapping targets and converges sequential producers without consuming retained replies", async () => {
   const f = await consent(),
@@ -294,7 +422,6 @@ it("closes real client retirement, drains a positive producer, cancels queued wo
     userId: f.user.id,
     grantId: issued.grantId,
     issuedAt,
-    sessionEpoch: epoch.sessionEpoch,
   };
   expect(await checkAuthorizationAccess(f.e, access)).toBe(true);
   const before = await env.DB.prepare("select value from settings where key=?")
@@ -349,12 +476,15 @@ it("closes real client retirement, drains a positive producer, cancels queued wo
       .first("n"),
   ).toBe(1);
   await expect(claimAuthorizationProducer(queued)).rejects.toThrow();
-  expect(
-    await checkAuthorizationAccess(f.e, {
-      ...access,
-      sessionEpoch: epoch.sessionEpoch + 1,
-    }),
-  ).toBe(false);
+  await env.DB.prepare(
+    "update users set session_epoch=session_epoch+1 where id=?",
+  )
+    .bind(f.user.id)
+    .run();
+  expect(await checkAuthorizationAccess(f.e, access)).toBe(false);
+  await env.DB.prepare("update users set session_epoch=? where id=?")
+    .bind(epoch.sessionEpoch, f.user.id)
+    .run();
   await env.DB.prepare("update users set restricted_manual=1 where id=?")
     .bind(f.user.id)
     .run();

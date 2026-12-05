@@ -1,5 +1,6 @@
 import type { Env } from "../env.js";
 import { oauthApi } from "./oauth-api.js";
+import { trackOAuthWriterRegistration } from "./oauth-receipts.js";
 
 // Dynamic client registration is unauthenticated and costs KV writes (Free plan:
 // 1000/day). Besides the per-IP RL_ANON limit, registrations are capped per UTC
@@ -57,6 +58,7 @@ export async function trackRegisteredClient(
     await count.run();
     return;
   }
+  if (await trackOAuthWriterRegistration(env, id, day)) return;
   await env.DB.batch([
     count,
     env.DB.prepare(

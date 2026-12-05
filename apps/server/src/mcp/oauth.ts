@@ -100,6 +100,8 @@ export type GrantProps = {
   clientName: string;
   /** When consent was approved (ms); compared with users.status_changed_at. */
   issuedAt?: number;
+  /** Server-bound at coordinated issuance, never an HTTP request field. */
+  sessionEpoch?: number;
 };
 
 const MAX_CLIENT_NAME = 64;

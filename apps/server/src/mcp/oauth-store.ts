@@ -163,19 +163,12 @@ export function oauthEnv(env: Env): OAuthEnv {
   const drop = store.delete.bind(store);
   Object.defineProperty(store, "put", {
     value: (key: string, value: string, options?: KVNamespacePutOptions) => {
-      const evidence = activeOutcome.get(store);
-      appliedPuts.delete(store);
+      const evidence =
+        activeOutcome.get(store) ?? writerOutcomes.get(store)?.get(key);
+      appliedPuts.get(store)?.delete(key);
       return store.effects.watch(
         put(key, value, options).then(
-          () =>
-            noteOutcome(
-              evidence,
-              key,
-              "put",
-              appliedPuts.get(store)?.key === key
-                ? appliedPuts.get(store)?.applied
-                : undefined,
-            ),
+          () => noteOutcome(evidence, key, "put", takeAppliedPut(store, key)),
           (error) => {
             noteOutcome(evidence, key, "put", undefined, true);
             throw error;
@@ -186,7 +179,8 @@ export function oauthEnv(env: Env): OAuthEnv {
   });
   Object.defineProperty(store, "delete", {
     value: (key: string) => {
-      const evidence = activeOutcome.get(store);
+      const evidence =
+        activeOutcome.get(store) ?? writerOutcomes.get(store)?.get(key);
       return store.effects.watch(
         drop(key).then(
           () => noteOutcome(evidence, key, "delete", true),
@@ -220,10 +214,26 @@ type OutcomeRecord = {
 };
 const outcomes = new WeakMap<AuthorizationStoreOutcome, OutcomeRecord>();
 const activeOutcome = new WeakMap<StoreBase, AuthorizationStoreOutcome>();
-const appliedPuts = new WeakMap<
+const writerOutcomes = new WeakMap<
   StoreBase,
-  { key: string; applied: boolean | undefined }
+  Map<string, AuthorizationStoreOutcome>
 >();
+const appliedPuts = new WeakMap<StoreBase, Map<string, boolean | undefined>>();
+function appliedPut(
+  store: StoreBase,
+  key: string,
+  applied: boolean | undefined,
+) {
+  const map = appliedPuts.get(store) ?? new Map<string, boolean | undefined>();
+  map.set(key, applied);
+  appliedPuts.set(store, map);
+}
+function takeAppliedPut(store: StoreBase, key: string) {
+  const map = appliedPuts.get(store),
+    value = map?.get(key);
+  map?.delete(key);
+  return value;
+}
 export function captureAuthorizationStoreOutcome(
   env: OAuthEnv,
   target: {
@@ -242,6 +252,7 @@ export function captureAuthorizationStoreOutcome(
   if (
     !(store instanceof StoreBase) ||
     activeOutcome.has(store) ||
+    (writerOutcomes.get(store)?.size ?? 0) !== 0 ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(target.owner) ||
     !target.effectId.startsWith(`oauth:effect:${target.owner}:`) ||
     !target.userId ||
@@ -304,6 +315,10 @@ export function finishAuthorizationStoreOutcome(
   )
     throw new TypeError("unowned canonical outcome");
   activeOutcome.delete(r.store);
+  return closeOutcome(cap, r);
+}
+
+function closeOutcome(cap: AuthorizationStoreOutcome, r: OutcomeRecord) {
   outcomes.delete(cap);
   const settled =
     !r.failed &&
@@ -324,11 +339,119 @@ export function finishAuthorizationStoreOutcome(
   };
 }
 
+export type OAuthWriterMutation =
+  | { kind: "client-put" | "client-delete"; clientId: string }
+  | { kind: "grant-put" | "grant-delete"; userId: string; grantId: string }
+  | {
+      kind: "token-put" | "token-delete";
+      userId: string;
+      grantId: string;
+      tokenId: string;
+    };
+
+function writerMutationKey(target: OAuthWriterMutation) {
+  const id = (value: unknown) =>
+    typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+  if (!target || typeof target !== "object")
+    throw new TypeError("invalid canonical writer mutation");
+  let key: string;
+  if (target.kind === "client-put" || target.kind === "client-delete") {
+    if (
+      Object.keys(target).sort().join(",") !== "clientId,kind" ||
+      typeof target.clientId !== "string" ||
+      !target.clientId ||
+      target.clientId.length > 256
+    )
+      throw new TypeError("invalid canonical client effect");
+    key = `client:${target.clientId}`;
+  } else if (target.kind === "grant-put" || target.kind === "grant-delete") {
+    if (
+      Object.keys(target).sort().join(",") !== "grantId,kind,userId" ||
+      !id(target.userId) ||
+      !id(target.grantId)
+    )
+      throw new TypeError("invalid canonical grant effect");
+    key = `grant:${target.userId}:${target.grantId}`;
+  } else {
+    if (
+      !["token-put", "token-delete"].includes(target.kind) ||
+      Object.keys(target).sort().join(",") !== "grantId,kind,tokenId,userId" ||
+      !id(target.userId) ||
+      !id(target.grantId) ||
+      !id(target.tokenId)
+    )
+      throw new TypeError("invalid canonical token effect");
+    key = `token:${target.userId}:${target.grantId}:${target.tokenId}`;
+  }
+  return key;
+}
+export function assertOAuthWriterMutation(target: OAuthWriterMutation): void {
+  writerMutationKey(target);
+}
+
+/** Fixed canonical writer effect, parallel only for disjoint exact keys. */
+export function captureOAuthWriterOutcome(
+  env: OAuthEnv,
+  owner: string,
+  effectId: string,
+  target: OAuthWriterMutation,
+): AuthorizationStoreOutcome {
+  const store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    activeOutcome.has(store) ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(owner) ||
+    !effectId.startsWith(`oauth:writer-effect:${owner}:`)
+  )
+    throw new TypeError("invalid canonical writer outcome owner");
+  const key = writerMutationKey(target);
+  const map =
+    writerOutcomes.get(store) ?? new Map<string, AuthorizationStoreOutcome>();
+  if (map.has(key)) throw new TypeError("overlapping canonical writer effect");
+  const cap = Object.freeze({ [outcomeBrand]: true as const });
+  outcomes.set(cap, {
+    store,
+    owner,
+    effectId,
+    operation: target.kind.endsWith("-put") ? "put" : "delete",
+    expected: new Set([key]),
+    seen: new Map(),
+    failed: false,
+  });
+  map.set(key, cap);
+  writerOutcomes.set(store, map);
+  return cap;
+}
+
+export function finishOAuthWriterOutcome(
+  env: OAuthEnv,
+  cap: AuthorizationStoreOutcome,
+) {
+  const r = outcomes.get(cap),
+    store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    !r ||
+    r.store !== store ||
+    [...r.expected].some((key) => writerOutcomes.get(store)?.get(key) !== cap)
+  )
+    throw new TypeError("unowned canonical writer outcome");
+  for (const key of r.expected) writerOutcomes.get(store)?.delete(key);
+  return closeOutcome(cap, r);
+}
+
 /** Internal receipt seam: drainage does not turn rejected writes into success. */
 export function drainOAuthEffects(env: OAuthEnv) {
   if (!(env.OAUTH_KV instanceof StoreBase))
     throw new TypeError("OAuth effect drain requires the canonical store");
   return env.OAUTH_KV.effects.drain();
+}
+
+/** Internal fixed lifecycle read; no binding/store/SQL capability escapes. */
+export function oauthEffectsFailure(env: OAuthEnv) {
+  if (!(env.OAUTH_KV instanceof StoreBase))
+    throw new TypeError("OAuth failure requires the canonical store");
+  return env.OAUTH_KV.effects.failure();
 }
 
 /** Fresh, canonical mode/copy authority; contains no binding or credential. */
@@ -850,13 +973,13 @@ export class D1KvStore extends StoreBase {
     const r = await this.q(() =>
       stmt(this.db, PUT).bind(key, value, expires_at, metadata).run(),
     );
-    appliedPuts.set(this, {
+    appliedPut(
+      this,
       key,
-      applied:
-        typeof r.meta.changes === "number" && r.meta.changes >= 0
-          ? r.meta.changes > 0
-          : undefined,
-    });
+      typeof r.meta.changes === "number" && r.meta.changes >= 0
+        ? r.meta.changes > 0
+        : undefined,
+    );
     // No change: a tombstone held the key (PUT), and it stays dead here too.
     this.remember(
       key,
@@ -1065,11 +1188,7 @@ export class DualKvStore extends StoreBase {
       this.d1.put(key, value, opt),
       this.kv.put(key, value as string, opt as KVNamespacePutOptions),
     ]);
-    const result = appliedPuts.get(this.d1);
-    appliedPuts.set(this, {
-      key,
-      applied: result?.key === key ? result.applied : undefined,
-    });
+    appliedPut(this, key, takeAppliedPut(this.d1, key));
   }
 
   async delete(key: string): Promise<void> {
@@ -1174,7 +1293,7 @@ class KvModeStore extends StoreBase {
     await checkMarkers(this.env, "kv");
     await this.d1.drop(key);
     await this.kv.put(key, value, opt);
-    appliedPuts.set(this, { key, applied: true });
+    appliedPut(this, key, true);
   }
   async delete(key: string) {
     await checkMarkers(this.env, "kv");

@@ -7,6 +7,7 @@ export class OAuthEffects {
   private readonly pending = new Set<Promise<unknown>>();
   private uncertain = false;
   private initiated = 0;
+  private firstFailure: unknown;
 
   watch<T>(effect: Promise<T>): Promise<T> {
     this.initiated++;
@@ -17,12 +18,20 @@ export class OAuthEffects {
       },
       (error) => {
         this.pending.delete(observed);
+        if (!this.uncertain) this.firstFailure = error;
         this.uncertain = true;
         throw error;
       },
     );
     this.pending.add(observed);
     return observed;
+  }
+
+  /** Even a provider catch/log must not erase the original owned failure. */
+  failure(): { failed: false } | { failed: true; error: unknown } {
+    return this.uncertain
+      ? { failed: true, error: this.firstFailure }
+      : { failed: false };
   }
 
   /** Includes additional effects registered by an already captured task. */

@@ -3,10 +3,58 @@ import { newId } from "@oa/shared";
 import { expect, it, vi } from "vitest";
 import { OAuthEffects, settleOAuthBranches } from "../src/mcp/oauth-effects.js";
 import {
+  captureOAuthWriterOutcome,
   drainOAuthEffects,
+  finishOAuthWriterOutcome,
+  oauthEffectsFailure,
   oauthEnv,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
+
+it("keeps authoritative outcomes separate for ordinary disjoint parallel puts", async () => {
+  resetOAuthStoreMarkers();
+  const e = oauthEnv({ ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined });
+  const owner = newId(),
+    userId = newId(),
+    a = newId(),
+    b = newId();
+  const first = captureOAuthWriterOutcome(
+    e,
+    owner,
+    `oauth:writer-effect:${owner}:1`,
+    { kind: "grant-put", userId, grantId: a },
+  );
+  const second = captureOAuthWriterOutcome(
+    e,
+    owner,
+    `oauth:writer-effect:${owner}:2`,
+    { kind: "grant-put", userId, grantId: b },
+  );
+  await Promise.all([
+    e.OAUTH_KV.put(
+      `grant:${userId}:${a}`,
+      JSON.stringify({ id: a, userId, clientId: "a" }),
+    ),
+    e.OAUTH_KV.put(
+      `grant:${userId}:${b}`,
+      JSON.stringify({ id: b, userId, clientId: "b" }),
+    ),
+  ]);
+  expect(finishOAuthWriterOutcome(e, first)).toMatchObject({
+    owner,
+    method: "settled",
+    authoritative: "applied",
+  });
+  expect(finishOAuthWriterOutcome(e, second)).toMatchObject({
+    owner,
+    method: "settled",
+    authoritative: "applied",
+  });
+  expect(await drainOAuthEffects(e)).toEqual({
+    uncertain: false,
+    initiated: 2,
+  });
+});
 
 it("drains the sibling and preserves the exact first rejection", async () => {
   const error = new Error("first storage rejection");
@@ -55,6 +103,7 @@ it("includes nested registered writes and retains uncertainty after rejection", 
   finishNested();
   expect(await done).toEqual({ uncertain: true, initiated: 2 });
   expect(await effects.drain()).toEqual({ uncertain: true, initiated: 2 });
+  expect(effects.failure()).toEqual({ failed: true, error });
 });
 
 it("observes the canonical dual store partial write without erasing the original error", async () => {
@@ -79,4 +128,5 @@ it("observes the canonical dual store partial write without erasing the original
       .first("value"),
   ).toBe("value");
   expect(await drainOAuthEffects(e)).toEqual({ uncertain: true, initiated: 1 });
+  expect(oauthEffectsFailure(e)).toEqual({ failed: true, error });
 });

@@ -24,11 +24,16 @@ import { getUserWithEpoch } from "../services/users.js";
 import { lookupUserGrant, oauthApi } from "./oauth-api.js";
 import {
   type AuthorizationStoreOutcome,
+  assertOAuthWriterMutation,
   assertRawAuthorizationBindings,
   captureAuthorizationStoreOutcome,
+  captureOAuthWriterOutcome,
   drainOAuthEffects,
   finishAuthorizationStoreOutcome,
+  finishOAuthWriterOutcome,
   type OAuthEnv,
+  type OAuthWriterMutation,
+  oauthEffectsFailure,
   oauthEnv,
   oauthStoreAuthority,
 } from "./oauth-store.js";
@@ -481,23 +486,19 @@ export async function checkAuthorizationAccess(
     userId: string;
     grantId: string;
     issuedAt: number | undefined;
-    sessionEpoch: number;
   },
 ): Promise<boolean> {
   if (
     !input ||
-    Object.keys(input).sort().join(",") !==
-      "grantId,issuedAt,sessionEpoch,userId" ||
+    Object.keys(input).sort().join(",") !== "grantId,issuedAt,userId" ||
     !canonicalId(input.grantId) ||
-    !canonicalId(input.userId) ||
-    !Number.isSafeInteger(input.sessionEpoch)
+    !canonicalId(input.userId)
   )
     return false;
   const current = await getUserWithEpoch(env, input.userId);
   if (
     !current ||
     !canConnect(current.user) ||
-    current.sessionEpoch !== input.sessionEpoch ||
     (current.statusChangedAt !== null &&
       !((input.issuedAt ?? 0) > current.statusChangedAt))
   )
@@ -514,8 +515,27 @@ export async function checkAuthorizationAccess(
     .bind(...keys)
     .all<ReceiptRow>();
   const metadata = grant.metadata as
-    | { oaUserGeneration?: unknown; oaClientGeneration?: unknown }
+    | {
+        oaUserGeneration?: unknown;
+        oaClientGeneration?: unknown;
+        oaSessionEpoch?: unknown;
+        oaIssuedAt?: unknown;
+      }
     | undefined;
+  if (
+    metadata?.oaUserGeneration !== undefined ||
+    metadata?.oaClientGeneration !== undefined
+  ) {
+    // Issuance-bound server values, not a newly read current epoch supplied
+    // as if it had been authenticated by the original token.
+    if (
+      !Number.isSafeInteger(metadata.oaSessionEpoch) ||
+      metadata.oaSessionEpoch !== current.sessionEpoch ||
+      !Number.isSafeInteger(metadata.oaIssuedAt) ||
+      metadata.oaIssuedAt !== input.issuedAt
+    )
+      return false;
+  }
   for (const [index, key] of keys.entries()) {
     const row = rows.results.find((entry) => entry.key === key);
     const expected =
@@ -914,11 +934,14 @@ export async function producePreparedAuthorization(
     const response = await r.api.issuePreparedAuthorization(
       {
         ...options,
+        props: { ...options.props, sessionEpoch: user.sessionEpoch },
         metadata: {
           ...options.metadata,
           oaReceiptOwner: record.owner,
           oaUserGeneration: record.userGeneration,
           oaClientGeneration: record.clientGeneration,
+          oaSessionEpoch: user.sessionEpoch,
+          oaIssuedAt: options.props.issuedAt,
         },
       },
       op.grantId,
@@ -1274,6 +1297,78 @@ const canonicalId = (id: unknown): id is string =>
  * accepting SQL, KV keys, arbitrary operations or a caller-chosen owner.
  */
 function bindAuthorizationIntent(r: Receipt) {
+  // JOIN the existing receipt, never allocate another producer. The SDK's
+  // new lifecycle seam is observation/validation here: the original fixed
+  // manifest/effect/handoff transaction remains the sole durable owner.
+  Object.defineProperty(r.env.OAUTH_KV, "oauthWriterLifecycle", {
+    value: {
+      enter: async (input: unknown) => {
+        if (
+          !input ||
+          typeof input !== "object" ||
+          !r.busy ||
+          r.uncertain ||
+          r.record.phase !== "writing"
+        )
+          throw unavailable();
+        const target = input as Record<string, unknown>;
+        if (target.kind === "consent") {
+          if (
+            Object.keys(target).some(
+              (key) => !["kind", "userId", "clientId", "grantId"].includes(key),
+            ) ||
+            target.userId !== r.record.userId ||
+            target.clientId !== r.record.clientId ||
+            (target.grantId !== undefined &&
+              target.grantId !== r.record.operation?.grantId)
+          )
+            throw unavailable();
+        } else if (target.kind === "grant-revoke") {
+          if (
+            Object.keys(target).sort().join(",") !== "grantId,kind,userId" ||
+            target.userId !== r.record.userId ||
+            target.grantId !== r.manifestAfter
+          )
+            throw unavailable();
+        } else throw unavailable();
+        return {
+          completed: async () => {},
+          failed: async (_error: unknown) => {},
+        };
+      },
+      mutation: async (target: OAuthWriterMutation) => {
+        const effect = r.effect?.effect;
+        if (
+          !r.busy ||
+          r.uncertain ||
+          !effect ||
+          effect.phase !== "pending" ||
+          !("userId" in target) ||
+          target.userId !== r.record.userId ||
+          target.grantId !== effect.grantId
+        )
+          throw unavailable();
+        if (
+          !(target.kind === "grant-put" && effect.kind === "new-grant-put") &&
+          !(
+            target.kind === "grant-delete" &&
+            effect.kind === "replacement-grant-delete"
+          ) &&
+          !(
+            target.kind === "token-delete" &&
+            effect.kind === "replacement-token-page" &&
+            effect.tokenIds.includes(target.tokenId)
+          )
+        )
+          throw unavailable();
+        return {
+          enter: async () => {},
+          completed: async () => {},
+          failed: async (_error: unknown) => {},
+        };
+      },
+    },
+  });
   Object.defineProperty(r.env.OAUTH_KV, "oauthAuthorizationManifest", {
     value: (input: unknown) => authorizationManifest(r, input),
   });
@@ -3799,11 +3894,14 @@ export async function completeAuthorizationWithReceipt(
     bindAuthorizationIntent(r);
     const result = await r.api.completeAuthorization({
       ...options,
+      props: { ...options.props, sessionEpoch: user.sessionEpoch },
       metadata: {
         ...options.metadata,
         oaReceiptOwner: r.record.owner,
         oaUserGeneration: r.record.userGeneration,
         oaClientGeneration: r.record.clientGeneration,
+        oaSessionEpoch: user.sessionEpoch,
+        oaIssuedAt: options.props.issuedAt,
       },
     });
     const code = new URL(result.redirectTo).searchParams.get("code");
@@ -3946,4 +4044,779 @@ export async function commitAuthorizationReceipt(
   } finally {
     r.busy = false;
   }
+}
+// Finite canonical SDK request coordination. Inactive until every live
+// entrypoint/closer is enrolled; this is not a generic replay or job engine.
+type SDKWriterTarget = {
+  kind:
+    | "authorization-code"
+    | "refresh"
+    | "token-revoke"
+    | "grant-revoke"
+    | "client-register"
+    | "client-create"
+    | "client-update"
+    | "client-renew";
+  clientId?: string;
+  userId?: string;
+  grantId?: string;
+  clientDigest?: string;
+  grantDigest?: string;
+  authProofId?: string;
+};
+type SDKWriterRecord = {
+  v: 1;
+  owner: string;
+  kind: SDKWriterTarget["kind"];
+  clientId: string;
+  userId?: string;
+  grantId?: string;
+  authority: string;
+  clientGeneration: string;
+  userGeneration?: string;
+  digest: string;
+  phase:
+    | "admitted"
+    | "writing"
+    | "committed"
+    | "interrupted"
+    | "unknown"
+    | "aborted";
+  count: number;
+};
+type SDKWriter = {
+  record: SDKWriterRecord;
+  value: string;
+  key: string;
+  tail: Promise<void>;
+  effects: Set<Promise<void>>;
+  failed: boolean;
+  error?: unknown;
+  issuanceVerified?: true;
+};
+type SDKRequest = {
+  raw: Env;
+  env: OAuthEnv;
+  writers: SDKWriter[];
+  admissions: Promise<void>;
+  calls: Set<Promise<void>>;
+  background: Promise<unknown>[];
+  closed: boolean;
+  failed: boolean;
+  error?: unknown;
+};
+const sdkRequests = new WeakMap<object, SDKRequest>();
+const sdkWriterKey = (owner: string) => `oauth:writer:${owner}`;
+const sdkEffectKey = (owner: string, index: number) =>
+  `oauth:writer-effect:${owner}:${String(index).padStart(16, "0")}`;
+function writerTargets(record: SDKWriterRecord) {
+  return [
+    ...(record.userId
+      ? [
+          {
+            key: controlKey("user", record.userId),
+            generation: record.userGeneration,
+          },
+        ]
+      : []),
+    {
+      key: controlKey("client", record.clientId),
+      generation: record.clientGeneration,
+    },
+  ];
+}
+function sdkTarget(input: unknown): SDKWriterTarget {
+  if (!input || typeof input !== "object") throw unavailable();
+  const value = input as SDKWriterTarget;
+  const allowed: Record<string, string[]> = {
+    "authorization-code": [
+      "kind",
+      "userId",
+      "clientId",
+      "grantId",
+      "clientDigest",
+      "grantDigest",
+      "authProofId",
+    ],
+    refresh: [
+      "kind",
+      "userId",
+      "clientId",
+      "grantId",
+      "clientDigest",
+      "grantDigest",
+      "authProofId",
+    ],
+    "token-revoke": [
+      "kind",
+      "userId",
+      "clientId",
+      "grantId",
+      "clientDigest",
+      "grantDigest",
+      "authProofId",
+    ],
+    "grant-revoke": ["kind", "userId", "grantId"],
+    "client-register": ["kind", "clientId"],
+    "client-create": ["kind", "clientId"],
+    "client-update": ["kind", "clientId"],
+    "client-renew": ["kind", "clientId", "clientDigest"],
+  };
+  const fields = allowed[value.kind];
+  if (
+    !fields ||
+    Object.keys(value).some((key) => !fields.includes(key)) ||
+    (value.kind !== "grant-revoke" &&
+      (typeof value.clientId !== "string" || !value.clientId)) ||
+    (["authorization-code", "refresh", "token-revoke", "grant-revoke"].includes(
+      value.kind,
+    ) &&
+      (!canonicalId(value.userId) || !canonicalId(value.grantId))) ||
+    (["authorization-code", "refresh"].includes(value.kind) &&
+      [value.clientDigest, value.grantDigest, value.authProofId].some(
+        (x) => x === undefined,
+      )) ||
+    (value.kind === "token-revoke" &&
+      (value.clientDigest === undefined || value.authProofId === undefined)) ||
+    [value.clientDigest, value.grantDigest, value.authProofId].some(
+      (x) =>
+        x !== undefined && (typeof x !== "string" || !/^[a-f0-9]{64}$/.test(x)),
+    )
+  )
+    throw unavailable();
+  return JSON.parse(JSON.stringify(value)) as SDKWriterTarget;
+}
+function writerFailure(request: SDKRequest, writer: SDKWriter, error: unknown) {
+  if (!writer.failed) writer.error = error;
+  writer.failed = true;
+  if (!request.failed) request.error = error;
+  request.failed = true;
+}
+async function writerSerial<T>(
+  writer: SDKWriter,
+  run: () => Promise<T>,
+): Promise<T> {
+  const before = writer.tail;
+  let release = () => {};
+  writer.tail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await before;
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
+function writerGuard(record: SDKWriterRecord) {
+  // Fixed domain cardinality: one client, optionally its authenticated user.
+  const targets = writerTargets(record);
+  return {
+    sql: targets
+      .map(
+        () =>
+          "exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.producer')=?)",
+      )
+      .join(" and "),
+    args: targets.flatMap((target) => [
+      target.key,
+      target.generation,
+      record.owner,
+    ]),
+  };
+}
+
+/** Fresh canonical request store; no live route calls this until integration. */
+export function prepareOAuthWriterEnv(env: Env): OAuthEnv {
+  assertRawAuthorizationBindings(env);
+  // Bounded maintenance uses its fixed existing owner, never this live mint
+  // path. Reject before SQL rather than running an opaque SDK loop in Cron.
+  if (maintenanceCensus()) throw unavailable();
+  const e = oauthEnv({ ...env });
+  const request: SDKRequest = {
+    raw: env,
+    env: e,
+    writers: [],
+    admissions: Promise.resolve(),
+    calls: new Set(),
+    background: [],
+    closed: false,
+    failed: false,
+  };
+  sdkRequests.set(e.OAUTH_KV, request);
+  Object.defineProperty(e.OAUTH_KV, "oauthWriterLifecycle", {
+    value: {
+      readClient: async (input: { clientId: string }) => {
+        if (
+          !input ||
+          Object.keys(input).join(",") !== "clientId" ||
+          typeof input.clientId !== "string" ||
+          !input.clientId
+        )
+          throw unavailable();
+        return oauthEnv({ ...env }).OAUTH_KV.get(
+          `client:${input.clientId}`,
+          "json",
+        );
+      },
+      readGrant: async (input: { userId: string; grantId: string }) => {
+        if (
+          !input ||
+          Object.keys(input).sort().join(",") !== "grantId,userId" ||
+          !canonicalId(input.userId) ||
+          !canonicalId(input.grantId)
+        )
+          throw unavailable();
+        return oauthEnv({ ...env }).OAUTH_KV.get(
+          `grant:${input.userId}:${input.grantId}`,
+          "json",
+        );
+      },
+      enter: (input: unknown) => enterSDKWriter(request, input),
+      mutation: (input: OAuthWriterMutation) =>
+        prepareSDKMutation(request, input),
+      verifyIssuance: async (input: {
+        userId: string;
+        grantId: string;
+        issuedAt: unknown;
+        sessionEpoch: unknown;
+        propsUserId: unknown;
+      }) => {
+        if (
+          !input ||
+          Object.keys(input).sort().join(",") !==
+            "grantId,issuedAt,propsUserId,sessionEpoch,userId" ||
+          input.propsUserId !== input.userId ||
+          !canonicalId(input.userId) ||
+          !canonicalId(input.grantId) ||
+          (input.issuedAt !== undefined &&
+            !Number.isSafeInteger(input.issuedAt))
+        )
+          return false;
+        const writer = request.writers.find(
+          (w) =>
+            !w.failed &&
+            w.record.userId === input.userId &&
+            w.record.grantId === input.grantId &&
+            (w.record.kind === "authorization-code" ||
+              w.record.kind === "refresh"),
+        );
+        if (!writer || request.closed || request.failed) return false;
+        const user = await getUserWithEpoch(request.env, input.userId);
+        if (
+          !user ||
+          (input.sessionEpoch !== undefined &&
+            input.sessionEpoch !== user.sessionEpoch) ||
+          !(await checkAuthorizationAccess(request.env, {
+            userId: input.userId,
+            grantId: input.grantId,
+            issuedAt: input.issuedAt as number | undefined,
+          }))
+        )
+          return false;
+        writer.issuanceVerified = true;
+        return true;
+      },
+    },
+  });
+  return e;
+}
+
+async function enterSDKWriter(request: SDKRequest, input: unknown) {
+  const target = sdkTarget(input);
+  let release = () => {};
+  const before = request.admissions;
+  request.admissions = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await before;
+  try {
+    if (request.closed || request.failed) return undefined;
+    let clientId = target.clientId;
+    if (!clientId && target.kind === "grant-revoke") {
+      const grant = await oauthEnv({ ...request.raw }).OAUTH_KV.get<{
+        clientId?: string;
+      }>(`grant:${target.userId}:${target.grantId}`, "json");
+      clientId = grant?.clientId;
+      // An orphan cannot be assigned an invented client authority. The
+      // bounded retirement executor has its own sealed membership proof.
+      if (!clientId) return undefined;
+    }
+    if (!clientId) throw unavailable();
+    let writer = request.writers.find(
+      (w) =>
+        w.record.clientId === clientId &&
+        (target.kind === "client-renew" ||
+          (w.record.userId === target.userId &&
+            (!target.grantId || w.record.grantId === target.grantId))),
+    );
+    if (writer) {
+      const guard = writerGuard(writer.record);
+      if (
+        !(await request.env.DB.prepare(`select 1 where ${guard.sql}`)
+          .bind(...guard.args)
+          .first())
+      )
+        return undefined;
+    } else {
+      const { authority } = await oauthStoreAuthority(request.env);
+      // A retry of this same provider-verified code/token/client identity can
+      // claim its nonproducing ticket; it cannot adopt writing or unknown.
+      const digest = await digestText(JSON.stringify({ ...target, clientId }));
+      const owner = `w_${digest}`,
+        claim = newId();
+      const userKey = target.userId
+          ? controlKey("user", target.userId)
+          : undefined,
+        clientKey = controlKey("client", clientId);
+      let stamp: string | null = null;
+      if (target.userId) {
+        stamp = await request.env.DB.prepare(
+          `select ${PRODUCER_POLICY} as stamp`,
+        )
+          .bind(target.userId, configuredOwnerEmail(request.env))
+          .first<string>("stamp");
+        const user = await getUserWithEpoch(request.env, target.userId);
+        if (!stamp || !user || !canConnect(user.user)) return undefined;
+      }
+      const key = sdkWriterKey(owner),
+        reference = `oauth:writer-ref:${owner}:request`;
+      const controlShape =
+        "json_valid(value) and json_extract(value,'$.v')=1 and json_type(value,'$.generation')='text'";
+      const result = await request.env.DB.batch([
+        ...(userKey
+          ? [
+              request.env.DB.prepare(INIT_CONTROL).bind(
+                userKey,
+                JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
+              ),
+            ]
+          : []),
+        request.env.DB.prepare(INIT_CONTROL).bind(
+          clientKey,
+          JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
+        ),
+        request.env.DB.prepare(`insert into settings(key,value)
+          select ?,json_object('v',1,'owner',?,'kind',?,'clientId',?,'clientGeneration',json_extract(value,'$.generation'),
+            'authority',?,'digest',?,'phase','admitted','count',0,'userId',?,'grantId',?,
+            'userGeneration',(select json_extract(value,'$.generation') from settings where key=?))
+          from settings where key=? and ${controlShape} on conflict(key) do nothing`).bind(
+          key,
+          owner,
+          target.kind,
+          clientId,
+          authority,
+          digest,
+          target.userId ?? null,
+          target.grantId ?? null,
+          userKey ?? null,
+          clientKey,
+        ),
+        request.env.DB.prepare(`update settings set value=json_set(value,'$.phase','writing','$.claim',?) where key=?
+          and json_extract(value,'$.digest')=? and json_extract(value,'$.authority')=? and json_extract(value,'$.phase')='admitted'
+          and exists(select 1 from settings c where c.key=? and json_valid(c.value)
+            and json_extract(c.value,'$.generation')=json_extract(settings.value,'$.clientGeneration')
+            and json_extract(c.value,'$.phase')='open' and json_type(c.value,'$.producer') is null)
+          ${
+            userKey
+              ? `and (${PRODUCER_POLICY.replaceAll("?1", "?6").replaceAll("?2", "?7")})=? and exists(select 1 from settings u where u.key=? and json_valid(u.value)
+            and json_extract(u.value,'$.generation')=json_extract(settings.value,'$.userGeneration')
+            and json_extract(u.value,'$.phase')='open' and json_type(u.value,'$.producer') is null)`
+              : ""
+          }
+          returning value`).bind(
+          claim,
+          key,
+          digest,
+          authority,
+          clientKey,
+          ...(userKey
+            ? [target.userId, configuredOwnerEmail(request.env), stamp, userKey]
+            : []),
+        ),
+        request.env.DB.prepare(`update settings set value=json_set(value,'$.producer',?,'$.producerKind','writer') where key in (select value from json_each(?))
+          and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='writing' and json_extract(value,'$.claim')=?)`).bind(
+          owner,
+          JSON.stringify([...(userKey ? [userKey] : []), clientKey]),
+          key,
+          claim,
+        ),
+        request.env.DB.prepare(
+          "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and json_extract(value,'$.phase')='writing' and json_extract(value,'$.claim')=?) on conflict(key) do nothing",
+        ).bind(
+          reference,
+          JSON.stringify({ v: 1, owner, kind: "request" }),
+          key,
+          claim,
+        ),
+      ]);
+      const admitted = result[userKey ? 3 : 2],
+        value = (admitted?.results[0] as { value?: string } | undefined)?.value;
+      if (!value) return undefined;
+      writer = {
+        record: JSON.parse(value) as SDKWriterRecord,
+        value,
+        key,
+        tail: Promise.resolve(),
+        effects: new Set(),
+        failed: false,
+      };
+      request.writers.push(writer);
+    }
+    let done = () => {};
+    const settled = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    request.calls.add(settled);
+    let ended = false;
+    const finish = () => {
+      if (ended) throw unavailable();
+      ended = true;
+      request.calls.delete(settled);
+      done();
+    };
+    return {
+      completed: async () => finish(),
+      failed: async (error: unknown) => {
+        writerFailure(request, writer, error);
+        finish();
+      },
+    };
+  } finally {
+    release();
+  }
+}
+
+async function prepareSDKMutation(
+  request: SDKRequest,
+  input: OAuthWriterMutation,
+) {
+  // Validation happens in canonical outcome capture BEFORE any storage
+  // effect; the durable descriptor never stores values/props/credentials.
+  const target = JSON.parse(JSON.stringify(input)) as OAuthWriterMutation;
+  assertOAuthWriterMutation(target);
+  const userId = "userId" in target ? target.userId : undefined;
+  const clientId = "clientId" in target ? target.clientId : undefined;
+  const grantId = "grantId" in target ? target.grantId : undefined;
+  const writer = request.writers.find((w) =>
+    clientId
+      ? w.record.clientId === clientId
+      : w.record.userId === userId && w.record.grantId === grantId,
+  );
+  if (!writer || writer.failed || request.closed || request.failed)
+    return undefined;
+  if (
+    target.kind.endsWith("-put") &&
+    (writer.record.kind === "authorization-code" ||
+      writer.record.kind === "refresh") &&
+    !writer.issuanceVerified
+  )
+    throw unavailable();
+  return writerSerial(writer, async () => {
+    if (writer.failed || request.failed) return undefined;
+    if (
+      (await oauthStoreAuthority(request.env)).authority !==
+      writer.record.authority
+    )
+      throw unavailable();
+    const index = writer.record.count;
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= Number.MAX_SAFE_INTEGER
+    )
+      throw unavailable();
+    const key = sdkEffectKey(writer.record.owner, index),
+      guard = writerGuard(writer.record);
+    const effect = {
+      v: 1,
+      owner: writer.record.owner,
+      userGeneration: writer.record.userGeneration,
+      clientGeneration: writer.record.clientGeneration,
+      authority: writer.record.authority,
+      index,
+      target,
+      phase: "prepared",
+    };
+    const value = JSON.stringify(effect),
+      next = { ...writer.record, count: index + 1 },
+      root = JSON.stringify(next);
+    const admitted = await request.env.DB.batch([
+      request.env.DB.prepare(
+        `update settings set value=? where key=? and value=? and json_extract(value,'$.phase')='writing' and ${guard.sql}`,
+      ).bind(root, writer.key, writer.value, ...guard.args),
+      request.env.DB.prepare(
+        "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
+      ).bind(key, value, writer.key, root),
+    ]);
+    if (admitted.some((part) => part.meta.changes !== 1)) return undefined;
+    writer.record = next;
+    writer.value = root;
+    let cap: AuthorizationStoreOutcome | undefined,
+      entered = false,
+      ended = false;
+    let settle = () => {};
+    const completion = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    writer.effects.add(completion);
+    const finish = () => {
+      ended = true;
+      writer.effects.delete(completion);
+      settle();
+    };
+    return {
+      enter: async () => {
+        if (entered || ended) throw unavailable();
+        if (
+          (await oauthStoreAuthority(request.env)).authority !==
+          writer.record.authority
+        )
+          throw unavailable();
+        const result =
+          await request.env.DB.prepare(`update settings set value=? where key=? and value=? and ${guard.sql}
+          and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='writing' and json_extract(value,'$.owner')=?)`)
+            .bind(
+              JSON.stringify({ ...effect, phase: "executing" }),
+              key,
+              value,
+              ...guard.args,
+              writer.key,
+              writer.record.owner,
+            )
+            .run();
+        if (result.meta.changes !== 1) {
+          const error = unavailable();
+          writerFailure(request, writer, error);
+          finish();
+          throw error;
+        }
+        entered = true;
+        try {
+          cap = captureOAuthWriterOutcome(
+            request.env,
+            writer.record.owner,
+            key,
+            target,
+          );
+        } catch (error) {
+          writerFailure(request, writer, error);
+          finish();
+          throw error;
+        }
+      },
+      completed: async () => {
+        if (!entered || ended || !cap) throw unavailable();
+        try {
+          const outcome = finishOAuthWriterOutcome(request.env, cap);
+          cap = undefined;
+          if (
+            outcome.method !== "settled" ||
+            (outcome.authoritative !== "applied" &&
+              outcome.authoritative !== "not-required")
+          )
+            throw unavailable();
+          const result = await request.env.DB.prepare(
+            "update settings set value=? where key=? and value=?",
+          )
+            .bind(
+              JSON.stringify({ ...effect, phase: "definite", outcome }),
+              key,
+              JSON.stringify({ ...effect, phase: "executing" }),
+            )
+            .run();
+          if (result.meta.changes !== 1) throw unavailable();
+        } catch (error) {
+          writerFailure(request, writer, error);
+          throw error;
+        } finally {
+          finish();
+        }
+      },
+      failed: async (error: unknown) => {
+        if (ended) {
+          writerFailure(request, writer, error);
+          return;
+        }
+        writerFailure(request, writer, error);
+        if (cap) {
+          finishOAuthWriterOutcome(request.env, cap);
+          cap = undefined;
+        }
+        finish();
+      },
+    };
+  });
+}
+
+/** Captures/forwards original work; never replaces production waitUntil. */
+export function oauthWriterExecutionContext(
+  env: OAuthEnv,
+  ctx: ExecutionContext,
+): ExecutionContext {
+  const request = sdkRequests.get(env.OAUTH_KV);
+  if (!request) throw unavailable();
+  return new Proxy(ctx, {
+    get(target, key) {
+      if (key === "waitUntil")
+        return (work: Promise<unknown>) => {
+          request.background.push(work);
+          target.waitUntil(work);
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/** Original DCR counters plus a positive owner proof in one transaction. */
+export async function trackOAuthWriterRegistration(
+  env: Env,
+  clientId: string,
+  day: string,
+): Promise<boolean> {
+  const request = sdkRequests.get(env.OAUTH_KV as object);
+  if (!request) return false;
+  const writer = request.writers.find(
+    (w) =>
+      w.record.kind === "client-register" && w.record.clientId === clientId,
+  );
+  if (
+    !writer ||
+    request.failed ||
+    writer.failed ||
+    request.closed ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day)
+  )
+    throw unavailable();
+  await writerSerial(writer, async () => {
+    const guard = writerGuard(writer.record);
+    const proof = `oauth:writer-proof:${writer.record.owner}:registered`;
+    const value = JSON.stringify({
+      v: 1,
+      owner: writer.record.owner,
+      clientId,
+      day,
+      kind: "registered",
+    });
+    const result = await request.env.DB.batch([
+      request.env.DB.prepare(
+        `insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and ${guard.sql} on conflict(key) do nothing`,
+      ).bind(proof, value, writer.key, writer.value, ...guard.args),
+      request.env.DB.prepare(`insert into counters(key,n,day) select 'oauth_register',1,? where changes()=1
+        on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 else 1 end,day=excluded.day`).bind(
+        day,
+      ),
+      request.env.DB.prepare(
+        `insert into counters(key,n,day) select ?,0,? where exists(select 1 from settings where key=? and value=?) on conflict(key) do nothing`,
+      ).bind(`client:${clientId}`, day, proof, value),
+    ]);
+    if (result[0]?.meta.changes !== 1) {
+      // Repeating a positively recorded tracking batch is safe. A missing
+      // proof does not justify counting again after a possibly lost reply.
+      if (
+        (await request.env.DB.prepare("select value from settings where key=?")
+          .bind(proof)
+          .first<string>("value")) !== value
+      )
+        throw unavailable();
+    }
+  });
+  return true;
+}
+
+/** Full original lifetime, not a method return or an expiring writer lease. */
+export async function finishOAuthWriterRequest(env: OAuthEnv) {
+  const request = sdkRequests.get(env.OAUTH_KV);
+  if (!request || request.closed) throw unavailable();
+  let consumed = 0;
+  for (;;) {
+    const admissions = request.admissions;
+    await admissions;
+    if (
+      consumed === request.background.length &&
+      request.calls.size === 0 &&
+      request.writers.every((w) => w.effects.size === 0) &&
+      admissions === request.admissions
+    )
+      break;
+    const pending = request.background.slice(consumed);
+    consumed = request.background.length;
+    const results = await Promise.allSettled([
+      ...pending,
+      ...request.calls,
+      ...request.writers.flatMap((w) => [...w.effects]),
+    ]);
+    for (const result of results)
+      if (result.status === "rejected" && !request.failed) {
+        request.failed = true;
+        request.error = result.reason;
+      }
+  }
+  await drainOAuthEffects(request.env);
+  const stored = oauthEffectsFailure(request.env);
+  if (stored.failed && !request.failed) {
+    request.failed = true;
+    request.error = stored.error;
+  }
+  request.closed = true;
+  for (const writer of request.writers)
+    await writerSerial(writer, async () => {
+      if (
+        (await oauthStoreAuthority(request.env)).authority !==
+        writer.record.authority
+      )
+        writerFailure(request, writer, unavailable());
+      if (
+        writer.record.kind === "client-register" &&
+        !(await request.env.DB.prepare(
+          "select 1 from settings where key=? and json_extract(value,'$.owner')=? and json_extract(value,'$.clientId')=?",
+        )
+          .bind(
+            `oauth:writer-proof:${writer.record.owner}:registered`,
+            writer.record.owner,
+            writer.record.clientId,
+          )
+          .first())
+      )
+        writerFailure(request, writer, unavailable());
+      const next = {
+        ...writer.record,
+        phase:
+          request.failed || writer.failed
+            ? ("unknown" as const)
+            : ("committed" as const),
+      };
+      const value = JSON.stringify(next);
+      const targets = writerTargets(next);
+      const result = await request.env.DB.batch([
+        request.env.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        ).bind(value, writer.key, writer.value),
+        request.env.DB.prepare(`with eligible as materialized(select count(*) as n from settings s where exists(select 1 from json_each(?) j where s.key=json_extract(j.value,'$.key') and json_extract(s.value,'$.generation')=json_extract(j.value,'$.generation')) and json_extract(value,'$.producer')=? and json_extract(value,'$.phase')='open')
+        update settings set value=json_remove(value,'$.producer','$.producerKind') where exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key') and json_extract(settings.value,'$.generation')=json_extract(j.value,'$.generation')) and (select n from eligible)=?
+          and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='committed')`).bind(
+          JSON.stringify(targets),
+          next.owner,
+          JSON.stringify(targets),
+          targets.length,
+          writer.key,
+          value,
+        ),
+        request.env.DB.prepare(
+          "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='committed')",
+        ).bind(
+          `oauth:writer-ref:${next.owner}:request`,
+          JSON.stringify({ v: 1, owner: next.owner, kind: "request" }),
+          writer.key,
+          value,
+        ),
+      ]);
+      if (result[0]?.meta.changes !== 1) throw unavailable();
+      writer.record = next;
+      writer.value = value;
+    });
+  return request.failed
+    ? { complete: false as const, error: request.error }
+    : { complete: true as const };
 }
