@@ -979,8 +979,9 @@ export function artifactMoveEffectSql(args: {
   ),
   p_emails as (
     select distinct sr.grantee_id as email from cfg
+    join artifacts a on a.id = cfg.artifact_id and a.space_id = cfg.space_id
     join folder_paths fp on fp.folder_id = cfg.old_f or fp.folder_id = cfg.new_f
-    join folders af on af.id = fp.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id
+    join folders af on af.id = fp.ancestor_id and (af.deleted_at is null or a.deleted_at is not null) and af.space_id = cfg.space_id
     join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email'
   ),
   p as (

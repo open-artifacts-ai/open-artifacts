@@ -1209,5 +1209,65 @@ describe("confirm-effect parity with authorize() and agent-requests decide()", (
         expiresAt: null,
       }).trashedOpens,
     ).toEqual({ people: 1, pages: 1, folders: 1 });
+
+    // Case 5: artifactMoveEffectSql includes principals whose only grant is on a trashed source ancestor.
+    const aTrashedSrc = await makeFolder(env, ownerUser, {
+      spaceId: owner.id,
+      parentId: null,
+      name: `art-trashed-src-${tag}`,
+    });
+    const aTrashedPage = newId();
+    await makeArtifact({
+      id: aTrashedPage,
+      ownerId: owner.id,
+      spaceId: owner.id,
+      visibility: "private",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(aTrashedSrc.id, aTrashedPage)
+      .run();
+    await env.DB.prepare(
+      "insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at) values (?, 'folder', ?, 'email', ?, 'editor', ?, ?)",
+    )
+      .bind(newId(), aTrashedSrc.id, grantee.email, owner.id, now)
+      .run();
+    await trashFolder(env, ownerUser, aTrashedSrc.id);
+
+    const artMoveOutRows = await runEffectParts(
+      env,
+      artifactMoveEffectSql({
+        env,
+        artifactId: aTrashedPage,
+        spaceId: owner.id,
+        oldFolderId: aTrashedSrc.id,
+        newFolderId: null,
+        now,
+        plan: null,
+      }),
+    );
+    const artMoveOutRow = artMoveOutRows.find(
+      (r) =>
+        r.principal === `u:${grantee.id}` &&
+        r.resource_kind === "artifact" &&
+        r.resource_id === aTrashedPage,
+    );
+    expect(artMoveOutRow).toBeTruthy();
+    if (!artMoveOutRow) throw new Error("missing artMoveOutRow");
+    expect(JSON.parse(artMoveOutRow.before)).toMatchObject({
+      d: 1,
+      r: 3,
+      lvl: "editor",
+    });
+    expect(JSON.parse(artMoveOutRow.after)).toMatchObject({
+      d: 1,
+      r: 0,
+      lvl: null,
+    });
+    expect(
+      summarizeEffect(artMoveOutRows, {
+        confirmToken: null,
+        expiresAt: null,
+      }).trashedOpens,
+    ).toEqual({ people: 0, pages: 0, folders: 0 });
   });
 });
