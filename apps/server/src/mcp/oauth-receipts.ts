@@ -149,10 +149,15 @@ const handoffReference = (owner: string) => ({
 });
 const proofReferences = (
   record: Pick<RecordValue, "owner" | "clientId" | "auditId">,
+  committed?: string,
 ) => [
   {
     key: `oauth:audit-proof:${record.auditId}`,
-    value: JSON.stringify({ v: 1, owner: record.owner }),
+    value: JSON.stringify({
+      v: 1,
+      owner: record.owner,
+      ...(committed ? { committed } : {}),
+    }),
   },
   {
     key: `oauth:n1-proof:${record.clientId}:${record.owner}`,
@@ -2386,11 +2391,12 @@ async function collectReceiptRow(
   const effectPrefix = `oauth:effect:${r.owner}:`;
   const effectRefPrefix = `${prefix}effect:`;
   const proof = `(?='aborted' or exists
-       (select 1 from audit_events a join counters c on c.key=? and c.n=1
-        where a.id=? and a.actor_kind='user' and a.actor_id=?
+       (select 1 from counters c where c.key=? and c.n=1 and (exists
+        (select 1 from audit_events a where a.id=? and a.actor_kind='user' and a.actor_id=?
           and a.action='agent.grant' and a.target_type='agent_grant'
           and a.target_id=? and json_extract(a.detail,'$.clientId')=?
-          and json_extract(a.detail,'$.clientName')=?))`;
+          and json_extract(a.detail,'$.clientName')=?) or exists
+        (select 1 from settings where key=? and value=?))))`;
   const proofArgs = [
     r.phase,
     `client:${r.clientId}`,
@@ -2399,6 +2405,8 @@ async function collectReceiptRow(
     r.grantId ?? null,
     r.clientId,
     r.clientName ?? null,
+    proofReferences(r, row.value)[0].key,
+    proofReferences(r, row.value)[0].value,
   ];
   const manifest =
     r.operation?.v === 2
@@ -2593,7 +2601,9 @@ async function collectReceiptRow(
     env.DB.prepare(`delete from settings where changes()=1 and exists(select 1 from json_each(?) j
       where settings.key=json_extract(j.value,'$.key') and settings.value=json_extract(j.value,'$.value'))
       and not exists(select 1 from settings where key=?)`).bind(
-      JSON.stringify(proofReferences(r)),
+      JSON.stringify(
+        proofReferences(r, r.phase === "committed" ? row.value : undefined),
+      ),
       row.key,
     ),
   ]);
@@ -2739,22 +2749,23 @@ async function committedHandoff(r: Receipt): Promise<boolean> {
   const hit = await r.env.DB.prepare(
     `select 1 as committed from settings r
      join counters c on c.key=? and c.n=1
-     join audit_events a on a.id=? and a.actor_kind='user'
+     where r.key=? and r.value=? and (exists(select 1 from audit_events a where a.id=? and a.actor_kind='user'
        and a.actor_id=? and a.action='agent.grant'
        and a.target_type='agent_grant' and a.target_id=?
        and json_extract(a.detail,'$.clientId')=?
-       and json_extract(a.detail,'$.clientName')=?
-     where r.key=? and r.value=?`,
+       and json_extract(a.detail,'$.clientName')=?) or exists(select 1 from settings where key=? and value=?))`,
   )
     .bind(
       `client:${r.record.clientId}`,
+      r.key,
+      value,
       r.record.auditId,
       r.record.userId,
       r.record.grantId,
       r.record.clientId,
       r.record.clientName,
-      r.key,
-      value,
+      proofReferences(r.record, value)[0].key,
+      proofReferences(r.record, value)[0].value,
     )
     .first();
   if (!hit) return false;
@@ -2865,7 +2876,7 @@ export async function completeAuthorizationWithReceipt(
   }
 }
 
-/** Fixed n1 + original audit + exact receipt transition, one D1 batch. */
+/** Fixed n1 + original audit + exact receipt + owned proof, one D1 batch. */
 export async function commitAuthorizationReceipt(
   receipt: AuthorizationReceipt,
   context: { clientName: string },
@@ -2913,7 +2924,9 @@ export async function commitAuthorizationReceipt(
       r.env.DB.prepare(
         `update settings set value=? where key=? and value=? and ${OWNED}
          and exists(select 1 from counters where key=? and n=1)
-         and exists(select 1 from audit_events where id=?)`,
+         and exists(select 1 from audit_events where id=? and actor_kind='user' and actor_id=?
+           and action='agent.grant' and target_type='agent_grant' and target_id=?
+           and json_extract(detail,'$.clientId')=? and json_extract(detail,'$.clientName')=?)`,
       ).bind(
         value,
         r.key,
@@ -2921,9 +2934,22 @@ export async function commitAuthorizationReceipt(
         ...args,
         `client:${r.record.clientId}`,
         r.record.auditId,
+        r.record.userId,
+        r.record.grantId,
+        r.record.clientId,
+        r.record.clientName,
+      ),
+      r.env.DB.prepare(`update settings set value=? where key=? and value=? and changes()=1
+        and exists(select 1 from settings where key=? and value=?)`).bind(
+        proofReferences(record, value)[0].value,
+        proofReferences(record)[0].key,
+        proofReferences(record)[0].value,
+        r.key,
+        value,
       ),
     ]);
-    if (result[2]?.meta.changes !== 1) throw unavailable();
+    if (result[2]?.meta.changes !== 1 || result[3]?.meta.changes !== 1)
+      throw unavailable();
     r.record = record;
     r.value = value;
     r.possibleValues = new Set([value]);

@@ -306,7 +306,19 @@ it("closes real admissions and recovers an owned positive handoff without replay
     )
       .bind(result.grantId)
       .first("n"),
-  ).toBe(1);
+  ).toBe(0);
+  const committed = roots.results.find(
+    (row) => JSON.parse(row.value).phase === "committed",
+  );
+  if (!committed) throw new Error("committed root missing");
+  const record = JSON.parse(committed.value);
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:audit-proof:${record.auditId}`)
+      .first("value"),
+  ).toBe(
+    JSON.stringify({ v: 1, owner: record.owner, committed: committed.value }),
+  );
 });
 
 it("keeps a genuinely writing owner pending instead of guessing drain from metadata-only preparation", async () => {
@@ -738,6 +750,14 @@ it("executes member token and final stages under a real drained close and return
     () => advanceAuthorizationRecoveryClose(f.e),
   );
   expect(tracked.admitted && tracked.value.outcome).toBe("committed");
+  await sweepAuditEvents(f.e, Date.now() + 401 * 86_400_000);
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from audit_events where target_id=?",
+    )
+      .bind(stableId)
+      .first("n"),
+  ).toBe(0);
   const reply = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
     takePreparedAuthorizationReply(receipt),
   );
