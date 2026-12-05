@@ -3777,7 +3777,9 @@ export type AuthorizationMaintenanceStage =
   | "retirement-handoff"
   | "retirement-gc"
   | "user-close"
-  | "user-effects";
+  | "user-effects"
+  | "user-terminal"
+  | "user-gc";
 
 /**
  * One fixed child in the existing owned/credentialed parent frame. There is
@@ -3825,7 +3827,13 @@ export async function runAuthorizationMaintenanceStage(
                               ? await advanceCutoffUserGrantRetirement(env)
                               : stage === "user-effects"
                                 ? await advanceCutoffUserGrantEffects(env)
-                                : undefined;
+                                : stage === "user-terminal"
+                                  ? await advanceUserGrantTerminal(env)
+                                  : stage === "user-gc"
+                                    ? await collectTerminalUserGrantRetirement(
+                                        env,
+                                      )
+                                    : undefined;
       if (!child) throw unavailable();
       if (!child.admitted)
         return {
@@ -7500,7 +7508,17 @@ type UserGrantRetirementRoot = {
   authority: string;
   cutoff: UserGrantCutoff;
   cutoffDigest: string;
-  phase: "closing" | "drained" | "cleanup-complete";
+  phase: "closing" | "drained" | "cleanup-complete" | "terminal";
+  terminal?: { v: 1; proof: string };
+  collection?: {
+    v: 1;
+    remaining: number;
+    effectsRemaining: number;
+    proof: string;
+    sealRemoved: boolean;
+    manifestRemoved: boolean;
+  };
+  reopened?: { v: 1; generation: string; epoch: number };
   cleanup?: {
     v: 1;
     count: number;
@@ -7517,7 +7535,7 @@ type UserGrantRetirementRoot = {
         proof: string;
       };
   incomingProducer: null | { family: "writer" | "receipt"; owner: string };
-  parentHandoff: { state: "pending" };
+  parentHandoff: { state: "pending" } | { state: "released"; proof: string };
 };
 const userRetirementKey = (owner: string) => `oauth:user-retirement:${owner}`;
 const USER_GRANT_CUTOFF = `select id,session_epoch as epoch,status,status_changed_at as changed,
@@ -7599,7 +7617,12 @@ export async function beginCutoffUserGrantRetirement(
       e = oauthEnv(reserved),
       authority = (await oauthStoreAuthority(e)).authority;
     const report: {
-      outcome: "not-eligible" | "pending" | "closed" | "unknown";
+      outcome:
+        | "not-eligible"
+        | "pending"
+        | "closed"
+        | "unknown"
+        | "cleanup-complete";
       complete: false;
       owner?: string;
       error?: unknown;
@@ -7666,6 +7689,23 @@ export async function beginCutoffUserGrantRetirement(
       ]),
     );
     report.owner = owner;
+    if (c.phase === "retired" && c.userCleanup !== undefined) {
+      const checkpoint = parseUserCleanupCheckpoint(
+        c.userCleanup,
+        cutoff.id,
+        authority,
+      );
+      if (
+        checkpoint.owner === owner &&
+        checkpoint.generation === c.generation &&
+        checkpoint.purpose === fixed.purpose &&
+        checkpoint.cutoffDigest === cutoffDigest &&
+        checkpoint.epoch === cutoff.epoch
+      ) {
+        report.outcome = "cleanup-complete";
+        return finish();
+      }
+    }
     report.outcome = "pending";
     const key = userRetirementKey(owner);
     const existing = await e.DB.prepare(
@@ -7815,7 +7855,10 @@ async function parseUserGrantRetirement(
   authority: string,
 ): Promise<UserGrantRetirementRoot> {
   const r = JSON.parse(row.value) as UserGrantRetirementRoot;
-  const keys = Object.keys(r).sort().join(",");
+  const keys = Object.keys(r)
+    .filter((k) => !["terminal", "collection", "reopened"].includes(k))
+    .sort()
+    .join(",");
   if (
     (keys !==
       "authority,cutoff,cutoffDigest,generation,incomingProducer,kind,owner,parentHandoff,phase,purpose,userId,v" &&
@@ -7838,7 +7881,7 @@ async function parseUserGrantRetirement(
     r.authority !== authority ||
     !/^[a-f0-9]{64}$/.test(r.owner) ||
     row.key !== userRetirementKey(r.owner) ||
-    !["closing", "drained", "cleanup-complete"].includes(r.phase) ||
+    !["closing", "drained", "cleanup-complete", "terminal"].includes(r.phase) ||
     !validUserGrantCutoff(r.cutoff, r.purpose) ||
     r.cutoff.id !== r.userId ||
     r.cutoffDigest !== (await digestText(JSON.stringify(r.cutoff))) ||
@@ -7852,7 +7895,13 @@ async function parseUserGrantRetirement(
           r.cutoffDigest,
         ]),
       )) ||
-    JSON.stringify(r.parentHandoff) !== '{"state":"pending"}'
+    !r.parentHandoff ||
+    (r.parentHandoff.state === "pending"
+      ? JSON.stringify(r.parentHandoff) !== '{"state":"pending"}'
+      : r.phase !== "terminal" ||
+        r.parentHandoff.state !== "released" ||
+        Object.keys(r.parentHandoff).sort().join(",") !== "proof,state" ||
+        r.parentHandoff.proof !== r.terminal?.proof)
   )
     throw unavailable();
   const p = r.incomingProducer;
@@ -7884,7 +7933,7 @@ async function parseUserGrantRetirement(
   )
     throw unavailable();
   if (r.phase !== "closing" && !proof) throw unavailable();
-  if (r.phase === "cleanup-complete") {
+  if (["cleanup-complete", "terminal"].includes(r.phase)) {
     const c = r.cleanup;
     if (
       !c ||
@@ -7902,6 +7951,56 @@ async function parseUserGrantRetirement(
     )
       throw unavailable();
   } else if (Object.hasOwn(r, "cleanup")) throw unavailable();
+  if (r.phase === "terminal") {
+    if (
+      !r.terminal ||
+      Object.keys(r.terminal).sort().join(",") !== "proof,v" ||
+      r.terminal.v !== 1 ||
+      !/^[a-f0-9]{64}$/.test(r.terminal.proof)
+    )
+      throw unavailable();
+  } else if (
+    Object.hasOwn(r, "terminal") ||
+    Object.hasOwn(r, "collection") ||
+    Object.hasOwn(r, "reopened")
+  )
+    throw unavailable();
+  if (Object.hasOwn(r, "collection")) {
+    const c = r.collection;
+    if (
+      !c ||
+      !r.cleanup ||
+      r.parentHandoff.state !== "released" ||
+      Object.keys(c).sort().join(",") !==
+        "effectsRemaining,manifestRemoved,proof,remaining,sealRemoved,v" ||
+      c.v !== 1 ||
+      ![c.remaining, c.effectsRemaining].every(
+        (n) => Number.isSafeInteger(n) && n >= 0,
+      ) ||
+      c.remaining > r.cleanup.count ||
+      c.effectsRemaining > r.cleanup.effects ||
+      !/^[a-f0-9]{64}$/.test(c.proof) ||
+      typeof c.sealRemoved !== "boolean" ||
+      typeof c.manifestRemoved !== "boolean" ||
+      (c.manifestRemoved &&
+        (!c.sealRemoved || c.remaining !== 0 || c.effectsRemaining !== 0))
+    )
+      throw unavailable();
+  }
+  if (Object.hasOwn(r, "reopened")) {
+    const q = r.reopened;
+    if (
+      !q ||
+      r.parentHandoff.state !== "released" ||
+      Object.keys(q).sort().join(",") !== "epoch,generation,v" ||
+      q.v !== 1 ||
+      !canonicalId(q.generation) ||
+      q.generation === r.generation ||
+      !Number.isSafeInteger(q.epoch) ||
+      q.epoch <= r.cutoff.epoch
+    )
+      throw unavailable();
+  }
   return r;
 }
 
@@ -8643,7 +8742,7 @@ export async function advanceCutoffUserGrantEffects(env: Env) {
       case when json_valid(r.value) then (select value from settings where key='oauth:user-retire-ref:'||json_extract(r.value,'$.owner')||':manifest') end reference,
       case when json_valid(r.value) then (select value from settings where key=(case json_extract(r.value,'$.incomingProducer.family') when 'writer' then 'oauth:writer:' when 'receipt' then 'oauth:receipt:' end)||json_extract(r.value,'$.incomingProducer.owner')) end producer,
       case when json_valid(r.value) then (select value from settings where key=(case json_extract(r.value,'$.incomingProducer.family') when 'writer' then 'oauth:writer-ref:' when 'receipt' then 'oauth:receipt-ref:' end)||json_extract(r.value,'$.incomingProducer.owner')||':user-retirement:'||json_extract(r.value,'$.owner')) end producerRef
-      from settings r where r.key>? and r.key>='oauth:user-retirement:' and r.key<'oauth:user-retirement;' and case when json_valid(r.value) then coalesce(json_extract(r.value,'$.phase') not in ('closing','cleanup-complete'),1) else 1 end order by r.key limit 1`)
+      from settings r where r.key>? and r.key>='oauth:user-retirement:' and r.key<'oauth:user-retirement;' and case when json_valid(r.value) then coalesce(json_extract(r.value,'$.phase') not in ('closing','cleanup-complete','terminal'),1) else 1 end order by r.key limit 1`)
         .bind(from)
         .first<Selected>();
     const row = (await select(after)) ?? (after ? await select("") : null);
@@ -9336,4 +9435,939 @@ async function userRetirementEffect(f: UserRetireFrame, input: unknown) {
   f.header = next;
   f.headerValue = value;
   f.effect = undefined;
+}
+
+/** A positive canonical checkpoint survives root-last collection. No secret/reply. */
+type UserCleanupCheckpoint = {
+  v: 1;
+  kind: "user-grants";
+  userId: string;
+  owner: string;
+  generation: string;
+  authority: string;
+  purpose: UserGrantRetirementPurpose;
+  cutoffDigest: string;
+  epoch: number;
+  proof: string;
+};
+function userCleanupCheckpoint(
+  r: UserGrantRetirementRoot,
+): UserCleanupCheckpoint {
+  if (!r.terminal || r.phase !== "terminal") throw unavailable();
+  return {
+    v: 1,
+    kind: "user-grants",
+    userId: r.userId,
+    owner: r.owner,
+    generation: r.generation,
+    authority: r.authority,
+    purpose: r.purpose,
+    cutoffDigest: r.cutoffDigest,
+    epoch: r.cutoff.epoch,
+    proof: r.terminal.proof,
+  };
+}
+function parseUserCleanupCheckpoint(
+  value: unknown,
+  userId: string,
+  authority: string,
+): UserCleanupCheckpoint {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw unavailable();
+  const c = value as UserCleanupCheckpoint;
+  if (
+    Object.keys(c).sort().join(",") !==
+      "authority,cutoffDigest,epoch,generation,kind,owner,proof,purpose,userId,v" ||
+    c.v !== 1 ||
+    c.kind !== "user-grants" ||
+    c.userId !== userId ||
+    c.authority !== authority ||
+    !canonicalId(c.generation) ||
+    ![
+      "status",
+      "role-guest",
+      "erase",
+      "guest-lapse",
+      "directory",
+      "outbox",
+    ].includes(c.purpose) ||
+    !Number.isSafeInteger(c.epoch) ||
+    c.epoch < 0 ||
+    ![c.owner, c.cutoffDigest, c.proof].every(
+      (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v),
+    )
+  )
+    throw unavailable();
+  return c;
+}
+type UserTerminalMetadata = {
+  control: string | null;
+  header: string | null;
+  seal: string | null;
+  reference: string | null;
+  producer: string | null;
+  producerRef: string | null;
+  clientControl: string | null;
+  effect: string | null;
+  member: string | null;
+  effects: number;
+  members: number;
+  badEffects: number;
+  badMembers: number;
+  incompleteMembers: number;
+  foreignRefs: number;
+  foreignProofs: number;
+  unknownManifest: number;
+};
+function userTerminalKeys(r: UserGrantRetirementRoot) {
+  const mp = `oauth:user-retire-manifest:${r.owner}:`,
+    members = userRetireMemberPrefix(r.owner),
+    effects = `oauth:effect:${r.owner}:`,
+    refs = `oauth:user-retire-ref:${r.owner}:`,
+    proofs = `oauth:user-retire-proof:${r.owner}:`;
+  const incoming = r.incomingProducer;
+  return {
+    owner: r.owner,
+    userId: r.userId,
+    generation: r.generation,
+    authority: r.authority,
+    cutoffDigest: r.cutoffDigest,
+    control: controlKey("user", r.userId),
+    header: userRetireHeaderKey(r.owner),
+    seal: `${proofs}seal`,
+    reference: userRetireManifestRef(r.owner).key,
+    referenceValue: userRetireManifestRef(r.owner).value,
+    producer:
+      incoming === null
+        ? null
+        : incoming.family === "writer"
+          ? sdkWriterKey(incoming.owner)
+          : `oauth:receipt:${incoming.owner}`,
+    producerRef: userRetirementReference(r)?.key ?? null,
+    mp,
+    mpEnd: `oauth:user-retire-manifest:${r.owner};`,
+    members,
+    membersEnd: `oauth:user-retire-manifest:${r.owner}:member;`,
+    effects,
+    effectsEnd: `oauth:effect:${r.owner};`,
+    refs,
+    refsEnd: `oauth:user-retire-ref:${r.owner};`,
+    proofs,
+    proofsEnd: `oauth:user-retire-proof:${r.owner};`,
+  };
+}
+/** Fixed indexed summary, never exports SQL or caller-defined selectors. */
+async function readUserTerminalMetadata(
+  e: OAuthEnv,
+  r: UserGrantRetirementRoot,
+) {
+  const k = userTerminalKeys(r);
+  const out = await e.DB.prepare(`with input as(select json(?) f) select
+    (select value from settings where key=json_extract(f,'$.control')) control,
+    (select value from settings where key=json_extract(f,'$.header')) header,
+    (select value from settings where key=json_extract(f,'$.seal')) seal,
+    (select value from settings where key=json_extract(f,'$.reference')) reference,
+    (select value from settings where key=json_extract(f,'$.producer')) producer,
+    (select value from settings where key=json_extract(f,'$.producerRef')) producerRef,
+    (select c.value from settings p join settings c on c.key='oauth:control:client:'||case when json_valid(p.value) then json_extract(p.value,'$.clientId') end where p.key=json_extract(f,'$.producer')) clientControl,
+    (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.effects') and key<json_extract(f,'$.effectsEnd') order by key limit 1) effect,
+    (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd') order by key limit 1) member,
+    (select count(*) from settings where key>=json_extract(f,'$.effects') and key<json_extract(f,'$.effectsEnd')) effects,
+    (select count(*) from settings where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd')) members,
+    exists(select 1 from settings s where s.key>=json_extract(f,'$.members') and s.key<json_extract(f,'$.membersEnd') and case when json_valid(s.value) then not coalesce(
+      json_extract(s.value,'$.v')=1 and json_extract(s.value,'$.owner')=json_extract(f,'$.owner') and json_extract(s.value,'$.userId')=json_extract(f,'$.userId') and json_extract(s.value,'$.generation')=json_extract(f,'$.generation') and json_extract(s.value,'$.authority')=json_extract(f,'$.authority')
+      and json_type(s.value,'$.clientId')='text' and length(json_extract(s.value,'$.clientId'))>0 and json_type(s.value,'$.grantId')='text' and s.key=json_extract(f,'$.members')||json_extract(s.value,'$.grantId')
+      and json_remove(s.value,'$.v','$.owner','$.userId','$.generation','$.authority','$.grantId','$.clientId')='{}',0) else 1 end) badMembers,
+    exists(select 1 from settings s where s.key>=json_extract(f,'$.effects') and s.key<json_extract(f,'$.effectsEnd') and case when json_valid(s.value) then not coalesce(
+      json_extract(s.value,'$.v')=1 and json_extract(s.value,'$.family')='user-retirement' and json_extract(s.value,'$.owner')=json_extract(f,'$.owner') and json_extract(s.value,'$.userId')=json_extract(f,'$.userId') and json_extract(s.value,'$.generation')=json_extract(f,'$.generation') and json_extract(s.value,'$.authority')=json_extract(f,'$.authority') and json_extract(s.value,'$.cutoffDigest')=json_extract(f,'$.cutoffDigest')
+      and json_extract(s.value,'$.phase')='definite' and json_type(s.value,'$.attempt')='text' and length(json_extract(s.value,'$.attempt'))>0
+      and json_extract(s.value,'$.kind') in ('replacement-token-page','replacement-grant-delete') and json_type(s.value,'$.index')='integer' and json_extract(s.value,'$.index')>=0 and json_extract(s.value,'$.index')<=9007199254740991
+      and s.key=json_extract(f,'$.effects')||json_extract(s.value,'$.kind')||':'||json_extract(s.value,'$.grantId')||':'||printf('%016d',json_extract(s.value,'$.index'))
+      and json_type(s.value,'$.tokenIds')='array' and json_array_length(s.value,'$.tokenIds')<=2
+      and json_type(s.value,'$.cursor') in ('null','text') and json_type(s.value,'$.nextCursor') in ('null','text')
+      and (json_extract(s.value,'$.kind')<>'replacement-grant-delete' or (json_array_length(s.value,'$.tokenIds')=0 and json_type(s.value,'$.cursor')='null' and json_type(s.value,'$.nextCursor')='null'))
+      and json_extract(s.value,'$.outcome.v')=1 and json_extract(s.value,'$.outcome.owner')=json_extract(f,'$.owner') and json_extract(s.value,'$.outcome.effectId')=s.key and json_extract(s.value,'$.outcome.method')='settled'
+      and (json_extract(s.value,'$.outcome.authoritative')='applied' or (json_extract(s.value,'$.kind')='replacement-token-page' and json_array_length(s.value,'$.tokenIds')=0 and json_extract(s.value,'$.outcome.authoritative')='not-required'))
+      and json_remove(s.value,'$.v','$.family','$.owner','$.userId','$.generation','$.authority','$.cutoffDigest','$.attempt','$.kind','$.grantId','$.index','$.tokenIds','$.cursor','$.nextCursor','$.phase','$.outcome')='{}'
+      and json_remove(json_extract(s.value,'$.outcome'),'$.v','$.owner','$.effectId','$.method','$.authoritative')='{}'
+      and exists(select 1 from settings m where m.key=json_extract(f,'$.members')||json_extract(s.value,'$.grantId')),0) else 1 end) badEffects,
+    exists(select 1 from settings m where m.key>=json_extract(f,'$.members') and m.key<json_extract(f,'$.membersEnd') and case when json_valid(m.value) then not (
+      exists(select 1 from settings t where t.key=json_extract(f,'$.effects')||'replacement-token-page:'||json_extract(m.value,'$.grantId')||':0000000000000000')
+      and (select count(*) from settings t where t.key>=json_extract(f,'$.effects') and t.key<json_extract(f,'$.effectsEnd') and case when json_valid(t.value) then json_extract(t.value,'$.kind')='replacement-grant-delete' and json_extract(t.value,'$.grantId')=json_extract(m.value,'$.grantId') else 0 end)=1) else 1 end) incompleteMembers,
+    exists(select 1 from settings where key>=json_extract(f,'$.refs') and key<json_extract(f,'$.refsEnd') and not(key=json_extract(f,'$.reference') and value=json_extract(f,'$.referenceValue'))) foreignRefs,
+    exists(select 1 from settings where key>=json_extract(f,'$.proofs') and key<json_extract(f,'$.proofsEnd') and key<>json_extract(f,'$.seal')) foreignProofs,
+    (exists(select 1 from settings where key>=json_extract(f,'$.mp') and key<json_extract(f,'$.header')) or exists(select 1 from settings where key>json_extract(f,'$.header') and key<json_extract(f,'$.members')) or exists(select 1 from settings where key>=json_extract(f,'$.membersEnd') and key<json_extract(f,'$.mpEnd'))) unknownManifest
+    from input`)
+    .bind(JSON.stringify(k))
+    .first<UserTerminalMetadata>();
+  if (!out) throw unavailable();
+  return out;
+}
+/** Exact snapshots plus known-namespace exclusion make late consumers win or defer GC. */
+function userTerminalGuard(
+  row: ReceiptRow,
+  r: UserGrantRetirementRoot,
+  m: UserTerminalMetadata,
+) {
+  const k = userTerminalKeys(r);
+  const snapshots = [
+    { key: k.control, value: m.control },
+    { key: k.header, value: m.header },
+    { key: k.seal, value: m.seal },
+    { key: k.reference, value: m.reference },
+  ];
+  return {
+    sql: `exists(select 1 from settings where key=? and value=?) and ${snapshots.map(() => "((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))").join(" and ")}
+    and not exists(select 1 from settings where key>=? and key<? and not(key=? and value is ?))
+    and not exists(select 1 from settings where key>=? and key<? and key<>?)
+    and not exists(select 1 from settings where key>=? and key<?)
+    and not exists(select 1 from settings where key>? and key<?)
+    and not exists(select 1 from settings where key>=? and key<?)
+    and (select count(*) from settings where key>=? and key<?)=? and (select count(*) from settings where key>=? and key<?)=?`,
+    args: [
+      row.key,
+      row.value,
+      ...snapshots.flatMap((x) => [x.value, x.key, x.key, x.value]),
+      k.refs,
+      k.refsEnd,
+      k.reference,
+      m.reference,
+      k.proofs,
+      k.proofsEnd,
+      k.seal,
+      k.mp,
+      k.header,
+      k.header,
+      k.members,
+      k.membersEnd,
+      k.mpEnd,
+      k.effects,
+      k.effectsEnd,
+      m.effects,
+      k.members,
+      k.membersEnd,
+      m.members,
+    ],
+  };
+}
+function closedUserRetirementControl(
+  r: UserGrantRetirementRoot,
+  value: string | null,
+) {
+  if (value === null) throw unavailable();
+  const c = JSON.parse(value);
+  if (
+    c.v !== 1 ||
+    c.phase !== "closing" ||
+    c.generation !== r.generation ||
+    c.closingPurpose !== "user-retirement" ||
+    c.closer !== r.owner ||
+    c.producer !== undefined ||
+    c.producerKind !== undefined
+  )
+    throw unavailable();
+  return c;
+}
+async function completeUserSnapshot(
+  r: UserGrantRetirementRoot,
+  m: UserTerminalMetadata,
+) {
+  if (
+    !r.cleanup ||
+    m.header === null ||
+    m.seal === null ||
+    m.reference !== userRetireManifestRef(r.owner).value ||
+    m.foreignRefs ||
+    m.foreignProofs ||
+    m.unknownManifest ||
+    m.badEffects ||
+    m.badMembers ||
+    m.incompleteMembers ||
+    m.effects !== r.cleanup.effects ||
+    m.members !== r.cleanup.count
+  )
+    throw unavailable();
+  const h = parseUserRetireHeader(m.header, r);
+  if (
+    h.phase !== "complete" ||
+    h.completed !== h.count ||
+    h.count !== r.cleanup.count ||
+    h.pages !== r.cleanup.pages ||
+    h.digest !== r.cleanup.digest ||
+    h.effects !== r.cleanup.effects ||
+    h.member !== null ||
+    h.attempt !== null ||
+    h.cursor !== null ||
+    (await digestText(m.header)) !== r.cleanup.headerProof ||
+    m.seal !== userRetireSeal(h).value
+  )
+    throw unavailable();
+}
+/** Retained original producer, never a new invocation's tracker or KV absence. */
+async function userTerminalProducer(
+  r: UserGrantRetirementRoot,
+  m: UserTerminalMetadata,
+) {
+  const incoming = r.incomingProducer;
+  if (incoming === null) {
+    if (
+      m.producer !== null ||
+      m.producerRef !== null ||
+      r.producerProof?.family !== "none"
+    )
+      throw unavailable();
+    return { sql: "1", args: [] as unknown[] };
+  }
+  const reference = userRetirementReference(r);
+  if (
+    !reference ||
+    m.producer === null ||
+    m.producerRef !== reference.value ||
+    !r.producerProof ||
+    !("phase" in r.producerProof) ||
+    (await digestText(m.producer)) !== r.producerProof.proof ||
+    m.clientControl === null
+  )
+    throw unavailable();
+  const key =
+    incoming.family === "writer"
+      ? sdkWriterKey(incoming.owner)
+      : `oauth:receipt:${incoming.owner}`;
+  const p =
+    incoming.family === "writer"
+      ? parseTerminalSDKRecord({ key, value: m.producer }, r.authority)
+      : (JSON.parse(m.producer) as RecordValue);
+  if (
+    p.v !== 1 ||
+    p.owner !== incoming.owner ||
+    p.userId !== r.userId ||
+    p.userGeneration !== r.generation ||
+    p.authority !== r.authority ||
+    p.phase !== r.producerProof.phase ||
+    typeof p.clientId !== "string" ||
+    !p.clientId ||
+    !canonicalId(p.clientGeneration)
+  )
+    throw unavailable();
+  const cc = JSON.parse(m.clientControl);
+  if (
+    cc.v !== 1 ||
+    !canonicalId(cc.generation) ||
+    !["open", "closing", "retired"].includes(cc.phase) ||
+    cc.producer === incoming.owner ||
+    cc.closer === incoming.owner
+  )
+    throw unavailable();
+  let proofSQL = "1",
+    proofArgs: unknown[] = [];
+  if (incoming.family === "receipt") {
+    const receipt = p as RecordValue;
+    if (
+      !["committed", "aborted"].includes(receipt.phase) ||
+      !canonicalId(receipt.auditId)
+    )
+      throw unavailable();
+    const stable = proofReferences(receipt, m.producer)[0];
+    proofSQL = `(?='aborted' or exists(select 1 from counters c where c.key=? and c.n=1 and (exists(select 1 from audit_events a where a.id=? and a.actor_kind='user' and a.actor_id=? and a.action='agent.grant' and a.target_type='agent_grant' and a.target_id=? and json_extract(a.detail,'$.clientId')=? and json_extract(a.detail,'$.clientName')=?) or exists(select 1 from settings where key=? and value=?))))`;
+    proofArgs = [
+      receipt.phase,
+      `client:${receipt.clientId}`,
+      receipt.auditId,
+      receipt.userId,
+      receipt.grantId ?? null,
+      receipt.clientId,
+      receipt.clientName ?? null,
+      stable.key,
+      stable.value,
+    ];
+  }
+  return {
+    sql: `exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and ${proofSQL}`,
+    args: [
+      key,
+      m.producer,
+      reference.key,
+      reference.value,
+      controlKey("client", p.clientId),
+      m.clientControl,
+      ...proofArgs,
+    ],
+  };
+}
+
+/** Positive terminal proof and exact two-family handoff are separate fixed frames. */
+export async function advanceUserGrantTerminal(env: Env) {
+  return runUserRetirementTerminalFrame(env, "terminal");
+}
+/** Only finite recorded children; never KV/token replay or prefix purge. */
+export async function collectTerminalUserGrantRetirement(env: Env) {
+  return runUserRetirementTerminalFrame(env, "gc");
+}
+async function runUserRetirementTerminalFrame(
+  env: Env,
+  stage: "terminal" | "gc",
+) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  // Cold authority9 + fair cursor10 + fixed metadata3 + fresh authority3 +
+  // max3 guarded batch members + cursor/error1 =29. All suffix held first.
+  return maintenanceUnit(env, 30, async (reserved) => {
+    const before = maintenanceCensus(),
+      e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const cursor = `oauth:receipt-maintenance:user-${stage}-cursor`;
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (
+      after === null ||
+      (after && !after.startsWith("oauth:user-retirement:"))
+    )
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(
+        `select key,value from settings where key>? and key>='oauth:user-retirement:' and key<'oauth:user-retirement;' and case when json_valid(value) then ${stage === "terminal" ? "(json_extract(value,'$.phase')='cleanup-complete' or (json_extract(value,'$.phase')='terminal' and coalesce(json_extract(value,'$.parentHandoff.state'),'')<>'released'))" : "json_extract(value,'$.phase')='terminal' and json_extract(value,'$.parentHandoff.state')='released'"} else 1 end order by key limit 1`,
+      )
+        .bind(from)
+        .first<ReceiptRow>();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    const report: {
+      outcome: string;
+      complete: false;
+      checkpointed: boolean;
+      operationFailed: boolean;
+      owner?: string;
+      error?: unknown;
+      errors?: unknown[];
+      census?: MaintenanceCensus;
+    } = {
+      outcome: "empty",
+      complete: false,
+      checkpointed: true,
+      operationFailed: false,
+    };
+    if (row)
+      try {
+        const r = await parseUserGrantRetirement(row, authority),
+          m = await readUserTerminalMetadata(e, r),
+          guard = userTerminalGuard(row, r, m);
+        report.owner = r.owner;
+        report.outcome = "retained";
+        let writes: D1PreparedStatement[] = [];
+        if (stage === "terminal") {
+          closedUserRetirementControl(r, m.control);
+          await completeUserSnapshot(r, m);
+          const producer = await userTerminalProducer(r, m);
+          if (
+            r.phase === "cleanup-complete" &&
+            r.parentHandoff.state === "pending"
+          ) {
+            const next: UserGrantRetirementRoot = {
+              ...r,
+              phase: "terminal",
+              terminal: {
+                v: 1,
+                proof: await digestText(
+                  JSON.stringify([
+                    "oa.user-terminal.v1",
+                    row.value,
+                    m.header,
+                    m.seal,
+                    m.reference,
+                  ]),
+                ),
+              },
+            };
+            writes = [
+              e.DB.prepare(
+                `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
+              ).bind(
+                JSON.stringify(next),
+                row.key,
+                row.value,
+                ...guard.args,
+                ...producer.args,
+              ),
+            ];
+            report.outcome = "terminal-checkpointed";
+          } else if (
+            r.phase === "terminal" &&
+            r.terminal &&
+            r.parentHandoff.state === "pending"
+          ) {
+            const next = JSON.stringify({
+              ...r,
+              parentHandoff: { state: "released", proof: r.terminal.proof },
+            });
+            const checkpoint = userCleanupCheckpoint(r),
+              control = JSON.stringify({
+                v: 1,
+                generation: r.generation,
+                phase: "retired",
+                legacyAllowed: false,
+                userCleanup: checkpoint,
+              });
+            writes = [
+              e.DB.prepare(
+                `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
+              ).bind(next, row.key, row.value, ...guard.args, ...producer.args),
+              e.DB.prepare(
+                "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+              ).bind(
+                control,
+                controlKey("user", r.userId),
+                m.control,
+                row.key,
+                next,
+              ),
+            ];
+            const ref = userRetirementReference(r);
+            if (ref)
+              writes.push(
+                e.DB.prepare(
+                  "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+                ).bind(
+                  ref.key,
+                  ref.value,
+                  row.key,
+                  next,
+                  controlKey("user", r.userId),
+                  control,
+                ),
+              );
+            report.outcome = "handoff-released";
+          }
+        } else {
+          const gc = await userTerminalCollection(e, row, r, m, guard);
+          writes = gc.writes;
+          report.outcome = gc.outcome;
+        }
+        if (writes.length) {
+          if ((await oauthStoreAuthority(e)).authority !== authority)
+            throw unavailable();
+          const out = await e.DB.batch(writes);
+          if (out.every((v) => v.meta.changes === 0))
+            report.outcome = "retained";
+          else if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+        }
+      } catch (error) {
+        report.outcome = "pending-error";
+        report.operationFailed = true;
+        report.error = error;
+        report.errors = [error];
+      }
+    if (row)
+      try {
+        const out = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, cursor, after)
+          .run();
+        report.checkpointed = out.meta.changes === 1;
+      } catch (error) {
+        throw Object.assign(
+          new AggregateError(
+            [...(report.errors ?? []), error],
+            "user_terminal_and_cursor_failed",
+          ),
+          { progress: { ...report, checkpointed: false } },
+        );
+      }
+    const now = maintenanceCensus();
+    if (before && now) {
+      report.census = { ...now };
+      for (const key of Object.keys(now) as (keyof MaintenanceCensus)[])
+        report.census[key] -= before[key];
+    }
+    return report;
+  });
+}
+
+async function userTerminalCollection(
+  e: OAuthEnv,
+  row: ReceiptRow,
+  r: UserGrantRetirementRoot,
+  m: UserTerminalMetadata,
+  guard: ReturnType<typeof userTerminalGuard>,
+) {
+  const none = { writes: [] as D1PreparedStatement[], outcome: "retained" };
+  if (
+    r.phase !== "terminal" ||
+    !r.terminal ||
+    !r.cleanup ||
+    r.parentHandoff.state !== "released" ||
+    r.parentHandoff.proof !== r.terminal.proof ||
+    m.control === null ||
+    m.foreignRefs ||
+    m.foreignProofs ||
+    m.unknownManifest ||
+    m.producerRef !== null
+  )
+    return none;
+  const control = JSON.parse(m.control),
+    cp = userCleanupCheckpoint(r);
+  if (
+    control.v !== 1 ||
+    !canonicalId(control.generation) ||
+    !["open", "closing", "retired"].includes(control.phase) ||
+    control.legacyAllowed !== false ||
+    control.producer === r.owner ||
+    control.closer === r.owner ||
+    (r.incomingProducer &&
+      (control.producer === r.incomingProducer.owner ||
+        control.closer === r.incomingProducer.owner))
+  )
+    return none;
+  if (control.generation === r.generation) {
+    if (
+      control.phase !== "retired" ||
+      control.producer !== undefined ||
+      control.producerKind !== undefined ||
+      control.closer !== undefined ||
+      control.closingPurpose !== undefined ||
+      JSON.stringify(control.userCleanup) !== JSON.stringify(cp)
+    )
+      return none;
+  } else if (
+    JSON.stringify(control.userCleanup) !== JSON.stringify(cp) &&
+    !r.reopened
+  )
+    return none;
+  const k = userTerminalKeys(r),
+    c = r.collection;
+  const h = m.header === null ? null : parseUserRetireHeader(m.header, r);
+  if (
+    m.reference !== null &&
+    m.reference !== userRetireManifestRef(r.owner).value
+  )
+    throw unavailable();
+  if (c) {
+    if (
+      m.effects !== c.effectsRemaining ||
+      m.members !== c.remaining ||
+      m.badEffects ||
+      m.badMembers
+    )
+      throw unavailable();
+    if (
+      c.manifestRemoved
+        ? m.header !== null || m.reference !== null
+        : !h ||
+          m.reference !== userRetireManifestRef(r.owner).value ||
+          (await digestText(m.header as string)) !== r.cleanup.headerProof ||
+          h.phase !== "complete" ||
+          h.count !== r.cleanup.count ||
+          h.digest !== r.cleanup.digest ||
+          h.pages !== r.cleanup.pages ||
+          h.effects !== r.cleanup.effects
+    )
+      throw unavailable();
+    if (
+      c.sealRemoved ? m.seal !== null : !h || m.seal !== userRetireSeal(h).value
+    )
+      throw unavailable();
+  }
+  const outgoing = userRetirementReference(r),
+    extraSQL = outgoing
+      ? " and not exists(select 1 from settings where key=?)"
+      : "",
+    extraArgs = outgoing ? [outgoing.key] : [];
+  const update = (value: string) =>
+    e.DB.prepare(
+      "update settings set value=? where key=? and value=? and changes()=1",
+    ).bind(value, row.key, row.value);
+  let writes: D1PreparedStatement[] = [],
+    outcome = "retained";
+  if (!c) {
+    await completeUserSnapshot(r, m);
+    const collection: NonNullable<UserGrantRetirementRoot["collection"]> = {
+      v: 1,
+      remaining: r.cleanup.count,
+      effectsRemaining: r.cleanup.effects,
+      proof: r.terminal.proof,
+      sealRemoved: false,
+      manifestRemoved: false,
+    };
+    writes = [
+      e.DB.prepare(
+        `update settings set value=? where key=? and value=? and ${guard.sql}${extraSQL}`,
+      ).bind(
+        JSON.stringify({ ...r, collection }),
+        row.key,
+        row.value,
+        ...guard.args,
+        ...extraArgs,
+      ),
+    ];
+    outcome = "collection-checkpointed";
+  } else if (m.effect !== null) {
+    if (c.effectsRemaining < 1) throw unavailable();
+    const child = JSON.parse(m.effect) as ReceiptRow,
+      x = JSON.parse(child.value) as UserRetireEffect;
+    if (
+      x.family !== "user-retirement" ||
+      x.owner !== r.owner ||
+      x.userId !== r.userId ||
+      x.generation !== r.generation ||
+      x.authority !== r.authority ||
+      x.cutoffDigest !== r.cutoffDigest ||
+      x.phase !== "definite" ||
+      !canonicalId(x.grantId) ||
+      !canonicalId(x.attempt) ||
+      !x.outcome ||
+      x.outcome.effectId !== child.key ||
+      child.key !== effectKey(r.owner, x.kind, x.grantId, x.index)
+    )
+      throw unavailable();
+    const collection = {
+      ...c,
+      effectsRemaining: c.effectsRemaining - 1,
+      proof: await digestText(
+        JSON.stringify([c.proof, child.key, await digestText(child.value)]),
+      ),
+    };
+    writes = [
+      e.DB.prepare(
+        `delete from settings where key=? and value=? and ${guard.sql}${extraSQL}`,
+      ).bind(child.key, child.value, ...guard.args, ...extraArgs),
+      update(JSON.stringify({ ...r, collection })),
+    ];
+    outcome = "effect-collected";
+  } else if (c.effectsRemaining === 0 && m.member !== null) {
+    if (c.remaining < 1) throw unavailable();
+    const child = JSON.parse(m.member) as ReceiptRow,
+      x = JSON.parse(child.value) as UserRetireMember;
+    if (
+      x.v !== 1 ||
+      x.owner !== r.owner ||
+      x.userId !== r.userId ||
+      x.generation !== r.generation ||
+      x.authority !== r.authority ||
+      !canonicalId(x.grantId) ||
+      child.key !== k.members + x.grantId ||
+      typeof x.clientId !== "string" ||
+      !x.clientId
+    )
+      throw unavailable();
+    writes = [
+      e.DB.prepare(
+        `delete from settings where key=? and value=? and ${guard.sql}${extraSQL}`,
+      ).bind(child.key, child.value, ...guard.args, ...extraArgs),
+      update(
+        JSON.stringify({
+          ...r,
+          collection: {
+            ...c,
+            remaining: c.remaining - 1,
+            proof: await digestText(
+              JSON.stringify([
+                c.proof,
+                child.key,
+                await digestText(child.value),
+              ]),
+            ),
+          },
+        }),
+      ),
+    ];
+    outcome = "member-collected";
+  } else if (
+    c.remaining === 0 &&
+    c.effectsRemaining === 0 &&
+    m.member === null &&
+    m.effect === null
+  ) {
+    if (!c.sealRemoved) {
+      writes = [
+        e.DB.prepare(
+          `delete from settings where key=? and value=? and ${guard.sql}${extraSQL}`,
+        ).bind(k.seal, m.seal, ...guard.args, ...extraArgs),
+        update(
+          JSON.stringify({ ...r, collection: { ...c, sealRemoved: true } }),
+        ),
+      ];
+      outcome = "seal-collected";
+    } else if (!c.manifestRemoved) {
+      writes = [
+        e.DB.prepare(
+          `delete from settings where key=? and value=? and ${guard.sql}${extraSQL}`,
+        ).bind(k.header, m.header, ...guard.args, ...extraArgs),
+        e.DB.prepare(
+          "delete from settings where key=? and value=? and changes()=1",
+        ).bind(k.reference, m.reference),
+        update(
+          JSON.stringify({ ...r, collection: { ...c, manifestRemoved: true } }),
+        ),
+      ];
+      outcome = "manifest-collected";
+    } else {
+      writes = [
+        e.DB.prepare(
+          `delete from settings where key=? and value=? and ${guard.sql}${extraSQL}`,
+        ).bind(row.key, row.value, ...guard.args, ...extraArgs),
+      ];
+      outcome = "root-collected";
+    }
+  } else throw unavailable();
+  return { writes, outcome };
+}
+
+/**
+ * Fresh canonical policy opens a NEW generation from a positive retired control
+ * checkpoint, including after its old root was collected. Absence is not proof.
+ */
+export async function reopenCompletedUserGrantRetirement(
+  env: Env,
+  input: { userId: string },
+) {
+  assertRawAuthorizationBindings(env);
+  if (
+    !input ||
+    Object.keys(input).join(",") !== "userId" ||
+    !canonicalId(input.userId) ||
+    !maintenanceCensus()
+  )
+    throw unavailable();
+  const userId = input.userId;
+  // authority9 + control3 + optional root3 + policy stamp3 + canonical user3 +
+  // fresh authority3 + batch2 + positive readback3 =29; no new provider I/O.
+  return maintenanceUnit(env, 30, async (reserved) => {
+    const before = maintenanceCensus(),
+      e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const report: {
+      outcome: string;
+      complete: false;
+      operationFailed: boolean;
+      error?: unknown;
+      errors?: unknown[];
+      generation?: string;
+      census?: MaintenanceCensus;
+    } = { outcome: "pending", complete: false, operationFailed: false };
+    try {
+      const key = controlKey("user", userId),
+        old = await e.DB.prepare("select value from settings where key=?")
+          .bind(key)
+          .first<string>("value");
+      if (old === null) throw unavailable();
+      const control = JSON.parse(old),
+        cp = parseUserCleanupCheckpoint(control.userCleanup, userId, authority);
+      if (
+        control.v !== 1 ||
+        !canonicalId(control.generation) ||
+        control.legacyAllowed !== false
+      )
+        throw unavailable();
+      if (control.phase === "open" && control.generation !== cp.generation) {
+        report.outcome = "already-reopened";
+        report.generation = control.generation;
+      } else {
+        if (
+          control.phase !== "retired" ||
+          control.generation !== cp.generation ||
+          control.producer !== undefined ||
+          control.producerKind !== undefined ||
+          control.closer !== undefined ||
+          control.closingPurpose !== undefined
+        )
+          throw unavailable();
+        const rootKey = userRetirementKey(cp.owner),
+          rootValue = await e.DB.prepare(
+            "select value from settings where key=?",
+          )
+            .bind(rootKey)
+            .first<string>("value");
+        const root =
+          rootValue === null
+            ? null
+            : await parseUserGrantRetirement(
+                { key: rootKey, value: rootValue },
+                authority,
+              );
+        if (
+          root &&
+          (root.phase !== "terminal" ||
+            root.parentHandoff.state !== "released" ||
+            JSON.stringify(userCleanupCheckpoint(root)) !== JSON.stringify(cp))
+        )
+          throw unavailable();
+        const policyArgs = [userId, configuredOwnerEmail(e)],
+          stamp = await e.DB.prepare(`select ${PRODUCER_POLICY} as stamp`)
+            .bind(...policyArgs)
+            .first<string>("stamp"),
+          current = await getUserWithEpoch(e, userId);
+        if (
+          !stamp ||
+          !current ||
+          !canConnect(current.user) ||
+          current.sessionEpoch <= cp.epoch
+        )
+          report.outcome = "not-eligible";
+        else {
+          const generation = newId(),
+            next = JSON.stringify({
+              v: 1,
+              generation,
+              phase: "open",
+              legacyAllowed: false,
+              userCleanup: cp,
+            });
+          const rootNext = root
+            ? JSON.stringify({
+                ...root,
+                reopened: { v: 1, generation, epoch: current.sessionEpoch },
+              })
+            : null;
+          if ((await oauthStoreAuthority(e)).authority !== authority)
+            throw unavailable();
+          const writes = [
+            e.DB.prepare(`update settings set value=?1 where key=?2 and value=?3 and (${PRODUCER_POLICY.replaceAll("?1", "?4").replaceAll("?2", "?5")})=?6
+            and ((?7 is null and not exists(select 1 from settings where key=?8)) or exists(select 1 from settings where key=?8 and value=?7))
+            and exists(select 1 from users where id=?4 and erased_at is null and guest_lapsed=0)`).bind(
+              next,
+              key,
+              old,
+              ...policyArgs,
+              stamp,
+              rootValue,
+              rootKey,
+            ),
+          ];
+          if (rootNext)
+            writes.push(
+              e.DB.prepare(
+                "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+              ).bind(rootNext, rootKey, rootValue, key, next),
+            );
+          const out = await e.DB.batch(writes);
+          if (out.every((v) => v.meta.changes === 0))
+            report.outcome = "pending";
+          else {
+            if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+            const observed = await e.DB.prepare(
+              "select value from settings where key=?",
+            )
+              .bind(key)
+              .first<string>("value");
+            if (observed !== next) throw unavailable();
+            report.outcome = "reopened";
+            report.generation = generation;
+          }
+        }
+      }
+    } catch (error) {
+      report.outcome = "unknown";
+      report.operationFailed = true;
+      report.error = error;
+      report.errors = [error];
+    }
+    const now = maintenanceCensus();
+    if (before && now) {
+      report.census = { ...now };
+      for (const key of Object.keys(now) as (keyof MaintenanceCensus)[])
+        report.census[key] -= before[key];
+    }
+    return report;
+  });
 }

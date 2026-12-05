@@ -19,6 +19,7 @@ import {
   advanceCutoffUserGrantRetirement,
   advanceTerminalRetirementHandoff,
   advanceUngrantedClientRetirement,
+  advanceUserGrantTerminal,
   beginAuthorizationReceipt,
   beginAuthorizationRecoveryClose,
   beginCutoffUserGrantRetirement,
@@ -30,6 +31,7 @@ import {
   claimAuthorizationProducer,
   collectTerminalClientRetirement,
   collectTerminalOAuthWriter,
+  collectTerminalUserGrantRetirement,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
   finishAuthorizationHandoff,
@@ -42,6 +44,7 @@ import {
   reconcileAuthorizationProducer,
   recoverAuthorizationHandoff,
   recoverSettledOAuthWriter,
+  reopenCompletedUserGrantRetirement,
   resumeQueuedAuthorizationReceipt,
   retainAuthorizationHandoff,
   runAuthorizationMaintenanceStage,
@@ -4103,4 +4106,235 @@ for (const mode of ["d1", "dual"])
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+async function userTerminal(e: Env, gc = false) {
+  const budget = maintenanceBudget(e.DB, 30);
+  const out = await withMaintenanceBudget(budget, () =>
+    gc ? collectTerminalUserGrantRetirement(e) : advanceUserGrantTerminal(e),
+  );
+  expect(out.admitted).toBe(true);
+  if (!out.admitted) throw new Error("ordinary user terminal frame deferred");
+  expect(out.value.error).toBeUndefined();
+  expect(out.value.operationFailed).toBe(false);
+  expect(out.value.complete).toBe(false);
+  expect(out.value.checkpointed).toBe(true);
+  expect(out.value.census).toEqual(budget.census);
+  expect(budget.census.statements).toBeLessThanOrEqual(30);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  return out.value;
+}
+
+for (const family of ["receipt", "writer"] as const)
+  it(`preserves ${family} incoming proof until user terminal handoff and reopens from a positive checkpoint after root GC`, async (context) => {
+    const f = await consent();
+    const issued = await oauthApi(f.e).completeAuthorization({
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      props: { userId: f.user.id },
+      metadata: {},
+      revokeExistingGrants: false,
+    });
+    const grantId = (
+      new URL(issued.redirectTo).searchParams.get("code") as string
+    ).split(":")[1];
+    let live: Env | undefined;
+    if (family === "receipt") {
+      const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+      expect(await claimAuthorizationProducer(receipt)).toMatchObject({
+        claimed: true,
+      });
+    } else {
+      live = prepareOAuthWriterEnv(f.e);
+      await oauthApi(live).revokeGrant(grantId, f.user.id);
+    }
+    const original = JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:control:user:${f.user.id}`)
+        .first<string>("value")) as string,
+    );
+    await suspendForUserRetirement(f.e, f.user.id);
+    const admission = await cutoffAdmission(f.e, f.user.id, "status"),
+      key = `oauth:user-retirement:${admission.owner}`;
+    const ref = `oauth:${family === "writer" ? "writer" : "receipt"}-ref:${original.producer}:user-retirement:${admission.owner}`;
+    const refValue = await env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(ref)
+      .first<string>("value");
+    expect(refValue).not.toBeNull();
+    if (family === "receipt")
+      expect((await userDrain(f.e)).outcome).toBe(
+        "producer-never-entered-cancelled",
+      );
+    else {
+      expect((await userDrain(f.e)).outcome).toBe("pending-original-lifetime");
+      expect(await finishOAuthWriterRequest(live as Env)).toMatchObject({
+        complete: true,
+      });
+    }
+    expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+    expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+    let completed = false;
+    for (let n = 0; n < 32; n++)
+      if ((await userEffects(f.e)).outcome === "cleanup-complete") {
+        completed = true;
+        break;
+      }
+    expect(completed).toBe(true);
+    const histogram: Record<string, number[]> = {};
+    const first = await userTerminal(f.e);
+    expect(first.outcome).toBe("terminal-checkpointed");
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(ref)
+        .first<string>("value"),
+    ).toBe(refValue);
+    const before = JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(key)
+        .first<string>("value")) as string,
+    );
+    expect(before).toMatchObject({
+      phase: "terminal",
+      parentHandoff: { state: "pending" },
+    });
+    const handoff = await userTerminal(f.e);
+    expect(handoff.outcome).toBe("handoff-released");
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(ref)
+        .first<string>("value"),
+    ).toBeNull();
+    const checkpointed = await env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(key)
+      .first<string>("value");
+    const cp = JSON.parse(checkpointed as string);
+    expect(cp.parentHandoff).toEqual({
+      state: "released",
+      proof: cp.terminal.proof,
+    });
+    const producerKey = `oauth:${family === "writer" ? "writer" : "receipt"}:${original.producer}`;
+    let producerGone = false;
+    for (let n = 0; n < 16; n++) {
+      if (family === "writer") await writerGC(f.e);
+      else {
+        const out = await withMaintenanceBudget(
+          maintenanceBudget(f.e.DB, 47),
+          () => maintainAuthorizationReceipts(f.e),
+        );
+        expect(out.admitted && out.value.error).toBeUndefined();
+      }
+      if (
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(producerKey)
+          .first<string>("value")) === null
+      ) {
+        producerGone = true;
+        break;
+      }
+    }
+    expect(producerGone).toBe(true);
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(key)
+        .first<string>("value"),
+    ).toBe(checkpointed);
+    let rootGone = false;
+    for (let n = 0; n < 48; n++) {
+      const stage = await userTerminal(f.e, true);
+      if (!stage.census) throw new Error("missing terminal census");
+      histogram[stage.outcome] ??= [];
+      histogram[stage.outcome].push(stage.census.statements);
+      if (stage.outcome === "root-collected") {
+        rootGone = true;
+        break;
+      }
+    }
+    expect(rootGone).toBe(true);
+    const retired = JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:control:user:${f.user.id}`)
+        .first<string>("value")) as string,
+    );
+    expect(retired).toMatchObject({
+      phase: "retired",
+      legacyAllowed: false,
+      generation: original.generation,
+      userCleanup: { proof: cp.terminal.proof },
+    });
+    expect((await cutoffAdmission(f.e, f.user.id, "status")).outcome).toBe(
+      "cleanup-complete",
+    );
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(key)
+        .first<string>("value"),
+    ).toBeNull();
+    const denied = await withMaintenanceBudget(
+      maintenanceBudget(f.e.DB, 30),
+      () => reopenCompletedUserGrantRetirement(f.e, { userId: f.user.id }),
+    );
+    expect(denied).toMatchObject({
+      admitted: true,
+      value: { outcome: "not-eligible", operationFailed: false },
+    });
+    const adminId = await seedUser(
+        `reopen-admin-${newId()}@example.test`,
+        "admin",
+      ),
+      admin = await getUser(f.e, adminId);
+    if (!admin) throw new Error("missing admin");
+    const ctx = createExecutionContext();
+    await setUserStatus(f.e, f.user.id, "active", "admin_activate", admin, ctx);
+    await waitOnExecutionContext(ctx);
+    const reopened = await withMaintenanceBudget(
+      maintenanceBudget(f.e.DB, 30),
+      () => reopenCompletedUserGrantRetirement(f.e, { userId: f.user.id }),
+    );
+    expect(reopened).toMatchObject({
+      admitted: true,
+      value: { outcome: "reopened", operationFailed: false },
+    });
+    const current = await getUserWithEpoch(f.e, f.user.id);
+    if (!current) throw new Error("missing reactivated user");
+    const newReceipt = await beginAuthorizationReceipt(
+        f.e,
+        current.user,
+        f.approved,
+      ),
+      issuedAt = Math.max(Date.now(), (current.statusChangedAt ?? 0) + 1);
+    const fresh = await completeAuthorizationWithReceipt(newReceipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: { userId: f.user.id, clientName: "Receipt Agent", issuedAt },
+    });
+    await commitAuthorizationReceipt(newReceipt, {
+      clientName: "Receipt Agent",
+    });
+    expect((await userEffects(f.e)).outcome).toBe("empty");
+    expect(
+      await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${fresh.grantId}`),
+    ).not.toBeNull();
+    expect(
+      await checkAuthorizationAccess(f.e, {
+        userId: f.user.id,
+        grantId: fresh.grantId,
+        issuedAt,
+      }),
+    ).toBe(true);
+    const after = JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:control:user:${f.user.id}`)
+        .first<string>("value")) as string,
+    );
+    expect(after.generation).not.toBe(original.generation);
+    expect(after.legacyAllowed).toBe(false);
+    Object.assign(context.task.meta, { userTerminalCensus: histogram });
   });
