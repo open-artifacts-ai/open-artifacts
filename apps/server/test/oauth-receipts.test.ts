@@ -15,6 +15,7 @@ import {
   advanceAuthorizationManifest,
   advanceAuthorizationRecoveryClose,
   advanceClientRetirementEffects,
+  advanceCutoffUserGrantEffects,
   advanceCutoffUserGrantRetirement,
   advanceTerminalRetirementHandoff,
   advanceUngrantedClientRetirement,
@@ -144,7 +145,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%'",
   ).run();
   // The eligibility selector also owns this disposable file's client counters.
   // Clearing protocol controls alone leaves prior scenarios' expired n=0
@@ -155,8 +156,8 @@ beforeEach(async () => {
     .run();
 });
 
-async function consent() {
-  const e = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
+async function consent(overrides: Partial<Env> = {}) {
+  const e = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined, ...overrides };
   const id = await seedUser(`receipt-${newId()}@example.test`, "member");
   const user = await getUser(e, id);
   if (!user) throw new Error("missing fixture user");
@@ -3879,3 +3880,219 @@ it("retains receipt ownership and the exact error after a canonical dual partial
     commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" }),
   ).rejects.toThrow("Try connecting");
 });
+
+async function userEffects(e: Env) {
+  const budget = maintenanceBudget(e.DB, 43);
+  const out = await withMaintenanceBudget(budget, () =>
+    advanceCutoffUserGrantEffects(e),
+  );
+  expect(out.admitted).toBe(true);
+  if (!out.admitted) throw new Error("ordinary user effects deferred");
+  expect(out.value.error).toBeUndefined();
+  expect(out.value.operationFailed).toBe(false);
+  expect(out.value.complete).toBe(false);
+  expect(out.value.checkpointed).toBe(true);
+  expect(out.value.census).toEqual(budget.census);
+  expect(budget.census.statements).toBeLessThanOrEqual(43);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  return out.value;
+}
+
+it.each(["d1", "dual"])(
+  "seals finite user membership before owned token and grant cleanup in %s without deleting clients",
+  async (mode, context) => {
+    const f = await consent({
+        OAUTH_STORE: mode,
+        OAUTH_KV: mode === "dual" ? env.OAUTH_KV : undefined,
+      }),
+      foreign = await consent();
+    const cimd = `https://user-cimd.example/${"a".repeat(300)}/metadata.json`;
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (url !== cimd) return realFetch(input, init);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              client_id: cimd,
+              client_name: "User CIMD",
+              redirect_uris: [REDIRECT],
+              grant_types: ["authorization_code", "refresh_token"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            }),
+            { headers: { "content-type": "application/json" } },
+          ),
+        );
+      });
+    try {
+      const ids: string[] = [];
+      let firstCode = "";
+      for (let n = 0; n < 3; n++) {
+        const result = await oauthApi(f.e).completeAuthorization({
+          request: {
+            ...f.approved.request,
+            clientId: n === 2 ? cimd : f.client.clientId,
+          },
+          userId: f.user.id,
+          scope: f.approved.request.scope,
+          props: { userId: f.user.id, issuedAt: Date.now(), sessionEpoch: 0 },
+          metadata: {},
+          revokeExistingGrants: false,
+        });
+        const code = new URL(result.redirectTo).searchParams.get(
+          "code",
+        ) as string;
+        ids.push(code.split(":")[1]);
+        if (n === 0) firstCode = code;
+      }
+      const other = await oauthApi(foreign.e).completeAuthorization({
+        request: foreign.approved.request,
+        userId: foreign.user.id,
+        scope: foreign.approved.request.scope,
+        props: { userId: foreign.user.id },
+        metadata: {},
+        revokeExistingGrants: false,
+      });
+      const otherId = (
+        new URL(other.redirectTo).searchParams.get("code") as string
+      ).split(":")[1];
+      const tokenEnv = oauthEnv(f.e),
+        ctx = createExecutionContext();
+      const response = await oauthProvider(tokenEnv, {
+        fetch: () => new Response(null, { status: 404 }),
+      }).fetch(
+        new Request(`${APP}/oauth/token`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            client_id: f.client.clientId,
+            code: firstCode,
+            redirect_uri: REDIRECT,
+            code_verifier: f.proof.verifier,
+          }),
+        }),
+        tokenEnv,
+        ctx,
+      );
+      expect(response.status).toBe(200);
+      await waitOnExecutionContext(ctx);
+      const tokenKeys = await tokenEnv.OAUTH_KV.list({
+        prefix: `token:${f.user.id}:${ids[0]}:`,
+      });
+      expect(tokenKeys.keys.length).toBeGreaterThan(0);
+      // Static pre-existing cutoff fixture: the production status caller still
+      // invokes legacy cleanup. This tests the new executor, not caller wiring.
+      await env.DB.prepare(
+        "update users set status='suspended',status_changed_at=?,session_epoch=session_epoch+1 where id=?",
+      )
+        .bind(Date.now(), f.user.id)
+        .run();
+      const admission = await cutoffAdmission(f.e, f.user.id, "status");
+      expect(admission.outcome).toBe("closed");
+      expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+      expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+      const owner = admission.owner;
+      const histogram: Record<string, number[]> = {};
+      let complete = false,
+        sawContinuation = false,
+        sawSeal = false;
+      for (let n = 0; n < 64; n++) {
+        const stage = await userEffects(f.e);
+        histogram[stage.outcome] ??= [];
+        histogram[stage.outcome].push(stage.census.statements);
+        const value = await env.DB.prepare(
+          "select value from settings where key=?",
+        )
+          .bind(`oauth:user-retire-manifest:${owner}:header`)
+          .first<string>("value");
+        const header = JSON.parse(value as string);
+        if (header.phase === "building") {
+          sawContinuation ||= header.cursor !== null;
+          for (const id of ids)
+            expect(
+              await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${id}`),
+            ).not.toBeNull();
+          expect(header.effects).toBe(0);
+        }
+        if (stage.outcome === "manifest-sealed") {
+          sawSeal = true;
+          expect(header).toMatchObject({
+            count: 3,
+            cursor: null,
+            completed: 0,
+            effects: 0,
+          });
+          const members = await env.DB.prepare(
+            "select value from settings where key>=? and key<?",
+          )
+            .bind(
+              `oauth:user-retire-manifest:${owner}:member:`,
+              `oauth:user-retire-manifest:${owner}:member;`,
+            )
+            .all<{ value: string }>();
+          expect(
+            members.results.map((v) => JSON.parse(v.value).clientId),
+          ).toContain(cimd);
+        }
+        if (stage.outcome === "cleanup-complete") {
+          complete = true;
+          break;
+        }
+      }
+      expect(complete).toBe(true);
+      expect(sawSeal).toBe(true);
+      expect(sawContinuation).toBe(true);
+      for (const id of ids)
+        expect(
+          await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${id}`),
+        ).toBeNull();
+      for (const key of tokenKeys.keys)
+        expect(await oauthEnv(f.e).OAUTH_KV.get(key.name)).toBeNull();
+      expect(
+        await oauthApi(f.e).lookupClient(f.client.clientId),
+      ).not.toBeNull();
+      expect(
+        await oauthApi(foreign.e).lookupClient(foreign.client.clientId),
+      ).not.toBeNull();
+      expect(
+        await oauthEnv(foreign.e).OAUTH_KV.get(
+          `grant:${foreign.user.id}:${otherId}`,
+        ),
+      ).not.toBeNull();
+      const root = JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(`oauth:user-retirement:${owner}`)
+          .first<string>("value")) as string,
+      );
+      expect(root).toMatchObject({
+        phase: "cleanup-complete",
+        parentHandoff: { state: "pending" },
+        cleanup: { count: 3 },
+      });
+      const control = JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(`oauth:control:user:${f.user.id}`)
+          .first<string>("value")) as string,
+      );
+      expect(control).toMatchObject({
+        state: "closing",
+        generation: root.generation,
+        closer: owner,
+      });
+      await context.annotate(JSON.stringify(histogram), "physical-sql-census");
+      console.info("user_cleanup_census", mode, JSON.stringify(histogram));
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  },
+);
