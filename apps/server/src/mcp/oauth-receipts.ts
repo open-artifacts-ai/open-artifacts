@@ -302,7 +302,7 @@ export async function prepareAuthorizationManifest(
 ): Promise<void> {
   const r = owned(receipt);
   if (r.record.phase !== "admitted" || r.record.operation) throw unavailable();
-  const hold = reserveMaintenanceUnit(48);
+  const hold = reserveMaintenanceUnit(47);
   r.busy = true;
   r.stageHold = true;
   if (hold && r.route) r.route.DB = withRetries({ ...r.env, DB: hold.DB }).DB;
@@ -349,7 +349,7 @@ export async function advanceAuthorizationManifest(env: Env) {
   assertRawAuthorizationBindings(env);
   return maintenanceUnit(
     env,
-    48,
+    47,
     async (reserved): Promise<ManifestAdvance> => {
       const initial = maintenanceCensus();
       const route: { DB?: D1Database } = {};
@@ -369,7 +369,7 @@ export async function advanceAuthorizationManifest(env: Env) {
       // Whole-stage cold bound: cursor init/read 4, forward/wrap selection 6,
       // header+refs 6, authority 9, scan CAS 1, canonical page incl two dual
       // legacy reads 12, members/checkpoint 2, unknown suffix 1, cursor 1 =42.
-      // Seal is smaller. The full48 stays reserved through both suffixes.
+      // Seal is smaller. The full47 stays reserved through both suffixes.
       await e.DB.prepare(INIT_CONTROL).bind(MANIFEST_CURSOR, "").run();
       const after = await e.DB.prepare("select value from settings where key=?")
         .bind(MANIFEST_CURSOR)

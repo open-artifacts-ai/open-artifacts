@@ -195,7 +195,7 @@ it("advances one durable selector page or seal per invocation without minting pr
       "select value from settings where key like 'oauth:receipt:%'",
     ).first<string>("value");
   const before = await getRoot();
-  const insufficient = maintenanceBudget(f.e.DB, 47);
+  const insufficient = maintenanceBudget(f.e.DB, 46);
   expect(
     await withMaintenanceBudget(insufficient, () =>
       advanceAuthorizationManifest(f.e),
@@ -206,7 +206,7 @@ it("advances one durable selector page or seal per invocation without minting pr
   const outcomes: string[] = [];
   for (let n = 0; n < 4; n++) {
     resetOAuthStoreMarkers();
-    const budget = maintenanceBudget(f.e.DB);
+    const budget = maintenanceBudget(f.e.DB, 47);
     const result = await withMaintenanceBudget(budget, () =>
       advanceAuthorizationManifest(f.e),
     );
@@ -215,7 +215,7 @@ it("advances one durable selector page or seal per invocation without minting pr
     expect(result.value.error).toBeUndefined();
     outcomes.push(result.value.outcome);
     expect(result.value.census?.statements).toBe(budget.census.statements);
-    expect(budget.census.statements).toBeLessThanOrEqual(48);
+    expect(budget.census.statements).toBeLessThanOrEqual(47);
     expect(budget.census.rejected).toBe(0);
     expect(budget.held).toBe(0);
   }
