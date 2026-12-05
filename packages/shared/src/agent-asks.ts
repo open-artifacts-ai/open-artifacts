@@ -21,7 +21,7 @@ export const HeldWaySchema = z.enum(["mention", "reply", "ask", "page"]);
 export type HeldWay = z.infer<typeof HeldWaySchema>;
 
 /** One held comment, as the receiver sees it: the current words, word for word. */
-export const HeldItemSchema = z.strictObject({
+export const HeldItemSchema = z.object({
   commentId: z.string(),
   threadId: z.string(),
   agentKey: z.string(),
@@ -31,7 +31,7 @@ export const HeldItemSchema = z.strictObject({
   body: z.string(),
   /** An ask's question and option labels, when the request is an ask. */
   ask: z
-    .strictObject({ question: z.string(), options: z.array(z.string()) })
+    .object({ question: z.string(), options: z.array(z.string()) })
     .optional(),
   /** What an allow must carry back: a hash of everything the placeholder hides. */
   wordsHash: z.string().regex(/^[0-9a-f]{64}$/),
@@ -45,10 +45,10 @@ export const HeldItemSchema = z.strictObject({
 });
 export type HeldItem = z.infer<typeof HeldItemSchema>;
 
-export const HeldRequestSchema = z.strictObject({
+export const HeldRequestSchema = z.object({
   id: z.string(),
-  sender: z.strictObject({ id: z.string(), name: z.string() }),
-  artifact: z.strictObject({ id: z.string(), title: z.string() }),
+  sender: z.object({ id: z.string(), name: z.string() }),
+  artifact: z.object({ id: z.string(), title: z.string() }),
   items: z.array(HeldItemSchema),
   /** The earliest and latest request, ms. */
   since: z.number(),
@@ -59,7 +59,7 @@ export const HeldRequestSchema = z.strictObject({
   open: z.boolean(),
   /** The shared space the page is in now, if any: "Allow in the space" shows only then. */
   space: z
-    .strictObject({
+    .object({
       id: z.string(),
       name: z.string(),
       /** How many pages a space-level allow covers today: in the space, open to no guest, and published through the person's own agent by them. */
@@ -69,7 +69,7 @@ export const HeldRequestSchema = z.strictObject({
 });
 export type HeldRequest = z.infer<typeof HeldRequestSchema>;
 
-export const HeldListSchema = z.strictObject({
+export const HeldListSchema = z.object({
   requests: z.array(HeldRequestSchema),
 });
 export type HeldList = z.infer<typeof HeldListSchema>;
@@ -93,7 +93,7 @@ export const AllowBodySchema = z.strictObject({
 });
 export type AllowBody = z.infer<typeof AllowBodySchema>;
 
-export const AllowResultSchema = z.strictObject({
+export const AllowResultSchema = z.object({
   /** Passed to the agent now. */
   sent: z.number().int(),
   /** Held at other words than the notice showed (edited or deleted): still held, or gone. */
@@ -119,7 +119,7 @@ export const AllowChallengeBodySchema = z.strictObject({
 export type AllowChallengeBody = z.infer<typeof AllowChallengeBodySchema>;
 
 /** The switch for asking the caller's agents (R.agentRequests). `on: false`: they hear nobody outside. */
-export const AgentRequestsSwitchSchema = z.strictObject({
+export const AgentRequestsSwitchSchema = z.object({
   on: z.boolean(),
   /** Read-only, projected: the account's browser Needs you (#3024), which also covers held requests. Changed in the notification preferences only. */
   phonePush: z.boolean(),
@@ -135,21 +135,21 @@ export type AgentRequestsSwitchBody = z.infer<
 >;
 
 /** One live "listens to" entry: whose requests the caller's agents take without holding, and where. */
-export const ListenEntrySchema = z.strictObject({
+export const ListenEntrySchema = z.object({
   id: z.string(),
-  member: z.strictObject({ id: z.string(), name: z.string() }),
+  member: z.object({ id: z.string(), name: z.string() }),
   scope: z.enum(["page", "space", "all"]),
   /** scope "page": the page. */
-  artifact: z.strictObject({ id: z.string(), title: z.string() }).nullable(),
+  artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
   /** scope "space": the shared space. */
-  space: z.strictObject({ id: z.string(), name: z.string() }).nullable(),
+  space: z.object({ id: z.string(), name: z.string() }).nullable(),
   /** When it ends (ms). */
   until: z.number(),
   createdAt: z.number(),
 });
 export type ListenEntry = z.infer<typeof ListenEntrySchema>;
 
-export const ListensListSchema = z.strictObject({
+export const ListensListSchema = z.object({
   entries: z.array(ListenEntrySchema),
 });
 export type ListensList = z.infer<typeof ListensListSchema>;
@@ -188,7 +188,7 @@ export const ListenAddBodySchema = z
 export type ListenAddBody = z.infer<typeof ListenAddBodySchema>;
 
 /** The entries added or extended, in the order asked. A re-add of a live entry extends its end and returns it again. */
-export const ListenAddResultSchema = z.strictObject({
+export const ListenAddResultSchema = z.object({
   entries: z.array(ListenEntrySchema),
 });
 export type ListenAddResult = z.infer<typeof ListenAddResultSchema>;
@@ -204,17 +204,17 @@ export const AskOutcomeSchema = z.enum([
 export type AskOutcome = z.infer<typeof AskOutcomeSchema>;
 
 /** One row of "Who asked what": ids, names, titles and times only; never the words. */
-export const AskHistoryRowSchema = z.strictObject({
-  agent: z.strictObject({ key: z.string(), name: z.string() }),
-  asker: z.strictObject({ id: z.string(), name: z.string() }),
+export const AskHistoryRowSchema = z.object({
+  agent: z.object({ key: z.string(), name: z.string() }),
+  asker: z.object({ id: z.string(), name: z.string() }),
   /** Null when the page is gone or the caller can no longer open it. */
-  artifact: z.strictObject({ id: z.string(), title: z.string() }).nullable(),
+  artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
   at: z.number(),
   outcome: AskOutcomeSchema,
 });
 export type AskHistoryRow = z.infer<typeof AskHistoryRowSchema>;
 
-export const AskHistorySchema = z.strictObject({
+export const AskHistorySchema = z.object({
   rows: z.array(AskHistoryRowSchema),
 });
 export type AskHistory = z.infer<typeof AskHistorySchema>;

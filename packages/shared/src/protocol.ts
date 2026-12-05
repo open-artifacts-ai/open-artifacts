@@ -179,7 +179,7 @@ export const ANON_ID_SHORT_LEN = 8;
 /** A per-artifact public anonId (viewer.anonId(), updatedBy "anon:<anonId>"). */
 export const AnonIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8}$/);
 /** Body of GET R.anonId, which serves viewer.anonId() for anonymous viewers. */
-export const AnonViewerSchema = z.strictObject({ anonId: AnonIdSchema });
+export const AnonViewerSchema = z.object({ anonId: AnonIdSchema });
 export type AnonViewer = z.infer<typeof AnonViewerSchema>;
 
 /**
