@@ -173,7 +173,7 @@ export function FolderShareDialog({
         )
       }
     >
-      <div className="grid gap-[var(--oa-space-4)]">
+      <div className="grid gap-[var(--oa-space-4)] p-1">
         {pending ? (
           <div className="grid gap-[var(--oa-space-3)]">
             <p className="m-0 text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">

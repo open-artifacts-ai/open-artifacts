@@ -560,7 +560,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {pages.length > 0 && (
-        <div className="grid gap-[var(--oa-space-2)]">
+        <div className="flex flex-col gap-[var(--oa-space-2)]">
           {subfolders.length > 0 && (
             <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
               Pages
