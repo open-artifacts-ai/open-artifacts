@@ -21,6 +21,110 @@ beforeEach(async () => {
     .run();
 });
 
+it("selects one canonical global client page with metadata legacy and filtered continuation", async () => {
+  const user = newId(),
+    other = newId(),
+    client = newId(),
+    a = newId(),
+    b = newId();
+  const first = `grant:${user}:${newId()}`,
+    second = `grant:${user}:${a}`,
+    legacy = `grant:${other}:${b}`;
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({
+      keys: [{ name: first, metadata: { clientId: "different" } }],
+      list_complete: false,
+      cursor: "raw-next",
+    })
+    .mockResolvedValueOnce({
+      keys: [
+        { name: second, metadata: { clientId: client } },
+        { name: legacy },
+      ],
+      list_complete: true,
+    });
+  const get = vi.fn(async (key: string) =>
+    key === legacy
+      ? JSON.stringify({ id: b, userId: other, clientId: client })
+      : null,
+  );
+  const e = {
+    ...env,
+    OAUTH_STORE: "kv",
+    OAUTH_KV: { list, get } as unknown as KVNamespace,
+  };
+  const api = oauthApi(e);
+  const empty = await api.selectClientRetirementPage(client);
+  expect(empty.members).toEqual([]);
+  expect(empty.cursor).toEqual(expect.any(String));
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(get).not.toHaveBeenCalled();
+  const last = await api.selectClientRetirementPage(client, empty.cursor);
+  expect(last.members).toEqual([
+    { userId: user, grantId: a },
+    { userId: other, grantId: b },
+  ]);
+  expect(last.cursor).toBeUndefined();
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list.mock.calls[1]?.[0]).toMatchObject({
+    prefix: "grant:",
+    limit: 2,
+    cursor: "raw-next",
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("keeps global dual phases and tombstones authoritative over a legacy KV page", async () => {
+  const user = newId(),
+    other = newId(),
+    client = newId(),
+    alive = newId(),
+    dead = newId(),
+    legacy = newId();
+  const aliveKey = `grant:${user}:${alive}`,
+    deadKey = `grant:${user}:${dead}`,
+    legacyKey = `grant:${other}:${legacy}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      "insert into oauth_kv(key,value,expires_at,metadata) values (?,?,null,?)",
+    ).bind(
+      aliveKey,
+      JSON.stringify({ id: alive, userId: user, clientId: client }),
+      JSON.stringify({ clientId: client }),
+    ),
+    env.DB.prepare(
+      "insert into oauth_kv(key,value,expires_at,metadata) values (?,'',-1,null)",
+    ).bind(deadKey),
+  ]);
+  const list = vi.fn(async () => ({
+    keys: [
+      { name: deadKey, metadata: { clientId: client } },
+      { name: legacyKey },
+    ],
+    list_complete: true,
+  }));
+  const get = vi.fn(async (key: string) =>
+    key === legacyKey
+      ? JSON.stringify({ id: legacy, userId: other, clientId: client })
+      : null,
+  );
+  const api = oauthApi({
+    ...env,
+    OAUTH_STORE: "dual",
+    OAUTH_KV: { list, get } as unknown as KVNamespace,
+  });
+  const d1 = await api.selectClientRetirementPage(client);
+  expect(d1.members).toEqual([{ userId: user, grantId: alive }]);
+  expect(d1.cursor).toEqual(expect.any(String));
+  expect(list).not.toHaveBeenCalled();
+  const kv = await api.selectClientRetirementPage(client, d1.cursor);
+  expect(kv.members).toEqual([{ userId: other, grantId: legacy }]);
+  expect(kv.cursor).toBeUndefined();
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledExactlyOnceWith(legacyKey, "text");
+});
+
 it.each([false, true])(
   "classifies a real canonical D1 put with tombstone=%s without changing public return semantics",
   async (suppressed) => {

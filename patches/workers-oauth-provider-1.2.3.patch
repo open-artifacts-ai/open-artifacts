@@ -398,7 +398,7 @@
  		const { encryptedData, key: encryptionKey } = await encryptProps(options.props);
  		const now = Math.floor(Date.now() / 1e3);
  		const authCodeSecret = generateRandomString(32);
-@@ -5631,16 +5785,58 @@
+@@ -5631,15 +5785,81 @@
  			redirectUri: options.request.redirectUri
  		};
  		const grantKey = `grant:${options.userId}:${grantId}`;
@@ -415,7 +415,7 @@
 -			await Promise.allSettled(grantsToRevoke.map((oldGrantId) => this.revokeGrant(oldGrantId, options.userId)));
 -		} catch {}
  		return { redirectTo: redirectUrl.toString() };
- 	}
++	}
 +	async issuePreparedAuthorization(options, grantId, selector) {
 +		return await withOAWriter(this.env, { kind: "consent", userId: options.userId, clientId: options.request.clientId, grantId }, async () => {
 +		if (!/^[A-Za-z0-9_-]{1,128}$/.test(grantId) || options.revokeExistingGrants === false) throw new TypeError("invalid prepared authorization");
@@ -442,6 +442,30 @@
 +		if (!selector || Object.keys(selector).sort().join(",") !== "clientId,policy,redirectUri,resource,userId,v" || selector.v !== 1 || selector.policy !== "oa-replacement-v1" || typeof selector.userId !== "string" || !selector.userId || selector.userId.includes(":") || typeof selector.clientId !== "string" || !selector.clientId || typeof selector.resource !== "string" || this.provider.resolveAuthorizationRequestResource(selector.resource) !== selector.resource || (isClientIdMetadataDocumentUrl(selector.clientId) ? typeof selector.redirectUri !== "string" : selector.redirectUri !== null) || (cursor !== void 0 && typeof cursor !== "string")) throw new TypeError("invalid authorization selector");
 +		return this.authorizationReplacementPage(selector.userId, selector.clientId, selector.redirectUri, selector.resource, cursor);
 +	}
++
++  async selectClientRetirementPage(clientId, cursor) {
++    if(typeof clientId!=="string" || !clientId || clientId.length>256 || (cursor!==void 0 && typeof cursor!=="string")) throw new TypeError("invalid client retirement selector");
++    const page=this.env.OAUTH_KV.oauthMaintenancePage;
++    if(typeof page!=="function") throw new Error("bounded client retirement selector unavailable");
++    const result=await page.call(this.env.OAUTH_KV,{kind:"all-grant-keys"},cursor);
++    if(!Array.isArray(result.keys) || result.keys.length>2) throw new Error("invalid global grant page");
++    const members=[];
++    for(const key of result.keys) {
++      const owner=parseGrantKey(key.key);
++      if(!owner || !/^[A-Za-z0-9_-]{1,128}$/.test(owner.userId) || !/^[A-Za-z0-9_-]{1,128}$/.test(owner.grantId)) continue;
++      const grant=isGrantKeyMetadata(key.metadata) ? key.metadata : key.value===void 0 ? await this.env.OAUTH_KV.get(key.key,{type:"json"}) : key.value===null ? null : JSON.parse(key.value);
++      if(grant!==null && grant.clientId===clientId) members.push(owner);
++    }
++    return {members,cursor:result.cursor};
++  }
++  async deleteRetiredClient(clientId) {
++    if(typeof clientId!=="string" || !clientId || clientId.length>256) throw new TypeError("invalid retired client");
++    const own=this.env.OAUTH_KV.oauthRetirementClient;
++    if(typeof own!=="function") throw new Error("retired client owner unavailable");
++    await own({clientId,phase:"pending"});
++    await this.env.OAUTH_KV.delete(`client:${clientId}`);
++    await own({clientId,phase:"definite"});
++  }
 +	async authorizationReplacementPage(userId, clientId, redirectUri, resource, cursor) {
 +		const page = this.env.OAUTH_KV.oauthMaintenancePage;
 +		if (typeof page !== "function") throw new Error("bounded OAuth selector unavailable");
@@ -457,11 +481,10 @@
 +			if (value !== null && matches(value)) grantIds.push(owner.grantId);
 +		}
 +		return { grantIds, cursor: result.cursor };
-+	}
+ 	}
  	/**
  	* IDs of the user's grants that satisfy `matches`, judged from KV key metadata
- 	* wherever a grant carries it. Only grants written without metadata, by a version
-@@ -5707,7 +5903,8 @@
+@@ -5707,7 +5927,8 @@
  	*/
  	async createClient(clientInfo) {
  		const clientId = generateRandomString(16);
@@ -471,7 +494,7 @@
  		const tokenEndpointAuthMethod = clientInfo.tokenEndpointAuthMethod || "client_secret_basic";
  		const isPublicClient = tokenEndpointAuthMethod === "none";
  		const newClient = {
-@@ -5742,10 +5939,12 @@
+@@ -5742,10 +5963,12 @@
  			clientSecret = generateRandomString(32);
  			newClient.clientSecret = await hashSecret(clientSecret);
  		}
@@ -485,7 +508,7 @@
  	}
  	/**
  	* Lists all registered OAuth clients with pagination support
-@@ -5776,6 +5975,8 @@
+@@ -5776,6 +5999,8 @@
  	* @returns A Promise resolving to the updated client info, or null if not found
  	*/
  	async updateClient(clientId, updates) {
@@ -494,7 +517,7 @@
  		if (this.provider.options.clientIdMetadataDocumentEnabled && isClientIdMetadataDocumentUrl(clientId)) throw new TypeError("Client ID Metadata Document clients are updated by changing their document");
  		const client = await this.provider.getClient(this.env, clientId);
  		if (!client) return null;
-@@ -5807,11 +6008,13 @@
+@@ -5807,11 +6032,13 @@
  		});
  		if (!isPublicClient && secretToStore) updatedClient.clientSecret = secretToStore;
  		else delete updatedClient.clientSecret;
@@ -509,7 +532,7 @@
  	}
  	/**
  	* Deletes an OAuth client and revokes all associated grants across all users.
-@@ -5819,7 +6022,7 @@
+@@ -5819,7 +6046,7 @@
  	* @returns A Promise resolving when the deletion is confirmed.
  	*/
  	async deleteClient(clientId) {
@@ -518,15 +541,16 @@
  		const grants = this.findGrants(void 0, (grant) => grant.clientId === clientId, DEFAULT_REVOKE_EXISTING_GRANTS_BATCH_SIZE);
  		for await (const found of grants) for (const { userId, grantId } of found) await this.revokeGrant(grantId, userId);
  	}
-@@ -5830,6 +6033,26 @@
+@@ -5829,7 +6056,27 @@
+ 	* @param userId - The ID of the user whose grants to list
  	* @param options - Optional pagination parameters (limit and cursor)
  	* @returns A Promise resolving to the list result with grant summaries and optional cursor
- 	*/
++	*/
 +	/**
 +	* OA maintained extension: exactly one underlying store page. Empty filtered
 +	* pages retain their continuation. This is enumeration, never revocation or
 +	* proof that concurrent issuers have stopped.
-+	*/
+ 	*/
 +	async listUserGrantsPage(userId, options) {
 +		if (typeof userId !== "string" || !userId || userId.includes(":")) throw new TypeError("invalid OAuth user target");
 +		const page = this.env.OAUTH_KV.oauthMaintenancePage;
@@ -545,10 +569,11 @@
  	async listUserGrants(userId, options) {
  		const listOptions = { prefix: `grant:${userId}:` };
  		if (options?.limit !== void 0) listOptions.limit = options.limit;
-@@ -5904,7 +6127,52 @@
+@@ -5903,8 +6150,53 @@
+ 	/** {@inheritDoc OAuthHelpers.finishUpstream} */
  	finishUpstream(request) {
  		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
- 	}
++	}
 +	async advanceAuthorizationReplacement(step) {
 +		if (!step || Object.keys(step).sort().join(",") !== "cursor,grantId,index,stage,userId" || !["token-page", "grant-delete"].includes(step.stage) || typeof step.userId !== "string" || !step.userId || step.userId.includes(":") || !/^[A-Za-z0-9_-]{1,128}$/.test(step.grantId) || !Number.isSafeInteger(step.index) || step.index < 0 || (step.cursor !== null && typeof step.cursor !== "string") || (step.stage === "grant-delete" && step.cursor !== null)) throw new TypeError("invalid authorization replacement step");
 +		const { grantId, userId, index } = step;
@@ -580,7 +605,7 @@
 +		await withOAWriterMutation(this.env, {kind:"grant-delete",userId,grantId}, async () => await this.env.OAUTH_KV.delete(`grant:${userId}:${grantId}`));
 +		await recordEffect.call(this.env.OAUTH_KV, { ...final, phase: "definite" });
 +		return { nextCursor: null };
-+	}
+ 	}
 +	async revokeGrantWithProgress(grantId, userId, recordEffect) {
 +		if (recordEffect !== this.env.OAUTH_KV.oauthAuthorizationEffect) throw new Error("authorization owner changed");
 +		let cursor = null;
@@ -598,7 +623,7 @@
  		const grantKey = `grant:${userId}:${grantId}`;
  		const tokenPrefix = `token:${userId}:${grantId}:`;
  		let cursor;
-@@ -5914,12 +6182,14 @@
+@@ -5914,12 +6206,14 @@
  			if (cursor) listOptions.cursor = cursor;
  			const result = await this.env.OAUTH_KV.list(listOptions);
  			if (result.keys.length > 0) await Promise.all(result.keys.map((key) => {
@@ -617,10 +642,15 @@
  	* Decodes a token and returns token data with decrypted props
 --- a/dist/oauth-provider.d.ts
 +++ b/dist/oauth-provider.d.ts
-@@ -1199,6 +1199,21 @@
+@@ -1199,6 +1199,26 @@
   * Helper methods for OAuth operations provided to handler functions
   */
  interface OAuthHelpers {
++  /** One underlying global canonical grant page, maximum two fixed members. */
++  selectClientRetirementPage(clientId: string, cursor?: string): Promise<{members:{userId:string;grantId:string}[];cursor?:string}>;
++  /** Exact final action only; requires the private retirement owner hook. */
++  deleteRetiredClient(clientId:string):Promise<void>;
++
 +  /** Live original producer only: consumes an owned prepared stable grant ID. */
 +  issuePreparedAuthorization(options: CompleteAuthorizationOptions, grantId: string, selector: Awaited<ReturnType<OAuthHelpers["describeAuthorizationReplacement"]>>): Promise<{ redirectTo: string }>;
 +  /** Exactly one canonical token page or final grant effect; requires a private owner hook. */
@@ -639,7 +669,7 @@
    /**
     * Parses an OAuth authorization request from the HTTP request
     * @param request - The HTTP request containing OAuth parameters
-@@ -1323,6 +1338,8 @@
+@@ -1323,6 +1343,8 @@
     * @returns A Promise resolving to the list result with grant summaries and optional cursor
     */
    listUserGrants(userId: string, options?: ListOptions): Promise<ListResult<GrantSummary>>;

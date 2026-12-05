@@ -13,6 +13,7 @@ import {
   advanceAuthorizationEffects,
   advanceAuthorizationManifest,
   advanceAuthorizationRecoveryClose,
+  advanceClientRetirementEffects,
   advanceUngrantedClientRetirement,
   beginAuthorizationReceipt,
   beginAuthorizationRecoveryClose,
@@ -79,7 +80,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%'",
   ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
@@ -112,6 +113,155 @@ async function consent() {
   const approved = { request, headers: new Headers() };
   return { e, user, client, approved, proof };
 }
+
+it("seals global client membership before bounded token grant and client retirement actions", async (context) => {
+  const f = await consent(),
+    g = await consent();
+  const grant = async (userId: string, request: typeof f.approved.request) =>
+    oauthApi(f.e).completeAuthorization({
+      request,
+      userId,
+      scope: request.scope,
+      metadata: { clientName: "Legacy Client" },
+      props: { userId, clientName: "Legacy Client", issuedAt: Date.now() },
+      revokeExistingGrants: false,
+    });
+  const a = await grant(f.user.id, f.approved.request),
+    b = await grant(g.user.id, f.approved.request),
+    other = await grant(g.user.id, g.approved.request);
+  const code = new URL(a.redirectTo).searchParams.get("code") as string;
+  const aId = code.split(":")[1],
+    bId = (new URL(b.redirectTo).searchParams.get("code") as string).split(
+      ":",
+    )[1],
+    otherId = (
+      new URL(other.redirectTo).searchParams.get("code") as string
+    ).split(":")[1];
+  const token = async (body: Record<string, string>) => {
+    const e = oauthEnv(f.e),
+      ctx = createExecutionContext();
+    const res = await oauthProvider(e, {
+      fetch: () => new Response(null, { status: 404 }),
+    }).fetch(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...body, client_id: f.client.clientId }),
+      }),
+      e,
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    await waitOnExecutionContext(ctx);
+    return (await res.json()) as { refresh_token: string };
+  };
+  const first = await token({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT,
+    code_verifier: f.proof.verifier,
+  });
+  await token({
+    grant_type: "refresh_token",
+    refresh_token: first.refresh_token,
+  });
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01') on conflict(key) do update set n=0,day=excluded.day",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const start = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginUngrantedClientRetirement(f.e),
+  );
+  expect(start.admitted && start.value.outcome).toBe("closed");
+  const ready = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    advanceUngrantedClientRetirement(f.e),
+  );
+  expect(ready.admitted && ready.value.outcome).toBe("ready");
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+  const stages: string[] = [],
+    counts: Record<string, number[]> = {};
+  for (let n = 0; n < 64; n++) {
+    const budget = maintenanceBudget(f.e.DB, 47),
+      result = await withMaintenanceBudget(budget, () =>
+        advanceClientRetirementEffects(f.e),
+      );
+    expect(result.admitted).toBe(true);
+    if (!result.admitted) throw new Error("stage deferred");
+    expect(result.value.error).toBeUndefined();
+    expect(result.value.checkpointed).toBe(true);
+    expect(result.value.complete).toBe(false);
+    expect(result.value.census).toEqual(budget.census);
+    expect(budget.census.statements).toBeLessThanOrEqual(47);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    stages.push(result.value.outcome);
+    counts[result.value.outcome] ??= [];
+    counts[result.value.outcome].push(budget.census.statements);
+    if (result.value.outcome === "manifest-sealed") {
+      expect(
+        await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${aId}`),
+      ).not.toBeNull();
+      expect(
+        await oauthEnv(f.e).OAUTH_KV.get(`grant:${g.user.id}:${bId}`),
+      ).not.toBeNull();
+    }
+    if (result.value.outcome === "retired") {
+      expect(result.value.targetComplete).toBe(true);
+      break;
+    }
+    expect(result.value.targetComplete).toBe(false);
+  }
+  expect(stages.at(-1)).toBe("retired");
+  expect(stages.indexOf("manifest-sealed")).toBeLessThan(
+    stages.indexOf("token-page"),
+  );
+  expect(stages.filter((s) => s === "grant-delete")).toHaveLength(2);
+  const h = JSON.parse(
+    (await env.DB.prepare(
+      "select value from settings where key like 'oauth:retire-manifest:%:header'",
+    ).first<string>("value")) as string,
+  );
+  const seal = JSON.parse(
+    (await env.DB.prepare(
+      "select value from settings where key like 'oauth:retire-proof:%:seal'",
+    ).first<string>("value")) as string,
+  );
+  expect(h).toMatchObject({
+    phase: "retired",
+    count: 2,
+    completed: 2,
+    member: null,
+  });
+  expect(seal.count).toBe(2);
+  expect(h.digest).toBe(seal.digest);
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).toBeNull();
+  expect(await oauthApi(g.e).lookupClient(g.client.clientId)).not.toBeNull();
+  expect(
+    await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${aId}`),
+  ).toBeNull();
+  expect(
+    await oauthEnv(f.e).OAUTH_KV.get(`grant:${g.user.id}:${bId}`),
+  ).toBeNull();
+  expect(
+    await oauthEnv(g.e).OAUTH_KV.get(`grant:${g.user.id}:${otherId}`),
+  ).not.toBeNull();
+  const control = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:client:${f.client.clientId}`)
+      .first<string>("value")) as string,
+  );
+  expect(control.phase).toBe("retired");
+  expect(control.legacyAllowed).toBe(false);
+  expect(control.generation).not.toBe(h.generation);
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBeNull();
+  console.info("client_retirement_stage_census", counts);
+  await context.annotate(JSON.stringify(counts), "physical-sql-census");
+});
 
 it.each([
   ["authorization_code", "in-place"],

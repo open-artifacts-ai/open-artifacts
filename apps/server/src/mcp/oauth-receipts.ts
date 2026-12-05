@@ -27,6 +27,7 @@ import {
   assertOAuthWriterMutation,
   assertRawAuthorizationBindings,
   captureAuthorizationStoreOutcome,
+  captureClientRetirementOutcome,
   captureOAuthWriterOutcome,
   drainOAuthEffects,
   finishAuthorizationStoreOutcome,
@@ -2467,7 +2468,7 @@ type ClientRetirement = {
   generation: string;
   authority: string;
   day: string;
-  phase: "closing" | "cancelled" | "ready-to-delete";
+  phase: "closing" | "cancelled" | "ready-to-delete" | "retired";
 };
 const retirementKey = (owner: string) => `oauth:retirement:${owner}`;
 const retirementReference = (producer: string, owner: string) => ({
@@ -4996,4 +4997,855 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
     : request.deferred
       ? { complete: false as const, outcome: "queued" as const }
       : { complete: true as const };
+}
+
+// Fixed client-retirement continuation. There is no caller-selected target,
+// raw SQL/DB callback, minting, transport or generic replay surface here.
+type RetireMember = { userId: string; grantId: string };
+type RetireProgress = {
+  key: string;
+  userId: string;
+  grantId: string;
+  step: "token-page" | "grant-delete";
+  index: number;
+  cursor: string | null;
+};
+type RetireHeader = {
+  v: 1;
+  owner: string;
+  clientId: string;
+  generation: string;
+  authority: string;
+  day: string;
+  phase: "building" | "sealed" | "executing" | "retired";
+  pages: number;
+  count: number;
+  digest: string;
+  cursor: string | null;
+  completed: number;
+  after: string | null;
+  member: RetireProgress | null;
+  attempt: string | null;
+};
+type RetireEffect = {
+  v: 1;
+  family: "client-retirement";
+  owner: string;
+  generation: string;
+  authority: string;
+  attempt: string;
+  kind: "replacement-token-page" | "replacement-grant-delete" | "client-delete";
+  userId: string | null;
+  grantId: string | null;
+  index: number;
+  tokenIds: string[];
+  cursor: string | null;
+  nextCursor: string | null;
+  phase: "scan" | "pending" | "definite";
+  outcome?: ReturnType<typeof finishAuthorizationStoreOutcome>;
+};
+type RetireFrame = {
+  env: OAuthEnv;
+  root: ClientRetirement;
+  key: string;
+  value: string;
+  control: string;
+  header: RetireHeader;
+  headerValue: string;
+  seal: string | null;
+  effect?: {
+    key: string;
+    value: string;
+    effect: RetireEffect;
+    capture?: AuthorizationStoreOutcome;
+  };
+};
+const retireHeaderKey = (owner: string) =>
+  `oauth:retire-manifest:${owner}:header`;
+const retireMemberPrefix = (owner: string) =>
+  `oauth:retire-manifest:${owner}:member:`;
+const retireReference = (owner: string) => ({
+  key: `oauth:retire-ref:${owner}:manifest`,
+  value: JSON.stringify({
+    v: 1,
+    owner,
+    kind: "manifest",
+    key: retireHeaderKey(owner),
+  }),
+});
+const retireSeal = (h: RetireHeader) => ({
+  key: `oauth:retire-proof:${h.owner}:seal`,
+  value: JSON.stringify({
+    v: 1,
+    owner: h.owner,
+    clientId: h.clientId,
+    generation: h.generation,
+    authority: h.authority,
+    day: h.day,
+    pages: h.pages,
+    count: h.count,
+    digest: h.digest,
+  }),
+});
+function clientRetirementGuard(f: RetireFrame) {
+  const ref = retireReference(f.root.owner);
+  return {
+    sql: `exists(select 1 from settings where key=? and value=?)
+    and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.v')=1 and json_extract(value,'$.generation')=?
+      and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='retirement' and json_extract(value,'$.closer')=? and json_type(value,'$.producer') is null)
+    and exists(select 1 from counters where key=? and n=0 and day=?)
+    and exists(select 1 from settings where key=? and value=?)`,
+    args: [
+      f.key,
+      f.value,
+      controlKey("client", f.root.clientId),
+      f.control,
+      f.root.generation,
+      f.root.owner,
+      `client:${f.root.clientId}`,
+      f.root.day,
+      ref.key,
+      ref.value,
+    ],
+  };
+}
+function parseRetireHeader(
+  value: string,
+  root: ClientRetirement,
+): RetireHeader {
+  const h = JSON.parse(value) as RetireHeader;
+  if (
+    Object.keys(h).sort().join(",") !==
+      "after,attempt,authority,clientId,completed,count,cursor,day,digest,generation,member,owner,pages,phase,v" ||
+    h.v !== 1 ||
+    h.owner !== root.owner ||
+    h.clientId !== root.clientId ||
+    h.generation !== root.generation ||
+    h.authority !== root.authority ||
+    h.day !== root.day ||
+    !["building", "sealed", "executing", "retired"].includes(h.phase) ||
+    ![h.pages, h.count, h.completed].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    ) ||
+    h.completed > h.count ||
+    !/^[a-f0-9]{64}$/.test(h.digest) ||
+    (h.cursor !== null && typeof h.cursor !== "string") ||
+    (h.after !== null && !h.after.startsWith(retireMemberPrefix(h.owner))) ||
+    (h.phase === "executing" ? !canonicalId(h.attempt) : h.attempt !== null)
+  )
+    throw unavailable();
+  if (
+    h.member &&
+    (Object.keys(h.member).sort().join(",") !==
+      "cursor,grantId,index,key,step,userId" ||
+      !canonicalId(h.member.userId) ||
+      !canonicalId(h.member.grantId) ||
+      h.member.key !==
+        retireMemberPrefix(h.owner) +
+          h.member.userId +
+          ":" +
+          h.member.grantId ||
+      !["token-page", "grant-delete"].includes(h.member.step) ||
+      !Number.isSafeInteger(h.member.index) ||
+      h.member.index < 0 ||
+      (h.member.cursor !== null && typeof h.member.cursor !== "string") ||
+      (h.member.step === "grant-delete" && h.member.cursor !== null) ||
+      h.completed >= h.count)
+  )
+    throw unavailable();
+  return h;
+}
+async function retireAuthority(f: RetireFrame) {
+  if ((await oauthStoreAuthority(f.env)).authority !== f.root.authority)
+    throw unavailable();
+}
+async function setRetireHeader(f: RetireFrame, next: RetireHeader) {
+  const guard = clientRetirementGuard(f),
+    value = JSON.stringify(next);
+  const result = await f.env.DB.prepare(
+    `update settings set value=? where key=? and value=? and ${guard.sql}`,
+  )
+    .bind(value, retireHeaderKey(f.root.owner), f.headerValue, ...guard.args)
+    .run();
+  if (result.meta.changes !== 1) throw unavailable();
+  f.header = next;
+  f.headerValue = value;
+}
+
+/** One canonical global scan/seal/member/effect/client action, never a loop. */
+export async function advanceClientRetirementEffects(env: Env) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  return maintenanceUnit(env, 47, async (reserved) => {
+    const before = maintenanceCensus(),
+      e = oauthEnv(reserved);
+    const report: {
+      outcome: string;
+      complete: false;
+      targetComplete: boolean;
+      owner?: string;
+      checkpointed: boolean;
+      error?: unknown;
+      census?: MaintenanceCensus;
+    } = {
+      outcome: "empty",
+      complete: false,
+      targetComplete: false,
+      checkpointed: true,
+    };
+    const cursor = "oauth:receipt-maintenance:client-effect-cursor";
+    const authority = (await oauthStoreAuthority(e)).authority;
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (after === null || (after && !after.startsWith("oauth:retirement:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(`with roots as materialized(select key,value from settings where key>? and key>='oauth:retirement:' and key<'oauth:retirement;'
+      and case when json_valid(value) then json_extract(value,'$.phase')='ready-to-delete' else 1 end order by key limit 1)
+      select r.key,r.value,h.value as header,c.value as control,p.value as reference,s.value as seal,n.n as n,n.day as counterDay
+      from roots r
+      left join settings h on h.key='oauth:retire-manifest:'||json_extract(case when json_valid(r.value) then r.value else '{}' end,'$.owner')||':header'
+      left join settings c on c.key='oauth:control:client:'||json_extract(case when json_valid(r.value) then r.value else '{}' end,'$.clientId')
+      left join settings p on p.key='oauth:retire-ref:'||json_extract(case when json_valid(r.value) then r.value else '{}' end,'$.owner')||':manifest'
+      left join settings s on s.key='oauth:retire-proof:'||json_extract(case when json_valid(r.value) then r.value else '{}' end,'$.owner')||':seal'
+      left join counters n on n.key='client:'||json_extract(case when json_valid(r.value) then r.value else '{}' end,'$.clientId')`)
+        .bind(from)
+        .first<
+          ReceiptRow & {
+            header: string | null;
+            control: string | null;
+            reference: string | null;
+            seal: string | null;
+            n: number | null;
+            counterDay: string | null;
+          }
+        >();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    let frame: RetireFrame | undefined;
+    if (row)
+      try {
+        const root = JSON.parse(row.value) as ClientRetirement;
+        if (
+          Object.keys(root).sort().join(",") !==
+            "authority,clientId,day,generation,kind,owner,phase,v" ||
+          root.v !== 1 ||
+          root.kind !== "ungranted-client" ||
+          !canonicalId(root.owner) ||
+          !canonicalId(root.generation) ||
+          typeof root.clientId !== "string" ||
+          !root.clientId ||
+          root.clientId.length > 256 ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(root.day) ||
+          root.phase !== "ready-to-delete" ||
+          row.key !== retirementKey(root.owner) ||
+          root.authority !== authority ||
+          !row.control
+        )
+          throw unavailable();
+        report.owner = root.owner;
+        const control = JSON.parse(row.control);
+        if (
+          control.v !== 1 ||
+          control.generation !== root.generation ||
+          control.phase !== "closing" ||
+          control.closingPurpose !== "retirement" ||
+          control.closer !== root.owner ||
+          control.producer !== undefined
+        )
+          throw unavailable();
+        const header = row.header ? parseRetireHeader(row.header, root) : null;
+        if (row.n === 1 && header?.phase !== "executing") {
+          // No mutation can enter after this exact root/header cancellation;
+          // an executing/unknown intent never reaches this path.
+          const next = JSON.stringify({ ...root, phase: "cancelled" });
+          const out = await e.DB.batch([
+            e.DB.prepare(`update settings set value=? where key=? and value=? and exists(select 1 from counters where key=? and n=1)
+            and exists(select 1 from settings where key=? and value=?) and (? is null and not exists(select 1 from settings where key=?) or exists(select 1 from settings where key=? and value=?))`).bind(
+              next,
+              row.key,
+              row.value,
+              `client:${root.clientId}`,
+              controlKey("client", root.clientId),
+              row.control,
+              row.header,
+              retireHeaderKey(root.owner),
+              retireHeaderKey(root.owner),
+              row.header,
+            ),
+            e.DB.prepare(
+              `update settings set value=json_remove(json_set(value,'$.phase','open'),'$.closer','$.closingPurpose') where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)`,
+            ).bind(
+              controlKey("client", root.clientId),
+              row.control,
+              row.key,
+              next,
+            ),
+          ]);
+          if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+          report.outcome = "cancelled";
+          report.targetComplete = true;
+        } else if (row.n !== 0 || row.counterDay !== root.day)
+          report.outcome = "pending-eligibility";
+        else if (!header) {
+          if (row.reference !== null || row.seal !== null) throw unavailable();
+          const h: RetireHeader = {
+            v: 1,
+            owner: root.owner,
+            clientId: root.clientId,
+            generation: root.generation,
+            authority: root.authority,
+            day: root.day,
+            phase: "building",
+            pages: 0,
+            count: 0,
+            digest: await digestText(
+              JSON.stringify([
+                "oa.client-retire.v1",
+                root.owner,
+                root.clientId,
+                root.generation,
+                root.authority,
+                root.day,
+              ]),
+            ),
+            cursor: null,
+            completed: 0,
+            after: null,
+            member: null,
+            attempt: null,
+          };
+          const value = JSON.stringify(h),
+            ref = retireReference(root.owner);
+          const result = await e.DB.batch([
+            e.DB.prepare(
+              `insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from counters where key=? and n=0 and day=?)`,
+            ).bind(
+              retireHeaderKey(root.owner),
+              value,
+              row.key,
+              row.value,
+              controlKey("client", root.clientId),
+              row.control,
+              `client:${root.clientId}`,
+              root.day,
+            ),
+            e.DB.prepare(
+              "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
+            ).bind(ref.key, ref.value, retireHeaderKey(root.owner), value),
+          ]);
+          if (result.some((v) => v.meta.changes !== 1)) throw unavailable();
+          report.outcome = "manifest-initialized";
+        } else {
+          if (row.reference !== retireReference(root.owner).value)
+            throw unavailable();
+          frame = {
+            env: e,
+            root,
+            key: row.key,
+            value: row.value,
+            control: row.control,
+            header,
+            headerValue: row.header as string,
+            seal: row.seal,
+          };
+          report.outcome = await advanceClientRetirementFrame(frame);
+          report.targetComplete = report.outcome === "retired";
+        }
+      } catch (error) {
+        report.outcome = "unknown";
+        report.error = error;
+      }
+    if (frame?.effect?.capture) {
+      await drainOAuthEffects(e);
+      finishAuthorizationStoreOutcome(e, frame.effect.capture);
+      frame.effect.capture = undefined;
+    }
+    if (row)
+      try {
+        const result = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
+        )
+          .bind(row.key, cursor, after)
+          .run();
+        report.checkpointed = result.meta.changes === 1;
+      } catch (error) {
+        throw Object.assign(
+          new AggregateError(
+            report.error === undefined ? [error] : [report.error, error],
+            "client_retirement_effect_and_cursor_failed",
+          ),
+          { progress: report },
+        );
+      }
+    const current = maintenanceCensus();
+    if (before && current) {
+      report.census = { ...current };
+      for (const k of Object.keys(current) as (keyof MaintenanceCensus)[])
+        report.census[k] -= before[k];
+    }
+    return report;
+  });
+}
+
+async function advanceClientRetirementFrame(f: RetireFrame): Promise<string> {
+  const h = f.header,
+    guard = clientRetirementGuard(f),
+    api = oauthApi(f.env);
+  if (h.phase === "building") {
+    if (h.member || h.completed !== 0 || h.after !== null) throw unavailable();
+    if (h.pages > 0 && h.cursor === null) {
+      const next = { ...h, phase: "sealed" as const },
+        value = JSON.stringify(next),
+        seal = retireSeal(next);
+      const out = await f.env.DB.batch([
+        f.env.DB.prepare(
+          `update settings set value=? where key=? and value=? and ${guard.sql}`,
+        ).bind(value, retireHeaderKey(h.owner), f.headerValue, ...guard.args),
+        f.env.DB.prepare(
+          "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
+        ).bind(seal.key, seal.value, retireHeaderKey(h.owner), value),
+      ]);
+      if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+      return "manifest-sealed";
+    }
+    if (h.pages >= Number.MAX_SAFE_INTEGER) throw unavailable();
+    const page = await api.selectClientRetirementPage(
+      h.clientId,
+      h.cursor ?? undefined,
+    );
+    await retireAuthority(f);
+    const members = [
+      ...new Map(
+        page.members.map((m) => [`${m.userId}:${m.grantId}`, m]),
+      ).values(),
+    ];
+    if (
+      members.length > 2 ||
+      !Number.isSafeInteger(h.count + members.length) ||
+      members.some((m) => !canonicalId(m.userId) || !canonicalId(m.grantId))
+    )
+      throw unavailable();
+    const entries = JSON.stringify(
+      members.map((m) => ({
+        key: `${retireMemberPrefix(h.owner)}${m.userId}:${m.grantId}`,
+        value: JSON.stringify({
+          v: 1,
+          owner: h.owner,
+          clientId: h.clientId,
+          generation: h.generation,
+          authority: h.authority,
+          ...m,
+        }),
+      })),
+    );
+    const digest = await digestText(
+      JSON.stringify([
+        "oa.client-retire.page.v1",
+        h.digest,
+        h.pages,
+        h.cursor,
+        page.cursor ?? null,
+        members,
+      ]),
+    );
+    const consistent =
+      "not exists(select 1 from json_each(?) j join settings s on s.key=json_extract(j.value,'$.key') where s.value!=json_extract(j.value,'$.value'))";
+    const out = await f.env.DB.batch([
+      f.env.DB.prepare(
+        `insert into settings(key,value) select json_extract(j.value,'$.key'),json_extract(j.value,'$.value') from json_each(?) j where ${guard.sql} and exists(select 1 from settings where key=? and value=?) and ${consistent} on conflict(key) do nothing`,
+      ).bind(
+        entries,
+        ...guard.args,
+        retireHeaderKey(h.owner),
+        f.headerValue,
+        entries,
+      ),
+      f.env.DB.prepare(
+        `update settings set value=json_set(value,'$.pages',?,'$.cursor',json(?),'$.digest',?,'$.count',json_extract(value,'$.count')+changes()) where key=? and value=? and ${guard.sql} and ${consistent} returning value`,
+      ).bind(
+        h.pages + 1,
+        JSON.stringify(page.cursor ?? null),
+        digest,
+        retireHeaderKey(h.owner),
+        f.headerValue,
+        ...guard.args,
+        entries,
+      ),
+    ]);
+    const value = (out[1]?.results[0] as { value?: string } | undefined)?.value;
+    if (out[1]?.meta.changes !== 1 || !value) throw unavailable();
+    parseRetireHeader(value, f.root);
+    return "manifest-page";
+  }
+  if (f.seal !== retireSeal(h).value || h.pages < 1 || h.cursor !== null)
+    throw unavailable();
+  if (h.phase === "executing") {
+    const key = h.member
+      ? effectKey(
+          h.owner,
+          h.member.step === "token-page"
+            ? "replacement-token-page"
+            : "replacement-grant-delete",
+          h.member.grantId,
+          h.member.index,
+        )
+      : `oauth:retire-effect:${h.owner}:client`;
+    const value = await f.env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(key)
+      .first<string>("value");
+    if (value) {
+      const effect = JSON.parse(value) as RetireEffect;
+      if (
+        effect.family !== "client-retirement" ||
+        effect.owner !== h.owner ||
+        effect.generation !== h.generation ||
+        effect.authority !== h.authority ||
+        effect.attempt !== h.attempt
+      )
+        throw unavailable();
+      // Scan is read-only. Fence its late pending CAS with a unique attempt;
+      // pending/executing KV outcomes are NEVER cancelled this way.
+      if (effect.phase === "scan" && effect.kind === "replacement-token-page") {
+        const next = JSON.stringify({ ...h, phase: "sealed", attempt: null });
+        const out = await f.env.DB.batch([
+          f.env.DB.prepare(
+            `update settings set value=? where key=? and value=? and ${guard.sql} and exists(select 1 from settings where key=? and value=?)`,
+          ).bind(
+            next,
+            retireHeaderKey(h.owner),
+            f.headerValue,
+            ...guard.args,
+            key,
+            value,
+          ),
+          f.env.DB.prepare(
+            "delete from settings where key=? and value=? and changes()=1",
+          ).bind(key, value),
+        ]);
+        if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+        return "scan-fenced";
+      }
+    }
+    return "pending-effect";
+  }
+  if (h.phase !== "sealed") throw unavailable();
+  if (!h.member) {
+    const prefix = retireMemberPrefix(h.owner);
+    const row = await f.env.DB.prepare(
+      "select key,value from settings where key>=? and key<? and key>? order by key limit 1",
+    )
+      .bind(prefix, `${prefix.slice(0, -1)};`, h.after ?? "")
+      .first<ReceiptRow>();
+    if (row) {
+      const m = JSON.parse(row.value) as RetireMember & {
+        v: number;
+        owner: string;
+        clientId: string;
+        generation: string;
+        authority: string;
+      };
+      if (
+        m.v !== 1 ||
+        m.owner !== h.owner ||
+        m.clientId !== h.clientId ||
+        m.generation !== h.generation ||
+        m.authority !== h.authority ||
+        !canonicalId(m.userId) ||
+        !canonicalId(m.grantId) ||
+        row.key !== `${prefix}${m.userId}:${m.grantId}` ||
+        h.completed >= h.count
+      )
+        throw unavailable();
+      await setRetireHeader(f, {
+        ...h,
+        member: {
+          key: row.key,
+          userId: m.userId,
+          grantId: m.grantId,
+          step: "token-page",
+          index: 0,
+          cursor: null,
+        },
+      });
+      return "member";
+    }
+    if (h.completed !== h.count) throw unavailable();
+    Object.defineProperty(f.env.OAUTH_KV, "oauthRetirementClient", {
+      value: (input: { clientId: string; phase: "pending" | "definite" }) => {
+        if (
+          !input ||
+          Object.keys(input).sort().join(",") !== "clientId,phase" ||
+          input.clientId !== h.clientId ||
+          !["pending", "definite"].includes(input.phase)
+        )
+          throw unavailable();
+        return clientRetirementEffect(f, {
+          v: 1,
+          kind: "client-delete",
+          grantId: null,
+          index: 0,
+          tokenIds: [],
+          cursor: null,
+          nextCursor: null,
+          phase: input.phase,
+        });
+      },
+    });
+    await api.deleteRetiredClient(h.clientId);
+    if (f.effect || (await drainOAuthEffects(f.env)).uncertain)
+      throw unavailable();
+    return "retired";
+  }
+  const p = h.member;
+  if (p.step === "token-page" && p.index >= Number.MAX_SAFE_INTEGER)
+    throw unavailable();
+  Object.defineProperty(f.env.OAUTH_KV, "oauthAuthorizationEffect", {
+    value: (input: unknown) => clientRetirementEffect(f, input),
+  });
+  await api.advanceAuthorizationReplacement({
+    stage: p.step,
+    userId: p.userId,
+    grantId: p.grantId,
+    index: p.index,
+    cursor: p.cursor,
+  });
+  if (f.effect || (await drainOAuthEffects(f.env)).uncertain)
+    throw unavailable();
+  return p.step;
+}
+
+async function clientRetirementEffect(f: RetireFrame, input: unknown) {
+  if (!input || typeof input !== "object") throw unavailable();
+  const v = input as {
+    v: number;
+    kind: RetireEffect["kind"];
+    grantId: string | null;
+    index: number;
+    tokenIds: string[];
+    cursor: string | null;
+    nextCursor: string | null;
+    phase: RetireEffect["phase"];
+  };
+  const p = f.header.member,
+    isClient = v.kind === "client-delete";
+  if (
+    Object.keys(v).sort().join(",") !==
+      "cursor,grantId,index,kind,nextCursor,phase,tokenIds,v" ||
+    v.v !== 1 ||
+    !["scan", "pending", "definite"].includes(v.phase) ||
+    !Number.isSafeInteger(v.index) ||
+    v.index < 0 ||
+    !Array.isArray(v.tokenIds) ||
+    v.tokenIds.length > 2 ||
+    !v.tokenIds.every(canonicalId) ||
+    (v.cursor !== null && typeof v.cursor !== "string") ||
+    (v.nextCursor !== null && typeof v.nextCursor !== "string") ||
+    (isClient
+      ? p !== null ||
+        v.grantId !== null ||
+        v.index !== 0 ||
+        v.cursor !== null ||
+        v.nextCursor !== null ||
+        v.tokenIds.length !== 0 ||
+        v.phase === "scan"
+      : !p ||
+        v.grantId !== p.grantId ||
+        v.index !== p.index ||
+        v.cursor !== p.cursor ||
+        v.kind !==
+          (p.step === "token-page"
+            ? "replacement-token-page"
+            : "replacement-grant-delete") ||
+        (v.kind === "replacement-grant-delete" &&
+          (v.tokenIds.length !== 0 ||
+            v.nextCursor !== null ||
+            v.phase === "scan")))
+  )
+    throw unavailable();
+  await retireAuthority(f);
+  const guard = clientRetirementGuard(f);
+  const key = isClient
+    ? `oauth:retire-effect:${f.root.owner}:client`
+    : effectKey(
+        f.root.owner,
+        v.kind as AuthorizationEffect["kind"],
+        v.grantId as string,
+        v.index,
+      );
+  if (!f.effect) {
+    if (f.header.phase !== "sealed" || v.phase === "definite")
+      throw unavailable();
+    const attempt = newId(),
+      next = { ...f.header, phase: "executing" as const, attempt },
+      value = JSON.stringify(next);
+    const effect: RetireEffect = {
+      ...v,
+      family: "client-retirement",
+      owner: f.root.owner,
+      generation: f.root.generation,
+      authority: f.root.authority,
+      attempt,
+      userId: p?.userId ?? null,
+    };
+    const serialized = JSON.stringify(effect);
+    const out = await f.env.DB.batch([
+      f.env.DB.prepare(
+        `update settings set value=? where key=? and value=? and ${guard.sql} and exists(select 1 from settings where key=? and value=?)`,
+      ).bind(
+        value,
+        retireHeaderKey(f.root.owner),
+        f.headerValue,
+        ...guard.args,
+        retireSeal(f.header).key,
+        f.seal,
+      ),
+      f.env.DB.prepare(
+        "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
+      ).bind(key, serialized, retireHeaderKey(f.root.owner), value),
+    ]);
+    if (out.some((v) => v.meta.changes !== 1)) throw unavailable();
+    f.header = next;
+    f.headerValue = value;
+    f.effect = { key, value: serialized, effect };
+  } else if (v.phase === "pending") {
+    if (
+      f.effect.key !== key ||
+      f.effect.effect.phase !== "scan" ||
+      v.kind !== "replacement-token-page"
+    )
+      throw unavailable();
+    const effect = { ...f.effect.effect, ...v },
+      value = JSON.stringify(effect);
+    const result = await f.env.DB.prepare(
+      `update settings set value=? where key=? and value=? and ${guard.sql} and exists(select 1 from settings where key=? and value=?)`,
+    )
+      .bind(
+        value,
+        key,
+        f.effect.value,
+        ...guard.args,
+        retireHeaderKey(f.root.owner),
+        f.headerValue,
+      )
+      .run();
+    if (result.meta.changes !== 1) throw unavailable();
+    f.effect.effect = effect;
+    f.effect.value = value;
+  }
+  const active = f.effect;
+  if (!active || active.key !== key) throw unavailable();
+  if (v.phase === "scan") return;
+  if (v.phase === "pending") {
+    active.capture = isClient
+      ? captureClientRetirementOutcome(f.env, {
+          owner: f.root.owner,
+          effectId: key,
+          clientId: f.root.clientId,
+        })
+      : captureAuthorizationStoreOutcome(f.env, {
+          owner: f.root.owner,
+          effectId: key,
+          kind: v.kind as AuthorizationEffect["kind"],
+          userId: p?.userId as string,
+          grantId: v.grantId as string,
+          tokenIds: [...v.tokenIds],
+        });
+    return;
+  }
+  if (
+    active.effect.phase !== "pending" ||
+    !active.capture ||
+    JSON.stringify({ ...active.effect, phase: "definite" }) !==
+      JSON.stringify({ ...active.effect, ...v })
+  )
+    throw unavailable();
+  if ((await drainOAuthEffects(f.env)).uncertain) throw unavailable();
+  const outcome = finishAuthorizationStoreOutcome(f.env, active.capture);
+  active.capture = undefined;
+  if (
+    outcome.method !== "settled" ||
+    (outcome.authoritative !== "applied" &&
+      outcome.authoritative !== "not-required")
+  )
+    throw unavailable();
+  const definite = JSON.stringify({
+    ...active.effect,
+    phase: "definite",
+    outcome,
+  });
+  const next: RetireHeader = isClient
+    ? { ...f.header, phase: "retired", attempt: null }
+    : {
+        ...f.header,
+        phase: "sealed",
+        attempt: null,
+        member:
+          v.kind === "replacement-token-page"
+            ? {
+                ...(p as RetireProgress),
+                step: v.nextCursor === null ? "grant-delete" : "token-page",
+                index: v.nextCursor === null ? v.index : v.index + 1,
+                cursor: v.nextCursor,
+              }
+            : null,
+        ...(v.kind === "replacement-grant-delete"
+          ? { completed: f.header.completed + 1, after: p?.key as string }
+          : {}),
+      };
+  const value = JSON.stringify(next);
+  const stmts = [
+    f.env.DB.prepare(
+      `update settings set value=? where key=? and value=? and ${guard.sql} and exists(select 1 from settings where key=? and value=?)`,
+    ).bind(
+      definite,
+      key,
+      active.value,
+      ...guard.args,
+      retireHeaderKey(f.root.owner),
+      f.headerValue,
+    ),
+    f.env.DB.prepare(
+      "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+    ).bind(value, retireHeaderKey(f.root.owner), f.headerValue, key, definite),
+  ];
+  if (isClient) {
+    const terminal = JSON.stringify({ ...f.root, phase: "retired" }),
+      generation = newId();
+    stmts.push(
+      f.env.DB.prepare(
+        "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+      ).bind(terminal, f.key, f.value, retireHeaderKey(f.root.owner), value),
+      f.env.DB.prepare(
+        "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+      ).bind(
+        JSON.stringify({
+          v: 1,
+          generation,
+          phase: "retired",
+          legacyAllowed: false,
+        }),
+        controlKey("client", f.root.clientId),
+        f.control,
+        f.key,
+        terminal,
+      ),
+      f.env.DB.prepare(
+        "delete from counters where key=? and n=0 and day=? and changes()=1 and exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='retired' and json_extract(value,'$.legacyAllowed')=0)",
+      ).bind(
+        `client:${f.root.clientId}`,
+        f.root.day,
+        controlKey("client", f.root.clientId),
+        generation,
+      ),
+    );
+  }
+  const result = await f.env.DB.batch(stmts);
+  if (result.some((part) => part.meta.changes !== 1)) throw unavailable();
+  f.header = next;
+  f.headerValue = value;
+  f.effect = undefined;
 }

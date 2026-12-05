@@ -318,6 +318,38 @@ export function finishAuthorizationStoreOutcome(
   return closeOutcome(cap, r);
 }
 
+/** Exact retired client action; no generic key/payload/DB authority. */
+export function captureClientRetirementOutcome(
+  env: OAuthEnv,
+  input: { owner: string; effectId: string; clientId: string },
+): AuthorizationStoreOutcome {
+  const store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    activeOutcome.has(store) ||
+    (writerOutcomes.get(store)?.size ?? 0) !== 0 ||
+    Object.keys(input).sort().join(",") !== "clientId,effectId,owner" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(input.owner) ||
+    input.effectId !== `oauth:retire-effect:${input.owner}:client` ||
+    typeof input.clientId !== "string" ||
+    !input.clientId ||
+    input.clientId.length > 256
+  )
+    throw new TypeError("invalid retired client outcome");
+  const cap = Object.freeze({ [outcomeBrand]: true as const });
+  outcomes.set(cap, {
+    store,
+    owner: input.owner,
+    effectId: input.effectId,
+    operation: "delete",
+    expected: new Set([`client:${input.clientId}`]),
+    seen: new Map(),
+    failed: false,
+  });
+  activeOutcome.set(store, cap);
+  return cap;
+}
+
 function closeOutcome(cap: AuthorizationStoreOutcome, r: OutcomeRecord) {
   outcomes.delete(cap);
   const settled =
@@ -467,6 +499,7 @@ export async function oauthStoreAuthority(env: Env) {
 }
 
 type OAuthPageTarget =
+  | { kind: "all-grant-keys" }
   | { kind: "user-grants" | "user-grant-keys"; userId: string }
   | { kind: "grant-tokens"; userId: string; grantId: string };
 type OAuthPageCursor = {
@@ -499,22 +532,30 @@ export async function oauthMaintenancePage(
     !target ||
     (target.kind !== "user-grants" &&
       target.kind !== "user-grant-keys" &&
+      target.kind !== "all-grant-keys" &&
       target.kind !== "grant-tokens") ||
-    typeof target.userId !== "string" ||
-    !target.userId ||
-    target.userId.includes(":") ||
+    (target.kind !== "all-grant-keys" &&
+      (typeof target.userId !== "string" ||
+        !target.userId ||
+        target.userId.includes(":"))) ||
     (target.kind === "grant-tokens" &&
       (typeof target.grantId !== "string" ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(target.grantId))) ||
     Object.keys(target).sort().join(",") !==
-      (target.kind === "grant-tokens" ? "grantId,kind,userId" : "kind,userId")
+      (target.kind === "all-grant-keys"
+        ? "kind"
+        : target.kind === "grant-tokens"
+          ? "grantId,kind,userId"
+          : "kind,userId")
   )
     throw new TypeError("invalid OAuth maintenance target");
   const { mode, authority } = await oauthStoreAuthority(env);
   const prefix =
-    target.kind !== "grant-tokens"
-      ? `grant:${target.userId}:`
-      : `token:${target.userId}:${target.grantId}:`;
+    target.kind === "all-grant-keys"
+      ? "grant:"
+      : target.kind !== "grant-tokens"
+        ? `grant:${target.userId}:`
+        : `token:${target.userId}:${target.grantId}:`;
   let state: OAuthPageCursor = {
     v: 1,
     target,
@@ -555,7 +596,7 @@ export async function oauthMaintenancePage(
     const rows = result.results.slice(0, 2);
     return {
       records: rows.map(({ key, value }) => ({ key, value })),
-      ...(target.kind === "user-grant-keys"
+      ...(target.kind === "user-grant-keys" || target.kind === "all-grant-keys"
         ? {
             keys: rows.map((r) => ({
               key: r.key,
@@ -596,7 +637,7 @@ export async function oauthMaintenancePage(
   for (const key of keys) {
     const row = known.get(key);
     if (row && !live(row, nowS())) continue;
-    if (target.kind === "user-grant-keys") {
+    if (target.kind === "user-grant-keys" || target.kind === "all-grant-keys") {
       const metadata = row
         ? toListKey(row).metadata
         : page.keys.find((k) => k.name === key)?.metadata;
@@ -616,7 +657,9 @@ export async function oauthMaintenancePage(
   }
   return {
     records,
-    ...(target.kind === "user-grant-keys" ? { keys: listed } : {}),
+    ...(target.kind === "user-grant-keys" || target.kind === "all-grant-keys"
+      ? { keys: listed }
+      : {}),
     ...(!page.list_complete ? { cursor: next("kv", page.cursor) } : {}),
   };
 }
