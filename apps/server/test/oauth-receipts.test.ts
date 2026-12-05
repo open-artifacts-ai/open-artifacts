@@ -695,6 +695,7 @@ it("executes member token and final stages under a real drained close and return
     "receipt-writers-drained",
   );
   const stages: string[] = [];
+  const physicalStages: { stage: string; statements: number }[] = [];
   for (let n = 0; n < 5; n++) {
     resetOAuthStoreMarkers();
     const budget = maintenanceBudget(f.e.DB, 47);
@@ -710,6 +711,10 @@ it("executes member token and final stages under a real drained close and return
     expect(budget.census.rejected).toBe(0);
     expect(budget.held).toBe(0);
     stages.push(result.value.outcome);
+    physicalStages.push({
+      stage: result.value.outcome,
+      statements: budget.census.statements,
+    });
   }
   expect(stages).toEqual([
     "member",
@@ -761,6 +766,11 @@ it("executes member token and final stages under a real drained close and return
         tokens.every((value) => !entry.value.includes(value)),
     ),
   ).toBe(true);
+  // Nonsecret actual-case evidence, not a parent/invocation bound.
+  console.info("oauth_owned_stage_census", {
+    mint: mintBudget.census.statements,
+    stages: physicalStages,
+  });
 });
 
 it("checkpoints actual replacement token pages before retiring the exact old grant", async () => {
