@@ -717,9 +717,18 @@ async function collectReceiptRow(
       v.clientGeneration !== r.clientGeneration ||
       v.authority !== r.authority ||
       !effect ||
+      effect.v !== 1 ||
+      ![
+        "new-grant-put",
+        "replacement-token-page",
+        "replacement-grant-delete",
+      ].includes(effect.kind) ||
       !canonicalId(effect.grantId) ||
       !Number.isSafeInteger(effect.index) ||
       effect.index < 0 ||
+      (effect.kind === "new-grant-put"
+        ? effect.grantId !== r.operation?.grantId
+        : !r.operation?.revokeGrantIds.includes(effect.grantId)) ||
       child.key !==
         effectKey(r.owner, effect.kind, effect.grantId, effect.index) ||
       (r.phase !== "aborted" && effect.phase !== "definite")
