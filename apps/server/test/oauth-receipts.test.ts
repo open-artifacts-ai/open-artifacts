@@ -934,6 +934,123 @@ it("drains the original SDK lifetime without opening the user or foreign client 
   });
 });
 
+it.each([
+  ["receipt", "missing"],
+  ["receipt", "null"],
+  ["writer", "missing"],
+  ["writer", "null"],
+] as const)(
+  "retains relevant unresolved user tickets for %s phase %s",
+  async (family, phase) => {
+    const f = await consent();
+    let ticket: { key: string; value: string } | null;
+    if (family === "receipt") {
+      await beginAuthorizationReceipt(f.e, f.user, f.approved);
+      ticket = await env.DB.prepare(
+        "select key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;' order by key limit 1",
+      ).first<{ key: string; value: string }>();
+    } else {
+      const issued = await oauthApi(f.e).completeAuthorization({
+        request: f.approved.request,
+        userId: f.user.id,
+        scope: f.approved.request.scope,
+        props: { userId: f.user.id },
+        metadata: {},
+        revokeExistingGrants: false,
+      });
+      const grantId = (
+        new URL(issued.redirectTo).searchParams.get("code") as string
+      ).split(":")[1];
+      const live = prepareOAuthWriterEnv(f.e);
+      await oauthApi(live).revokeGrant(grantId, f.user.id);
+      expect(await finishOAuthWriterRequest(live)).toMatchObject({
+        complete: true,
+      });
+      ticket = await env.DB.prepare(
+        "select key,value from settings where key>='oauth:writer:' and key<'oauth:writer;' order by key limit 1",
+      ).first<{ key: string; value: string }>();
+    }
+    if (!ticket) throw new Error("missing real canonical ticket fixture");
+    const original = JSON.parse(ticket.value);
+    await suspendForUserRetirement(f.e, f.user.id);
+    const admission = await cutoffAdmission(f.e, f.user.id, "status");
+    expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+    const rootKey = `oauth:user-retirement:${admission.owner}`;
+    const rootBefore = await env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(rootKey)
+      .first<string>("value");
+    const root = JSON.parse(rootBefore as string);
+    expect(original.userId).toBe(root.userId);
+    expect(original.userGeneration).toBe(root.generation);
+    const unresolved = { ...original };
+    if (phase === "missing") delete unresolved.phase;
+    else unresolved.phase = null;
+    const unresolvedValue = JSON.stringify(unresolved);
+    await env.DB.prepare("update settings set value=? where key=? and value=?")
+      .bind(unresolvedValue, ticket.key, ticket.value)
+      .run();
+    // Independently exercise both scope conjuncts. These malformed-format
+    // fixtures belong to another user or an older generation and must remain
+    // untouched; a phase-IS-NULL OR outside the scope would select them too.
+    const outOfScope: { key: string; value: string }[] = [];
+    for (const dimension of ["user", "generation"] as const) {
+      const owner = family === "writer" ? `w_${newId()}` : newId();
+      const value = JSON.stringify({
+        ...unresolved,
+        owner,
+        userId: dimension === "user" ? newId() : root.userId,
+        userGeneration: dimension === "generation" ? newId() : root.generation,
+      });
+      const key =
+        family === "writer"
+          ? `oauth:writer:${owner}`
+          : `oauth:receipt:${owner}`;
+      await env.DB.prepare("insert into settings(key,value) values (?,?)")
+        .bind(key, value)
+        .run();
+      outOfScope.push({ key, value });
+    }
+    expect((await userDrain(f.e)).outcome).toBe("pending-unresolved-ticket");
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value"),
+    ).toBe(rootBefore);
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind(ticket.key)
+        .first<string>("value"),
+    ).toBe(unresolvedValue);
+    // Restore only this format fixture, then use canonical terminal handling.
+    // Actual receipt abort and actual SDK committed states must stay excluded;
+    // foreign-user / old-generation missing/null rows cannot block this owner.
+    await env.DB.prepare("update settings set value=? where key=? and value=?")
+      .bind(ticket.value, ticket.key, unresolvedValue)
+      .run();
+    if (family === "receipt")
+      expect(await cancelAdmittedAuthorizationReceipt(f.e)).toMatchObject({
+        examined: true,
+        cancelled: true,
+      });
+    expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+    for (const row of outOfScope)
+      expect(
+        await env.DB.prepare("select value from settings where key=?")
+          .bind(row.key)
+          .first<string>("value"),
+      ).toBe(row.value);
+    expect(
+      JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(rootKey)
+          .first<string>("value")) as string,
+      ).parentHandoff,
+    ).toEqual({ state: "pending" });
+  },
+);
+
 it("keeps captured no-producer authority local to known user generation and never reports cleanup complete", async () => {
   const f = await consent();
   await suspendForUserRetirement(f.e, f.user.id);
