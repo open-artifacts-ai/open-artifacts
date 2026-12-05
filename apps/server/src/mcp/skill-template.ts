@@ -193,9 +193,9 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, refetch ${T("origin")}/skill.md.
+Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Hosts pages, docs and code with versions, sharing and live data. Content publishes add a version at the same URL; settings-only updates in place.
+${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, sharing and live data. Content publishes version at the same URL; settings update in place.
 
 ## Connect
 
@@ -255,7 +255,7 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 
 ## What to tell the user
 
-- Keep chat terse even in direct replies (no em dashes); publish and link an Open Artifacts page for length or detail. Otherwise: one line of at most 140 characters.
+- Keep chat terse even in direct replies (no em dashes); publish and link an Open Artifacts page for detail. Else: one line of at most 140 characters.
 - Every pull request, issue or choice you put to the human carries its full link, or where it lives when it has none, and one plain sentence saying what it is. Never a bare number.
 ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply. Name the source of a relayed recommendation.
 - After publish: URL, version, access; offer share_artifact/set_visibility.
