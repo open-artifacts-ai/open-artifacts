@@ -1938,7 +1938,15 @@ export async function retainAuthorizationHandoff(
   receipt: AuthorizationReceipt,
 ) {
   const r = owned(receipt);
-  if (r.record.phase !== "provider" || !maintenanceCensus())
+  if (
+    (r.record.phase !== "provider" &&
+      !(
+        r.record.phase === "writing" &&
+        r.record.operation?.stage === "issued" &&
+        r.liveResponse
+      )) ||
+    !maintenanceCensus()
+  )
     throw unavailable();
   const hold = reserveMaintenanceUnit(47);
   if (!hold) throw unavailable();

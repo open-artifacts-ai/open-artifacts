@@ -685,6 +685,10 @@ it("executes member token and final stages under a real drained close and return
     "issued",
   );
   await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    retainAuthorizationHandoff(receipt),
+  );
+  expect(JSON.parse((await getRoot()) as string).phase).toBe("unknown");
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
     beginPreparedAuthorizationClose(receipt),
   );
   const fenced = await withMaintenanceBudget(
