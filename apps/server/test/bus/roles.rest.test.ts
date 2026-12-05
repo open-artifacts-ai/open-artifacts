@@ -276,12 +276,12 @@ describe("roles REST (#1296)", () => {
       }),
     ).toMatchObject({ ok: true });
     // Free vacates, never deletes: the role stays, vacant, with its last holder.
-    expect(
-      (await hub.listRoles()).find((r) => r.id === role.id),
-    ).toMatchObject({
-      vacant: true,
-      lastHolderName: roleName,
-    });
+    expect((await hub.listRoles()).find((r) => r.id === role.id)).toMatchObject(
+      {
+        vacant: true,
+        lastHolderName: roleName,
+      },
+    );
     const answer: BusNotice = {
       kind: "ask_answered",
       id: newId(),

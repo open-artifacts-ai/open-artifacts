@@ -389,7 +389,9 @@ describe("an @-mention of a role (#3132)", () => {
 
     // No role was made for the chosen session name; the explicit role is not auto.
     const snapBefore = await hub.snapshot({ away: true, roles: true });
-    expect(snapBefore.roles?.find((r) => r.name === sessionName)).toBeUndefined();
+    expect(
+      snapBefore.roles?.find((r) => r.name === sessionName),
+    ).toBeUndefined();
     expect(
       snapBefore.roles?.find((r) => r.name === explicitRole)?.autoName,
     ).toBeUndefined();

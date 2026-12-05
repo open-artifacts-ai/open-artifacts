@@ -1391,14 +1391,10 @@ describe("role proposals: a signed-in browser is enough, no fresh login (#3933)"
       expect(await g.text(), provider).toContain('name="csrf"');
     }
     const csrf = await forgedCsrf(who.userId, p.secret);
-    const r = await post(
-      p.secret,
-      { cookie: who.cookie },
-      [
-        ["csrf", csrf],
-        ["decision", "confirm"],
-      ],
-    );
+    const r = await post(p.secret, { cookie: who.cookie }, [
+      ["csrf", csrf],
+      ["decision", "confirm"],
+    ]);
     expect(r.status).toBe(200);
     expect(await roles(who.userId)).toHaveLength(1);
     d.close();

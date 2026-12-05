@@ -874,17 +874,13 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   }
   // #3933: who last held a role before it became vacant, and when, so a
   // vacant role shows "last held by X" and mentions/asks to it are kept for
-  // its next holder. Add-only: existing roles backfill from their holder.
+  // its next holder. Add-only; putRole fills these on a later vacate, and a
+  // role that is still held keeps them null.
   for (const col of ["last_holder_id", "last_holder_name"] as const)
     if (!roleCols.has(col))
       sql.exec(`alter table roles add column ${col} text`);
   if (!roleCols.has("freed_at"))
     sql.exec("alter table roles add column freed_at integer");
-  sql.exec(
-    `update roles set last_holder_id = agent_id, last_holder_name = (
-       select a.name from agents a where a.id = roles.agent_id)
-     where last_holder_id is null and agent_id is not null`,
-  );
   sql.exec(
     "create index if not exists roles_agent on roles(org_id, agent_id) where agent_id is not null",
   );

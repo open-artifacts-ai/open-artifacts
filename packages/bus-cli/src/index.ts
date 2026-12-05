@@ -178,6 +178,7 @@ export function parse(argv: string[]): Command {
     options: {
       instance: { type: "string" },
       name: { type: "string" },
+      role: { type: "string" },
       app: { type: "string" },
       dir: { type: "string" },
       message: { type: "string" },
@@ -362,6 +363,7 @@ export function parse(argv: string[]): Command {
 type Values = {
   instance?: string;
   name?: string;
+  role?: string;
   app?: string;
   dir?: string;
   message?: string;
@@ -503,8 +505,9 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "start":
       return {
         cmd,
-        // #3933: --name is the session name; --role names the role the session
-        // will hold (proposed for a one-tap browser confirm once linked).
+        // #3933: --name is the session name. --role is accepted today only
+        // as an alias for it (the session starts under that name); proposing
+        // the role and the browser-confirm handover is a follow-up.
         ...(values.name !== undefined
           ? { name: values.name }
           : values.role !== undefined

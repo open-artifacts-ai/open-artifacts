@@ -7,11 +7,7 @@
 // same agent_ref) is silent. Real hub, real daemon sockets; time is
 // BusHub.setTestClock, waits are signals.
 import { runInDurableObject } from "cloudflare:test";
-import {
-  BUS_CAPS,
-  type ClientFrame,
-  type ServerFrame,
-} from "@oa/bus-protocol";
+import { BUS_CAPS, type ClientFrame, type ServerFrame } from "@oa/bus-protocol";
 import { type BusNotice, NOTICE_SENDER, newId } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { BusHub } from "../../src/bus/hub.js";

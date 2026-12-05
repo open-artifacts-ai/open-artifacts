@@ -1,11 +1,11 @@
 import { BUS_ROUTES } from "@oa/bus-protocol";
-import { AUTH, type Member } from "@oa/shared";
+import { AUTH, type Member, SIGN_IN_PAGE } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
 import { interactiveSession } from "../auth/authz.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { appOrigin } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, BREAK_GLASS_MS } from "../http/middleware.js";
 import {
   checkFormCsrf,
   formCsrf,
@@ -29,6 +29,7 @@ import {
   renderDoneCard,
   renderRoleConfirm,
   renderRoleDone,
+  renderRoleReauth,
   renderSignInCard,
   renderSignInHop,
 } from "./approve-page.js";
@@ -225,18 +226,60 @@ const failed = () =>
 export type Who = { user: Member } | { response: Response };
 
 /**
+ * How recent the forced sign-in must be to load or post the form: the
+ * break-glass window (10 minutes).
+ */
+export const ROLE_CONFIRM_FRESH_MS = BREAK_GLASS_MS;
+
+/**
+ * Whether this cookie session is a forced sign-in recent enough (see
+ * ROLE_CONFIRM_FRESH_MS). One marker for every provider, the session's
+ * re-auth time (`a`, set only by a forced flow): Google's auth_time after
+ * max_age=0, an Access sign-in asked for with prompt=login (?reauth=1), or
+ * an email code sign-in (every code is new and typed by the person). A
+ * plain sign-in, such as silent Access or Google SSO, has none, so a fresh
+ * iat alone never passes.
+ */
+function freshSignIn(c: Context<AppEnv>, now: number): boolean {
+  const recent = (t: number | null) =>
+    t !== null && t >= now - ROLE_CONFIRM_FRESH_MS && t <= now + 60_000;
+  return (
+    recent(c.var.sessionIat ?? null) && recent(c.var.sessionAuthAt ?? null)
+  );
+}
+
+/**
+ * The forced sign-in that brings the member back to this link: Google with
+ * max_age=0 (?reauth=1), Access with prompt=login and max_age=0, an email
+ * code through the sign-in page (every code sign-in is a new code).
+ */
+function reauthUrl(c: Context<AppEnv>, path: string): string {
+  const next = encodeURIComponent(path);
+  if (c.var.authMethod === "google")
+    return `${AUTH.loginGoogle}?reauth=1&next=${next}`;
+  if (c.var.authMethod === "access")
+    return `${AUTH.login}?via=access&reauth=1&next=${next}`;
+  return `${SIGN_IN_PAGE}?next=${next}`;
+}
+
+/**
  * The caller, or the page that refuses them: bus off, embed, any
  * Authorization header (a PAT, an OAuth grant, a machine token), signed out
  * (GET: to sign-in and back; POST: 401), not allowed to connect agents, or
  * not an interactive sign-in. `path` is the confirm page's own path, with no secret (where
  * sign-in returns to) and `what` names the change in the refusal copy; link
- * confirmations (bus/link-confirm.ts) use the same checks.
+ * confirmations (bus/link-confirm.ts) and reach confirmations
+ * (bus/reach-confirm.ts) use the same checks. `opts.requireFresh` (default
+ * `true`) also demands a sign-in under ROLE_CONFIRM_FRESH_MS old; role
+ * confirmations (#3933) pass `{ requireFresh: false }`, link and reach
+ * confirmations keep the fresh sign-in.
  */
 export function confirmCaller(
   c: Context<AppEnv>,
   path: string,
   post: boolean,
   what = "a role change",
+  opts: { requireFresh?: boolean } = {},
 ): Who {
   if (!busOn(c.env)) return { response: busOff() };
   if (isEmbedRequest(c.req.raw)) return { response: busOff() };
@@ -292,17 +335,49 @@ export function confirmCaller(
         403,
       ),
     };
-  // #3933: a signed-in browser session is enough to confirm; no fresh
-  // sign-in. Authentication (sessionUser), authorization (canConnect, an
-  // interactive session), CSRF/Origin and the proposal's TTL/single-use
-  // checks all still hold; only the recent-auth window is gone.
+  // Fresh: the form is minted (GET) and decided (POST) only within 10
+  // minutes of a real sign-in, so a cookie lifted from the browser can't
+  // confirm long after. Role confirmations (#3933) skip this window; link
+  // and reach confirmations keep it.
+  if (opts.requireFresh !== false && !freshSignIn(c, Date.now())) {
+    if (post)
+      return {
+        response: cardResponse(
+          renderSignInCard({
+            title: "Log in again",
+            message: `To confirm ${what}, log in again first. Your last login is more than 10 minutes old.`,
+            href: reauthUrl(c, path),
+            label: "Log in again",
+          }),
+          403,
+          true,
+        ),
+      };
+    const nonce = newNonce();
+    return {
+      response: pageResponse(
+        renderRoleReauth({
+          instanceHost: c.env.APP_HOST,
+          userEmail: user.email,
+          reauthUrl: reauthUrl(c, path),
+          what,
+          stash: { base: path, nonce },
+        }),
+        403,
+        undefined,
+        nonce,
+      ),
+    };
+  }
   return { user };
 }
 
 /** The routes, literal for the red-line scan (tests/redline); ROLE_CONFIRM_PATH, its details and its decision. */
 export function mountRoleConfirm(app: AppType): void {
   app.get("/bus/roles/confirm", async (c) => {
-    const who = confirmCaller(c, ROLE_CONFIRM_PATH, false);
+    const who = confirmCaller(c, ROLE_CONFIRM_PATH, false, "a role change", {
+      requireFresh: false,
+    });
     if ("response" in who) return who.response;
     const nonce = newNonce();
     return pageResponse(
@@ -335,7 +410,9 @@ export function mountRoleConfirm(app: AppType): void {
   app.post("/bus/roles/confirm/view", async (c) => {
     if (busOn(c.env) && c.req.header("sec-fetch-site") === "cross-site")
       return messagePage("Not allowed", "Cross-site request.", 403);
-    const who = confirmCaller(c, ROLE_CONFIRM_PATH, true);
+    const who = confirmCaller(c, ROLE_CONFIRM_PATH, true, "a role change", {
+      requireFresh: false,
+    });
     if ("response" in who) return who.response;
     const body = await readConfirmBody(c);
     if (body === null) return messagePage("Not saved", "Invalid request.", 400);
@@ -399,7 +476,9 @@ export function mountRoleConfirm(app: AppType): void {
     // signed form token and the SameSite=Lax cookie carry CSRF.
     if (busOn(c.env) && c.req.header("sec-fetch-site") === "cross-site")
       return messagePage("Not allowed", "Cross-site request.", 403);
-    const who = confirmCaller(c, ROLE_CONFIRM_PATH, true);
+    const who = confirmCaller(c, ROLE_CONFIRM_PATH, true, "a role change", {
+      requireFresh: false,
+    });
     if ("response" in who) return who.response;
     // #1299: confirming (or rejecting) new configuration is refused under a
     // plan cap; the GET pages and the view stay readable.

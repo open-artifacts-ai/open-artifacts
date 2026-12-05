@@ -491,7 +491,7 @@ describe("reach proposals (#1346)", () => {
     o.d.close();
   });
 
-  it("a signed-in browser is enough (no fresh login); a missing, foreign or other-link form token and a cross-site post can't confirm", async () => {
+  it("a stale session, a missing, foreign or other-link form token and a cross-site post can't confirm", async () => {
     const b = await withBus();
     const { agent } = await holder(b);
     const p = await proposed(
@@ -503,14 +503,22 @@ describe("reach proposals (#1346)", () => {
     const old = Date.now() - 11 * 60_000;
     const stale = await sessionAt(b.userId, old, old);
     const g = await get(p.secret, { cookie: stale });
-    expect(g.status).toBe(200);
-    expect(await g.text()).toContain('name="csrf"');
+    expect(g.status).toBe(403);
+    expect(await g.text()).toContain("Log in again");
     const csrf = await formCsrf(
       env,
       REACH_CONFIRM_SCOPE,
       b.userId,
       await sha256Hex(p.secret),
     );
+    expect(
+      (
+        await post(p.secret, { cookie: stale }, [
+          ["csrf", csrf],
+          ["decision", "confirm"],
+        ])
+      ).status,
+    ).toBe(403);
     expect(
       (await post(p.secret, { cookie: b.cookie }, [["decision", "confirm"]]))
         .status,

@@ -1809,6 +1809,16 @@ export function restoreClearedRole(
     ) !== null
   )
     return null;
+  // The same BUS_ROLE_MAX cap as checkRole: a restore is a new role row, so
+  // a full hub refuses it.
+  if (
+    (one<{ n: number }>(
+      sql,
+      "select count(*) as n from roles where org_id = ?",
+      orgId,
+    )?.n ?? 0) >= BUS_ROLE_MAX
+  )
+    return null;
   let holder = row.holderId;
   if (holder !== null) {
     const still = one(
