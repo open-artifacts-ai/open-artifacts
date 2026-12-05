@@ -7510,6 +7510,14 @@ type UserGrantRetirementRoot = {
   cutoffDigest: string;
   phase: "closing" | "drained" | "cleanup-complete" | "terminal";
   terminal?: { v: 1; proof: string };
+  verification?: {
+    v: 1;
+    phase: "effects" | "members" | "complete";
+    after: string | null;
+    effects: number;
+    members: number;
+    proof: string;
+  };
   collection?: {
     v: 1;
     remaining: number;
@@ -7856,7 +7864,10 @@ async function parseUserGrantRetirement(
 ): Promise<UserGrantRetirementRoot> {
   const r = JSON.parse(row.value) as UserGrantRetirementRoot;
   const keys = Object.keys(r)
-    .filter((k) => !["terminal", "collection", "reopened"].includes(k))
+    .filter(
+      (k) =>
+        !["terminal", "verification", "collection", "reopened"].includes(k),
+    )
     .sort()
     .join(",");
   if (
@@ -7964,6 +7975,36 @@ async function parseUserGrantRetirement(
     Object.hasOwn(r, "collection") ||
     Object.hasOwn(r, "reopened")
   )
+    throw unavailable();
+  if (Object.hasOwn(r, "verification")) {
+    const q = r.verification;
+    if (
+      !q ||
+      !r.cleanup ||
+      !["cleanup-complete", "terminal"].includes(r.phase) ||
+      Object.keys(q).sort().join(",") !==
+        "after,effects,members,phase,proof,v" ||
+      q.v !== 1 ||
+      !["effects", "members", "complete"].includes(q.phase) ||
+      ![q.effects, q.members].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+      q.effects > r.cleanup.effects ||
+      q.members > r.cleanup.count ||
+      !/^[a-f0-9]{64}$/.test(q.proof) ||
+      (q.after !== null &&
+        (typeof q.after !== "string" ||
+          !q.after.startsWith(
+            q.phase === "effects"
+              ? `oauth:effect:${r.owner}:`
+              : userRetireMemberPrefix(r.owner),
+          ))) ||
+      (q.phase === "effects" && q.members !== 0) ||
+      (q.phase !== "effects" && q.effects !== r.cleanup.effects) ||
+      (q.phase === "complete" &&
+        (q.members !== r.cleanup.count || q.after !== null))
+    )
+      throw unavailable();
+  }
+  if (r.phase === "terminal" && r.verification?.phase !== "complete")
     throw unavailable();
   if (Object.hasOwn(r, "collection")) {
     const c = r.collection;
@@ -9509,12 +9550,11 @@ type UserTerminalMetadata = {
   producerRef: string | null;
   clientControl: string | null;
   effect: string | null;
+  effectMember: string | null;
   member: string | null;
-  effects: number;
-  members: number;
-  badEffects: number;
-  badMembers: number;
-  incompleteMembers: number;
+  memberGrant: string | null;
+  memberToken: string | null;
+  extraGrant: number;
   foreignRefs: number;
   foreignProofs: number;
   unknownManifest: number;
@@ -9544,6 +9584,14 @@ function userTerminalKeys(r: UserGrantRetirementRoot) {
           ? sdkWriterKey(incoming.owner)
           : `oauth:receipt:${incoming.owner}`,
     producerRef: userRetirementReference(r)?.key ?? null,
+    effectAfter:
+      r.phase === "cleanup-complete" && r.verification?.phase === "effects"
+        ? (r.verification.after ?? "")
+        : "",
+    memberAfter:
+      r.phase === "cleanup-complete" && r.verification?.phase === "members"
+        ? (r.verification.after ?? "")
+        : "",
     mp,
     mpEnd: `oauth:user-retire-manifest:${r.owner};`,
     members,
@@ -9556,13 +9604,17 @@ function userTerminalKeys(r: UserGrantRetirementRoot) {
     proofsEnd: `oauth:user-retire-proof:${r.owner};`,
   };
 }
-/** Fixed indexed summary, never exports SQL or caller-defined selectors. */
+/** Fixed next-record/PK reads only. Even terminal verification has no full count/JSON aggregate. */
 async function readUserTerminalMetadata(
   e: OAuthEnv,
   r: UserGrantRetirementRoot,
 ) {
   const k = userTerminalKeys(r);
-  const out = await e.DB.prepare(`with input as(select json(?) f) select
+  const out = await e.DB.prepare(`with input as(select json(?) f),
+    nextEffect as(select key,value from settings,input where key>=json_extract(f,'$.effects') and key<json_extract(f,'$.effectsEnd') and key>json_extract(f,'$.effectAfter') order by key limit 1),
+    nextMember as(select key,value from settings,input where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd') and key>json_extract(f,'$.memberAfter') order by key limit 1),
+    grantProof as(select s.key,s.value from settings s,nextMember m,input where json_valid(m.value) and s.key>=json_extract(f,'$.effects')||'replacement-grant-delete:'||json_extract(m.value,'$.grantId')||':' and s.key<json_extract(f,'$.effects')||'replacement-grant-delete:'||json_extract(m.value,'$.grantId')||';' order by s.key limit 2)
+    select
     (select value from settings where key=json_extract(f,'$.control')) control,
     (select value from settings where key=json_extract(f,'$.header')) header,
     (select value from settings where key=json_extract(f,'$.seal')) seal,
@@ -9570,30 +9622,12 @@ async function readUserTerminalMetadata(
     (select value from settings where key=json_extract(f,'$.producer')) producer,
     (select value from settings where key=json_extract(f,'$.producerRef')) producerRef,
     (select c.value from settings p join settings c on c.key='oauth:control:client:'||case when json_valid(p.value) then json_extract(p.value,'$.clientId') end where p.key=json_extract(f,'$.producer')) clientControl,
-    (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.effects') and key<json_extract(f,'$.effectsEnd') order by key limit 1) effect,
-    (select json_object('key',key,'value',value) from settings where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd') order by key limit 1) member,
-    (select count(*) from settings where key>=json_extract(f,'$.effects') and key<json_extract(f,'$.effectsEnd')) effects,
-    (select count(*) from settings where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd')) members,
-    exists(select 1 from settings s where s.key>=json_extract(f,'$.members') and s.key<json_extract(f,'$.membersEnd') and case when json_valid(s.value) then not coalesce(
-      json_extract(s.value,'$.v')=1 and json_extract(s.value,'$.owner')=json_extract(f,'$.owner') and json_extract(s.value,'$.userId')=json_extract(f,'$.userId') and json_extract(s.value,'$.generation')=json_extract(f,'$.generation') and json_extract(s.value,'$.authority')=json_extract(f,'$.authority')
-      and json_type(s.value,'$.clientId')='text' and length(json_extract(s.value,'$.clientId'))>0 and json_type(s.value,'$.grantId')='text' and s.key=json_extract(f,'$.members')||json_extract(s.value,'$.grantId')
-      and json_remove(s.value,'$.v','$.owner','$.userId','$.generation','$.authority','$.grantId','$.clientId')='{}',0) else 1 end) badMembers,
-    exists(select 1 from settings s where s.key>=json_extract(f,'$.effects') and s.key<json_extract(f,'$.effectsEnd') and case when json_valid(s.value) then not coalesce(
-      json_extract(s.value,'$.v')=1 and json_extract(s.value,'$.family')='user-retirement' and json_extract(s.value,'$.owner')=json_extract(f,'$.owner') and json_extract(s.value,'$.userId')=json_extract(f,'$.userId') and json_extract(s.value,'$.generation')=json_extract(f,'$.generation') and json_extract(s.value,'$.authority')=json_extract(f,'$.authority') and json_extract(s.value,'$.cutoffDigest')=json_extract(f,'$.cutoffDigest')
-      and json_extract(s.value,'$.phase')='definite' and json_type(s.value,'$.attempt')='text' and length(json_extract(s.value,'$.attempt'))>0
-      and json_extract(s.value,'$.kind') in ('replacement-token-page','replacement-grant-delete') and json_type(s.value,'$.index')='integer' and json_extract(s.value,'$.index')>=0 and json_extract(s.value,'$.index')<=9007199254740991
-      and s.key=json_extract(f,'$.effects')||json_extract(s.value,'$.kind')||':'||json_extract(s.value,'$.grantId')||':'||printf('%016d',json_extract(s.value,'$.index'))
-      and json_type(s.value,'$.tokenIds')='array' and json_array_length(s.value,'$.tokenIds')<=2
-      and json_type(s.value,'$.cursor') in ('null','text') and json_type(s.value,'$.nextCursor') in ('null','text')
-      and (json_extract(s.value,'$.kind')<>'replacement-grant-delete' or (json_array_length(s.value,'$.tokenIds')=0 and json_type(s.value,'$.cursor')='null' and json_type(s.value,'$.nextCursor')='null'))
-      and json_extract(s.value,'$.outcome.v')=1 and json_extract(s.value,'$.outcome.owner')=json_extract(f,'$.owner') and json_extract(s.value,'$.outcome.effectId')=s.key and json_extract(s.value,'$.outcome.method')='settled'
-      and (json_extract(s.value,'$.outcome.authoritative')='applied' or (json_extract(s.value,'$.kind')='replacement-token-page' and json_array_length(s.value,'$.tokenIds')=0 and json_extract(s.value,'$.outcome.authoritative')='not-required'))
-      and json_remove(s.value,'$.v','$.family','$.owner','$.userId','$.generation','$.authority','$.cutoffDigest','$.attempt','$.kind','$.grantId','$.index','$.tokenIds','$.cursor','$.nextCursor','$.phase','$.outcome')='{}'
-      and json_remove(json_extract(s.value,'$.outcome'),'$.v','$.owner','$.effectId','$.method','$.authoritative')='{}'
-      and exists(select 1 from settings m where m.key=json_extract(f,'$.members')||json_extract(s.value,'$.grantId')),0) else 1 end) badEffects,
-    exists(select 1 from settings m where m.key>=json_extract(f,'$.members') and m.key<json_extract(f,'$.membersEnd') and case when json_valid(m.value) then not (
-      exists(select 1 from settings t where t.key=json_extract(f,'$.effects')||'replacement-token-page:'||json_extract(m.value,'$.grantId')||':0000000000000000')
-      and (select count(*) from settings t where t.key>=json_extract(f,'$.effects') and t.key<json_extract(f,'$.effectsEnd') and case when json_valid(t.value) then json_extract(t.value,'$.kind')='replacement-grant-delete' and json_extract(t.value,'$.grantId')=json_extract(m.value,'$.grantId') else 0 end)=1) else 1 end) incompleteMembers,
+    (select json_object('key',key,'value',value) from nextEffect) effect,
+    (select s.value from settings s,nextEffect t where s.key=json_extract(f,'$.members')||case when json_valid(t.value) then json_extract(t.value,'$.grantId') end) effectMember,
+    (select json_object('key',key,'value',value) from nextMember) member,
+    (select json_object('key',key,'value',value) from grantProof order by key limit 1) memberGrant,
+    (select json_object('key',s.key,'value',s.value) from settings s,nextMember m where s.key=json_extract(f,'$.effects')||'replacement-token-page:'||case when json_valid(m.value) then json_extract(m.value,'$.grantId') end||':0000000000000000') memberToken,
+    exists(select 1 from grantProof limit 1 offset 1) extraGrant,
     exists(select 1 from settings where key>=json_extract(f,'$.refs') and key<json_extract(f,'$.refsEnd') and not(key=json_extract(f,'$.reference') and value=json_extract(f,'$.referenceValue'))) foreignRefs,
     exists(select 1 from settings where key>=json_extract(f,'$.proofs') and key<json_extract(f,'$.proofsEnd') and key<>json_extract(f,'$.seal')) foreignProofs,
     (exists(select 1 from settings where key>=json_extract(f,'$.mp') and key<json_extract(f,'$.header')) or exists(select 1 from settings where key>json_extract(f,'$.header') and key<json_extract(f,'$.members')) or exists(select 1 from settings where key>=json_extract(f,'$.membersEnd') and key<json_extract(f,'$.mpEnd'))) unknownManifest
@@ -9623,7 +9657,7 @@ function userTerminalGuard(
     and not exists(select 1 from settings where key>=? and key<?)
     and not exists(select 1 from settings where key>? and key<?)
     and not exists(select 1 from settings where key>=? and key<?)
-    and (select count(*) from settings where key>=? and key<?)=? and (select count(*) from settings where key>=? and key<?)=?`,
+`,
     args: [
       row.key,
       row.value,
@@ -9641,12 +9675,6 @@ function userTerminalGuard(
       k.members,
       k.membersEnd,
       k.mpEnd,
-      k.effects,
-      k.effectsEnd,
-      m.effects,
-      k.members,
-      k.membersEnd,
-      m.members,
     ],
   };
 }
@@ -9679,12 +9707,7 @@ async function completeUserSnapshot(
     m.reference !== userRetireManifestRef(r.owner).value ||
     m.foreignRefs ||
     m.foreignProofs ||
-    m.unknownManifest ||
-    m.badEffects ||
-    m.badMembers ||
-    m.incompleteMembers ||
-    m.effects !== r.cleanup.effects ||
-    m.members !== r.cleanup.count
+    m.unknownManifest
   )
     throw unavailable();
   const h = parseUserRetireHeader(m.header, r);
@@ -9702,6 +9725,165 @@ async function completeUserSnapshot(
     m.seal !== userRetireSeal(h).value
   )
     throw unavailable();
+}
+function positiveUserMember(r: UserGrantRetirementRoot, row: ReceiptRow) {
+  const x = JSON.parse(row.value) as UserRetireMember;
+  if (
+    Object.keys(x).sort().join(",") !==
+      "authority,clientId,generation,grantId,owner,userId,v" ||
+    x.v !== 1 ||
+    x.owner !== r.owner ||
+    x.userId !== r.userId ||
+    x.generation !== r.generation ||
+    x.authority !== r.authority ||
+    !canonicalId(x.grantId) ||
+    row.key !== userRetireMemberPrefix(r.owner) + x.grantId ||
+    typeof x.clientId !== "string" ||
+    !x.clientId
+  )
+    throw unavailable();
+  return x;
+}
+function positiveUserEffect(r: UserGrantRetirementRoot, row: ReceiptRow) {
+  const x = JSON.parse(row.value) as UserRetireEffect,
+    o = x.outcome;
+  if (
+    Object.keys(x).sort().join(",") !==
+      "attempt,authority,cursor,cutoffDigest,family,generation,grantId,index,kind,nextCursor,outcome,owner,phase,tokenIds,userId,v" ||
+    x.v !== 1 ||
+    x.family !== "user-retirement" ||
+    x.owner !== r.owner ||
+    x.userId !== r.userId ||
+    x.generation !== r.generation ||
+    x.authority !== r.authority ||
+    x.cutoffDigest !== r.cutoffDigest ||
+    x.phase !== "definite" ||
+    !canonicalId(x.grantId) ||
+    !canonicalId(x.attempt) ||
+    !["replacement-token-page", "replacement-grant-delete"].includes(x.kind) ||
+    !Number.isSafeInteger(x.index) ||
+    x.index < 0 ||
+    row.key !== effectKey(r.owner, x.kind, x.grantId, x.index) ||
+    !Array.isArray(x.tokenIds) ||
+    x.tokenIds.length > 2 ||
+    !x.tokenIds.every(canonicalId) ||
+    new Set(x.tokenIds).size !== x.tokenIds.length ||
+    (x.cursor !== null && typeof x.cursor !== "string") ||
+    (x.nextCursor !== null && typeof x.nextCursor !== "string") ||
+    (x.kind === "replacement-grant-delete" &&
+      (x.tokenIds.length !== 0 ||
+        x.cursor !== null ||
+        x.nextCursor !== null)) ||
+    !o ||
+    Object.keys(o).sort().join(",") !==
+      "authoritative,effectId,method,owner,v" ||
+    o.v !== 1 ||
+    o.owner !== r.owner ||
+    o.effectId !== row.key ||
+    o.method !== "settled" ||
+    !(
+      o.authoritative === "applied" ||
+      (x.kind === "replacement-token-page" &&
+        x.tokenIds.length === 0 &&
+        o.authoritative === "not-required")
+    )
+  )
+    throw unavailable();
+  return x;
+}
+async function advanceUserTerminalVerification(
+  r: UserGrantRetirementRoot,
+  m: UserTerminalMetadata,
+) {
+  if (!r.cleanup) throw unavailable();
+  const old = r.verification;
+  if (!old)
+    return {
+      v: 1 as const,
+      phase: "effects" as const,
+      after: null,
+      effects: 0,
+      members: 0,
+      proof: await digestText(
+        JSON.stringify([
+          "oa.user-verified.v1",
+          r,
+          m.header,
+          m.seal,
+          m.reference,
+        ]),
+      ),
+    };
+  if (old.phase === "effects") {
+    if (m.effect !== null) {
+      const child = JSON.parse(m.effect) as ReceiptRow,
+        x = positiveUserEffect(r, child);
+      if (
+        old.effects >= r.cleanup.effects ||
+        m.effectMember === null ||
+        child.key <= (old.after ?? "")
+      )
+        throw unavailable();
+      positiveUserMember(r, {
+        key: userRetireMemberPrefix(r.owner) + x.grantId,
+        value: m.effectMember,
+      });
+      return {
+        ...old,
+        after: child.key,
+        effects: old.effects + 1,
+        proof: await digestText(
+          JSON.stringify([old.proof, child.key, child.value, m.effectMember]),
+        ),
+      };
+    }
+    if (old.effects !== r.cleanup.effects) throw unavailable();
+    return { ...old, phase: "members" as const, after: null };
+  }
+  if (old.phase === "members") {
+    if (m.member !== null) {
+      const child = JSON.parse(m.member) as ReceiptRow,
+        x = positiveUserMember(r, child);
+      if (
+        old.members >= r.cleanup.count ||
+        m.memberGrant === null ||
+        m.memberToken === null ||
+        m.extraGrant ||
+        child.key <= (old.after ?? "")
+      )
+        throw unavailable();
+      const grant = JSON.parse(m.memberGrant) as ReceiptRow,
+        token = JSON.parse(m.memberToken) as ReceiptRow,
+        g = positiveUserEffect(r, grant),
+        t = positiveUserEffect(r, token);
+      if (
+        g.kind !== "replacement-grant-delete" ||
+        t.kind !== "replacement-token-page" ||
+        t.index !== 0 ||
+        t.cursor !== null ||
+        g.grantId !== x.grantId ||
+        t.grantId !== x.grantId
+      )
+        throw unavailable();
+      return {
+        ...old,
+        after: child.key,
+        members: old.members + 1,
+        proof: await digestText(
+          JSON.stringify([
+            old.proof,
+            child.key,
+            child.value,
+            grant.value,
+            token.value,
+          ]),
+        ),
+      };
+    }
+    if (old.members !== r.cleanup.count) throw unavailable();
+    return { ...old, phase: "complete" as const, after: null };
+  }
+  return old;
 }
 /** Retained original producer, never a new invocation's tracker or KV absence. */
 async function userTerminalProducer(
@@ -9863,34 +10045,51 @@ async function runUserRetirementTerminalFrame(
             r.phase === "cleanup-complete" &&
             r.parentHandoff.state === "pending"
           ) {
-            const next: UserGrantRetirementRoot = {
-              ...r,
-              phase: "terminal",
-              terminal: {
-                v: 1,
-                proof: await digestText(
-                  JSON.stringify([
-                    "oa.user-terminal.v1",
-                    row.value,
-                    m.header,
-                    m.seal,
-                    m.reference,
-                  ]),
+            if (r.verification?.phase !== "complete") {
+              const verification = await advanceUserTerminalVerification(r, m);
+              writes = [
+                e.DB.prepare(
+                  `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
+                ).bind(
+                  JSON.stringify({ ...r, verification }),
+                  row.key,
+                  row.value,
+                  ...guard.args,
+                  ...producer.args,
                 ),
-              },
-            };
-            writes = [
-              e.DB.prepare(
-                `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
-              ).bind(
-                JSON.stringify(next),
-                row.key,
-                row.value,
-                ...guard.args,
-                ...producer.args,
-              ),
-            ];
-            report.outcome = "terminal-checkpointed";
+              ];
+              report.outcome = "terminal-verifying";
+            } else {
+              const next: UserGrantRetirementRoot = {
+                ...r,
+                phase: "terminal",
+                terminal: {
+                  v: 1,
+                  proof: await digestText(
+                    JSON.stringify([
+                      "oa.user-terminal.v1",
+                      row.value,
+                      m.header,
+                      m.seal,
+                      m.reference,
+                      r.verification.proof,
+                    ]),
+                  ),
+                },
+              };
+              writes = [
+                e.DB.prepare(
+                  `update settings set value=? where key=? and value=? and ${guard.sql} and ${producer.sql}`,
+                ).bind(
+                  JSON.stringify(next),
+                  row.key,
+                  row.value,
+                  ...guard.args,
+                  ...producer.args,
+                ),
+              ];
+              report.outcome = "terminal-checkpointed";
+            }
           } else if (
             r.phase === "terminal" &&
             r.terminal &&
@@ -10044,10 +10243,10 @@ async function userTerminalCollection(
     throw unavailable();
   if (c) {
     if (
-      m.effects !== c.effectsRemaining ||
-      m.members !== c.remaining ||
-      m.badEffects ||
-      m.badMembers
+      (c.effectsRemaining > 0 && m.effect === null) ||
+      (c.remaining > 0 && m.member === null) ||
+      (c.effectsRemaining === 0 && m.effect !== null) ||
+      (c.remaining === 0 && m.member !== null)
     )
       throw unavailable();
     if (
@@ -10080,6 +10279,7 @@ async function userTerminalCollection(
   let writes: D1PreparedStatement[] = [],
     outcome = "retained";
   if (!c) {
+    if (r.verification?.phase !== "complete") throw unavailable();
     await completeUserSnapshot(r, m);
     const collection: NonNullable<UserGrantRetirementRoot["collection"]> = {
       v: 1,
@@ -10104,7 +10304,7 @@ async function userTerminalCollection(
   } else if (m.effect !== null) {
     if (c.effectsRemaining < 1) throw unavailable();
     const child = JSON.parse(m.effect) as ReceiptRow,
-      x = JSON.parse(child.value) as UserRetireEffect;
+      x = positiveUserEffect(r, child);
     if (
       x.family !== "user-retirement" ||
       x.owner !== r.owner ||
@@ -10137,7 +10337,7 @@ async function userTerminalCollection(
   } else if (c.effectsRemaining === 0 && m.member !== null) {
     if (c.remaining < 1) throw unavailable();
     const child = JSON.parse(m.member) as ReceiptRow,
-      x = JSON.parse(child.value) as UserRetireMember;
+      x = positiveUserMember(r, child);
     if (
       x.v !== 1 ||
       x.owner !== r.owner ||

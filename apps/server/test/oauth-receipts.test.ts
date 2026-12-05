@@ -936,6 +936,29 @@ it("drains the original SDK lifetime without opening the user or foreign client 
     producerProof: { family: "writer", phase: "committed" },
     parentHandoff: { state: "pending" },
   });
+  let cleaned = false;
+  for (let n = 0; n < 32; n++)
+    if ((await userEffects(f.e)).outcome === "cleanup-complete") {
+      cleaned = true;
+      break;
+    }
+  expect(cleaned).toBe(true);
+  let handed = false;
+  for (let n = 0; n < 64; n++)
+    if ((await userTerminal(f.e)).outcome === "handoff-released") {
+      handed = true;
+      break;
+    }
+  expect(handed).toBe(true);
+  expect(
+    JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(`oauth:control:client:${f.client.clientId}`)
+        .first<string>("value")) as string,
+    ),
+  ).toEqual(clientAfter);
+  // The foreign client retirement still owns its own producer reference.
+  expect((await writerGC(f.e)).outcome).toBe("retained");
 });
 
 it.each([
@@ -4100,6 +4123,57 @@ for (const mode of ["d1", "dual"])
         generation: root.generation,
         closer: owner,
       });
+      const terminalHistogram: Record<string, number[]> = {};
+      let released = false;
+      for (let n = 0; n < 64; n++) {
+        const step = await userTerminal(f.e);
+        if (!step.census) throw new Error("missing terminal census");
+        terminalHistogram[step.outcome] ??= [];
+        terminalHistogram[step.outcome].push(step.census.statements);
+        if (step.outcome === "handoff-released") {
+          released = true;
+          break;
+        }
+      }
+      expect(released).toBe(true);
+      const verified = JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(`oauth:user-retirement:${owner}`)
+          .first<string>("value")) as string,
+      );
+      expect(verified.verification).toMatchObject({
+        phase: "complete",
+        members: 3,
+        effects: root.cleanup.effects,
+      });
+      let collected = false;
+      for (let n = 0; n < 64; n++) {
+        const step = await userTerminal(f.e, true);
+        if (!step.census) throw new Error("missing collection census");
+        terminalHistogram[step.outcome] ??= [];
+        terminalHistogram[step.outcome].push(step.census.statements);
+        if (step.outcome === "root-collected") {
+          collected = true;
+          break;
+        }
+      }
+      expect(collected).toBe(true);
+      expect(
+        await env.DB.prepare("select value from settings where key=?")
+          .bind(`oauth:user-retirement:${owner}`)
+          .first<string>("value"),
+      ).toBeNull();
+      expect(
+        await oauthApi(f.e).lookupClient(f.client.clientId),
+      ).not.toBeNull();
+      expect(
+        await oauthEnv(foreign.e).OAUTH_KV.get(
+          `grant:${foreign.user.id}:${otherId}`,
+        ),
+      ).not.toBeNull();
+      Object.assign(context.task.meta, {
+        userTerminalCensus: terminalHistogram,
+      });
       Object.assign(context.task.meta, { physicalSQLCensus: histogram });
       await context.annotate(JSON.stringify(histogram), "physical-sql-census");
       console.info("user_cleanup_census", mode, JSON.stringify(histogram));
@@ -4186,8 +4260,24 @@ for (const family of ["receipt", "writer"] as const)
       }
     expect(completed).toBe(true);
     const histogram: Record<string, number[]> = {};
-    const first = await userTerminal(f.e);
-    expect(first.outcome).toBe("terminal-checkpointed");
+    let terminal = false;
+    for (let n = 0; n < 64; n++) {
+      const step = await userTerminal(f.e);
+      if (!step.census) throw new Error("missing verification census");
+      histogram[step.outcome] ??= [];
+      histogram[step.outcome].push(step.census.statements);
+      expect(
+        await env.DB.prepare("select value from settings where key=?")
+          .bind(ref)
+          .first<string>("value"),
+      ).toBe(refValue);
+      if (step.outcome === "terminal-checkpointed") {
+        terminal = true;
+        break;
+      }
+      expect(step.outcome).toBe("terminal-verifying");
+    }
+    expect(terminal).toBe(true);
     expect(
       await env.DB.prepare("select value from settings where key=?")
         .bind(ref)
