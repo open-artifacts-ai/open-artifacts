@@ -37,6 +37,17 @@ first effect. The managed caller currently drives these bounded phases
 directly. Resumable child-invocation execution, all-writer generations and
 unknown-outcome recovery are still required before HTTP activation.
 
+The fixed prepared producer consumes the sealed stable grant ID once. Its
+redirect/code stays on the original live server capability; no background
+executor can recover or mint that material. Canonical token-page and final
+grant effects can now be advanced individually, with the exact effect and
+durable member progress checkpointed together. The receipt-owned close first
+blocks new admissions, drains the enrolled writer set, and requires positive
+owned outcomes before reconciliation. These primitives are still inactive:
+every HTTP/DCR/renewal writer and checker, legitimate generation reopen,
+shared/concurrent closer participation and the parent invocation ledger must
+be integrated before claiming the full lifecycle or enabling them.
+
 The server supplies a fixed-target page implementation on its OAuth store;
 there is no raw SQL callback. D1 and KV are separate phases in dual mode, with
 tombstones still authoritative and duplicate records permitted. Cursors bind

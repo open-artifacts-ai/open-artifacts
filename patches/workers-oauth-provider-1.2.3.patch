@@ -1,6 +1,6 @@
 --- a/dist/oauth-provider.js
 +++ b/dist/oauth-provider.js
-@@ -5603,12 +5603,32 @@
+@@ -5603,12 +5603,53 @@
  		const effectiveResource = this.provider.resolveAuthorizationRequestResource(options.request.resource);
  		validateAuthorizationPkce(this.provider.serverCapabilities, options.request, clientInfo);
  		let grantsToRevoke = [];
@@ -32,26 +32,8 @@
  		}
 -		const grantId = generateRandomString(16);
 +		grantId ??= generateRandomString(16);
- 		const { encryptedData, key: encryptionKey } = await encryptProps(options.props);
- 		const now = Math.floor(Date.now() / 1e3);
- 		const authCodeSecret = generateRandomString(32);
-@@ -5631,15 +5651,60 @@
- 			redirectUri: options.request.redirectUri
- 		};
- 		const grantKey = `grant:${options.userId}:${grantId}`;
 +		const intent = { userId: options.userId, clientId, grantId };
-+		const newEffect = { v: 1, kind: "new-grant-put", grantId, index: 0, tokenIds: [], cursor: null, nextCursor: null };
-+		if (typeof recordIntent === "function" && typeof recordEffect !== "function") throw new Error("OAuth effect recorder unavailable");
-+		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "pending" });
- 		await this.env.OAUTH_KV.put(grantKey, JSON.stringify(grant), grantPutOptions(grant, { expirationTtl: 600 }));
-+		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "definite" });
- 		const redirectUrl = new URL(options.request.redirectUri);
- 		redirectUrl.searchParams.set("code", authCode);
- 		if (options.request.state) redirectUrl.searchParams.set("state", options.request.state);
- 		if (options.request.issuer) redirectUrl.searchParams.set("iss", options.request.issuer);
--		try {
--			await Promise.allSettled(grantsToRevoke.map((oldGrantId) => this.revokeGrant(oldGrantId, options.userId)));
--		} catch {}
++		const issued = await this.issueAuthorizationGrant(options, grantId, effectiveResource, recordEffect);
 +		if (typeof recordEffect === "function") {
 +			// Managed receipt operations are explicit bounded effects. Ordinary
 +			// public revocation keeps its existing concurrent all-settled path.
@@ -68,7 +50,40 @@
 +			} catch {}
 +		}
 +		if (typeof recordIntent === "function") await recordIntent.call(this.env.OAUTH_KV, { ...intent, stage: "provider-returned" });
++		return issued;
++	}
++	async issueAuthorizationGrant(options, grantId, effectiveResource, recordEffect) {
+ 		const { encryptedData, key: encryptionKey } = await encryptProps(options.props);
+ 		const now = Math.floor(Date.now() / 1e3);
+ 		const authCodeSecret = generateRandomString(32);
+@@ -5631,15 +5672,54 @@
+ 			redirectUri: options.request.redirectUri
+ 		};
+ 		const grantKey = `grant:${options.userId}:${grantId}`;
++		const newEffect = { v: 1, kind: "new-grant-put", grantId, index: 0, tokenIds: [], cursor: null, nextCursor: null };
++		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "pending" });
+ 		await this.env.OAUTH_KV.put(grantKey, JSON.stringify(grant), grantPutOptions(grant, { expirationTtl: 600 }));
++		if (typeof recordEffect === "function") await recordEffect.call(this.env.OAUTH_KV, { ...newEffect, phase: "definite" });
+ 		const redirectUrl = new URL(options.request.redirectUri);
+ 		redirectUrl.searchParams.set("code", authCode);
+ 		if (options.request.state) redirectUrl.searchParams.set("state", options.request.state);
+ 		if (options.request.issuer) redirectUrl.searchParams.set("iss", options.request.issuer);
+-		try {
+-			await Promise.allSettled(grantsToRevoke.map((oldGrantId) => this.revokeGrant(oldGrantId, options.userId)));
+-		} catch {}
  		return { redirectTo: redirectUrl.toString() };
++	}
++	async issuePreparedAuthorization(options, grantId, selector) {
++		if (!/^[A-Za-z0-9_-]{1,128}$/.test(grantId) || options.revokeExistingGrants === false) throw new TypeError("invalid prepared authorization");
++		const actual = await this.describeAuthorizationReplacement(options.request, options.userId);
++		if (JSON.stringify(actual) !== JSON.stringify(selector)) throw new Error("prepared selector changed");
++		const client = await this.lookupClient(options.request.clientId);
++		if (!client) throw new Error("prepared client missing");
++		validateAuthorizationResponseType(this.provider.serverCapabilities, options.request.responseType, client.responseTypes);
++		validateAuthorizationPkce(this.provider.serverCapabilities, options.request, client);
++		const effect = this.env.OAUTH_KV.oauthAuthorizationEffect;
++		if (typeof effect !== "function") throw new Error("prepared authorization owner unavailable");
++		return this.issueAuthorizationGrant(options, grantId, actual.resource, effect);
 +	}
 +	async describeAuthorizationReplacement(request, userId) {
 +		if (typeof userId !== "string" || !userId || userId.includes(":")) throw new TypeError("invalid selector user");
@@ -99,7 +114,7 @@
  	}
  	/**
  	* IDs of the user's grants that satisfy `matches`, judged from KV key metadata
-@@ -5830,6 +5895,26 @@
+@@ -5830,6 +5910,26 @@
  	* @param options - Optional pagination parameters (limit and cursor)
  	* @returns A Promise resolving to the list result with grant summaries and optional cursor
  	*/
@@ -126,17 +141,19 @@
  	async listUserGrants(userId, options) {
  		const listOptions = { prefix: `grant:${userId}:` };
  		if (options?.limit !== void 0) listOptions.limit = options.limit;
-@@ -5903,6 +5988,37 @@
+@@ -5903,6 +6003,50 @@
  	/** {@inheritDoc OAuthHelpers.finishUpstream} */
  	finishUpstream(request) {
  		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
 +	}
-+	async revokeGrantWithProgress(grantId, userId, recordEffect) {
++	async advanceAuthorizationReplacement(step) {
++		if (!step || Object.keys(step).sort().join(",") !== "cursor,grantId,index,stage,userId" || !["token-page", "grant-delete"].includes(step.stage) || typeof step.userId !== "string" || !step.userId || step.userId.includes(":") || !/^[A-Za-z0-9_-]{1,128}$/.test(step.grantId) || !Number.isSafeInteger(step.index) || step.index < 0 || (step.cursor !== null && typeof step.cursor !== "string") || (step.stage === "grant-delete" && step.cursor !== null)) throw new TypeError("invalid authorization replacement step");
++		const { grantId, userId, index } = step;
++		const cursor = step.cursor ?? void 0;
++		const recordEffect = this.env.OAUTH_KV.oauthAuthorizationEffect;
 +		const page = this.env.OAUTH_KV.oauthMaintenancePage;
-+		if (typeof page !== "function") throw new Error("bounded OAuth token page unavailable");
-+		let cursor;
-+		let index = 0;
-+		for (;;) {
++		if (typeof recordEffect !== "function" || typeof page !== "function") throw new Error("bounded authorization owner unavailable");
++		if (step.stage === "token-page") {
 +			await recordEffect.call(this.env.OAUTH_KV, { v: 1, kind: "replacement-token-page", grantId, index, tokenIds: [], cursor: cursor ?? null, nextCursor: null, phase: "scan" });
 +			const response = await page.call(this.env.OAUTH_KV, { kind: "grant-tokens", userId, grantId }, cursor);
 +			const prefix = `token:${userId}:${grantId}:`;
@@ -153,23 +170,38 @@
 +			const failure = results.find((result) => result.status === "rejected");
 +			if (failure) throw failure.reason;
 +			await recordEffect.call(this.env.OAUTH_KV, { ...effect, phase: "definite" });
-+			if (!response.cursor) break;
-+			cursor = response.cursor;
-+			index++;
++			return { nextCursor: response.cursor ?? null };
 +		}
 +		const final = { v: 1, kind: "replacement-grant-delete", grantId, index, tokenIds: [], cursor: null, nextCursor: null };
 +		await recordEffect.call(this.env.OAUTH_KV, { ...final, phase: "pending" });
 +		await this.env.OAUTH_KV.delete(`grant:${userId}:${grantId}`);
 +		await recordEffect.call(this.env.OAUTH_KV, { ...final, phase: "definite" });
++		return { nextCursor: null };
++	}
++	async revokeGrantWithProgress(grantId, userId, recordEffect) {
++		if (recordEffect !== this.env.OAUTH_KV.oauthAuthorizationEffect) throw new Error("authorization owner changed");
++		let cursor = null;
++		let index = 0;
++		for (;;) {
++			const result = await this.advanceAuthorizationReplacement({ stage: "token-page", userId, grantId, index, cursor });
++			if (result.nextCursor === null) break;
++			cursor = result.nextCursor;
++			index++;
++		}
++		await this.advanceAuthorizationReplacement({ stage: "grant-delete", userId, grantId, index, cursor: null });
  	}
  	async revokeGrant(grantId, userId) {
  		const grantKey = `grant:${userId}:${grantId}`;
 --- a/dist/oauth-provider.d.ts
 +++ b/dist/oauth-provider.d.ts
-@@ -1199,6 +1199,17 @@
+@@ -1199,6 +1199,21 @@
   * Helper methods for OAuth operations provided to handler functions
   */
  interface OAuthHelpers {
++  /** Live original producer only: consumes an owned prepared stable grant ID. */
++  issuePreparedAuthorization(options: CompleteAuthorizationOptions, grantId: string, selector: Awaited<ReturnType<OAuthHelpers["describeAuthorizationReplacement"]>>): Promise<{ redirectTo: string }>;
++  /** Exactly one canonical token page or final grant effect; requires a private owner hook. */
++  advanceAuthorizationReplacement(step: { stage: "token-page" | "grant-delete"; userId: string; grantId: string; index: number; cursor: string | null }): Promise<{ nextCursor: string | null }>;
 +  /** Closed nonsecret canonical selector; never contains state/code/token/props. */
 +  describeAuthorizationReplacement(request: AuthRequest, userId: string): Promise<{
 +    v: 1;
@@ -184,7 +216,7 @@
    /**
     * Parses an OAuth authorization request from the HTTP request
     * @param request - The HTTP request containing OAuth parameters
-@@ -1323,6 +1334,8 @@
+@@ -1323,6 +1338,8 @@
     * @returns A Promise resolving to the list result with grant summaries and optional cursor
     */
    listUserGrants(userId: string, options?: ListOptions): Promise<ListResult<GrantSummary>>;

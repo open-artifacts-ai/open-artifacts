@@ -9,18 +9,22 @@ import { withRetries } from "../src/db/retry.js";
 import { oauthProvider } from "../src/mcp/oauth.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
+  advanceAuthorizationEffects,
   advanceAuthorizationManifest,
   advanceAuthorizationRecoveryClose,
   beginAuthorizationReceipt,
   beginAuthorizationRecoveryClose,
+  beginPreparedAuthorizationClose,
   cancelAdmittedAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
   finishAuthorizationHandoff,
   maintainAuthorizationReceipts,
   prepareAuthorizationManifest,
+  producePreparedAuthorization,
   recoverAuthorizationHandoff,
   retainAuthorizationHandoff,
+  takePreparedAuthorizationReply,
 } from "../src/mcp/oauth-receipts.js";
 import {
   BACKFILLED_KEY,
@@ -583,6 +587,180 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
   expect(
     (await oauthApi(f.e).listUserGrants(f.user.id)).items.map((g) => g.id),
   ).toEqual([result.grantId]);
+});
+
+it("executes member token and final stages under a real drained close and returns only the original live reply", async () => {
+  const f = await consent();
+  const old = await oauthApi(f.e).completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const code = new URL(old.redirectTo).searchParams.get("code") as string;
+  const oldId = code.split(":")[1];
+  const providerEnv = oauthEnv(f.e),
+    provider = oauthProvider(providerEnv, {
+      fetch: () => new Response(null, { status: 404 }),
+    });
+  const token = async (body: Record<string, string>) => {
+    const ctx = createExecutionContext();
+    const response = await provider.fetch(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...body, client_id: f.client.clientId }),
+      }),
+      providerEnv,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    expect(response.ok).toBe(true);
+    return (await response.json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+  };
+  let issued = await token({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT,
+    code_verifier: f.proof.verifier,
+  });
+  const tokens = [issued.access_token];
+  for (let n = 0; n < 2; n++) {
+    issued = await token({
+      grant_type: "refresh_token",
+      refresh_token: issued.refresh_token,
+    });
+    tokens.push(issued.access_token);
+  }
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    prepareAuthorizationManifest(receipt),
+  );
+  for (let n = 0; n < 2; n++)
+    await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+      advanceAuthorizationManifest(f.e),
+    );
+  const getRoot = () =>
+    env.DB.prepare(
+      "select value from settings where key like 'oauth:receipt:%'",
+    ).first<string>("value");
+  const prepared = JSON.parse((await getRoot()) as string);
+  const stableId = prepared.operation.grantId;
+  const mintBudget = maintenanceBudget(f.e.DB, 47);
+  await withMaintenanceBudget(mintBudget, () =>
+    producePreparedAuthorization(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    }),
+  );
+  expect(mintBudget.census.statements).toBeLessThanOrEqual(47);
+  expect(mintBudget.held).toBe(0);
+  await expect(
+    withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+      takePreparedAuthorizationReply(receipt),
+    ),
+  ).rejects.toThrow();
+  const beforeClose = maintenanceBudget(f.e.DB, 47);
+  const blocked = await withMaintenanceBudget(beforeClose, () =>
+    advanceAuthorizationEffects(f.e),
+  );
+  expect(blocked.admitted && blocked.value.outcome).toBe("unknown");
+  // No private rehydration occurred without the required close/ref proof.
+  expect(JSON.parse((await getRoot()) as string).operation.stage).toBe(
+    "issued",
+  );
+  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginPreparedAuthorizationClose(receipt),
+  );
+  const fenced = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => advanceAuthorizationRecoveryClose(f.e),
+  );
+  expect(fenced.admitted && fenced.value.outcome).toBe(
+    "receipt-writers-drained",
+  );
+  const stages: string[] = [];
+  for (let n = 0; n < 5; n++) {
+    resetOAuthStoreMarkers();
+    const budget = maintenanceBudget(f.e.DB, 47);
+    const result = await withMaintenanceBudget(budget, () =>
+      advanceAuthorizationEffects(f.e),
+    );
+    expect(result.admitted).toBe(true);
+    if (!result.admitted) throw new Error("effect stage not admitted");
+    expect(result.value.error).toBeUndefined();
+    expect(result.value.checkpointed).toBe(true);
+    expect(result.value.census?.statements).toBe(budget.census.statements);
+    expect(budget.census.statements).toBeLessThanOrEqual(47);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    stages.push(result.value.outcome);
+  }
+  expect(stages).toEqual([
+    "member",
+    "token-page",
+    "token-page",
+    "grant-delete",
+    "provider",
+  ]);
+  const checkpoint = JSON.parse((await getRoot()) as string);
+  expect(checkpoint.operation.cleanup).toMatchObject({
+    step: "member",
+    completed: 1,
+    after: oldId,
+  });
+  const tracked = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => advanceAuthorizationRecoveryClose(f.e),
+  );
+  expect(tracked.admitted && tracked.value.outcome).toBe("committed");
+  const reply = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    takePreparedAuthorizationReply(receipt),
+  );
+  expect(reply.grantId).toBe(stableId);
+  expect(
+    new URL(reply.redirectTo).searchParams.get("code")?.split(":")[1],
+  ).toBe(stableId);
+  await expect(
+    withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+      takePreparedAuthorizationReply(receipt),
+    ),
+  ).rejects.toThrow();
+  for (const value of tokens)
+    expect(await oauthApi(f.e).unwrapToken(value)).toBeNull();
+  expect(
+    (await oauthApi(f.e).listUserGrants(f.user.id)).items.map(
+      (grant) => grant.id,
+    ),
+  ).toEqual([stableId]);
+  const persisted = (
+    await env.DB.prepare(
+      "select value from settings where key like 'oauth:%'",
+    ).all<{ value: string }>()
+  ).results;
+  const secret = new URL(reply.redirectTo).searchParams.get("code") as string;
+  expect(
+    persisted.every(
+      (entry) =>
+        !entry.value.includes(secret) &&
+        tokens.every((value) => !entry.value.includes(value)),
+    ),
+  ).toBe(true);
 });
 
 it("checkpoints actual replacement token pages before retiring the exact old grant", async () => {
@@ -1179,7 +1357,7 @@ it("meters a fixed positive recovery and its own terminal collection without los
       maintainAuthorizationReceipts(f.e),
     ),
   ).toMatchObject({ outcome: "collected" });
-  expect(final.census.statements).toBe(18);
+  expect(final.census.statements).toBe(19);
 });
 
 it("refuses admission to a closed canonical client without provider mutations", async () => {

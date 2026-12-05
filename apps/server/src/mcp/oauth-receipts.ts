@@ -66,8 +66,17 @@ type AuthorizationOperation = {
   digest: string;
   requestDigest: string;
   selectorDigest: string;
-  stage: "building" | "prepared" | "provider-returned";
-  execution?: "detached";
+  stage: "building" | "prepared" | "minting" | "issued" | "provider-returned";
+  execution?: "detached" | "effects";
+  cleanup?: {
+    v: 1;
+    step: "member" | "token-page" | "grant-delete";
+    after: string | null;
+    completed: number;
+    grantId: string | null;
+    index: number;
+    cursor: string | null;
+  };
 };
 type Selector = Awaited<
   ReturnType<OAuthHelpers["describeAuthorizationReplacement"]>
@@ -126,6 +135,8 @@ type Receipt = {
   replacementsDone?: number;
   detached?: boolean;
   stageHold?: boolean;
+  liveResponse?: { redirectTo: string; grantId: string };
+  rawBindings?: Env;
 };
 const receipts = new WeakMap<AuthorizationReceipt, Receipt>();
 const unavailable = () =>
@@ -303,6 +314,7 @@ export async function beginAuthorizationReceipt(
     busy: false,
     uncertain: false,
     route,
+    rawBindings: env,
   });
   return cap;
 }
@@ -353,6 +365,242 @@ export async function prepareAuthorizationManifest(
 }
 
 const MANIFEST_CURSOR = "oauth:receipt-maintenance:manifest-cursor";
+const replyReference = (owner: string, grantId: string) => ({
+  key: `oauth:receipt-ref:${owner}:reply`,
+  value: JSON.stringify({ v: 1, kind: "reply", owner, grantId }),
+});
+
+/** Only the original live capability may produce material for a sealed ID. */
+export async function producePreparedAuthorization(
+  receipt: AuthorizationReceipt,
+  options: CompleteAuthorizationOptions,
+): Promise<void> {
+  const r = owned(receipt);
+  if (
+    !r.rawBindings ||
+    !r.route ||
+    r.liveResponse ||
+    !maintenanceCensus() ||
+    JSON.stringify(options.request) !== r.request ||
+    options.userId !== r.record.userId ||
+    JSON.stringify(options.scope) !== JSON.stringify(options.request.scope) ||
+    options.props?.userId !== r.record.userId ||
+    typeof options.props.clientName !== "string" ||
+    !Number.isSafeInteger(options.props.issuedAt) ||
+    options.revokeExistingGrants === false
+  )
+    throw unavailable();
+  const hold = reserveMaintenanceUnit(47);
+  if (!hold) throw unavailable();
+  r.busy = true;
+  r.stageHold = true;
+  r.route.DB = withRetries({ ...r.rawBindings, DB: hold.DB }).DB;
+  // Fresh actual raw bindings: no cached client/grant policy from metadata
+  // preparation and no StoreBase closure bound to an old reservation.
+  r.env = oauthEnv({
+    ...r.rawBindings,
+    DB: receiptDatabase(r.rawBindings.DB, r.route),
+  });
+  r.api = oauthApi(r.env);
+  try {
+    const value = await r.env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(r.key)
+      .first<string>("value");
+    if (value === null) throw unavailable();
+    const record = JSON.parse(value) as RecordValue,
+      op = record.operation;
+    if (
+      record.owner !== r.record.owner ||
+      record.userId !== r.record.userId ||
+      record.clientId !== r.record.clientId ||
+      record.userGeneration !== r.record.userGeneration ||
+      record.clientGeneration !== r.record.clientGeneration ||
+      record.authority !== r.record.authority ||
+      record.phase !== "writing" ||
+      op?.stage !== "prepared" ||
+      op.execution !== "detached" ||
+      op.requestDigest !== (await digestText(r.request)) ||
+      !canonicalId(op.grantId) ||
+      op.manifest !== manifestKey(record.owner)
+    )
+      throw unavailable();
+    const headerValue =
+      await r.env.DB.prepare(`select value from settings where key=?
+      and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)`)
+        .bind(
+          op.manifest,
+          manifestRef(record.owner).key,
+          manifestRef(record.owner).value,
+          handoffReference(record.owner).key,
+          handoffReference(record.owner).value,
+        )
+        .first<string>("value");
+    if (headerValue === null) throw unavailable();
+    const header = JSON.parse(headerValue) as Manifest;
+    if (
+      header.owner !== record.owner ||
+      header.userGeneration !== record.userGeneration ||
+      header.clientGeneration !== record.clientGeneration ||
+      header.authority !== record.authority ||
+      header.phase !== "ready" ||
+      header.count !== op.count ||
+      header.remaining !== op.count ||
+      header.digest !== op.digest ||
+      header.requestDigest !== op.requestDigest ||
+      (await digestText(JSON.stringify(header.selector))) !== op.selectorDigest
+    )
+      throw unavailable();
+    r.record = record;
+    r.value = value;
+    r.possibleValues = new Set([value]);
+    r.manifest = { key: op.manifest, value: headerValue, header };
+    await sameAuthority(r);
+    const user = await getUserWithEpoch(r.env, record.userId);
+    if (
+      !user ||
+      !canConnect(user.user) ||
+      (user.statusChangedAt !== null &&
+        !(options.props.issuedAt > user.statusChangedAt))
+    )
+      throw unavailable();
+    const mintingOperation: AuthorizationOperation = {
+      ...op,
+      stage: "minting",
+      execution: "effects",
+      cleanup: {
+        v: 1,
+        step: "member",
+        after: null,
+        completed: 0,
+        grantId: null,
+        index: 0,
+        cursor: null,
+      },
+    };
+    const minting: RecordValue = {
+      ...record,
+      clientName: auditText(options.props.clientName),
+      operation: mintingOperation,
+    };
+    const next = JSON.stringify(minting),
+      reply = replyReference(record.owner, op.grantId);
+    r.possibleValues.add(next);
+    const result = await r.env.DB.batch([
+      r.env.DB.prepare(`update settings set value=? where key=? and value=? and ${OWNED}
+        and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open')
+        and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open')`).bind(
+        next,
+        r.key,
+        value,
+        ...ownedArgs(r),
+        r.userKey,
+        r.clientKey,
+      ),
+      r.env.DB.prepare(
+        "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?)",
+      ).bind(reply.key, reply.value, r.key, next),
+    ]);
+    if (result.some((part) => part.meta.changes !== 1)) throw unavailable();
+    r.record = minting;
+    r.value = next;
+    r.possibleValues = new Set([next]);
+    bindAuthorizationIntent(r);
+    const response = await r.api.issuePreparedAuthorization(
+      {
+        ...options,
+        metadata: { ...options.metadata, oaReceiptOwner: record.owner },
+      },
+      op.grantId,
+      header.selector,
+    );
+    const parts = new URL(response.redirectTo).searchParams
+      .get("code")
+      ?.split(":");
+    if (
+      parts?.length !== 3 ||
+      parts[0] !== record.userId ||
+      parts[1] !== op.grantId ||
+      (await drainOAuthEffects(r.env)).uncertain
+    )
+      throw unavailable();
+    r.liveResponse = { redirectTo: response.redirectTo, grantId: op.grantId };
+    await transition(r, {
+      ...r.record,
+      grantId: op.grantId,
+      operation: { ...mintingOperation, stage: "issued" },
+    });
+  } catch (error) {
+    const actual = await drainOAuthEffects(r.env);
+    if (actual.initiated === 0 && !actual.uncertain) {
+      try {
+        await abortNoEffects(r);
+      } catch {
+        await retainUnknown(r);
+      }
+    } else await retainUnknown(r);
+    throw error;
+  } finally {
+    if (r.effect?.evidence)
+      finishAuthorizationStoreOutcome(r.env, r.effect.evidence);
+    r.effect?.reservation?.release();
+    r.effect = undefined;
+    r.route.DB = undefined;
+    r.stageHold = false;
+    r.busy = false;
+    hold.release();
+  }
+}
+
+/** No rehydrated/background capability can reconstruct this one-shot reply. */
+export async function takePreparedAuthorizationReply(
+  receipt: AuthorizationReceipt,
+) {
+  const r = receipts.get(receipt);
+  if (!r || r.busy || !r.liveResponse || !r.route || !maintenanceCensus())
+    throw unavailable();
+  const hold = reserveMaintenanceUnit(47);
+  if (!hold) throw unavailable();
+  r.busy = true;
+  r.route.DB = withRetries({ ...r.env, DB: hold.DB }).DB;
+  try {
+    const value = await r.env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(r.key)
+      .first<string>("value");
+    if (value === null) throw unavailable();
+    const record = JSON.parse(value) as RecordValue;
+    if (
+      record.phase !== "committed" ||
+      record.owner !== r.record.owner ||
+      record.userId !== r.record.userId ||
+      record.clientId !== r.record.clientId ||
+      record.grantId !== r.liveResponse.grantId ||
+      record.operation?.requestDigest !== (await digestText(r.request)) ||
+      record.operation?.stage !== "provider-returned"
+    )
+      throw unavailable();
+    r.record = record;
+    r.value = value;
+    if (!(await committedHandoff(r))) throw unavailable();
+    const ref = replyReference(record.owner, record.grantId);
+    const deleted = await r.env.DB.prepare(
+      "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+    )
+      .bind(ref.key, ref.value, r.key, r.value)
+      .run();
+    if (deleted.meta.changes !== 1) throw unavailable();
+    const response = r.liveResponse;
+    r.liveResponse = undefined;
+    return response;
+  } finally {
+    r.route.DB = undefined;
+    r.busy = false;
+    hold.release();
+  }
+}
 type ManifestAdvance = {
   outcome: "empty" | "advanced" | "prepared" | "unknown";
   owner?: string;
@@ -992,6 +1240,281 @@ async function authorizationManifest(
   throw unavailable();
 }
 
+const EFFECT_CURSOR = "oauth:receipt-maintenance:effect-cursor";
+
+/** One fixed member, token page or final delete under the same drained fence. */
+export async function advanceAuthorizationEffects(env: Env) {
+  assertRawAuthorizationBindings(env);
+  if (!maintenanceCensus()) throw unavailable();
+  return maintenanceUnit(env, 47, async (reserved) => {
+    const initial = maintenanceCensus(),
+      e = oauthEnv(reserved);
+    const report: {
+      outcome:
+        | "empty"
+        | "member"
+        | "token-page"
+        | "grant-delete"
+        | "provider"
+        | "unknown";
+      owner?: string;
+      checkpointed?: boolean;
+      error?: unknown;
+      census?: MaintenanceCensus;
+    } = { outcome: "empty" };
+    const finish = () => {
+      const current = maintenanceCensus();
+      if (initial && current) {
+        report.census = { ...current };
+        for (const key of Object.keys(current) as (keyof MaintenanceCensus)[])
+          report.census[key] -= initial[key];
+      }
+      return report;
+    };
+    await e.DB.prepare(INIT_CONTROL).bind(EFFECT_CURSOR, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(EFFECT_CURSOR)
+      .first<string>("value");
+    if (after === null || (after !== "" && !after.startsWith("oauth:receipt:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(`select key,value from settings where key>? and key>='oauth:receipt:' and key<'oauth:receipt;'
+      and json_valid(value) and json_extract(value,'$.phase')='writing'
+      and json_extract(value,'$.operation.execution')='effects' and json_extract(value,'$.operation.stage')='issued'
+      order by key limit 1`)
+        .bind(from)
+        .first<ReceiptRow>();
+    let row = await select(after);
+    if (!row && after) row = await select("");
+    if (!row) return finish();
+    let r: Receipt | undefined;
+    try {
+      const record = JSON.parse(row.value) as RecordValue,
+        op = record.operation,
+        p = op?.cleanup;
+      if (
+        record.v !== 1 ||
+        !canonicalId(record.owner) ||
+        row.key !== `oauth:receipt:${record.owner}` ||
+        !canonicalId(record.userId) ||
+        typeof record.clientId !== "string" ||
+        !canonicalId(record.userGeneration) ||
+        !canonicalId(record.clientGeneration) ||
+        !canonicalId(record.recoveryTag) ||
+        !op ||
+        op.v !== 2 ||
+        !canonicalId(op.grantId) ||
+        op.manifest !== manifestKey(record.owner) ||
+        !Number.isSafeInteger(op.count) ||
+        op.count < 0 ||
+        !p ||
+        p.v !== 1 ||
+        !["member", "token-page", "grant-delete"].includes(p.step) ||
+        !Number.isSafeInteger(p.completed) ||
+        p.completed < 0 ||
+        p.completed > op.count ||
+        !Number.isSafeInteger(p.index) ||
+        p.index < 0 ||
+        (p.after !== null && !canonicalId(p.after)) ||
+        (p.cursor !== null && typeof p.cursor !== "string") ||
+        (p.step === "member"
+          ? p.grantId !== null || p.index !== 0 || p.cursor !== null
+          : !canonicalId(p.grantId) ||
+            p.grantId === op.grantId ||
+            p.completed >= op.count) ||
+        (p.step === "grant-delete" && p.cursor !== null)
+      )
+        throw unavailable();
+      report.owner = record.owner;
+      // One fixed joined point-read family: do not charge a separate logical
+      // read for each ref/member. Every conditional value is still checked.
+      const ownMember = p.grantId
+        ? JSON.stringify({
+            v: 1,
+            owner: record.owner,
+            userGeneration: record.userGeneration,
+            clientGeneration: record.clientGeneration,
+            authority: record.authority,
+            grantId: p.grantId,
+          })
+        : "";
+      const loaded =
+        await e.DB.prepare(`select h.value as header,c.value as closer from settings h join settings c on c.key=?
+        where h.key=? and json_extract(c.value,'$.phase')='drained' and json_extract(c.value,'$.purpose')='replacement'
+        and json_extract(c.value,'$.owner')=? and json_extract(c.value,'$.userGeneration')=? and json_extract(c.value,'$.clientGeneration')=?
+        and json_extract(c.value,'$.checkpoint') is not null and ${CLOSING_TARGETS}
+        and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)
+        and exists(select 1 from settings where key=? and value=?)
+        and (?=1 or exists(select 1 from settings where key=? and value=?))
+        and exists(select 1 from settings where key=? and json_extract(value,'$.owner')=?
+          and json_extract(value,'$.userGeneration')=? and json_extract(value,'$.clientGeneration')=? and json_extract(value,'$.authority')=?
+          and json_extract(value,'$.effect.phase')='definite' and json_extract(value,'$.outcome.method')='settled'
+          and json_extract(value,'$.outcome.authoritative')='applied')`)
+          .bind(
+            recoveryKey(record.owner),
+            op.manifest,
+            record.owner,
+            record.userGeneration,
+            record.clientGeneration,
+            ...closingArgs({
+              ...record,
+              receipt: row.key,
+              purpose: "replacement",
+              phase: "drained",
+            }),
+            manifestRef(record.owner).key,
+            manifestRef(record.owner).value,
+            handoffReference(record.owner).key,
+            handoffReference(record.owner).value,
+            recoveryReference(record.owner).key,
+            recoveryReference(record.owner).value,
+            p.step === "member" ? 1 : 0,
+            memberPrefix(record.owner) + (p.grantId ?? ""),
+            ownMember,
+            effectKey(record.owner, "new-grant-put", op.grantId, 0),
+            record.owner,
+            record.userGeneration,
+            record.clientGeneration,
+            record.authority,
+          )
+          .first<{ header: string; closer: string }>();
+      if (!loaded) throw unavailable();
+      const header = JSON.parse(loaded.header) as Manifest,
+        close = JSON.parse(loaded.closer) as RecoveryClose;
+      if (
+        JSON.parse(close.checkpoint ?? "null")?.recoveryTag !==
+          record.recoveryTag ||
+        close.userId !== record.userId ||
+        close.clientId !== record.clientId ||
+        close.authority !== record.authority ||
+        header.v !== 1 ||
+        header.owner !== record.owner ||
+        header.authority !== record.authority ||
+        header.userGeneration !== record.userGeneration ||
+        header.clientGeneration !== record.clientGeneration ||
+        header.phase !== "ready" ||
+        header.count !== op.count ||
+        header.remaining !== op.count ||
+        header.grantId !== op.grantId ||
+        header.digest !== op.digest ||
+        header.requestDigest !== op.requestDigest ||
+        (await digestText(JSON.stringify(header.selector))) !==
+          op.selectorDigest
+      )
+        throw unavailable();
+      r = {
+        env: e,
+        api: oauthApi(e),
+        key: row.key,
+        record,
+        value: row.value,
+        userKey: controlKey("user", record.userId),
+        clientKey: controlKey("client", record.clientId),
+        request: "",
+        possibleValues: new Set([row.value]),
+        busy: true,
+        uncertain: false,
+        route: {},
+        stageHold: true,
+        manifest: { key: op.manifest, value: loaded.header, header },
+        manifestAfter: p.grantId ?? undefined,
+        replacementsDone: p.completed,
+        manifestReturned: p.completed + (p.grantId ? 1 : 0),
+      };
+      if (p.step === "member") {
+        await sameAuthority(r);
+        const prefix = memberPrefix(record.owner);
+        const member = await e.DB.prepare(
+          `select value from settings where key>=? and key<? and key>? and ${OWNED} order by key limit 1`,
+        )
+          .bind(
+            prefix,
+            `${prefix.slice(0, -1)};`,
+            p.after ? prefix + p.after : "",
+            ...ownedArgs(r),
+          )
+          .first<string>("value");
+        if (member === null) {
+          if (p.completed !== op.count) throw unavailable();
+          await transition(r, {
+            ...record,
+            phase: "provider",
+            grantId: op.grantId,
+            operation: { ...op, stage: "provider-returned" },
+          });
+          report.outcome = "provider";
+        } else {
+          const value = JSON.parse(member);
+          if (
+            p.completed >= op.count ||
+            value.v !== 1 ||
+            value.owner !== record.owner ||
+            value.userGeneration !== record.userGeneration ||
+            value.clientGeneration !== record.clientGeneration ||
+            value.authority !== record.authority ||
+            !canonicalId(value.grantId) ||
+            value.grantId === op.grantId
+          )
+            throw unavailable();
+          await transition(r, {
+            ...record,
+            operation: {
+              ...op,
+              cleanup: {
+                ...p,
+                step: "token-page",
+                grantId: value.grantId,
+                index: 0,
+                cursor: null,
+              },
+            },
+          });
+          report.outcome = "member";
+        }
+      } else {
+        bindAuthorizationIntent(r);
+        await r.api.advanceAuthorizationReplacement({
+          stage: p.step,
+          userId: record.userId,
+          grantId: p.grantId as string,
+          index: p.index,
+          cursor: p.cursor,
+        });
+        if (r.effect || (await drainOAuthEffects(e)).uncertain)
+          throw unavailable();
+        report.outcome = p.step;
+      }
+    } catch (error) {
+      if (r) {
+        await drainOAuthEffects(e);
+        await retainUnknown(r);
+      }
+      report.outcome = "unknown";
+      report.error = error;
+    } finally {
+      if (r?.effect?.evidence)
+        finishAuthorizationStoreOutcome(e, r.effect.evidence);
+      r?.effect?.reservation?.release();
+    }
+    try {
+      const checkpoint = await e.DB.prepare(
+        "update settings set value=? where key=? and value=?",
+      )
+        .bind(row.key, EFFECT_CURSOR, after)
+        .run();
+      report.checkpointed = checkpoint.meta.changes === 1;
+    } catch (error) {
+      if (report.error !== undefined)
+        throw new AggregateError(
+          [report.error, error],
+          "authorization_effect_and_cursor_failed",
+        );
+      throw error;
+    }
+    return finish();
+  });
+}
+
 const effectKey = (
   owner: string,
   kind: AuthorizationEffect["kind"],
@@ -1031,7 +1554,9 @@ async function authorizationEffect(r: Receipt, input: unknown) {
     !r.busy ||
     r.uncertain ||
     r.record.phase !== "writing" ||
-    operation?.stage !== "prepared" ||
+    !operation ||
+    !["prepared", "minting", "issued"].includes(operation.stage) ||
+    (operation.stage === "minting" && v.kind !== "new-grant-put") ||
     !r.route ||
     (v.kind === "new-grant-put"
       ? v.grantId !== operation.grantId ||
@@ -1106,9 +1631,11 @@ async function authorizationEffect(r: Receipt, input: unknown) {
     if (r.effect) throw unavailable();
     // The private DB router covers the intent, canonical store branches,
     // checkpoint and unknown suffix, not merely the callback's own SQL.
-    const reservation = reserveMaintenanceUnit(
-      effect.kind === "replacement-token-page" ? 30 : 22,
-    );
+    const reservation = r.stageHold
+      ? undefined
+      : reserveMaintenanceUnit(
+          effect.kind === "replacement-token-page" ? 30 : 22,
+        );
     r.effect = { effect, key, value: data(effect), reservation };
     if (reservation)
       r.route.DB = withRetries({ ...r.env, DB: reservation.DB }).DB;
@@ -1181,17 +1708,70 @@ async function authorizationEffect(r: Receipt, input: unknown) {
   r.effect.evidence = undefined;
   if (outcome.method !== "settled") throw unavailable();
   await sameAuthority(r);
-  const result = await r.env.DB.prepare(
+  const definite = data(effect, outcome);
+  const checkpoint = r.env.DB.prepare(
     `update settings set value=? where key=? and value=? and ${OWNED}`,
-  )
-    .bind(data(effect, outcome), key, r.effect.value, ...ownedArgs(r))
-    .run();
-  if (result.meta.changes !== 1) throw unavailable();
+  ).bind(definite, key, r.effect.value, ...ownedArgs(r));
+  if (operation.execution === "effects" && operation.stage === "issued") {
+    const progress = operation.cleanup;
+    if (
+      !progress ||
+      progress.grantId !== effect.grantId ||
+      progress.index !== effect.index ||
+      (effect.kind === "replacement-token-page"
+        ? progress.step !== "token-page" || progress.cursor !== effect.cursor
+        : effect.kind !== "replacement-grant-delete" ||
+          progress.step !== "grant-delete")
+    )
+      throw unavailable();
+    const nextProgress =
+      effect.kind === "replacement-grant-delete"
+        ? {
+            ...progress,
+            step: "member" as const,
+            after: effect.grantId,
+            completed: progress.completed + 1,
+            grantId: null,
+            index: 0,
+            cursor: null,
+          }
+        : {
+            ...progress,
+            step:
+              effect.nextCursor === null
+                ? ("grant-delete" as const)
+                : ("token-page" as const),
+            index:
+              effect.nextCursor === null ? progress.index : progress.index + 1,
+            cursor: effect.nextCursor,
+          };
+    const next: RecordValue = {
+      ...r.record,
+      operation: { ...operation, cleanup: nextProgress },
+    };
+    const value = JSON.stringify(next);
+    const result = await r.env.DB.batch([
+      checkpoint,
+      r.env.DB.prepare(`update settings set value=? where key=? and value=? and ${OWNED}
+        and exists(select 1 from settings where key=? and value=?)`).bind(
+        value,
+        r.key,
+        r.value,
+        ...ownedArgs(r),
+        key,
+        definite,
+      ),
+    ]);
+    if (result.some((part) => part.meta.changes !== 1)) throw unavailable();
+    r.record = next;
+    r.value = value;
+    r.possibleValues = new Set([value]);
+  } else if ((await checkpoint.run()).meta.changes !== 1) throw unavailable();
   if (effect.kind === "new-grant-put" && outcome.authoritative !== "applied")
     throw unavailable();
   if (effect.kind === "replacement-grant-delete")
     r.replacementsDone = (r.replacementsDone ?? 0) + 1;
-  r.route.DB = undefined;
+  if (!r.stageHold) r.route.DB = undefined;
   r.effect.reservation?.release();
   r.effect = undefined;
 }
@@ -1325,6 +1905,7 @@ type RecoveryClose = {
   clientGeneration: string;
   authority: string;
   phase: "closing" | "drained" | "committed";
+  purpose: "handoff" | "replacement";
   /** Exact post-fence value; no old producer can regain its previous CAS. */
   checkpoint?: string;
 };
@@ -1375,8 +1956,15 @@ export async function retainAuthorizationHandoff(
 }
 
 /** Close this actual settled producer's targets; no caller-selected target/actor. */
-export async function beginAuthorizationRecoveryClose(
+export function beginAuthorizationRecoveryClose(receipt: AuthorizationReceipt) {
+  return beginReceiptClose(receipt, "handoff");
+}
+export function beginPreparedAuthorizationClose(receipt: AuthorizationReceipt) {
+  return beginReceiptClose(receipt, "replacement");
+}
+async function beginReceiptClose(
   receipt: AuthorizationReceipt,
+  purpose: RecoveryClose["purpose"],
 ) {
   const r = receipts.get(receipt);
   if (!r || r.busy || !maintenanceCensus()) throw unavailable();
@@ -1399,8 +1987,12 @@ export async function beginAuthorizationRecoveryClose(
       record.clientId !== r.record.clientId ||
       record.userGeneration !== r.record.userGeneration ||
       record.clientGeneration !== r.record.clientGeneration ||
-      !["provider", "unknown"].includes(record.phase) ||
-      record.operation?.stage !== "provider-returned" ||
+      !(
+        purpose === "handoff" ? ["provider", "unknown"] : ["writing", "unknown"]
+      ).includes(record.phase) ||
+      !(
+        purpose === "handoff" ? ["provider-returned"] : ["minting", "issued"]
+      ).includes(record.operation?.stage ?? "") ||
       typeof record.clientName !== "string" ||
       auditText(record.clientName) !== record.clientName ||
       (await oauthStoreAuthority(e)).authority !== record.authority
@@ -1416,6 +2008,7 @@ export async function beginAuthorizationRecoveryClose(
       clientGeneration: record.clientGeneration,
       authority: record.authority,
       phase: "closing",
+      purpose,
     };
     const closeValue = JSON.stringify(closed);
     const key = recoveryKey(record.owner);
@@ -1535,7 +2128,12 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
         record.userGeneration !== close.userGeneration ||
         record.clientGeneration !== close.clientGeneration ||
         record.authority !== close.authority ||
-        record.operation?.stage !== "provider-returned" ||
+        !["handoff", "replacement"].includes(close.purpose) ||
+        !(
+          close.purpose === "handoff"
+            ? ["provider-returned"]
+            : ["minting", "issued", "provider-returned"]
+        ).includes(record.operation?.stage ?? "") ||
         typeof record.clientName !== "string" ||
         auditText(record.clientName) !== record.clientName ||
         (await oauthStoreAuthority(e)).authority !== close.authority
@@ -1569,24 +2167,35 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
         throw unavailable();
       if (close.phase === "drained") {
         if (
-          value !== close.checkpoint &&
-          (record.phase !== "committed" ||
-            JSON.stringify({ ...record, phase: "provider" }) !==
-              close.checkpoint)
-        )
-          throw unavailable();
-        await recoverHandoffRow(e, { key: close.receipt, value }, true);
-        const result = await e.DB.prepare(
-          "update settings set value=? where key=? and value=?",
-        )
-          .bind(
-            JSON.stringify({ ...close, phase: "committed" }),
-            row.key,
-            row.value,
+          close.purpose === "replacement" &&
+          record.operation?.stage !== "provider-returned"
+        ) {
+          report.outcome = "pending";
+        } else {
+          if (
+            close.purpose === "replacement"
+              ? !record.recoveryTag ||
+                record.recoveryTag !==
+                  JSON.parse(close.checkpoint ?? "null")?.recoveryTag
+              : value !== close.checkpoint &&
+                (record.phase !== "committed" ||
+                  JSON.stringify({ ...record, phase: "provider" }) !==
+                    close.checkpoint)
           )
-          .run();
-        if (result.meta.changes !== 1) throw unavailable();
-        report.outcome = "committed";
+            throw unavailable();
+          await recoverHandoffRow(e, { key: close.receipt, value }, true);
+          const result = await e.DB.prepare(
+            "update settings set value=? where key=? and value=?",
+          )
+            .bind(
+              JSON.stringify({ ...close, phase: "committed" }),
+              row.key,
+              row.value,
+            )
+            .run();
+          if (result.meta.changes !== 1) throw unavailable();
+          report.outcome = "committed";
+        }
       } else {
         const relevant = `(json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=?)
           or (json_extract(value,'$.clientId')=? and json_extract(value,'$.clientGeneration')=?)`;
@@ -1621,8 +2230,13 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
             // Positive canonical proof, never a missing grant/token/page.
             const op = record.operation;
             if (
+              !op ||
               !canonicalId(op.grantId) ||
-              !["provider", "unknown"].includes(record.phase)
+              !(
+                close.purpose === "handoff"
+                  ? ["provider", "unknown"]
+                  : ["writing", "unknown"]
+              ).includes(record.phase)
             )
               throw unavailable();
             const proof =
@@ -1676,9 +2290,12 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
               } else {
                 const next: RecordValue = {
                   ...record,
-                  phase: "provider",
+                  phase: close.purpose === "handoff" ? "provider" : "writing",
                   grantId: op.grantId,
                   recoveryTag: newId(),
+                  ...(close.purpose === "replacement"
+                    ? { operation: { ...op, stage: "issued" as const } }
+                    : {}),
                 };
                 const checkpoint = JSON.stringify(next);
                 const result = await e.DB.batch([
