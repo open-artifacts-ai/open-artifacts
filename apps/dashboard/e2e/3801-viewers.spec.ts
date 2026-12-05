@@ -7,7 +7,7 @@ import { openAsks } from "./3801-open";
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
 
-const D = "mock=deciders";
+const D = "mock=deciders&flags=comments.ask_cards_v2";
 const CASES = [
   // [viewer, state, question, query]
   ["asker-chosen", "open", "Monthly or yearly shown first?", D],
@@ -37,13 +37,13 @@ const CASES = [
     "guest-chosen",
     "open",
     "Monthly or yearly on the enterprise page?",
-    "mock=deciders&role=guest",
+    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
   ],
   [
     "guest-chosen",
     "decided",
     "Monthly or yearly on the blog?",
-    "mock=deciders&role=guest",
+    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
   ],
 ] as const;
 
@@ -137,8 +137,12 @@ test("viewer interactions and a Codex asker", async ({ page }) => {
   }));
   // Asker: take it back.
   const asker = card("Monthly or yearly shown first?");
+  await expect(asker.locator("[data-ask-chosen-reason]")).toHaveText(
+    "Sam owns pricing.",
+  );
   await asker.getByRole("button", { name: "I'll decide this" }).click();
   await expect(asker.locator("[data-ask-chosen]")).toHaveCount(0);
+  await expect(asker.locator("[data-ask-chosen-reason]")).toHaveCount(0);
   rec.askerAfterTakeBack = await asker.evaluate((el) => ({
     who: (el.querySelector("[data-ask-decider]") as HTMLElement | null)
       ?.innerText,

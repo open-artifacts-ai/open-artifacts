@@ -24,7 +24,7 @@ import {
   resetNameClashCache,
 } from "../src/services/comments.js";
 import { getUser } from "../src/services/users.js";
-import { login } from "./helpers.js";
+import { login, ownerProof } from "./helpers.js";
 
 // #1889: a linked agent shows its CURRENT bus name on past comments, mention
 // chips and ask targets, read at list time from its owner's own hub.
@@ -171,7 +171,12 @@ async function scene(mode: Hubs["mode"] = "ok") {
       { moderator: true },
     ) as Promise<Thread>;
   const list = async (v: CommentViewer) =>
-    (await listComments(e2, id, "all", v)) as CommentList;
+    (await listComments(
+      e2,
+      await ownerProof(id, "comments.read"),
+      "all",
+      v,
+    )) as CommentList;
   return { owner, other, id, key, hubs, rename, post, list, e2 };
 }
 

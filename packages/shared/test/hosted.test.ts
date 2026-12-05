@@ -302,6 +302,46 @@ describe("mock move after losing the space role (review of #792)", () => {
     expect(r.status).toBe(404);
   });
 
+  // #1499: a row on a folder above an artifact reaches it as a share does,
+  // merged with the artifact's own shares (the highest word, a commenter
+  // reading as a viewer for the level).
+  it("a grant through a folder above reaches an artifact as a share does", async () => {
+    const folderShares: Record<string, never[]> = {};
+    server.resetHandlers();
+    server.use(...createHandlers({ hosted: { folderShares } }));
+    const me = (await (await call("GET", R.me)).json()) as {
+      user: { id: string; email: string };
+    };
+    const sales = (await (
+      await call("POST", R.spaces, { name: "Sales" })
+    ).json()) as { id: string };
+    const pub = await call("POST", R.artifacts, {
+      title: "Plan",
+      format: "html",
+      content: "x",
+      visibility: "private",
+      spaceId: sales.id,
+    });
+    const { id } = (await pub.json()) as { id: string };
+    expect(
+      (await call("DELETE", R.spaceMember(sales.id, me.user.id))).status,
+    ).toBe(204);
+    expect((await call("GET", R.artifact(id))).status).toBe(404);
+    const row = (role: string) =>
+      ({
+        email: me.user.email,
+        role,
+        createdAt: "2026-12-01T00:00:00Z",
+      }) as never;
+    folderShares[id] = [row("commenter")];
+    const seen = await call("GET", R.artifact(id));
+    expect(seen.status).toBe(200);
+    expect(((await seen.json()) as { access: string }).access).toBe("viewer");
+    folderShares[id] = [row("viewer"), row("editor")];
+    const better = await call("GET", R.artifact(id));
+    expect(((await better.json()) as { access: string }).access).toBe("editor");
+  });
+
   // A personal level isn't recomputed per caller: after signing in as Bob,
   // Ada's personal artifact still says owner (can.move, can.transfer).
   const asBob = async () => {
@@ -846,10 +886,12 @@ describe("hosted contract schemas", () => {
       }).spaces,
     ).toHaveLength(1);
     expect(parseFeatures("guests_read_only,spaces")).toEqual(["spaces"]);
-    expect(parseFeatures("spaces, usage_off,bogus,spaces")).toEqual([
+    expect(parseFeatures("spaces, usage_off,bogus,spaces,page_chat")).toEqual([
       "spaces",
       "usage_off",
+      "page_chat",
     ]);
+    expect(ENV_FEATURE_FLAGS).toContain("page_chat");
     expect(TEST_HOOKS_ALLOWED).toBe(false);
   });
 
@@ -862,8 +904,10 @@ describe("hosted contract schemas", () => {
   });
 
   it("TIER_FEATURES: settable flags only; sync_google is Business only; Team and the trial are frozen; directoryModeOf", () => {
-    for (const fs of Object.values(TIER_FEATURES))
+    for (const fs of Object.values(TIER_FEATURES)) {
       for (const f of fs) expect(ENV_FEATURE_FLAGS).toContain(f);
+      expect(fs).not.toContain("page_chat");
+    }
     expect(TIER_FEATURES.trial).toEqual(TIER_FEATURES.team);
     const team = new Set(TIER_FEATURES.team);
     const business = new Set(TIER_FEATURES.business);
@@ -903,6 +947,34 @@ describe("hosted contract schemas", () => {
       move: false,
       dataWrite: true,
     });
+    // #1499: a sealed page is never shared, made team or public, moved or transferred.
+    expect(
+      artifactCan("owner", { personal: true, sealed: true }),
+    ).toMatchObject({
+      edit: true,
+      delete: true,
+      share: false,
+      setVisibility: false,
+      transfer: false,
+      move: false,
+    });
+    // A capped guest writes live data only through a Commenter path where viewers may write.
+    const guest = (o: {
+      commenterPath?: boolean;
+      dataWriters?: "editors" | "viewers";
+    }) =>
+      artifactCan("viewer", { personal: false, cap: "guest", ...o }).dataWrite;
+    expect(guest({ commenterPath: true, dataWriters: "viewers" })).toBe(true);
+    expect(guest({ commenterPath: true, dataWriters: "editors" })).toBe(false);
+    expect(guest({ commenterPath: false, dataWriters: "viewers" })).toBe(false);
+    expect(
+      artifactCan("viewer", {
+        personal: false,
+        cap: "restricted",
+        commenterPath: true,
+        dataWriters: "viewers",
+      }).dataWrite,
+    ).toBe(false);
     expect(artifactCan("manager", { personal: false }).transfer).toBe(false);
     expect(artifactCan("manager", { personal: false }).move).toBe(true);
     expect(artifactCan("owner", { personal: true }).transfer).toBe(true);

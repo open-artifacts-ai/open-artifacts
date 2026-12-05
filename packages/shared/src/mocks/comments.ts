@@ -31,6 +31,9 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     product: "Claude Code",
     folder: "open-artifacts",
     startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    // #3942: linked with an animal so the picker and menu draw the tile.
+    linked: true,
+    animal: { id: "fox", color: 2 },
   },
   {
     key: "agent:manager-2",
@@ -42,6 +45,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     product: "Claude Code",
     folder: "open-artifacts",
     startedAt: new Date(Date.now() - 5 * 3600_000).toISOString(),
+    linked: true,
+    animal: { id: "parrot", color: 3 },
   },
   {
     key: "agent:codex",
@@ -52,6 +57,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     machine: "laptop",
     product: "Codex",
     folder: "open-artifacts",
+    linked: true,
+    animal: { id: "owl", color: 4 },
   },
   {
     key: "agent:sam-bot",
@@ -65,6 +72,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     startedAt: null,
     owner: "Sam",
     askState: "held",
+    // Unlinked: the dashed robot face (#3942).
+    linked: false,
   },
   {
     key: "agent:manager",
@@ -75,6 +84,8 @@ export const MOCK_AGENTS: ArtifactAgent[] = [
     machine: "workstation",
     product: "Claude Code",
     folder: "open-artifacts",
+    linked: true,
+    animal: { id: "otter", color: 5 },
   },
 ];
 
@@ -599,6 +610,7 @@ export function createCommentMock({
         to: [other, mine()],
         decider: other,
         chosenBy: myClaude,
+        chosenReason: "Sam owns pricing.",
         role: "weigh",
         canTakeBack: true,
         picks: [],
@@ -665,6 +677,7 @@ export function createCommentMock({
         to: [other, mine()],
         decider: other,
         chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said Sam owns pricing.",
         role: "weigh",
         picks: [],
       });
@@ -675,6 +688,7 @@ export function createCommentMock({
         to: [mine(), other, priya],
         decider: mine(),
         chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said you own pricing.",
         role: "decide",
         picks: [],
       });
@@ -1403,11 +1417,6 @@ export function createCommentMock({
         >),
         was: { optionId: "c", at: ago(40) },
       };
-      const recorded = comment(
-        "We launch the beta with the waitlist capped at 20 a day.",
-        maya,
-      );
-      recorded.recordedAt = ago(5);
       const own = decide(
         "Which team case should we design first?",
         [
@@ -1462,7 +1471,6 @@ export function createCommentMock({
         thread(waiting),
         thread(split),
         thread(price),
-        thread(recorded),
         thread(own),
         thread(email, "resolved"),
         thread(hero),
@@ -2155,6 +2163,7 @@ export function createCommentMock({
           c.ask.role = "weigh";
           c.ask.canPass = undefined;
           c.ask.chosenBy = undefined;
+          c.ask.chosenReason = undefined;
           emit(String(params.id), open(String(params.id)));
           return HttpResponse.json(c);
         }
@@ -2163,6 +2172,7 @@ export function createCommentMock({
         c.ask.decider = mine();
         c.ask.role = "decide";
         c.ask.chosenBy = undefined;
+        c.ask.chosenReason = undefined;
         c.ask.canTakeBack = undefined;
         emit(String(params.id), open(String(params.id)));
         return HttpResponse.json(c);
