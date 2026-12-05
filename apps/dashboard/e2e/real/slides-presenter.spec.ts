@@ -334,7 +334,9 @@ test("editor presents from a second window with private notes and visual next pr
         );
       }),
     ).toBe(true);
-    await reopenedPresenter.locator(".oa-presenter-head").scrollIntoViewIfNeeded();
+    await reopenedPresenter
+      .locator(".oa-presenter-head")
+      .scrollIntoViewIfNeeded();
     await reopenedPresenter.screenshot({
       path: testInfo.outputPath(`presenter-390-${theme}-disconnected.png`),
       fullPage: true,
