@@ -116,7 +116,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   ).toBeNull();
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
-  expect(budget.census.statements).toBe(41);
+  expect(budget.census.statements).toBe(40);
   expect(budget.census.rejected).toBe(0);
   expect(JSON.parse((await read()) as string).phase).toBe("committed");
   expect(
@@ -155,10 +155,16 @@ it("rejects a prewrapped canonical receipt input before SQL and preserves ordina
 
 it("charges cached marker and provider statements to the admitted effect reservation", async () => {
   const f = await consent();
-  // The manifest prefix is26 statements and the new-grant unit reserves22.
+  // The manifest prefix is25 statements and the new-grant unit reserves22.
   // A cached statement still bound to the unreserved DB would fail at this
   // exact edge; the private descriptor routes execution to the held unit.
-  const budget = maintenanceBudget(f.e.DB, 48);
+  const budget = maintenanceBudget(f.e.DB, 47);
+  const admitted: { size: number; submitted: number }[] = [];
+  const reserve = budget.reserve.bind(budget);
+  vi.spyOn(budget, "reserve").mockImplementation((size) => {
+    admitted.push({ size, submitted: budget.census.statements });
+    return reserve(size);
+  });
   const e = withRetries({ ...f.e, DB: budget.DB });
   await withMaintenanceBudget(budget, async () => {
     const receipt = await beginAuthorizationReceipt(e, f.user, f.approved);
@@ -175,7 +181,8 @@ it("charges cached marker and provider statements to the admitted effect reserva
     });
     await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
   });
-  expect(budget.census.statements).toBe(41);
+  expect(budget.census.statements).toBe(40);
+  expect(admitted).toContainEqual({ size: 22, submitted: 25 });
   expect(budget.census.rejected).toBe(0);
   expect(budget.census.deferred).toBe(0);
   expect(budget.held).toBe(0);

@@ -27,7 +27,7 @@ delete. The private store callback reserves before page/branch work and
 checkpoints only after the original mutation/flush promises settle. Public
 unmanaged revocation retains its prior implementation. The managed path
 stops with retained ownership on failure; it is not arbitrary write replay,
-an all-writer generation fence, or a completed large-manifest staging path.
+an all-writer generation fence, or an activation-ready invocation lifecycle.
 
 The managed selector now stages a versioned replacement manifest rather
 than passing the complete ID array into a receipt row. Canonical key pages
