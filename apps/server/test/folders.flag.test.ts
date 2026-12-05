@@ -366,6 +366,150 @@ describe("folders on: FLAG_OVERRIDES opens the same surfaces", () => {
     expect(afterBody.folders?.some((x) => x.id === f.id)).toBe(false);
   });
 
+  it("GET /api/v1/trash omits descendant pages of trashed folders when folders.enabled is on, and restoring the folder restores access to them", async () => {
+    const parentRes = await api(
+      app,
+      R.folders,
+      cookie,
+      { method: "POST", body: { name: `parent-trash-${tag}` } },
+      ON,
+    );
+    expect(parentRes.status).toBe(201);
+    const parent = (await parentRes.json()) as { id: string };
+
+    const childRes = await api(
+      app,
+      R.folders,
+      cookie,
+      {
+        method: "POST",
+        body: { name: `child-trash-${tag}`, parentId: parent.id },
+      },
+      ON,
+    );
+    expect(childRes.status).toBe(201);
+    const child = (await childRes.json()) as { id: string };
+
+    const liveFolderRes = await api(
+      app,
+      R.folders,
+      cookie,
+      { method: "POST", body: { name: `live-folder-${tag}` } },
+      ON,
+    );
+    expect(liveFolderRes.status).toBe(201);
+    const liveFolder = (await liveFolderRes.json()) as { id: string };
+
+    // Publish one page directly in parent, one in child subfolder, and one individually deleted in a live folder.
+    const p1Res = await api(
+      app,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: `in-parent-${tag}`,
+          format: "markdown",
+          content: "# parent",
+          folderId: parent.id,
+        },
+      },
+      ON,
+    );
+    expect(p1Res.status).toBe(201);
+    const p1 = (await p1Res.json()) as { id: string };
+
+    const p2Res = await api(
+      app,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: `in-child-${tag}`,
+          format: "markdown",
+          content: "# child",
+          folderId: child.id,
+        },
+      },
+      ON,
+    );
+    expect(p2Res.status).toBe(201);
+    const p2 = (await p2Res.json()) as { id: string };
+
+    const pLiveRes = await api(
+      app,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: `deleted-in-live-${tag}`,
+          format: "markdown",
+          content: "# live",
+          folderId: liveFolder.id,
+        },
+      },
+      ON,
+    );
+    expect(pLiveRes.status).toBe(201);
+    const pLive = (await pLiveRes.json()) as { id: string };
+    expect(
+      (await api(app, R.artifact(pLive.id), cookie, { method: "DELETE" }, ON))
+        .status,
+    ).toBe(204);
+
+    // Trash parent folder (takes child folder + p1 + p2 with it).
+    expect(
+      (await api(app, R.trashFolder(parent.id), cookie, { method: "POST" }, ON))
+        .status,
+    ).toBe(200);
+
+    // Flag on: parent folder is listed; child folder and descendant pages p1 & p2 are omitted;
+    // individually deleted page in live folder IS listed.
+    const onTrash = await api(app, R.trash, cookie, {}, ON);
+    expect(onTrash.status).toBe(200);
+    const onBody = (await onTrash.json()) as {
+      items: { id: string }[];
+      folders?: { id: string }[];
+    };
+    expect(onBody.folders?.some((x) => x.id === parent.id)).toBe(true);
+    expect(onBody.folders?.some((x) => x.id === child.id)).toBe(false);
+    expect(onBody.items.some((x) => x.id === p1.id)).toBe(false);
+    expect(onBody.items.some((x) => x.id === p2.id)).toBe(false);
+    expect(onBody.items.some((x) => x.id === pLive.id)).toBe(true);
+
+    // Flag off: legacy trash listing is unchanged (still lists deleted artifacts regardless of folder state).
+    const offTrash = await api(app, R.trash, cookie, {}, OFF);
+    expect(offTrash.status).toBe(200);
+    const offBody = (await offTrash.json()) as {
+      items: { id: string }[];
+      folders?: unknown;
+    };
+    expect("folders" in offBody).toBe(false);
+    expect(offBody.items.some((x) => x.id === p1.id)).toBe(true);
+    expect(offBody.items.some((x) => x.id === p2.id)).toBe(true);
+
+    // Restoring parent restores access to both descendant pages.
+    expect(
+      (
+        await api(
+          app,
+          R.restoreFolder(parent.id),
+          cookie,
+          { method: "POST" },
+          ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await api(app, R.artifact(p1.id), cookie, {}, ON)).status).toBe(
+      200,
+    );
+    expect((await api(app, R.artifact(p2.id), cookie, {}, ON)).status).toBe(
+      200,
+    );
+  });
+
   it("MCP folder tools open", async () => {
     const c = await connect(pat, { env: ON });
     try {

@@ -67,6 +67,7 @@ export {
   inheritedShares,
   inTrashedFolder,
   listInheritedShares,
+  notInTrashedFolderSql,
   openedAncestors,
   openLevel,
   pageFolderRefs,

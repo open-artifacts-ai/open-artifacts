@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   fk,
   useDeleteFolderShare,
+  useFolderChildren,
   usePutFolderShare,
   useTopFolders,
 } from "../src/api/folders";
@@ -23,6 +24,7 @@ import {
   calls,
   findVisibleToast,
   installHarness,
+  intersect,
   lastClient,
   mount,
   mountHosted,
@@ -1115,6 +1117,317 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         await runDelShare();
       });
       expect(spy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+    });
+
+    it("does not cancel or stall an open FolderView children query when collapsing the sidebar folder", async () => {
+      let aborted = false;
+      let resolveFetch!: () => void;
+      const fetchPending = new Promise<void>((resolve) => {
+        resolveFetch = resolve;
+      });
+      let onStarted!: () => void;
+      const fetchStarted = new Promise<void>((resolve) => {
+        onStarted = resolve;
+      });
+      server.use(
+        http.get(
+          `*${R.folderChildren("FldQ4Launch00001")}`,
+          async ({ request }) => {
+            request.signal.addEventListener("abort", () => {
+              aborted = true;
+            });
+            onStarted();
+            await fetchPending;
+            return HttpResponse.json({
+              folders: [
+                {
+                  id: "FldDesignSpecs01",
+                  spaceId: "usr_demo",
+                  parentId: "FldQ4Launch00001",
+                  name: "Design Specs",
+                  kind: "normal",
+                  depth: 2,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              items: [],
+              nextCursor: null,
+            });
+          },
+        ),
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      qc.setQueryData(qk.me, {
+        user: {
+          id: "usr_demo",
+          email: "demo@example.com",
+          name: "Demo",
+          role: "admin",
+        },
+        instance: {
+          name: "Acme",
+          tier: "team",
+          features: ["spaces"],
+          docs: "off",
+        },
+        auth: { readOnly: false, cap: null },
+        personalSpaceId: "usr_demo",
+        spaces: [],
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      });
+
+      function DualObservers({
+        sidebarExpanded,
+      }: {
+        sidebarExpanded: boolean;
+      }) {
+        // Sidebar node observer (toggles enabled on collapse)
+        useFolderChildren("FldQ4Launch00001", { enabled: sidebarExpanded });
+        // Active FolderView observer sharing the exact same query key
+        const view = useFolderChildren("FldQ4Launch00001", { enabled: true });
+        const name = view.data?.pages[0]?.folders[0]?.name;
+        return (
+          <div>
+            <span data-testid="view-status">{view.status}</span>
+            {name && <span>{name}</span>}
+          </div>
+        );
+      }
+
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <DualObservers sidebarExpanded={true} />
+        </QueryClientProvider>,
+      );
+
+      await fetchStarted;
+      expect(screen.getByTestId("view-status")).toHaveTextContent("pending");
+
+      // Collapse the sidebar folder while the shared children query is still in flight.
+      rerender(
+        <QueryClientProvider client={qc}>
+          <DualObservers sidebarExpanded={false} />
+        </QueryClientProvider>,
+      );
+
+      expect(aborted).toBe(false);
+      resolveFetch();
+
+      await screen.findByText("Design Specs");
+      expect(screen.getByTestId("view-status")).toHaveTextContent("success");
+      expect(aborted).toBe(false);
+    });
+
+    it("retries fetchNextPage (not refetch) when Trash folder load-more fails", async () => {
+      enableFolders();
+      let firstAttempts = 0;
+      let nextAttempts = 0;
+      let failNext = true;
+      const nowIso = new Date().toISOString();
+      const purgeIso = new Date(Date.now() + 86_400_000 * 30).toISOString();
+
+      server.use(
+        http.get(`*${R.trash}`, ({ request }) => {
+          const url = new URL(request.url);
+          const fc = url.searchParams.get("folderCursor");
+          if (!fc) {
+            firstAttempts++;
+            return HttpResponse.json({
+              items: [],
+              nextCursor: null,
+              folders: [
+                {
+                  id: "FldTrashPage1001",
+                  name: "Trashed Folder 1",
+                  spaceId: "usr_demo",
+                  parentId: null,
+                  deletedAt: nowIso,
+                  purgeAt: purgeIso,
+                  space: { id: "usr_demo", name: "Personal", personal: true },
+                },
+              ],
+              nextFolderCursor: "fc2",
+            });
+          }
+          nextAttempts++;
+          if (failNext) {
+            return HttpResponse.json(
+              {
+                error: { code: "bad_request", message: "folder page 2 failed" },
+              },
+              { status: 400 },
+            );
+          }
+          return HttpResponse.json({
+            items: [],
+            nextCursor: null,
+            folders: [
+              {
+                id: "FldTrashPage2002",
+                name: "Trashed Folder 2",
+                spaceId: "usr_demo",
+                parentId: null,
+                deletedAt: nowIso,
+                purgeAt: purgeIso,
+                space: { id: "usr_demo", name: "Personal", personal: true },
+              },
+            ],
+            nextFolderCursor: null,
+          });
+        }),
+      );
+
+      mount("/trash");
+      await screen.findByText("Trashed Folder 1");
+      expect(firstAttempts).toBe(1);
+
+      // Trigger load-more sentinel -> folderCursor=fc2 fails.
+      intersect();
+      await screen.findByText("Couldn't load Trash.");
+      const nextBeforeRetry = nextAttempts;
+      expect(nextBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      // Clicking Retry must call fetchNextPage (folderCursor=fc2), NOT refetch page 1.
+      failNext = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("Trashed Folder 2");
+      expect(nextAttempts).toBe(nextBeforeRetry + 1);
+      expect(firstAttempts).toBe(1);
+    });
+
+    it("hides the empty-space banner when folders.enabled is true and the space has top-level folders", async () => {
+      let personalId = "";
+      mountHosted(
+        "/",
+        true,
+        (m) => {
+          personalId = m.personalSpaceId ?? m.user.id;
+          return {
+            ...m,
+            flags: { ...m.flags, "folders.enabled": true },
+          };
+        },
+        [
+          http.get(`*${R.artifacts}`, () =>
+            HttpResponse.json({ items: [], nextCursor: null }),
+          ),
+          http.get(`*${R.folders}`, () =>
+            HttpResponse.json({
+              items: [
+                {
+                  id: "FldSharedTop0001",
+                  spaceId: personalId || "usr_demo",
+                  parentId: null,
+                  name: "Shared Folder",
+                  kind: "normal",
+                  depth: 1,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              nextCursor: null,
+            }),
+          ),
+        ],
+      );
+
+      // Navigate into Personal space explicitly where "Only you can see what's here" would appear if empty.
+      await waitFor(() => expect(personalId).toBeTruthy());
+      mountHosted(
+        `/?space=${personalId}`,
+        true,
+        (m) => ({
+          ...m,
+          flags: { ...m.flags, "folders.enabled": true },
+        }),
+        [
+          http.get(`*${R.artifacts}`, () =>
+            HttpResponse.json({ items: [], nextCursor: null }),
+          ),
+          http.get(`*${R.folders}`, () =>
+            HttpResponse.json({
+              items: [
+                {
+                  id: "FldSharedTop0001",
+                  spaceId: personalId,
+                  parentId: null,
+                  name: "Shared Folder",
+                  kind: "normal",
+                  depth: 1,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              nextCursor: null,
+            }),
+          ),
+        ],
+      );
+
+      const main = await screen.findByRole("main");
+      await within(main).findByRole("link", { name: "Shared Folder" });
+      expect(
+        within(main).queryByText(/Only you can see what's here/i),
+      ).not.toBeInTheDocument();
+      expect(
+        within(main).queryByText(/Your personal space/i),
+      ).not.toBeInTheDocument();
+    });
+
+    it("renders 'Shared with me' linking to /shared in FolderView breadcrumb when folder.spaceId is omitted (direct share)", async () => {
+      enableFolders({ hosted: true });
+      server.use(
+        http.get(`*${R.folder("FldDirectShare01")}`, () =>
+          HttpResponse.json({
+            id: "FldDirectShare01",
+            parentId: null,
+            name: "Partner Folder",
+            kind: "normal",
+            depth: 1,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            deletedAt: null,
+            access: "viewer",
+            breadcrumb: [
+              {
+                id: "FldDirectShare01",
+                name: "Partner Folder",
+                parentId: null,
+              },
+            ],
+            can: {
+              rename: false,
+              move: false,
+              share: false,
+              trash: false,
+              createFolder: false,
+              createPage: false,
+            },
+          }),
+        ),
+        http.get(`*${R.folderChildren("FldDirectShare01")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      mount("/f/FldDirectShare01");
+      await screen.findByRole("heading", { level: 1, name: "Partner Folder" });
+
+      const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
+      const rootLink = within(breadcrumb).getByRole("link", {
+        name: "Shared with me",
+      });
+      expect(rootLink).toHaveAttribute("href", "/shared");
+      expect(
+        within(breadcrumb).queryByRole("link", { name: "My Artifacts" }),
+      ).not.toBeInTheDocument();
     });
   });
 });

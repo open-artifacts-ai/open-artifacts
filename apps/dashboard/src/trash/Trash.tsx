@@ -375,7 +375,9 @@ export function Trash() {
         <LoadError
           title="Couldn't load Trash."
           error={q.error}
-          onRetry={() => void q.refetch()}
+          onRetry={() =>
+            void (q.isFetchNextPageError ? q.fetchNextPage() : q.refetch())
+          }
         />
       )}
       {q.isPending && (

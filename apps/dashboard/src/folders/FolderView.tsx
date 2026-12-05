@@ -76,20 +76,23 @@ export function FolderView({ folderId }: { folderId: string }) {
   const meId = me.status === "authed" ? me.me.user.id : undefined;
   const docs = me.status === "authed" ? me.me.instance.docs : undefined;
 
+  const isDirectShare = Boolean(folder) && !folder?.spaceId;
   const isPersonal =
-    !folder?.spaceId ||
-    folder.spaceId === personalSpaceId ||
-    folder.spaceId === meId;
+    Boolean(folder?.spaceId) &&
+    (folder?.spaceId === personalSpaceId || folder?.spaceId === meId);
   const spaceObj = folder?.spaceId
     ? spaces.find((s) => s.id === folder.spaceId)
     : undefined;
-  const spaceLabel = isPersonal
-    ? "My Artifacts"
-    : spaceObj
-      ? sharedSpaceName(spaceObj.name)
-      : "Space";
-  const spaceRootHref =
-    folder?.spaceId && !isPersonal
+  const spaceLabel = isDirectShare
+    ? "Shared with me"
+    : isPersonal
+      ? "My Artifacts"
+      : spaceObj
+        ? sharedSpaceName(spaceObj.name)
+        : "Space";
+  const spaceRootHref = isDirectShare
+    ? "/shared"
+    : folder?.spaceId && !isPersonal
       ? `/?space=${encodeURIComponent(folder.spaceId)}`
       : "/";
 

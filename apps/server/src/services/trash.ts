@@ -34,7 +34,10 @@ import { getDb } from "../db/client.js";
 import { artifacts, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { listTrashedFolders } from "../page-reads/index.js";
+import {
+  listTrashedFolders,
+  notInTrashedFolderSql,
+} from "../page-reads/index.js";
 import {
   decodeCursor,
   encodeCursor,
@@ -163,6 +166,10 @@ export async function listTrash(
     isNotNull(artifacts.deletedAt),
     // Past the window it can't be restored; the purge cron removes it.
     gte(artifacts.deletedAt, Date.now() - TRASH_MS),
+    // Pages inside a trashed folder (or a folder with a trashed ancestor)
+    // cannot be restored individually (`parent_in_trash`); they restore with
+    // the folder. Keep flag-off legacy trash listing unchanged.
+    foldersOn ? notInTrashedFolderSql() : undefined,
     or(...branches),
   ];
   if (q.cursor !== undefined) {

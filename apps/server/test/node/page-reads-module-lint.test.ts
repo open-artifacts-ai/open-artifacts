@@ -114,6 +114,7 @@ const API = [
   "moveArtifactFolder",
   "moveArtifactGate",
   "moveFolder",
+  "notInTrashedFolderSql",
   "notSealedPageSql",
   "notSealedRaw",
   "notSealedSql",

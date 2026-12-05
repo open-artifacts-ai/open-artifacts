@@ -421,7 +421,7 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {q.isSuccess && items.length === 0 && (
+      {q.isSuccess && items.length === 0 && topFolders.length === 0 && (
         <Empty
           icon={<LibraryIcon />}
           title={

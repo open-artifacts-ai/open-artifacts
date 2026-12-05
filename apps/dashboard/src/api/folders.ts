@@ -78,29 +78,30 @@ const withQuery = (
 };
 
 /**
- * Cancels in-flight and retry-scheduled folder queries whenever `folders.enabled`
- * flips off (or `enabled` flips false), and guards `retry` + `queryFn` so zero
- * `/api/v1/folders` or inherited-share fetches happen after disablement.
+ * Cancels in-flight and retry-scheduled folder queries when the global
+ * `folders.enabled` feature flag transitions `true -> false`, and guards
+ * `retry` + `queryFn` strictly on `foldersEnabled` so per-component disablement
+ * (e.g. collapsing a sidebar folder) never cancels or breaks an active observer
+ * sharing the same query key (such as an open `FolderView`).
  */
-function useFolderQueryGate(enabled: boolean, queryKey: readonly unknown[]) {
+function useFolderQueryGate() {
   const qc = useQueryClient();
   const foldersEnabled = useFlag("folders.enabled");
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
-  const keyRef = useRef(queryKey);
-  keyRef.current = queryKey;
+  const foldersEnabledRef = useRef(foldersEnabled);
+  foldersEnabledRef.current = foldersEnabled;
+  const prevFoldersEnabledRef = useRef(foldersEnabled);
 
   useEffect(() => {
-    if (!foldersEnabled) {
+    const wasEnabled = prevFoldersEnabledRef.current;
+    prevFoldersEnabledRef.current = foldersEnabled;
+    if (wasEnabled && !foldersEnabled) {
       void qc.cancelQueries({ queryKey: fk.all });
       void qc.cancelQueries({ queryKey: fk.artifactInheritedSharesAll });
-    } else if (!enabled) {
-      void qc.cancelQueries({ queryKey: keyRef.current });
     }
-  }, [enabled, foldersEnabled, qc]);
+  }, [foldersEnabled, qc]);
 
   const retry = (failureCount: number, error: Error): boolean => {
-    if (!enabledRef.current) return false;
+    if (!foldersEnabledRef.current) return false;
     const def = qc.getDefaultOptions().queries?.retry;
     if (def === false) return false;
     if (def === true) return true;
@@ -110,13 +111,13 @@ function useFolderQueryGate(enabled: boolean, queryKey: readonly unknown[]) {
   };
 
   const guard = <T>(fn: () => Promise<T>): Promise<T> => {
-    if (!enabledRef.current) {
+    if (!foldersEnabledRef.current) {
       return Promise.reject(new DOMException("Aborted", "AbortError"));
     }
     return fn();
   };
 
-  return { retry, guard };
+  return { foldersEnabled, retry, guard };
 }
 
 /** Top-level folders in a space (default: caller's personal My Artifacts). Strictly gated by folders.enabled. */
@@ -124,9 +125,9 @@ export function useTopFolders(
   spaceId?: string,
   opts: { enabled?: boolean; limit?: number } = {},
 ) {
-  const enabled = useFlag("folders.enabled") && (opts.enabled ?? true);
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && (opts.enabled ?? true);
   const queryKey = fk.top(spaceId);
-  const { retry, guard } = useFolderQueryGate(enabled, queryKey);
   return useInfiniteQuery({
     enabled,
     retry,
@@ -153,10 +154,9 @@ export function useFolder(
   id: string | undefined,
   opts: { enabled?: boolean } = {},
 ) {
-  const enabled =
-    useFlag("folders.enabled") && Boolean(id) && (opts.enabled ?? true);
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
   const queryKey = fk.detail(id ?? "");
-  const { retry, guard } = useFolderQueryGate(enabled, queryKey);
   return useQuery({
     enabled,
     retry,
@@ -171,10 +171,9 @@ export function useFolderChildren(
   id: string | undefined,
   opts: { enabled?: boolean; limit?: number } = {},
 ) {
-  const enabled =
-    useFlag("folders.enabled") && Boolean(id) && (opts.enabled ?? true);
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
   const queryKey = fk.children(id ?? "");
-  const { retry, guard } = useFolderQueryGate(enabled, queryKey);
   return useInfiniteQuery({
     enabled,
     retry,
@@ -200,10 +199,9 @@ export function useFolderShares(
   id: string | undefined,
   opts: { enabled?: boolean } = {},
 ) {
-  const enabled =
-    useFlag("folders.enabled") && Boolean(id) && (opts.enabled ?? true);
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
   const queryKey = fk.shares(id ?? "");
-  const { retry, guard } = useFolderQueryGate(enabled, queryKey);
   return useQuery({
     enabled,
     retry,
@@ -220,10 +218,9 @@ export function useFolderInheritedShares(
   id: string | undefined,
   opts: { enabled?: boolean } = {},
 ) {
-  const enabled =
-    useFlag("folders.enabled") && Boolean(id) && (opts.enabled ?? true);
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
   const queryKey = fk.inheritedShares(id ?? "");
-  const { retry, guard } = useFolderQueryGate(enabled, queryKey);
   return useInfiniteQuery({
     enabled,
     retry,
@@ -246,9 +243,9 @@ export function useFolderInheritedShares(
 
 /** Inherited shares on a page (?inherited=1), cursor-paginated. Only fetches when folders.enabled is on. */
 export function useArtifactInheritedShares(artifactId: string, enabled = true) {
-  const on = useFlag("folders.enabled") && enabled;
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const on = foldersEnabled && enabled;
   const queryKey = fk.artifactInheritedShares(artifactId);
-  const { retry, guard } = useFolderQueryGate(on, queryKey);
   return useInfiniteQuery({
     enabled: on,
     retry,

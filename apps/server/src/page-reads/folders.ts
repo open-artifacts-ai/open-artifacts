@@ -529,6 +529,26 @@ export async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
 }
 
 /**
+ * SQL predicate: true when the artifact row is either not in a folder or
+ * neither its folder nor any ancestor folder is trashed (#1499). Pages whose
+ * folder (or ancestor) is in Trash cannot be restored individually
+ * (`parent_in_trash`) and come back when the folder is restored.
+ */
+export function notInTrashedFolderSql(): SQL {
+  return sql`(${artifacts.folderId} is null or (
+    not exists (
+      select 1 from folders f
+      where f.id = ${artifacts.folderId} and f.deleted_at is not null
+    )
+    and not exists (
+      select 1 from folder_paths fp
+      join folders anc on anc.id = fp.ancestor_id
+      where fp.folder_id = ${artifacts.folderId} and anc.deleted_at is not null
+    )
+  ))`;
+}
+
+/**
  * #3619: who shared this page with the caller, for a guest viewer only: the
  * page's own share row, falling back to the nearest live folder above it.
  */
