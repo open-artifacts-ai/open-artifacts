@@ -154,6 +154,7 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
     request: f.approved.request,
     userId: f.user.id,
     scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
     props: { userId: f.user.id, clientName: "Receipt Agent" },
   });
   const oldId = new URL(old.redirectTo).searchParams.get("code")?.split(":")[1];
@@ -163,6 +164,7 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
     request: f.approved.request,
     userId: f.user.id,
     scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
     props: {
       userId: f.user.id,
       clientName: "Receipt Agent",
@@ -198,6 +200,7 @@ it("recovers a definite handoff and recognizes the same live owner's committed r
     request: f.approved.request,
     userId: f.user.id,
     scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
     props: {
       userId: f.user.id,
       clientName: "Receipt Agent",
