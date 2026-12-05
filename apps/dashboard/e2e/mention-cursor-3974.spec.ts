@@ -303,3 +303,33 @@ test("reply composer: Enter & click mention insertion at end-of-text and mid-sen
     end: 15,
   });
 });
+
+test("new-thread composer: mention insertion before a newline preserves the newline", async ({
+  page,
+}) => {
+  const composer = page.getByRole("textbox", {
+    name: "Comment on the whole page",
+  });
+  const menu = page.locator('[role="listbox"]');
+
+  await composer.fill("\ntomorrow");
+  await composer.evaluate((el) => {
+    const ta = el as HTMLTextAreaElement;
+    ta.focus();
+    ta.setSelectionRange(0, 0);
+  });
+  await page.keyboard.type("@Man");
+  await expect(menu.getByRole("option", { name: /@Manager/ })).toBeVisible();
+  await page.keyboard.press("Enter");
+  expect(await sel(composer)).toEqual({
+    value: "@Manager \ntomorrow",
+    start: 9,
+    end: 9,
+  });
+  await page.keyboard.type("please check");
+  expect(await sel(composer)).toEqual({
+    value: "@Manager please check\ntomorrow",
+    start: 21,
+    end: 21,
+  });
+});
