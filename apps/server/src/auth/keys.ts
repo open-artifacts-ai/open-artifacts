@@ -65,7 +65,7 @@ const OWNER_FN: Readonly<Record<string, string>> = {
 
 const HKDF_SALT = "open-artifacts/hkdf/v1";
 const enc = new TextEncoder();
-const cache = new Map<string, Promise<string>>();
+const cache = new Map<string, string>();
 
 /**
  * The one HKDF-SHA256 call (v1 salt) behind every derived key here: `bytes`
@@ -266,14 +266,12 @@ export function directoryKey(
   return cached(k, "oa:directory-token");
 }
 
-function cached(secret: string, label: KeyLabel): Promise<string> {
+async function cached(secret: string, label: KeyLabel): Promise<string> {
   const id = `${label}\u0000${secret}`;
-  let k = cache.get(id);
-  if (!k) {
-    k = derive(secret, label);
-    k.catch(() => cache.delete(id));
-    cache.set(id, k);
-  }
+  const hit = cache.get(id);
+  if (hit !== undefined) return hit;
+  const k = await derive(secret, label);
+  cache.set(id, k);
   return k;
 }
 

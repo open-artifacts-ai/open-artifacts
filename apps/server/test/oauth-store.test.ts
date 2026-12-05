@@ -25,6 +25,7 @@ import {
   oauthEnv,
   resetOAuthStoreMarkers,
   sweepOAuthStore,
+  syncStoreMarkers,
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
@@ -1747,5 +1748,61 @@ describe("a storage error on the token endpoint (#2155)", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(exchange(e, clientId, code, verifier)).rejects.toThrow(/boom/);
     err.mockRestore();
+  });
+});
+
+describe("syncStoreMarkers cross-request resilience", () => {
+  it("a hanging first readMarkers call does not poison synced cache", async () => {
+    let reads = 0;
+    let signalFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      signalFirstStarted = resolve;
+    });
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return (...a: unknown[]) => {
+              reads++;
+              if (reads === 1) {
+                signalFirstStarted();
+                return new Promise(() => {});
+              }
+              return (Reflect.get(t, p) as (...x: unknown[]) => unknown).apply(
+                t,
+                a,
+              );
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const e = inMode("d1", { DB: db });
+
+    // Request 1 starts readMarkers() and never settles (simulates an aborted Request 0).
+    void syncStoreMarkers(e);
+    await firstStarted;
+    expect(reads).toBe(1);
+
+    // Request 2 completes cleanly and populates synced.
+    await syncStoreMarkers(e);
+    expect(reads).toBe(2);
+
+    // Request 3 hits synced cache with zero extra D1 reads.
+    await syncStoreMarkers(e);
+    expect(reads).toBe(2);
   });
 });

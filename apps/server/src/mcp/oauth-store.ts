@@ -920,23 +920,19 @@ async function syncMarkers(
 /** This isolate's marker check per database (a refusal is not kept). */
 let synced = new WeakMap<
   D1Database,
-  { mode: OAuthStoreMode; rollback: boolean; done: Promise<void> }
+  { mode: OAuthStoreMode; rollback: boolean }
 >();
 
 /**
- * syncMarkers once per isolate, mode and override (concurrent callers share
- * it); a refusal or an error is retried by the next call.
+ * syncMarkers once per isolate, mode and override; a refusal or an error is
+ * retried by the next call.
  */
-function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
+async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   const rollback = rollbackOn(env);
   const c = synced.get(env.DB);
-  if (c && c.mode === mode && c.rollback === rollback) return c.done;
-  const done = syncMarkers(env, mode, rollback);
-  synced.set(env.DB, { mode, rollback, done });
-  done.catch(() => {
-    if (synced.get(env.DB)?.done === done) synced.delete(env.DB);
-  });
-  return done;
+  if (c && c.mode === mode && c.rollback === rollback) return;
+  await syncMarkers(env, mode, rollback);
+  synced.set(env.DB, { mode, rollback });
 }
 
 /** Tests: forget which markers this isolate checked. */
