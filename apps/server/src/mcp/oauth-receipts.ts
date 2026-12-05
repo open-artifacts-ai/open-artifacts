@@ -16,11 +16,12 @@ import {
   type MaintenanceCensus,
   type MaintenanceReservation,
   maintenanceCensus,
+  maintenanceFailed,
   maintenanceUnit,
   reserveMaintenanceUnit,
 } from "../services/maintenance-budget.js";
 import { getUserWithEpoch } from "../services/users.js";
-import { oauthApi } from "./oauth-api.js";
+import { lookupUserGrant, oauthApi } from "./oauth-api.js";
 import {
   type AuthorizationStoreOutcome,
   assertRawAuthorizationBindings,
@@ -54,6 +55,7 @@ type RecordValue = {
   clientGeneration: string;
   authority: string;
   auditId: string;
+  requestDigest?: string;
   /** Claimed atomically on both controls before any provider-writing state. */
   producer?: true;
   producerClaim?: string;
@@ -62,6 +64,7 @@ type RecordValue = {
   clientName?: string;
   lastDefinitivePhase?: Exclude<Phase, "unknown">;
   recoveryTag?: string;
+  resumeTag?: string;
   operation?: AuthorizationOperation;
 };
 type AuthorizationOperation = {
@@ -144,6 +147,7 @@ type Receipt = {
   stageHold?: boolean;
   liveResponse?: { redirectTo: string; grantId: string };
   rawBindings?: Env;
+  claimAttempt?: { record: RecordValue; value: string; error?: unknown };
 };
 const receipts = new WeakMap<AuthorizationReceipt, Receipt>();
 const unavailable = () =>
@@ -177,7 +181,7 @@ const ADMIT = `insert into settings(key,value)
  select ?1,json_object('v',1,'owner',?2,'phase','admitted',
    'userId',?3,'clientId',?4,'userGeneration',json_extract(u.value,'$.generation'),
    'clientGeneration',json_extract(c.value,'$.generation'),
-   'authority',?5,'auditId',?6)
+   'authority',?5,'auditId',?6,'requestDigest',?9)
  from settings u join settings c on c.key=?8
  where u.key=?7 and json_valid(u.value) and json_valid(c.value)
    and json_extract(u.value,'$.v')=1 and json_extract(c.value,'$.v')=1
@@ -258,34 +262,45 @@ export async function claimAuthorizationProducer(
     const value = JSON.stringify(next);
     // The first statement checks both targets. All later statements depend
     // on its exact new root; no transaction can interleave a half-claim.
-    const result = await r.env.DB.batch([
-      r.env.DB.prepare(`update settings set value=?3 where key=?4 and value=?5
+    const attempt = { record: next, value } as NonNullable<
+      Receipt["claimAttempt"]
+    >;
+    r.claimAttempt = attempt;
+    let result: D1Result[];
+    try {
+      result = await r.env.DB.batch([
+        r.env.DB.prepare(`update settings set value=?3 where key=?4 and value=?5
         and (${PRODUCER_POLICY})=?6
         and exists(select 1 from settings where key=?7 and json_extract(value,'$.generation')=?8
           and json_extract(value,'$.phase')='open' and (json_extract(value,'$.producer') is null or json_extract(value,'$.producer')=?9))
         and exists(select 1 from settings where key=?10 and json_extract(value,'$.generation')=?11
           and json_extract(value,'$.phase')='open' and (json_extract(value,'$.producer') is null or json_extract(value,'$.producer')=?9))`).bind(
-        ...policyArgs,
-        value,
-        r.key,
-        r.value,
-        stamp,
-        r.userKey,
-        r.record.userGeneration,
-        r.record.owner,
-        r.clientKey,
-        r.record.clientGeneration,
-      ),
-      ...[r.userKey, r.clientKey].map((key) =>
-        r.env.DB.prepare(`update settings set value=json_set(value,'$.producer',?) where key=? and changes()=1
-          and exists(select 1 from settings where key=? and value=?)`).bind(
-          r.record.owner,
-          key,
-          r.key,
+          ...policyArgs,
           value,
+          r.key,
+          r.value,
+          stamp,
+          r.userKey,
+          r.record.userGeneration,
+          r.record.owner,
+          r.clientKey,
+          r.record.clientGeneration,
         ),
-      ),
-    ]);
+        ...[r.userKey, r.clientKey].map((key) =>
+          r.env.DB.prepare(`update settings set value=json_set(value,'$.producer',?) where key=? and changes()=1
+          and exists(select 1 from settings where key=? and value=?)`).bind(
+            r.record.owner,
+            key,
+            r.key,
+            value,
+          ),
+        ),
+      ]);
+    } catch (error) {
+      attempt.error = error;
+      r.uncertain = true;
+      throw error;
+    }
     if (result[0]?.meta.changes !== 1) {
       if (result.slice(1).some((part) => part.meta.changes !== 0))
         throw unavailable();
@@ -313,6 +328,235 @@ export async function claimAuthorizationProducer(
     r.busy = false;
     hold?.release();
   }
+}
+
+/** Positive reconciliation of this original claim attempt, never a mint. */
+export async function reconcileAuthorizationProducer(
+  receipt: AuthorizationReceipt,
+) {
+  const r = receipts.get(receipt),
+    attempt = r?.claimAttempt;
+  if (!r || r.busy || !attempt) throw unavailable();
+  const hold = reserveMaintenanceUnit(47),
+    previous = r.route?.DB;
+  r.busy = true;
+  if (hold && r.route) r.route.DB = withRetries({ ...r.env, DB: hold.DB }).DB;
+  try {
+    await sameAuthority(r);
+    const positive =
+      await r.env.DB.prepare(`select 1 from settings where key=? and value=?
+      and json_extract(value,'$.phase')='admitted' and json_type(value,'$.operation') is null
+      and ${PRODUCER_TARGETS}
+      and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open')
+      and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open')`)
+        .bind(r.key, attempt.value, ...producerArgs(r), r.userKey, r.clientKey)
+        .first();
+    if (!positive)
+      return {
+        claimed: false as const,
+        outcome: "pending" as const,
+        error: attempt.error,
+      };
+    const user = await getUserWithEpoch(r.env, r.record.userId);
+    if (!user || !canConnect(user.user))
+      return {
+        claimed: false as const,
+        outcome: "pending" as const,
+        error: attempt.error,
+      };
+    r.record = attempt.record;
+    r.value = attempt.value;
+    r.possibleValues = new Set([attempt.value]);
+    r.uncertain = false;
+    return { claimed: true as const, outcome: "claimed" as const };
+  } finally {
+    if (r.route) r.route.DB = previous;
+    r.busy = false;
+    hold?.release();
+  }
+}
+
+/**
+ * A freshly authenticated, still-approved SAME request can resume only a
+ * positively never-producing admission. No secret, response or provider
+ * result is reconstructed. The exact CAS invalidates the old live cap before
+ * the new one can enter writing; a competing writing CAS makes this lose.
+ */
+export async function resumeQueuedAuthorizationReceipt(
+  env: Env,
+  user: Member,
+  approved: ApprovedConsent,
+): Promise<AuthorizationReceipt> {
+  assertRawAuthorizationBindings(env);
+  const hold = reserveMaintenanceUnit(47);
+  const route: { DB?: D1Database } = {
+    ...(hold ? { DB: withRetries({ ...env, DB: hold.DB }).DB } : {}),
+  };
+  const e = oauthEnv({ ...env, DB: receiptDatabase(env.DB, route) });
+  try {
+    const { authority } = await oauthStoreAuthority(e);
+    const request = JSON.stringify(approved.request),
+      digest = await digestText(request);
+    const stamp = await e.DB.prepare(`select ${PRODUCER_POLICY} as stamp`)
+      .bind(user.id, configuredOwnerEmail(e))
+      .first<string>("stamp");
+    const current = await getUserWithEpoch(e, user.id);
+    if (!stamp || !current || !canConnect(current.user)) throw unavailable();
+    const row =
+      await e.DB.prepare(`select key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;'
+      and json_valid(value) and json_extract(value,'$.phase')='admitted' and json_type(value,'$.operation') is null
+      and json_extract(value,'$.userId')=? and json_extract(value,'$.clientId')=?
+      and json_extract(value,'$.requestDigest')=? and json_extract(value,'$.authority')=?
+      and (json_extract(value,'$.queued')=1 or json_extract(value,'$.producer')=1) order by key limit 1`)
+        .bind(user.id, approved.request.clientId, digest, authority)
+        .first<ReceiptRow>();
+    if (!row) throw unavailable();
+    const record = JSON.parse(row.value) as RecordValue;
+    if (
+      record.v !== 1 ||
+      !canonicalId(record.owner) ||
+      row.key !== `oauth:receipt:${record.owner}` ||
+      !canonicalId(record.auditId) ||
+      !canonicalId(record.userGeneration) ||
+      !canonicalId(record.clientGeneration)
+    )
+      throw unavailable();
+    const next: RecordValue = { ...record, resumeTag: newId() },
+      value = JSON.stringify(next);
+    const userKey = controlKey("user", user.id),
+      clientKey = controlKey("client", record.clientId);
+    const refs = [handoffReference(record.owner), ...proofReferences(record)];
+    const changed =
+      await e.DB.prepare(`update settings set value=?4 where key=?5 and value=?6 and (${PRODUCER_POLICY})=?3
+      and exists(select 1 from settings where key=?7 and json_extract(value,'$.generation')=?8 and json_extract(value,'$.phase')='open'
+        and case when ?12=1 then json_extract(value,'$.producer')=?11 else json_extract(value,'$.producer') is not ?11 end)
+      and exists(select 1 from settings where key=?9 and json_extract(value,'$.generation')=?10 and json_extract(value,'$.phase')='open'
+        and case when ?12=1 then json_extract(value,'$.producer')=?11 else json_extract(value,'$.producer') is not ?11 end)
+      and not exists(select 1 from json_each(?13) j where not exists(select 1 from settings s
+        where s.key=json_extract(j.value,'$.key') and s.value=json_extract(j.value,'$.value')))`)
+        .bind(
+          user.id,
+          configuredOwnerEmail(e),
+          stamp,
+          value,
+          row.key,
+          row.value,
+          userKey,
+          record.userGeneration,
+          clientKey,
+          record.clientGeneration,
+          record.owner,
+          record.producer ? 1 : 0,
+          JSON.stringify(refs),
+        )
+        .run();
+    if (changed.meta.changes !== 1) throw unavailable();
+    const cap = Object.freeze({ [receiptBrand]: true as const });
+    receipts.set(cap, {
+      env: e,
+      api: oauthApi(e),
+      key: row.key,
+      userKey,
+      clientKey,
+      request,
+      record: next,
+      value,
+      possibleValues: new Set([value]),
+      busy: false,
+      uncertain: false,
+      route,
+      rawBindings: env,
+    });
+    return cap;
+  } finally {
+    route.DB = undefined;
+    hold?.release();
+  }
+}
+
+/** Fixed checker for an already provider-verified grant; not an HTTP reader. */
+export async function checkAuthorizationAccess(
+  env: Env,
+  input: {
+    userId: string;
+    grantId: string;
+    issuedAt: number | undefined;
+    sessionEpoch: number;
+  },
+): Promise<boolean> {
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !==
+      "grantId,issuedAt,sessionEpoch,userId" ||
+    !canonicalId(input.grantId) ||
+    !canonicalId(input.userId) ||
+    !Number.isSafeInteger(input.sessionEpoch)
+  )
+    return false;
+  const current = await getUserWithEpoch(env, input.userId);
+  if (
+    !current ||
+    !canConnect(current.user) ||
+    current.sessionEpoch !== input.sessionEpoch ||
+    (current.statusChangedAt !== null &&
+      !((input.issuedAt ?? 0) > current.statusChangedAt))
+  )
+    return false;
+  const grant = await lookupUserGrant(env, input.userId, input.grantId);
+  if (!grant) return false;
+  const keys = [
+    controlKey("user", input.userId),
+    controlKey("client", grant.clientId),
+  ];
+  const rows = await env.DB.prepare(
+    "select key,value from settings where key in (?,?)",
+  )
+    .bind(...keys)
+    .all<ReceiptRow>();
+  const metadata = grant.metadata as
+    | { oaUserGeneration?: unknown; oaClientGeneration?: unknown }
+    | undefined;
+  for (const [index, key] of keys.entries()) {
+    const row = rows.results.find((entry) => entry.key === key);
+    const expected =
+      index === 0 ? metadata?.oaUserGeneration : metadata?.oaClientGeneration;
+    if (!row) {
+      // Only pre-coordination grants may rely on an uninitialized control.
+      if (expected !== undefined) return false;
+      continue;
+    }
+    let control: {
+      v?: unknown;
+      generation?: unknown;
+      phase?: unknown;
+      closingPurpose?: unknown;
+      legacyAllowed?: unknown;
+    };
+    try {
+      control = JSON.parse(row.value);
+    } catch {
+      return false;
+    }
+    if (
+      control?.v !== 1 ||
+      !canonicalId(control.generation) ||
+      (control.phase !== "open" &&
+        !(
+          control.phase === "closing" &&
+          control.closingPurpose === "replacement"
+        )) ||
+      (control.legacyAllowed !== undefined &&
+        typeof control.legacyAllowed !== "boolean")
+    )
+      return false;
+    if (
+      expected === undefined
+        ? control.legacyAllowed === false
+        : expected !== control.generation
+    )
+      return false;
+  }
+  return true;
 }
 
 function owned(receipt: AuthorizationReceipt): Receipt {
@@ -409,6 +653,7 @@ export async function beginAuthorizationReceipt(
       auditId,
       userKey,
       clientKey,
+      await digestText(JSON.stringify(approved.request)),
     ),
     e.DB.prepare(
       `insert into settings(key,value) select json_extract(j.value,'$.key'),json_extract(j.value,'$.value') from json_each(?) j where exists
@@ -669,7 +914,12 @@ export async function producePreparedAuthorization(
     const response = await r.api.issuePreparedAuthorization(
       {
         ...options,
-        metadata: { ...options.metadata, oaReceiptOwner: record.owner },
+        metadata: {
+          ...options.metadata,
+          oaReceiptOwner: record.owner,
+          oaUserGeneration: record.userGeneration,
+          oaClientGeneration: record.clientGeneration,
+        },
       },
       op.grantId,
       header.selector,
@@ -1976,7 +2226,7 @@ function releaseProducerStatement(r: Receipt, terminal: string) {
   // no-op. No generation bump: the newly issued grant remains valid.
   const target = `json_extract(value,'$.producer')=?
     and ((key=? and json_extract(value,'$.generation')=?) or (key=? and json_extract(value,'$.generation')=?))
-    and (json_extract(value,'$.phase')='open' or (json_extract(value,'$.phase')='closing' and json_extract(value,'$.closer')=?))`;
+    and (json_extract(value,'$.phase')='open' or (json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='replacement' and json_extract(value,'$.closer')=?))`;
   const args = [
     r.record.owner,
     r.userKey,
@@ -1987,7 +2237,7 @@ function releaseProducerStatement(r: Receipt, terminal: string) {
   ];
   return r.env.DB.prepare(`with eligible as materialized
     (select count(*) as n from settings where key in (?,?) and ${target})
-    update settings set value=json_remove(json_set(value,'$.phase','open'),'$.producer','$.closer')
+    update settings set value=json_remove(json_set(value,'$.phase','open'),'$.producer','$.closer','$.closingPurpose')
     where key in (?,?) and ${target} and (select n from eligible)=2
     and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))`).bind(
     r.userKey,
@@ -2114,10 +2364,402 @@ const recoveryReference = (owner: string) => ({
   }),
 });
 const RECOVERY_CURSOR = "oauth:receipt-maintenance:recovery-cursor";
+type ClientRetirement = {
+  v: 1;
+  kind: "ungranted-client";
+  owner: string;
+  clientId: string;
+  generation: string;
+  authority: string;
+  day: string;
+  phase: "closing" | "cancelled" | "ready-to-delete";
+};
+const retirementKey = (owner: string) => `oauth:retirement:${owner}`;
+const retirementReference = (producer: string, owner: string) => ({
+  key: `oauth:receipt-ref:${producer}:retirement:${owner}`,
+  value: JSON.stringify({
+    v: 1,
+    kind: "retirement",
+    owner: producer,
+    retirement: owner,
+  }),
+});
+
+/** Server-owned eligibility, not a caller-supplied client/delete command. */
+export async function beginUngrantedClientRetirement(env: Env) {
+  assertRawAuthorizationBindings(env);
+  return maintenanceUnit(env, 47, async (reserved) => {
+    const e = oauthEnv(reserved),
+      { authority } = await oauthStoreAuthority(e);
+    const cutoff = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const cursor = "oauth:receipt-maintenance:client-admission-cursor";
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (after === null || (after && !after.startsWith("client:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(
+        "select key,day from counters where key>? and key like 'client:%' and n=0 and day<? order by key limit 1",
+      )
+        .bind(from, cutoff)
+        .first<{ key: string; day: string }>();
+    const eligible = (await select(after)) ?? (after ? await select("") : null);
+    if (!eligible)
+      return { outcome: "empty" as const, complete: false as const };
+    let originalError: unknown;
+    const report: {
+      outcome: "pending" | "closed" | "unknown";
+      complete: false;
+      checkpointed: boolean;
+      error?: unknown;
+    } = {
+      outcome: "pending",
+      complete: false as const,
+      checkpointed: false,
+    };
+    try {
+      const clientId = eligible.key.slice(7),
+        owner = newId(),
+        key = retirementKey(owner),
+        control = controlKey("client", clientId);
+      if (!clientId || !/^\d{4}-\d{2}-\d{2}$/.test(eligible.day))
+        throw unavailable();
+      const result = await e.DB.batch([
+        e.DB.prepare(INIT_CONTROL).bind(
+          control,
+          JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
+        ),
+        e.DB.prepare(`insert into settings(key,value) select ?,json_object('v',1,'kind','ungranted-client','owner',?,'clientId',?,'generation',json_extract(c.value,'$.generation'),'authority',?,'day',?,'phase','closing')
+        from settings c where c.key=? and json_valid(c.value) and json_extract(c.value,'$.v')=1 and json_type(c.value,'$.generation')='text'
+        and json_extract(c.value,'$.phase')='open' and (json_type(c.value,'$.producer') is null or json_type(c.value,'$.producer')='text')
+        and exists(select 1 from counters where key=? and n=0 and day=?)`).bind(
+          key,
+          owner,
+          clientId,
+          authority,
+          eligible.day,
+          control,
+          eligible.key,
+          eligible.day,
+        ),
+        e.DB.prepare(
+          `update settings set value=json_set(value,'$.phase','closing','$.closingPurpose','retirement','$.closer',?) where key=? and changes()=1 and exists(select 1 from settings where key=?)`,
+        ).bind(owner, control, key),
+        // Take the existing producer's proof reference in the close transaction,
+        // before a terminal writer/GC can race away the evidence we depend on.
+        e.DB.prepare(`insert into settings(key,value) select 'oauth:receipt-ref:'||json_extract(value,'$.producer')||':retirement:'||?,json_object('v',1,'kind','retirement','owner',json_extract(value,'$.producer'),'retirement',?)
+        from settings where key=? and json_extract(value,'$.closer')=? and json_type(value,'$.producer')='text' and exists(select 1 from settings where key=?)`).bind(
+          owner,
+          owner,
+          control,
+          owner,
+          key,
+        ),
+      ]);
+      report.outcome =
+        result[1]?.meta.changes === 1 && result[2]?.meta.changes === 1
+          ? "closed"
+          : "pending";
+    } catch (error) {
+      originalError = error;
+      report.error = error;
+      report.outcome = "unknown";
+    }
+    try {
+      const checkpoint = await e.DB.prepare(
+        "update settings set value=? where key=? and value=?",
+      )
+        .bind(eligible.key, cursor, after)
+        .run();
+      report.checkpointed = checkpoint.meta.changes === 1;
+    } catch (error) {
+      throw Object.assign(
+        new AggregateError(
+          originalError === undefined ? [error] : [originalError, error],
+          "client_retirement_admission_cursor_failed",
+        ),
+        { progress: report },
+      );
+    }
+    return report;
+  });
+}
+
+/**
+ * One close/drain/cancel-or-ready stage. Deliberately does NOT call the
+ * provider's opaque deleteClient loop or certify all untracked HTTP drained.
+ * Its ready state remains durable work for the bounded deletion executor.
+ */
+export async function advanceUngrantedClientRetirement(env: Env) {
+  assertRawAuthorizationBindings(env);
+  return maintenanceUnit(env, 47, async (reserved) => {
+    const e = oauthEnv(reserved),
+      cursor = "oauth:receipt-maintenance:retirement-cursor";
+    await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
+    const after = await e.DB.prepare("select value from settings where key=?")
+      .bind(cursor)
+      .first<string>("value");
+    if (after === null || (after && !after.startsWith("oauth:retirement:")))
+      throw unavailable();
+    const select = (from: string) =>
+      e.DB.prepare(
+        "select key,value from settings where key>? and key>='oauth:retirement:' and key<'oauth:retirement;' and json_valid(value) and json_extract(value,'$.phase')='closing' order by key limit 1",
+      )
+        .bind(from)
+        .first<ReceiptRow>();
+    const row = (await select(after)) ?? (after ? await select("") : null);
+    if (!row)
+      return {
+        outcome: "empty" as const,
+        complete: false as const,
+        checkpointed: true,
+      };
+    const report: {
+      outcome:
+        | "pending"
+        | "queued-cancelled"
+        | "cancelled"
+        | "ready"
+        | "unknown";
+      complete: false;
+      checkpointed?: boolean;
+      error?: unknown;
+    } = { outcome: "pending", complete: false };
+    try {
+      const r = JSON.parse(row.value) as ClientRetirement,
+        controlKeyValue = controlKey("client", r.clientId);
+      if (
+        r.v !== 1 ||
+        r.kind !== "ungranted-client" ||
+        !canonicalId(r.owner) ||
+        !canonicalId(r.generation) ||
+        row.key !== retirementKey(r.owner) ||
+        r.phase !== "closing" ||
+        (await oauthStoreAuthority(e)).authority !== r.authority
+      )
+        throw unavailable();
+      const current = await e.DB.prepare(
+        "select value from settings where key=?",
+      )
+        .bind(controlKeyValue)
+        .first<string>("value");
+      if (current === null) throw unavailable();
+      const control = JSON.parse(current);
+      if (
+        control.v !== 1 ||
+        control.generation !== r.generation ||
+        control.phase !== "closing" ||
+        control.closingPurpose !== "retirement" ||
+        control.closer !== r.owner
+      )
+        throw unavailable();
+      let drained = control.producer === undefined;
+      if (!drained) {
+        if (!canonicalId(control.producer)) throw unavailable();
+        const ownerKey = `oauth:receipt:${control.producer}`;
+        const ownedValue = await e.DB.prepare(
+          "select value from settings where key=? and exists(select 1 from settings where key=? and value=?)",
+        )
+          .bind(
+            ownerKey,
+            retirementReference(control.producer, r.owner).key,
+            retirementReference(control.producer, r.owner).value,
+          )
+          .first<string>("value");
+        if (ownedValue !== null) {
+          let writer = JSON.parse(ownedValue) as RecordValue;
+          if (
+            writer.owner !== control.producer ||
+            writer.clientId !== r.clientId ||
+            writer.clientGeneration !== r.generation ||
+            writer.authority !== r.authority
+          )
+            throw unavailable();
+          if (
+            writer.phase === "admitted" &&
+            writer.producer &&
+            !writer.operation &&
+            typeof writer.requestDigest === "string"
+          ) {
+            const aborted = JSON.stringify({ ...writer, phase: "aborted" });
+            const stopped = await e.DB.batch([
+              e.DB.prepare(
+                "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+              ).bind(
+                aborted,
+                ownerKey,
+                ownedValue,
+                row.key,
+                row.value,
+                controlKeyValue,
+                current,
+              ),
+              releaseHandoffReference(e, writer.owner, ownerKey, aborted),
+            ]);
+            if (stopped[0]?.meta.changes !== 1) throw unavailable();
+            writer = { ...writer, phase: "aborted" };
+          }
+          if (
+            writer.phase === "provider" ||
+            writer.phase === "committed" ||
+            writer.phase === "aborted"
+          ) {
+            if (writer.phase !== "aborted")
+              await recoverHandoffRow(
+                e,
+                { key: ownerKey, value: ownedValue },
+                true,
+              );
+            const terminal = JSON.stringify({
+              ...writer,
+              phase: writer.phase === "aborted" ? "aborted" : "committed",
+            });
+            // Positive exact handoff only. Clear terminal producer ownership
+            // without opening ANY closer; preserve every target generation.
+            const result = await e.DB.batch([
+              e.DB.prepare(`update settings set value=json_remove(value,'$.producer') where key in (?,?) and json_extract(value,'$.producer')=?
+                and ((key=? and json_extract(value,'$.generation')=?) or (key=? and json_extract(value,'$.generation')=?))
+                and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)
+                and exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.closer')=? and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='retirement')
+                and (?='aborted' or exists(select 1 from settings where key=? and value=?))`).bind(
+                controlKey("user", writer.userId),
+                controlKeyValue,
+                writer.owner,
+                controlKey("user", writer.userId),
+                writer.userGeneration,
+                controlKeyValue,
+                writer.clientGeneration,
+                row.key,
+                row.value,
+                ownerKey,
+                terminal,
+                controlKeyValue,
+                r.generation,
+                r.owner,
+                writer.phase,
+                proofReferences(writer, terminal)[0].key,
+                proofReferences(writer, terminal)[0].value,
+              ),
+              e.DB.prepare(
+                `delete from settings where key=? and value=? and not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)`,
+              ).bind(
+                retirementReference(writer.owner, r.owner).key,
+                retirementReference(writer.owner, r.owner).value,
+                controlKey("user", writer.userId),
+                controlKeyValue,
+                writer.owner,
+              ),
+            ]);
+            drained = result[1]?.meta.changes === 1;
+          }
+        }
+      }
+      if (drained) {
+        const queued =
+          await e.DB.prepare(`select key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;' and json_valid(value)
+          and json_extract(value,'$.clientId')=? and json_extract(value,'$.clientGeneration')=? and json_extract(value,'$.phase')='admitted'
+          and json_type(value,'$.producer') is null and json_type(value,'$.operation') is null order by key limit 1`)
+            .bind(r.clientId, r.generation)
+            .first<ReceiptRow>();
+        if (queued) {
+          const q = JSON.parse(queued.value) as RecordValue,
+            aborted = JSON.stringify({ ...q, phase: "aborted" });
+          if (
+            !canonicalId(q.owner) ||
+            queued.key !== `oauth:receipt:${q.owner}`
+          )
+            throw unavailable();
+          const result = await e.DB.batch([
+            e.DB.prepare(`update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?)
+              and exists(select 1 from settings where key=? and json_extract(value,'$.closer')=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='retirement' and json_type(value,'$.producer') is null)`).bind(
+              aborted,
+              queued.key,
+              queued.value,
+              row.key,
+              row.value,
+              controlKeyValue,
+              r.owner,
+              r.generation,
+            ),
+            releaseHandoffReference(e, q.owner, queued.key, aborted),
+          ]);
+          if (result[0]?.meta.changes !== 1) throw unavailable();
+          report.outcome = "queued-cancelled";
+        } else {
+          const counter = await e.DB.prepare(
+            "select n,day from counters where key=?",
+          )
+            .bind(`client:${r.clientId}`)
+            .first<{ n: number; day: string }>();
+          // Missing/changed eligibility is NOT proof of deletion. Cancel only
+          // positive n1; otherwise retain the exact original n0/day contract.
+          if (counter?.n === 1 || (counter?.n === 0 && counter.day === r.day)) {
+            const cancel = counter.n === 1,
+              value = JSON.stringify({
+                ...r,
+                phase: cancel ? "cancelled" : "ready-to-delete",
+              });
+            const result = await e.DB.batch([
+              e.DB.prepare(`update settings set value=? where key=? and value=? and exists(select 1 from counters where key=? and n=? and day=?)
+                and exists(select 1 from settings where key=? and json_extract(value,'$.closer')=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='retirement' and json_type(value,'$.producer') is null)`).bind(
+                value,
+                row.key,
+                row.value,
+                `client:${r.clientId}`,
+                counter.n,
+                counter.day,
+                controlKeyValue,
+                r.owner,
+                r.generation,
+              ),
+              ...(cancel
+                ? [
+                    e.DB.prepare(`update settings set value=json_remove(json_set(value,'$.phase','open'),'$.closer','$.closingPurpose') where key=? and changes()=1 and json_extract(value,'$.closer')=?
+                and json_extract(value,'$.generation')=? and exists(select 1 from settings where key=? and value=?)`).bind(
+                      controlKeyValue,
+                      r.owner,
+                      r.generation,
+                      row.key,
+                      value,
+                    ),
+                  ]
+                : []),
+            ]);
+            if (result.some((part) => part.meta.changes !== 1))
+              throw unavailable();
+            report.outcome = cancel ? "cancelled" : "ready";
+          }
+        }
+      }
+    } catch (error) {
+      report.outcome = "unknown";
+      report.error = error;
+    }
+    try {
+      const changed = await e.DB.prepare(
+        "update settings set value=? where key=? and value=?",
+      )
+        .bind(row.key, cursor, after)
+        .run();
+      report.checkpointed = changed.meta.changes === 1;
+    } catch (error) {
+      throw Object.assign(
+        new AggregateError(
+          report.error === undefined ? [error] : [report.error, error],
+          "client_retirement_and_cursor_failed",
+        ),
+        { progress: report },
+      );
+    }
+    return report;
+  });
+}
 const CLOSING_TARGETS = `exists(select 1 from settings where key=? and json_extract(value,'$.generation')=?
-  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.producer')=json_extract(value,'$.closer') and json_extract(value,'$.closer')=?)
+  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='replacement' and json_extract(value,'$.producer')=json_extract(value,'$.closer') and json_extract(value,'$.closer')=?)
   and exists(select 1 from settings where key=? and json_extract(value,'$.generation')=?
-  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.producer')=json_extract(value,'$.closer') and json_extract(value,'$.closer')=?)`;
+  and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='replacement' and json_extract(value,'$.producer')=json_extract(value,'$.closer') and json_extract(value,'$.closer')=?)`;
 const closingArgs = (close: RecoveryClose) => [
   controlKey("user", close.userId),
   close.userGeneration,
@@ -2231,7 +2873,7 @@ async function beginReceiptClose(
         record.owner,
       ),
       ...[r.userKey, r.clientKey].map((target) =>
-        e.DB.prepare(`update settings set value=json_set(value,'$.phase','closing','$.closer',?)
+        e.DB.prepare(`update settings set value=json_set(value,'$.phase','closing','$.closingPurpose','replacement','$.closer',?)
         where key=? and exists(select 1 from settings where key=? and value=?)`).bind(
           record.owner,
           target,
@@ -2379,6 +3021,7 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
                   control.v === 1 &&
                   control.generation === generation &&
                   control.phase === "closing" &&
+                  control.closingPurpose === "replacement" &&
                   control.producer === close.owner &&
                   control.closer === close.owner
                 );
@@ -2823,8 +3466,82 @@ export interface ReceiptMaintenanceReport {
   complete: boolean;
   checkpointed: boolean;
   reason?: "malformed" | "pending" | "referenced" | "operation_failed";
+  /** Internal owned work only: retain the original exception, never HTTP. */
+  error?: unknown;
 }
 const RECEIPT_CURSOR = "oauth:receipt-maintenance:cursor";
+
+export type AuthorizationMaintenanceStage =
+  | "receipt"
+  | "manifest"
+  | "effects"
+  | "receipt-close"
+  | "client-admit"
+  | "client-close";
+
+/**
+ * One fixed child in the existing owned/credentialed parent frame. There is
+ * no new ledger, SQL, callable callback or ACK here. A parent must acquire
+ * its actual job owner before calling and account that statement in this
+ * same ambient ledger. Local queue-empty is never global writer drainage.
+ */
+export async function runAuthorizationMaintenanceStage(
+  env: Env,
+  stage: AuthorizationMaintenanceStage,
+) {
+  if (!maintenanceCensus()) throw unavailable();
+  try {
+    let progress: {
+      outcome: string;
+      checkpointed?: boolean;
+      reason?: string;
+      error?: unknown;
+    };
+    if (stage === "receipt")
+      progress = await maintainAuthorizationReceipts(env);
+    else {
+      const child =
+        stage === "manifest"
+          ? await advanceAuthorizationManifest(env)
+          : stage === "effects"
+            ? await advanceAuthorizationEffects(env)
+            : stage === "receipt-close"
+              ? await advanceAuthorizationRecoveryClose(env)
+              : stage === "client-admit"
+                ? await beginUngrantedClientRetirement(env)
+                : stage === "client-close"
+                  ? await advanceUngrantedClientRetirement(env)
+                  : undefined;
+      if (!child) throw unavailable();
+      if (!child.admitted)
+        return {
+          stage,
+          admitted: false as const,
+          complete: false as const,
+          localEmpty: false,
+        };
+      progress = child.value;
+    }
+    if (
+      progress.error !== undefined ||
+      progress.outcome === "unknown" ||
+      progress.reason === "malformed" ||
+      progress.reason === "operation_failed"
+    )
+      maintenanceFailed();
+    return {
+      stage,
+      admitted: progress.outcome !== "deferred",
+      complete: false as const,
+      localEmpty:
+        progress.outcome === "empty" && progress.checkpointed !== false,
+      progress,
+    };
+  } catch (error) {
+    maintenanceFailed();
+    throw error;
+  }
+}
 
 /**
  * One fair, closed maintenance unit. Cursor state confers no authority over
@@ -2880,6 +3597,7 @@ export async function maintainAuthorizationReceipts(
     if (!row && after) row = await select("");
     let outcome: ReceiptMaintenanceOutcome = "empty";
     let reason: ReceiptMaintenanceReport["reason"];
+    let operationError: unknown;
     if (row) {
       let record: RecordValue | undefined;
       try {
@@ -2890,9 +3608,10 @@ export async function maintainAuthorizationReceipts(
           row.key !== `oauth:receipt:${record.owner}`
         )
           throw unavailable();
-      } catch {
+      } catch (error) {
         record = undefined;
         reason = "malformed";
+        operationError = error;
       }
       outcome = "retained";
       if (record) {
@@ -2919,25 +3638,40 @@ export async function maintainAuthorizationReceipts(
                   : `${collected}-collected`;
             else reason = "referenced";
           } else reason = "pending";
-        } catch {
+        } catch (error) {
           // Preserve malformed/authority-failed work and move the scan hint
           // forward. A retained result is never successful completion/ACK.
           reason = "operation_failed";
+          operationError = error;
         }
       }
     }
     const next = JSON.stringify({ v: 1, after: row?.key ?? "" });
-    const checkpoint = await e.DB.prepare(
-      "update settings set value=? where key=? and value=?",
-    )
-      .bind(next, RECEIPT_CURSOR, cursor)
-      .run();
+    let checkpoint: D1Result;
+    try {
+      checkpoint = await e.DB.prepare(
+        "update settings set value=? where key=? and value=?",
+      )
+        .bind(next, RECEIPT_CURSOR, cursor)
+        .run();
+    } catch (error) {
+      // The stage may already be durable. Preserve both failures plus its
+      // outcome; an unavailable cursor write is not a rollback certificate.
+      const failure = new AggregateError(
+        operationError === undefined ? [error] : [operationError, error],
+        "authorization_maintenance_and_cursor_failed",
+      );
+      throw Object.assign(failure, {
+        progress: { outcome, reason, checkpointed: false, complete: false },
+      });
+    }
     const checkpointed = checkpoint.meta.changes === 1;
     return {
       outcome,
       complete: checkpointed && outcome === "empty",
       checkpointed,
       ...(reason ? { reason } : {}),
+      ...(operationError === undefined ? {} : { error: operationError }),
     };
   });
   return unit.admitted
@@ -3033,7 +3767,12 @@ export async function completeAuthorizationWithReceipt(
     bindAuthorizationIntent(r);
     const result = await r.api.completeAuthorization({
       ...options,
-      metadata: { ...options.metadata, oaReceiptOwner: r.record.owner },
+      metadata: {
+        ...options.metadata,
+        oaReceiptOwner: r.record.owner,
+        oaUserGeneration: r.record.userGeneration,
+        oaClientGeneration: r.record.clientGeneration,
+      },
     });
     const code = new URL(result.redirectTo).searchParams.get("code");
     const parts = code?.split(":");

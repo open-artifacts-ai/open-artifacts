@@ -12,10 +12,13 @@ import {
   advanceAuthorizationEffects,
   advanceAuthorizationManifest,
   advanceAuthorizationRecoveryClose,
+  advanceUngrantedClientRetirement,
   beginAuthorizationReceipt,
   beginAuthorizationRecoveryClose,
   beginPreparedAuthorizationClose,
+  beginUngrantedClientRetirement,
   cancelAdmittedAuthorizationReceipt,
+  checkAuthorizationAccess,
   claimAuthorizationProducer,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
@@ -23,8 +26,11 @@ import {
   maintainAuthorizationReceipts,
   prepareAuthorizationManifest,
   producePreparedAuthorization,
+  reconcileAuthorizationProducer,
   recoverAuthorizationHandoff,
+  resumeQueuedAuthorizationReceipt,
   retainAuthorizationHandoff,
+  runAuthorizationMaintenanceStage,
   takePreparedAuthorizationReply,
 } from "../src/mcp/oauth-receipts.js";
 import {
@@ -44,7 +50,7 @@ import {
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
-import { getUser } from "../src/services/users.js";
+import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
@@ -67,7 +73,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%'",
   ).run();
   await env.DB.prepare("delete from settings where key in (?,?)")
     .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY)
@@ -175,6 +181,232 @@ it("atomically queues overlapping targets and converges sequential producers wit
       "select count(*) n from settings where key like 'oauth:control:%' and (json_extract(value,'$.producer') is not null or json_extract(value,'$.phase')!='open')",
     ).first("n"),
   ).toBe(0);
+});
+
+it("resumes only positively nonproducing same-request admissions and fences the old capabilities", async () => {
+  const f = await consent();
+  const blocker = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const options = {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  };
+  await completeAuthorizationWithReceipt(blocker, options);
+  const original = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect(await claimAuthorizationProducer(original)).toEqual({
+    claimed: false,
+    outcome: "queued",
+  });
+  await expect(
+    resumeQueuedAuthorizationReceipt(f.e, f.user, {
+      ...f.approved,
+      request: { ...f.approved.request, state: "different-approved-request" },
+    }),
+  ).rejects.toThrow();
+  const recovered = await resumeQueuedAuthorizationReceipt(
+    f.e,
+    f.user,
+    f.approved,
+  );
+  await expect(claimAuthorizationProducer(original)).rejects.toThrow();
+  expect(await claimAuthorizationProducer(recovered)).toEqual({
+    claimed: false,
+    outcome: "queued",
+  });
+  await commitAuthorizationReceipt(blocker, { clientName: "Receipt Agent" });
+  expect((await claimAuthorizationProducer(recovered)).claimed).toBe(true);
+  expect((await reconcileAuthorizationProducer(recovered)).claimed).toBe(true);
+  // A positive admitted root with no operation can survive process loss.
+  // Rotating its exact value makes the former producer's writing CAS lose.
+  const admitted = await resumeQueuedAuthorizationReceipt(
+    f.e,
+    f.user,
+    f.approved,
+  );
+  expect((await reconcileAuthorizationProducer(recovered)).outcome).toBe(
+    "pending",
+  );
+  await expect(
+    completeAuthorizationWithReceipt(recovered, options),
+  ).rejects.toThrow();
+  const produced = await completeAuthorizationWithReceipt(admitted, options);
+  // A provider return is NOT an admission continuation or permission to mint
+  // another code after a lost original response.
+  await expect(
+    resumeQueuedAuthorizationReceipt(f.e, f.user, f.approved),
+  ).rejects.toThrow();
+  await commitAuthorizationReceipt(admitted, { clientName: "Receipt Agent" });
+  expect(
+    (await oauthApi(f.e).listUserGrants(f.user.id)).items.map(
+      (grant) => grant.id,
+    ),
+  ).toEqual([produced.grantId]);
+});
+
+it("keeps local empty and queued stages incomplete at the owned ledger boundary", async () => {
+  const f = await consent();
+  const emptyBudget = maintenanceBudget(f.e.DB);
+  const empty = await withMaintenanceBudget(emptyBudget, () =>
+    runAuthorizationMaintenanceStage(f.e, "receipt"),
+  );
+  expect(empty.complete).toBe(false);
+  expect(empty.localEmpty).toBe(true);
+  expect(emptyBudget.census.operationFailures).toBe(0);
+  const owner = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect((await claimAuthorizationProducer(owner)).claimed).toBe(true);
+  const pendingBudget = maintenanceBudget(f.e.DB);
+  const pending = await withMaintenanceBudget(pendingBudget, () =>
+    runAuthorizationMaintenanceStage(f.e, "receipt"),
+  );
+  expect(pending.complete).toBe(false);
+  expect(pending.localEmpty).toBe(false);
+  expect(pending.progress?.outcome).toBe("retained");
+  expect(pendingBudget.census.operationFailures).toBe(0);
+});
+
+it("closes real client retirement, drains a positive producer, cancels queued work and keeps a granted client", async () => {
+  const f = await consent(),
+    receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const issuedAt = Date.now();
+  const issued = await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: { userId: f.user.id, clientName: "Receipt Agent", issuedAt },
+  });
+  const queued = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect((await claimAuthorizationProducer(queued)).outcome).toBe("queued");
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01') on conflict(key) do update set n=0,day=excluded.day",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const epoch = await getUserWithEpoch(f.e, f.user.id);
+  if (!epoch) throw new Error("missing member epoch");
+  const access = {
+    userId: f.user.id,
+    grantId: issued.grantId,
+    issuedAt,
+    sessionEpoch: epoch.sessionEpoch,
+  };
+  expect(await checkAuthorizationAccess(f.e, access)).toBe(true);
+  const before = await env.DB.prepare("select value from settings where key=?")
+    .bind(`oauth:control:client:${f.client.clientId}`)
+    .first<string>("value");
+  const start = await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+    beginUngrantedClientRetirement(f.e),
+  );
+  expect(start.admitted && start.value.outcome).toBe("closed");
+  expect(await checkAuthorizationAccess(f.e, access)).toBe(false);
+  await expect(
+    beginAuthorizationReceipt(f.e, f.user, f.approved),
+  ).rejects.toThrow();
+  const outcomes = [];
+  for (let n = 0; n < 2; n++) {
+    resetOAuthStoreMarkers();
+    const budget = maintenanceBudget(f.e.DB, 47);
+    const step = await withMaintenanceBudget(budget, () =>
+      advanceUngrantedClientRetirement(f.e),
+    );
+    expect(step.admitted).toBe(true);
+    if (!step.admitted) throw new Error("retirement not admitted");
+    expect(step.value.error).toBeUndefined();
+    expect(step.value.complete).toBe(false);
+    expect(step.value.checkpointed).toBe(true);
+    expect(budget.census.statements).toBeLessThanOrEqual(47);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    outcomes.push(step.value.outcome);
+  }
+  expect(outcomes).toEqual(["queued-cancelled", "cancelled"]);
+  expect(await checkAuthorizationAccess(f.e, access)).toBe(true);
+  const after = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:client:${f.client.clientId}`)
+      .first<string>("value")) as string,
+  );
+  expect(after.generation).toBe(JSON.parse(before as string).generation);
+  expect(after.phase).toBe("open");
+  expect(after.producer).toBeUndefined();
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+  expect(
+    await env.DB.prepare("select n from counters where key=?")
+      .bind(`client:${f.client.clientId}`)
+      .first("n"),
+  ).toBe(1);
+  await expect(claimAuthorizationProducer(queued)).rejects.toThrow();
+  expect(
+    await checkAuthorizationAccess(f.e, {
+      ...access,
+      sessionEpoch: epoch.sessionEpoch + 1,
+    }),
+  ).toBe(false);
+  await env.DB.prepare("update users set restricted_manual=1 where id=?")
+    .bind(f.user.id)
+    .run();
+  expect(await checkAuthorizationAccess(f.e, access)).toBe(false);
+  await env.DB.prepare("update users set restricted_manual=0 where id=?")
+    .bind(f.user.id)
+    .run();
+  await env.DB.prepare(
+    "update settings set value=json_set(value,'$.generation',?,'$.legacyAllowed',json('false')) where key=?",
+  )
+    .bind(newId(), `oauth:control:client:${f.client.clientId}`)
+    .run();
+  expect(await checkAuthorizationAccess(f.e, access)).toBe(false);
+});
+
+it("cancels a never-producing admitted owner only under true retirement and leaves deletion as unfinished work", async () => {
+  const f = await consent(),
+    receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect((await claimAuthorizationProducer(receipt)).claimed).toBe(true);
+  await env.DB.prepare(
+    "insert into counters(key,n,day) values (?,0,'2000-01-01') on conflict(key) do update set n=0,day=excluded.day",
+  )
+    .bind(`client:${f.client.clientId}`)
+    .run();
+  const started = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => beginUngrantedClientRetirement(f.e),
+  );
+  expect(started.admitted && started.value.outcome).toBe("closed");
+  const budget = maintenanceBudget(f.e.DB, 47);
+  const ready = await withMaintenanceBudget(budget, () =>
+    advanceUngrantedClientRetirement(f.e),
+  );
+  expect(ready.admitted && ready.value.outcome).toBe("ready");
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
+  await expect(
+    completeAuthorizationWithReceipt(receipt, {
+      request: f.approved.request,
+      userId: f.user.id,
+      scope: f.approved.request.scope,
+      metadata: {},
+      props: {
+        userId: f.user.id,
+        clientName: "Receipt Agent",
+        issuedAt: Date.now(),
+      },
+    }),
+  ).rejects.toThrow();
+  expect(await oauthApi(f.e).lookupClient(f.client.clientId)).not.toBeNull();
+  expect((await oauthApi(f.e).listUserGrants(f.user.id)).items).toEqual([]);
+  expect(
+    await env.DB.prepare(
+      "select json_extract(value,'$.phase') as phase from settings where key like 'oauth:retirement:%'",
+    ).first("phase"),
+  ).toBe("ready-to-delete");
+  await expect(
+    beginAuthorizationReceipt(f.e, f.user, f.approved),
+  ).rejects.toThrow();
 });
 
 it("preserves a true retirement closer when a producer commits positively", async () => {
@@ -1379,12 +1611,14 @@ it("fairly advances past malformed work without deleting it or starving a valid 
   await env.DB.prepare("insert into settings(key,value) values (?,?)")
     .bind(bad, "not-json")
     .run();
-  expect(await maintainAuthorizationReceipts(f.e)).toEqual({
+  const malformed = await maintainAuthorizationReceipts(f.e);
+  expect(malformed).toMatchObject({
     outcome: "retained",
     reason: "malformed",
     complete: false,
     checkpointed: true,
   });
+  expect(malformed.error).toBeInstanceOf(SyntaxError);
   expect(await maintainAuthorizationReceipts(f.e)).toMatchObject({
     outcome: "cancelled",
     complete: false,
@@ -1456,12 +1690,19 @@ it("fairly retains an authority-mismatched provider before processing the next v
       }),
     )
     .run();
-  expect(await maintainAuthorizationReceipts(valid.e)).toMatchObject({
+  const owned = maintenanceBudget(valid.e.DB);
+  const failed = await withMaintenanceBudget(owned, () =>
+    runAuthorizationMaintenanceStage(valid.e, "receipt"),
+  );
+  expect(failed.complete).toBe(false);
+  expect(failed.progress).toMatchObject({
     outcome: "retained",
     reason: "operation_failed",
     complete: false,
     checkpointed: true,
   });
+  expect(failed.progress?.error).toBeInstanceOf(Error);
+  expect(owned.census.operationFailures).toBe(1);
   expect(await maintainAuthorizationReceipts(valid.e)).toMatchObject({
     outcome: "cancelled",
     complete: false,
