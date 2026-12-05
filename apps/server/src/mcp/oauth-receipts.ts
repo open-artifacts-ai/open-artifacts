@@ -4903,71 +4903,94 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
     request.error = stored.error;
   }
   request.closed = true;
-  for (const writer of request.writers)
-    await writerSerial(writer, async () => {
-      if (
-        (await oauthStoreAuthority(request.env)).authority !==
-        writer.record.authority
-      )
-        writerFailure(request, writer, unavailable());
-      if (
-        writer.record.kind === "client-register" &&
-        !(await request.env.DB.prepare(
-          "select 1 from settings where key=? and json_extract(value,'$.owner')=? and json_extract(value,'$.clientId')=?",
+  try {
+    for (const writer of request.writers)
+      await writerSerial(writer, async () => {
+        if (
+          (await oauthStoreAuthority(request.env)).authority !==
+          writer.record.authority
         )
-          .bind(
-            `oauth:writer-proof:${writer.record.owner}:registered`,
-            writer.record.owner,
-            writer.record.clientId,
+          writerFailure(request, writer, unavailable());
+        if (
+          writer.record.kind === "client-register" &&
+          !(await request.env.DB.prepare(
+            "select 1 from settings where key=? and json_extract(value,'$.owner')=? and json_extract(value,'$.clientId')=?",
           )
-          .first())
-      )
-        writerFailure(request, writer, unavailable());
-      // This witness belongs to the SAME original live request, after every
-      // method, admitted effect and captured task settled and admission closed.
-      // A recovery invocation's fresh tracker is never such a witness.
-      const liveNoEffects =
-        writer.record.count === 0 &&
-        drained.initiated === 0 &&
-        !drained.uncertain;
-      const next = {
-        ...writer.record,
-        phase:
-          request.failed || writer.failed
-            ? liveNoEffects
-              ? ("aborted" as const)
-              : ("unknown" as const)
-            : ("committed" as const),
-      };
-      const value = JSON.stringify(next);
-      const targets = writerTargets(next);
-      const result = await request.env.DB.batch([
-        request.env.DB.prepare(
-          "update settings set value=? where key=? and value=?",
-        ).bind(value, writer.key, writer.value),
-        request.env.DB.prepare(`with eligible as materialized(select count(*) as n from settings s where case when json_valid(s.value) then exists(select 1 from json_each(?) j where s.key=json_extract(j.value,'$.key') and json_extract(s.value,'$.generation')=json_extract(j.value,'$.generation')) and json_extract(s.value,'$.producer')=? and json_extract(s.value,'$.phase')='open' else 0 end)
+            .bind(
+              `oauth:writer-proof:${writer.record.owner}:registered`,
+              writer.record.owner,
+              writer.record.clientId,
+            )
+            .first())
+        )
+          writerFailure(request, writer, unavailable());
+        // This witness belongs to the SAME original live request, after every
+        // method, admitted effect and captured task settled and admission closed.
+        // A recovery invocation's fresh tracker is never such a witness.
+        const liveNoEffects =
+          writer.record.count === 0 &&
+          drained.initiated === 0 &&
+          !drained.uncertain;
+        const next = {
+          ...writer.record,
+          phase:
+            request.failed || writer.failed
+              ? liveNoEffects
+                ? ("aborted" as const)
+                : ("unknown" as const)
+              : ("committed" as const),
+        };
+        const value = JSON.stringify(next);
+        const targets = writerTargets(next);
+        const result = await request.env.DB.batch([
+          request.env.DB.prepare(
+            "update settings set value=? where key=? and value=?",
+          ).bind(value, writer.key, writer.value),
+          request.env.DB.prepare(`with eligible as materialized(select count(*) as n from settings s where case when json_valid(s.value) then exists(select 1 from json_each(?) j where s.key=json_extract(j.value,'$.key') and json_extract(s.value,'$.generation')=json_extract(j.value,'$.generation')) and json_extract(s.value,'$.producer')=? and json_extract(s.value,'$.phase')='open' else 0 end)
         update settings set value=json_remove(value,'$.producer','$.producerKind') where case when json_valid(settings.value) then exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key') and json_extract(settings.value,'$.generation')=json_extract(j.value,'$.generation')) else 0 end and (select n from eligible)=?
           and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))`).bind(
-          JSON.stringify(targets),
-          next.owner,
-          JSON.stringify(targets),
-          targets.length,
-          writer.key,
-          value,
-        ),
-        request.env.DB.prepare(
-          "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))",
-        ).bind(
-          `oauth:writer-ref:${next.owner}:request`,
-          JSON.stringify({ v: 1, owner: next.owner, kind: "request" }),
-          writer.key,
-          value,
-        ),
-      ]);
-      if (result[0]?.meta.changes !== 1) throw unavailable();
-      writer.record = next;
-      writer.value = value;
-    });
+            JSON.stringify(targets),
+            next.owner,
+            JSON.stringify(targets),
+            targets.length,
+            writer.key,
+            value,
+          ),
+          request.env.DB.prepare(
+            "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))",
+          ).bind(
+            `oauth:writer-ref:${next.owner}:request`,
+            JSON.stringify({ v: 1, owner: next.owner, kind: "request" }),
+            writer.key,
+            value,
+          ),
+        ]);
+        if (result[0]?.meta.changes !== 1) throw unavailable();
+        writer.record = next;
+        writer.value = value;
+      });
+  } catch (error) {
+    // Finishing storage can itself have an unknown reply. Preserve the
+    // original SDK/store error and every retained owner, not just this suffix.
+    throw Object.assign(
+      new AggregateError(
+        request.failed && request.error !== error
+          ? [request.error, error]
+          : [error],
+        "oauth_writer_request_finish_failed",
+      ),
+      {
+        progress: {
+          complete: false,
+          owners: request.writers.map((w) => ({
+            owner: w.record.owner,
+            phase: w.record.phase,
+            count: w.record.count,
+          })),
+        },
+      },
+    );
+  }
   return request.failed
     ? { complete: false as const, error: request.error }
     : request.deferred
