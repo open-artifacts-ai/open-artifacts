@@ -324,6 +324,7 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
   expect(drained.admitted && drained.value.outcome).toBe("producer-drained");
   expect(budget.census.statements).toBeLessThanOrEqual(47);
   expect(budget.held).toBe(0);
+  console.info("sdk_writer_retirement_census", JSON.stringify(budget.census));
   await markClientGranted(f.e, client.client_id);
   const cancelled = await withMaintenanceBudget(
     maintenanceBudget(f.e.DB, 47),
