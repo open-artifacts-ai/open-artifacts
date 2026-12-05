@@ -5,6 +5,8 @@ import type {
 } from "@cloudflare/workers-oauth-provider";
 import { type Member, newId } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
+import { CHECK_KEY, PLAN_KEY } from "../billing/plan.js";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -52,6 +54,9 @@ type RecordValue = {
   clientGeneration: string;
   authority: string;
   auditId: string;
+  /** Claimed atomically on both controls before any provider-writing state. */
+  producer?: true;
+  producerClaim?: string;
   grantId?: string;
   clientName?: string;
   lastDefinitivePhase?: Exclude<Phase, "unknown">;
@@ -195,6 +200,102 @@ const ownedArgs = (r: Receipt) => [
   r.clientKey,
   r.record.clientGeneration,
 ];
+const PRODUCER_TARGETS = `exists(select 1 from settings where key=?
+  and json_extract(value,'$.generation')=? and json_extract(value,'$.producer')=?)
+  and exists(select 1 from settings where key=?
+  and json_extract(value,'$.generation')=? and json_extract(value,'$.producer')=?)`;
+const producerArgs = (r: Receipt) => [
+  r.userKey,
+  r.record.userGeneration,
+  r.record.owner,
+  r.clientKey,
+  r.record.clientGeneration,
+  r.record.owner,
+];
+// The stamp binds the canonical policy read to the claim transaction. These
+// are the mutable inputs read by getUserWithEpoch/canConnect, not an alternate
+// role-only permission implementation. Static auth/billing configuration is
+// the same immutable env for both reads and the subsequent producer.
+const PRODUCER_POLICY = `json_array(
+  (select json_array(role,status,restricted_manual,restricted_sync,session_epoch,status_changed_at,email)
+    from users where id=?1),
+  (select value from directory_state where key='sync.state'),
+  exists(select 1 from identities where user_id=?1 and provider='google' and directory_bound=1),
+  (select value from settings where key='${PLAN_KEY}'),
+  (select value from settings where key='${CHECK_KEY}'),
+  ${contactIdSql("?2")})`;
+
+/** Both targets or neither; a valid contender remains admitted for retry. */
+export async function claimAuthorizationProducer(
+  receipt: AuthorizationReceipt,
+) {
+  const r = owned(receipt);
+  if (r.record.phase !== "admitted" || r.record.operation) throw unavailable();
+  const hold = reserveMaintenanceUnit(47);
+  r.busy = true;
+  const previous = r.route?.DB;
+  if (hold && r.route) r.route.DB = withRetries({ ...r.env, DB: hold.DB }).DB;
+  try {
+    await sameAuthority(r);
+    const policyArgs = [r.record.userId, configuredOwnerEmail(r.env)];
+    const stamp = await r.env.DB.prepare(`select ${PRODUCER_POLICY} as stamp`)
+      .bind(...policyArgs)
+      .first<string>("stamp");
+    const user = await getUserWithEpoch(r.env, r.record.userId);
+    if (!stamp || !user || !canConnect(user.user)) throw unavailable();
+    const next: RecordValue = {
+      ...r.record,
+      producer: true,
+      producerClaim: newId(),
+    };
+    const value = JSON.stringify(next);
+    // The first statement checks both targets. All later statements depend
+    // on its exact new root; no transaction can interleave a half-claim.
+    const result = await r.env.DB.batch([
+      r.env.DB.prepare(`update settings set value=?3 where key=?4 and value=?5
+        and (${PRODUCER_POLICY})=?6
+        and exists(select 1 from settings where key=?7 and json_extract(value,'$.generation')=?8
+          and json_extract(value,'$.phase')='open' and (json_extract(value,'$.producer') is null or json_extract(value,'$.producer')=?9))
+        and exists(select 1 from settings where key=?10 and json_extract(value,'$.generation')=?11
+          and json_extract(value,'$.phase')='open' and (json_extract(value,'$.producer') is null or json_extract(value,'$.producer')=?9))`).bind(
+        ...policyArgs,
+        value,
+        r.key,
+        r.value,
+        stamp,
+        r.userKey,
+        r.record.userGeneration,
+        r.record.owner,
+        r.clientKey,
+        r.record.clientGeneration,
+      ),
+      ...[r.userKey, r.clientKey].map((key) =>
+        r.env.DB.prepare(`update settings set value=json_set(value,'$.producer',?) where key=?
+          and exists(select 1 from settings where key=? and value=?)`).bind(
+          r.record.owner,
+          key,
+          r.key,
+          value,
+        ),
+      ),
+    ]);
+    if (result[0]?.meta.changes !== 1) {
+      if (result.slice(1).some((part) => part.meta.changes !== 0))
+        throw unavailable();
+      return { claimed: false as const, outcome: "queued" as const };
+    }
+    if (result.slice(1).some((part) => part.meta.changes !== 1))
+      throw unavailable();
+    r.record = next;
+    r.value = value;
+    r.possibleValues = new Set([value]);
+    return { claimed: true as const, outcome: "claimed" as const };
+  } finally {
+    if (r.route) r.route.DB = previous;
+    r.busy = false;
+    hold?.release();
+  }
+}
 
 function owned(receipt: AuthorizationReceipt): Receipt {
   const current = receipts.get(receipt);
@@ -333,9 +434,12 @@ async function sameAuthority(r: Receipt) {
 /** Prepare only nonsecret selection work. Does not mint or return a code. */
 export async function prepareAuthorizationManifest(
   receipt: AuthorizationReceipt,
-): Promise<void> {
+) {
   const r = owned(receipt);
   if (r.record.phase !== "admitted" || r.record.operation) throw unavailable();
+  // Claim is a separate durable stage, not two47 reservations hidden in one
+  // invocation. A queued owner retries that stage before preparing metadata.
+  if (!r.record.producer) throw unavailable();
   const hold = reserveMaintenanceUnit(47);
   if (!hold) throw unavailable();
   r.busy = true;
@@ -356,6 +460,7 @@ export async function prepareAuthorizationManifest(
       grantId: newId(),
       selector,
     });
+    return { claimed: true as const, outcome: "prepared" as const };
   } catch (error) {
     await drainOAuthEffects(r.env);
     // This entry can create metadata only, never provider material. Retain
@@ -523,12 +628,14 @@ export async function producePreparedAuthorization(
     r.possibleValues.add(next);
     const result = await r.env.DB.batch([
       r.env.DB.prepare(`update settings set value=? where key=? and value=? and ${OWNED}
+        and ${PRODUCER_TARGETS}
         and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open')
         and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open')`).bind(
         next,
         r.key,
         value,
         ...ownedArgs(r),
+        ...producerArgs(r),
         r.userKey,
         r.clientKey,
       ),
@@ -837,13 +944,14 @@ async function transition(r: Receipt, record: RecordValue) {
   const value = JSON.stringify(record);
   r.possibleValues.add(value);
   const result = await r.env.DB.prepare(
-    `update settings set value=? where key=? and value=?${record.phase === "writing" ? ` and ${OWNED}` : ""}`,
+    `update settings set value=? where key=? and value=?${record.phase === "writing" ? ` and ${OWNED} and ${PRODUCER_TARGETS}` : ""}`,
   )
     .bind(
       value,
       r.key,
       r.value,
       ...(record.phase === "writing" ? ownedArgs(r) : []),
+      ...(record.phase === "writing" ? producerArgs(r) : []),
     )
     .run();
   if (result.meta.changes !== 1) throw unavailable();
@@ -864,6 +972,7 @@ async function abortNoEffects(r: Receipt) {
       "update settings set value=? where key=? and value in (select value from json_each(?))",
     ).bind(value, r.key, JSON.stringify([...r.possibleValues])),
     releaseHandoffReference(r.env, r.record.owner, r.key, value),
+    releaseProducerStatement(r, value),
   ]);
   if (result[0]?.meta.changes !== 1) throw unavailable();
   r.record = record;
@@ -1843,6 +1952,37 @@ function releaseHandoffReference(
   ).bind(reference.key, reference.value, key, value);
 }
 
+function releaseProducerStatement(r: Receipt, terminal: string) {
+  // Both controls are changed by this ONE statement. A concurrent retirement
+  // with a different closer, generation or owner makes the whole release a
+  // no-op. No generation bump: the newly issued grant remains valid.
+  const target = `json_extract(value,'$.producer')=?
+    and ((key=? and json_extract(value,'$.generation')=?) or (key=? and json_extract(value,'$.generation')=?))
+    and (json_extract(value,'$.phase')='open' or (json_extract(value,'$.phase')='closing' and json_extract(value,'$.closer')=?))`;
+  const args = [
+    r.record.owner,
+    r.userKey,
+    r.record.userGeneration,
+    r.clientKey,
+    r.record.clientGeneration,
+    r.record.owner,
+  ];
+  return r.env.DB.prepare(`with eligible as materialized
+    (select count(*) as n from settings where key in (?,?) and ${target})
+    update settings set value=json_remove(json_set(value,'$.phase','open'),'$.producer','$.closer')
+    where key in (?,?) and ${target} and (select n from eligible)=2
+    and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase') in ('committed','aborted'))`).bind(
+    r.userKey,
+    r.clientKey,
+    ...args,
+    r.userKey,
+    r.clientKey,
+    ...args,
+    r.key,
+    terminal,
+  );
+}
+
 async function cancelReceiptRow(env: Env, row: ReceiptRow) {
   const record = JSON.parse(row.value) as RecordValue;
   if (
@@ -1850,6 +1990,7 @@ async function cancelReceiptRow(env: Env, row: ReceiptRow) {
     row.key !== `oauth:receipt:${record.owner}` ||
     record.phase !== "admitted" ||
     record.operation !== undefined ||
+    record.producer !== undefined ||
     !record.userId ||
     !record.clientId ||
     !canonicalId(record.userGeneration) ||
@@ -2057,16 +2198,18 @@ async function beginReceiptClose(
     const reference = recoveryReference(record.owner);
     const result = await e.DB.batch([
       e.DB.prepare(`insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?)
-        and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.generation')=?)
-        and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.generation')=?)`).bind(
+        and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.generation')=? and json_extract(value,'$.producer')=?)
+        and exists(select 1 from settings where key=? and json_extract(value,'$.phase')='open' and json_extract(value,'$.generation')=? and json_extract(value,'$.producer')=?)`).bind(
         key,
         closeValue,
         r.key,
         value,
         r.userKey,
         record.userGeneration,
+        record.owner,
         r.clientKey,
         record.clientGeneration,
+        record.owner,
       ),
       ...[r.userKey, r.clientKey].map((target) =>
         e.DB.prepare(`update settings set value=json_set(value,'$.phase','closing','$.closer',?)
@@ -2181,90 +2324,99 @@ export async function advanceAuthorizationRecoveryClose(env: Env) {
         (await oauthStoreAuthority(e)).authority !== close.authority
       )
         throw unavailable();
-      const userKey = controlKey("user", close.userId),
-        clientKey = controlKey("client", close.clientId);
-      const controls = await e.DB.prepare(
-        "select key,value from settings where key in (?,?)",
-      )
-        .bind(userKey, clientKey)
-        .all<ReceiptRow>();
-      if (
-        [
-          [userKey, close.userGeneration],
-          [clientKey, close.clientGeneration],
-        ].some(
-          ([key, generation]) =>
-            !controls.results.some((entry) => {
-              const control = JSON.parse(entry.value);
-              return (
-                entry.key === key &&
-                control.v === 1 &&
-                control.generation === generation &&
-                control.phase === "closing" &&
-                control.closer === close.owner
-              );
-            }),
+      if (record.phase === "committed") {
+        // Positive terminal proof survives a released gate and a new owner.
+        // Finish this immutable receipt only; never reopen another closer.
+        await recoverHandoffRow(e, { key: close.receipt, value }, true);
+        const marked = await e.DB.prepare(
+          "update settings set value=? where key=? and value=?",
         )
-      )
-        throw unavailable();
-      if (close.phase === "drained") {
-        if (
-          close.purpose === "replacement" &&
-          record.operation?.stage !== "provider-returned"
-        ) {
-          report.outcome = "pending";
-        } else {
-          if (
-            close.purpose === "replacement"
-              ? !record.recoveryTag ||
-                record.recoveryTag !==
-                  JSON.parse(close.checkpoint ?? "null")?.recoveryTag
-              : value !== close.checkpoint &&
-                (record.phase !== "committed" ||
-                  JSON.stringify({ ...record, phase: "provider" }) !==
-                    close.checkpoint)
+          .bind(
+            JSON.stringify({ ...close, phase: "committed", checkpoint: value }),
+            row.key,
+            row.value,
           )
-            throw unavailable();
-          await recoverHandoffRow(e, { key: close.receipt, value }, true);
-          const result = await e.DB.prepare(
-            "update settings set value=? where key=? and value=?",
-          )
-            .bind(
-              JSON.stringify({ ...close, phase: "committed" }),
-              row.key,
-              row.value,
-            )
-            .run();
-          if (result.meta.changes !== 1) throw unavailable();
-          report.outcome = "committed";
-        }
+          .run();
+        if (marked.meta.changes !== 1) throw unavailable();
+        report.outcome = "committed";
       } else {
-        const relevant = `(json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=?)
-          or (json_extract(value,'$.clientId')=? and json_extract(value,'$.clientGeneration')=?)`;
-        const args = [
-          close.userId,
-          close.userGeneration,
-          close.clientId,
-          close.clientGeneration,
-        ];
-        const admission =
-          await e.DB.prepare(`select key,value from settings where key>='oauth:receipt:' and key<'oauth:receipt;'
-          and key!=? and json_valid(value) and json_extract(value,'$.phase')='admitted' and (${relevant}) order by key limit 1`)
-            .bind(close.receipt, ...args)
-            .first<ReceiptRow>();
-        if (admission) {
-          report.outcome = (await cancelReceiptRow(e, admission)).cancelled
-            ? "cancelled-admission"
-            : "pending";
+        const userKey = controlKey("user", close.userId),
+          clientKey = controlKey("client", close.clientId);
+        const controls = await e.DB.prepare(
+          "select key,value from settings where key in (?,?)",
+        )
+          .bind(userKey, clientKey)
+          .all<ReceiptRow>();
+        if (
+          [
+            [userKey, close.userGeneration],
+            [clientKey, close.clientGeneration],
+          ].some(
+            ([key, generation]) =>
+              !controls.results.some((entry) => {
+                const control = JSON.parse(entry.value);
+                return (
+                  entry.key === key &&
+                  control.v === 1 &&
+                  control.generation === generation &&
+                  control.phase === "closing" &&
+                  control.closer === close.owner
+                );
+              }),
+          )
+        )
+          throw unavailable();
+        if (close.phase === "drained") {
+          if (
+            close.purpose === "replacement" &&
+            record.operation?.stage !== "provider-returned"
+          ) {
+            report.outcome = "pending";
+          } else {
+            if (
+              close.purpose === "replacement"
+                ? !record.recoveryTag ||
+                  record.recoveryTag !==
+                    JSON.parse(close.checkpoint ?? "null")?.recoveryTag
+                : value !== close.checkpoint &&
+                  (record.phase !== "committed" ||
+                    JSON.stringify({ ...record, phase: "provider" }) !==
+                      close.checkpoint)
+            )
+              throw unavailable();
+            await recoverHandoffRow(e, { key: close.receipt, value }, true);
+            const result = await e.DB.prepare(
+              "update settings set value=? where key=? and value=?",
+            )
+              .bind(
+                JSON.stringify({ ...close, phase: "committed" }),
+                row.key,
+                row.value,
+              )
+              .run();
+            if (result.meta.changes !== 1) throw unavailable();
+            report.outcome = "committed";
+          }
         } else {
+          const relevant = `(json_extract(value,'$.userId')=? and json_extract(value,'$.userGeneration')=?)
+          or (json_extract(value,'$.clientId')=? and json_extract(value,'$.clientGeneration')=?)`;
+          const args = [
+            close.userId,
+            close.userGeneration,
+            close.clientId,
+            close.clientGeneration,
+          ];
+          // Queued calls have no operation/producer and cannot enter a writing
+          // CAS without owning BOTH controls. They are not retirement victims.
           const blocker =
             await e.DB.prepare(`select key from settings s where key>='oauth:receipt:' and key<'oauth:receipt;'
             and key!=? and case when not json_valid(value) then 1
             when json_type(value,'$.userId') is not 'text' or json_type(value,'$.clientId') is not 'text'
               or json_type(value,'$.userGeneration') is not 'text' or json_type(value,'$.clientGeneration') is not 'text'
               or json_type(value,'$.phase') is not 'text' or json_extract(value,'$.v') is not 1 then 1
-            else (${relevant}) and (json_extract(value,'$.phase') not in ('committed','aborted') or exists(select 1 from settings ref
-              where ref.key='oauth:receipt-ref:'||json_extract(s.value,'$.owner')||':handoff')) end limit 1`)
+            else (${relevant}) and json_extract(value,'$.phase') not in ('committed','aborted')
+              and not (json_extract(value,'$.phase')='admitted' and json_type(value,'$.operation') is null
+                and json_type(value,'$.producer') is null) end limit 1`)
               .bind(close.receipt, ...args)
               .first();
           if (blocker) report.outcome = "pending";
@@ -2844,6 +2996,11 @@ export async function completeAuthorizationWithReceipt(
     options.revokeExistingGrants === false
   )
     throw unavailable();
+  if (
+    !r.record.producer &&
+    !(await claimAuthorizationProducer(receipt)).claimed
+  )
+    throw unavailable(); // Durable admitted contender; retry claim, never re-mint.
   r.busy = true;
   try {
     await sameAuthority(r);
@@ -2999,6 +3156,7 @@ export async function commitAuthorizationReceipt(
         r.key,
         value,
       ),
+      releaseProducerStatement(r, value),
     ]);
     if (result[2]?.meta.changes !== 1 || result[3]?.meta.changes !== 1)
       throw unavailable();

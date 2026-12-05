@@ -16,6 +16,7 @@ import {
   beginAuthorizationRecoveryClose,
   beginPreparedAuthorizationClose,
   cancelAdmittedAuthorizationReceipt,
+  claimAuthorizationProducer,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
   finishAuthorizationHandoff,
@@ -100,6 +101,74 @@ async function consent() {
   return { e, user, client, approved, proof };
 }
 
+it("atomically queues overlapping targets and converges sequential producers without consuming retained replies", async () => {
+  const f = await consent(),
+    g = await consent();
+  const a = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const b = await beginAuthorizationReceipt(f.e, f.user, g.approved);
+  const c = await beginAuthorizationReceipt(f.e, g.user, g.approved);
+  const claim = (cap: Parameters<typeof claimAuthorizationProducer>[0]) => {
+    const budget = maintenanceBudget(f.e.DB, 47);
+    return withMaintenanceBudget(budget, async () => {
+      const result = await claimAuthorizationProducer(cap);
+      expect(budget.census.statements).toBeLessThanOrEqual(47);
+      return result;
+    });
+  };
+  expect((await claim(a)).claimed).toBe(true);
+  expect(await claim(b)).toEqual({ claimed: false, outcome: "queued" });
+  // B shares A's user, but must not hold g's client while waiting. C can
+  // obtain both of its targets: this is not merely a pair-specific lock.
+  expect((await claim(c)).claimed).toBe(true);
+  const queued = JSON.parse(
+    (await env.DB.prepare(
+      "select value from settings where key like 'oauth:receipt:%' and json_extract(value,'$.userId')=? and json_extract(value,'$.clientId')=?",
+    )
+      .bind(f.user.id, g.client.clientId)
+      .first<string>("value")) as string,
+  );
+  expect(queued.phase).toBe("admitted");
+  expect(queued.operation).toBeUndefined();
+  expect(queued.producer).toBeUndefined();
+  const complete = async (
+    cap: typeof a,
+    userId: string,
+    approved: typeof f.approved,
+  ) => {
+    const issued = await completeAuthorizationWithReceipt(cap, {
+      request: approved.request,
+      userId,
+      scope: approved.request.scope,
+      metadata: { clientName: "Receipt Agent" },
+      props: { userId, clientName: "Receipt Agent", issuedAt: Date.now() },
+    });
+    await commitAuthorizationReceipt(cap, { clientName: "Receipt Agent" });
+    return issued;
+  };
+  const first = await complete(a, f.user.id, f.approved);
+  expect(await claim(b)).toEqual({ claimed: false, outcome: "queued" });
+  await complete(c, g.user.id, g.approved);
+  expect((await claim(b)).claimed).toBe(true);
+  const last = await complete(b, f.user.id, g.approved);
+  // Original handoff references were intentionally not consumed. A lost
+  // reply cannot hold the producer gate forever or authorize another mint.
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from settings where key like 'oauth:receipt-ref:%:handoff'",
+    ).first("n"),
+  ).toBe(3);
+  expect(
+    (await oauthApi(f.e).listUserGrants(f.user.id)).items
+      .map((grant) => grant.id)
+      .sort(),
+  ).toEqual([first.grantId, last.grantId].sort());
+  expect(
+    await env.DB.prepare(
+      "select count(*) n from settings where key like 'oauth:control:%' and (json_extract(value,'$.producer') is not null or json_extract(value,'$.phase')!='open')",
+    ).first("n"),
+  ).toBe(0);
+});
+
 it("keeps the admitted receipt through provider return and commits n1/audit once", async () => {
   const f = await consent();
   const budget = maintenanceBudget(f.e.DB);
@@ -177,7 +246,7 @@ it("keeps the admitted receipt through provider return and commits n1/audit once
   });
 });
 
-it("closes real admissions and recovers an owned positive handoff without replaying the producer", async () => {
+it("closes real admissions and preserves queued calls through positive handoff without replaying the producer", async () => {
   const f = await consent();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   const result = await completeAuthorizationWithReceipt(receipt, {
@@ -206,7 +275,7 @@ it("closes real admissions and recovers an owned positive handoff without replay
     beginAuthorizationReceipt(f.e, f.user, f.approved),
   ).rejects.toThrow();
   const outcomes: string[] = [];
-  for (let n = 0; n < 3; n++) {
+  for (let n = 0; n < 2; n++) {
     resetOAuthStoreMarkers();
     const budget = maintenanceBudget(f.e.DB, 47);
     const stage = await withMaintenanceBudget(budget, () =>
@@ -222,24 +291,8 @@ it("closes real admissions and recovers an owned positive handoff without replay
     expect(budget.held).toBe(0);
     outcomes.push(stage.value.outcome);
   }
-  expect(outcomes).toEqual([
-    "cancelled-admission",
-    "receipt-writers-drained",
-    "committed",
-  ]);
-  await expect(
-    completeAuthorizationWithReceipt(untouched, {
-      request: f.approved.request,
-      userId: f.user.id,
-      scope: f.approved.request.scope,
-      metadata: {},
-      props: {
-        userId: f.user.id,
-        clientName: "Receipt Agent",
-        issuedAt: Date.now(),
-      },
-    }),
-  ).rejects.toThrow();
+  expect(outcomes).toEqual(["receipt-writers-drained", "committed"]);
+  expect((await claimAuthorizationProducer(untouched)).claimed).toBe(true);
   const grants = await oauthApi(f.e).listUserGrants(f.user.id);
   expect(grants.items.map((grant) => grant.id)).toEqual([result.grantId]);
   expect(
@@ -259,7 +312,7 @@ it("closes real admissions and recovers an owned positive handoff without replay
   ).all<{ value: string }>();
   expect(
     roots.results.map((row) => JSON.parse(row.value).phase).sort(),
-  ).toEqual(["aborted", "committed"]);
+  ).toEqual(["admitted", "committed"]);
   expect(roots.results.some((row) => JSON.parse(row.value).recoveryTag)).toBe(
     true,
   );
@@ -267,7 +320,7 @@ it("closes real admissions and recovers an owned positive handoff without replay
     "select value from settings where key like 'oauth:control:%'",
   ).all<{ value: string }>();
   expect(
-    controls.results.every((row) => JSON.parse(row.value).phase === "closing"),
+    controls.results.every((row) => JSON.parse(row.value).phase === "open"),
   ).toBe(true);
   const controlClient = await oauthApi(f.e).createClient({
     clientName: "Unreferenced",
@@ -363,7 +416,7 @@ it("preserves a handoff the original caller committed while the close was draini
   ).toBe(1);
 });
 
-it("keeps a genuinely writing owner pending instead of guessing drain from metadata-only preparation", async () => {
+it("keeps an existing unclaimed writing owner pending instead of guessing it never produced", async () => {
   const f = await consent();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   await completeAuthorizationWithReceipt(receipt, {
@@ -377,10 +430,12 @@ it("keeps a genuinely writing owner pending instead of guessing drain from metad
       issuedAt: Date.now(),
     },
   });
-  const writer = await beginAuthorizationReceipt(f.e, f.user, f.approved);
-  await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
-    prepareAuthorizationManifest(writer),
-  );
+  await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  // A persisted pre-ownership-version writer cannot be discarded merely
+  // because it has no new producer marker. No timed late-write probe.
+  await env.DB.prepare(
+    "update settings set value=json_set(value,'$.phase','writing') where key like 'oauth:receipt:%' and json_extract(value,'$.phase')='admitted'",
+  ).run();
   await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
     beginAuthorizationRecoveryClose(receipt),
   );
@@ -427,6 +482,13 @@ it("advances one durable selector page or seal per invocation without minting pr
     advanceAuthorizationManifest({ ...f.e, DB: absentLedger.DB }),
   ).rejects.toThrow();
   expect(absentLedger.census.statements).toBe(0);
+  expect(
+    (
+      await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+        claimAuthorizationProducer(receipt),
+      )
+    ).claimed,
+  ).toBe(true);
   await withMaintenanceBudget(setup, () =>
     prepareAuthorizationManifest(receipt),
   );
@@ -695,6 +757,13 @@ it("executes member token and final stages under a real drained close and return
     tokens.push(issued.access_token);
   }
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  expect(
+    (
+      await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
+        claimAuthorizationProducer(receipt),
+      )
+    ).claimed,
+  ).toBe(true);
   await withMaintenanceBudget(maintenanceBudget(f.e.DB, 47), () =>
     prepareAuthorizationManifest(receipt),
   );
