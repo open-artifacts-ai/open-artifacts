@@ -11,9 +11,14 @@ import { interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { type AppEnv, requestCaller } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { authorizePage } from "../page-reads/index.js";
-import { chatOn, listChat, pageChatOn, postChat } from "../services/chat.js";
+import {
+  chatOn,
+  isPageChatEnabled,
+  listChat,
+  postChat,
+} from "../services/chat.js";
 import type { AppType } from "./index.js";
 
 /** The page, the caller's level on it, and its row; chat off is a refusal here. */
@@ -23,7 +28,7 @@ export async function openChat(c: Context<AppEnv>) {
   const who = requestCaller(c);
   const proof = await authorizePage(c.env, who, id, "comments.read");
   const { level, artifact } = proof;
-  if (!pageChatOn(c.env) || !chatOn(artifact))
+  if (!(await isPageChatEnabled(c.env, who, execCtx(c))) || !chatOn(artifact))
     throw new ApiError("chat_off", "Chat is off for this page");
   return { id, who, level, artifact, proof };
 }
@@ -55,6 +60,9 @@ export function mountChat(app: AppType): void {
         guest: isGuestRole(who.user.role),
       },
       body,
+      undefined,
+      who,
+      execCtx(c),
     );
     if ("skipped" in msg)
       throw new ApiError("bad_request", "A message needs text");

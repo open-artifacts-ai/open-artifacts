@@ -370,6 +370,12 @@ describe("fix round 3", () => {
       displayName: null,
       suggestedName: null,
       needsDisplayName: true,
+      flags: {
+        "folders.enabled": false,
+        "comments.page_chat": false,
+        "comments.ask_cards_v2": false,
+        "agents.consolidated_view": false,
+      },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);
     me.instance.defaultVisibility = "team";

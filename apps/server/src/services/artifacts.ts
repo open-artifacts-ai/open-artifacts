@@ -117,6 +117,7 @@ import { audit, dropAuditOfPage, userActor } from "./audit.js";
 import {
   chatAgentName,
   deliverUnanswered,
+  isPageChatEnabled,
   pageChatOn,
   resolveChatBinding,
 } from "./chat.js";
@@ -969,6 +970,7 @@ export function toSummary(
   a: ArtifactRow,
   owner: UserRef,
   access: AccessLevel,
+  pageChat = pageChatOn(env),
 ): ArtifactSummary {
   return {
     id: a.id,
@@ -1001,9 +1003,10 @@ export function toSummary(
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
     // #3624: the page's own chat setting, else its comments setting.
     // #3910: always false while the install has page chat off; the stored
-    // column is untouched.
-    chat:
-      pageChatOn(env) && (a.chat === null ? a.comments === 1 : a.chat === 1),
+    // column is untouched. `pageChat` is the install-level flag, resolved by
+    // the async caller through the Quonfig evaluator (with the FEATURES
+    // fallback as its default here).
+    chat: pageChat && (a.chat === null ? a.comments === 1 : a.chat === 1),
   };
 }
 
@@ -1331,7 +1334,10 @@ export async function getSummary(
           .where(eq(artifacts.id, id))
           .then((rows) => rows[0]?.p ?? null),
   ]);
-  const out = toSummary(env, r.artifact, owner, r.level);
+  // #3947: page chat is a runtime flag; resolve it once for the summary's
+  // `chat` and `can.chat` so they agree with the chat endpoints and /me.
+  const pageChat = await isPageChatEnabled(env, caller);
+  const out = toSummary(env, r.artifact, owner, r.level, pageChat);
   const faces = await lastAgentFaces(env, caller, [pub]);
   out.lastAgent = shownLastAgent(pub, caller, faces);
   await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
@@ -1348,6 +1354,7 @@ export async function getSummary(
       r.spaceRank,
       r.commenterPath,
       r.sealed,
+      pageChat,
     );
   } else {
     // One PK read for the space (lists and search read it from their join).
@@ -1366,6 +1373,7 @@ export async function getSummary(
       r.shareRole,
       r.commenterPath,
       r.sealed,
+      pageChat,
     );
   }
   if (decorated.can?.share) {
@@ -1468,8 +1476,9 @@ function canChat(
   shareRole: ShareRole | null,
   spaceRank: number,
   commenterPath = shareRole === "commenter",
+  pageChat = pageChatOn(env),
 ): boolean {
-  if (!pageChatOn(env)) return false;
+  if (!pageChat) return false;
   if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
   return mayWriteComments(
     caller,
@@ -1529,6 +1538,7 @@ export function withSpace<T extends ArtifactSummary>(
   shareRole: ShareRole | null = null,
   commenterPath = shareRole === "commenter",
   sealed = false,
+  pageChat = pageChatOn(env),
 ): T {
   const shared = sp?.kind === "shared";
   // A reference goes only to someone entitled to the space: a personal space
@@ -1567,6 +1577,7 @@ export function withSpace<T extends ArtifactSummary>(
     shareRole,
     sp?.rank ?? 0,
     commenterPath,
+    pageChat,
   );
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0, sealed));
@@ -1616,6 +1627,7 @@ export function withCan<T extends ArtifactSummary>(
   spaceRank = 0,
   commenterPath = shareRole === "commenter",
   sealed = false,
+  pageChat = pageChatOn(env),
 ): T {
   out.can = {
     ...artifactCan(level, {
@@ -1635,7 +1647,16 @@ export function withCan<T extends ArtifactSummary>(
       spaceRank,
       commenterPath,
     ),
-    chat: canChat(env, caller, level, out, shareRole, spaceRank, commenterPath),
+    chat: canChat(
+      env,
+      caller,
+      level,
+      out,
+      shareRole,
+      spaceRank,
+      commenterPath,
+      pageChat,
+    ),
   };
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
@@ -1656,12 +1677,23 @@ export function decorate<T extends ArtifactSummary>(
   spaceRank = sp?.rank ?? 0,
   commenterPath = shareRole === "commenter",
   sealed = false,
+  pageChat = pageChatOn(env),
 ): T {
   if (caller.kind !== "user") {
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
     // cannot comment (the viewer gates on can.comment); otherwise no `can`.
     if (out.comments !== false && out.commenters === "signed-in")
-      return withCan(env, caller, out, level);
+      return withCan(
+        env,
+        caller,
+        out,
+        level,
+        undefined,
+        0,
+        undefined,
+        false,
+        pageChat,
+      );
     return out;
   }
   return decorates(env, caller)
@@ -1675,6 +1707,7 @@ export function decorate<T extends ArtifactSummary>(
         shareRole,
         commenterPath,
         sealed,
+        pageChat,
       )
     : withCan(
         env,
@@ -1685,6 +1718,7 @@ export function decorate<T extends ArtifactSummary>(
         spaceRank,
         commenterPath,
         sealed,
+        pageChat,
       );
 }
 
@@ -2015,6 +2049,8 @@ export async function list(
   }
   const items: ArtifactSummary[] = [];
   const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
+  // #3947: resolve the page-chat flag once for every summary in the page.
+  const pageChat = await isPageChatEnabled(env, caller);
   for (const { row: r, level, lastAgent } of entries) {
     const out = toSummary(
       env,
@@ -2029,6 +2065,7 @@ export async function list(
         caller,
       ),
       level,
+      pageChat,
     );
     out.lastAgent = lastAgent;
     if (r.asksForYou > 0) out.asksForYou = r.asksForYou;
@@ -2043,6 +2080,7 @@ export async function list(
       r.space?.rank ?? 0,
       r.commenterPath === 1,
       r.sealed === 1,
+      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     copiedPairs.push({ row: r.a, out: decorated });
@@ -2724,7 +2762,7 @@ export async function patch(
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
   if (typeof p.chatAgent === "string")
-    await later(ctx, deliverUnanswered(env, id, user.id));
+    await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     p.capabilities !== undefined ||
