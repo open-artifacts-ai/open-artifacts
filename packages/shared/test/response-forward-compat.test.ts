@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  AddCommentInputSchema,
   AgentRequestsSwitchBodySchema,
   AgentRequestsSwitchSchema,
   AllowBodySchema,
   AllowResultSchema,
   AnonViewerSchema,
   AskHistorySchema,
+  AskInputSchema,
+  anchorInputSchema,
   BusAgentsSchema,
   BusLinksSchema,
   BusMachinesSchema,
@@ -16,9 +19,11 @@ import {
   BusRolesClearedAcknowledgeSchema,
   BusRolesClearedSchema,
   BusRolesSchema,
+  CommentListSchema,
   HeldListSchema,
   ListensListSchema,
   MemberPatchSchema,
+  NewThreadBodySchema,
   OnboardingPatchSchema,
   OnboardingSchema,
   PasskeySettingsPatchSchema,
@@ -31,6 +36,7 @@ import {
 
 const ISO = "2026-12-05T19:00:00.000Z";
 const HASH64 = "a".repeat(64);
+const VALID_ID = "CpA1nPqRsTu4vWxY";
 
 describe("API response schemas are forward-compatible with additive fields", () => {
   it("accepts and strips additive unknown fields on BusRolesSchema and nested objects", () => {
@@ -371,6 +377,78 @@ describe("API response schemas are forward-compatible with additive fields", () 
       "extra" in AnonViewerSchema.parse({ anonId: "abcd1234", extra: 1 }),
     ).toBe(false);
   });
+
+  it("accepts and strips additive unknown fields on CommentListSchema anchor and ask option picture", () => {
+    const parsed = CommentListSchema.parse({
+      open: 1,
+      truncated: false,
+      futureListField: true,
+      threads: [
+        {
+          id: "t1",
+          anchor: {
+            kind: "text",
+            version: 1,
+            exact: "hello",
+            prefix: "",
+            suffix: "",
+            block: { line: 3, futureBlockField: "x" },
+            futureAnchorField: "v2",
+          },
+          version: 1,
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: ISO,
+          futureThreadField: 1,
+          comments: [
+            {
+              id: "c1",
+              body: "Pick one",
+              author: { kind: "agent", name: "pi-1", me: false },
+              createdAt: ISO,
+              editedAt: null,
+              typed: false,
+              can: { edit: false, delete: false },
+              ask: {
+                question: "Which option?",
+                options: [
+                  {
+                    id: "a",
+                    label: "Option A",
+                    detail: "Detail A",
+                    picture: {
+                      pictureId: VALID_ID,
+                      futurePictureField: "thumb",
+                    },
+                    futureOptionField: 1,
+                  },
+                  {
+                    id: "b",
+                    label: "Option B",
+                  },
+                ],
+                to: [{ kind: "user", id: "u1", name: "Ada", me: true }],
+                closed: false,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect("futureListField" in parsed).toBe(false);
+    const thread = parsed.threads[0];
+    expect(thread).toBeDefined();
+    expect("futureThreadField" in (thread ?? {})).toBe(false);
+    expect("futureAnchorField" in (thread?.anchor ?? {})).toBe(false);
+    if (thread?.anchor.kind === "text") {
+      expect("futureBlockField" in (thread.anchor.block ?? {})).toBe(false);
+    }
+    const opt0 = thread?.comments[0]?.ask?.options[0];
+    expect("futureOptionField" in (opt0 ?? {})).toBe(false);
+    expect("futurePictureField" in (opt0?.picture ?? {})).toBe(false);
+    expect(opt0?.picture).toEqual({ pictureId: VALID_ID });
+  });
 });
 
 describe("API request schemas remain strict and reject unknown keys", () => {
@@ -441,6 +519,81 @@ describe("API request schemas remain strict and reject unknown keys", () => {
     expect(
       AgentRequestsSwitchBodySchema.safeParse({ on: true, phonePush: true })
         .success,
+    ).toBe(false);
+
+    expect(anchorInputSchema.safeParse({ kind: "note" }).success).toBe(true);
+    expect(
+      anchorInputSchema.safeParse({ kind: "note", extra: true }).success,
+    ).toBe(false);
+
+    expect(
+      NewThreadBodySchema.safeParse({
+        anchor: {
+          kind: "text",
+          exact: "hello",
+          prefix: "",
+          suffix: "",
+        },
+        body: "hi",
+      }).success,
+    ).toBe(true);
+    expect(
+      NewThreadBodySchema.safeParse({
+        anchor: {
+          kind: "text",
+          exact: "hello",
+          prefix: "",
+          suffix: "",
+          extra: true,
+        },
+        body: "hi",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AskInputSchema.safeParse({
+        question: "Which option?",
+        options: [
+          {
+            id: "a",
+            label: "Option A",
+            detail: "Detail A",
+            picture: { pictureId: VALID_ID },
+          },
+          { id: "b", label: "Option B" },
+        ],
+        to: [{ key: "u1" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      AskInputSchema.safeParse({
+        question: "Which option?",
+        options: [
+          {
+            id: "a",
+            label: "Option A",
+            detail: "Detail A",
+            picture: { pictureId: VALID_ID, extra: true },
+          },
+          { id: "b", label: "Option B" },
+        ],
+        to: [{ key: "u1" }],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      AddCommentInputSchema.safeParse({
+        id: VALID_ID,
+        body: "hi",
+        anchor: { kind: "note" },
+      }).success,
+    ).toBe(true);
+    expect(
+      AddCommentInputSchema.safeParse({
+        id: VALID_ID,
+        body: "hi",
+        anchor: { kind: "note", extra: true },
+      }).success,
     ).toBe(false);
   });
 });

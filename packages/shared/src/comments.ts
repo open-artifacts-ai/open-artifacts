@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  anchorSchema,
+  anchorResponseSchema,
   noteAnchorSchema,
   pinAnchorSchema,
   textAnchorSchema,
@@ -107,7 +107,8 @@ export const ASK_ACTIONS = [
 export const AskActionSchema = z.enum(ASK_ACTIONS);
 export type AskAction = z.infer<typeof AskActionSchema>;
 
-const optionPicture = z.strictObject({ pictureId: IdSchema });
+const optionPicture = z.object({ pictureId: IdSchema });
+const optionPictureInput = z.strictObject({ pictureId: IdSchema });
 
 export const AskOptionSchema = z.object({
   id: key,
@@ -139,6 +140,7 @@ const askOptions = optionRules(AskOptionSchema);
 /** An option as a client sends it: the label is trimmed and must not be blank. */
 const AskInputOptionSchema = AskOptionSchema.extend({
   label: z.string().trim().min(1).max(ASK_LABEL_MAX),
+  picture: optionPictureInput.optional(),
 });
 const askRecommended = z
   .object({ optionId: key, why: z.string().max(ASK_WHY_MAX) })
@@ -470,7 +472,7 @@ export type ThreadAgent = z.infer<typeof ThreadAgentSchema>;
 
 export const CommentThreadSchema = z.object({
   id: z.string(),
-  anchor: anchorSchema,
+  anchor: anchorResponseSchema,
   version: z.number().int().min(1),
   status: z.enum(["open", "resolved"]),
   resolvedBy: CommentAuthorSchema.nullable(),
