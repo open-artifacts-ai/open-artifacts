@@ -317,7 +317,7 @@ it("closes real client retirement, drains a positive producer, cancels queued wo
     );
     expect(step.admitted).toBe(true);
     if (!step.admitted) throw new Error("retirement not admitted");
-    expect(step.value.error).toBeUndefined();
+    expect("error" in step.value ? step.value.error : undefined).toBeUndefined();
     expect(step.value.complete).toBe(false);
     expect(step.value.checkpointed).toBe(true);
     expect(budget.census.statements).toBeLessThanOrEqual(47);
