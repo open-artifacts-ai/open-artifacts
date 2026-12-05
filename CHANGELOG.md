@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.352.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.2...v0.352.3) (2026-12-05)
+
+
+### Bug Fixes
+
+* **shared:** allow additive fields on API response schemas for deploy skew ([#3981](https://github.com/open-artifacts-ai/open-artifacts/issues/3981)) ([4c481ba](https://github.com/open-artifacts-ai/open-artifacts/commit/4c481baa7e1899deb56fbf84db04a7d684cbe913))
+
 ## [0.352.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.1...v0.352.2) (2026-12-05)
 
 
