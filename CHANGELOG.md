@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.348.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.347.0...v0.348.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder API and MCP tools, publish, list and search by folder ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3896](https://github.com/open-artifacts-ai/open-artifacts/issues/3896)) ([3352770](https://github.com/open-artifacts-ai/open-artifacts/commit/33527703bd2973aa4fb80e96adc06e2de7027ab3))
+
 ## [0.347.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.346.0...v0.347.0) (2026-12-05)
 
 
