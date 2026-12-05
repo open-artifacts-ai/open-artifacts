@@ -277,6 +277,25 @@ export interface Env {
    */
   FEATURES?: string;
   /**
+   * Quonfig SDK key (qf_sk_...) (#3947). Unset (self-host default, local dev,
+   * Vitest/Playwright): the runtime-flag evaluator makes zero network calls
+   * and serves compiled defaults + FLAG_OVERRIDES + FEATURES. Set (hosted):
+   * it fetches the /api/v2/configs snapshot and evaluates it. Never logged
+   * or sent to the browser.
+   */
+  QUONFIG_SDK_KEY?: string;
+  /**
+   * Quonfig environment id to evaluate against (a Workspace's environment
+   * block). Unset: only each config's `default` rules apply.
+   */
+  QUONFIG_ENV?: string;
+  /**
+   * Comma list of `key` or `key=value` overriding runtime flags
+   * (@oa/shared parseFlagOverrides). Unset: no overrides. Never the place
+   * to gate billing/entitlements or authz.
+   */
+  FLAG_OVERRIDES?: string;
+  /**
    * Hosted billing tier (trial | team | business; @oa/shared parseTier), set
    * by provisioning, which derives FEATURES from it. Reported only
    * (Me.instance.tier, hosted installs): behaviour always follows FEATURES.

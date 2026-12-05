@@ -47,8 +47,20 @@ export const ChatSchema = z.object({
   agent: z.string().nullable(),
   /** Whether anyone answers: false when the page's agent is gone. */
   answering: z.boolean(),
+  /**
+   * The newest person message the agent has not read after UNREAD_AFTER_MS
+   * (its session may predate page chat); null when none.
+   */
+  // Optional on the wire so a dashboard newer than its server (mid-deploy) still reads the chat.
+  unread: z
+    .object({ messageId: z.string(), since: Iso })
+    .nullable()
+    .default(null),
 });
 export type Chat = z.infer<typeof ChatSchema>;
+
+/** How long a delivered chat message may go unread before the page says so. */
+export const UNREAD_AFTER_MS = 60_000;
 
 /**
  * The most bytes (UTF-8) one message may hold, text and data together: text or

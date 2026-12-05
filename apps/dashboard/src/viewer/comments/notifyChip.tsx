@@ -34,10 +34,12 @@ export function usePageAgentChip(api: CommentsApi) {
     api.guest || api.outsider ? null : (art?.pageAgent ?? null);
   const [on, setOn] = useState(true);
   return {
+    /** The agent, even after the reader removed it (the dropdown keeps it, unticked). */
+    agent,
+    on,
     /** The agent the chip shows, or null (none, or removed). */
     shown: agent && on ? agent : null,
     remove: () => setOn(false),
-    /** After a post: the next thread starts with the chip again. */
     reset: () => setOn(true),
     /**
      * What the new thread's body adds. With an agent @mentioned the server adds

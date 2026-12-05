@@ -141,9 +141,6 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
     // Unnamed invitee (can read)
     expect(options[0]).toHaveTextContent("pablo.reyes@mit.edu");
     expect(
-      within(options[0] as HTMLElement).getByText("Invited"),
-    ).toBeVisible();
-    expect(
       within(options[0] as HTMLElement).getByText(
         "Hasn't signed in · gets an email",
       ),
@@ -154,14 +151,12 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
 
     // Active signed-in member
     expect(options[1]).toHaveTextContent("Paula Andrade");
-    expect(within(options[1] as HTMLElement).queryByText("Invited")).toBeNull();
-    expect(within(options[1] as HTMLElement).getByText("Person")).toBeVisible();
+    expect(
+      within(options[1] as HTMLElement).queryByText("Hasn't signed in"),
+    ).toBeNull();
 
     // Named invitee (can't see this page)
     expect(options[2]).toHaveTextContent("Sam Ortiz");
-    expect(
-      within(options[2] as HTMLElement).getByText("Invited"),
-    ).toBeVisible();
     expect(
       within(options[2] as HTMLElement).getByText(
         "Hasn't signed in · can't see this page",
@@ -218,7 +213,7 @@ describe("MentionMenu, MentionMirror & MentionChips for invited people", () => {
 });
 
 describe("MentionedText posted invited pill & hover card", () => {
-  it("renders amber pill with dashed dot and opens hover/focus/tap popover with Escape close", async () => {
+  it("renders dashed token and opens the profile card with the invited note", async () => {
     const people: CommentAuthor[] = [
       {
         kind: "user",
@@ -237,16 +232,14 @@ describe("MentionedText posted invited pill & hover card", () => {
     );
     const chip = screen.getByRole("button", { name: "@pablo.reyes@mit.edu" });
     expect(chip).toHaveAttribute("data-invited", "true");
-    expect(chip).toHaveAccessibleDescription(
-      "pablo.reyes@mit.edu: Invited, hasn't signed in yet. Sent by email.",
-    );
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(chip).toHaveAttribute("data-dashed", "");
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Hover opens the detail card; Escape on window (even unfocused) closes it.
+    // Hover opens the profile card; Escape on window (even unfocused) closes it.
     fireEvent.mouseEnter(chip);
-    const tip = screen.getByRole("tooltip");
-    expect(tip).toHaveTextContent("pablo.reyes@mit.edu");
-    expect(tip).toHaveTextContent(
+    const card = screen.getByRole("dialog");
+    expect(card).toHaveTextContent("pablo.reyes@mit.edu");
+    expect(card).toHaveTextContent(
       "Invited, hasn't signed in yet. Sent by email.",
     );
 
@@ -257,17 +250,17 @@ describe("MentionedText posted invited pill & hover card", () => {
     });
     window.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     // Focus opens it, and Escape on chip closes it.
     fireEvent.focus(chip);
-    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
     fireEvent.keyDown(chip, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     // Click/tap toggles it open.
     fireEvent.click(chip);
-    expect(screen.getByRole("tooltip")).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("never renders invited pill or tooltip for guests", () => {
@@ -347,7 +340,6 @@ describe("Composer end-to-end invited mention flow", () => {
     fireEvent.change(box, { target: { value: "@sam" } });
 
     const opt = await screen.findByRole("option", { name: /Sam Ortiz/i });
-    expect(within(opt).getByText("Invited")).toBeVisible();
     expect(
       within(opt).getByText("Hasn't signed in · can't see this page"),
     ).toBeVisible();
@@ -391,7 +383,6 @@ describe("Composer end-to-end invited mention flow", () => {
     const opt = await screen.findByRole("option", {
       name: /pablo\.reyes@mit\.edu/i,
     });
-    expect(within(opt).getByText("Invited")).toBeVisible();
     expect(
       within(opt).getByText("Hasn't signed in · gets an email"),
     ).toBeVisible();

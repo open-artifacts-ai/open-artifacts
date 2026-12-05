@@ -291,7 +291,7 @@ describe("sending to a role (#1296)", () => {
     d.close();
   });
 
-  it("follows its holder through a rename", async () => {
+  it("stays put when its holder renames: a session name never renames the role (#3933)", async () => {
     const uid = await owner();
     const d = await at(uid, NEW);
     const n = ns("ro");
@@ -319,7 +319,7 @@ describe("sending to a role (#1296)", () => {
     expect(r.to_name).toBe(renamedTo);
     expect((await delivered(d, r.msg_id)).to_ref).toBe("a");
     expect((await roles(uid))[0]).toMatchObject({
-      name: renamedTo,
+      name: "lead",
       holderName: renamedTo,
       vacant: false,
     });

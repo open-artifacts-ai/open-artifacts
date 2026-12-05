@@ -8,10 +8,11 @@ const OUT = process.env.VIEWERS_DIR;
 
 type Card = { state: string; q: string };
 type Viewer = { name: string; url: string; cards: Card[] };
+const FLAGS = "flags=comments.ask_cards_v2";
 const VIEWERS: Viewer[] = [
   {
     name: "decider",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which hero image goes on the launch post?" },
       { state: "decided", q: "Which footer goes on the docs?" },
@@ -19,7 +20,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "weigher",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which pricing table goes on the landing page?" },
       { state: "decided", q: "Which plan card is shown first?" },
@@ -28,7 +29,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "reader",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which logo goes on the docs?" },
       { state: "decided", q: "Which badge goes on the docs?" },
@@ -36,7 +37,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "asker",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Monthly or yearly shown first?" },
       { state: "decided", q: "Monthly or yearly on the invoice?" },
@@ -44,7 +45,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "askerdecider",
-    url: "mock=deciders&matrix=1&ownwords=1",
+    url: `mock=deciders&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which sidebar order?" },
       { state: "decided", q: "Which sidebar icon set?" },
@@ -52,7 +53,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "guest",
-    url: "mock=deciders&matrix=1&ownwords=1&role=guest",
+    url: `mock=deciders&matrix=1&ownwords=1&role=guest&${FLAGS}`,
     cards: [
       { state: "open", q: "Which pricing table goes on the landing page?" },
       { state: "decided", q: "Which plan card is shown first?" },
@@ -62,7 +63,7 @@ const VIEWERS: Viewer[] = [
   },
   {
     name: "signedout",
-    url: "mock=signed-out&matrix=1&ownwords=1",
+    url: `mock=signed-out&matrix=1&ownwords=1&${FLAGS}`,
     cards: [
       { state: "open", q: "Which logo goes on the docs?" },
       { state: "decided", q: "Which badge goes on the docs?" },
@@ -144,7 +145,7 @@ for (const w of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: 1800 });
-      await open(page, "mock=deciders&matrix=1&ownwords=1", w);
+      await open(page, `mock=deciders&matrix=1&ownwords=1&${FLAGS}`, w);
       const q = "Which hero image goes on the launch post?";
       const card = page
         .locator("[data-comment]")
@@ -208,7 +209,7 @@ test.describe("decided card per viewer", () => {
     await c.waitFor();
     return c;
   };
-  const U = "mock=deciders&matrix=1&ownwords=1";
+  const U = `mock=deciders&matrix=1&ownwords=1&${FLAGS}`;
 
   test("a weigher sees the decider's own words in the green box", async ({
     page,
@@ -323,7 +324,7 @@ test.describe("decided card per viewer", () => {
   }) => {
     const c = await card(
       page,
-      "mock=signed-out&matrix=1&ownwords=1",
+      `mock=signed-out&matrix=1&ownwords=1&${FLAGS}`,
       "Which badge goes on the docs?",
     );
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
@@ -331,7 +332,9 @@ test.describe("decided card per viewer", () => {
     await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
   });
 
-  test("a guest sees one footer and no Change", async ({ page }) => {
+  test("a guest sees one footer, no Change, and read-only disabled options", async ({
+    page,
+  }) => {
     const c = await card(
       page,
       `${U}&role=guest`,
@@ -339,5 +342,7 @@ test.describe("decided card per viewer", () => {
     );
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
     await expect(c.getByRole("button", { name: "Change" })).toHaveCount(0);
+    await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
+    await expect(c.locator("[data-option]:not([disabled])")).toHaveCount(0);
   });
 });

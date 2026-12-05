@@ -23,6 +23,7 @@ import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
+import { runtimeStub } from "../runtime/do.js";
 import { appKindOf, productOf, shownName } from "./agent-display.js";
 import { busView } from "./bus.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
@@ -103,6 +104,7 @@ async function rosterEntry(
       : await agentKey(artifactId, userId, address),
     name: `${role?.name ?? a?.role ?? session}${owner ? ` (${owner})` : ""}`,
     ...(a?.role && !a.privateSessionName ? { session } : {}),
+    ...(role ? { vacant: false } : {}),
     ...sessionFor(a, mine),
     owner,
     userId,
@@ -270,6 +272,7 @@ export async function viewerAgents(
     // session name; once its holder is not live (away, disconnected, or
     // purged), it leaves the @ picker instead of reappearing as Away.
     if (role.autoName && holder?.state !== "live") continue;
+    const isVacant = !holder && role.vacant && !role.awayHolder;
     unrepresentedRoles.push({
       key: await roleKey(artifactId, viewerId, role.namespace, role.id),
       name: role.name,
@@ -280,8 +283,22 @@ export async function viewerAgents(
         ? {
             ...sessionOf(holder, true),
             ...(holder.privateSessionName ? {} : { session: holder.name }),
+            vacant: false,
           }
-        : { ...UNKNOWN, state: "away" as const }),
+        : isVacant
+          ? { ...UNKNOWN, state: "away" as const, vacant: true }
+          : {
+              ...UNKNOWN,
+              state: "away" as const,
+              vacant: false,
+              ...(role.awaySince ? { lastActiveAt: role.awaySince } : {}),
+              ...(role.awayMachine
+                ? { machine: shortMachine(role.awayMachine) }
+                : {}),
+              ...(!role.privateSessionName && role.holderName
+                ? { session: role.holderName }
+                : {}),
+            }),
     });
   }
   return { addresses, sessions, unrepresentedRoles, known: view.read };
@@ -685,6 +702,8 @@ export async function notifyAskPick(
   workChoice = false,
   pictureSummary?: string,
   outcome: "answered" | "signed_off" | "weighed_in" = "answered",
+  /** #3797: when the decision was made (the answer's `at`). With it, a decision notice is recorded and its delivery read back on the ask. */
+  decidedAt?: string,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
@@ -701,6 +720,21 @@ export async function notifyAskPick(
       });
       break;
     }
+    // #3797: this decision's notice starts queued; the hub's ack settles it.
+    const answerKey =
+      kind === "answered" && decidedAt !== undefined
+        ? `answer@${decidedAt}`
+        : undefined;
+    if (answerKey)
+      try {
+        const current = await runtimeStub(env, artifactId).commentsAnswerNotice(
+          { commentId, threadId, key: answerKey },
+        );
+        // A newer decision exists: this older notice must not replace its waiting one.
+        if (!current) continue;
+      } catch (e) {
+        logInfo("answer_notice_record_failed", { artifactId, err: String(e) });
+      }
     const n: BusNotice = {
       id: newId(),
       kind: kind === "answered" ? "ask_answered" : "ask_weighed_in",
@@ -737,9 +771,24 @@ export async function notifyAskPick(
         : {}),
       threadId,
       commentId,
+      ...(answerKey
+        ? { target: { kind: "answer" as const, key: answerKey } }
+        : {}),
     };
     const out = await deliverNotice(env, askerId, n, scope);
     logInfo("comment_notice", { artifactId, kind, outcome: out });
+    // A notice that found no session never arrives: nothing is claimed.
+    if (answerKey && out === "dropped")
+      try {
+        await runtimeStub(env, artifactId).commentsTargetSettle({
+          commentId,
+          kind: "answer",
+          key: answerKey,
+          state: "gone",
+        });
+      } catch {
+        // the row stays queued, which the view never shows
+      }
   }
 }
 

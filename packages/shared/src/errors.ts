@@ -17,6 +17,12 @@ export const ERROR_CODES = [
   "space_forbidden",
   "space_personal",
   "space_not_empty",
+  "sealed_folder",
+  "folder_name_taken",
+  "folder_add_owner_only",
+  "folder_too_deep",
+  "parent_in_trash",
+  "in_folder",
   "public_links_off",
   "use_move",
   "invalid_successor",
@@ -47,6 +53,7 @@ export const ERROR_CODES = [
   // Member erase (#1204).
   "member_owns_artifacts",
   "member_erased",
+  "erase_in_progress",
   // Runtime data query.
   "cursor_stale",
   "query_too_large",
@@ -144,6 +151,18 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   space_personal: 400,
   /** DELETE a space that still holds artifacts (trash included). */
   space_not_empty: 409,
+  /** #1499: a share, visibility change, move out, copy out or transfer of a sealed folder's page (memory, #1218). Sent only after the caller is shown to hold access. */
+  sealed_folder: 403,
+  /** #1499: a make, rename or restore of a folder whose name a live sibling already holds. */
+  folder_name_taken: 409,
+  /** #1499: a row-only caller who can open a My Artifacts folder may not change or add to it. */
+  folder_add_owner_only: 403,
+  /** #1499: a make that would put a folder more than 20 levels deep. */
+  folder_too_deep: 400,
+  /** #1499: a restore or an undelete into a folder that is in the trash. */
+  parent_in_trash: 409,
+  /** #1499: the legacy page move (POST R.moveArtifact) of a page that sits in a folder. Moving out of a folder needs the folder move's destination authority and confirmation; until that move exists the page stays where it is. */
+  in_folder: 409,
   /** Make an artifact public (publish or PATCH visibility) in a space whose publicLinks is off. */
   public_links_off: 403,
   /** PublishInput.spaceId given with the id of an existing artifact: use R.moveArtifact. */
@@ -196,6 +215,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   member_owns_artifacts: 409,
   /** POST R.memberRestore(id) on an erased person (R.memberErase): invite them instead. */
   member_erased: 409,
+  /** POST R.memberErase(id) that purged a bounded batch of a removed person's Memory and has more to purge: call it again until 204. Also POST R.memberRestore(id) on a person whose erase has begun. Nothing recoverable is left to restore once it has. */
+  erase_in_progress: 409,
   /** db.query cursor whose anchor doc changed since the page was read (long sort values only): restart without a cursor. */
   cursor_stale: 409,
   /** db query() with where/orderBy on a collection over LIMITS.queryCollectionBytes; message QUERY_TOO_LARGE_MESSAGE. */

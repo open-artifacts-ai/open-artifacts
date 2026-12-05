@@ -599,3 +599,96 @@ describe("namedEvents", () => {
     expect(namedEvents(null, "viewer", "public")).toBe(false);
   });
 });
+
+// #1499: comments combine per capability (How access resolves, rule 2 and 6).
+describe("comments.write reads the merged grant", () => {
+  const ctx = (o: Partial<CanCtx>): CanCtx => ({
+    cap: null,
+    personal: true,
+    ...o,
+  });
+
+  it("an uncapped viewer-level caller comments only with a non-Viewer word or inherited access", () => {
+    const v = (o: Partial<CanCtx>) => can("viewer", "comments.write", ctx(o));
+    expect(v({ shareRole: "viewer", inheritedCommentAccess: false })).toBe(
+      false,
+    );
+    expect(v({ shareRole: "commenter", inheritedCommentAccess: false })).toBe(
+      true,
+    );
+    expect(v({ shareRole: "editor", inheritedCommentAccess: false })).toBe(
+      true,
+    );
+    expect(v({ shareRole: "viewer", inheritedCommentAccess: true })).toBe(true);
+    expect(v({ shareRole: null, inheritedCommentAccess: true })).toBe(true);
+    expect(v({ shareRole: null, inheritedCommentAccess: false })).toBe(true);
+    // Above viewer level never needs a word.
+    expect(can("editor", "comments.write", ctx({}))).toBe(true);
+  });
+
+  it("fails closed when an input was never read (the GET agents fail-open)", () => {
+    const v = (o: Partial<CanCtx>) => can("viewer", "comments.write", ctx(o));
+    expect(v({})).toBe(false);
+    expect(v({ shareRole: "viewer" })).toBe(false);
+    expect(v({ inheritedCommentAccess: true })).toBe(false);
+    expect(v({ shareRole: "commenter" })).toBe(false);
+  });
+
+  it("a capped guest comments and writes live data through any Commenter path, not the highest word", () => {
+    const g = (o: Partial<CanCtx>) =>
+      can("viewer", "comments.write", ctx({ cap: "guest", ...o }));
+    expect(g({ shareRole: "editor", commenterPath: true })).toBe(true);
+    expect(g({ shareRole: "editor", commenterPath: false })).toBe(false);
+    expect(g({ shareRole: "commenter" })).toBe(true);
+    expect(g({ shareRole: "viewer" })).toBe(false);
+    const w = (o: Partial<CanCtx>) =>
+      can(
+        "viewer",
+        "data.write",
+        ctx({ cap: "guest", dataWriters: "viewers", ...o }),
+      );
+    expect(w({ shareRole: "editor", commenterPath: true })).toBe(true);
+    expect(w({ shareRole: "editor", commenterPath: false })).toBe(false);
+    // A restricted member never, through any path.
+    for (const o of [
+      { shareRole: "commenter" as const },
+      { commenterPath: true },
+    ])
+      expect(
+        can("viewer", "comments.write", ctx({ cap: "restricted", ...o })),
+      ).toBe(false);
+  });
+});
+
+describe("sealed folders (#1218): pages never leave or widen", () => {
+  const sealed = (o: Partial<CanCtx> = {}) => ({
+    cap: null,
+    personal: true,
+    sealed: true,
+    ...o,
+  });
+  it("refuses share, unshare, visibility, move, copy and transfer for the owner", () => {
+    for (const a of [
+      "share",
+      "unshare",
+      "visibility",
+      "move",
+      "copy",
+      "transfer",
+    ] as const) {
+      expect(can("owner", a, { cap: null, personal: true })).toBe(true);
+      expect(can("owner", a, sealed())).toBe(false);
+    }
+  });
+  it("keeps reading, editing, trash and undelete", () => {
+    for (const a of [
+      "view",
+      "publish",
+      "restore",
+      "delete",
+      "undelete",
+      "data.reset",
+    ] as const)
+      expect(can("owner", a, sealed())).toBe(true);
+  });
+});

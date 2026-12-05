@@ -44,7 +44,7 @@ describe("FaceStack", () => {
 });
 
 describe("marks are described, not renamed", () => {
-  it("a chip keeps its @Name and gains the state as its description", () => {
+  it("a chip keeps its @Name and shows the state in its card (#3939)", () => {
     render(
       <MentionedText
         body="hi @OA Comments"
@@ -53,7 +53,10 @@ describe("marks are described, not renamed", () => {
       />,
     );
     const chip = screen.getByRole("button", { name: "@OA Comments" });
-    expect(desc(chip)).toBe("OA Comments: held until it's back");
+    fireEvent.mouseEnter(chip);
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Away. Gets this when its machine reconnects",
+    );
   });
   it("the header mark keeps its summary and describes every agent", () => {
     render(<DeliveryFaces told={[ag("A", "delivered"), ag("B", "queued")]} />);
@@ -112,19 +115,19 @@ describe("hybrid touch", () => {
     fireEvent.pointerDown(el, { pointerType: "touch" });
     fireEvent.mouseEnter(el);
     fireEvent.focus(el);
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.keyDown(document.body, { key: "Tab" });
     fireEvent.focus(el);
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
   it("a tap blocks hover; a mouse move opens hover again", () => {
     const el = chip();
     fireEvent.pointerDown(el, { pointerType: "touch" });
     fireEvent.mouseEnter(el);
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.pointerMove(el, { pointerType: "mouse" });
     fireEvent.mouseEnter(el);
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });
 

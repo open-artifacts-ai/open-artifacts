@@ -22,7 +22,9 @@ for (const w of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: 1400 });
-      await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
+      await page.goto(
+        `/a/${ID}?mock=deciders&ownwords=1&flags=comments.ask_cards_v2`,
+      );
       await page.getByRole("button", { name: /^Comments/ }).click();
       const card = page
         .locator("[data-comment]")

@@ -1,3 +1,4 @@
+import type { SignInMethodProvider } from "./hosted/auth.js";
 import type { IdentityProvider, NoticeId } from "./hosted/core.js";
 
 const A = "/api/v1/artifacts";
@@ -12,6 +13,11 @@ const seg = (s: string): string => {
 export const R = {
   /** GET -> Me; PATCH MePatch (`{ displayName }`) -> Me. Any signed-in user, guests included. */
   me: "/api/v1/me",
+  /** GET -> SignInMethods (#3087 slice 7): the caller's linked identities plus "email" when eligible. Any signed-in user, guests included. */
+  meSignInMethods: "/api/v1/me/sign-in-methods",
+  /** DELETE -> SignInMethodRemoved (`{ signedOut }`) (#3087 slice 7): removes one linked identity for the caller (409 conflict `{ reason: "last_method" }` if no other way in remains; 404 for unknown/unlinked provider or non-interactive token). Audited auth.method_removed. */
+  meSignInMethod: (provider: SignInMethodProvider) =>
+    `/api/v1/me/sign-in-methods/${seg(provider)}`,
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
@@ -50,6 +56,16 @@ export const R = {
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
+  /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
+  folders: "/api/v1/folders",
+  /** GET -> FolderDetail (the folder, the caller's level, the visible breadcrumb); PATCH RenameFolderInput -> Folder. 404 when the caller has no level on it. */
+  folder: (id: string) => `/api/v1/folders/${seg(id)}`,
+  /** GET (FolderChildrenQuery) -> FolderChildren: direct children, folders then pages. */
+  folderChildren: (id: string) => `/api/v1/folders/${seg(id)}/children`,
+  /** POST -> 200 { pages }: trashes the folder and everything live in it, in one batch. Manager of a shared space, or the owner of My Artifacts. */
+  trashFolder: (id: string) => `/api/v1/folders/${seg(id)}/trash`,
+  /** POST -> Folder: brings back what that trash took, together. 409 parent_in_trash / folder_name_taken. */
+  restoreFolder: (id: string) => `/api/v1/folders/${seg(id)}/restore`,
   /**
    * GET TrashQuery (?spaceId=&cursor=&limit=) -> Page<TrashItem>, newest
    * deletedAt first. The caller's personal trash plus, with spaces on, the
@@ -267,6 +283,12 @@ export const R = {
    * 404), so no AI agent can answer for the member.
    */
   busRoleProposal: (id: string) => `/api/v1/bus/roles/proposals/${seg(id)}`,
+  /** GET -> BusRolesCleared: the roles the #3933 migration cleared from session names. */
+  busRolesCleared: "/api/v1/bus/roles/cleared",
+  /** POST BusRolesClearedAcknowledge -> 204: dismiss or restore the cleared-roles notice. */
+  busRolesClearedAcknowledge: "/api/v1/bus/roles/cleared/acknowledge",
+  /** POST -> BusClearedRole: restore one cleared role. DELETE -> 204: dismiss it. */
+  busRoleCleared: (id: string) => `/api/v1/bus/roles/cleared/${seg(id)}`,
   /**
    * GET -> BusLinks: the member's links between namespaces (#1567). PUT
    * BusLinkPut -> { link: BusLink }: links two namespaces (idempotent: an
@@ -565,7 +587,9 @@ export const R = {
    * admin target needs the owner (403 owner_only). 404 unknown; 409
    * member_active (not removed, the owner, or the owner's address); 409
    * member_owns_artifacts (details MemberOwnsArtifactsDetails: transfer
-   * them first). Idempotent: an erased row is 204 again, audited once
+   * them first); 409 erase_in_progress (a bounded batch of their Memory was
+   * purged and more is left: call again until 204; restore is refused
+   * meanwhile). Idempotent: an erased row is 204 again, audited once
    * (user.erased). Erased rows leave GET R.members?status=removed.
    */
   memberErase: (id: string) => `/api/v1/members/${seg(id)}/erase`,

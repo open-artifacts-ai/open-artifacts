@@ -208,10 +208,95 @@ describe("page chat tools and delivery", () => {
       d.send({ v: 1, type: "agent_down", id: "close", agent_ref: "publisher" });
       d.send(hello("barrier"));
       await waitFor(d, "hello_ok");
-      expect((await read()).answering).toBe(false);
+      // #3823: stopped, not gone: the name stays and nothing answers.
+      // (the role assignment renamed the session to the role's name)
+      expect(await read()).toMatchObject({
+        agent: role.name,
+        answering: false,
+      });
+      expect(
+        await e.DB.prepare("select chat_agent_name from artifacts where id = ?")
+          .bind(id)
+          .first(),
+      ).toEqual({ chat_agent_name: role.name });
     } finally {
       await close(client);
       await close(unlinked);
+    }
+  });
+
+  it("keeps the stored agent name when the agent is gone, and reports no agent when none was ever bound (#3823)", async () => {
+    const owner = await member();
+    const mach = await machine("Chat stopped", owner.userId);
+    const d = await daemon(mach.token);
+    d.send({
+      ...hello(),
+      caps: [BUS_CAPS.link, BUS_CAPS.follow],
+    } as ClientFrame);
+    await waitFor(d, "hello_ok");
+    d.send(up("open", "coach", "Coach", ns("stopped")));
+    const { bus_name: name } = await waitFor(d, "agent_ok");
+    d.send({
+      v: 1,
+      type: "link_bind",
+      id: "bind",
+      agent_ref: "coach",
+      hash: await sha256Hex(
+        `${crypto.randomUUID().replaceAll("-", "")}abcdefghijk`,
+      ),
+    });
+    await waitFor(d, "link_bound");
+    const plain = await connect(
+      (await createPat(e, owner.userId, "Plain")).token,
+    );
+    try {
+      const pub = await tool(plain, "publish_artifact", {
+        title: "No agent",
+        format: "markdown",
+        content: "# x",
+        comments: true,
+      });
+      expect(pub.isError, textOf(pub)).toBeFalsy();
+      const id = String(pub.structuredContent?.id);
+      const app = createApp();
+      const read = async () =>
+        ChatSchema.parse(
+          await (await api(app, R.chat(id), owner.cookie)).json(),
+        );
+      // Never bound: no agent at all, not "stopped".
+      expect(await read()).toMatchObject({ agent: null, answering: false });
+      const roster = await listBusAgents(e, owner.userId);
+      const coach = roster.agents.find((a) => a.name === name);
+      assert.isDefined(coach);
+      const picked = await api(app, R.artifact(id), owner.cookie, {
+        method: "PATCH",
+        body: { chatAgent: coach.id },
+      });
+      expect(picked.status).toBe(200);
+      expect(
+        await e.DB.prepare("select chat_agent_name from artifacts where id = ?")
+          .bind(id)
+          .first(),
+      ).toEqual({ chat_agent_name: name });
+      // The session goes away: still named, not answering.
+      d.send({ v: 1, type: "agent_down", id: "dn", agent_ref: "coach" });
+      d.send(hello("barrier"));
+      await waitFor(d, "hello_ok");
+      expect(await read()).toMatchObject({ agent: name, answering: false });
+      // The hub forgets the agent entirely: the stored name still answers.
+      await e.DB.prepare("update artifacts set chat_agent = ? where id = ?")
+        .bind(newId(), id)
+        .run();
+      expect(await read()).toMatchObject({ agent: name, answering: false });
+      // Unbinding clears the name: no agent again.
+      const cleared = await api(app, R.artifact(id), owner.cookie, {
+        method: "PATCH",
+        body: { chatAgent: null },
+      });
+      expect(cleared.status).toBe(200);
+      expect(await read()).toMatchObject({ agent: null, answering: false });
+    } finally {
+      await close(plain);
     }
   });
 });
