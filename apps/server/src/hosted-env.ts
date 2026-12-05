@@ -1,3 +1,4 @@
+import { parseDomains } from "@oa/auth-core";
 import { isEd25519Pkcs8 } from "./auth/config.js";
 import { MIN_DIRECTORY_KEY_LENGTH } from "./auth/keys.js";
 import type { Env } from "./env.js";
@@ -40,7 +41,7 @@ export function validateHostedEnv(env: Partial<Env>): string[] {
   if (hostedOptoutOn(e)) {
     if (!nonEmpty(e.BROKER_SIGNING_KEY)) {
       errors.push("OPTOUT_PLATFORM=on requires BROKER_SIGNING_KEY");
-    } else if (!isEd25519Pkcs8(e.BROKER_SIGNING_KEY)) {
+    } else if (!isEd25519Pkcs8(e.BROKER_SIGNING_KEY.trim())) {
       errors.push(
         "OPTOUT_PLATFORM=on requires BROKER_SIGNING_KEY to be a valid PKCS#8 Ed25519 key",
       );
@@ -103,8 +104,11 @@ export function validateHostedEnv(env: Partial<Env>): string[] {
     const dirBrokerOrigin = parseHttpsOrigin(e.DIRECTORY_BROKER_URL);
     if (!dirBrokerOrigin) {
       errors.push("DIRECTORY_BROKER_URL must be a valid https URL");
-    } else if (authBrokerOrigin && dirBrokerOrigin === authBrokerOrigin) {
-      errors.push("DIRECTORY_BROKER_URL must be distinct from AUTH_BROKER_URL");
+    }
+    if (parseDomains(e.AUTH_DOMAINS ?? "").domains.length === 0) {
+      errors.push(
+        "DIRECTORY_BROKER_URL requires AUTH_DOMAINS with at least one valid domain",
+      );
     }
     if (!nonEmpty(e.INSTALL_ID)) {
       errors.push("DIRECTORY_BROKER_URL requires INSTALL_ID");

@@ -11,6 +11,7 @@ function validHostedEnv(overrides: Partial<Env> = {}): Partial<Env> {
     HOSTED: "1",
     INSTALL_ID: "inst-123",
     AUTH_PROVIDERS: "google,email",
+    AUTH_DOMAINS: "example.com",
     GOOGLE_CLIENT_ID: "cid.apps.googleusercontent.com",
     AUTH_BROKER_URL: "https://auth.hosted.example",
     BROKER_SIGNING_KEY: VALID_BROKER_KEY,
@@ -70,6 +71,18 @@ describe("validateHostedEnv", () => {
       expect(errs).toContain(
         "OPTOUT_PLATFORM=on requires BROKER_SIGNING_KEY to be a valid PKCS#8 Ed25519 key",
       );
+    });
+
+    it("accepts surrounding whitespace on BROKER_SIGNING_KEY for opt-out-only installs (matching hosted-optout.ts)", () => {
+      const errs = validateHostedEnv({
+        HOSTED: "1",
+        AUTH_PROVIDERS: "access",
+        OPTOUT_PLATFORM: "on",
+        BROKER_SIGNING_KEY: `  ${VALID_BROKER_KEY}\n`,
+        OPTOUT_HASH_KEY: "optout-hash-secret",
+        OPTOUT_UNSUBSCRIBE_URL: "https://signup.hosted.example/unsubscribe",
+      });
+      expect(errs).toEqual([]);
     });
 
     it("fails when OPTOUT_HASH_KEY is missing", () => {
@@ -207,16 +220,25 @@ describe("validateHostedEnv", () => {
       expect(errs).toContain("DIRECTORY_BROKER_URL must be a valid https URL");
     });
 
-    it("fails when DIRECTORY_BROKER_URL shares origin with AUTH_BROKER_URL", () => {
+    it("accepts DIRECTORY_BROKER_URL sharing origin with AUTH_BROKER_URL (matching directory/transport.ts)", () => {
       const errs = validateHostedEnv(
         validHostedEnv({
           AUTH_BROKER_URL: "https://broker.hosted.example",
           DIRECTORY_BROKER_URL: "https://broker.hosted.example/dir",
         }),
       );
-      expect(errs).toContain(
-        "DIRECTORY_BROKER_URL must be distinct from AUTH_BROKER_URL",
-      );
+      expect(errs).toEqual([]);
+    });
+
+    it("fails when DIRECTORY_BROKER_URL is set without a valid AUTH_DOMAINS entry", () => {
+      for (const domains of [undefined, "", "   ", "not a domain"]) {
+        const errs = validateHostedEnv(
+          validHostedEnv({ AUTH_DOMAINS: domains }),
+        );
+        expect(errs, String(domains)).toContain(
+          "DIRECTORY_BROKER_URL requires AUTH_DOMAINS with at least one valid domain",
+        );
+      }
     });
 
     it("fails when DIRECTORY_TOKEN_KEY is missing or too short", () => {
@@ -239,6 +261,7 @@ describe("validateHostedEnv", () => {
       const errs = validateHostedEnv({
         HOSTED: "1",
         AUTH_PROVIDERS: "access",
+        AUTH_DOMAINS: "example.com",
         DIRECTORY_BROKER_URL: "https://directory.hosted.example",
         DIRECTORY_TOKEN_KEY: VALID_DIR_TOKEN_KEY,
       });

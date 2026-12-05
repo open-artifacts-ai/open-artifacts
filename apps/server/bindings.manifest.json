@@ -2,14 +2,14 @@
   "version": 1,
   "bindings": {
     "ACCESS_CLIENT_ID": {
-      "category": "required",
+      "category": "optional_zero_cost",
       "section": "vars",
-      "reason": "Cloudflare Access OIDC client ID; declared required on Env."
+      "reason": "Cloudflare Access OIDC client ID; only required when Cloudflare Access sign-in is enabled."
     },
     "ACCESS_TEAM_DOMAIN": {
-      "category": "required",
+      "category": "optional_zero_cost",
       "section": "vars",
-      "reason": "Cloudflare Access team domain; declared required on Env."
+      "reason": "Cloudflare Access team domain; only required when Cloudflare Access sign-in is enabled."
     },
     "AI": {
       "category": "optional_provisioned",
@@ -47,9 +47,9 @@
       "reason": "Optional Durable Object namespace for the agent message bus; /bus routes return 404 when unbound."
     },
     "CF_ACCOUNT_ID": {
-      "category": "required",
+      "category": "optional_zero_cost",
       "section": "vars",
-      "reason": "Cloudflare account ID; declared required on Env."
+      "reason": "Cloudflare account ID; only read by usage analytics when ANALYTICS_TOKEN is set."
     },
     "CONTENT_HOST": {
       "category": "required",
@@ -112,9 +112,9 @@
       "reason": "Primary R2 bucket storing artifact version bundles, uploads, and thumbnails."
     },
     "OAUTH_KV": {
-      "category": "required",
+      "category": "optional_provisioned",
       "section": "kv_namespaces",
-      "reason": "OAuth provider KV namespace; required under the default OAUTH_STORE=kv (and dual) configuration."
+      "reason": "OAuth provider KV namespace; optional when OAUTH_STORE=d1, required under kv or dual modes."
     },
     "OAUTH_KV_ID": {
       "category": "optional_zero_cost",

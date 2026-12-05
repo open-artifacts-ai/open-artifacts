@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeTestIdentity as makeFromRoot } from "../src/index.js";
+import * as authCoreRoot from "../src/index.js";
 import { makeTestIdentity } from "../src/test-helpers.js";
 
 describe("makeTestIdentity", () => {
@@ -38,7 +38,7 @@ describe("makeTestIdentity", () => {
     });
   });
 
-  it("is re-exported from @oa/auth-core root index", () => {
-    expect(makeFromRoot).toBe(makeTestIdentity);
+  it("is NOT exported from @oa/auth-core root index", () => {
+    expect("makeTestIdentity" in authCoreRoot).toBe(false);
   });
 });

@@ -5,9 +5,15 @@ import manifest from "../bindings.manifest.json";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
+import { indexVersionOrThrow, search } from "../src/services/search.js";
+import {
+  embedUserWords,
+  recallBound,
+  recallMode,
+} from "../src/services/user-word-recall.js";
 import { listUserDecisions } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
-import { api, fetchAndWait, login, runIndex } from "./helpers.js";
+import { api, fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 const APP = "http://app.localhost";
@@ -26,6 +32,9 @@ function buildMinimalEnv(): Env {
       delete base[name];
     }
   }
+  // OAUTH_KV is optional_provisioned (omitted above), so select OAUTH_STORE=d1
+  // to exercise the KV-free minimal server configuration.
+  base.OAUTH_STORE = "d1";
   return base as unknown as Env;
 }
 
@@ -43,6 +52,15 @@ describe("minimal-env boot without optional_* bindings", () => {
         expect(rec[name], `${name} should be omitted`).toBeUndefined();
       }
     }
+    expect(minimalEnv.OAUTH_KV).toBeUndefined();
+    expect(minimalEnv.AI).toBeUndefined();
+    expect(minimalEnv.RECALL_INDEX).toBeUndefined();
+    expect(minimalEnv.BROWSER).toBeUndefined();
+    expect(minimalEnv.BUS_HUB).toBeUndefined();
+    expect(minimalEnv.EMAIL).toBeUndefined();
+    expect(minimalEnv.CF_ACCOUNT_ID).toBeUndefined();
+    expect(minimalEnv.ACCESS_CLIENT_ID).toBeUndefined();
+    expect(minimalEnv.ACCESS_TEAM_DOMAIN).toBeUndefined();
   });
 
   it("serves GET /healthz cleanly with keyword recall fallback", async () => {
@@ -82,7 +100,12 @@ describe("minimal-env boot without optional_* bindings", () => {
     const created = (await createRes.json()) as { id: string; title: string };
     expect(created.id).toBeTruthy();
 
-    await runIndex(created.id, minimalEnv);
+    // Note on vitest-pool-workers DO env scoping: app.fetch(req, minimalEnv)
+    // strips optional_* bindings for HTTP handlers, while a pool Durable Object's
+    // internal `this.env` retains wrangler.test.jsonc bindings. Invoke the
+    // non-DO indexing entry point directly with `minimalEnv` so indexing itself
+    // is verified against the stripped env.
+    await indexVersionOrThrow(minimalEnv, created.id, 1);
 
     const listRes = await api(app, R.artifacts, cookie, {}, minimalEnv);
     expect(listRes.status).toBe(200);
@@ -116,12 +139,19 @@ describe("minimal-env boot without optional_* bindings", () => {
     expect(searched.items.some((a) => a.id === created.id)).toBe(true);
   });
 
-  it("handles recall/search cleanly when AI and RECALL_INDEX are omitted", async () => {
+  it("handles direct recall, embedding, and search helpers cleanly when AI and RECALL_INDEX are omitted", async () => {
     const tag = newId().slice(0, 6).toLowerCase();
-    const { userId } = await login(`min-recall-${tag}@example.com`, "member");
+    const { cookie, userId } = await login(
+      `min-recall-${tag}@example.com`,
+      "member",
+    );
     const user = await getUser(minimalEnv, userId);
     expect(user).not.toBeNull();
     if (!user) return;
+
+    expect(recallBound(minimalEnv)).toBe(false);
+    expect(await recallMode(minimalEnv)).toBe("keyword");
+    await expect(embedUserWords(minimalEnv)).resolves.toBeUndefined();
 
     const result = await listUserDecisions(minimalEnv, callerOf(user), null, {
       q: "deploy",
@@ -129,5 +159,26 @@ describe("minimal-env boot without optional_* bindings", () => {
     });
     expect(Array.isArray(result.entries)).toBe(true);
     expect(result.recall).toBe("keyword");
+
+    const createRes = await api(
+      app,
+      R.artifacts,
+      cookie,
+      {
+        method: "POST",
+        body: {
+          title: `Direct Search ${tag}`,
+          format: "markdown",
+          content: `Direct minimal env recall ${tag}`,
+        },
+      },
+      minimalEnv,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string };
+    await indexVersionOrThrow(minimalEnv, created.id, 1);
+
+    const hits = await search(minimalEnv, callerOf(user), tag);
+    expect(hits.items.some((item) => item.id === created.id)).toBe(true);
   });
 });

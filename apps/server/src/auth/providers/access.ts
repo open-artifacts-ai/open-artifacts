@@ -10,6 +10,22 @@ import type { OidcProvider, VerifiedIdentity } from "./types.js";
 
 const CLOCK_TOLERANCE_S = 60;
 
+function requireAccessConfig(env: Env): {
+  teamDomain: string;
+  clientId: string;
+} {
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_CLIENT_ID) {
+    throw new ApiError(
+      "internal",
+      "Cloudflare Access sign-in is not configured",
+    );
+  }
+  return {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    clientId: env.ACCESS_CLIENT_ID,
+  };
+}
+
 export function accessIssuer(env: Env): string {
   return `https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/sso/oidc/${env.ACCESS_CLIENT_ID}`;
 }
@@ -72,9 +88,10 @@ export const accessProvider: OidcProvider = {
   callbackPath: AUTH.callback,
 
   authorizeUrl(env, a) {
+    const { clientId } = requireAccessConfig(env);
     const u = new URL(`${accessIssuer(env)}/authorization`);
     u.search = new URLSearchParams({
-      client_id: env.ACCESS_CLIENT_ID,
+      client_id: clientId,
       response_type: "code",
       scope: "openid email profile",
       redirect_uri: redirectUri(env),
@@ -90,6 +107,7 @@ export const accessProvider: OidcProvider = {
   },
 
   async redeem(env, a): Promise<VerifiedIdentity> {
+    const { clientId } = requireAccessConfig(env);
     const issuer = accessIssuer(env);
     let idToken: unknown;
     try {
@@ -103,7 +121,7 @@ export const accessProvider: OidcProvider = {
           grant_type: "authorization_code",
           code: a.code,
           redirect_uri: redirectUri(env),
-          client_id: env.ACCESS_CLIENT_ID,
+          client_id: clientId,
           client_secret: env.ACCESS_CLIENT_SECRET,
           code_verifier: a.verifier,
         }),
@@ -128,7 +146,7 @@ export const accessProvider: OidcProvider = {
     try {
       ({ payload: claims } = await jwtVerify(idToken as string, jwks(issuer), {
         issuer,
-        audience: env.ACCESS_CLIENT_ID,
+        audience: clientId,
         algorithms: ["RS256"],
         clockTolerance: CLOCK_TOLERANCE_S,
         requiredClaims: ["exp", "nonce"],
@@ -145,10 +163,7 @@ export const accessProvider: OidcProvider = {
     }
     // Access sets aud to the client id; reject multi-audience tokens outright.
     const aud = claims.aud;
-    if (
-      Array.isArray(aud) &&
-      (aud.length !== 1 || aud[0] !== env.ACCESS_CLIENT_ID)
-    )
+    if (Array.isArray(aud) && (aud.length !== 1 || aud[0] !== clientId))
       return fail("aud");
     if (
       typeof claims.nonce !== "string" ||
