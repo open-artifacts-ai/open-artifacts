@@ -332,7 +332,7 @@ describe("in the viewer", () => {
   const noteCard = (c: HTMLElement) => {
     const card = within(c)
       .getByRole("textbox", { name: "Comment on the whole page" })
-      .closest<HTMLElement>(".person-composer");
+      .closest<HTMLElement>("[data-oa-composer]");
     if (!card) throw new Error("Missing whole-page comment composer");
     return card;
   };

@@ -10,6 +10,7 @@ import {
 } from "react";
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
+import "./decisions.css";
 import { AuthorFace } from "./AuthorFace";
 import { needsMe } from "./askState";
 import { type Decision, weighIns } from "./decisionsModel";

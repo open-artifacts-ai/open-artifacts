@@ -2336,7 +2336,7 @@ const noteBox = async () => {
   return { c, box };
 };
 
-describe("the person ask composer", () => {
+describe("the comment composer has no person ask UI", () => {
   it("does not show Record as a decision in composers or comment action menus", async () => {
     const t = askThread();
     const plain = {
@@ -2363,33 +2363,18 @@ describe("the person ask composer", () => {
       within(c).queryByRole("button", { name: "Record as a decision" }),
     ).toBeNull();
   });
-  it("sends a work choice with two labels and a decider", async () => {
+  it("renders no Comment | Ask mode switcher", async () => {
     serveThreads(() => []);
-    let body: unknown;
-    server.use(
-      http.post(`*${R.comments(OWNED)}`, async ({ request }) => {
-        body = await request.json();
-        return HttpResponse.json(askThread(), { status: 201 });
-      }),
-    );
     mount(viewerPath(OWNED));
     const c = await col();
-    fireEvent.click(await within(c).findByRole("button", { name: "Ask" }));
-    for (const [name, value] of [
-      ["Question", "Which layout?"],
-      ["Option 1", "Compact"],
-      ["Option 2", "Wide"],
-    ] as const)
-      fireEvent.change(within(c).getByRole("textbox", { name }), {
-        target: { value },
-      });
-    fireEvent.click(within(c).getByRole("button", { name: "Post ask" }));
-    await waitFor(() =>
-      expect(body).toMatchObject({
-        body: "Which layout?",
-        personAsk: { decider: "me", options: ["Compact", "Wide"] },
-      }),
-    );
+    await within(c).findByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    expect(within(c).queryByRole("group", { name: "Post type" })).toBeNull();
+    expect(within(c).queryByRole("button", { name: "Ask" })).toBeNull();
+    expect(
+      within(c).queryByRole("button", { name: "Comment mode" }),
+    ).toBeNull();
   });
 });
 

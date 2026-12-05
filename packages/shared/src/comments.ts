@@ -638,22 +638,7 @@ export const AskInputSchema = z
   );
 export type AskInput = z.infer<typeof AskInputSchema>;
 
-const personRef = z.union([IdSchema, z.literal("me")]);
-const personAsk = z.union([
-  z.strictObject({
-    options: z.array(z.string().trim().min(1).max(ASK_LABEL_MAX)).min(2).max(4),
-    decider: personRef,
-    alsoAsk: z.array(personRef).max(ASK_TO_MAX).optional(),
-  }),
-  z.strictObject({
-    shape: z.literal("signoff"),
-    signers: z.array(personRef).min(1).max(ASK_TO_MAX),
-  }),
-]);
-export type PersonAsk = z.infer<typeof personAsk>;
-
 const extras = {
-  personAsk: personAsk.optional(),
   mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
   /**
    * #2770: people to @mention, by user id (R.artifactMentionCandidates lists them). Owner and

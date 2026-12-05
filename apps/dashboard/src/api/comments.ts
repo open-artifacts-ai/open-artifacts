@@ -523,7 +523,6 @@ export const useReply = (id: string, guest = false) =>
         R.commentReplies(id, v.thread),
         {
           body: v.body,
-          ...(v.personAsk ? { personAsk: v.personAsk } : {}),
           ...(v.guestName ? { guestName: v.guestName } : {}),
           ...(v.mentions?.length ? { mentions: v.mentions } : {}),
           ...(v.people?.length ? { people: v.people } : {}),
