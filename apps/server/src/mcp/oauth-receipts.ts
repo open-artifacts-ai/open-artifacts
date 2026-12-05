@@ -306,6 +306,92 @@ export async function cancelAdmittedAuthorizationReceipt(
   return { examined: true, cancelled: result.meta.changes === 1 };
 }
 
+/** One definite provider handoff, recovered from owned durable state only. */
+export async function recoverAuthorizationHandoff(
+  env: Env,
+): Promise<{ examined: boolean; committed: boolean }> {
+  const row = await env.DB.prepare(
+    `select key,value from settings where key like 'oauth:receipt:%'
+     and json_valid(value) and json_extract(value,'$.v')=1
+     and json_extract(value,'$.phase')='provider' order by key limit 1`,
+  ).first<{ key: string; value: string }>();
+  if (!row) return { examined: false, committed: false };
+  const record = JSON.parse(row.value) as RecordValue;
+  if (
+    record.v !== 1 ||
+    record.phase !== "provider" ||
+    !canonicalId(record.owner) ||
+    row.key !== `oauth:receipt:${record.owner}` ||
+    !record.userId ||
+    !record.clientId ||
+    !canonicalId(record.userGeneration) ||
+    !canonicalId(record.clientGeneration) ||
+    !canonicalId(record.auditId) ||
+    !canonicalId(record.grantId) ||
+    typeof record.authority !== "string" ||
+    typeof record.clientName !== "string" ||
+    auditText(record.clientName) !== record.clientName ||
+    record.operation?.v !== 1 ||
+    record.operation.kind !== "authorization" ||
+    record.operation.stage !== "provider-returned" ||
+    record.operation.grantId !== record.grantId ||
+    !Array.isArray(record.operation.revokeGrantIds) ||
+    !record.operation.revokeGrantIds.every(canonicalId)
+  )
+    throw unavailable();
+  const e = oauthEnv(env);
+  const cap = Object.freeze({ [receiptBrand]: true as const });
+  receipts.set(cap, {
+    env: e,
+    api: oauthApi(e),
+    key: row.key,
+    userKey: controlKey("user", record.userId),
+    clientKey: controlKey("client", record.clientId),
+    request: "",
+    record,
+    value: row.value,
+    possibleValues: new Set([row.value]),
+    busy: false,
+    uncertain: false,
+  });
+  await commitAuthorizationReceipt(cap, { clientName: record.clientName });
+  return { examined: true, committed: true };
+}
+
+/**
+ * Positive same-transaction evidence only. A missing row/marker/audit is not
+ * proof of failure and never authorizes repeating an uncertain mutation.
+ */
+async function committedHandoff(r: Receipt): Promise<boolean> {
+  const value = JSON.stringify({ ...r.record, phase: "committed" });
+  const hit = await r.env.DB.prepare(
+    `select 1 as committed from settings r
+     join counters c on c.key=? and c.n=1
+     join audit_events a on a.id=? and a.actor_kind='user'
+       and a.actor_id=? and a.action='agent.grant'
+       and a.target_type='agent_grant' and a.target_id=?
+       and json_extract(a.detail,'$.clientId')=?
+       and json_extract(a.detail,'$.clientName')=?
+     where r.key=? and r.value=?`,
+  )
+    .bind(
+      `client:${r.record.clientId}`,
+      r.record.auditId,
+      r.record.userId,
+      r.record.grantId,
+      r.record.clientId,
+      r.record.clientName,
+      r.key,
+      value,
+    )
+    .first();
+  if (!hit) return false;
+  r.record = { ...r.record, phase: "committed" };
+  r.value = value;
+  r.possibleValues = new Set([value]);
+  return true;
+}
+
 /** The caller must not issue the redirect until commitAuthorizationReceipt. */
 export async function completeAuthorizationWithReceipt(
   receipt: AuthorizationReceipt,
@@ -458,6 +544,11 @@ export async function commitAuthorizationReceipt(
     r.value = value;
     r.possibleValues = new Set([value]);
   } catch (error) {
+    try {
+      if (await committedHandoff(r)) return;
+    } catch {
+      // Preserve the first error. An unavailable readback proves nothing.
+    }
     await retainUnknown(r);
     throw error;
   } finally {

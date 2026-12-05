@@ -8,6 +8,7 @@ import {
   cancelAdmittedAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
+  recoverAuthorizationHandoff,
 } from "../src/mcp/oauth-receipts.js";
 import {
   BACKFILLED_KEY,
@@ -188,6 +189,43 @@ it("persists the canonical replacement grant set as nonsecret intent", async () 
   expect((await api.listUserGrants(f.user.id)).items.map((g) => g.id)).toEqual([
     result.grantId,
   ]);
+});
+
+it("recovers a definite handoff and recognizes the same live owner's committed result", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const result = await completeAuthorizationWithReceipt(receipt, {
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: {
+      userId: f.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  expect(await recoverAuthorizationHandoff(f.e)).toEqual({
+    examined: true,
+    committed: true,
+  });
+  // No process-loss or negative-read assumption: a separate canonical
+  // recovery invocation committed the exact persisted handoff first.
+  await commitAuthorizationReceipt(receipt, { clientName: "Receipt Agent" });
+  expect(await recoverAuthorizationHandoff(f.e)).toEqual({
+    examined: false,
+    committed: false,
+  });
+  const audits = await env.DB.prepare(
+    "select actor_id,target_id,detail from audit_events where action='agent.grant' and target_id=?",
+  )
+    .bind(result.grantId)
+    .all();
+  expect(audits.results).toHaveLength(1);
+  expect(audits.results[0]?.actor_id).toBe(f.user.id);
+  expect(JSON.parse(audits.results[0]?.detail as string)).toEqual({
+    clientId: f.client.clientId,
+    clientName: "Receipt Agent",
+  });
 });
 
 it("refuses admission to a closed canonical client without provider mutations", async () => {
