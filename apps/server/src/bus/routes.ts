@@ -30,6 +30,7 @@ import {
   BusReachPutSchema,
   BusRoleProposalDecideSchema,
   BusRolePutSchema,
+  BusRolesClearedAcknowledgeSchema,
   BusRunVersionPutSchema,
   BusUpdatesPausedPutSchema,
   type Member,
@@ -62,6 +63,7 @@ import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText } from "../services/audit.js";
 import {
+  acknowledgeClearedBusRoles,
   actOnAwayBusRole,
   busOn,
   busPing,
@@ -69,6 +71,7 @@ import {
   deleteBusLink,
   deleteBusReach,
   deleteBusRole,
+  dismissClearedBusRole,
   installNowOnMachine,
   linkReportOf,
   listBusAgents,
@@ -76,6 +79,7 @@ import {
   listBusMachines,
   listBusReach,
   listBusRoles,
+  listClearedBusRoles,
   lookupBusName,
   MAX_ACTIVE_MACHINES,
   proposeBusLink,
@@ -83,6 +87,7 @@ import {
   putBusLink,
   putBusReach,
   putBusRole,
+  restoreClearedBusRole,
   revokeBusMachine,
   setBusRunVersion,
   setBusUpdatesPaused,
@@ -963,6 +968,45 @@ export function mountBus(app: AppType): void {
     if (!ROLE_ID.test(id))
       throw new ApiError("bad_request", "Invalid id", { field: "id" });
     await deleteBusRole(c.env, user.id, id);
+    return c.body(null, 204);
+  });
+
+  // #3933: the roles the migration cleared from session names (PR 2's
+  // Agents > Roles view). GET lists them with the acknowledge flag; POST
+  // restores one; DELETE dismisses one; the acknowledge route dismisses or
+  // restores the one-time notice. Same roleWriter gate as role writes.
+  app.get(R.busRolesCleared, async (c) => {
+    const user = requireUser(c);
+    if (!canConnect(user)) throw notFound();
+    return c.json(await listClearedBusRoles(c.env, user.id));
+  });
+  app.post(R.busRolesClearedAcknowledge, async (c) => {
+    const user = roleWriter(c);
+    const rl = await limited(c.env, RL_KEYS.write + user.id);
+    if (rl) return rl;
+    const body = await jsonBody(c, BusRolesClearedAcknowledgeSchema);
+    await acknowledgeClearedBusRoles(c.env, user.id, body.acknowledged);
+    return c.body(null, 204);
+  });
+  app.post(`${R.busRolesCleared}/:id`, async (c) => {
+    const user = roleWriter(c);
+    const rl = await limited(c.env, RL_KEYS.write + user.id);
+    if (rl) return rl;
+    const id = c.req.param("id") ?? "";
+    if (!ROLE_ID.test(id))
+      throw new ApiError("bad_request", "Invalid id", { field: "id" });
+    const role = await restoreClearedBusRole(c.env, user.id, id);
+    if (role === null) throw notFound();
+    return c.json({ role });
+  });
+  app.delete(`${R.busRolesCleared}/:id`, async (c) => {
+    const user = roleWriter(c);
+    const rl = await limited(c.env, RL_KEYS.write + user.id);
+    if (rl) return rl;
+    const id = c.req.param("id") ?? "";
+    if (!ROLE_ID.test(id))
+      throw new ApiError("bad_request", "Invalid id", { field: "id" });
+    await dismissClearedBusRole(c.env, user.id, id);
     return c.body(null, 204);
   });
 

@@ -273,6 +273,12 @@ export const R = {
    * 404), so no AI agent can answer for the member.
    */
   busRoleProposal: (id: string) => `/api/v1/bus/roles/proposals/${seg(id)}`,
+  /** GET -> BusRolesCleared: the roles the #3933 migration cleared from session names. */
+  busRolesCleared: "/api/v1/bus/roles/cleared",
+  /** POST BusRolesClearedAcknowledge -> 204: dismiss or restore the cleared-roles notice. */
+  busRolesClearedAcknowledge: "/api/v1/bus/roles/cleared/acknowledge",
+  /** POST -> BusClearedRole: restore one cleared role. DELETE -> 204: dismiss it. */
+  busRoleCleared: (id: string) => `/api/v1/bus/roles/cleared/${seg(id)}`,
   /**
    * GET -> BusLinks: the member's links between namespaces (#1567). PUT
    * BusLinkPut -> { link: BusLink }: links two namespaces (idempotent: an

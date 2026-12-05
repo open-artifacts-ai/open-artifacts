@@ -150,6 +150,7 @@ type StoredProposal = {
   agentName: string | null;
   priorAgentId: string | null;
   priorHolderName: string | null;
+  freedRole: string | null;
   createdAt: number;
   expiresAt: number;
   status: BusRoleProposal["status"];
@@ -163,6 +164,7 @@ type StoredProposal = {
 const PROPOSAL_SELECT = `select p.id, p.token_hash as tokenHash, p.action, p.namespace, p.name, p.lname,
     p.role_id as roleId, p.agent_id as agentId, p.agent_name as agentName,
     p.prior_agent_id as priorAgentId, p.prior_holder_name as priorHolderName,
+    p.freed_role as freedRole,
     p.created_at as createdAt, p.expires_at as expiresAt, p.status, p.reason,
     p.decided_at as decidedAt
   from role_proposals p`;
@@ -188,6 +190,7 @@ const proposalDto = (p: StoredProposal): BusRoleProposal => ({
   agentName: p.agentName,
   priorAgentId: p.priorAgentId,
   priorHolderName: p.priorHolderName,
+  freedRole: p.freedRole,
   status: p.status,
   reason: p.reason,
   createdAt: iso(p.createdAt),
@@ -384,6 +387,7 @@ export function propose(
   let roleId: string | null;
   let agentId: string | null = null;
   let priorAgentId: string | null;
+  let freedRole: string | null = null;
   if (input.action === "clear") {
     // The name rules first, as putRole's, so a bad name is `invalid`.
     const c = checkRole(sql, orgId, input.namespace, input.name, null, now);
@@ -426,6 +430,10 @@ export function propose(
     action = c.existing === null ? "set" : "repoint";
     roleId = c.existing?.id ?? null;
     priorAgentId = c.existing?.agentId ?? null;
+    // #3933: the role the new holder already holds that becomes vacant.
+    freedRole =
+      c.heldByTarget.find((r) => c.existing === null || r.id !== c.existing.id)
+        ?.name ?? null;
   }
   const pending =
     one<{ n: number }>(
@@ -438,8 +446,8 @@ export function propose(
   const id = newId();
   sql.exec(
     `insert into role_proposals (id, org_id, token_hash, action, namespace, name, lname,
-       role_id, agent_id, agent_name, prior_agent_id, prior_holder_name, created_at, expires_at, credential)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       role_id, agent_id, agent_name, prior_agent_id, prior_holder_name, freed_role, created_at, expires_at, credential)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     orgId,
     tokenHash,
@@ -452,6 +460,7 @@ export function propose(
     nameOf(sql, orgId, agentId),
     priorAgentId,
     nameOf(sql, orgId, priorAgentId),
+    freedRole,
     now,
     now + BUS_ROLE_PROPOSAL_CARD_TTL_MS,
     input.credential ?? null,
