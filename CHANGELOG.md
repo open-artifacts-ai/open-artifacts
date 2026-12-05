@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.351.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.0...v0.351.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** sign-off card matches the mock, one row per person ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3820](https://github.com/open-artifacts-ai/open-artifacts/issues/3820)) ([c4712eb](https://github.com/open-artifacts-ai/open-artifacts/commit/c4712eb794f0c80406a7ae06c216dde93ada81be))
+
 ## [0.351.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.2...v0.351.0) (2026-12-05)
 
 
