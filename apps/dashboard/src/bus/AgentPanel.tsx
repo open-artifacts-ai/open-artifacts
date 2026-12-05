@@ -4,6 +4,7 @@
 // Stop are out of this slice by Leo's pick ("drop", 2026-12-04, ask thread
 // Zttzn6fdwi9c12nU) until the bus has routes to a session's process.
 import { Button } from "@oa/ui/shadcn";
+import { useFlag } from "../api/useFlag";
 import { muted } from "../settings/ui";
 import { AppMark, MachineIcon } from "./AgentApp";
 import type { AgentRow, PanelInfo } from "./agentRows";
@@ -38,6 +39,7 @@ export function AgentPanel({
   info: PanelInfo | null;
   onClose: () => void;
 }) {
+  const consolidated = useFlag("agents.consolidated_view");
   if (!row || !info)
     return (
       <aside aria-label="Agent details" className="grid min-w-0 content-start">
@@ -128,8 +130,8 @@ export function AgentPanel({
             <>
               <span className={muted}>None. </span>
               <BusLink
-                to="/settings/agents"
-                hash="roles"
+                to={consolidated ? "/agents/roles" : "/settings/agents"}
+                hash={consolidated ? undefined : "roles"}
                 className="underline underline-offset-2"
               >
                 Give a role
@@ -142,8 +144,8 @@ export function AgentPanel({
         {info.app} runs {info.appAgents}{" "}
         {info.appAgents === 1 ? "agent" : "agents"} now.{" "}
         <BusLink
-          to="/settings/agents"
-          hash="apps"
+          to={consolidated ? "/settings/connections" : "/settings/agents"}
+          hash={consolidated ? undefined : "apps"}
           className="underline underline-offset-2"
         >
           See the app

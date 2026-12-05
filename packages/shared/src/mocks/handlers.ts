@@ -27,12 +27,14 @@ import {
   AwayRoleActionSchema,
   BUS_LINK_MAX,
   BUS_LINKS_PER_NAMESPACE,
+  type BusClearedRole,
   type BusLink,
   BusLinkPutSchema,
   type BusRole,
   type BusRoleProposal,
   BusRoleProposalDecideSchema,
   BusRolePutSchema,
+  BusRolesClearedAcknowledgeSchema,
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
@@ -48,6 +50,7 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
+import type { RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import { artifactCan } from "../hosted/core.js";
@@ -229,6 +232,8 @@ export type MockOptions = {
   passkeys?: PasskeyMockState;
   /** #2619: initial GitHub App and connected repositories state. */
   github?: GithubMockOptions;
+  /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
+  flags?: Partial<RuntimeFlags>;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -450,6 +455,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   me.instance.plan = plan;
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
+  if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -589,6 +595,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         : a,
     );
   let busRoles: BusRole[] = opts.bus ? f.busRoles.map(at) : [];
+  const busClearedRoles: BusClearedRole[] = opts.bus
+    ? f.busClearedRoles.map(at)
+    : [];
+  let busClearedAcknowledged = false;
   let busLinks: BusLink[] = opts.bus ? f.busLinks.map(at) : [];
   let busRoleProposals: BusRoleProposal[] = opts.bus
     ? f.busRoleProposals.map((p) => ({
@@ -1260,6 +1270,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const was = busRoles.find(
         (x) => x.namespace === namespace && x.name === name,
       );
+      const conflict =
+        agentId === null
+          ? undefined
+          : busRoles.find(
+              (x) => x.agentId === agentId && !x.autoName && x !== was,
+            );
       const role: BusRole = {
         id: was?.id ?? newId(),
         namespace,
@@ -1271,8 +1287,72 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         freedAt: holder === null ? iso() : null,
         setAt: iso(),
       };
-      busRoles = [...busRoles.filter((x) => x !== was), role];
+      busRoles = [
+        ...busRoles
+          .filter((x) => x !== was)
+          .map((x) =>
+            x === conflict
+              ? {
+                  ...x,
+                  agentId: null,
+                  holderName: null,
+                  vacant: true,
+                  lastHolderName: conflict.holderName,
+                  freedAt: iso(),
+                  setAt: iso(),
+                }
+              : x,
+          ),
+        role,
+      ];
       return HttpResponse.json({ role });
+    }),
+    // #3933: cleared auto-name roles banner — list, acknowledge, restore, dismiss.
+    http.get(`*${R.busRolesCleared}`, () =>
+      HttpResponse.json({
+        cleared: busClearedRoles.filter(
+          (c) => c.restoredAt === null && c.dismissedAt === null,
+        ),
+        acknowledged: busClearedAcknowledged,
+        live: opts.bus === true,
+      }),
+    ),
+    http.post(`*${R.busRolesClearedAcknowledge}`, async ({ request }) => {
+      const r = await body(request, BusRolesClearedAcknowledgeSchema);
+      if (r.error) return r.error;
+      busClearedAcknowledged = r.data.acknowledged;
+      return noContent();
+    }),
+    http.post(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (!c || c.restoredAt !== null) return err("not_found", "Not found");
+      c.restoredAt = iso();
+      const holder = c.holderId
+        ? busAgents.find(
+            (a) =>
+              a.id === c.holderId &&
+              a.state === "live" &&
+              (a.namespace === c.namespace || a.global),
+          )
+        : undefined;
+      const role: BusRole = {
+        id: newId(),
+        namespace: c.namespace,
+        name: c.name,
+        agentId: holder?.id ?? null,
+        holderName: holder?.name ?? null,
+        vacant: !holder,
+        lastHolderName: holder ? null : c.holderName,
+        freedAt: holder ? null : c.clearedAt,
+        setAt: iso(),
+      };
+      busRoles = [...busRoles, role];
+      return HttpResponse.json({ role });
+    }),
+    http.delete(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (c) c.dismissedAt = iso();
+      return noContent();
     }),
     // #3132: the handover card's answer. Yes re-points the role, No refuses; either way the card leaves.
     http.post(
