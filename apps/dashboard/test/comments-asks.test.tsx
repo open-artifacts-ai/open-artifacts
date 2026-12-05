@@ -4313,6 +4313,22 @@ describe("@ picker details", () => {
     expect(within(c).queryByRole("listbox")).toBeNull();
   });
 
+  it("keeps a dismissed @-token dismissed after editing an earlier @-token shifts its offset (#3984)", async () => {
+    withAgents();
+    mount(viewerPath(OWNED));
+    const { c, box } = await noteBox();
+    fireEvent.change(box, { target: { value: "@X @OA", selectionStart: 6 } });
+    await within(c).findByRole("listbox");
+
+    // Dismiss @OA at offset 3, move caret after X, type Y (@XY @OA), then return to end of @OA.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+    fireEvent.select(box, { target: { selectionStart: 2 } });
+    fireEvent.change(box, { target: { value: "@XY @OA", selectionStart: 3 } });
+    fireEvent.select(box, { target: { selectionStart: 7 } });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+  });
+
   it("does not reopen the picker after picking a mention name that is a prefix of another roster name (#3984)", async () => {
     server.use(
       http.get(`*${R.artifactAgents(OWNED)}`, () =>
@@ -4336,6 +4352,10 @@ describe("@ picker details", () => {
     );
     expect(box).toHaveValue("@OA ");
     expect(within(c).queryByRole("listbox")).toBeNull();
+
+    // Editing the picked mention back to "@O" reopens the picker.
+    fireEvent.change(box, { target: { value: "@O", selectionStart: 2 } });
+    await within(c).findByRole("listbox");
   });
 
   it("mentions only whole @names after whitespace, longest first", async () => {

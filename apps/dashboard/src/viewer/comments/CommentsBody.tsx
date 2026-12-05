@@ -493,6 +493,47 @@ const pageAgentRecipient = (a: PageAgent): NotifyRecipient => ({
   canTick: true,
 });
 
+type Dismissed = { at: number; pick?: string };
+
+function shiftDismissed(
+  list: Dismissed[],
+  prev: string,
+  next: string,
+): Dismissed[] {
+  if (list.length === 0 || next === "") return [];
+  const minLen = Math.min(prev.length, next.length);
+  let pre = 0;
+  while (pre < minLen && prev[pre] === next[pre]) pre++;
+  let suf = 0;
+  while (
+    suf < minLen - pre &&
+    prev[prev.length - 1 - suf] === next[next.length - 1 - suf]
+  ) {
+    suf++;
+  }
+  const delta = next.length - prev.length;
+  const sufStart = prev.length - suf;
+  const out: Dismissed[] = [];
+  for (const d of list) {
+    let nextAt: number;
+    if (d.at >= sufStart && pre <= d.at) {
+      nextAt = d.at + delta;
+    } else if (d.at < pre) {
+      nextAt = d.at;
+    } else {
+      continue;
+    }
+    if (
+      nextAt >= 0 &&
+      next[nextAt] === "@" &&
+      (d.pick === undefined || next.startsWith(d.pick, nextAt))
+    ) {
+      out.push(nextAt === d.at ? d : { ...d, at: nextAt });
+    }
+  }
+  return out;
+}
+
 /** A box with its buttons; `onSubmit` rejects with the failure to show. */
 function Composer(props: React.ComponentProps<typeof CommentComposer>) {
   return <CommentComposer {...props} />;
@@ -664,10 +705,7 @@ function CommentComposer({
   const cancelEpoch = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
-  const [dismissed, setDismissed] = useState<{
-    at: number;
-    pick?: string;
-  } | null>(null);
+  const [dismissed, setDismissed] = useState<Dismissed[]>([]);
   const [activeOpt, setActiveOpt] = useState(0);
   const menuId = useId();
   const hintId = useId();
@@ -708,16 +746,7 @@ function CommentComposer({
   const token =
     agents?.length || peopleOn ? mentionToken(text.slice(0, caret)) : null;
   const query = token?.query ?? null;
-  if (
-    dismissed !== null &&
-    (text[dismissed.at] !== "@" ||
-      (dismissed.pick !== undefined &&
-        !text.startsWith(dismissed.pick, dismissed.at)) ||
-      (token !== null && token.start !== dismissed.at))
-  ) {
-    setDismissed(null);
-  }
-  const menuOff = dismissed !== null && token?.start === dismissed.at;
+  const menuOff = token !== null && dismissed.some((d) => d.at === token.start);
   const { items: candidates, settled: candidatesSettled } =
     useMentionCandidates(
       api.artifactId,
@@ -910,10 +939,18 @@ function CommentComposer({
     // #3974: always emit exactly one trailing space after the mention,
     // stripping any leading horizontal spaces from `after` while preserving newlines.
     const after = text.slice(endPos).replace(/^ +/, "");
-    setText(`${before}@${name} ${after}`);
+    const nextText = `${before}@${name} ${after}`;
+    setText(nextText);
     const at = before.length + name.length + 2;
     setCaret(at);
-    setDismissed(closeMenu ? { at: before.length, pick: `@${name} ` } : null);
+    setDismissed((cur) => {
+      const shifted = shiftDismissed(cur, text, nextText).filter(
+        (d) => d.at !== before.length,
+      );
+      return closeMenu
+        ? [...shifted, { at: before.length, pick: `@${name} ` }]
+        : shifted;
+    });
     setActiveOpt(0);
     pickedAt.current = at;
   };
@@ -1063,7 +1100,7 @@ function CommentComposer({
         // Clear now; the empty box is what stops a double submit, so the next
         // post can start while this one is on its way.
         setText((cur) => (cur === rawAtSubmit ? "" : cur));
-        setDismissed(null);
+        setDismissed([]);
         setListFailed(false);
         setBusy(false);
         handedOff = true;
@@ -1098,7 +1135,7 @@ function CommentComposer({
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText((cur) => (cur === rawAtSubmit ? "" : cur));
-      setDismissed(null);
+      setDismissed([]);
       // #3942: a fresh comment starts with no one unticked.
       setMentionExcluded(new Set());
       setListFailed(false);
@@ -1144,7 +1181,7 @@ function CommentComposer({
     cancelEpoch.current++;
     setWaitingSubmit(false);
     setText(initial);
-    setDismissed(null);
+    setDismissed([]);
     setError(null);
     setListFailed(false);
     setShareConfirm(false);
@@ -1238,25 +1275,7 @@ function CommentComposer({
             if (waitingSubmit) return;
             const nextText = e.target.value;
             const nextCaret = e.target.selectionStart;
-            if (dismissed !== null) {
-              const delta = nextText.length - text.length;
-              const shifted = dismissed.at + delta;
-              if (
-                delta !== 0 &&
-                shifted >= 0 &&
-                nextCaret <= shifted &&
-                nextText[shifted] === "@" &&
-                nextText.slice(shifted) === text.slice(dismissed.at)
-              ) {
-                setDismissed({ ...dismissed, at: shifted });
-              } else if (
-                nextText[dismissed.at] !== "@" ||
-                (dismissed.pick !== undefined &&
-                  !nextText.startsWith(dismissed.pick, dismissed.at))
-              ) {
-                setDismissed(null);
-              }
-            }
+            setDismissed((cur) => shiftDismissed(cur, text, nextText));
             setText(nextText);
             setCaret(nextCaret);
             setShareConfirm(false);
@@ -1321,7 +1340,13 @@ function CommentComposer({
             if (found && e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
-              setDismissed(token ? { at: token.start } : null);
+              if (token) {
+                setDismissed((cur) =>
+                  cur.some((d) => d.at === token.start)
+                    ? cur
+                    : [...cur, { at: token.start }],
+                );
+              }
               return;
             }
             if (
