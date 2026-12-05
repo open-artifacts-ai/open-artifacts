@@ -2479,6 +2479,10 @@ const retirementReference = (producer: string, owner: string) => ({
     retirement: owner,
   }),
 });
+const writerRetirementReference = (producer: string, owner: string) => ({
+  ...retirementReference(producer, owner),
+  key: `oauth:writer-ref:${producer}:retirement:${owner}`,
+});
 
 /** Server-owned eligibility, not a caller-supplied client/delete command. */
 export async function beginUngrantedClientRetirement(env: Env) {
@@ -2544,7 +2548,7 @@ export async function beginUngrantedClientRetirement(env: Env) {
         ).bind(owner, control, key),
         // Take the existing producer's proof reference in the close transaction,
         // before a terminal writer/GC can race away the evidence we depend on.
-        e.DB.prepare(`insert into settings(key,value) select 'oauth:receipt-ref:'||json_extract(value,'$.producer')||':retirement:'||?,json_object('v',1,'kind','retirement','owner',json_extract(value,'$.producer'),'retirement',?)
+        e.DB.prepare(`insert into settings(key,value) select case when json_extract(value,'$.producerKind')='writer' then 'oauth:writer-ref:' else 'oauth:receipt-ref:' end||json_extract(value,'$.producer')||':retirement:'||?,json_object('v',1,'kind','retirement','owner',json_extract(value,'$.producer'),'retirement',?)
         from settings where key=? and json_extract(value,'$.closer')=? and json_type(value,'$.producer')='text' and exists(select 1 from settings where key=?)`).bind(
           owner,
           owner,
@@ -2662,112 +2666,166 @@ export async function advanceUngrantedClientRetirement(env: Env) {
       let drained = control.producer === undefined;
       if (!drained) {
         if (!canonicalId(control.producer)) throw unavailable();
-        const ownerKey = `oauth:receipt:${control.producer}`;
-        const ownedValue = await e.DB.prepare(
-          "select value from settings where key=? and exists(select 1 from settings where key=? and value=?)",
-        )
-          .bind(
-            ownerKey,
-            retirementReference(control.producer, r.owner).key,
-            retirementReference(control.producer, r.owner).value,
+        if (control.producerKind === "writer") {
+          // This is a separate fixed frame, never appended to receipt
+          // tracking or to final eligibility/deletion in the same invocation.
+          const ref = writerRetirementReference(control.producer, r.owner);
+          const key = sdkWriterKey(control.producer);
+          const value = await e.DB.prepare(
+            "select value from settings where key=? and exists(select 1 from settings where key=? and value=?)",
           )
-          .first<string>("value");
-        if (ownedValue !== null) {
-          let writer = JSON.parse(ownedValue) as RecordValue;
-          if (
-            writer.owner !== control.producer ||
-            writer.clientId !== r.clientId ||
-            writer.clientGeneration !== r.generation ||
-            writer.authority !== r.authority
-          )
-            throw unavailable();
-          if (
-            writer.phase === "admitted" &&
-            writer.producer &&
-            !writer.operation &&
-            typeof writer.requestDigest === "string"
-          ) {
-            const aborted = JSON.stringify({ ...writer, phase: "aborted" });
-            const stopped = await e.DB.batch([
-              e.DB.prepare(
-                "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
-              ).bind(
-                aborted,
-                ownerKey,
-                ownedValue,
-                row.key,
-                row.value,
-                controlKeyValue,
-                current,
-              ),
-              releaseHandoffReference(e, writer.owner, ownerKey, aborted),
-            ]);
-            if (stopped[0]?.meta.changes !== 1) throw unavailable();
-            writer = { ...writer, phase: "aborted" };
+            .bind(key, ref.key, ref.value)
+            .first<string>("value");
+          if (value !== null) {
+            const writer = JSON.parse(value) as SDKWriterRecord;
+            if (
+              writer.v !== 1 ||
+              writer.owner !== control.producer ||
+              writer.clientId !== r.clientId ||
+              writer.clientGeneration !== r.generation ||
+              writer.authority !== r.authority
+            )
+              throw unavailable();
+            if (writer.phase === "committed") {
+              const targets = writerTargets(writer);
+              const result = await e.DB.batch([
+                e.DB.prepare(`update settings set value=json_remove(value,'$.producer','$.producerKind') where case when json_valid(value) then json_extract(value,'$.producer')=? and json_extract(value,'$.producerKind')='writer'
+                  and exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key') and json_extract(settings.value,'$.generation')=json_extract(j.value,'$.generation')) else 0 end
+                  and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)`).bind(
+                  writer.owner,
+                  JSON.stringify(targets),
+                  key,
+                  value,
+                  row.key,
+                  row.value,
+                  controlKeyValue,
+                  current,
+                ),
+                e.DB.prepare(`delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)
+                  and not exists(select 1 from settings where case when json_valid(value) then json_extract(value,'$.producer')=? and exists(select 1 from json_each(?) j where settings.key=json_extract(j.value,'$.key')) else 0 end)`).bind(
+                  ref.key,
+                  ref.value,
+                  key,
+                  value,
+                  writer.owner,
+                  JSON.stringify(targets),
+                ),
+              ]);
+              if (result[1]?.meta.changes === 1)
+                report.outcome = "producer-drained";
+            }
+            // Writing/unknown is retained; neither absence nor an empty new
+            // tracker is proof of a completed old store branch.
           }
-          if (writer.phase === "provider") {
-            // Commit/tracking is one complete stage. Do not append control
-            // release, queue cancellation and final eligibility to its suffix.
-            await recoverHandoffRow(
-              e,
-              { key: ownerKey, value: ownedValue },
-              true,
-            );
-            report.outcome = "producer-committed";
-          } else if (
-            writer.phase === "committed" ||
-            writer.phase === "aborted"
-          ) {
-            if (writer.phase !== "aborted")
+        } else {
+          if (control.producerKind !== undefined) throw unavailable();
+          const ownerKey = `oauth:receipt:${control.producer}`;
+          const ownedValue = await e.DB.prepare(
+            "select value from settings where key=? and exists(select 1 from settings where key=? and value=?)",
+          )
+            .bind(
+              ownerKey,
+              retirementReference(control.producer, r.owner).key,
+              retirementReference(control.producer, r.owner).value,
+            )
+            .first<string>("value");
+          if (ownedValue !== null) {
+            let writer = JSON.parse(ownedValue) as RecordValue;
+            if (
+              writer.owner !== control.producer ||
+              writer.clientId !== r.clientId ||
+              writer.clientGeneration !== r.generation ||
+              writer.authority !== r.authority
+            )
+              throw unavailable();
+            if (
+              writer.phase === "admitted" &&
+              writer.producer &&
+              !writer.operation &&
+              typeof writer.requestDigest === "string"
+            ) {
+              const aborted = JSON.stringify({ ...writer, phase: "aborted" });
+              const stopped = await e.DB.batch([
+                e.DB.prepare(
+                  "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+                ).bind(
+                  aborted,
+                  ownerKey,
+                  ownedValue,
+                  row.key,
+                  row.value,
+                  controlKeyValue,
+                  current,
+                ),
+                releaseHandoffReference(e, writer.owner, ownerKey, aborted),
+              ]);
+              if (stopped[0]?.meta.changes !== 1) throw unavailable();
+              writer = { ...writer, phase: "aborted" };
+            }
+            if (writer.phase === "provider") {
+              // Commit/tracking is one complete stage. Do not append control
+              // release, queue cancellation and final eligibility to its suffix.
               await recoverHandoffRow(
                 e,
                 { key: ownerKey, value: ownedValue },
                 true,
               );
-            const terminal = JSON.stringify({
-              ...writer,
-              phase: writer.phase === "aborted" ? "aborted" : "committed",
-            });
-            // Positive exact handoff only. Clear terminal producer ownership
-            // without opening ANY closer; preserve every target generation.
-            const result = await e.DB.batch([
-              e.DB.prepare(`update settings set value=json_remove(value,'$.producer') where key in (?,?) and json_extract(value,'$.producer')=?
+              report.outcome = "producer-committed";
+            } else if (
+              writer.phase === "committed" ||
+              writer.phase === "aborted"
+            ) {
+              if (writer.phase !== "aborted")
+                await recoverHandoffRow(
+                  e,
+                  { key: ownerKey, value: ownedValue },
+                  true,
+                );
+              const terminal = JSON.stringify({
+                ...writer,
+                phase: writer.phase === "aborted" ? "aborted" : "committed",
+              });
+              // Positive exact handoff only. Clear terminal producer ownership
+              // without opening ANY closer; preserve every target generation.
+              const result = await e.DB.batch([
+                e.DB.prepare(`update settings set value=json_remove(value,'$.producer') where key in (?,?) and json_extract(value,'$.producer')=?
                 and ((key=? and json_extract(value,'$.generation')=?) or (key=? and json_extract(value,'$.generation')=?))
                 and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)
                 and exists(select 1 from settings where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.closer')=? and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='retirement')
                 and (?='aborted' or exists(select 1 from settings where key=? and value=?))`).bind(
-                controlKey("user", writer.userId),
-                controlKeyValue,
-                writer.owner,
-                controlKey("user", writer.userId),
-                writer.userGeneration,
-                controlKeyValue,
-                writer.clientGeneration,
-                row.key,
-                row.value,
-                ownerKey,
-                terminal,
-                controlKeyValue,
-                r.generation,
-                r.owner,
-                writer.phase,
-                proofReferences(writer, terminal)[0].key,
-                proofReferences(writer, terminal)[0].value,
-              ),
-              e.DB.prepare(
-                `delete from settings where key=? and value=? and not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)`,
-              ).bind(
-                retirementReference(writer.owner, r.owner).key,
-                retirementReference(writer.owner, r.owner).value,
-                controlKey("user", writer.userId),
-                controlKeyValue,
-                writer.owner,
-              ),
-            ]);
-            if (result[1]?.meta.changes === 1)
-              report.outcome = "producer-drained";
-            // A new invocation performs the independent no-writer/queue/n1
-            // stage; there is no opaque continuation loop in this frame.
+                  controlKey("user", writer.userId),
+                  controlKeyValue,
+                  writer.owner,
+                  controlKey("user", writer.userId),
+                  writer.userGeneration,
+                  controlKeyValue,
+                  writer.clientGeneration,
+                  row.key,
+                  row.value,
+                  ownerKey,
+                  terminal,
+                  controlKeyValue,
+                  r.generation,
+                  r.owner,
+                  writer.phase,
+                  proofReferences(writer, terminal)[0].key,
+                  proofReferences(writer, terminal)[0].value,
+                ),
+                e.DB.prepare(
+                  `delete from settings where key=? and value=? and not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)`,
+                ).bind(
+                  retirementReference(writer.owner, r.owner).key,
+                  retirementReference(writer.owner, r.owner).value,
+                  controlKey("user", writer.userId),
+                  controlKeyValue,
+                  writer.owner,
+                ),
+              ]);
+              if (result[1]?.meta.changes === 1)
+                report.outcome = "producer-drained";
+              // A new invocation performs the independent no-writer/queue/n1
+              // stage; there is no opaque continuation loop in this frame.
+            }
           }
         }
       }
@@ -4063,6 +4121,7 @@ type SDKWriterTarget = {
   clientDigest?: string;
   grantDigest?: string;
   authProofId?: string;
+  requestDigest?: string;
 };
 type SDKWriterRecord = {
   v: 1;
@@ -4105,6 +4164,7 @@ type SDKRequest = {
   closed: boolean;
   failed: boolean;
   error?: unknown;
+  deferred: boolean;
 };
 const sdkRequests = new WeakMap<object, SDKRequest>();
 const sdkWriterKey = (owner: string) => `oauth:writer:${owner}`;
@@ -4160,7 +4220,7 @@ function sdkTarget(input: unknown): SDKWriterTarget {
     "grant-revoke": ["kind", "userId", "grantId"],
     "client-register": ["kind", "clientId"],
     "client-create": ["kind", "clientId"],
-    "client-update": ["kind", "clientId"],
+    "client-update": ["kind", "clientId", "requestDigest"],
     "client-renew": ["kind", "clientId", "clientDigest"],
   };
   const fields = allowed[value.kind];
@@ -4179,7 +4239,13 @@ function sdkTarget(input: unknown): SDKWriterTarget {
       )) ||
     (value.kind === "token-revoke" &&
       (value.clientDigest === undefined || value.authProofId === undefined)) ||
-    [value.clientDigest, value.grantDigest, value.authProofId].some(
+    (value.kind === "client-update" && value.requestDigest === undefined) ||
+    [
+      value.clientDigest,
+      value.grantDigest,
+      value.authProofId,
+      value.requestDigest,
+    ].some(
       (x) =>
         x !== undefined && (typeof x !== "string" || !/^[a-f0-9]{64}$/.test(x)),
     )
@@ -4268,6 +4334,7 @@ export function prepareOAuthWriterEnv(env: Env): OAuthEnv {
     background: [],
     closed: false,
     failed: false,
+    deferred: false,
   };
   sdkRequests.set(e.OAUTH_KV, request);
   Object.defineProperty(e.OAUTH_KV, "oauthWriterLifecycle", {
@@ -4389,12 +4456,25 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
       // A retry of this same provider-verified code/token/client identity can
       // claim its nonproducing ticket; it cannot adopt writing or unknown.
       const digest = await digestText(JSON.stringify({ ...target, clientId }));
-      const owner = `w_${digest}`,
-        claim = newId();
       const userKey = target.userId
           ? controlKey("user", target.userId)
           : undefined,
         clientKey = controlKey("client", clientId);
+      // Terminal attempts are not a permanent denial of future legitimate
+      // updates or of the provider's authenticated code-replay revocation.
+      // Only a positively never-producing ticket can be resumed.
+      const queued =
+        await request.env.DB.prepare(`select json_extract(w.value,'$.owner') as owner from settings w
+        where w.key>='oauth:writer:' and w.key<'oauth:writer;' and case when json_valid(w.value) then
+          json_extract(w.value,'$.digest')=? and json_extract(w.value,'$.authority')=? and json_extract(w.value,'$.phase')='admitted'
+          and json_extract(w.value,'$.count')=0 and exists(select 1 from settings c where c.key=? and json_extract(c.value,'$.generation')=json_extract(w.value,'$.clientGeneration'))
+          ${userKey ? "and exists(select 1 from settings u where u.key=? and json_extract(u.value,'$.generation')=json_extract(w.value,'$.userGeneration'))" : ""}
+        else 0 end order by w.key limit 1`)
+          .bind(digest, authority, clientKey, ...(userKey ? [userKey] : []))
+          .first<string>("owner");
+      if (queued !== null && !canonicalId(queued)) throw unavailable();
+      const owner = queued ?? `w_${newId()}`,
+        claim = newId();
       let stamp: string | null = null;
       if (target.userId) {
         stamp = await request.env.DB.prepare(
@@ -4478,7 +4558,10 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
       ]);
       const admitted = result[userKey ? 3 : 2],
         value = (admitted?.results[0] as { value?: string } | undefined)?.value;
-      if (!value) return undefined;
+      if (!value) {
+        request.deferred = true;
+        return undefined;
+      }
       writer = {
         record: JSON.parse(value) as SDKWriterRecord,
         value,
@@ -4845,5 +4928,7 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
     });
   return request.failed
     ? { complete: false as const, error: request.error }
-    : { complete: true as const };
+    : request.deferred
+      ? { complete: false as const, outcome: "queued" as const }
+      : { complete: true as const };
 }

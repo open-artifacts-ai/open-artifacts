@@ -478,15 +478,16 @@
  	}
  	/**
  	* Lists all registered OAuth clients with pagination support
-@@ -5776,6 +5969,7 @@
+@@ -5776,6 +5969,8 @@
  	* @returns A Promise resolving to the updated client info, or null if not found
  	*/
  	async updateClient(clientId, updates) {
-+		return await withOAWriter(this.env, { kind: "client-update", clientId }, async () => {
++		if (this.env.OAUTH_KV.oauthWriterLifecycle !== void 0) updates = structuredClone(updates);
++		return await withOAWriter(this.env, { kind: "client-update", clientId, requestDigest:await hashSecret(JSON.stringify(updates)) }, async () => {
  		if (this.provider.options.clientIdMetadataDocumentEnabled && isClientIdMetadataDocumentUrl(clientId)) throw new TypeError("Client ID Metadata Document clients are updated by changing their document");
  		const client = await this.provider.getClient(this.env, clientId);
  		if (!client) return null;
-@@ -5807,11 +6001,13 @@
+@@ -5807,11 +6002,13 @@
  		});
  		if (!isPublicClient && secretToStore) updatedClient.clientSecret = secretToStore;
  		else delete updatedClient.clientSecret;
@@ -501,7 +502,7 @@
  	}
  	/**
  	* Deletes an OAuth client and revokes all associated grants across all users.
-@@ -5819,7 +6015,7 @@
+@@ -5819,7 +6016,7 @@
  	* @returns A Promise resolving when the deletion is confirmed.
  	*/
  	async deleteClient(clientId) {
@@ -510,7 +511,7 @@
  		const grants = this.findGrants(void 0, (grant) => grant.clientId === clientId, DEFAULT_REVOKE_EXISTING_GRANTS_BATCH_SIZE);
  		for await (const found of grants) for (const { userId, grantId } of found) await this.revokeGrant(grantId, userId);
  	}
-@@ -5830,6 +6026,26 @@
+@@ -5830,6 +6027,26 @@
  	* @param options - Optional pagination parameters (limit and cursor)
  	* @returns A Promise resolving to the list result with grant summaries and optional cursor
  	*/
@@ -537,11 +538,10 @@
  	async listUserGrants(userId, options) {
  		const listOptions = { prefix: `grant:${userId}:` };
  		if (options?.limit !== void 0) listOptions.limit = options.limit;
-@@ -5903,8 +6119,53 @@
- 	/** {@inheritDoc OAuthHelpers.finishUpstream} */
+@@ -5904,7 +6121,52 @@
  	finishUpstream(request) {
  		return finishUpstream(this.env.OAUTH_KV, this.provider.consentCookies, request);
-+	}
+ 	}
 +	async advanceAuthorizationReplacement(step) {
 +		if (!step || Object.keys(step).sort().join(",") !== "cursor,grantId,index,stage,userId" || !["token-page", "grant-delete"].includes(step.stage) || typeof step.userId !== "string" || !step.userId || step.userId.includes(":") || !/^[A-Za-z0-9_-]{1,128}$/.test(step.grantId) || !Number.isSafeInteger(step.index) || step.index < 0 || (step.cursor !== null && typeof step.cursor !== "string") || (step.stage === "grant-delete" && step.cursor !== null)) throw new TypeError("invalid authorization replacement step");
 +		const { grantId, userId, index } = step;
@@ -573,7 +573,7 @@
 +		await withOAWriterMutation(this.env, {kind:"grant-delete",userId,grantId}, async () => await this.env.OAUTH_KV.delete(`grant:${userId}:${grantId}`));
 +		await recordEffect.call(this.env.OAUTH_KV, { ...final, phase: "definite" });
 +		return { nextCursor: null };
- 	}
++	}
 +	async revokeGrantWithProgress(grantId, userId, recordEffect) {
 +		if (recordEffect !== this.env.OAUTH_KV.oauthAuthorizationEffect) throw new Error("authorization owner changed");
 +		let cursor = null;
@@ -591,7 +591,7 @@
  		const grantKey = `grant:${userId}:${grantId}`;
  		const tokenPrefix = `token:${userId}:${grantId}:`;
  		let cursor;
-@@ -5914,12 +6175,14 @@
+@@ -5914,12 +6176,14 @@
  			if (cursor) listOptions.cursor = cursor;
  			const result = await this.env.OAUTH_KV.list(listOptions);
  			if (result.keys.length > 0) await Promise.all(result.keys.map((key) => {

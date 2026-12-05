@@ -227,6 +227,18 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
       "select n from counters where key='oauth_register'",
     ).first("n"),
   ).toBe(count);
+  // Sequential close while the real request still owns the stored client.
+  // No paused storage, injected rejection, clock wait or parallel fixture.
+  await env.DB.prepare(
+    "update counters set day='2000-01-01' where key=? and n=0",
+  )
+    .bind(`client:${client.client_id}`)
+    .run();
+  const admission = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => beginUngrantedClientRetirement(f.e),
+  );
+  expect(admission.admitted && admission.value.outcome).toBe("closed");
   expect(await finishOAuthWriterRequest(e)).toEqual({ complete: true });
   await waitOnExecutionContext(ctx);
   expect(
@@ -234,6 +246,75 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
       .bind(`client:${client.client_id}`)
       .first("n"),
   ).toBe(0);
+  const before = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:client:${client.client_id}`)
+      .first<string>("value")) as string,
+  );
+  expect(before.producerKind).toBe("writer");
+  const budget = maintenanceBudget(f.e.DB, 47);
+  const drained = await withMaintenanceBudget(budget, () =>
+    advanceUngrantedClientRetirement(f.e),
+  );
+  expect(drained.admitted && drained.value.outcome).toBe("producer-drained");
+  expect(budget.census.statements).toBeLessThanOrEqual(47);
+  expect(budget.held).toBe(0);
+  await markClientGranted(f.e, client.client_id);
+  const cancelled = await withMaintenanceBudget(
+    maintenanceBudget(f.e.DB, 47),
+    () => advanceUngrantedClientRetirement(f.e),
+  );
+  expect(cancelled.admitted && cancelled.value.outcome).toBe("cancelled");
+  const after = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:client:${client.client_id}`)
+      .first<string>("value")) as string,
+  );
+  expect(after.phase).toBe("open");
+  expect(after.generation).toBe(before.generation);
+  expect(after.producer).toBeUndefined();
+});
+
+it("retries the exact nonproducing SDK ticket without blocking later legitimate updates", async () => {
+  const f = await consent(),
+    first = prepareOAuthWriterEnv(f.e);
+  await oauthApi(first).updateClient(f.client.clientId, {
+    clientName: "First",
+  });
+  const second = prepareOAuthWriterEnv(f.e);
+  await expect(
+    oauthApi(second).updateClient(f.client.clientId, { clientName: "Second" }),
+  ).rejects.toThrow();
+  expect(await finishOAuthWriterRequest(second)).toEqual({
+    complete: false,
+    outcome: "queued",
+  });
+  const queued = await env.DB.prepare(
+    "select key,value from settings where key like 'oauth:writer:%' and json_extract(value,'$.phase')='admitted'",
+  ).first<{ key: string; value: string }>();
+  expect(queued).not.toBeNull();
+  expect(JSON.parse(queued?.value as string).count).toBe(0);
+  expect(await finishOAuthWriterRequest(first)).toEqual({ complete: true });
+  const retry = prepareOAuthWriterEnv(f.e);
+  await oauthApi(retry).updateClient(f.client.clientId, {
+    clientName: "Second",
+  });
+  expect(await finishOAuthWriterRequest(retry)).toEqual({ complete: true });
+  expect(
+    JSON.parse(
+      (await env.DB.prepare("select value from settings where key=?")
+        .bind(queued?.key)
+        .first<string>("value")) as string,
+    ).phase,
+  ).toBe("committed");
+  const later = prepareOAuthWriterEnv(f.e);
+  await oauthApi(later).updateClient(f.client.clientId, {
+    clientName: "Third",
+  });
+  expect(await finishOAuthWriterRequest(later)).toEqual({ complete: true });
+  expect(
+    (await oauthApi(f.e).lookupClient(f.client.clientId))?.clientName,
+  ).toBe("Third");
 });
 
 it("atomically queues overlapping targets and converges sequential producers without consuming retained replies", async () => {
