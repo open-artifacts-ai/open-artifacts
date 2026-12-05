@@ -355,6 +355,72 @@ it("fairly advances past malformed work without deleting it or starving a valid 
   ).rejects.toThrow("Try connecting");
 });
 
+it("fairly retains an authority-mismatched provider before processing the next valid admission", async () => {
+  const stale = await consent();
+  const receipt = await beginAuthorizationReceipt(
+    stale.e,
+    stale.user,
+    stale.approved,
+  );
+  await completeAuthorizationWithReceipt(receipt, {
+    request: stale.approved.request,
+    userId: stale.user.id,
+    scope: stale.approved.request.scope,
+    metadata: { clientName: "Receipt Agent" },
+    props: {
+      userId: stale.user.id,
+      clientName: "Receipt Agent",
+      issuedAt: Date.now(),
+    },
+  });
+  const staleKey = await env.DB.prepare(
+    "select key from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(stale.client.clientId)
+    .first<string>("key");
+  await env.DB.prepare(
+    "insert into settings(key,value) values (?,?) on conflict(key) do update set value=excluded.value",
+  )
+    .bind(COPY_GEN_KEY, newId())
+    .run();
+  const valid = await consent();
+  await beginAuthorizationReceipt(valid.e, valid.user, valid.approved);
+  const validKey = await env.DB.prepare(
+    "select key from settings where key like 'oauth:receipt:%' and json_extract(value,'$.clientId')=?",
+  )
+    .bind(valid.client.clientId)
+    .first<string>("key");
+  expect(staleKey).toBeTruthy();
+  expect(validKey).toBeTruthy();
+  await env.DB.prepare("insert into settings(key,value) values (?,?)")
+    .bind(
+      "oauth:receipt-maintenance:cursor",
+      JSON.stringify({
+        v: 1,
+        after: (validKey as string) < (staleKey as string) ? validKey : "",
+      }),
+    )
+    .run();
+  expect(await maintainAuthorizationReceipts(valid.e)).toMatchObject({
+    outcome: "retained",
+    reason: "operation_failed",
+    complete: false,
+    checkpointed: true,
+  });
+  expect(await maintainAuthorizationReceipts(valid.e)).toMatchObject({
+    outcome: "cancelled",
+    complete: false,
+    checkpointed: true,
+  });
+  const record = JSON.parse(
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(staleKey)
+      .first<string>("value")) as string,
+  );
+  expect(record.phase).toBe("unknown");
+  expect(record.lastDefinitivePhase).toBe("provider");
+});
+
 it("collects only an exact reference-free terminal receipt and preserves audit and controls", async () => {
   const f = await consent();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
