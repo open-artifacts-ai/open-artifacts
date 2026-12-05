@@ -409,7 +409,11 @@ export function FolderView({ folderId }: { folderId: string }) {
         <LoadError
           title="Couldn't load folder contents."
           error={childrenQ.error}
-          onRetry={() => void childrenQ.refetch()}
+          onRetry={() =>
+            void (childrenQ.isFetchNextPageError
+              ? childrenQ.fetchNextPage()
+              : childrenQ.refetch())
+          }
         />
       )}
 
