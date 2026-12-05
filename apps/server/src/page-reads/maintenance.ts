@@ -52,6 +52,8 @@ export interface MaintenanceReport {
   progress: number;
   /** Internal fixed child only; the owned caller preserves the original error. */
   error?: Error;
+  /** Explicit elements also preserve aggregate members over the RPC DTO. */
+  errors?: Error[];
 }
 
 export function validateMaintenance(
@@ -239,6 +241,7 @@ export async function runMaintenance(
     ...(failures.size === 0
       ? {}
       : {
+          errors: originalErrors,
           error:
             failures.size === 1
               ? originalErrors[0]

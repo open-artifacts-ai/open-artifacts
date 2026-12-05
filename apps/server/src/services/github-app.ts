@@ -855,7 +855,12 @@ export async function refuseGithubInstallation(
     ).maintenance({ job: "github-installation-refusal", installationId, at });
     if (report.boundary !== "github-installation-refusal" || !report.complete) {
       maintenanceFailed();
-      throw new Error("github_refusal_maintenance_incomplete");
+      throw new AggregateError(
+        report.errors ?? [
+          report.error ?? new Error("github_refusal_maintenance_incomplete"),
+        ],
+        "github_refusal_maintenance_incomplete",
+      );
     }
     return;
   }
