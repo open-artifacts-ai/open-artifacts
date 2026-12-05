@@ -1332,3 +1332,36 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     animation: none;
   }
 }
+
+.oa-print-hint {
+  display: none;
+}
+
+@media print {
+  .oa-print-hint {
+    display: block;
+  }
+  /* Put only the active artifact's printable content into normal page flow. */
+  html:has(.oa-viewer),
+  body:has(.oa-viewer),
+  body :has(.oa-viewer),
+  .oa-bare .oa-vlayer > .oa-viewer,
+  .oa-viewer .oa-vbody,
+  .oa-viewer .oa-vmain,
+  .oa-viewer .oa-doc,
+  .oa-viewer .oa-doc-scroll {
+    display: block;
+    overflow: visible;
+    height: auto;
+  }
+  body:has(.oa-viewer)
+    :is(.oa-vlayer[inert], .oa-bare > :not(.oa-vstack, .oa-viewer)),
+  .oa-viewer > :not(.oa-print-hint, .oa-vbody),
+  .oa-viewer:not([data-print-doc]) > .oa-vbody,
+  .oa-viewer[data-print-doc] > .oa-print-hint,
+  .oa-viewer .oa-vbody > :not(.oa-vmain),
+  .oa-viewer .oa-doc > :not(.oa-doc-scroll),
+  .oa-doc-page :is(.oa-doc-selcomment, .oa-doc-caret) {
+    display: none;
+  }
+}

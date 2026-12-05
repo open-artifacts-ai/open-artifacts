@@ -19,6 +19,8 @@ const KEY_OWNERS = {
   // #2590 G2: the cookie that holds a Google account waiting for its code.
   "oa:glink-cookie": "session",
   "oa:audit-cursor": "session",
+  // #1499: signed confirmation tokens for widening folder shares and moves.
+  "oa:confirm-token": "session",
   // #1467 the unsubscribe link in comment emails.
   "oa:comment-unsub": "session",
   // #2632 the "Don't remind me" link in the setup reminder email.

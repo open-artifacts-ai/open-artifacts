@@ -9,13 +9,14 @@ import {
   type MentionCandidates,
 } from "@oa/shared";
 import { accessLevels, callerOf } from "../auth/authz.js";
+import { pageGranteesRaw } from "../auth/grants.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { runtimeStub } from "../runtime/do.js";
-import { askerFaces, type CommentViewer } from "./comments.js";
-import { isOutsideUser } from "./mention-guards.js";
+import { askerFaces, type CommentViewer, eligibleDecider } from "./comments.js";
+import { isGuestUser, isOutsideUser } from "./mention-guards.js";
 import { getUsers } from "./users.js";
 
 /** Searches one member may make per minute. */
@@ -44,6 +45,7 @@ async function defaultCandidateOrder(
   const threadList: string[] = [];
   if (threadId) {
     try {
+      // page-read-ok: after-authorize orders candidates by a thread's authors, after authorize(comments.write)
       const thread = await runtimeStub(env, artifactId).commentsGet(threadId);
       for (const c of thread.comments) {
         if (c.author.kind === "user" && c.author.ref !== me.id)
@@ -63,9 +65,10 @@ async function defaultCandidateOrder(
       .first<{ owner_id: string }>(),
     stmt(
       env.DB,
-      `select u.id from shares s
-         join users u on lower(u.email) = lower(s.email)
-        where s.artifact_id = ?1 and u.status = 'active' and u.id <> ?2
+      // The page's own share rows and the rows on its live folders above it.
+      `select u.id from (${pageGranteesRaw("?1")}) s
+         join users u on lower(u.email) = s.email
+        where u.status = 'active' and u.id <> ?2
         order by u.name, u.id`,
     )
       .bind(artifactId, me.id)
@@ -112,7 +115,10 @@ export async function mentionCandidates(
   rawQ: string,
   now = Date.now(),
   threadId?: string,
+  pass?: { within?: string[] },
+  decidersOnly = false,
 ): Promise<MentionCandidates> {
+  if (pass ? isGuestUser(me) : isOutsideUser(env, me)) return { items: [] };
   const q = rawQ.trim().toLowerCase();
   if (q.length > MENTION_CANDIDATES_Q_MAX)
     throw new ApiError("bad_request", "Invalid search");
@@ -135,7 +141,13 @@ export async function mentionCandidates(
     const users = await getUsers(env, orderedIds);
     const people = orderedIds
       .map((uid) => users.get(uid))
-      .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+      .filter(
+        (u): u is Member =>
+          !!u &&
+          (pass
+            ? !pass.within || pass.within.includes(u.id)
+            : !isOutsideUser(env, u)),
+      );
     if (people.length === 0) return { items: [] };
     const levels = await accessLevels(
       env,
@@ -149,6 +161,8 @@ export async function mentionCandidates(
     const otherNonReaders: Member[] = [];
     for (let i = 0; i < people.length; i++) {
       const u = people[i] as Member;
+      const level = levels[i]?.level;
+      if ((pass || decidersOnly) && !eligibleDecider(u, level)) continue;
       const canRead = Boolean(levels[i]?.artifact);
       if (canRead) readableIds.add(u.id);
       if (threadIds.has(u.id)) tierThread.push(u);
@@ -198,7 +212,13 @@ export async function mentionCandidates(
   );
   const people = results
     .map((r) => users.get(r.id))
-    .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+    .filter(
+      (u): u is Member =>
+        !!u &&
+        (pass
+          ? !pass.within || pass.within.includes(u.id)
+          : !isOutsideUser(env, u)),
+    );
   if (people.length === 0) return { items: [] };
   const levels = await accessLevels(
     env,
@@ -210,6 +230,8 @@ export async function mentionCandidates(
   const nonReaders: Member[] = [];
   for (let i = 0; i < people.length; i++) {
     const u = people[i] as Member;
+    const level = levels[i]?.level;
+    if ((pass || decidersOnly) && !eligibleDecider(u, level)) continue;
     if (levels[i]?.artifact) readers.push(u);
     else nonReaders.push(u);
   }

@@ -10,6 +10,7 @@ import {
   MentionCandidatesBodySchema,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
+  PassAskBodySchema,
   PlaceAskBodySchema,
   ReplyBodySchema,
   TakeBackBodySchema,
@@ -17,8 +18,9 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { z } from "zod";
-import type { ArtifactRow } from "../auth/authz.js";
+import type { Access, ArtifactRow } from "../auth/authz.js";
 import {
+  accessCtx,
   accessLevel,
   authorize,
   caller,
@@ -37,13 +39,13 @@ import {
 import { readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, requestCaller } from "../http/middleware.js";
+import { authorizePage } from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getCachedAskSlots,
-  pageTitles,
   placeAskSlot,
   removeAskSlot,
   setCachedAskSlots,
@@ -61,17 +63,16 @@ import {
   deleteComment,
   editComment,
   listComments,
+  listThread,
+  passAsk,
+  reaskSplit,
   setStatus,
   setThreadAgent,
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
-import {
-  isGuestMember,
-  isOutsideMember,
-  isOutsideUser,
-} from "../services/mention-guards.js";
+import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
 import { getUser } from "../services/users.js";
 import { utf8Decoder } from "../util/text.js";
@@ -130,15 +131,17 @@ const agentOf = (c: Context<AppEnv>): AgentAttr | null =>
  * Authorization shared by every comment route: access for `action` (404
  * otherwise), then no embeds (403), then comments on (403 comments_off).
  */
-export async function open(
+export async function open<A extends PolicyAction>(
   c: Context<AppEnv>,
-  action: PolicyAction,
+  action: A,
   /** A write even though the policy floor is read access (delete). */
   write = action === "comments.write",
 ) {
   const id = c.req.param("id") ?? "";
-  const who = caller(c);
-  const { level, artifact } = await authorize(c.env, who, id, action);
+  const who = requestCaller(c);
+  // The proof travels to the readers that release page content (page-reads).
+  const proof = await authorizePage(c.env, who, id, action);
+  const { level, artifact } = proof;
   if (isEmbedRequest(c.req.raw) || c.req.header("x-oa-embed") === "1")
     throw new ApiError("forbidden", "Comments are not available in an embed");
   if (artifact.comments !== 1)
@@ -147,7 +150,7 @@ export async function open(
   // (anonymous id header included) may read but never write.
   if (write && artifact.commentAccess === "signed-in" && !c.var.user)
     throw new ApiError("comments_signed_in_only", "Log in to comment.");
-  return { id, who, level, artifact };
+  return { id, who, level, artifact, proof };
 }
 
 /** The signed-in person, or a signed-out visitor's anonymous identity (minted when `mint`). */
@@ -182,7 +185,7 @@ async function identity(
         // asks that same agent posted. Only a browser session reads as the person.
         agent: interactiveSession(c) ? undefined : agentOf(c),
         // #2511: the request's own caller, for checks on another artifact.
-        caller: callerOf(user),
+        caller: requestCaller(c),
         // #2577: request facts are for an interactive browser session only.
         interactive: interactiveSession(c),
       },
@@ -195,13 +198,25 @@ async function identity(
     const short = await readAnonId(c.env, artifactId, token);
     return {
       who: null,
-      viewer: { userId: null, short, moderator, guest: true },
+      viewer: {
+        userId: null,
+        short,
+        moderator,
+        guest: true,
+        caller: requestCaller(c),
+      },
       issued: null,
     };
   }
   const anon = await resolveAnonId(c.env, artifactId, token, true);
   if (!anon) throw new Error("anonId not minted");
-  const viewer = { userId: null, short: anon.short, moderator, guest: true };
+  const viewer = {
+    userId: null,
+    short: anon.short,
+    moderator,
+    guest: true,
+    caller: requestCaller(c),
+  };
   // The per-IP key the DO limits by (10 a minute): an IPv6 address by its /64.
   const key = ipKey(c.req.header("cf-connecting-ip") ?? "");
   if (!key)
@@ -230,6 +245,16 @@ const StatusQuery = z.object({
   compact: z.enum(["true", "false"]).optional(),
 });
 const StatusPatch = z.strictObject({ status: z.enum(["open", "resolved"]) });
+/** #2381: asks are agent-only. A browser body that carries one is refused, never silently dropped. */
+function noPersonAsk(raw: unknown): void {
+  if (typeof raw !== "object" || raw === null) return;
+  const key = (["ask", "personAsk"] as const).find((k) => k in raw);
+  if (!key) return;
+  throw new ApiError(
+    "bad_request",
+    "Only an agent can create an ask; ask your agent to create this ask card",
+  );
+}
 const EditBody = z.strictObject({ body: z.string() });
 const ChallengeBodySchema = z.strictObject({
   optionId: z.string().regex(COMMENT_KEY_RE),
@@ -243,12 +268,18 @@ const ChallengeBodySchema = z.strictObject({
 function pickOf(b: {
   optionId?: string;
   ownWords?: { text: string };
-}): string | { ownWords: string } {
+  addToAnswer?: string;
+}): string | { ownWords: string; addToAnswer?: string } {
   if (b.ownWords === undefined) {
     if (b.optionId === undefined)
       throw new ApiError(
         "bad_request",
         "Pick an option or answer in your own words",
+      );
+    if (b.addToAnswer)
+      throw new ApiError(
+        "bad_request",
+        "Write something to add to your answer",
       );
     return b.optionId;
   }
@@ -266,7 +297,10 @@ function pickOf(b: {
       `Your own words are at most ${OWN_WORDS_MAX} characters`,
       { path: "ownWords.text", reason: "too_long" },
     );
-  return { ownWords: text };
+  return {
+    ownWords: text,
+    ...(b.addToAnswer ? { addToAnswer: b.addToAnswer } : {}),
+  };
 }
 
 /** A body that failed its schema: the anchor's issues are invalid_anchor, the body's invalid_body. */
@@ -289,6 +323,7 @@ export function mountComments(app: AppType): void {
       who: cw,
       level,
       artifact: art,
+      proof,
     } = await open(c, "comments.read");
     const q = StatusQuery.safeParse({
       status: c.req.query("status") ?? undefined,
@@ -312,11 +347,13 @@ export function mountComments(app: AppType): void {
     // #2080: a signed-out viewer under signed-in-only may edit and delete nothing.
     if (art.commentAccess === "signed-in" && !c.var.user)
       viewer.readOnly = true;
+    if (viewer.guest && viewer.userId)
+      viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
     if (answeredSince === undefined && mentionedSince === undefined)
-      return c.json(await listComments(c.env, id, q.data.status, v));
+      return c.json(await listComments(c.env, proof, q.data.status, v));
     return c.json(
-      await listComments(c.env, id, q.data.status, v, {
+      await listComments(c.env, proof, q.data.status, v, {
         ...(answeredSince !== undefined ? { answeredSince } : {}),
         ...(mentionedSince !== undefined ? { mentionedSince } : {}),
         ...(compact ? { compact } : {}),
@@ -369,7 +406,7 @@ export function mountComments(app: AppType): void {
     const loadHome = async (homeId: string): Promise<LoadedHome | null> => {
       if (homes.has(homeId)) return homes.get(homeId) ?? null;
       if (read >= ASK_SLOT_HOMES_MAX) return null;
-      const home = await authorize(c.env, who, homeId, "comments.read", {
+      const home = await authorizePage(c.env, who, homeId, "comments.read", {
         allowDeleted: true,
       }).catch(() => null);
       if (!home || home.artifact.deletedAt != null) {
@@ -380,15 +417,12 @@ export function mountComments(app: AppType): void {
         homes.set(homeId, null);
         return null;
       }
-      const title = (await pageTitles(c.env, [homeId])).get(homeId);
-      if (title === undefined) {
-        homes.set(homeId, null);
-        return null;
-      }
+      // The title comes with the access check, never a second read.
+      const title = home.artifact.title;
       read += 1;
       const moderator = modOf(who, home.level, home.artifact);
       const { viewer } = await identity(c, homeId, false, moderator);
-      const list = await listComments(c.env, homeId, "all", {
+      const list = await listComments(c.env, home, "all", {
         ...viewer,
         owner: meetsLevel(home.level, "owner"),
       });
@@ -503,7 +537,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const placed = await placeAskSlot(
       c.env,
-      caller(c),
+      requestCaller(c),
       { id, key, ...raw.data },
       { userId: user.id, agent: c.var.tokenLabel ?? null },
     );
@@ -521,11 +555,19 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(COMMENTS, async (c) => {
-    const { id, artifact, who: cw, level } = await open(c, "comments.write");
-    const raw = NewThreadBodySchema.safeParse(await jsonOf(c));
+    const {
+      id,
+      artifact,
+      who: cw,
+      level,
+      proof,
+    } = await open(c, "comments.write");
+    const bodyJson = await jsonOf(c);
+    noPersonAsk(bodyJson);
+    const raw = NewThreadBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    const canShare = shareOf(cw, level, artifact);
+    const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
@@ -563,12 +605,20 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(REPLIES, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
-    const raw = ReplyBodySchema.safeParse(await jsonOf(c));
+    const bodyJson = await jsonOf(c);
+    noPersonAsk(bodyJson);
+    const raw = ReplyBodySchema.safeParse(bodyJson);
     if (!raw.success) return bad(raw.error.issues);
     const moderator = modOf(cw, level, artifact);
-    const canShare = shareOf(cw, level, artifact);
+    const canShare = shareOf(cw, proof);
     mayTarget(raw.data, Boolean(c.var.user));
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
@@ -613,7 +663,13 @@ export function mountComments(app: AppType): void {
   });
 
   app.patch(THREAD, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const raw = StatusPatch.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
@@ -636,7 +692,7 @@ export function mountComments(app: AppType): void {
     }
     const out = await setStatus(
       c.env,
-      id,
+      proof,
       threadId,
       who,
       { ...viewer, owner: level === "owner" },
@@ -709,6 +765,7 @@ export function mountComments(app: AppType): void {
         canDecide: meetsLevel(level, "editor"),
         guest: capsReads(capOfCaller(cw)),
       },
+      raw.data.reason,
     );
     return c.json(out);
   });
@@ -718,7 +775,10 @@ export function mountComments(app: AppType): void {
     const { id, who: cw, level, artifact } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
-    const raw = TakeBackBodySchema.safeParse(await jsonOf(c));
+    const input = await jsonOf(c);
+    const raw = PassAskBodySchema.or(TakeBackBodySchema.strict())
+      .or(z.strictObject({ reaskTo: z.string().refine(isId) }))
+      .safeParse(input);
     if (!raw.success) return bad(raw.error.issues);
     const { who, viewer } = await identity(
       c,
@@ -728,8 +788,29 @@ export function mountComments(app: AppType): void {
     );
     if (!who)
       throw new ApiError("forbidden", "Only the person who asked can do this");
+    if ("reaskTo" in raw.data)
+      return c.json(
+        await reaskSplit(
+          c.env,
+          id,
+          threadId,
+          commentId,
+          who,
+          viewer,
+          raw.data.reaskTo,
+          { version: artifact.currentVersion, ctx: execCtx(c) },
+        ),
+      );
     return c.json(
-      await takeBackAsk(c.env, id, threadId, commentId, who, viewer),
+      "passTo" in raw.data
+        ? await passAsk(c.env, id, threadId, commentId, who, viewer, raw.data, {
+            version: artifact.currentVersion,
+            ctx: execCtx(c),
+          })
+        : await takeBackAsk(c.env, id, threadId, commentId, who, viewer, {
+            version: artifact.currentVersion,
+            ctx: execCtx(c),
+          }),
     );
   });
 
@@ -794,7 +875,13 @@ export function mountComments(app: AppType): void {
   // comment sees only their own agents; guests, outside members and read-only
   // viewers see none.
   app.get(AGENTS, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.read");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.read");
     if (modOf(cw, level, artifact)) {
       return c.json(
         await artifactAgents(
@@ -809,7 +896,9 @@ export function mountComments(app: AppType): void {
     if (
       !user ||
       isGuestRole(user.role) ||
-      !can(level, "comments.write", canCtx(cw, artifact))
+      // The full ctx: the merged grant and inherited comment access, never
+      // the bare canCtx (which reads as "no Viewer grant" and fails open).
+      !can(level, "comments.write", accessCtx(cw, proof))
     )
       return c.json([]);
     return c.json(
@@ -822,15 +911,33 @@ export function mountComments(app: AppType): void {
   app.post(`${ART}/mention-candidates`, async (c) => {
     const { id, who: cw, level, artifact } = await open(c, "comments.write");
     const user = c.var.user;
-    if (!user) return c.json({ items: [] });
+    if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
-    if (
-      (await isGuestMember(c.env, user.id)) ||
-      (await isOutsideMember(c.env, user.id))
-    )
-      return c.json({ items: [] });
     const raw = MentionCandidatesBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
+    const pass = raw.data.passFor;
+    let passWithin: string[] | undefined;
+    if (pass) {
+      if (
+        !viewer.interactive ||
+        !viewer.moderator ||
+        viewer.guest ||
+        viewer.capped
+      )
+        return c.json({ items: [] });
+      const result = await listThread(
+        c.env,
+        id,
+        viewer,
+        pass.threadId,
+        pass.commentId,
+      );
+      const ask = result.threads[0]?.comments.find(
+        (row) => row.id === pass.commentId,
+      )?.ask;
+      if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
+      passWithin = ask.passWithin;
+    }
     return c.json(
       await mentionCandidates(
         c.env,
@@ -839,7 +946,9 @@ export function mountComments(app: AppType): void {
         viewer,
         raw.data.q,
         undefined,
-        raw.data.threadId,
+        pass?.threadId ?? raw.data.threadId,
+        pass ? { within: passWithin } : undefined,
+        raw.data.decidersOnly,
       ),
     );
   });
@@ -875,18 +984,27 @@ export function mountComments(app: AppType): void {
     });
 
   app.delete(COMMENT, async (c) => {
+    const guestShare = capOfCaller(caller(c)) === "guest";
     const {
       id,
       who: callerWho,
       level,
       artifact,
-    } = await open(c, "comments.read", true);
+    } = await open(c, guestShare ? "comments.write" : "comments.read", true);
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
     const { who, viewer } = await identity(c, id, false);
     const actor = who ?? guestOf(c, viewer);
     const moderator = modOf(callerWho, level, artifact);
-    await deleteComment(c.env, id, threadId, commentId, actor, moderator);
+    await deleteComment(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      actor,
+      moderator,
+      guestShare,
+    );
     return c.body(null, 204);
   });
 }
@@ -978,11 +1096,8 @@ const modOf = (
 ): boolean => can(level, "comments.moderate", canCtx(who, artifact));
 
 /** Whether the caller's level may share the artifact. */
-const shareOf = (
-  who: ReturnType<typeof caller>,
-  level: AccessLevel,
-  artifact: ArtifactRow,
-): boolean => can(level, "share", canCtx(who, artifact));
+const shareOf = (who: ReturnType<typeof caller>, access: Access): boolean =>
+  can(access.level, "share", accessCtx(who, access));
 
 /** The per-IP rate key of a signed-out write; the same refusal as identity() without one. */
 function guestRate(c: Context<AppEnv>): string {

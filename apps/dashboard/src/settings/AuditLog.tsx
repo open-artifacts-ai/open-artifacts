@@ -12,7 +12,6 @@ import {
   type AuditEvent,
   type AuditVia,
   AuditViaSchema,
-  BUSINESS_CONTACT_URL,
   formatAuditActor,
   formatAuditDoneBy,
   formatAuditHow,
@@ -70,6 +69,7 @@ import { personName } from "../layout/person";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
+import { businessContactHref } from "./businessContact";
 import { MEASURE, muted, SettingsCard } from "./ui";
 
 export type AuditRangePreset = "today" | "7d" | "30d" | "400d" | "custom";
@@ -807,7 +807,13 @@ export function AuditLogNoAccess({ guest = false }: { guest?: boolean }) {
 
 // ---------------------------------------------------------------- Solo upsell
 
-function AuditLogUpsell({ tier }: { tier?: string }) {
+function AuditLogUpsell({
+  tier,
+  contactHref,
+}: {
+  tier?: string;
+  contactHref: string;
+}) {
   const onTeam = tier === "team" || tier === "trial";
   return (
     <div className="grid gap-[var(--oa-space-4)]">
@@ -817,7 +823,7 @@ function AuditLogUpsell({ tier }: { tier?: string }) {
         action={
           onTeam ? (
             <Button asChild size="sm" className={TEXT_SM}>
-              <a href={BUSINESS_CONTACT_URL}>Contact us about Business</a>
+              <a href={contactHref}>Contact us about Business</a>
             </Button>
           ) : (
             <Button asChild size="sm" className={TEXT_SM}>
@@ -1143,7 +1149,7 @@ export function AuditLog() {
 
   if (planError) {
     const tier = (planError.details as { tier?: string } | undefined)?.tier;
-    return <AuditLogUpsell tier={tier} />;
+    return <AuditLogUpsell tier={tier} contactHref={businessContactHref(me)} />;
   }
 
   // Group events under local day headers, preserving server newest-first order.
@@ -1329,7 +1335,7 @@ export function AuditLog() {
             and kept for 400 days; the rest opens with Business.
           </p>
           <Button asChild variant="outline" size="sm" className={TEXT_SM}>
-            <a href={BUSINESS_CONTACT_URL}>Contact us about Business</a>
+            <a href={businessContactHref(me)}>Contact us about Business</a>
           </Button>
         </div>
       ) : null}

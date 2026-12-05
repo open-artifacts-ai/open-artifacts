@@ -12,6 +12,7 @@ import {
   putBytes,
   requestUpload,
 } from "../../../api/commentPictures";
+import { decodePictureHeic } from "../../../upload/heic";
 import { TXT } from "../../ui";
 import { isHeic, isPictureType, sha256, shrink } from "./shrink";
 
@@ -29,11 +30,12 @@ export const PICTURE_WORDS = {
           ", or remove them to send.",
         ] as const),
   tryAgain: "Try again",
-  notPicture: "Only pictures can go in a comment: PNG, JPEG, GIF or WebP.",
+  notPicture:
+    "Only pictures can go in a comment: PNG, JPEG, GIF, WebP or HEIC.",
   tooBig: (name: string, mb: number) =>
     `"${name}" is ${mb} MB. The limit is 10 MB a picture.`,
   tooMany: "4 pictures is the most one comment holds. The fifth wasn't added.",
-  heic: "iPhone photos saved as HEIC can't be attached yet. Send a screenshot, or save it as JPEG.",
+  heic: "This HEIC photo could not be decoded.",
   needWords: "Say what you want done; the picture alone isn't a request",
   gone: "This picture is no longer available.",
   openOriginal: "Open original",
@@ -62,7 +64,10 @@ let seq = 0;
 const megabytes = (b: number) => Math.round(b / (1024 * 1024));
 
 /** The comment box's pictures: what is attached, and the notes to show. */
-export function usePictureDrawer(artifactId: string) {
+export function usePictureDrawer(
+  artifactId: string,
+  kind: "chat" | "comment" = "comment",
+) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const live = useRef(new Map<string, AbortController>());
@@ -102,7 +107,10 @@ export function usePictureDrawer(artifactId: string) {
           bytes: blob.size,
           sha256: await sha256(blob),
         };
-        const up = await requestUpload(artifactId, meta);
+        const up =
+          kind === "chat"
+            ? await requestUpload(artifactId, meta, kind)
+            : await requestUpload(artifactId, meta);
         await putBytes(
           up.url,
           blob,
@@ -133,27 +141,29 @@ export function usePictureDrawer(artifactId: string) {
         live.current.delete(key);
       }
     },
-    [artifactId, patch, refuse],
+    [artifactId, kind, patch, refuse],
   );
 
   const add = useCallback(
     async (files: Iterable<File>) => {
       const next: string[] = [];
+      const unsupported =
+        kind === "chat"
+          ? "Choose a PNG, JPEG, GIF, WebP or HEIC photo."
+          : PICTURE_WORDS.notPicture;
+      const tooMany =
+        kind === "chat"
+          ? "A message can hold up to four photos."
+          : PICTURE_WORDS.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
-        if (isHeic(f)) {
-          if (!next.includes(PICTURE_WORDS.heic)) next.push(PICTURE_WORDS.heic);
-          continue;
-        }
         // OA Product: never ignored silently.
-        if (!isPictureType(f.type)) {
-          if (!next.includes(PICTURE_WORDS.notPicture))
-            next.push(PICTURE_WORDS.notPicture);
+        if (!isPictureType(f.type) && !isHeic(f)) {
+          if (!next.includes(unsupported)) next.push(unsupported);
           continue;
         }
         if (room <= 0) {
-          if (!next.includes(PICTURE_WORDS.tooMany))
-            next.push(PICTURE_WORDS.tooMany);
+          if (!next.includes(tooMany)) next.push(tooMany);
           continue;
         }
         room--;
@@ -169,7 +179,18 @@ export function usePictureDrawer(artifactId: string) {
         void (async () => {
           let s: Awaited<ReturnType<typeof shrink>>;
           try {
-            s = await shrink(f);
+            let file = f;
+            if (isHeic(f)) {
+              const jpeg = await decodePictureHeic(f);
+              if (!jpeg) {
+                refuse(key, PICTURE_WORDS.heic);
+                return;
+              }
+              file = jpeg;
+              URL.revokeObjectURL(preview);
+              patch(key, { preview: URL.createObjectURL(file) });
+            }
+            s = await shrink(file);
           } catch {
             patch(key, { status: "failed" });
             return;
@@ -187,7 +208,7 @@ export function usePictureDrawer(artifactId: string) {
       }
       setNotes(next);
     },
-    [upload, patch, refuse],
+    [kind, upload, patch, refuse],
   );
 
   const remove = (key: string) => {
@@ -375,7 +396,7 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
       <input
         ref={input}
         type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,.heic,.heif"
         multiple
         hidden
         data-attach-input=""

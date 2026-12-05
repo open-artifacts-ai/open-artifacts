@@ -3,7 +3,8 @@
 // access and offers the one fix; below it, held sweeps, restricted groups,
 // then the connection with Disconnect last. Copy: build spec t6cjQuskQ6zrZaJd
 // v5. Losing sync never cuts access, so `staleAt` is never shown.
-import { BUSINESS_CONTACT_URL, HELD_SNOOZE_REASON_MAX, R } from "@oa/shared";
+
+import { HELD_SNOOZE_REASON_MAX, R } from "@oa/shared";
 import { displayName } from "@oa/ui";
 import {
   AlertDialog,
@@ -54,6 +55,7 @@ import { shownDirectoryMode } from "../layout/SyncBanner";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
+import { businessContactHref } from "./businessContact";
 import { GroupPicker } from "./GroupPicker";
 import {
   errorText,
@@ -385,7 +387,7 @@ function UpgradeLine() {
       {plan ? (
         <>
           <a
-            href={BUSINESS_CONTACT_URL}
+            href={businessContactHref(me)}
             className="underline underline-offset-2"
           >
             Contact us about Business

@@ -62,12 +62,6 @@ export interface Env {
    * opt-out table keeps the plain SHA-256, as before. Never logged or sent.
    */
   INSTALL_OPTOUT_KEY?: string;
-  /**
-   * Legacy (#2512 S5), ignored since #3024: the Web Push key pair now derives
-   * from SESSION_SECRET. Optional and unread; push is on iff SESSION_SECRET is set.
-   */
-  VAPID_PUBLIC_KEY?: string;
-  VAPID_PRIVATE_KEY?: string;
   /** The platform's public unsubscribe page (on the sign-up host), the base of every outside share email's opt-out link (#2652). Unset with the switch on: no email goes out. */
   OPTOUT_UNSUBSCRIBE_URL?: string;
   /**
@@ -137,6 +131,17 @@ export interface Env {
    * it came and the tool serves the original up to its byte limit.
    */
   IMAGES?: ImagesBinding;
+  /**
+   * Embeds recorded words for recall by meaning (services/user-word-recall.ts).
+   * Optional: without this or RECALL_INDEX, list_user_decisions with q matches
+   * by keyword only.
+   */
+  AI?: Ai;
+  /**
+   * The vector index that holds those embeddings (created with
+   * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
+   */
+  RECALL_INDEX?: Vectorize;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
   /**
@@ -206,6 +211,12 @@ export interface Env {
    * Space-separated https origins allowed to frame /a/:id/full (and the
    * content host beneath it); unset/empty = none. Validated in http/embed.ts.
    */
+  /**
+   * #3313: custom-domain hostnames this Worker serves sites for (lowercase,
+   * comma-separated, no scheme). Empty means none; it fails closed when
+   * APP_HOST is unset, and never names APP_HOST, CONTENT_HOST or a loopback.
+   */
+  SITE_HOSTS?: string;
   EMBED_ORIGINS?: string;
   /**
    * "1" keeps EMBED_ORIGINS entries that are same-site with APP_HOST (they
@@ -265,6 +276,25 @@ export interface Env {
    * default): today's behaviour. usage_off: R.usage is 404 (hosted, P3 T19).
    */
   FEATURES?: string;
+  /**
+   * Quonfig SDK key (qf_sk_...) (#3947). Unset (self-host default, local dev,
+   * Vitest/Playwright): the runtime-flag evaluator makes zero network calls
+   * and serves compiled defaults + FLAG_OVERRIDES + FEATURES. Set (hosted):
+   * it fetches the /api/v2/configs snapshot and evaluates it. Never logged
+   * or sent to the browser.
+   */
+  QUONFIG_SDK_KEY?: string;
+  /**
+   * Quonfig environment id to evaluate against (a Workspace's environment
+   * block). Unset: only each config's `default` rules apply.
+   */
+  QUONFIG_ENV?: string;
+  /**
+   * Comma list of `key` or `key=value` overriding runtime flags
+   * (@oa/shared parseFlagOverrides). Unset: no overrides. Never the place
+   * to gate billing/entitlements or authz.
+   */
+  FLAG_OVERRIDES?: string;
   /**
    * Hosted billing tier (trial | team | business; @oa/shared parseTier), set
    * by provisioning, which derives FEATURES from it. Reported only

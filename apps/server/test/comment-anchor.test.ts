@@ -173,6 +173,25 @@ describe("verifyQuote and checkAnchor", () => {
     currentVersion: 1,
   });
 
+  it("rejects element anchors when creating new comments", async () => {
+    await expect(
+      checkAnchor(env, art(id, "html"), {
+        kind: "element",
+        path: "#section > p:nth-of-type(2)",
+        label: "Paragraph",
+        heading: "Overview",
+        x: 0,
+        y: 1,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_anchor" });
+    await expect(
+      checkAnchor(env, art(id, "html"), {
+        kind: "element",
+        text: "Hello",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_anchor" });
+  });
+
   it("keeps the context of a quote in the version; one only in a script is accepted with the given context", async () => {
     expect(
       await verifyQuote(env, id, "html", 1, {
@@ -264,6 +283,9 @@ describe("verifyQuote and checkAnchor", () => {
     )
       .bind(big)
       .run();
+    await expect(
+      checkAnchor(env, art(big, "html"), { kind: "element", text: "Hello" }),
+    ).rejects.toMatchObject({ code: "invalid_anchor" });
     expect(
       await verifyQuote(env, big, "html", 1, {
         exact: "Hello",

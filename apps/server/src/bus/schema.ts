@@ -19,6 +19,12 @@
  * lost to an eviction is found with an index instead of a scan; final_at is
  * when the receipt left pending (retention of never-told receipts keys on it).
  *
+ * #3933: the hub's single org id (bus/hub.ts OWNER_ORG_ID, defined here so
+ * this module stays import-free and hub.ts can import it without a cycle).
+ */
+const OWNER_ORG_ID = "owner";
+
+/**
  * machines mirrors the D1 bus_machines rows this hub accepted a socket for
  * (id, label, revoked_at): the token and its hash live only in D1. Open
  * Artifacts owns sign-in and the device flow, so OpenBus's device_codes,
@@ -332,6 +338,25 @@ create table if not exists link_proposals (
   decided_at integer
 );
 create index if not exists link_proposals_machine on link_proposals(org_id, machine_id, created_at);
+
+-- #3593 must-link: the credentials (grant:<id> or token:<id>, ids only) that
+-- have proven a bus link, and a ring of the later proof-less write calls.
+-- New tables: create-if-not-exists adds them; wipe() deletes them.
+create table if not exists link_creds (
+  cred text primary key,
+  first_linked_at integer not null,
+  last_linked_at integer not null,
+  last_ref text,
+  -- #3593: the newest link_misses id of this cred when it last linked; a miss
+  -- with a higher id is still outstanding (ids order events, not clocks).
+  linked_after_miss integer not null default 0
+);
+create table if not exists link_misses (
+  id integer primary key autoincrement,
+  at integer not null,
+  cred text not null,
+  why text not null
+);
 
 -- #1346 reach grants: what the member allowed a role to reach. One row per
 -- role (role_ns, lname) and target namespace; the holder is read from roles,
@@ -731,6 +756,12 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   // assigned to the session, so reconnects carrying the old title keep the role.
   if (!agentCols.has("superseded_name"))
     sql.exec("alter table agents add column superseded_name text");
+  // The role a hub release took off this session. Old daemons may replay it on join.
+  if (!agentCols.has("released_name"))
+    sql.exec("alter table agents add column released_name text");
+  // Last title announced by this ref on the current machine socket.
+  if (!agentCols.has("last_join_name"))
+    sql.exec("alter table agents add column last_join_name text");
   // #2110 (after away_since exists): the first trigger dropped proofs on every live = 0; replaced on
   // existing hubs (drop if exists is a no-op once it has gone).
   sql.exec("drop trigger if exists agent_proofs_close");
@@ -782,6 +813,10 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   );
   if (!proposalCols.has("credential"))
     sql.exec("alter table role_proposals add column credential text");
+  // #3933: the role the new holder already holds, which becomes vacant on
+  // confirm (shown in the confirm copy). Add-only: older proposals have null.
+  if (!proposalCols.has("freed_role"))
+    sql.exec("alter table role_proposals add column freed_role text");
   // #1346: who a reach grant came from (member: a direct add; request: a
   // confirmed agent proposal) and the proposing machine. Add-only: grants
   // from before are the member's own adds.
@@ -837,6 +872,15 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
       "alter table roles add column auto_name integer not null default 0",
     );
   }
+  // #3933: who last held a role before it became vacant, and when, so a
+  // vacant role shows "last held by X" and mentions/asks to it are kept for
+  // its next holder. Add-only; putRole fills these on a later vacate, and a
+  // role that is still held keeps them null.
+  for (const col of ["last_holder_id", "last_holder_name"] as const)
+    if (!roleCols.has(col))
+      sql.exec(`alter table roles add column ${col} text`);
+  if (!roleCols.has("freed_at"))
+    sql.exec("alter table roles add column freed_at integer");
   sql.exec(
     "create index if not exists roles_agent on roles(org_id, agent_id) where agent_id is not null",
   );
@@ -856,6 +900,77 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
   sql.exec(
     "create index if not exists notice_acks_machine on notice_acks(machine_id)",
   );
+  // #3933: the one-time list of roles cleared because they were silently
+  // auto-created from a session's chosen name. Kept so PR 2's Agents > Roles
+  // view can show "Cleared N roles that came from session names" and offer a
+  // per-role Restore and a dismiss/acknowledge. New table only.
+  sql.exec(
+    `create table if not exists cleared_roles (
+       id text primary key,
+       org_id text not null,
+       namespace text not null,
+       name text not null,
+       lname text not null,
+       holder_id text,
+       holder_name text,
+       cleared_at integer not null,
+       restored_at integer,
+       dismissed_at integer
+     )`,
+  );
+  sql.exec(
+    "create index if not exists cleared_roles_org on cleared_roles(org_id, cleared_at)",
+  );
+  // One-time, idempotent: clear every silently auto-created name-role
+  // (auto_name = 1) while keeping its session's name, recording each so it
+  // can be restored. Explicitly created/confirmed roles (auto_name = 0) stay.
+  const autoClearDone =
+    sql
+      .exec<{ x: number }>(
+        "select 1 as x from meta where org_id = ? and key = 'role_auto_clear_done'",
+        OWNER_ORG_ID,
+      )
+      .toArray().length > 0;
+  if (!autoClearDone) {
+    const autoCount =
+      sql
+        .exec<{ n: number }>(
+          "select count(*) as n from roles where org_id = ? and auto_name = 1",
+          OWNER_ORG_ID,
+        )
+        .one()?.n ?? 0;
+    if (autoCount > 0) {
+      sql.exec(
+        `insert into cleared_roles (id, org_id, namespace, name, lname, holder_id, holder_name, cleared_at)
+         select r.id, r.org_id, r.namespace, r.name, r.lname, r.agent_id,
+                coalesce((select a.name from agents a where a.id = r.agent_id), r.name), ?
+           from roles r where r.org_id = ? and r.auto_name = 1`,
+        now,
+        OWNER_ORG_ID,
+      );
+      sql.exec(
+        `delete from role_follows where role_id in
+           (select id from roles where org_id = ? and auto_name = 1)`,
+        OWNER_ORG_ID,
+      );
+      sql.exec(
+        `delete from reach_grants where org_id = ? and (role_ns, lname) in
+           (select namespace, lname from roles where org_id = ? and auto_name = 1)`,
+        OWNER_ORG_ID,
+        OWNER_ORG_ID,
+      );
+      // Pending proposals for the cleared roles are left to the normal
+      // closeStalePendingProposals sweep (they name a role that is gone).
+      sql.exec(
+        "delete from roles where org_id = ? and auto_name = 1",
+        OWNER_ORG_ID,
+      );
+      sql.exec(
+        "insert into meta (org_id, key, value) values (?, 'role_auto_clear_done', '1')",
+        OWNER_ORG_ID,
+      );
+    }
+  }
 }
 
 /**

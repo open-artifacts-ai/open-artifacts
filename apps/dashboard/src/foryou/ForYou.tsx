@@ -3,9 +3,7 @@
  * a dropdown panel on desktop, a full screen on a phone (≤600px). The bell
  * reads Me.inbox; the list is R.meInbox, sorted by the server.
  */
-import type { Me } from "@oa/shared";
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -35,10 +33,9 @@ import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
-import { AskBlock, asksForMe, showsAskBody } from "../viewer/comments/asks";
+import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
-  browserTimeZone,
   failedToast,
   useDropItem,
   useInbox,
@@ -46,9 +43,7 @@ import {
   useLater,
   useMarkRead,
   useMute,
-  usePrefs,
   useReadAll,
-  useSavePrefs,
   useUnmute,
 } from "./api";
 import type { List as Inbox, Item as InboxItem } from "./contract";
@@ -72,19 +67,14 @@ import {
   iosNeedsHomeScreen,
   NOTIF_WORDS,
   nudgeDismissed,
-  PermissionRefused,
   PUSH_WORDS,
-  permission,
   pushSupported,
-  thisBrowser,
-  turnOn,
   useDropForeignSubscription,
   useMeId,
   useNotificationOpen,
   usePushKey,
   usePushSubscriptions,
   useThisBrowserOn,
-  waitedFor,
 } from "./push";
 import { WaitMark } from "./waiting";
 
@@ -636,85 +626,30 @@ function IosNote({ needsYou }: { needsYou: InboxItem[] }) {
 }
 
 /**
- * #2512 slice 3, Design's screen 3: asked in the inbox, once something has
- * waited on you, never on a phone (no push there in v1). "Turn on" is the click
- * the browser's own prompt needs; "Not now" hides it for good.
+ * #3024: a one-line link to Settings, shown while something waits on the person
+ * and this device is off. Turning it on, and every state that stops it, lives
+ * on the Settings page, where the banner says what to do. Never on a phone.
  */
 function PushNudge({ needsYou }: { needsYou: InboxItem[] }) {
   const userId = useMeId();
-  const key = usePushKey(
-    pushSupported() && needsYou.length > 0 && !nudgeDismissed(),
-  );
-  const prefs = usePrefs(!!key.data);
-  const savePrefs = useSavePrefs();
-  const [gone, setGone] = useState(nudgeDismissed);
-  const [busy, setBusy] = useState(false);
+  const key = usePushKey(pushSupported() && needsYou.length > 0);
   const subs = usePushSubscriptions(!!key.data && pushSupported());
   const [on] = useThisBrowserOn(
     key.isError ? null : key.data,
     subs.isError ? [] : subs.data?.items,
     userId,
   );
-  const waits = needsYou
-    .map((x) => waitMs(x))
-    .filter((w): w is number => w !== undefined);
-  if (
-    gone ||
-    !key.data ||
-    on !== false ||
-    permission() !== "default" ||
-    waits.length === 0
-  )
-    return null;
-  const d = waitedFor(Math.max(...waits));
-  const turn = async () => {
-    setBusy(true);
-    try {
-      await turnOn(key.data as string, thisBrowser(), userId);
-      // As the Settings switch does: Needs you reaches the browser now.
-      const p = prefs.data;
-      if (p && !p.needsYou.browser)
-        await savePrefs.mutateAsync({
-          ...p,
-          needsYou: { ...p.needsYou, browser: true },
-          timeZone: browserTimeZone(),
-        });
-      setGone(true);
-    } catch (e) {
-      // A refusal ends the ask here; Settings says how to unblock.
-      if (e instanceof PermissionRefused) setGone(true);
-      else toast({ title: PUSH_WORDS.failed, tone: "danger" });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const go = useGo(() => {});
+  if (!key.data || on !== false || needsYou.length === 0) return null;
   return (
-    <div
+    <a
       data-push-nudge=""
-      className="mx-3 my-2.5 flex items-center gap-2.5 rounded-[10px] bg-[var(--oa-accent-soft)] px-3 py-2.5 text-[13.5px]"
+      href={FOR_YOU_SETTINGS}
+      onClick={(e) => go(e, FOR_YOU_SETTINGS)}
+      className="mx-3 my-2.5 flex items-center gap-2.5 rounded-[10px] bg-[var(--oa-accent-soft)] px-3 py-2.5 text-[13.5px] text-[var(--oa-accent-fg)] no-underline"
     >
-      <span className="min-w-0 flex-1">
-        {d ? PUSH_WORDS.waited(d) : PUSH_WORDS.ask}
-      </span>
-      <Button
-        size="sm"
-        className="flex-none"
-        disabled={busy}
-        onClick={() => void turn()}
-      >
-        {PUSH_WORDS.turnOn}
-      </Button>
-      <button
-        type="button"
-        className="flex-none cursor-pointer border-0 bg-transparent p-0 text-[13px] text-[var(--oa-accent-fg)] underline"
-        onClick={() => {
-          dismissNudge();
-          setGone(true);
-        }}
-      >
-        {PUSH_WORDS.notNow}
-      </button>
-    </div>
+      Get notified when something needs you · Settings
+    </a>
   );
 }
 
@@ -1081,18 +1016,7 @@ function AskView({
             artifactId={page}
             thread={thread}
             c={c}
-            face={
-              c.author.kind === "agent" ? (
-                <AuthorFace a={c.author} />
-              ) : undefined
-            }
-            body={
-              c.ask && showsAskBody(c.body, c.ask.question) ? (
-                <div className="text-[13.5px] break-words text-[var(--oa-text-2)]">
-                  <Markdown body={c.body} />
-                </div>
-              ) : undefined
-            }
+            body={<Markdown body={c.body} />}
           />
         ) : threads.isError ? (
           // 403, 404 or comments off: say so; "Open the page" stays above.

@@ -39,6 +39,7 @@ function askThread(s: AskSlot): { id: string; author: string } {
 function decisionText(s: AskSlot): string | null {
   const a = s.ask;
   if (!a.closed || !a.answer) return null;
+  if (a.signoffState === "ready") return "Everyone is Ready";
   const words = textOf(a.answer);
   if (words) return words;
   const id = optionIdOf(a.answer);

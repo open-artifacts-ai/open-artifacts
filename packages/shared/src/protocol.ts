@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  elementAnchorSchema,
   pinAnchorSchema,
   selectionAnchorSchema,
   textAnchorSchema,
@@ -41,9 +42,14 @@ import { utf8Exceeds } from "./utf8.js";
  * it, and the shell drops the unknown key. #2426 B: 8 adds `ask.slots` (frame
  * to shell) and `ask.slotSize` (shell to frame); the runtime sends the first
  * only to a shell that announced 8, and the shell sends the second only to a
- * frame that said 8.
+ * frame that said 8. Protocol 9 adds element pins, their draft paths and
+ * document x/y positions. Both ends gate them on the peer announcement.
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_ELEMENT_PINS = 9;
+/** A newer HTML version can re-find an earlier version’s element or use its heading. */
+export const PROTOCOL_ELEMENT_VERSIONS = 10;
+export const PROTOCOL_COMMENT_ENTRY = 11;
+export const PROTOCOL_VERSION = PROTOCOL_COMMENT_ENTRY;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -320,6 +326,8 @@ export const ArtifactToShellSchema = z.union([
         z.strictObject({
           id: CommentIdSchema,
           state: z.enum(["exact", "partial", "collapsed", "orphan", "pin"]),
+          x: z.number().min(0).max(10_000_000).optional(),
+          y: z.number().min(0).max(10_000_000).optional(),
           top: z.number().finite().min(0).max(10_000_000).nullable(),
         }),
       )
@@ -363,6 +371,12 @@ export const ArtifactToShellSchema = z.union([
       )
       .max(ASK_SLOTS_MAX),
   }),
+  /** The reader pressed C in an HTML frame in selection mode. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("comment.pinMode"),
+  }),
   /**
    * Esc pressed in the frame while in pin mode: leave pin mode. Carries no
    * data; the shell acts only when it is in pin mode.
@@ -399,11 +413,14 @@ export const ArtifactToShellSchema = z.union([
     oa: z.literal(1),
     nonce,
     type: z.literal("comment.pin"),
-    pin: z.strictObject({
-      x: z.number().min(0).max(1),
-      y: z.number().min(0).max(1),
-      page: z.number().int().min(1).max(100_000).optional(),
-    }),
+    pin: z.union([
+      elementAnchorSchema.omit({ version: true }),
+      z.strictObject({
+        x: z.number().min(0).max(1),
+        y: z.number().min(0).max(1),
+        page: z.number().int().min(1).max(100_000).optional(),
+      }),
+    ]),
     /** #2019: the click in frame-viewport pixels, so the shell can open the box beside it. */
     at: z
       .strictObject({
@@ -470,6 +487,7 @@ export const ShellToArtifactSchema = z.union([
     event: z.literal("db.offline"),
     collection: DataNameSchema,
   }),
+  z.strictObject({ oa: z.literal(1), type: z.literal("print") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("thumb.request") }),
   z.strictObject({ oa: z.literal(1), type: z.literal("theme"), theme: Theme }),
   /** After a live swap: scroll to where the previous version's frame was. */
@@ -498,6 +516,7 @@ export const ShellToArtifactSchema = z.union([
         z.strictObject({
           id: CommentIdSchema,
           anchor: z.discriminatedUnion("kind", [
+            elementAnchorSchema,
             textAnchorSchema,
             pinAnchorSchema,
           ]),
@@ -506,6 +525,7 @@ export const ShellToArtifactSchema = z.union([
           resolved: z.boolean().optional(),
           /** #1657: a pin whose page changed since it was placed (the card says so too). */
           changed: z.boolean().optional(),
+          earlierVersion: z.literal(true).optional(),
           /** #2019: what the pin's bubble shows (pins on images and pdfs only). */
           badge: PinBadgeSchema.optional(),
           /** #2426: an unanswered ask for this viewer: the mark is amber and says "Ask". */
@@ -518,6 +538,7 @@ export const ShellToArtifactSchema = z.union([
       .strictObject({
         x: z.number().min(0).max(1),
         y: z.number().min(0).max(1),
+        path: elementAnchorSchema.shape.path.optional(),
         page: z.number().int().min(1).max(100_000).optional(),
         badge: PinBadgeSchema.optional(),
       })

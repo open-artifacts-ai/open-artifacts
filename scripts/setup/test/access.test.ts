@@ -18,12 +18,12 @@ const SECRETS = [
   "ACCESS_CLIENT_SECRET",
   "SESSION_SECRET",
   "CONTENT_SIGNING_KEY",
-  "VAPID_PRIVATE_KEY",
-  "VAPID_PUBLIC_KEY",
 ];
 const CONFIG = `${ROOT}/apps/server/wrangler.jsonc`;
 /** The B16-2 scope: prereqs, resources, access, secrets. */
-const B16_2 = STEPS.slice(0, 4);
+const B16_2 = STEPS.filter((s) =>
+  ["prereqs", "resources", "access", "secrets"].includes(s.name),
+);
 
 /** Every secret value the fake saw must be absent from output, json, state and files. */
 function noLeak(w: W, extra: string[] = []) {
@@ -81,9 +81,10 @@ describe("access + secrets", () => {
       ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
       ACCESS_CLIENT_ID: "cid-new",
     });
-    // SESSION_SECRET, CONTENT_SIGNING_KEY and the 32-byte VAPID private scalar.
+    // SESSION_SECRET and CONTENT_SIGNING_KEY, and no push key: it derives from
+    // SESSION_SECRET since #3024, so setup never makes one (#3024 step 6).
     expect(w.values.filter((v) => /^[A-Za-z0-9_-]{43}$/.test(v))).toHaveLength(
-      3,
+      2,
     );
     noLeak(w);
   });

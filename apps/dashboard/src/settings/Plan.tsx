@@ -4,11 +4,11 @@
 // Owners and admins only, and they reach it even while the plan locks the
 // instance. The card shows only what Me.instance.billing carries: no invoice
 // or card data (that is the Stripe portal).
+
 import {
   type BillingCheckoutInput,
   type BillingTier,
   BillingUrlSchema,
-  BUSINESS_CONTACT_URL,
   type PlanView,
   R,
 } from "@oa/shared";
@@ -21,6 +21,7 @@ import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { businessContactHref } from "./businessContact";
 import { formatDate, formatShortDate } from "./date";
 import { type Column, PlanCompare } from "./PlanCompare";
 import { muted, SettingsCard, STACK } from "./ui";
@@ -175,8 +176,8 @@ export function Plan() {
         tone: "danger",
       }),
   });
-  const billing =
-    state.status === "authed" ? state.me.instance.billing : undefined;
+  const me = state.status === "authed" ? state.me : null;
+  const billing = me?.instance.billing;
   if (!billing) {
     // A hosted install with no billing answer has no way to pay yet (#2326).
     // Self-hosted installs have no plan; there is nothing to show.
@@ -285,7 +286,7 @@ export function Plan() {
               t === "business" ? (
                 // #2404: Business has no checkout; it is by contact only.
                 <Button key={t} variant="outline" asChild>
-                  <a href={BUSINESS_CONTACT_URL}>Contact us</a>
+                  <a href={businessContactHref(me)}>Contact us</a>
                 </Button>
               ) : (
                 <Button
@@ -354,6 +355,7 @@ export function Plan() {
         </p>
       </SettingsCard>
       <PlanCompare
+        contactHref={businessContactHref(me)}
         column={column}
         trial={billing.tier === "trial"}
         busy={busy}

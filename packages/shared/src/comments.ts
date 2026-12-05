@@ -69,6 +69,8 @@ export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
 export const COMMENT_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const ASK_QUESTION_MAX = 1000;
 export const ASK_LABEL_MAX = 120;
+/** #3798: what a sign-off does not do, as a verb phrase ("open the waitlist"). 1 to 80 characters, one line. */
+export const ASK_SIGNOFF_ACTION_MAX = 80;
 export const ASK_DETAIL_MAX = 500;
 export const ASK_WHY_MAX = 500;
 export const ASK_OPTIONS_MIN = 2;
@@ -78,6 +80,10 @@ export const OWN_WORDS_OPTION_ID = "other";
 /** #2895: an answer in the person's own words is 1 to 1,000 characters after trimming. */
 export const OWN_WORDS_MAX = 1000;
 export const ASK_TO_MAX = 10;
+export const ASK_PASSES_MAX = 3;
+export const ASK_PASS_REASON_MAX = 280;
+/** #3801: why the asker named a decider other than its own user: 1 to 280 characters, one line. */
+export const ASK_CHOSEN_REASON_MAX = 280;
 export const MENTIONS_MAX = 10;
 
 const key = z.string().regex(COMMENT_KEY_RE);
@@ -101,14 +107,25 @@ export const ASK_ACTIONS = [
 export const AskActionSchema = z.enum(ASK_ACTIONS);
 export type AskAction = z.infer<typeof AskActionSchema>;
 
+const optionPicture = z.strictObject({ pictureId: IdSchema });
+
 export const AskOptionSchema = z.object({
   id: key,
   label: z.string().min(1).max(ASK_LABEL_MAX),
   detail: z.string().max(ASK_DETAIL_MAX).optional(),
+  picture: optionPicture.optional(),
   /** #2263: the risky action this option carries out. Only the author sets it; a pick on an ask whose options name an action the picker's switches cover needs their passkey. */
   action: AskActionSchema.optional(),
 });
 export type AskOption = z.infer<typeof AskOptionSchema>;
+
+/** Text-only summary for notices, email, and Decisions. */
+export function askPictureSummary(ask?: {
+  options?: AskOption[];
+}): string | undefined {
+  const count = ask?.options?.filter((o) => o.picture).length ?? 0;
+  if (count) return `${count} picture${count === 1 ? "" : "s"}`;
+}
 
 const optionRules = <T extends z.ZodType<{ id: string }>>(item: T) =>
   z
@@ -147,6 +164,7 @@ export type ReplacesRef = z.infer<typeof ReplacesRefSchema>;
 
 /** #2381: one person's current pick on an ask: a weigh-in, or the decision when `by` is the decider. */
 export const AskPickSchema = z.object({
+  reason: z.string().optional(),
   by: CommentAuthorSchema,
   /** Absent on an answer in the person's own words (`ownWords`). */
   optionId: key.optional(),
@@ -165,6 +183,12 @@ export type AskPick = z.infer<typeof AskPickSchema>;
 export const CommentAskSchema = z
   .object({
     question: z.string().min(1).max(ASK_QUESTION_MAX),
+    shape: z.literal("signoff").optional(),
+    canReask: z.boolean().optional(),
+    canSignOff: z.boolean().optional(),
+    signoffState: z.enum(["waiting", "split", "ready"]).optional(),
+    /** #3798: on a sign-off only, what a Ready does not do ("open the waitlist"), set by the asker when posting. Absent: the generic sentence. */
+    signoffAction: z.string().optional(),
     options: askOptions,
     recommended: askRecommended,
     to: z.array(CommentAuthorSchema),
@@ -172,12 +196,33 @@ export const CommentAskSchema = z
     decider: CommentAuthorSchema.optional(),
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
     chosenBy: CommentAuthorSchema.optional(),
+    /** #3801: why the asker named this decider (plain text, one line). Present only with `chosenBy`, never after a handoff; absent on asks from before it. */
+    chosenReason: z
+      .string()
+      .nullable()
+      .transform((v) => v ?? undefined)
+      .optional(),
     /** #2381: the viewer's part: they decide, weigh in, or neither (absent). */
     role: z.enum(["decide", "weigh"]).optional(),
     /** #2512: when the viewer's own agent began waiting on this open ask (ISO). Only on an open ask the viewer's own agent posted, while it is blocked; absent for everyone else. */
     waitingSince: z.string().optional(),
     /** #2381: the asker's own user may say "I'll decide this" (decider is someone else, no decision yet). */
     canTakeBack: z.boolean().optional(),
+    canAddToAnswer: z.boolean().optional(),
+    canPass: z.boolean().optional(),
+    // On a full ask, only these existing participants may receive the decision.
+    passWithin: z.array(key).optional(),
+    handoffs: z
+      .array(
+        z.object({
+          from: CommentAuthorSchema,
+          to: CommentAuthorSchema,
+          at: z.string(),
+          reason: z.string().optional(),
+          takeBack: z.literal(true).optional(),
+        }),
+      )
+      .optional(),
     /** #2381: the latest pick of each person, oldest first. The decider's is the decision's source. */
     picks: z.array(AskPickSchema).optional(),
     /** #2323: the id of the ask this one replaces (a comment on this artifact, posted by the same asker). */
@@ -203,6 +248,12 @@ export const CommentAskSchema = z
           .optional(),
       })
       .optional(),
+    /**
+     * #3797: the decision notice reached the asking agent (its machine acked it), at `at` (ISO). Only the server sets it, only for the current decision, and only for members (#2004): absent while the notice is queued, undelivered or dropped, after a new decision until that one's notice is acked, on a person's ask, and for guests and outsiders.
+     */
+    answerDelivery: z
+      .object({ state: z.literal("delivered"), at: z.string() })
+      .optional(),
     /** The decision: the decider's pick (before #2381, the last pick of anyone asked). */
     answer: z
       .object({
@@ -210,6 +261,8 @@ export const CommentAskSchema = z
         optionId: key.optional(),
         /** #2895: the decider answered in their own words, a typed message about this ask. Never a yes: `yes` is false. */
         ownWords: z.object({ text: z.string() }).optional(),
+        /** Original option retained when the decider adds their own words. */
+        startedFromOptionId: key.optional(),
         by: CommentAuthorSchema,
         at: z.string(),
         /** #1797: picked in the web app (a browser session), never with a token. Only such an answer is a person's yes. */
@@ -224,6 +277,8 @@ export const CommentAskSchema = z
          * wrote (as themselves or through an agent). Never set by a client.
          */
         yes: z.boolean(),
+        /** The posting agent may follow this named teammate’s work choice. */
+        workChoice: z.literal(true).optional(),
       })
       .optional(),
     closed: z.boolean(),
@@ -282,7 +337,7 @@ export const COMMENT_PICTURE_PENDING_MAX = 20;
 export const COMMENT_PICTURE_PENDING_TTL_MS = 60 * 60 * 1000;
 /** unsupported_format message for a HEIC photo as a comment picture (OA Product). */
 export const COMMENT_PICTURE_HEIC_MESSAGE =
-  "This photo is in HEIC format. Save it as JPEG and try again.";
+  "Convert this HEIC photo to JPEG locally before uploading it. See /skill/files.md#heic-pictures.";
 
 export const CommentPictureTypeSchema = z.enum([
   "image/png",
@@ -439,6 +494,7 @@ export type CommentList = z.infer<typeof CommentListSchema>;
 
 /** #2688: one answer to an ask of yours, in the compact catch-up read. */
 export const CompactAnswerSchema = z.object({
+  shape: z.literal("signoff").optional(),
   threadId: z.string(),
   commentId: z.string(),
   question: z.string(),
@@ -446,9 +502,12 @@ export const CompactAnswerSchema = z.object({
   optionId: z.string().optional(),
   label: z.string().optional(),
   ownWords: z.string().optional(),
+  startedFromOptionId: key.optional(),
   at: z.string(),
   by: z.string(),
   yes: z.boolean(),
+  /** The posting agent may follow this named teammate’s work choice. */
+  workChoice: z.literal(true).optional(),
 });
 export type CompactAnswer = z.infer<typeof CompactAnswerSchema>;
 
@@ -502,17 +561,53 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
  */
 export const AskInputSchema = z
   .object({
+    shape: z.literal("signoff").optional(),
+    /** #3798: sign-off only. What a Ready does not do, a verb phrase that completes "It doesn't" ("open the waitlist"). Trimmed, 1 to 80 characters, one line. Set once, when the ask is posted. */
+    signoffAction: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ASK_SIGNOFF_ACTION_MAX)
+      .regex(
+        /^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u,
+        "signoffAction must be one line of plain text",
+      )
+      .optional(),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
-    options: optionRules(AskInputOptionSchema).refine(
-      (o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID),
-      {
+    options: optionRules(AskInputOptionSchema)
+      .refine(
+        (options) =>
+          options.every((option) => !option.picture || option.detail?.trim()),
+        {
+          message: "An option with a picture needs a description",
+        },
+      )
+      .refine(
+        (options) =>
+          !options.some((o) => o.picture) || !options.some((o) => o.action),
+        {
+          message: "An ask with an action cannot carry option pictures",
+        },
+      )
+      .refine((o) => !o.some((x) => x.id === OWN_WORDS_OPTION_ID), {
         message: `The option id "${OWN_WORDS_OPTION_ID}" is reserved: every ask already offers "Something else"`,
-      },
-    ),
+      }),
     recommended: askRecommended,
     to: z.array(KeyRefSchema).min(1).max(ASK_TO_MAX),
     /** #2381: a person (member who can edit the page) who decides. Default: the asker's own user. Never on an ask that names an action. */
-    decider: KeyRefSchema.optional(),
+    decider: KeyRefSchema.extend({
+      /** #3801: why this person decides. Only with a decider other than the asker's own user (400 otherwise); trimmed, 1 to 280 characters, one line. */
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(ASK_CHOSEN_REASON_MAX)
+        .regex(
+          /^[^\p{Cc}\u2028\u2029]*$/u,
+          "A reason is one line of plain text",
+        )
+        .optional(),
+    }).optional(),
     /**
      * #2323: the id of an earlier ask by the same asker that this one replaces
      * (on this artifact). #2511: or `{ artifactId, threadId, commentId }` for
@@ -526,10 +621,27 @@ export const AskInputSchema = z
       .regex(/^[a-z0-9-]{1,64}$/)
       .optional(),
   })
-  .refine(recommendedIsAnOption, recommendedMsg);
+  .refine(recommendedIsAnOption, recommendedMsg)
+  .refine((a) => a.signoffAction === undefined || a.shape === "signoff", {
+    message: "signoffAction only applies to a sign-off ask (shape: signoff)",
+    path: ["signoffAction"],
+  })
+  .refine(
+    (a) =>
+      !a.shape ||
+      (!a.recommended &&
+        !a.decider &&
+        a.options.length === 2 &&
+        a.options.some((o) => o.id === "ready" && o.label === "Ready") &&
+        a.options.some((o) => o.id === "not_yet" && o.label === "Not yet") &&
+        a.options.every((o) => !o.action && !o.picture && !o.detail)),
+    {
+      message:
+        "Sign-off requires just Ready (ready) and Not yet (not_yet), with no decider or recommendation",
+    },
+  );
 export type AskInput = z.infer<typeof AskInputSchema>;
 
-/** Shared by NewThreadBody and ReplyBody (no ask: MCP-only in v1). mentions: owner and editors only (403 forbidden). */
 const extras = {
   mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
   /**
@@ -590,6 +702,9 @@ export type ReplyBody = z.infer<typeof ReplyBodySchema>;
 
 /** POST R.commentAnswer body. */
 export const AnswerBodySchema = z.object({
+  reason: z.string().trim().min(1).max(280).optional(),
+  /** Append to this answer timestamp only. */
+  addToAnswer: z.string().min(1).max(40).optional(),
   /** Either `optionId` or `ownWords`, never both (#2895). */
   optionId: key.optional(),
   /** #2895: "Something else": the person's own words, 1 to 1,000 characters after trimming. */
@@ -601,6 +716,12 @@ export type AnswerBody = z.infer<typeof AnswerBodySchema>;
 
 /** POST R.commentAskDecider body (#2381): the asker's own user takes the decision back. */
 export const TakeBackBodySchema = z.object({ takeBack: z.literal(true) });
+export const PassAskBodySchema = z.strictObject({
+  passTo: IdSchema,
+  reason: z.string().trim().max(ASK_PASS_REASON_MAX).optional(),
+  expectedMoves: z.number().int().nonnegative(),
+});
+export type PassAskBody = z.infer<typeof PassAskBodySchema>;
 export type TakeBackBody = z.infer<typeof TakeBackBodySchema>;
 /** POST R.commentAnswerChallenge response (#2263): WebAuthn PublicKeyCredentialRequestOptionsJSON. */
 export const AnswerChallengeSchema = z.object({
@@ -616,6 +737,8 @@ export const ArtifactAgentSchema = z.object({
   name: z.string(),
   /** #3132: with a role as `name`, the session's own bus name, for the small print. */
   session: z.string().optional(),
+  /** #3933: for a role entry, true when the role has no holder (vacant) and false when held (even if away or omitted from a capped agent list). */
+  vacant: z.boolean().optional(),
   /** `state === "online"`; kept for readers that predate `state`. */
   online: z.boolean(),
   /** The session itself: online (live now) or away (listed on the bus, not live). Ended sessions are not listed. */
@@ -652,6 +775,8 @@ export const MENTION_CANDIDATES_MAX = 8;
 /** POST R.artifactMentionCandidates body (#2770): the search, in the body so a typed address never reaches a URL or a log. */
 export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().max(MENTION_CANDIDATES_Q_MAX),
+  decidersOnly: z.literal(true).optional(),
+  passFor: z.object({ threadId: IdSchema, commentId: IdSchema }).optional(),
   threadId: z.string().min(1).max(64).optional(),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
@@ -669,6 +794,19 @@ export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
 
 /** MCP list_comments. Bounded like REST: at most 500 threads, 200 replies each (`truncated`). */
 const SinceIso = z.string().datetime({ offset: true });
+
+export const ListUserDecisionsInputSchema = z.strictObject({
+  artifactId: IdSchema.optional(),
+  agent: z.string().trim().min(1).max(256).optional(),
+  since: SinceIso.optional(),
+  before: SinceIso.optional(),
+  q: z.string().trim().min(1).max(256).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  cursor: z.string().max(512).optional(),
+});
+export type ListUserDecisionsInput = z.infer<
+  typeof ListUserDecisionsInputSchema
+>;
 
 /** #2688: the catch-up read. Timestamps are ISO 8601 with a zone (for example 2026-11-19T10:00:00Z). */
 export const ListCommentsInputSchema = z.strictObject({

@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { RestorableKind } from "@oa/bus-ipc";
+import type { StartableKind } from "@oa/bus-ipc";
 import { BusNameSchema } from "@oa/bus-protocol";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
 import { kindLabel } from "../copy.ts";
@@ -18,7 +18,7 @@ export type StartOpts = {
   message?: string;
 };
 
-function parseApp(raw: string): RestorableKind | undefined {
+function parseApp(raw: string): StartableKind | undefined {
   const s = raw.trim().toLowerCase();
   if (
     s === "" ||
@@ -30,6 +30,7 @@ function parseApp(raw: string): RestorableKind | undefined {
     return "claude-code";
   if (s === "2" || s === "codex") return "codex";
   if (s === "3" || s === "pi") return "pi";
+  if (s === "4" || s === "opencode") return "opencode";
   return undefined;
 }
 
@@ -60,7 +61,7 @@ export type StartOutcome =
   | {
       ok: true;
       roleName: string;
-      kind: RestorableKind;
+      kind: StartableKind;
       folder: string;
       appLabel: string;
       displayDir: string;
@@ -89,7 +90,7 @@ export async function executeStart(
       ok: false,
       reason: "bad_app",
       given,
-      error: `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+      error: `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), or OpenCode (4).`,
     };
   }
 
@@ -175,7 +176,7 @@ export async function executeStart(
 }
 
 /**
- * `oa-bus start` (#3530): asks for a role name, app (Claude Code, Codex, Pi),
+ * `oa-bus start` (#3530): asks for a role name, app,
  * project folder, and first message; refuses duplicate role names; registers
  * a local launch handover with the daemon and opens a new terminal tab.
  */
@@ -206,7 +207,7 @@ export async function start(opts: StartOpts, ctx: Ctx): Promise<number> {
   const rawApp =
     opts.app !== undefined
       ? opts.app
-      : await read("App (1: Claude Code, 2: Codex, 3: Pi) [1]: ");
+      : await read("App (1: Claude Code, 2: Codex, 3: Pi, 4: OpenCode) [1]: ");
   // Validate app early in interactive CLI before prompting folder/message.
   if (!parseApp(rawApp)) {
     sayErr(ctx, ctx.copy.startBadApp(rawApp.trim()));

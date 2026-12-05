@@ -7,6 +7,7 @@ import {
   isId,
   LIMITS,
   ListQuerySchema,
+  MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
   type PublishInput,
   PublishInputSchema,
@@ -15,7 +16,13 @@ import {
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller, callerOf, requireUser } from "../auth/authz.js";
+import {
+  authorize,
+  caller,
+  callerOf,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import {
   contentViewer,
@@ -47,6 +54,8 @@ import {
   restoreDocVersion,
   saveDocVersion,
 } from "../services/doc-edit.js";
+import { listFolderChildren } from "../services/folder-read.js";
+import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { putExtractedText } from "../services/search.js";
 import {
@@ -163,6 +172,20 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
+    // #1499: a folder's direct children, folders then pages. Off (the
+    // runtime flag) it is the same 404 as a folder the caller cannot open.
+    if (q.data.folderId !== undefined) {
+      if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+        throw notFound();
+      return c.json(
+        await listFolderChildren(
+          c.env,
+          callerOf(user),
+          q.data.folderId,
+          q.data,
+        ),
+      );
+    }
     return c.json(await list(c.env, callerOf(user), q.data));
   });
 
@@ -215,6 +238,25 @@ export function mountArtifacts(app: AppType): void {
     return c.json(await moveArtifact(c.env, user, id, spaceId, execCtx(c)));
   });
 
+  // #1499: same-space page move into/out of a folder (no spaces/plan gate in My Artifacts).
+  app.post(`${ARTIFACT}/folder`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw new ApiError("not_found", "Not found");
+    const id = idParam(c);
+    const body = await jsonBody(c, MoveArtifactFolderInputSchema);
+    return c.json(
+      await moveArtifactFolder(
+        c.env,
+        user,
+        id,
+        body,
+        { interactive: interactiveSession(c) },
+        execCtx(c),
+      ),
+    );
+  });
+
   app.post(`${ARTIFACT}/transfer`, async (c) => {
     requireSpaces(c.env);
     const user = requireUser(c);
@@ -262,7 +304,7 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
-    const { artifact: a } = await authorize(
+    const { artifact: a, sealed } = await authorize(
       c.env,
       caller(c),
       id,
@@ -271,6 +313,7 @@ export function mountArtifacts(app: AppType): void {
     const q = c.req.query("v");
     if (q !== undefined && !VERSION_NUM.test(q)) throw notFound();
     const v = q === undefined ? a.currentVersion : Number(q);
+    // page-read-ok: after-authorize content mint: authorize(content.mint) runs first; the versions row is immutable
     const exists = await c.env.DB.prepare(
       "select 1 as ok from versions where artifact_id = ? and version = ?",
     )
@@ -284,6 +327,7 @@ export function mountArtifacts(app: AppType): void {
       isPubliclyServable({
         visibility: a.visibility,
         deleted: a.deletedAt != null,
+        sealed,
       })
     )
       return c.json({

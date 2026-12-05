@@ -85,6 +85,7 @@ export const HUB_HELLO_CAPS = [
 export const HUB_EXTRA_CAPS = [
   BUS_CAPS.waitingPermission,
   BUS_CAPS.deliveryMeta,
+  BUS_CAPS.rosterNameChosen,
 ] as const;
 
 /** Full list of capabilities this daemon can negotiate with a modern hub. */

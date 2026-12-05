@@ -9,10 +9,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import {
+  type ArtifactAgent,
   BUS_ROLE_PROPOSALS_PENDING_MAX,
   type BusRole,
   type BusRoleProposal,
   type BusRoles,
+  type CommentThread,
+  type Member,
   R,
 } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +26,8 @@ import type { BusHub } from "../../src/bus/hub.js";
 import { ROLE_CONFIRM_SCOPE } from "../../src/bus/role-confirm.js";
 import { formCsrf } from "../../src/http/pages.js";
 import { revokeAllGrants } from "../../src/mcp/oauth-api.js";
+import { publish } from "../../src/services/artifacts.js";
+import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import { trial } from "../auth-helpers.js";
 import { accessSignIn } from "../fake-access.js";
@@ -39,6 +44,8 @@ import { confirmBrowser } from "./confirm-browser.js";
 import {
   type Daemon,
   daemon,
+  fence,
+  framesSeen,
   hubOf,
   machine,
   member,
@@ -54,7 +61,7 @@ const uniq = (t: string) => `${t}-${++seq}x${Date.now() % 1e8}`;
 type Who = { userId: string; cookie: string };
 
 /** A member with a connected machine (a daemon that said hello with the roles cap). */
-async function withBus(who?: Who) {
+async function withBus(who?: Who, notices = false) {
   const base = who ?? (await member());
   // A browser that just went through a forced sign-in (the re-auth marker):
   // what the confirm page needs (#1372).
@@ -71,7 +78,11 @@ async function withBus(who?: Who) {
     type: "hello",
     machine_label: "MacBook",
     client_version: "0.0.0",
-    caps: [BUS_CAPS.roles, BUS_CAPS.rename],
+    caps: [
+      BUS_CAPS.roles,
+      BUS_CAPS.rename,
+      ...(notices ? [BUS_CAPS.follow] : []),
+    ],
   });
   await waitFor(d, "hello_ok");
   const pat = (await createPat(env, m.userId, "agent")).token;
@@ -200,6 +211,149 @@ const auditRows = async (uid: string) =>
   ).results;
 
 describe("role proposals over MCP (#1372)", () => {
+  it.each(["confirm", "settings"])(
+    "keeps Product live and mentionable after %s and a stale join (#3755)",
+    async (path) => {
+      const { who, d, pat, machineToken } = await withBus(undefined, true);
+      const namespace = ns("product");
+      const a = await open(who.userId, d, namespace);
+      const set = (name: string) =>
+        api(app, R.busRoles, who.cookie, {
+          method: "PUT",
+          body: { namespace, name, agentId: a.id },
+        });
+      expect((await set("OA Product L")).status).toBe(200);
+      await waitFor(d, "renamed");
+      const clear = proposed(
+        await propose(pat, {
+          action: "clear",
+          namespace,
+          name: "OA Product L",
+        }),
+      );
+      expect((await confirmInBrowser(who.cookie, clear.secret)).status).toBe(
+        200,
+      );
+      const personal = (await waitFor(d, "renamed")).bus_name;
+      expect(
+        await (await api(app, R.busAgents, who.cookie)).json(),
+      ).toMatchObject({
+        agents: [{ id: a.id, name: personal, unnamed: true, state: "live" }],
+      });
+      if (path === "confirm") {
+        const assign = proposed(
+          await propose(pat, {
+            action: "set",
+            namespace,
+            name: "Product",
+            agent: personal,
+          }),
+        );
+        expect((await confirmInBrowser(who.cookie, assign.secret)).status).toBe(
+          200,
+        );
+      } else {
+        expect((await set("Product")).status).toBe(200);
+      }
+      expect((await waitFor(d, "renamed")).bus_name).toBe("Product");
+      const reconnected = await daemon(machineToken);
+      reconnected.send({
+        v: 1,
+        type: "hello",
+        id: "hello-again",
+        machine_label: "MacBook",
+        client_version: "0.0.0",
+        caps: [BUS_CAPS.roles, BUS_CAPS.rename, BUS_CAPS.follow],
+      });
+      await waitFor(reconnected, "hello_ok");
+      const rejoin = {
+        v: 1,
+        type: "agent_up",
+        id: "rejoin",
+        kind: "opencode",
+        agent_ref: a.ref,
+        proposed_name:
+          path === "confirm" ? "OA Product L" : "Another stale local title",
+        name_chosen: true,
+        global: false,
+        namespace,
+      } as const;
+      reconnected.send(rejoin);
+      const joined = await waitFor(reconnected, "agent_ok");
+      reconnected.send({ ...rejoin, id: "duplicate" });
+      expect((await waitFor(reconnected, "agent_ok")).bus_name).toBe("Product");
+      const reservations = (await (
+        await api(app, R.busRoles + "?reservedName=Product", who.cookie)
+      ).json()) as { reservations: { kind: string }[] };
+      expect
+        .soft(reservations.reservations.map((r) => r.kind))
+        .toEqual(["live"]);
+      const list = await (await api(app, R.busAgents, who.cookie)).json();
+      expect.soft(list).toMatchObject({
+        agents: expect.arrayContaining([
+          expect.objectContaining({
+            id: a.id,
+            name: "Product",
+            state: "live",
+          }),
+        ]),
+      });
+      const doc = await publish(
+        E(),
+        (await getUser(env, who.userId)) as Member,
+        {
+          title: "Product notes",
+          format: "html",
+          content: "<p>Notes</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      );
+      const menu = (await (
+        await api(app, R.artifactAgents(doc.id), who.cookie)
+      ).json()) as ArtifactAgent[];
+      expect
+        .soft(menu.filter((a) => a.name.includes("Product")))
+        .toMatchObject([{ name: "Product", online: true }]);
+      const entry = menu.find((a) => a.name === "Product");
+      if (entry) {
+        const post = await api(app, R.comments(doc.id), who.cookie, {
+          method: "POST",
+          body: {
+            anchor: { kind: "note" },
+            body: "@Product please review",
+            mentions: [{ key: entry.key }],
+          },
+        });
+        expect(post.status).toBe(201);
+        const thread = (await post.json()) as CommentThread;
+        await fence(reconnected);
+        expect(
+          framesSeen(reconnected).some(
+            (f) =>
+              f.type === "deliver" &&
+              f.to_ref === a.ref &&
+              f.body?.includes(thread.id),
+          ),
+        ).toBe(true);
+      }
+      const retry = await propose(pat, {
+        action: "set",
+        name: "Product",
+        namespace,
+        agent: joined.bus_name,
+      });
+      expect(textOf(retry)).toContain("The role already points at that agent");
+      expect.soft(joined.bus_name).toBe("Product");
+      expect
+        .soft(await roles(who.userId))
+        .toMatchObject([{ name: "Product", agentId: a.id, vacant: false }]);
+      reconnected.close();
+    },
+  );
+
   it("a proposal changes nothing until the member confirms it in a browser; then it applies, once", async () => {
     const { who, d, pat } = await withBus();
     const n = ns("rp");
@@ -719,12 +873,18 @@ describe("role proposals over MCP (#1372)", () => {
       agent_ref: carol.ref,
       proposed_name: uniq("right"),
     });
-    await waitFor(d, "renamed");
-    await refused(set(left), /^conflict: An agent or a reserved name/);
+    const holder = (await waitFor(d, "renamed")).bus_name;
+    await refused(
+      set(left),
+      new RegExp(`Reserved for ${holder} on MacBook until \\d{4}-`),
+    );
     // Another agent's minted name.
     const minted = await open(who.userId, d, n, "pi", "default");
     expect(minted.name).toMatch(/^pi-[0-9a-f]{4}$/);
-    await refused(set(minted.name), /^conflict: An agent or a reserved name/);
+    await refused(
+      set(minted.name),
+      new RegExp(`Reserved for ${minted.name} on MacBook with no expiry`),
+    );
     // The same checks putRole runs, answered the same way.
     for (const name of [bob.name, left, minted.name])
       expect(
@@ -1201,7 +1361,7 @@ describe("role proposals: revoking the proposing credential (#1403)", () => {
   });
 });
 
-describe("role proposals: a fresh login, bound names (#1372 review)", () => {
+describe("role proposals: a signed-in browser is enough, no fresh login (#3933)", () => {
   async function pending() {
     const { who, d, pat } = await withBus();
     const n = ns("rp");
@@ -1217,15 +1377,9 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
     return { who, d, pat, n, alice, p };
   }
 
-  it("a login older than 10 minutes can neither load nor post the form; the page asks for a forced login", async () => {
+  it("a login older than 10 minutes loads and posts the form; no forced login is asked", async () => {
     const { who, d, p } = await pending();
-    const csrf = await forgedCsrf(who.userId, p.secret);
-    const next = encodeURIComponent(BASE);
-    for (const [provider, link] of [
-      ["access", `/auth/login?via=access&amp;reauth=1&amp;next=${next}`],
-      ["code", `/sign-in?next=${next}`],
-      ["google", `/auth/login/google?reauth=1&amp;next=${next}`],
-    ] as const) {
+    for (const provider of ["access", "code", "google"] as const) {
       const old = await sessionAt(
         who.userId,
         Date.now() - 11 * MIN,
@@ -1233,56 +1387,38 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
         Date.now() - 11 * MIN,
       );
       const g = await get(p.secret, { cookie: old }, envOf(provider));
-      expect(g.status, provider).toBe(403);
-      const body = await g.text();
-      expect(body, provider).not.toContain('name="csrf"');
-      expect(body, provider).toContain(link);
-      const r = await post(
-        p.secret,
-        { cookie: old },
-        [
-          ["csrf", csrf],
-          ["decision", "confirm"],
-        ],
-        envOf(provider),
-      );
-      expect(r.status, provider).toBe(403);
+      expect(g.status, provider).toBe(200);
+      expect(await g.text(), provider).toContain('name="csrf"');
     }
-    expect(await roles(who.userId)).toEqual([]);
-    expect((await proposals(who.userId))[0]?.status).toBe("pending");
-    d.close();
-  });
-
-  it("Google: a fresh session also needs a forced re-authentication marker (a completed reauth flow) under 10 minutes", async () => {
-    const { who, d, p } = await pending();
-    const now = Date.now();
-    const silent = await sessionAt(who.userId, now - MIN, "google");
-    expect((await get(p.secret, { cookie: silent })).status).toBe(403);
-    const stale = await sessionAt(
-      who.userId,
-      now - MIN,
-      "google",
-      now - 11 * MIN,
-    );
-    expect((await get(p.secret, { cookie: stale })).status).toBe(403);
-    const forced = await sessionAt(who.userId, now - MIN, "google", now - MIN);
-    expect((await confirmInBrowser(forced, p.secret)).status).toBe(200);
+    const csrf = await forgedCsrf(who.userId, p.secret);
+    const r = await post(p.secret, { cookie: who.cookie }, [
+      ["csrf", csrf],
+      ["decision", "confirm"],
+    ]);
+    expect(r.status).toBe(200);
     expect(await roles(who.userId)).toHaveLength(1);
     d.close();
   });
 
-  it("a login under 10 minutes old with its re-auth marker confirms (Access, an email code); without the marker it is refused", async () => {
+  it("Google: a silent session (no reauth marker) confirms too", async () => {
+    const { who, d, p } = await pending();
+    const silent = await sessionAt(who.userId, Date.now() - MIN, "google");
+    expect((await get(p.secret, { cookie: silent })).status).toBe(200);
+    expect((await confirmInBrowser(silent, p.secret)).status).toBe(200);
+    expect(await roles(who.userId)).toHaveLength(1);
+    d.close();
+  });
+
+  it("any signed-in session confirms, whatever its age or provider", async () => {
     for (const provider of ["access", "code"] as const) {
       const { who, d, p } = await pending();
-      const at = Date.now() - 9 * MIN;
-      const bare = await sessionAt(who.userId, at, provider);
+      const bare = await sessionAt(who.userId, Date.now() - 9 * MIN, provider);
       expect(
         (await get(p.secret, { cookie: bare }, envOf(provider))).status,
         provider,
-      ).toBe(403);
-      const fresh = await sessionAt(who.userId, at, provider, at);
+      ).toBe(200);
       expect(
-        (await confirmInBrowser(fresh, p.secret, "confirm", envOf(provider)))
+        (await confirmInBrowser(bare, p.secret, "confirm", envOf(provider)))
           .status,
         provider,
       ).toBe(200);
@@ -1370,8 +1506,9 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
         ["decision", "confirm"],
       ]);
       expect(r.status).toBe(409);
+      // #3933: a session rename never renames the role; it stays "boss".
       expect(
-        (await roles(who.userId)).find((x) => x.name === moved)?.agentId,
+        (await roles(who.userId)).find((x) => x.name === "boss")?.agentId,
       ).toBe(alice.id);
       d.close();
     }
@@ -1428,7 +1565,7 @@ describe("role proposals: a fresh login, bound names (#1372 review)", () => {
   });
 });
 
-describe("role proposals: the forced login marker, through the real login (#1372 re-review)", () => {
+describe("role proposals: signed in is enough, through the real login (#3933)", () => {
   afterEach(() => vi.restoreAllMocks());
 
   /** A member signed in through Access (fake IdP), with a pending proposal. */
@@ -1455,17 +1592,12 @@ describe("role proposals: the forced login marker, through the real login (#1372
     return { who, d: bus.d, p, cookie: set.split(";")[0] as string };
   }
 
-  it("a plain Access login (silent SSO, no reauth=1) is refused at confirm", async () => {
+  it("a plain Access login (silent SSO, no reauth=1) confirms too", async () => {
     const { who, d, p, cookie } = await viaAccess(false);
     const g = await get(p.secret, { cookie });
-    expect(g.status).toBe(403);
-    expect(await g.text()).toContain("reauth=1");
-    const r = await post(p.secret, { cookie }, [
-      ["csrf", await forgedCsrf(who.userId, p.secret)],
-      ["decision", "confirm"],
-    ]);
-    expect(r.status).toBe(403);
-    expect(await roles(who.userId)).toEqual([]);
+    expect(g.status).toBe(200);
+    expect((await confirmInBrowser(cookie, p.secret)).status).toBe(200);
+    expect(await roles(who.userId)).toHaveLength(1);
     d.close();
   });
 
@@ -1623,7 +1755,7 @@ describe("role proposals: the secret rides in the URL fragment (#1426)", () => {
     for (const u of b.urls) expect(u).not.toContain(p.secret);
   });
 
-  it("a decision posted with a stale or ended session gets a card the script keeps the secret for, not a page", async () => {
+  it("an ended session gets a card the script keeps the secret for; an old but valid session confirms", async () => {
     const { who, d, p } = await pending();
     const b = confirmBrowser(app, APP, BASE);
     const body = {
@@ -1631,23 +1763,21 @@ describe("role proposals: the secret rides in the URL fragment (#1426)", () => {
       csrf: await forgedCsrf(who.userId, p.secret),
       decision: "confirm",
     };
+    const out = await b.postJson(env, BASE, {}, body);
+    expect(out.status).toBe(401);
+    expect(out.headers.get("content-type")).toContain("application/json");
+    expect(((await out.json()) as { keep: boolean }).keep).toBe(true);
+    expect((await proposals(who.userId))[0]?.status).toBe("pending");
+    // An old but valid session is enough now (no fresh login).
     const old = await sessionAt(
       who.userId,
       Date.now() - 11 * MIN,
       "access",
       Date.now() - 11 * MIN,
     );
-    const stale = await b.postJson(env, BASE, { cookie: old }, body);
-    expect(stale.status).toBe(403);
-    expect(stale.headers.get("content-type")).toContain("application/json");
-    const j = (await stale.json()) as { html: string; keep: boolean };
-    expect(j.keep).toBe(true);
-    expect(j.html).toContain("Log in again");
-    expect(j.html).not.toContain(p.secret);
-    const out = await b.postJson(env, BASE, {}, body);
-    expect(out.status).toBe(401);
-    expect(((await out.json()) as { keep: boolean }).keep).toBe(true);
-    expect((await proposals(who.userId))[0]?.status).toBe("pending");
+    const ok = await b.postJson(env, BASE, { cookie: old }, body);
+    expect(ok.status).toBe(200);
+    expect(await roles(who.userId)).toHaveLength(1);
     d.close();
   });
 });

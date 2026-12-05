@@ -5,12 +5,14 @@ import type { InviteReach, LoginSettings, Role } from "@oa/shared";
 import { loginEditableProp, loginGate } from "../auth/broker-transport.js";
 import { authConfig } from "../auth/config.js";
 import type { EffectivePlan } from "../billing/plan.js";
+import { memberCount } from "../billing/seats.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { loginApplying } from "./login-apply.js";
 import { USER_NOTICE_PREFIX } from "./notices.js";
 import { inviteReach, type Reach, waysOf } from "./reach.js";
+import { readSeatLimit } from "./seat-limit.js";
 
 const REMOVED =
   "select role, status_changed_at as at from users where email = ?1 and status = 'removed' limit 1";
@@ -92,7 +94,7 @@ export async function loginSettings(
   // Solo: no login domains, no joining; the owner can't change that.
   const solo = soloPlan(plan);
   const domains = solo ? [] : [...cfg.domains];
-  const [seen, joined] = await Promise.all([
+  const [seen, joined, seatLimit, members] = await Promise.all([
     stmt(env.DB, "select 1 as x from settings where key = ?1")
       .bind(seenKey(userId))
       .first(),
@@ -105,6 +107,8 @@ export async function loginSettings(
         )
           .bind(JSON.stringify(domains))
           .first<{ n: number }>(),
+    readSeatLimit(env),
+    memberCount(env),
   ]);
   return {
     domains,
@@ -120,6 +124,8 @@ export async function loginSettings(
     provable: hd ? hd.toLowerCase() : null,
     joined: joined?.n ?? 0,
     firstInviteSeen: seen !== null,
+    seatLimit,
+    members,
   };
 }
 

@@ -28,6 +28,7 @@ export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
 export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   // Logins
   "auth.signin": "logins",
+  "auth.method_removed": "logins",
   "auth.broker_check": "logins",
 
   // Members and roles
@@ -54,6 +55,14 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "artifact.delete": "pages",
   "artifact.undelete": "pages",
   "artifact.purge": "pages",
+  "folder.make": "pages",
+  "folder.rename": "pages",
+  "folder.move": "pages",
+  "folder.share": "sharing",
+  "folder.unshare": "sharing",
+  "folder.trash": "pages",
+  "folder.restore": "pages",
+  "folder.purge": "pages",
 
   // Spaces
   "space.create": "spaces",
@@ -116,6 +125,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "passkey.remove_cancel": "security",
   "passkey.settings": "security",
   "audit.export": "security",
+  "site.upsert": "security",
+  "site.delete": "security",
   "settings.change": "security",
   "features.change": "security",
 
@@ -364,6 +375,24 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     if (provider === "access") return "Signed in with Cloudflare Access";
     return "Signed in";
   },
+  "auth.method_removed": (e) => {
+    const provider = str(e.detail?.provider);
+    const name =
+      provider === "google"
+        ? "Google"
+        : provider === "microsoft"
+          ? "Microsoft"
+          : provider === "github"
+            ? "GitHub"
+            : provider === "apple"
+              ? "Apple"
+              : provider === "access"
+                ? "Cloudflare Access"
+                : null;
+    return name
+      ? `Removed the ${name} sign-in method`
+      : "Removed a sign-in method";
+  },
   "auth.broker_check": () =>
     "Checked the sign-in and directory broker connection",
 
@@ -490,6 +519,29 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Permanently deleted ${title}`
       : "Permanently deleted a page from Trash";
   },
+
+  // Folders (#1499): names are not stored in the row, so the sentence says "a folder".
+  "folder.make": () => "Made a folder",
+  "folder.rename": () => "Renamed a folder",
+  "folder.move": () => "Moved a folder",
+  "folder.share": (e) => {
+    const role = str(e.detail?.role);
+    return role ? `Shared a folder as ${role}` : "Shared a folder";
+  },
+  "folder.unshare": () => "Removed a person from a folder",
+  "folder.trash": (e) => {
+    const n = num(e.detail?.pages);
+    return n === null
+      ? "Moved a folder to Trash"
+      : `Moved a folder and ${n} ${n === 1 ? "page" : "pages"} to Trash`;
+  },
+  "folder.restore": (e) => {
+    const n = num(e.detail?.pages);
+    return n === null
+      ? "Restored a folder from Trash"
+      : `Restored a folder and ${n} ${n === 1 ? "page" : "pages"} from Trash`;
+  },
+  "folder.purge": () => "Permanently deleted a folder from Trash",
 
   // Spaces
   "space.create": (e) => `Created the space ${spaceName(e)}`,
@@ -768,6 +820,8 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Exported the audit log (${rows} ${rows === 1 ? "row" : "rows"})`
       : "Exported the audit log";
   },
+  "site.upsert": () => "Pointed a custom domain at an artifact",
+  "site.delete": () => "Stopped serving a custom domain",
   "settings.change": (e) => {
     if (e.detail?.optoutRemoved === true)
       return "Removed an email opt-out for outside shares";
@@ -782,6 +836,13 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       const keys = Object.keys(changes);
       if (keys.length === 1) {
         const k = keys[0];
+        if (k === "seatLimit" && num(changes.seatLimit?.to) !== null) {
+          const from = num(changes.seatLimit?.from);
+          const to = num(changes.seatLimit?.to);
+          return from !== null
+            ? `Changed the seat limit for people who join by themselves from ${from} to ${to}`
+            : `Set the seat limit for people who join by themselves to ${to}`;
+        }
         if (k === "outsideSharing") {
           return changes.outsideSharing?.to === false
             ? "Turned off sharing with people outside"

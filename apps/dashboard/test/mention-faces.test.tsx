@@ -51,7 +51,7 @@ const legacy = { key: "agent:old", name: "Old Bot", delivery: "seen" as const };
 const body = "Looping in @OA Product and @Claude Code and @Old Bot please";
 
 describe("#1890 a mentioned agent shows its face", () => {
-  it("a linked mention chip shows the animal tile, an unlinked one the outline, a legacy one nothing", () => {
+  it("a mention token is just @Name: no face, no display name (#3939)", () => {
     const { container } = render(
       <MentionedText body={body} mentions={[linked, unlinked, legacy]} />,
     );
@@ -59,16 +59,10 @@ describe("#1890 a mentioned agent shows its face", () => {
       [...container.querySelectorAll("[data-mention-chip]")].find((c) =>
         c.textContent?.includes(t),
       ) as HTMLElement;
-    const a = chip("OA Product").querySelector<HTMLElement>("[data-avatar]");
-    expect(a?.dataset.linked).toBe("true");
-    expect(a?.dataset.animal).toBe("fox");
-    expect(a?.style.backgroundColor).toBe("var(--oa-presence-2)");
-    const b = chip("Claude Code").querySelector<HTMLElement>("[data-avatar]");
-    expect(b?.dataset.linked).toBe("false");
-    expect(b?.dataset.animal).toBeUndefined();
-    expect(chip("Old Bot").querySelector("[data-avatar]")).toBeNull();
-    // The text a reader (and a screen reader) gets is unchanged.
     expect(chip("OA Product").textContent).toBe("@OA Product");
+    expect(chip("Claude Code").textContent).toBe("@Claude Code");
+    expect(chip("Old Bot").textContent).toBe("@Old Bot");
+    expect(container.querySelector("[data-avatar]")).toBeNull();
   });
   it("a guest gets no tile", () => {
     const { container } = render(

@@ -7,6 +7,10 @@
   "preview_urls": false,
   "browser": { "binding": "BROWSER" },
   "send_email": [{ "name": "EMAIL" }],
+  "ai": { "binding": "AI" },
+  "vectorize": [
+    { "binding": "RECALL_INDEX", "index_name": "{{RECALL_INDEX}}" }
+  ],
   "assets": {
     "directory": "./dist-assets",
     "binding": "ASSETS",
@@ -83,6 +87,7 @@
     "DATA_DOC_BYTES": "",
     "DATA_DAILY_WRITES": "",
     "AUDIT_TEAM_WINDOW_DAYS": "",
+    "SITE_HOSTS": "",
     "EMBED_ORIGINS": "",
     "EMBED_ALLOW_SAME_SITE": "",
     "ACCESS_TEAM_DOMAIN": "{{ACCESS_TEAM_DOMAIN}}",

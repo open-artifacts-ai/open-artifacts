@@ -1,8 +1,9 @@
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
   DOC_ENTRY,
   type GetArtifactResult,
+  type ListQuery,
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
@@ -26,6 +27,19 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import { toFolder } from "../../services/folder-access.js";
+import {
+  folderDetail,
+  listFolderChildren,
+  openFolderRead,
+} from "../../services/folder-read.js";
+import {
+  isFoldersEnabled,
+  makeFolder,
+  renameFolder,
+  restoreFolder,
+  trashFolder,
+} from "../../services/folders.js";
 import {
   findInText,
   htmlToText,
@@ -60,6 +74,14 @@ const HTML_TYPE = /^text\/html\b/i;
 const isHtmlType = (ct: string) => HTML_TYPE.test(ct);
 
 const notFound = () => new ApiError("not_found", "Not found");
+
+/** #1499: what every folder tool answers while the install has folders off. */
+const foldersOffResult = (): CallToolResult => ({
+  isError: true,
+  content: [
+    { type: "text", text: "Folders are not enabled on this instance." },
+  ],
+});
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const more = (cursor: string | null) => (cursor ? " (more: pass cursor)" : "");
@@ -120,6 +142,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("publish_artifact", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
@@ -265,13 +292,31 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         const explicit = input.limit !== undefined;
-        const page = await list(
-          env,
-          caller,
-          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
-          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
-        );
+        const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
+        const opts = explicit
+          ? undefined
+          : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES };
+        // #1499: one folder's direct children, folders then pages.
+        if (input.folderId !== undefined) {
+          const kids = await listFolderChildren(
+            env,
+            caller,
+            input.folderId,
+            q as ListQuery,
+            opts,
+          );
+          return ok(
+            `${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}: ${appOrigin(env)}/`,
+            kids,
+          );
+        }
+        const page = await list(env, caller, q as ListQuery, opts);
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
         );
@@ -291,8 +336,18 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         const explicit = input.limit !== undefined;
-        const searchUrl = `${appOrigin(env)}/search?q=${encodeURIComponent(input.q)}`;
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(input)) {
+          if (value !== undefined && key !== "limit" && key !== "cursor")
+            params.set(key === "spaceId" ? "space" : key, String(value));
+        }
+        const searchUrl = `${appOrigin(env)}/search?${params}`;
         const searchBudget = Math.min(
           MCP_DEFAULT_JSON_BUDGET_BYTES,
           Math.max(1024, MCP_OFFLOAD_CLIFF_BYTES - 192 - utf8Bytes(searchUrl)),
@@ -305,7 +360,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          explicit ? undefined : { maxBytes: searchBudget },
+          { ...input, maxBytes: explicit ? undefined : searchBudget },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
@@ -318,6 +373,83 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           }${more(page.nextCursor)}: ${searchUrl}`,
           page,
         );
+      }),
+  );
+
+  server.registerTool(
+    "create_folder",
+    toolConfig("create_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await makeFolder(env, user, input));
+        return ok(`Made folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      // One snapshot answers the folder and its children (read once).
+      const read = await openFolderRead(env, caller, input.id);
+      const detail = folderDetail(read);
+      const kids = await listFolderChildren(
+        env,
+        caller,
+        input.id,
+        {
+          cursor: input.cursor,
+          limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT,
+        },
+        {
+          read,
+          ...(input.limit === undefined
+            ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
+            : {}),
+        },
+      );
+      return ok(
+        `Folder "${detail.name}": ${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}`,
+        { folder: detail, ...kids },
+      );
+    }),
+  );
+
+  server.registerTool(
+    "rename_folder",
+    toolConfig("rename_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await renameFolder(env, user, input.id, input.name));
+        return ok(`Renamed folder ${f.id} to "${f.name}"`, f);
+      }),
+  );
+
+  server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await trashFolder(env, user, input.id, t.exec);
+      return ok(
+        `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "restore_folder",
+    toolConfig("restore_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
+        return ok(`Restored folder "${f.name}" ${f.id}`, f);
       }),
   );
 
@@ -405,7 +537,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
                 ? ` ${s.email} can't log in until an admin invites them as a member.`
                 : s.recipient.reason === "workspace_only"
                   ? ` ${s.email} can log in only if the address is a Google Workspace account.`
-                  : ` ${s.email} can't log in to this instance with the login methods it offers.`
+                  : s.recipient.status === "removed"
+                    ? ` ${s.email} was removed from this team, so they can't open it until an admin restores them in Settings › Members.`
+                    : s.recipient.status === "suspended"
+                      ? ` ${s.email}'s account is suspended, so they can't open it until an admin restores it in Settings › Members.`
+                      : ` ${s.email} can't log in to this instance with the login methods it offers.`
               : ""
           }`,
           s,

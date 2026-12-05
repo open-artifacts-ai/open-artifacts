@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { patch, publish } from "../src/services/artifacts.js";
 import {
+  closeMatchQuery,
   extractText,
   INDEX_INPUT_BYTES,
   indexVersionOrThrow,
@@ -78,6 +79,31 @@ describe("sanitizeQuery", () => {
   });
 });
 
+describe("closeMatchQuery", () => {
+  it("ORs distinct lower-cased words from title and summary, no prefix star", () => {
+    expect(closeMatchQuery("Deploy Notes", "How to deploy the app")).toBe(
+      '"deploy" OR "notes" OR "how" OR "app"',
+    );
+  });
+  it("drops stop words, controls and unsearchable words", () => {
+    expect(closeMatchQuery("the and of", "( % --")).toBeNull();
+    expect(closeMatchQuery("", "  ")).toBeNull();
+    expect(closeMatchQuery("Set up the, thing", "of.")).toBe(
+      '"set" OR "up" OR "thing"',
+    );
+    expect(closeMatchQuery("a\u0000b c\u0002", "")).toBe('"ab" OR "c"');
+  });
+  it("doubles inner quotes so operators stay inert", () => {
+    expect(closeMatchQuery('he"llo', "x NOT y")).toBe(
+      '"he""llo" OR "x" OR "not" OR "y"',
+    );
+  });
+  it("caps at 16 words", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `t${i}`).join(" ");
+    expect(closeMatchQuery(many, "")?.split(" OR ")).toHaveLength(16);
+  });
+});
+
 describe("extractText", () => {
   it("html skips script/style/noscript/template and collapses whitespace", async () => {
     const t = await extractText(
@@ -126,6 +152,21 @@ describe("extractText", () => {
 });
 
 describe("search", () => {
+  it("combines format and owner for keywords and filter-only browsing", async () => {
+    const title = `filter${tag}`;
+    const a = await pub(o, { title, format: "html", content: "<p>text</p>" });
+    await pub(o, { title, format: "markdown", content: "text" });
+    for (const q of [title, ""]) {
+      const result = await hits(o, q, "&format=html&owner=me&sort=updated");
+      expect(result.items.map((row) => row.id)).toContain(a.id);
+      expect(
+        result.items.every(
+          (row) => row.format === "html" && row.owner.id === o.userId,
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("finds HTML body text but not script text, with a marked snippet", async () => {
     const a = await pub(o, {
       title: "Plan",
@@ -206,6 +247,24 @@ describe("search", () => {
       format: "markdown",
       content: "nothing relevant here at all ".repeat(3),
     });
+    await env.DB.batch([
+      env.DB.prepare("UPDATE artifacts SET updated_at = ? WHERE id = ?").bind(
+        Date.UTC(2026, 0, 1),
+        title.id,
+      ),
+      env.DB.prepare("UPDATE artifacts SET updated_at = ? WHERE id = ?").bind(
+        Date.UTC(2026, 0, 2),
+        body.id,
+      ),
+    ]);
+    const recent = await hits(o, w, "&sort=updated");
+    expect(recent.items.map((x) => x.id)).toEqual([body.id, title.id]);
+    const range = await hits(
+      o,
+      w,
+      "&updatedSince=2026-01-01&updatedBefore=2026-01-02",
+    );
+    expect(range.items.map((x) => x.id)).toEqual([title.id]);
     const h = await hits(o, w);
     expect(h.items.map((x) => x.id)).toEqual([title.id, body.id]);
   });

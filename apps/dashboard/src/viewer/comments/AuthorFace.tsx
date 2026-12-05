@@ -31,18 +31,29 @@ function AgentTile({
   animal,
   small = false,
   medium = false,
+  large = false,
 }: {
   animal: { id: string; color: number } | null;
   small?: boolean;
   /** 20px, for the participants group (#2174). */
   medium?: boolean;
+  /** 48px, for the profile card (#3939). */
+  large?: boolean;
 }) {
-  const box = medium
-    ? "size-5 rounded-md"
-    : small
-      ? "size-4 rounded"
-      : "size-6 rounded-md";
-  const glyph = medium ? "size-3" : small ? "size-2.5" : "size-3.5";
+  const box = large
+    ? "size-12 rounded-[10px]"
+    : medium
+      ? "size-5 rounded-md"
+      : small
+        ? "size-4 rounded"
+        : "size-6 rounded-md";
+  const glyph = large
+    ? "size-6"
+    : medium
+      ? "size-3"
+      : small
+        ? "size-2.5"
+        : "size-3.5";
   if (animal) {
     const n = PRESENCE_PALETTE_SIZE;
     const color = `var(--oa-presence-${((animal.color % n) + n) % n})`;
@@ -73,24 +84,47 @@ function AgentTile({
 
 /**
  * The face of a mentioned or asked agent (#1890), small and inline,
- * the same tile as a comment author's. Nothing for a party with no identity
- * fields (a legacy payload renders as it always did) and nothing for a guest.
+ * the same tile as a comment author's. Nothing for a guest; nothing for a
+ * party with no identity fields (a legacy payload renders as it always did)
+ * unless `robot` asks for the dashed robot anyway (the trigger, menu items and
+ * picker always draw a face, #3942).
  */
 export function PartyFace({
   p,
   guest = false,
   medium = false,
+  large = false,
+  robot = false,
 }: {
   p: { linked?: boolean; animal?: { id: string; color: number } };
   guest?: boolean;
   medium?: boolean;
+  large?: boolean;
+  /** An unknown link (`linked` undefined) still draws the dashed robot. */
+  robot?: boolean;
 }) {
-  if (guest || p.linked === undefined) return null;
+  if (guest || (p.linked === undefined && !robot)) return null;
   return (
     <AgentTile
-      small
+      small={!medium && !large}
       medium={medium}
+      large={large}
       animal={p.linked && p.animal ? p.animal : null}
+    />
+  );
+}
+
+/** The live/away dot on a 20px face, in the picker rows and the who-is-notified menu (#3942). */
+export function PresenceDot({ on }: { on: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-presence={on ? "on" : "off"}
+      className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-background ${
+        on
+          ? "bg-[var(--oa-success-fg,#157a3a)]"
+          : "bg-background shadow-[inset_0_0_0_1.5px_var(--oa-border)]"
+      }`}
     />
   );
 }
@@ -100,9 +134,14 @@ export function PartyFace({
 export function AuthorFace({
   a,
   small = false,
+  medium = false,
+  large = false,
 }: {
   a: CommentAuthor;
   small?: boolean;
+  /** 20px, for the picker rows and who-is-notified menu (#3942). */
+  medium?: boolean;
+  large?: boolean;
 }) {
   if (a.kind !== "agent") {
     const invited = a.invited === true;
@@ -112,7 +151,15 @@ export function AuthorFace({
         title={a.handle ? `${a.name} @${a.handle}` : undefined}
         data-avatar=""
         data-invited={invited ? "true" : undefined}
-        className={`flex ${small ? "size-4 text-[8px]" : "size-6 text-[length:var(--oa-text-xs)]"} shrink-0 items-center justify-center rounded-full font-medium ${
+        className={`flex ${
+          large
+            ? "size-12 rounded-full text-[20px]"
+            : small
+              ? "size-4 rounded-full text-[8px]"
+              : medium
+                ? "size-5 rounded-full text-[8px]"
+                : "size-6 rounded-full text-[length:var(--oa-text-xs)]"
+        } shrink-0 items-center justify-center font-medium ${
           invited
             ? "border-[1.5px] border-dashed border-muted-foreground bg-transparent text-muted-foreground"
             : "border border-primary/30 bg-primary/10 text-foreground"
@@ -122,7 +169,14 @@ export function AuthorFace({
       </span>
     );
   }
-  return <AgentTile animal={linkedFace(a)} small={small} />;
+  return (
+    <AgentTile
+      animal={linkedFace(a)}
+      small={small}
+      medium={medium}
+      large={large}
+    />
+  );
 }
 
 /**

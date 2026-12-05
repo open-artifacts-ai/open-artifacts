@@ -114,6 +114,7 @@ it("a Google login writes the user touch plus the auth.signin audit row", async 
   rows.n = 0;
   const r = await admit(counted, authConfig(direct()), {
     provider: "google",
+    emailVerified: true,
     subject: sub,
     email,
     name: "R",
@@ -342,7 +343,10 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   expect(m.status).toBe(200);
   // The artifacts row 1 and its artifacts_space_live_idx entry 2 (out and
   // in), plus audit_events 6 (table, at, actor_at, action_at, target_at, space_at).
-  expect(rows.n).toBe(9);
+  // #1499: and the revoke_outbox entry the move captures (table, primary
+  // key, created_at index = 3) which the request's drain deletes again (not
+  // counted: the pins read the batch), and the page's unchanged folder_id.
+  expect(rows.n).toBe(13);
   const given = await mk();
   rows.n = 0;
   const t = await api(S as never, R.transferArtifact(given), u.cookie, {
@@ -352,7 +356,9 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   expect(t.status).toBe(200);
   // Measured 12: the artifacts row and its owner and space index entries,
   // the editor share (table, shares_email_idx) and audit 6.
-  expect(rows.n).toBe(12);
+  // #1499: plus the revoke_outbox entry the transfer captures (3) and the
+  // owner's folder grantee capture (none here): measured 16.
+  expect(rows.n).toBe(16);
 });
 
 it("content host (P3 T11): one statement per file; the bound viewer adds one PK row", async () => {

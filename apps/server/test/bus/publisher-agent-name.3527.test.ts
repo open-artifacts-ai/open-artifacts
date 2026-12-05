@@ -17,7 +17,7 @@ import {
   type TrashItem,
   type VersionInfo,
 } from "@oa/shared";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
@@ -29,7 +29,11 @@ import {
   softDelete,
   versionEvent,
 } from "../../src/services/artifacts.js";
-import { resetNameClashCache } from "../../src/services/comments.js";
+import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
+import {
+  NAMES_OWNERS_MAX,
+  resetNameClashCache,
+} from "../../src/services/comments.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
@@ -58,10 +62,77 @@ const RAW_OAUTH_CLIENT = "Claude Code (open-artifacts-mit-ai)";
 describe("linked publisher agent name (#3527)", () => {
   const clients: Awaited<ReturnType<typeof connect>>[] = [];
   const daemons: Awaited<ReturnType<typeof daemon>>[] = [];
+  // #2700: live role/name lookups are bounded at LINK_LOOKUP_MS and fail soft;
+  // on a loaded runner that drops a face, so wait for the hub's real answer.
+  beforeAll(() => {
+    lookupBounds.link = null;
+  });
   afterAll(async () => {
+    lookupBounds.link = LINK_LOOKUP_MS;
     await Promise.all(clients.map((c) => close(c)));
     for (const d of daemons) d.close();
   });
+
+  /**
+   * #2700: NAMES_OWNERS_MAX + 1 other linked publishers with newer team pages,
+   * so a ?agent= request runs out of its owner budget before older pages.
+   */
+  async function seedNewerOwners() {
+    const tag = ++seq;
+    for (let i = 0; i < NAMES_OWNERS_MAX + 1; i++) {
+      const other = await member();
+      const otherUser = (await getUser(e, other.userId)) as Member;
+      await machine("Laptop", other.userId);
+      await publish(
+        E(),
+        otherUser,
+        {
+          title: `Other ${i}`,
+          format: "html",
+          content: "<p>o</p>",
+          visibility: "team",
+        } as never,
+        {
+          name: "Claude Code",
+          version: "1.0",
+          via: { kind: "grant", id: newId() },
+          identity: {
+            identityId: `id-cap-${tag}-${i}`,
+            namespace: "ns",
+            name: `Other${i}`,
+            kind: "claude-code",
+          },
+        },
+        undefined,
+        "create",
+      );
+    }
+  }
+
+  /** Every ?agent= match across pages; each cursor must move on. */
+  async function listByAgent(agentName: string, cookie: string, limit = 50) {
+    const items: ArtifactSummary[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      resetNameClashCache();
+      const r = await api(
+        app,
+        `${R.artifacts}?scope=all&limit=${limit}&agent=${encodeURIComponent(agentName)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        cookie,
+      );
+      expect(r.status).toBe(200);
+      const p = (await r.json()) as Page<ArtifactSummary>;
+      expect(p.items.length).toBeLessThanOrEqual(limit);
+      items.push(...p.items);
+      if (p.nextCursor !== null) {
+        expect(seen.has(p.nextCursor), "cursor moves on").toBe(false);
+        seen.add(p.nextCursor);
+      }
+      cursor = p.nextCursor;
+    } while (cursor);
+    return { items, pages: seen.size + 1 };
+  }
 
   async function linkedSession(opts: {
     userId: string;
@@ -323,17 +394,6 @@ describe("linked publisher agent name (#3527)", () => {
       kind: "codex",
     });
 
-    const listByAgent = async (agentName: string, cookie: string) => {
-      resetNameClashCache();
-      const r = await api(
-        app,
-        `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(agentName)}`,
-        cookie,
-      );
-      expect(r.status).toBe(200);
-      return (await r.json()) as Page<ArtifactSummary>;
-    };
-
     // v1 published BEFORE holding any role (team-visible so teammate sees it too).
     const pub1 = await tool(first.mcp, "publish_artifact", {
       title: "Role timeline",
@@ -364,6 +424,9 @@ describe("linked publisher agent name (#3527)", () => {
       proposed_name: renamedTo,
     } as never);
     await waitFor(first.d, "renamed");
+    // #2700: newer pages from more owners than one request reads, so the
+    // ?agent= checks below must follow the cursor (merge-queue run 47002875852).
+    await seedNewerOwners();
 
     resetNameClashCache();
     const afterRename = (await (
@@ -389,6 +452,7 @@ describe("linked publisher agent name (#3527)", () => {
         hit.items.map((x) => x.id),
         `${label} ?agent=renamed`,
       ).toContain(preRolePageId);
+      expect(hit.pages, `${label} ?agent=renamed continues`).toBeGreaterThan(1);
       for (const item of hit.items.filter(
         (x) => x.id === pageId || x.id === preRolePageId,
       )) {
@@ -410,22 +474,8 @@ describe("linked publisher agent name (#3527)", () => {
     });
     expect(distractor.isError).toBeFalsy();
     const distractorId = (distractor.structuredContent as { id: string }).id;
-    const pagedIds: string[] = [];
-    let cursor: string | null = null;
-    do {
-      resetNameClashCache();
-      const r = await api(
-        app,
-        `${R.artifacts}?scope=all&limit=1&agent=${encodeURIComponent(renamedTo)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
-        teammate.cookie,
-      );
-      expect(r.status).toBe(200);
-      const p = (await r.json()) as Page<ArtifactSummary>;
-      expect(p.items.length).toBeLessThanOrEqual(1);
-      if (p.nextCursor !== null) expect(p.items.length).toBe(1);
-      pagedIds.push(...p.items.map((x) => x.id));
-      cursor = p.nextCursor;
-    } while (cursor);
+    const paged = await listByAgent(renamedTo, teammate.cookie, 1);
+    const pagedIds = paged.items.map((x) => x.id);
     expect(pagedIds).toEqual([preRolePageId, pageId]);
     expect(pagedIds).not.toContain(distractorId);
 
@@ -570,8 +620,9 @@ describe("linked publisher agent name (#3527)", () => {
     for (const cookie of [guest.cookie, restricted.cookie]) {
       for (const name of [renamedTo, roleName, first.busName]) {
         const res = await listByAgent(name, cookie);
+        // Outsiders read no owners, so the budget never splits their page.
         expect(res.items).toEqual([]);
-        expect(res.nextCursor).toBeNull();
+        expect(res.pages).toBe(1);
       }
     }
   });
@@ -884,5 +935,84 @@ describe("linked publisher agent name (#3527)", () => {
     );
     expect(ev.by).toEqual({ kind: "agent", name: "Kerberos" });
     expect(ev.owner).toBeUndefined();
+  });
+
+  // #2700: on a shared suite DB the scan can meet more linked publishers than
+  // NAMES_OWNERS_MAX. Each request reads at most that many owners (one
+  // bus_machines read each), and the renamed owner is found by following the
+  // cursor, never dropped on a stale name.
+  it("?agent=<renamed> past NAMES_OWNERS_MAX other linked owners: each request reads at most that many, and the cursor reaches it", async () => {
+    const owner = await member();
+    const first = await linkedSession({
+      userId: owner.userId,
+      name: uniq("CapBot"),
+      namespace: ns("cap2700"),
+    });
+    const pub = await tool(first.mcp, "publish_artifact", {
+      title: "Cap page",
+      format: "html",
+      content: "<p>cap</p>",
+      visibility: "team",
+    });
+    expect(pub.isError).toBeFalsy();
+    const pageId = (pub.structuredContent as { id: string }).id;
+    const renamedTo = uniq("CapRenamed");
+    first.d.send({
+      v: 1,
+      id: `ren-${++seq}`,
+      type: "rename",
+      agent_ref: first.ref,
+      proposed_name: renamedTo,
+    } as never);
+    await waitFor(first.d, "renamed");
+
+    await seedNewerOwners();
+
+    let ownerReads = 0;
+    const db = e.DB;
+    const countingDb = new Proxy(db, {
+      get(target, prop) {
+        // stmt() caches prepared statements per DB, so count each bind.
+        if (prop === "prepare")
+          return (q: string) => {
+            const st = target.prepare(q);
+            if (!q.includes("from bus_machines")) return st;
+            return new Proxy(st, {
+              get(t, p) {
+                const v = Reflect.get(t, p);
+                if (p !== "bind" || typeof v !== "function") return v;
+                return (...args: unknown[]) => {
+                  ownerReads++;
+                  return v.apply(t, args);
+                };
+              },
+            });
+          };
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const found: string[] = [];
+    let cursor: string | null = null;
+    let requests = 0;
+    do {
+      resetNameClashCache();
+      ownerReads = 0;
+      const r = await api(
+        app,
+        `${R.artifacts}?scope=all&limit=50&agent=${encodeURIComponent(renamedTo)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        owner.cookie,
+        {},
+        E({ DB: countingDb }),
+      );
+      expect(r.status).toBe(200);
+      expect(ownerReads).toBeLessThanOrEqual(NAMES_OWNERS_MAX);
+      const page = (await r.json()) as Page<ArtifactSummary>;
+      found.push(...page.items.map((x) => x.id));
+      cursor = page.nextCursor;
+      requests++;
+    } while (cursor && !found.includes(pageId) && requests < 50);
+    expect(found).toContain(pageId);
+    expect(requests).toBeGreaterThan(1);
   });
 });

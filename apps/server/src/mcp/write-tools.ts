@@ -1,0 +1,55 @@
+// #3593: the MCP tools that write. A must-link session that cannot prove
+// itself is refused on every one of them (never on a read). No imports: both
+// the tool dispatcher and the bus link step read it. A test pins that every
+// TOOL_POLICY key is in this set or in READ_TOOLS, so a new tool must be
+// classified.
+
+export const WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "publish_artifact",
+  "create_upload",
+  "create_folder",
+  "rename_folder",
+  "trash_folder",
+  "restore_folder",
+  "restore_version",
+  "edit_doc",
+  "share_artifact",
+  "unshare_artifact",
+  "set_visibility",
+  "delete_artifact",
+  "undelete_artifact",
+  "artifact_data_set",
+  "artifact_data_update",
+  "artifact_data_delete",
+  "post_chat",
+  "add_comment",
+  "resolve_comment",
+  "withdraw_ask",
+  "edit_comment",
+  "place_ask",
+  "remove_ask_slot",
+  "bus_role_propose",
+]);
+
+/** The tools that only read. */
+export const READ_TOOLS: ReadonlySet<string> = new Set([
+  "get_artifact",
+  "get_folder",
+  "list_artifacts",
+  "search_artifacts",
+  "list_versions",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+  "list_chat",
+  "list_comments",
+  "list_user_decisions",
+  "get_comment_picture",
+  "get_chat_picture",
+  "list_spaces",
+  "github_get_pr",
+  "github_get_checks",
+  "github_list_releases",
+  "github_get_file",
+  "github_get_diff",
+]);
