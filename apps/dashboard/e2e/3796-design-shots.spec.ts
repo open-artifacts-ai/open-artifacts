@@ -4,6 +4,7 @@
 // PNGs only when DESIGN_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { openAsks } from "./3804-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
@@ -69,7 +70,7 @@ for (const w of [1280, 390]) {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
       await page.goto(`/a/${ID}?mock=deciders&ownwords=1&asks=1`);
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await openAsks(page);
       const card = page
         .locator("[data-comment]")
         .filter({ has: page.getByText("Ship the banner?", { exact: true }) });

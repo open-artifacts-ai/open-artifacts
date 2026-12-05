@@ -10,6 +10,7 @@ import {
 } from "react";
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
+import "./decisions.css";
 import { AuthorFace } from "./AuthorFace";
 import { needsMe } from "./askState";
 import { type Decision, weighIns } from "./decisionsModel";
@@ -179,23 +180,6 @@ function Row({
       </li>
     );
   }
-  if (d.kind === "recorded")
-    return (
-      <li data-decision={d.id} className="decision-row">
-        <button type="button" className="w-full text-left" onClick={onOpen}>
-          <span className="block text-[13px] text-muted-foreground">
-            Recorded, no question asked
-          </span>
-          <strong>{d.comment.body}</strong>
-          <span className={`flex flex-wrap items-center gap-1 ${TXT} ${MUTED}`}>
-            <AuthorFace a={d.comment.author} small />
-            {d.comment.author.me ? "You" : d.comment.author.name} decided
-            <Pill>Recorded</Pill>
-            <time dateTime={d.at}>{versionDate(d.at)}</time>
-          </span>
-        </button>
-      </li>
-    );
   if (d.kind === "signoff")
     return (
       <li data-decision={d.id} className="decision-row">

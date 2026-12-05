@@ -214,6 +214,7 @@ export type AuditReason = z.infer<typeof AuditReasonSchema>;
 
 export const AuditActionSchema = z.enum([
   "auth.signin",
+  "auth.method_removed",
   "auth.broker_check",
   "space.create",
   "space.update",
@@ -235,6 +236,11 @@ export const AuditActionSchema = z.enum([
   "artifact.delete",
   "artifact.undelete",
   "artifact.purge",
+  "folder.make",
+  "folder.rename",
+  "folder.trash",
+  "folder.restore",
+  "folder.purge",
   "user.status",
   "user.role",
   "user.sync_managed",
@@ -399,6 +405,7 @@ export const AuditEventSchema = z.object({
     type: z.enum([
       "space",
       "artifact",
+      "folder",
       "user",
       "mapping",
       "group",

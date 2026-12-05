@@ -49,15 +49,20 @@ export const notASession = (rec: Record<string, unknown>): boolean =>
   Boolean(rec.agentBus) ||
   (isHeadlessEntrypoint(rec) && !nameWasChosen(rec));
 
+/** Claude Code entrypoints a user sits in. `kind` cannot tell: `claude -p` writes "interactive" too. */
+const USER_ENTRYPOINTS: ReadonlySet<string> = new Set(["cli", "claude-vscode"]);
+
 /**
  * #2311: a session started by `claude -p` or an SDK (entrypoint `sdk-cli`,
  * `sdk-ts`, ...): a child of some other session or program, never one the
  * user sits in. A file with no entrypoint (an older Claude) still counts.
  * One a user or peer named (nameSource) is an app the user set up and joins
- * (notASession).
+ * (notASession). The VS Code extension's chat (`claude-vscode`) is a session
+ * the user sits in, as `cli` is; its name is derived, and stays derived when
+ * VS Code reopens it, so the name test alone never admits it.
  */
 export const isHeadlessEntrypoint = (rec: Record<string, unknown>): boolean =>
-  typeof rec.entrypoint === "string" && rec.entrypoint !== "cli";
+  typeof rec.entrypoint === "string" && !USER_ENTRYPOINTS.has(rec.entrypoint);
 
 /** #2311: the session file says the user (or a peer) named the session, not Claude's derived title. */
 export const nameWasChosen = (rec: Record<string, unknown>): boolean =>

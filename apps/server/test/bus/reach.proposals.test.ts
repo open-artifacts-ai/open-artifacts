@@ -399,15 +399,11 @@ describe("reach proposals (#1346)", () => {
     expect(await refused(agent.ref, other.token)).toEqual({
       reason: "no_role",
     });
-    // #3389: a session holds at most one role, so a second role never stacks.
+    // #3933: a session holds at most one role; assigning a second frees the first.
     const hub = await hubOf(b.userId);
     const two = await open(b.userId, b.d, home);
     expect((await hub.putRole(home, "second", two.id)).ok).toBe(true);
-    expect(await hub.putRole(home, "third", two.id)).toEqual({
-      ok: false,
-      reason: "holds_role",
-      currentRole: "second",
-    });
+    expect((await hub.putRole(home, "third", two.id)).ok).toBe(true);
     expect(await grants(b.userId)).toEqual([]);
     b.d.close();
     od.close();

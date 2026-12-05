@@ -9,6 +9,7 @@ import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import type { RequestCaller } from "../page-reads/index.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { type CommentViewer, listThread } from "./comments.js";
 import { personName } from "./users.js";
@@ -138,7 +139,7 @@ export async function userDisplayNames(
  */
 export async function placeAskSlot(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   input: PlaceAskInput,
   placer: { userId: string; agent?: string | null },
 ): Promise<{

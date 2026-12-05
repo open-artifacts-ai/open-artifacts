@@ -33,7 +33,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, handoffs text, replaces text, withdrawn text
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -141,6 +141,8 @@ export type StoredPick = {
 
 export type StoredAsk = {
   shape?: "signoff";
+  /** #3798: sign-off only; what a Ready does not do. Set once at post time, never changed. */
+  signoffAction?: string;
   question: string;
   options: AskOption[];
   recommended?: { optionId: string; why: string };
@@ -159,6 +161,8 @@ export type StoredAsk = {
   confirm?: "passkey";
   /** #2381: the user id who decides when the asker named someone else; absent: the asker's own user. Taking the decision back clears it. */
   decider?: string;
+  /** #3801: why the asker named `decider`. Set once when the ask is posted; no later write changes it. */
+  chosenReason?: string;
   handoffs?: {
     from: string;
     to: string;
@@ -199,12 +203,13 @@ export type StoredComment = {
   author: StoredActor;
   createdAt: string;
   editedAt: string | null;
-  recordedAt?: string;
   deleted?: true;
   ask?: StoredAsk;
   mentions?: StoredTarget[];
   /** #2577: agents a direct ask (`ask.to`) was sent to, with their delivery state (comment_targets kind "asked"). Internal bookkeeping: never in `mentions`, never on the wire. */
   asked?: StoredTarget[];
+  /** #3797: the decision notice to the asking agent (comment_targets kind "answer"): `key` names the decision it tells, `at` is when the daemon acked it (only once delivered). Internal: the view shows it only for the current decision. */
+  answerNotice?: { key: string; state: string; at?: string };
   /** #2770: the people this comment @mentions, by user id (comment_targets kind "person"). */
   people?: string[];
   personLabels?: Record<string, string>;
@@ -229,7 +234,6 @@ export type HeldAgent = {
 /** What a new comment carries besides its text (#1535). */
 export type StoredAgent = Extract<StoredParty, { kind: "agent" }>;
 export type NewExtras = {
-  recordDecision?: true;
   reaskSplit?: boolean;
   ask?: Omit<
     StoredAsk,
@@ -301,7 +305,6 @@ type CommentRow = {
   author: string;
   created_at: string;
   edited_at: string | null;
-  recorded_at: string | null;
   deleted_at: string | null;
 };
 
@@ -311,7 +314,6 @@ const toComment = (r: CommentRow): StoredComment => ({
   author: JSON.parse(r.author) as StoredActor,
   createdAt: r.created_at,
   editedAt: r.edited_at,
-  ...(r.recorded_at ? { recordedAt: r.recorded_at } : {}),
   ...(r.deleted_at ? { deleted: true as const } : {}),
 });
 const toThread = (r: ThreadRow, comments: StoredComment[]): StoredThread => ({
@@ -449,7 +451,7 @@ export function listThreads(
     // One statement: a DO binds at most 100 parameters, so ids go as JSON.
     const cs = sql
       .exec<CommentRow>(
-        `select id, thread_id, body, author, created_at, edited_at, recorded_at, deleted_at from (
+        `select id, thread_id, body, author, created_at, edited_at, deleted_at from (
            select c.*, row_number() over (partition by c.thread_id order by c.created_at, c.rowid) as rn
            from comments c
            where c.thread_id in (select value from json_each(?))
@@ -487,9 +489,11 @@ type AskRow = {
   answer: string | null;
   confirm: string | null;
   decider: string | null;
+  chosen_reason: string | null;
   handoffs: string | null;
   replaces: string | null;
   withdrawn: string | null;
+  signoff_action: string | null;
   status: string;
 };
 export function signoffState(ask: StoredAsk): "waiting" | "ready" | "split" {
@@ -564,6 +568,9 @@ const withLegacy = (
 
 const askOf = (r: AskRow): StoredAsk => ({
   ...(r.shape === "signoff" ? { shape: "signoff" } : {}),
+  ...(r.shape === "signoff" && r.signoff_action
+    ? { signoffAction: r.signoff_action }
+    : {}),
   question: r.question,
   options: JSON.parse(r.options) as AskOption[],
   ...(r.recommended
@@ -579,6 +586,7 @@ const askOf = (r: AskRow): StoredAsk => ({
     ? { handoffs: JSON.parse(r.handoffs) as StoredAsk["handoffs"] }
     : {}),
   ...(r.decider ? { decider: r.decider } : {}),
+  ...(r.decider && r.chosen_reason ? { chosenReason: r.chosen_reason } : {}),
   ...(r.replaces ? { replaces: r.replaces } : {}),
   ...(r.withdrawn
     ? {
@@ -603,7 +611,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.handoffs, a.replaces, a.withdrawn, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -638,7 +646,7 @@ function attachExtras(
   for (const r of sql.exec<TargetRow>(
     `select g.comment_id, g.kind, g.key, g.name, g.state, g.owner, g.identity
      from comment_targets g
-     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
+     where g.kind in ('mention', 'asker', 'reply', 'held', 'person', 'askedby', 'away', 'asked', 'answer') and g.thread_id in (select value from json_each(?)) order by g.rowid`,
     ids,
   )) {
     const c = byId.get(r.comment_id);
@@ -653,6 +661,14 @@ function attachExtras(
     }
     if (r.kind === "askedby") {
       if (r.owner) c.askedBy = { commentId: r.key, userId: r.owner };
+      continue;
+    }
+    if (r.kind === "answer") {
+      c.answerNotice = {
+        key: r.key,
+        state: r.state,
+        ...(r.state === "delivered" && r.name ? { at: r.name } : {}),
+      };
       continue;
     }
     if (r.kind === "away") {
@@ -845,11 +861,6 @@ export function insertExtras(
   commentId: string,
   x: NewExtras,
 ): void {
-  if (x.recordDecision)
-    sql.exec(
-      "update comments set recorded_at = created_at where id = ?",
-      commentId,
-    );
   if (x.ask?.replaces) {
     if (x.reaskSplit) {
       // The final signer's Ready and the asker's replacement must serialize.
@@ -867,8 +878,8 @@ export function insertExtras(
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, replaces, shape)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -877,8 +888,10 @@ export function insertExtras(
       JSON.stringify(x.ask.to),
       x.ask.confirm === "passkey" ? "passkey" : null,
       x.ask.decider ?? null,
+      x.ask.decider ? (x.ask.chosenReason ?? null) : null,
       x.ask.replaces ?? null,
       x.ask.shape ?? null,
+      x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
     );
   const put = (kind: "mention" | "asker" | "asked", p: StoredAgent) =>
     sql.exec(
@@ -1553,6 +1566,47 @@ export function refundThreadReplyCount(
   );
 }
 
+/**
+ * #3797: the decision notice to the asking agent, one row per ask comment.
+ * `key` names the decision (its time), so a late ack of an older decision's
+ * notice finds no row. Older rows go (a late older run is ignored): the fact belongs to the current decision.
+ */
+export function recordAnswerNotice(
+  sql: SqlStorage,
+  commentId: string,
+  threadId: string,
+  key: string,
+): boolean {
+  // Keys are ISO times: an older decision's late run never deletes or
+  // replaces a newer decision's row.
+  sql.exec(
+    "delete from comment_targets where comment_id = ? and kind = 'answer' and key < ?",
+    commentId,
+    key,
+  );
+  const newer = sql
+    .exec(
+      "select 1 from comment_targets where comment_id = ? and kind = 'answer' and key > ? limit 1",
+      commentId,
+      key,
+    )
+    .toArray();
+  if (newer.length > 0) return false;
+  // The notice may have been acked before this runs: never undo a settled row.
+  sql.exec(
+    `insert into comment_targets (comment_id, thread_id, kind, key, name, state, owner, identity)
+     values (?, ?, 'answer', ?, ?, ?, null, null)
+     on conflict (comment_id, kind, key) do update set state = excluded.state, name = excluded.name
+     where comment_targets.state = 'queued'`,
+    commentId,
+    threadId,
+    key,
+    "",
+    "queued",
+  );
+  return true;
+}
+
 /** Sets one mention's state. */
 export function setTargetState(
   sql: SqlStorage,
@@ -1599,10 +1653,22 @@ export function setTargetState(
 export function settleTarget(
   sql: SqlStorage,
   commentId: string,
-  kind: "mention" | "asker" | "reply",
+  kind: "mention" | "asker" | "reply" | "answer",
   key: string,
   state: "delivered" | "gone",
 ): boolean {
+  // #3797: the decision notice's row keeps the time of the ack in `name`.
+  if (kind === "answer")
+    return (
+      sql.exec(
+        "update comment_targets set state = ?, name = ? where comment_id = ? and kind = 'answer' and key = ? and (state = 'queued' or (? = 'delivered' and state = 'gone'))",
+        state,
+        state === "delivered" ? new Date().toISOString() : "",
+        commentId,
+        key,
+        state,
+      ).rowsWritten > 0
+    );
   // notifyAgent names a direct ask's ack kind "mention": it settles the ask
   // target of the same key too (a no-op when the comment has none).
   const asked = kind === "mention" ? "asked" : kind;
@@ -1635,7 +1701,7 @@ export function refundAskerIfAllGone(sql: SqlStorage, commentId: string): void {
   if (!c) return;
   const open = sql
     .exec(
-      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked') and state not in ('gone', 'withdrawn') limit 1",
+      "select 1 from comment_targets where comment_id = ? and kind not in ('reply', 'person', 'askedby', 'away', 'asked', 'answer') and state not in ('gone', 'withdrawn') limit 1",
       commentId,
     )
     .toArray();
@@ -1823,7 +1889,7 @@ export function askRow(
 ): { ask: StoredAsk; status: string; author: string; legacy: boolean } | null {
   const r = sql
     .exec<AskRow & { status: string; author: string }>(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.handoffs, a.replaces, a.withdrawn, t.status, c.author
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,
@@ -1864,7 +1930,7 @@ export function getComment(
 ): StoredComment | null {
   const r = sql
     .exec<CommentRow>(
-      `select id, thread_id, body, author, created_at, edited_at, recorded_at, deleted_at from comments
+      `select id, thread_id, body, author, created_at, edited_at, deleted_at from comments
        where id = ? and thread_id = ?`,
       commentId,
       threadId,
@@ -1884,7 +1950,7 @@ export function getThread(sql: SqlStorage, id: string): StoredThread | null {
   if (!row) return null;
   const cs = sql
     .exec<CommentRow>(
-      `select id, thread_id, body, author, created_at, edited_at, recorded_at, deleted_at from comments
+      `select id, thread_id, body, author, created_at, edited_at, deleted_at from comments
        where thread_id = ? order by created_at, rowid limit ${COMMENTS_MAX_REPLIES + 1}`,
       id,
     )

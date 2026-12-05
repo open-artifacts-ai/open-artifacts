@@ -20,6 +20,7 @@ import {
   type AwayRoleAction,
   BUS_ROLE_PROPOSAL_TTL_MS,
   type BusAgent,
+  type BusClearedRole,
   type BusLink,
   type BusLinkProposed,
   type BusMachine,
@@ -260,6 +261,16 @@ export type BusHubRpc = {
   wipe(): Promise<void>;
   /** #1296: the member's role addresses. */
   listRoles(): Promise<BusRole[]>;
+  /** #3933: the roles the migration cleared from session names. */
+  listClearedRoles(): Promise<BusClearedRole[]>;
+  /** #3933: whether the member dismissed the cleared-roles notice. */
+  clearedRolesAcknowledged(): Promise<boolean>;
+  /** #3933: restores one cleared role; null when none or it can't apply. */
+  restoreClearedRole(id: string): Promise<BusRole | null>;
+  /** #3933: dismisses one cleared role; false when unknown. */
+  dismissClearedRole(id: string): Promise<boolean>;
+  /** #3933: sets (or clears) the cleared-roles notice dismissal. */
+  setClearedRolesAcknowledged(acknowledged: boolean): Promise<void>;
   nameReservations(name: string): Promise<BusNameReservation[]>;
   actOnAwayRole(
     action: AwayRoleAction,
@@ -1977,6 +1988,71 @@ export async function deleteBusRole(
   const hub = busHub(env, userId);
   if (!hub) return;
   await roleCall(hub.deleteRole(id));
+}
+
+// ------------------------------------------------------- cleared roles
+
+/** #3933: the roles the migration cleared, plus the member's acknowledge flag. */
+export async function listClearedBusRoles(
+  env: Env,
+  userId: string,
+): Promise<{
+  cleared: BusClearedRole[];
+  acknowledged: boolean;
+  live: boolean;
+}> {
+  const none = { cleared: [], acknowledged: false, live: false };
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return none;
+  const hub = busHub(env, userId);
+  if (!hub) return none;
+  try {
+    const r = await within(
+      Promise.all([hub.listClearedRoles(), hub.clearedRolesAcknowledged()]),
+      BUS_HUB_TIMEOUT_MS,
+    );
+    if (r === null) return none;
+    const [cleared, acknowledged] = r;
+    return { cleared, acknowledged, live: true };
+  } catch (e) {
+    logError("bus_cleared_roles_failed", e);
+    return none;
+  }
+}
+
+/** #3933: restores one cleared role. Null when there is none (or it can't apply). */
+export async function restoreClearedBusRole(
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<BusRole | null> {
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
+  const hub = busHub(env, userId);
+  if (!hub) return null;
+  return roleCall(hub.restoreClearedRole(id));
+}
+
+/** #3933: dismisses one cleared role. Idempotent: unknown is fine. */
+export async function dismissClearedBusRole(
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<void> {
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return;
+  const hub = busHub(env, userId);
+  if (!hub) return;
+  await roleCall(hub.dismissClearedRole(id));
+}
+
+/** #3933: sets (or clears) the member's dismissal of the cleared-roles notice. */
+export async function acknowledgeClearedBusRoles(
+  env: Env,
+  userId: string,
+  acknowledged: boolean,
+): Promise<void> {
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return;
+  const hub = busHub(env, userId);
+  if (!hub) return;
+  await roleCall(hub.setClearedRolesAcknowledged(acknowledged));
 }
 
 // ------------------------------------------------------- project links

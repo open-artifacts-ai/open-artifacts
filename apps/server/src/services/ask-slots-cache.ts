@@ -49,6 +49,11 @@ export function setCachedAskSlots(
 }
 
 /** Drops cached slot responses for `artifactId` (either as showing page or as a home page). */
+/** Drops every cached list (a folder trash touches many pages; the cache lives 5 seconds). */
+export function invalidateAskSlotsCacheAll(): void {
+  slotCache.clear();
+}
+
 export function invalidateAskSlotsCache(artifactId: string): void {
   for (const [k, entry] of slotCache) {
     if (
@@ -71,6 +76,7 @@ export async function assertSlotAvailable(
 ): Promise<void> {
   if (!ASK_SLOT_KEY.test(key))
     throw new ApiError("bad_request", "Slot key must match [a-z0-9-]{1,64}.");
+  // page-read-ok: writer slot write check
   const { results } = await stmt(
     env.DB,
     "select slot_key from artifact_ask_slots where artifact_id = ?",

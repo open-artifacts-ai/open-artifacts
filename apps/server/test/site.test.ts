@@ -3,8 +3,10 @@ import { type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import { publish } from "../src/services/artifacts.js";
+import { upsertSite } from "../src/services/sites.js";
 import { getUser } from "../src/services/users.js";
 import { robotsBody } from "../src/site/app.js";
+import { insertFolder } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 import { callWorker, E } from "./mcp-helpers.js";
 
@@ -232,6 +234,48 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
     expect((await withCookie("DELETE")).status).toBe(204);
   });
 
+  it("refuses a page in a sealed folder, before the public check (#1499)", async () => {
+    const id = await siteArtifact();
+    const folderId = await insertFolder({
+      spaceId: owner.member.id,
+      createdBy: owner.member.id,
+      kind: "sealed",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ?1 where id = ?2")
+      .bind(folderId, id)
+      .run();
+    const bindAs = (actor: Member, artifactId = id) =>
+      upsertSite(env, actor, HOST, { artifactId, mode: "single" }, Date.now());
+    const bind = () => bindAs(owner.member);
+    // Another org admin who cannot read the owner's page.
+    const adminLogin = await login(`site-adm-${tag}@x.com`, "admin");
+    const admin = (await getUser(env, adminLogin.userId)) as Member;
+    // Public: refused for the folder, not served.
+    await expect(bind()).rejects.toMatchObject({ code: "sealed_folder" });
+    // Private: the folder is still the reason, not "must serve a public artifact".
+    await env.DB.prepare(
+      "update artifacts set visibility = 'private' where id = ?1",
+    )
+      .bind(id)
+      .run();
+    await expect(bind()).rejects.toMatchObject({ code: "sealed_folder" });
+    // The admin outside the owner's Memory gets exactly what a missing id gets,
+    // sealed or not, public or private.
+    const missing = await bindAs(admin, newId()).catch((e) => e);
+    expect(missing).toMatchObject({ code: "not_found" });
+    const sealedPrivate = await bindAs(admin).catch((e) => e);
+    expect(sealedPrivate).toMatchObject({ code: "not_found" });
+    expect(sealedPrivate.message).toBe(missing.message);
+    expect(sealedPrivate.status).toBe(missing.status);
+    // Out of the folder, private: a page the admin cannot read is still not_found;
+    // the owner gets the usual refusal.
+    await env.DB.prepare("update artifacts set folder_id = null where id = ?1")
+      .bind(id)
+      .run();
+    await expect(bindAs(admin)).rejects.toMatchObject({ code: "not_found" });
+    await expect(bind()).rejects.toMatchObject({ code: "bad_request" });
+  });
+
   it("a PAT cannot bind or unbind a domain", async () => {
     const id = await siteArtifact();
     const pat = await createPat(env, owner.member.id, "agent");
@@ -255,6 +299,29 @@ describe("a custom-domain site serves one public html artifact (#3313)", () => {
       E({}),
     );
     expect(del.status).toBe(404);
+  });
+
+  it("a bound page that is in a sealed folder stops serving, whatever its visibility says (#1499)", async () => {
+    const id = await siteArtifact();
+    await point(HOST, id);
+    expect((await call("/", {}, HOSTS)).status).toBe(200);
+    // One Memory root per space: reuse the one an earlier test made.
+    const root = await env.DB.prepare(
+      "select id from folders where space_id = ?1 and kind = 'sealed' and parent_id is null and deleted_at is null",
+    )
+      .bind(owner.member.id)
+      .first<{ id: string }>();
+    const folderId =
+      root?.id ??
+      (await insertFolder({
+        spaceId: owner.member.id,
+        createdBy: owner.member.id,
+        kind: "sealed",
+      }));
+    await env.DB.prepare("update artifacts set folder_id = ?1 where id = ?2")
+      .bind(folderId, id)
+      .run();
+    expect((await call("/", {}, HOSTS)).status).toBe(404);
   });
 
   it("never answers app routes on a site host", async () => {
