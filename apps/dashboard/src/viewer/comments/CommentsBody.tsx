@@ -496,22 +496,28 @@ const pageAgentRecipient = (a: PageAgent): NotifyRecipient => ({
 type Dismissed = { at: number; pick?: string };
 
 function shiftDismissed(
-  list: Dismissed[],
   prev: string,
   next: string,
+  nextCaret: number,
+  list: Dismissed[],
 ): Dismissed[] {
   if (list.length === 0 || next === "") return [];
-  const minLen = Math.min(prev.length, next.length);
+  const delta = next.length - prev.length;
+  const maxPre = Math.min(
+    prev.length,
+    next.length,
+    Math.max(0, nextCaret - Math.max(0, delta)),
+  );
   let pre = 0;
-  while (pre < minLen && prev[pre] === next[pre]) pre++;
+  while (pre < maxPre && prev[pre] === next[pre]) pre++;
+  const maxSuf = Math.min(prev.length - pre, next.length - pre);
   let suf = 0;
   while (
-    suf < minLen - pre &&
+    suf < maxSuf &&
     prev[prev.length - 1 - suf] === next[next.length - 1 - suf]
   ) {
     suf++;
   }
-  const delta = next.length - prev.length;
   const sufStart = prev.length - suf;
   const out: Dismissed[] = [];
   for (const d of list) {
@@ -944,7 +950,7 @@ function CommentComposer({
     const at = before.length + name.length + 2;
     setCaret(at);
     setDismissed((cur) => {
-      const shifted = shiftDismissed(cur, text, nextText).filter(
+      const shifted = shiftDismissed(text, nextText, at, cur).filter(
         (d) => d.at !== before.length,
       );
       return closeMenu
@@ -1275,7 +1281,9 @@ function CommentComposer({
             if (waitingSubmit) return;
             const nextText = e.target.value;
             const nextCaret = e.target.selectionStart;
-            setDismissed((cur) => shiftDismissed(cur, text, nextText));
+            setDismissed((cur) =>
+              shiftDismissed(text, nextText, nextCaret, cur),
+            );
             setText(nextText);
             setCaret(nextCaret);
             setShareConfirm(false);
