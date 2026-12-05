@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.350.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.1...v0.350.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** a decided ask stays a card, as the mock ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3839](https://github.com/open-artifacts-ai/open-artifacts/issues/3839)) ([a8d4282](https://github.com/open-artifacts-ai/open-artifacts/commit/a8d4282eb182c8e9f5f407b230627c5245120d5b))
+
 ## [0.350.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.0...v0.350.1) (2026-12-05)
 
 
