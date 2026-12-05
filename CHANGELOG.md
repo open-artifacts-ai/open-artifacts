@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.352.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.0...v0.352.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** preserve caret and single trailing space after @-mention insertion (Closes [#3974](https://github.com/open-artifacts-ai/open-artifacts/issues/3974)) ([#3976](https://github.com/open-artifacts-ai/open-artifacts/issues/3976)) ([a1fce19](https://github.com/open-artifacts-ai/open-artifacts/commit/a1fce197355a192f5d24f2686145d8b8210e4e37))
+
 ## [0.352.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.1...v0.352.0) (2026-12-05)
 
 
