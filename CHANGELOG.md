@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.343.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.0...v0.343.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bus:** prune closed agents and bound sessions frame ([#3938](https://github.com/open-artifacts-ai/open-artifacts/issues/3938)) ([#3940](https://github.com/open-artifacts-ai/open-artifacts/issues/3940)) ([af7ec4c](https://github.com/open-artifacts-ai/open-artifacts/commit/af7ec4c8cd023927923e1caf4642fa9d86d97232))
+* **comments:** remove user-generated Asks; keep asks agent-only ([#3941](https://github.com/open-artifacts-ai/open-artifacts/issues/3941)) ([cec1dae](https://github.com/open-artifacts-ai/open-artifacts/commit/cec1dae68bb23918f2d5817581b84835d306584d))
+
 ## [0.343.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.342.1...v0.343.0) (2026-12-04)
 
 
