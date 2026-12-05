@@ -2560,7 +2560,7 @@ export function AskBlock({
           )}
           {weighing &&
             myPick &&
-            !ask.answer &&
+            (!askCardsV2 || !ask.answer) &&
             !answer.isPending &&
             (askCardsV2 ? (
               <p
