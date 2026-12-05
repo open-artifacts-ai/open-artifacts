@@ -1,4 +1,10 @@
-import { type ArtifactAgent, R, viewerPath } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  type CommentThread,
+  DEFAULT_RUNTIME_FLAGS,
+  R,
+  viewerPath,
+} from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -22,7 +28,9 @@ import {
   it,
   vi,
 } from "vitest";
+import { qk } from "../src/api/queries";
 import {
+  AskBlock,
   actor,
   MentionMenu,
   matchAgents,
@@ -43,6 +51,7 @@ import {
   mount,
   server,
   wait,
+  wrapper,
 } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -1057,7 +1066,21 @@ describe("#2381 deciders on the card", () => {
     ).toBeTruthy();
   });
 
-  it("names the other decider and keeps the weighers on your own ask", async () => {
+  const enableAskCardsV2 = () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "comments.ask_cards_v2": true,
+          },
+        }),
+      ),
+    );
+  };
+
+  it("names the other decider and keeps the weighers on your own ask (flag off default)", async () => {
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
       {
@@ -1067,6 +1090,7 @@ describe("#2381 deciders on the card", () => {
             to: [sam, me],
             decider: sam,
             chosenBy: me,
+            chosenReason: "Sam owns pricing.",
             role: "weigh",
             canTakeBack: true,
             picks: [],
@@ -1074,6 +1098,47 @@ describe("#2381 deciders on the card", () => {
         ),
         id: "t-two",
       },
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    // Default prod (comments.ask_cards_v2: false) preserves pre-v2 rendering.
+    expect(
+      await within(c).findByText("Sam decides; you can weigh in"),
+    ).toBeInTheDocument();
+    expect(within(c).getByText("Sam weighs in")).toBeInTheDocument();
+    expect(c.querySelector("[data-ask-chosen]")).toBeNull();
+    expect(c.querySelector("[data-ask-chosen-reason]")).toBeNull();
+    expect(within(c).queryByText("Sam owns pricing.")).toBeNull();
+    // Pre-v2: "I'll decide this" sits before the options list.
+    const takeBackBtn = within(c).getByRole("button", {
+      name: "I'll decide this",
+    });
+    const twoCard = takeBackBtn.closest("[data-ask]");
+    const optsList = twoCard?.querySelector("ul");
+    expect(optsList).toBeTruthy();
+    expect(
+      takeBackBtn.compareDocumentPosition(optsList as Node) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(c).queryByText("You decide")).toBeNull();
+    expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
+  });
+
+  it("#3801: comments.ask_cards_v2 renders single-row attribution, chosenReason beneath who-decides box, and take-back after options", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [sam, me],
+          decider: sam,
+          chosenBy: me,
+          chosenReason: "Maya said Sam owns pricing.",
+          role: "weigh",
+          canTakeBack: true,
+          picks: [],
+        },
+      ),
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
@@ -1087,8 +1152,84 @@ describe("#2381 deciders on the card", () => {
     );
     expect(within(c).queryByText(/decides/)).toBeNull();
     expect(within(c).getByText("You weigh in")).toBeInTheDocument();
-    expect(within(c).queryByText("You decide")).toBeNull();
-    expect(within(c).queryByText("Pick an option to decide.")).toBeNull();
+    // chosenReason renders once, directly beneath the who-decides box.
+    const reasons = c.querySelectorAll("[data-ask-chosen-reason]");
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]?.textContent).toBe("Maya said Sam owns pricing.");
+    const deciderBox = c.querySelector("[data-ask-decider]");
+    expect(deciderBox?.nextElementSibling).toBe(reasons[0]);
+    // v2: "I'll decide this" sits after the options list.
+    const takeBackBtn = within(c).getByRole("button", {
+      name: "I'll decide this",
+    });
+    const optsList = c.querySelector("[data-ask] ul");
+    expect(optsList).toBeTruthy();
+    expect(
+      (optsList as Node).compareDocumentPosition(takeBackBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("#3801: comments.ask_cards_v2 omits chosenReason cleanly when absent, null, or blank", async () => {
+    const mayaClaude = {
+      kind: "agent" as const,
+      id: "maya-claude",
+      name: "Maya's Claude",
+      me: false,
+    };
+    for (const bad of [undefined, "", "   "] as (string | undefined)[]) {
+      enableAskCardsV2();
+      serveThreads(() => [
+        askThread(
+          {},
+          {
+            to: [sam, me],
+            decider: sam,
+            chosenBy: mayaClaude,
+            ...(bad !== undefined ? { chosenReason: bad } : {}),
+            role: "weigh",
+            picks: [],
+          },
+        ),
+      ]);
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() =>
+        expect(
+          c
+            .querySelector("[data-ask-chosen]")
+            ?.textContent?.replace(/\u00a0/g, " "),
+        ).toMatch(/Maya's Claude asked Sam to decide$/),
+      );
+      expect(c.querySelector("[data-ask-chosen-reason]")).toBeNull();
+      cleanup();
+    }
+    // Defensive runtime check: a null chosenReason (e.g. unvalidated payload) also omits the line.
+    lastClient.setQueryData(qk.me, {
+      ...fixtures.me,
+      flags: { ...DEFAULT_RUNTIME_FLAGS, "comments.ask_cards_v2": true },
+    });
+    const t = askThread(
+      {},
+      {
+        to: [sam, me],
+        decider: sam,
+        chosenBy: mayaClaude,
+        chosenReason: null as unknown as string,
+        role: "weigh",
+        picks: [],
+      },
+    ) as unknown as CommentThread;
+    const { container } = render(
+      <AskBlock artifactId={OWNED} thread={t} c={t.comments[0]} />,
+      { wrapper },
+    );
+    expect(
+      container
+        .querySelector("[data-ask-chosen]")
+        ?.textContent?.replace(/\u00a0/g, " "),
+    ).toMatch(/Maya's Claude asked Sam to decide$/);
+    expect(container.querySelector("[data-ask-chosen-reason]")).toBeNull();
   });
 
   it("passes to an existing editor on a full ask with an optional reason", async () => {
@@ -1261,6 +1402,7 @@ describe("#2381 deciders on the card", () => {
     const cases = all.filter(([who]) => pick.test(who));
     expect(cases.length).toBeGreaterThan(0);
     for (const [who, over, line] of cases) {
+      enableAskCardsV2();
       serveThreads(() => [askThread({}, over)]);
       mount(viewerPath(OWNED));
       const c = await col();

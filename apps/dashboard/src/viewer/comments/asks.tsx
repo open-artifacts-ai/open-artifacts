@@ -36,6 +36,7 @@ import {
   useReaskSplit,
   useTakeBackAsk,
 } from "../../api/comments";
+import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
@@ -1216,6 +1217,7 @@ export function AskBlock({
   const ask = c.ask;
   const plain = useAnswerAsk(artifactId);
   const takeBack = useTakeBackAsk(artifactId);
+  const askCardsV2 = useFlag("comments.ask_cards_v2");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
   // server still marks the ask `confirm: "passkey"`.
   const answer = plain;
@@ -1471,8 +1473,9 @@ export function AskBlock({
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
       : null;
-  // #3801: who named the decider, shown only when someone other than the
-  // asker's own user was chosen (the server sets chosenBy only then).
+  // #3801: who named the decider, shown only behind comments.ask_cards_v2 when
+  // someone other than the asker's own user was chosen (the server sets
+  // chosenBy only then).
   const chosenBy = ask.chosenBy;
   const chosenWho = chosenBy
     ? chosenBy.me
@@ -1483,8 +1486,18 @@ export function AskBlock({
     : "";
   const viewerDecides = !!decider?.me || ask.role === "decide";
   const chosenLine =
-    chosenBy && decider && !risky && (deciderLine0 || viewerDecides)
+    askCardsV2 &&
+    chosenBy &&
+    decider &&
+    !risky &&
+    (deciderLine0 || viewerDecides)
       ? chosenWho
+      : null;
+  // #3801/#3869: why the asker named this decider, shown directly beneath the
+  // who-decides box only when both chosenLine and a non-empty chosenReason exist.
+  const chosenReason =
+    chosenLine && typeof ask.chosenReason === "string"
+      ? ask.chosenReason.trim() || null
       : null;
   // One who-decides line: the chosen line replaces the plain one (the mock).
   const deciderLine = chosenLine ? null : deciderLine0;
@@ -1689,6 +1702,33 @@ export function AskBlock({
                 )}
               </div>
             )}
+          {chosenReason && (
+            <p
+              data-ask-chosen-reason=""
+              className={`m-0 ${TXT} ${MUTED} break-words`}
+            >
+              {chosenReason}
+            </p>
+          )}
+          {!askCardsV2 && ask.canTakeBack && !risky && (
+            <p className={TXT}>
+              <Button
+                size="xs"
+                variant="link"
+                className="h-auto p-0 font-normal text-primary underline"
+                disabled={takeBack.isPending}
+                onClick={() => {
+                  setErr(null);
+                  takeBack.mutate(
+                    { thread: thread.id, comment: c.id },
+                    { onError: setErr },
+                  );
+                }}
+              >
+                I'll decide this
+              </Button>
+            </p>
+          )}
           {bars && !risky && (
             <p data-ask-tally="" className={`${TXT} ${MUTED}`}>
               {views.length} of {people} weighed in. The tally decides nothing.
@@ -2019,7 +2059,7 @@ export function AskBlock({
               )}
             </p>
           )}
-          {ask.canTakeBack && !risky && (
+          {askCardsV2 && ask.canTakeBack && !risky && (
             <p className={`${TXT} mt-2.5 mb-0`}>
               <Button
                 size="xs"

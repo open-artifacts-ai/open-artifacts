@@ -48,6 +48,7 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
+import type { RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import { artifactCan } from "../hosted/core.js";
@@ -173,6 +174,8 @@ export type MockOptions = {
    * visibility/capabilities changes emit `gone`.
    */
   events?: ArtifactEventsMock;
+  /** #3947: runtime flag overrides merged into Me.flags (all default false). */
+  flags?: Partial<RuntimeFlags>;
   /** Hosted M1 mocks (true = defaults). Off by default. */
   hosted?: boolean | HostedMockOptions;
   /**
@@ -450,6 +453,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   me.instance.plan = plan;
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
+  if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();

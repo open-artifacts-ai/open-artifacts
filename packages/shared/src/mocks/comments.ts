@@ -552,6 +552,7 @@ export function createCommentMock({
         to: [other, mine()],
         decider: other,
         chosenBy: myClaude,
+        chosenReason: "Sam owns pricing.",
         role: "weigh",
         canTakeBack: true,
         picks: [],
@@ -618,6 +619,7 @@ export function createCommentMock({
         to: [other, mine()],
         decider: other,
         chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said Sam owns pricing.",
         role: "weigh",
         picks: [],
       });
@@ -628,6 +630,7 @@ export function createCommentMock({
         to: [mine(), other, priya],
         decider: mine(),
         chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said you own pricing.",
         role: "decide",
         picks: [],
       });
@@ -2102,6 +2105,7 @@ export function createCommentMock({
           c.ask.role = "weigh";
           c.ask.canPass = undefined;
           c.ask.chosenBy = undefined;
+          c.ask.chosenReason = undefined;
           emit(String(params.id), open(String(params.id)));
           return HttpResponse.json(c);
         }
@@ -2110,6 +2114,7 @@ export function createCommentMock({
         c.ask.decider = mine();
         c.ask.role = "decide";
         c.ask.chosenBy = undefined;
+        c.ask.chosenReason = undefined;
         c.ask.canTakeBack = undefined;
         emit(String(params.id), open(String(params.id)));
         return HttpResponse.json(c);

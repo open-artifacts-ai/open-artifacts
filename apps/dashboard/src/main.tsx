@@ -20,10 +20,12 @@ async function startMocks() {
   const [
     { setupWorker },
     { createArtifactEvents, createHandlers, fixtures },
+    { parseFlagOverrides },
     { HttpResponse, getResponse, http, ws },
   ] = await Promise.all([
     import("msw/browser"),
     import("@oa/shared/mocks"),
+    import("@oa/shared"),
     import("msw"),
   ]);
   const params = new URLSearchParams(location.search);
@@ -963,6 +965,8 @@ async function startMocks() {
     // ?mock=deciders (#2381): asks in each decider state.
     commentDeciders:
       params.get("mock") === "deciders" || params.get("deciders") === "1",
+    // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
+    flags: parseFlagOverrides(params.get("flags") ?? undefined),
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
     // ?mock=withdrawn (#2511): asks in each withdrawn state.
