@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.351.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.2...v0.351.0) (2026-12-05)
+
+
+### Features
+
+* **server:** add bindings manifest, minimal-env test, validateHostedEnv, and makeTestIdentity ([#3968](https://github.com/open-artifacts-ai/open-artifacts/issues/3968)) ([dcb8c8f](https://github.com/open-artifacts-ai/open-artifacts/commit/dcb8c8fc0daf17a80d77afa3e50b9de4c68a7fc1))
+
 ## [0.350.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.1...v0.350.2) (2026-12-05)
 
 
