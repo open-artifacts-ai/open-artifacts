@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.349.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.1...v0.349.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** faces of the people who picked each option under its bar ([#3800](https://github.com/open-artifacts-ai/open-artifacts/issues/3800)) ([#3834](https://github.com/open-artifacts-ai/open-artifacts/issues/3834)) ([9379d0e](https://github.com/open-artifacts-ai/open-artifacts/commit/9379d0e3508e262388c626fa5778d3d0eaa566bc))
+
 ## [0.349.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.0...v0.349.1) (2026-12-05)
 
 
