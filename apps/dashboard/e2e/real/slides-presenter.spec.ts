@@ -21,7 +21,7 @@ test("editor presents from a second window with private notes and visual next pr
   page,
   member,
   browser,
-}) => {
+}, testInfo) => {
   const uploaded: Record<string, { uploadId: string }> = {};
   let artifactId = "";
   for (const path of deckFiles(root)) {
@@ -67,6 +67,9 @@ test("editor presents from a second window with private notes and visual next pr
       presenterNotes: {
         cover: "Open with the audience question.",
         opportunity: "Pause on the alignment metric.",
+        closing: "Long presenter note for ordinary layout regression. ".repeat(
+          80,
+        ),
       },
     }),
   });
@@ -110,6 +113,84 @@ test("editor presents from a second window with private notes and visual next pr
       path: process.env.OA_SLIDES_PRESENTER_SHOT,
       animations: "disabled",
     });
+
+  async function checkFlow(label: string) {
+    const geometry = await presenter
+      .locator(".oa-presenter")
+      .evaluate((root) => {
+        const box = (selector: string) => {
+          const r = root.querySelector(selector)?.getBoundingClientRect();
+          if (!r) throw new Error(selector);
+          return { top: r.top + scrollY, bottom: r.bottom + scrollY };
+        };
+        return {
+          notes: box(".oa-presenter-notes"),
+          jump: box(".oa-presenter-jump"),
+          controls: box(".oa-presenter-controls"),
+          width: document.documentElement.scrollWidth,
+          scrollHeight: document.documentElement.scrollHeight,
+          viewport: innerHeight,
+          bottom: root.getBoundingClientRect().bottom + scrollY,
+        };
+      });
+    expect(geometry.notes.bottom).toBeLessThanOrEqual(geometry.jump.top);
+    expect(geometry.jump.bottom).toBeLessThanOrEqual(geometry.controls.top);
+    expect(geometry.controls.bottom).toBeLessThanOrEqual(geometry.bottom);
+    expect(geometry.width).toBeLessThanOrEqual(
+      presenter.viewportSize()?.width ?? 0,
+    );
+    if (presenter.viewportSize()?.width === 390)
+      expect(geometry.scrollHeight).toBeGreaterThan(geometry.viewport);
+    const input = presenter.getByLabel("JUMP");
+    await input.scrollIntoViewIfNeeded();
+    expect(
+      await input.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return (
+          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
+          el
+        );
+      }),
+    ).toBe(true);
+    await input.click();
+    await expect(input).toBeFocused();
+    await presenter.locator(".oa-presenter-head").scrollIntoViewIfNeeded();
+    await presenter.screenshot({
+      path: testInfo.outputPath(`${label}.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+  }
+  for (const theme of ["light", "dark"]) {
+    await presenter.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    await presenter.setViewportSize({ width: 390, height: 844 });
+    for (const [slide, notes, id] of [
+      ["1", "short", "cover"],
+      ["3", "empty", "path"],
+      ["4", "long", "closing"],
+    ]) {
+      await presenter.getByLabel("JUMP").fill(slide);
+      await presenter.getByRole("button", { name: "Go", exact: true }).click();
+      await expect(
+        presenter.locator(".oa-presenter-head span").last(),
+      ).toHaveText(`${slide} / 4`);
+      await expect(
+        presenter
+          .frameLocator('iframe[title="Current slide preview"]')
+          .locator(`.os-page:not([hidden]) [data-slide-id="${id}"]`),
+      ).toBeVisible();
+      await checkFlow(`presenter-390-${theme}-${notes}`);
+    }
+  }
+  await presenter.getByLabel("JUMP").fill("1");
+  await presenter.getByRole("button", { name: "Go", exact: true }).click();
+  await expect(presenter.locator(".oa-presenter-head span").last()).toHaveText(
+    "1 / 4",
+  );
+  await presenter.setViewportSize({ width: 1280, height: 720 });
+  await checkFlow("presenter-desktop");
 
   // A refreshed signed URL must not reload either already-playing preview.
   const previewSources = await presenter
@@ -237,5 +318,28 @@ test("editor presents from a second window with private notes and visual next pr
   await expect(
     page.getByRole("button", { name: "Present", exact: true }),
   ).toBeFocused();
+  for (const theme of ["light", "dark"]) {
+    await reopenedPresenter.setViewportSize({ width: 390, height: 844 });
+    await reopenedPresenter.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    const jump = reopenedPresenter.getByLabel("JUMP");
+    await jump.scrollIntoViewIfNeeded();
+    expect(
+      await jump.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return (
+          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) ===
+          el
+        );
+      }),
+    ).toBe(true);
+    await reopenedPresenter.locator(".oa-presenter-head").scrollIntoViewIfNeeded();
+    await reopenedPresenter.screenshot({
+      path: testInfo.outputPath(`presenter-390-${theme}-disconnected.png`),
+      fullPage: true,
+      animations: "disabled",
+    });
+  }
   await reopenedPresenter.close();
 });

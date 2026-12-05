@@ -169,16 +169,24 @@
 @media (max-width: 900px) {
   .oa-presenter {
     padding: 14px;
+    flex: none;
   }
   .oa-presenter-grid {
     grid-template-columns: 1fr;
+    /* Stacked panels must size the page, rather than overflowing a grid
+       compressed into the remaining viewport height over the controls. */
+    flex: none;
+    min-height: auto;
   }
   .oa-presenter-current .oa-presenter-preview {
+    flex: none;
+    aspect-ratio: 16 / 9;
     min-height: 42vw;
   }
   .oa-presenter-side {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    min-height: auto;
   }
   .oa-presenter-jump {
     grid-column: 1 / -1;
