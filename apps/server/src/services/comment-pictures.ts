@@ -32,7 +32,6 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
-import { maintenanceUnit } from "./maintenance-budget.js";
 import { type PictureRead, readPicture } from "./picture-image.js";
 
 const digestHex = async (b: Uint8Array): Promise<string> =>
@@ -663,37 +662,4 @@ export const deleteCommentPictures = (
     ? deleteWhere(env, "thread_id", threadId)
     : deleteWhere(env, "comment_id", commentId);
 
-/** The daily sweep: reservations and uploads no comment used for an hour, and rows stuck under a "hold:" claim that long (and their bytes). */
-export async function sweepPictures(
-  env: Env,
-  now: number,
-  table: PictureTable = "comment_pictures",
-): Promise<number> {
-  const result = await maintenanceUnit(env, 4, (e) =>
-    sweepPicturesUnit(e, now, table),
-  );
-  return result.admitted ? result.value : 0;
-}
-
-async function sweepPicturesUnit(
-  env: Env,
-  now: number,
-  table: PictureTable = "comment_pictures",
-): Promise<number> {
-  const { results } = await stmt(
-    env.DB,
-    `select id, r2_key from ${table}
-      where (${table === "chat_pictures" ? "message_id" : "comment_id"} is null ${table === "comment_pictures" ? "or comment_id like 'hold:%'" : ""}) and created_at < ?1 limit 500`,
-  )
-    .bind(now - COMMENT_PICTURE_PENDING_TTL_MS)
-    .all<{ id: string; r2_key: string }>();
-  if (results.length === 0) return 0;
-  await env.FILES.delete(results.map((r) => r.r2_key));
-  await stmt(
-    env.DB,
-    `delete from ${table} where id in (select value from json_each(?1))`,
-  )
-    .bind(JSON.stringify(results.map((r) => r.id)))
-    .run();
-  return results.length;
-}
+export { sweepPendingPictures as sweepPictures } from "../page-reads/index.js";

@@ -143,3 +143,26 @@ export {
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+
+export {
+  sweepExpiredUploads,
+  sweepPendingPictures,
+} from "./maintenance-storage.js";
+export {
+  reconcileHeld,
+  RECONCILE_PAGES,
+  RECONCILE_PREFIX,
+  RECONCILE_TARGETS,
+} from "./held-recovery.js";
+export {
+  claimMaintenanceDay,
+  DAILY_CLAIM_STALE_MS,
+  DAILY_RAN_KEY,
+  type DailyClaim,
+  drainMaintenance,
+  finalizeMaintenanceDay,
+  type MaintenanceReport,
+  type MaintenanceRequest,
+  runMaintenance,
+  validateMaintenance,
+} from "./maintenance.js";
