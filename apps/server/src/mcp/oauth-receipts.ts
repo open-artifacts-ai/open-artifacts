@@ -2535,6 +2535,13 @@ export async function advanceUngrantedClientRetirement(env: Env) {
       if (
         r.v !== 1 ||
         r.kind !== "ungranted-client" ||
+        Object.keys(r).sort().join(",") !==
+          "authority,clientId,day,generation,kind,owner,phase,v" ||
+        typeof r.clientId !== "string" ||
+        !r.clientId ||
+        r.clientId.length > 256 ||
+        typeof r.day !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(r.day) ||
         !canonicalId(r.owner) ||
         !canonicalId(r.generation) ||
         row.key !== retirementKey(r.owner) ||
