@@ -143,3 +143,15 @@ export {
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+export {
+  CONFIRM_TOKEN_TTL_MS,
+  isWideningShareChange,
+  WIDEN_MAX_FOLDERS,
+  WIDEN_MAX_PAGES,
+} from "./confirm-effect.js";
+export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  deleteFolderShare,
+  listFolderShares,
+  putFolderShare,
+} from "./folder-shares.js";

@@ -783,6 +783,89 @@ export const InheritedSharesSchema = z.object({
 });
 export type InheritedShares = z.infer<typeof InheritedSharesSchema>;
 
+/** PUT R.folderShares(id): share a folder or change a share row's role (#1499). */
+export const FolderShareInputSchema = z.strictObject({
+  email: z.string().email(),
+  /** Absent: Editor. */
+  role: ShareRoleSchema.optional(),
+  /** Required to commit a widening write (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+  /** Optional on narrowing writes to inspect counts before committing. */
+  preview: z.boolean().optional(),
+});
+export type FolderShareInput = z.infer<typeof FolderShareInputSchema>;
+
+/** POST R.moveFolder(id): move a folder within its space (#1499). */
+export const MoveFolderInputSchema = z.strictObject({
+  /** Destination parent folder in the same space, or null for the top of the space. */
+  parentId: z.string().nullable(),
+  /** Required to commit (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+});
+export type MoveFolderInput = z.infer<typeof MoveFolderInputSchema>;
+
+/** POST R.moveArtifactFolder(id): move a page into or out of a folder within its space (#1499). */
+export const MoveArtifactFolderInputSchema = z.strictObject({
+  /** Destination folder in the same space, or null for the top of the space. */
+  folderId: z.string().nullable(),
+  /** Required to commit (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+});
+export type MoveArtifactFolderInput = z.infer<
+  typeof MoveArtifactFolderInputSchema
+>;
+
+export const AccessChangeRoleCountSchema = z.object({
+  role: ShareRoleSchema,
+  people: z.number().int().nonnegative(),
+  pages: z.number().int().nonnegative(),
+  folders: z.number().int().nonnegative(),
+});
+export type AccessChangeRoleCount = z.infer<typeof AccessChangeRoleCountSchema>;
+
+export const AccessChangeRoleShiftSchema = z.object({
+  from: ShareRoleSchema,
+  to: ShareRoleSchema,
+  people: z.number().int().nonnegative(),
+  pages: z.number().int().nonnegative(),
+  folders: z.number().int().nonnegative(),
+});
+export type AccessChangeRoleShift = z.infer<typeof AccessChangeRoleShiftSchema>;
+
+/**
+ * Preview of a widening folder share, role change or move (#1499,
+ * docs/design/share-row.md "Previews and confirmation"). Counts only — never
+ * names or addresses.
+ */
+export const AccessChangePreviewSchema = z.object({
+  preview: z.literal(true),
+  /** Signed token bound to the operation and stored effect; null on an optional narrowing preview. */
+  confirmToken: z.string().nullable(),
+  /** ISO expiry of confirmToken (10 minutes from preview); null when confirmToken is null. */
+  expiresAt: z.string().nullable(),
+  gains: z.array(AccessChangeRoleCountSchema),
+  losses: z.object({
+    people: z.number().int().nonnegative(),
+    pages: z.number().int().nonnegative(),
+    folders: z.number().int().nonnegative(),
+  }),
+  roleChanges: z.array(AccessChangeRoleShiftSchema),
+  trashedOpens: z.object({
+    people: z.number().int().nonnegative(),
+    pages: z.number().int().nonnegative(),
+    folders: z.number().int().nonnegative(),
+  }),
+  publicLinksLost: z.object({
+    lost: z.boolean(),
+    pages: z.number().int().nonnegative(),
+  }),
+  /** True when sharing reactivates a lapsed guest. */
+  guestReactivated: z.boolean().optional(),
+  /** True on an optional narrowing preview when the subtree exceeds the widening bound. */
+  overBound: z.boolean().optional(),
+});
+export type AccessChangePreview = z.infer<typeof AccessChangePreviewSchema>;
+
 /**
  * One way an address can log in here (#2520).
  * - google: Google works now (Gmail, or an address in the login domains);

@@ -13,13 +13,19 @@ import type { ErrorCode } from "../errors.js";
 import type { CapReason, SpaceRole } from "../hosted/core.js";
 import { newId } from "../ids.js";
 import {
+  type AccessChangePreview,
   type AccessLevel,
   type ArtifactSummary,
   type Folder,
   FolderChildrenQuerySchema,
   type FolderDetail,
+  FolderShareInputSchema,
   MakeFolderInputSchema,
+  MoveArtifactFolderInputSchema,
+  MoveFolderInputSchema,
   RenameFolderInputSchema,
+  type Share,
+  type ShareRole,
   stripNameControls,
   TopFoldersQuerySchema,
 } from "../schemas.js";
@@ -81,6 +87,8 @@ export function createFolderMock(d: FolderMockDeps) {
   const folders: Rec[] = [];
   /** Page id -> the folder it sits in. */
   const pageFolder = new Map<string, string>();
+  /** Folder id -> (canonical email -> Share). */
+  const folderShares = new Map<string, Map<string, Share>>();
   const notFound = () => d.err("not_found", "Not found");
   const iso = () => new Date().toISOString();
   const byId = (id: string) => folders.find((f) => f.id === id);
@@ -511,6 +519,176 @@ export function createFolderMock(d: FolderMockDeps) {
             }
         }
         return HttpResponse.json(view(f));
+      }),
+    ),
+    http.get(
+      "*/api/v1/folders/:id/shares",
+      authed(({ params }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const rows = [...(folderShares.get(o.f.id)?.values() ?? [])];
+        return HttpResponse.json(rows);
+      }),
+    ),
+    http.put(
+      "*/api/v1/folders/:id/shares",
+      authed(async ({ params, request }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const b = await d.body(request, FolderShareInputSchema);
+        if (b.error) return b.error;
+        const email = b.data.email.trim().toLowerCase();
+        const role: ShareRole = b.data.role ?? "editor";
+        let map = folderShares.get(o.f.id);
+        if (!map) {
+          map = new Map();
+          folderShares.set(o.f.id, map);
+        }
+        const existing = map.get(email);
+        if (existing && existing.role === role)
+          return HttpResponse.json(existing);
+        const widening = !existing || role !== "viewer";
+        if (widening && !b.data.confirmToken) {
+          const sub = subtree(o.f.id);
+          const pages = sub.reduce((n, x) => n + pagesIn(x.id).length, 0);
+          const preview: AccessChangePreview = {
+            preview: true,
+            confirmToken: `mock-confirm-${newId()}`,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            gains: existing
+              ? []
+              : [{ role, people: 1, pages, folders: sub.length }],
+            losses: { people: 0, pages: 0, folders: 0 },
+            roleChanges: existing
+              ? [
+                  {
+                    from: existing.role,
+                    to: role,
+                    people: 1,
+                    pages,
+                    folders: sub.length,
+                  },
+                ]
+              : [],
+            trashedOpens: { people: 0, pages: 0, folders: 0 },
+            publicLinksLost: { lost: false, pages: 0 },
+          };
+          return HttpResponse.json(preview);
+        }
+        const share: Share = {
+          email,
+          role,
+          createdAt: existing?.createdAt ?? iso(),
+        };
+        map.set(email, share);
+        return HttpResponse.json(share);
+      }),
+    ),
+    http.delete(
+      "*/api/v1/folders/:id/shares/:email",
+      authed(({ params }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const email = decodeURIComponent(String(params.email))
+          .trim()
+          .toLowerCase();
+        const map = folderShares.get(o.f.id);
+        if (!map?.delete(email)) return notFound();
+        return new HttpResponse(null, { status: 204 });
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders/:id/move",
+      authed(async ({ params, request }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const b = await d.body(request, MoveFolderInputSchema);
+        if (b.error) return b.error;
+        const destId = b.data.parentId;
+        let dest: Rec | null = null;
+        if (destId !== null) {
+          const dOpen = open(destId);
+          if (dOpen instanceof Response) return dOpen;
+          dest = dOpen.f;
+          if (dest.spaceId !== o.f.spaceId) return mismatch();
+          if (subtree(o.f.id).some((x) => x.id === dest?.id))
+            return d.err(
+              "folder_cycle",
+              "A folder cannot be moved into itself or one of its subfolders.",
+            );
+          const subMax = Math.max(
+            ...subtree(o.f.id).map((x) => x.depth - o.f.depth),
+          );
+          if (dest.depth + 1 + subMax > DEPTH)
+            return d.err(
+              "folder_too_deep",
+              `Folders can go ${DEPTH} levels deep.`,
+            );
+        }
+        if (o.f.parentId === destId) return HttpResponse.json(view(o.f));
+        if (taken(o.f.spaceId, destId, o.f.name)) return nameTaken();
+        if (!b.data.confirmToken) {
+          const preview: AccessChangePreview = {
+            preview: true,
+            confirmToken: `mock-confirm-${newId()}`,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            gains: [],
+            losses: { people: 0, pages: 0, folders: 0 },
+            roleChanges: [],
+            trashedOpens: { people: 0, pages: 0, folders: 0 },
+            publicLinksLost: { lost: false, pages: 0 },
+          };
+          return HttpResponse.json(preview);
+        }
+        const delta = (dest ? dest.depth + 1 : 1) - o.f.depth;
+        o.f.parentId = destId;
+        o.f.updatedAt = iso();
+        for (const x of subtree(o.f.id)) x.depth += delta;
+        return HttpResponse.json(view(o.f));
+      }),
+    ),
+    http.post(
+      "*/api/v1/artifacts/:id/folder",
+      authed(async ({ params, request }) => {
+        const a = d.artifacts.find(
+          (x) => x.id === String(params.id) && x.deletedAt === null,
+        );
+        if (!a || d.hidden(a.id)) return notFound();
+        const b = await d.body(request, MoveArtifactFolderInputSchema);
+        if (b.error) return b.error;
+        const destId = b.data.folderId;
+        if (destId !== null) {
+          const dOpen = open(destId);
+          if (dOpen instanceof Response) return dOpen;
+          if (a.space?.id && dOpen.f.spaceId !== a.space.id) return mismatch();
+        }
+        const cur = pageFolder.get(a.id) ?? null;
+        if (cur === destId)
+          return HttpResponse.json(rules.decorate(a, request));
+        if (!b.data.confirmToken) {
+          const preview: AccessChangePreview = {
+            preview: true,
+            confirmToken: `mock-confirm-${newId()}`,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            gains: [],
+            losses: { people: 0, pages: 0, folders: 0 },
+            roleChanges: [],
+            trashedOpens: { people: 0, pages: 0, folders: 0 },
+            publicLinksLost: { lost: false, pages: 0 },
+          };
+          return HttpResponse.json(preview);
+        }
+        if (destId === null) pageFolder.delete(a.id);
+        else pageFolder.set(a.id, destId);
+        return HttpResponse.json(rules.decorate(a, request));
       }),
     ),
   ];
