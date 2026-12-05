@@ -52,7 +52,13 @@ export function PersonCard({
     <span className="relative inline-block align-middle">
       {trigger(open, props)}
       {open && (
-        <span role="dialog" data-person-card="" className={CARD} {...float}>
+        <span
+          role="dialog"
+          data-person-card=""
+          aria-label={a.name}
+          className={CARD}
+          {...float}
+        >
           <span className="flex items-center gap-3">
             <AuthorFace a={a} large />
             <span className="min-w-0 flex-1">

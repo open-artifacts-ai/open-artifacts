@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { BellOff, ChevronDown, Share2 } from "lucide-react";
-import { AuthorFace, PartyFace } from "./AuthorFace";
+import { AuthorFace, PartyFace, PresenceDot } from "./AuthorFace";
 
 /** One person or agent the composer will notify, with what the menu shows. */
 export type NotifyRecipient = {
@@ -45,11 +45,27 @@ export function WhoIsNotified({
   recipients: readonly NotifyRecipient[];
   excluded: ReadonlySet<string>;
   onToggle: (key: string) => void;
-  onShare: (r: NotifyRecipient) => void;
+  /** Only owners can share: without it the "Share this page with …" item is hidden. */
+  onShare?: (r: NotifyRecipient) => void;
 }) {
-  const ticked = recipients.filter((r) => !excluded.has(r.key));
-  const face = (r: NotifyRecipient) =>
-    r.kind === "agent" ? <PartyFace p={r.a} /> : <AuthorFace a={r.a} small />;
+  // A "can't see this page" person is never ticked, so its face never appears
+  // in the trigger's stack (#3942).
+  const ticked = recipients.filter((r) => r.canTick && !excluded.has(r.key));
+  const triggerFace = (r: NotifyRecipient) =>
+    r.kind === "agent" ? (
+      <PartyFace p={r.a} robot />
+    ) : (
+      <AuthorFace a={r.a} small />
+    );
+  const menuFace = (r: NotifyRecipient) =>
+    r.kind === "agent" ? (
+      <span className="relative inline-flex shrink-0">
+        <PartyFace p={r.a} medium robot />
+        {r.away !== undefined && <PresenceDot on={!r.away} />}
+      </span>
+    ) : (
+      <AuthorFace a={r.a} medium />
+    );
   const unreadable = recipients.filter((r) => !r.canTick);
   return (
     <DropdownMenu>
@@ -69,21 +85,16 @@ export function WhoIsNotified({
               <span>No one</span>
             </>
           ) : (
-            <span className="flex items-center">
-              {ticked.slice(0, SHOWN).map((r, i) => (
-                <span
-                  key={r.key}
-                  data-notify-face={r.key}
-                  className={i > 0 ? "-ml-0.5" : undefined}
-                  style={{ zIndex: ticked.length - i }}
-                >
-                  {face(r)}
+            <span className="flex items-center gap-0.5">
+              {ticked.slice(0, SHOWN).map((r) => (
+                <span key={r.key} data-notify-face={r.key}>
+                  {triggerFace(r)}
                 </span>
               ))}
               {ticked.length > SHOWN && (
                 <span
                   data-notify-more=""
-                  className="-ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded border border-border bg-muted px-0.5 text-[10.5px] font-semibold text-foreground"
+                  className="inline-flex h-4 min-w-4 items-center justify-center rounded border border-border bg-muted px-0.5 text-[10.5px] font-semibold text-foreground"
                 >
                   +{ticked.length - SHOWN}
                 </span>
@@ -112,19 +123,20 @@ export function WhoIsNotified({
               disabled={!r.canTick}
               onSelect={(e) => e.preventDefault()}
               onCheckedChange={() => onToggle(r.key)}
-              className="h-8 rounded text-[13.5px]"
+              className="h-8 rounded px-2 pl-8 text-[13.5px]"
             >
-              {face(r)}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-semibold">{r.name}</span>
-                <span className="block truncate text-xs text-muted-foreground">
-                  {r.sub}
-                </span>
+              {menuFace(r)}
+              <span className="shrink-0 whitespace-nowrap font-semibold">
+                {r.name}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                {r.sub}
               </span>
             </DropdownMenuCheckboxItem>
           );
         })}
-        {unreadable.length > 0 &&
+        {onShare &&
+          unreadable.length > 0 &&
           unreadable.map((r) => (
             <DropdownMenuItem
               key={`share-${r.key}`}

@@ -1,6 +1,6 @@
 import type { ArtifactAgent } from "@oa/shared";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { mentionSegments } from "./asks";
+import { mentionSpans, unmatchedMentionSpans } from "./asks";
 
 /** Style the mirror copies from the textarea so both wrap the same way. */
 const COPIED = [
@@ -29,11 +29,50 @@ const COPIED = [
   "borderRightWidth",
 ] as const;
 
+/** Split the text into plain runs, matched mention pills, and unmatched `@Name` dashed pills. */
+function mirrorSegments(
+  text: string,
+  agents: readonly (ArtifactAgent & { invited?: boolean; me?: boolean })[],
+): { text: string; key?: string; dashed?: boolean }[] {
+  const spans: {
+    key?: string;
+    dashed?: boolean;
+    start: number;
+    end: number;
+  }[] = [
+    ...mentionSpans(text, agents).map((s) => ({
+      key: s.key,
+      start: s.start,
+      end: s.end,
+    })),
+    ...unmatchedMentionSpans(text, agents).map((s) => ({
+      dashed: true,
+      start: s.start,
+      end: s.end,
+    })),
+  ].sort((a, b) => a.start - b.start);
+  const out: { text: string; key?: string; dashed?: boolean }[] = [];
+  let last = 0;
+  for (const s of spans) {
+    if (s.start < last) continue;
+    if (s.start > last) out.push({ text: text.slice(last, s.start) });
+    out.push({
+      text: text.slice(s.start, s.end),
+      ...(s.key ? { key: s.key } : { dashed: s.dashed }),
+    });
+    last = s.end;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
+
 /**
  * #2317: an aria-hidden layer behind the comment box. It repeats the text with
- * the box's own metrics, transparent, and paints only the pill behind each
- * @name that will notify someone. The textarea stays the source of truth for
- * typing, IME and screen readers; this layer never takes input.
+ * the box's own metrics and paints the same token as the posted mention (the
+ * semibold blue/yellow pill, or a dashed one for an invited or unmatched
+ * `@Name`). The textarea stays the source of truth for typing, IME and screen
+ * readers, its own text made transparent so this layer is what the reader
+ * sees; this layer never takes input.
  */
 export function MentionMirror({
   field,
@@ -98,43 +137,41 @@ export function MentionMirror({
     agents.filter((a) => a.invited).map((a) => a.key),
   );
   const meKeys = new Set(agents.filter((a) => a.me).map((a) => a.key));
-  const segs = mentionSegments(text, agents);
+  const segs = mirrorSegments(text, agents);
   return (
     <div
       ref={box}
       aria-hidden="true"
       data-oa-mirror=""
-      className="pointer-events-none absolute top-0 left-0 z-0 box-border h-full overflow-hidden border-transparent border-solid text-transparent"
+      className="pointer-events-none absolute top-0 left-0 z-0 box-border h-full overflow-hidden border-solid text-foreground"
     >
       <div ref={inner} data-oa-mirror-inner="">
-        {segs.map((s, n) =>
-          s.key ? (
+        {segs.map((s, n) => {
+          if (!s.key && !s.dashed) return s.text;
+          const me = s.key ? meKeys.has(s.key) : false;
+          const invited = s.key ? invitedKeys.has(s.key) : false;
+          const dashed = s.dashed || invited;
+          return (
             <span
               // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional
               key={n}
               data-oa-pill={
-                meKeys.has(s.key)
-                  ? "me"
-                  : invitedKeys.has(s.key)
-                    ? "invited"
-                    : ""
+                me ? "me" : invited ? "invited" : dashed ? "unmatched" : ""
               }
               className={
-                meKeys.has(s.key)
-                  ? "rounded-[4px] bg-[var(--oa-me-soft)] [box-decoration-break:clone]"
-                  : invitedKeys.has(s.key)
-                    ? "rounded-[4px] bg-transparent outline-1 outline-dashed -outline-offset-1 outline-[var(--oa-accent)] [box-decoration-break:clone]"
-                    : "rounded-[4px] bg-[var(--oa-accent-soft)] [box-decoration-break:clone]"
+                me
+                  ? "rounded-[4px] bg-[var(--oa-me-soft)] px-[3px] -mx-[3px] font-semibold text-[var(--oa-me)] [box-decoration-break:clone]"
+                  : dashed
+                    ? "rounded-[4px] bg-transparent px-[3px] -mx-[3px] font-semibold text-[var(--oa-accent-fg)] outline-1 outline-dashed -outline-offset-1 outline-[var(--oa-accent)] [box-decoration-break:clone]"
+                    : "rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] -mx-[3px] font-semibold text-[var(--oa-accent-fg)] [box-decoration-break:clone]"
               }
             >
               {s.text}
             </span>
-          ) : (
-            s.text
-          ),
-        )}
+          );
+        })}
         {/* A trailing newline needs a character to open its line. */}
-        {"​"}
+        {"\u200b"}
       </div>
     </div>
   );

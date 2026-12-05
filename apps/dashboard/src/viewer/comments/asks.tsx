@@ -42,7 +42,7 @@ import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
-import { AuthorFace, AuthorSub, PartyFace } from "./AuthorFace";
+import { AuthorFace, AuthorSub, PartyFace, PresenceDot } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
 import { Markdown, MarkdownInline } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
@@ -2266,16 +2266,8 @@ export function atomicBackspace(
   return s ? { start: s.start, end: s.end } : null;
 }
 
-/**
- * #2306: the `@Name` tokens in the text that name no listed agent. A token is
- * `@` at the start or after whitespace, then capitalised words ("@OA Platform
- * how" is "OA Platform"). Lower-case words, emails, "@ 5pm" and code never
- * count, so the warning stays rare and right.
- */
-export function unmatchedMentions(
-  text: string,
-  agents: readonly ArtifactAgent[],
-): string[] {
+/** The text with code spans and every matched `@name` masked by spaces, keeping positions. */
+function maskedRest(text: string, agents: readonly ArtifactAgent[]): string {
   let rest = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (m) =>
     " ".repeat(m.length),
   );
@@ -2291,12 +2283,42 @@ export function unmatchedMentions(
         rest.slice(at + a.name.length + 1);
     }
   }
+  return rest;
+}
+
+/**
+ * #2306: the `@Name` tokens in the text that name no listed agent. A token is
+ * `@` at the start or after whitespace, then capitalised words ("@OA Platform
+ * how" is "OA Platform"). Lower-case words, emails, "@ 5pm" and code never
+ * count, so the warning stays rare and right.
+ */
+export function unmatchedMentions(
+  text: string,
+  agents: readonly ArtifactAgent[],
+): string[] {
+  const rest = maskedRest(text, agents);
   const out: string[] = [];
   const re = /(^|\s)@([A-Z][\w]*(?:[ \t]+[A-Z][\w]*)*)(?!\.\w|[\w@/])/g;
   for (let m = re.exec(rest); m; m = re.exec(rest)) {
     const name = m[2] ?? "";
     if (!out.some((n) => n.toLowerCase() === name.toLowerCase()))
       out.push(name);
+  }
+  return out;
+}
+
+/** #3942: the spans of unmatched `@Name` tokens, for the composer mirror's dashed pills. */
+export function unmatchedMentionSpans(
+  text: string,
+  agents: readonly ArtifactAgent[],
+): { name: string; start: number; end: number }[] {
+  const rest = maskedRest(text, agents);
+  const out: { name: string; start: number; end: number }[] = [];
+  const re = /(^|\s)@([A-Z][\w]*(?:[ \t]+[A-Z][\w]*)*)(?!\.\w|[\w@/])/g;
+  for (let m = re.exec(rest); m; m = re.exec(rest)) {
+    const start = m.index + (m[1]?.length ?? 0);
+    const name = m[2] ?? "";
+    out.push({ name, start, end: start + name.length + 1 });
   }
   return out;
 }
@@ -2670,12 +2692,12 @@ export function MentionMenu({
     if (a.product || a.appKind) {
       const label = appName({ kind: a.appKind ?? "", product: a.product });
       parts.push(
-        <span key="app" className="inline-flex items-center gap-1">
+        <span key="app" className="whitespace-nowrap">
           <AppMark
             product={a.product}
             kind={a.appKind}
             name={label}
-            className="size-[12px] align-[-2px]"
+            className="me-[3px] size-[12px] align-[-2px]"
           />
           {label}
         </span>,
@@ -2688,16 +2710,18 @@ export function MentionMenu({
       parts.push(<span key="a">away{when ? ` ${when}` : ""}</span>);
     }
     if (parts.length === 0) return isUnknown(a) ? "unknown" : null;
+    // #3942: inline spans, not `inline-flex`, so the row's `truncate` ellipsizes
+    // the whole meta line instead of hard-clipping its last part.
     return (
-      <span className="inline-flex min-w-0 items-center gap-1">
+      <>
         {parts.map((p, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed ordered metadata parts
-          <span key={i} className="inline-flex min-w-0 items-center gap-1">
-            {i > 0 && <span aria-hidden="true">{"\u00b7"}</span>}
+          <span key={i} className="whitespace-nowrap">
+            {i > 0 && <span aria-hidden="true">{" \u00b7 "}</span>}
             {p}
           </span>
         ))}
-      </span>
+      </>
     );
   };
   const row = (
@@ -2734,22 +2758,12 @@ export function MentionMenu({
               me: false,
               ...(isInvited ? { invited: true } : {}),
             }}
-            small
+            medium
           />
         ) : (
           <span className="relative inline-flex shrink-0">
-            <PartyFace p={a} />
-            {!isUnknown(a) && (
-              <span
-                aria-hidden="true"
-                data-presence={isOnline(a) ? "on" : "off"}
-                className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-background ${
-                  isOnline(a)
-                    ? "bg-[var(--oa-success-fg,#157a3a)]"
-                    : "bg-background shadow-[inset_0_0_0_1.5px_var(--oa-border)]"
-                }`}
-              />
-            )}
+            <PartyFace p={a} medium robot />
+            {!isUnknown(a) && <PresenceDot on={isOnline(a)} />}
           </span>
         )}
         <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>

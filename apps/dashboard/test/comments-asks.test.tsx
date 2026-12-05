@@ -2512,7 +2512,7 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     ).toBe("off");
   });
 
-  it("renders the linked holder's animal tile in @ menu options alongside the status dot, and omits it when unlinked/vacant (#3452)", () => {
+  it("renders the linked holder's animal tile in @ menu options alongside the status dot, and the dashed robot when unlinked/vacant (#3452)", () => {
     const started = new Date(2026, 10, 28, 8, 10, 0).toISOString();
     open([
       {
@@ -2556,13 +2556,17 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
     expect(parrot).toBeInTheDocument();
     expect(parrot?.dataset.linked).toBe("true");
     expect(parrot?.dataset.animal).toBe("parrot");
-    expect(parrot?.className).toMatch(/\bsize-4\b/);
+    expect(parrot?.className).toMatch(/\bsize-5\b/);
 
     const vacant = screen.getByRole("option", { name: /OA Vacant/ });
     expect(
       vacant.querySelector("[data-presence]")?.getAttribute("data-presence"),
     ).toBe("off");
-    expect(vacant.querySelector('[data-avatar="agent"]')).toBeNull();
+    // #3942: an unlinked/vacant agent still draws the dashed robot face.
+    const vacantFace = vacant.querySelector<HTMLElement>(
+      '[data-avatar="agent"]',
+    );
+    expect(vacantFace?.dataset.linked).toBe("false");
     expect(vacant.querySelector("[data-animal]")).toBeNull();
 
     const design = screen.getByRole("option", { name: /OA Design/ });
@@ -2923,7 +2927,7 @@ describe("@ picker details", () => {
       name: "Agents on this page",
     });
     const prod = within(menu).getByRole("option", { name: /OA Product/ });
-    expect(prod.querySelector("span[aria-hidden]")?.className).toMatch(
+    expect(prod.querySelector("[data-presence]")?.className).toMatch(
       /bg-\[var\(--oa-success-fg/,
     );
     expect(prod.textContent).not.toMatch(/\bonline\b/i);

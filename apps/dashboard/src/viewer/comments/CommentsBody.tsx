@@ -818,7 +818,9 @@ function CommentComposer({
       const person = picked.find((p) => personAsAgent(p).key === k);
       if (person) {
         const entry = personAsAgent(person);
-        const canTick = person.canRead !== false && !person.invited;
+        // #3942: an invited member who can read the page is ticked and enabled
+        // ("by email, not signed in"); only `canRead === false` is untickable.
+        const canTick = person.canRead !== false;
         out.push({
           key: k,
           name: `@${entry.name}`,
@@ -1105,6 +1107,8 @@ function CommentComposer({
             ...(sharePeople ? { sharePeople } : {}),
             ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
           });
+          // #3942: a fresh comment starts with no one unticked.
+          setMentionExcluded(new Set());
         } catch (e) {
           // Never lose typed text: it goes back in front of anything typed since.
           if (mounted.current) {
@@ -1123,6 +1127,8 @@ function CommentComposer({
         ...(pictureRefs.length ? { pictures: pictureRefs } : {}),
       });
       setText((cur) => (cur === rawAtSubmit ? "" : cur));
+      // #3942: a fresh comment starts with no one unticked.
+      setMentionExcluded(new Set());
       setListFailed(false);
       if (withPictures) pics.take();
       if (!alwaysOpen) setOpen(false);
@@ -1237,7 +1243,7 @@ function CommentComposer({
           maxLength={COMMENT_BODY_MAX}
           rows={1}
           data-oa-field=""
-          className={`${CTXT} ${FIELD} relative z-[1] bg-transparent`}
+          className={`${CTXT} ${FIELD} relative z-[1] bg-transparent${pool.length > 0 ? " text-transparent caret-[var(--oa-text)]" : ""}`}
           onPaste={
             attach
               ? (e) => {
@@ -1517,82 +1523,69 @@ function CommentComposer({
           // Portaled into the sheet's outlet, the row keeps its layout and
           // drops its own surface: the outlet is the surface (#1711).
           const surface = slot ? "" : actions;
-          const row =
-            buttonsRight || personal ? (
-              <div
-                data-oa-actions=""
-                className={`flex flex-col gap-2 ${surface}`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  {attach && !personal && <AttachButton d={pics} />}
-                  {mentionOk && (
-                    <WhoIsNotified
-                      recipients={notifyRecipients}
-                      excluded={notifyExcluded}
-                      onToggle={toggleNotify}
-                      onShare={() => setShareConfirm(true)}
-                    />
-                  )}
-                  {typeof lead === "function"
-                    ? lead({
-                        agentMentioned: mentionedNow.some(
-                          (k) => !isPersonKey(k),
-                        ),
-                        picturesOnly:
-                          text.trim() === "" && attach && pics.items.length > 0,
-                      })
-                    : lead}
-                  {attach && <UploadStatus d={pics} />}
-                  {card && !personal && !(attach && pics.uploading > 0) && (
-                    <SendHint id={hintId} />
-                  )}
-                  <div
-                    className={
-                      personal
-                        ? "personal-actions"
-                        : "ml-auto flex items-center gap-2"
-                    }
-                  >
-                    {extra}
-                    {personal && attach && <AttachButton d={pics} />}
-                    {cancelBtn}
-                    <Button
-                      size="xs"
-                      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-                      disabled={!canSend || busy || waitingSubmit}
-                      onClick={() => void go()}
-                    >
-                      {checking || waitingSubmit ? "Checking names…" : submit}
-                    </Button>
-                  </div>
+          const leadEl =
+            typeof lead === "function"
+              ? lead({
+                  agentMentioned: mentionedNow.some((k) => !isPersonKey(k)),
+                  picturesOnly:
+                    text.trim() === "" && attach && pics.items.length > 0,
+                })
+              : lead;
+          const submitBtn = (
+            <Button
+              size="xs"
+              className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+              disabled={!canSend || busy || waitingSubmit}
+              onClick={() => void go()}
+            >
+              {checking || waitingSubmit ? "Checking names…" : submit}
+            </Button>
+          );
+          const notify = mentionOk && (
+            <WhoIsNotified
+              recipients={notifyRecipients}
+              excluded={notifyExcluded}
+              onToggle={toggleNotify}
+              onShare={api.canShare ? () => setShareConfirm(true) : undefined}
+            />
+          );
+          const row = personal ? (
+            <div
+              data-oa-actions=""
+              className={`flex flex-col gap-2 ${surface}`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                {notify}
+                {leadEl}
+                {attach && <UploadStatus d={pics} />}
+                <div className="personal-actions">
+                  {extra}
+                  {attach && <AttachButton d={pics} />}
+                  {cancelBtn}
+                  {submitBtn}
                 </div>
               </div>
-            ) : (
-              <div
-                data-oa-actions=""
-                className={`flex flex-wrap items-center gap-2 ${surface}`}
-              >
-                {attach && <AttachButton d={pics} />}
-                {mentionOk && (
-                  <WhoIsNotified
-                    recipients={notifyRecipients}
-                    excluded={notifyExcluded}
-                    onToggle={toggleNotify}
-                    onShare={() => setShareConfirm(true)}
-                  />
-                )}
-                {attach && <UploadStatus d={pics} />}
-                <Button
-                  size="xs"
-                  disabled={!canSend || busy || waitingSubmit}
-                  onClick={() => void go()}
-                >
-                  {checking || waitingSubmit ? "Checking names…" : submit}
-                </Button>
-                {extra}
-                {cancelBtn}
-              </div>
-            );
+            </div>
+          ) : (
+            // #3942: one bar — [picture][trigger] on the left, then a spacer,
+            // then Resolve (replies only), Cancel and the primary submit last.
+            <div
+              data-oa-actions=""
+              className={`flex flex-wrap items-center gap-2 ${surface}`}
+            >
+              {attach && <AttachButton d={pics} />}
+              {notify}
+              {leadEl}
+              {attach && <UploadStatus d={pics} />}
+              {card && !(attach && pics.uploading > 0) && (
+                <SendHint id={hintId} />
+              )}
+              <span className="min-w-0 flex-1" />
+              {extra}
+              {cancelBtn}
+              {submitBtn}
+            </div>
+          );
           return slot ? createPortal(row, slot) : row;
         })()}
     </div>
@@ -1697,7 +1690,7 @@ function Who({
                 type="button"
                 data-author-name=""
                 aria-expanded={open}
-                className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left font-[inherit] font-semibold outline-none"
+                className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left font-[inherit] font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]"
                 title={hideTime ? `${a.name}, ${exactDate(at)}` : a.name}
                 {...props}
               >
