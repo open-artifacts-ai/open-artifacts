@@ -1283,6 +1283,81 @@ describe("leaving d1 is refused", () => {
     releaseD1();
     await d1Transition;
   });
+
+  it("late d1 stamp invalidates a dual cache entry that settled while d1 was paused", async () => {
+    let markerReads = 0;
+    let notifyBeforeStamp!: () => void;
+    const beforeStamp = new Promise<void>((r) => {
+      notifyBeforeStamp = r;
+    });
+    let releaseStamp!: () => void;
+    const stampGate = new Promise<void>((r) => {
+      releaseStamp = r;
+    });
+
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => {
+            const prepared = t.prepare(sql);
+            const isMarkerRead = /^select key, value from settings/.test(sql);
+            const isStampWrite = /^insert into settings/.test(sql);
+            if (!isMarkerRead && !isStampWrite) return prepared;
+            return new Proxy(prepared, {
+              get(st, sp) {
+                if (sp === "bind")
+                  return (...args: unknown[]) => {
+                    const bound = st.bind(...args);
+                    return new Proxy(bound, {
+                      get(bt, bp) {
+                        if (isMarkerRead && bp === "all")
+                          return async () => {
+                            markerReads++;
+                            return bt.all();
+                          };
+                        if (isStampWrite && bp === "run")
+                          return async () => {
+                            notifyBeforeStamp();
+                            await stampGate;
+                            return bt.run();
+                          };
+                        const v = Reflect.get(bt, bp);
+                        return typeof v === "function" ? v.bind(bt) : v;
+                      },
+                    });
+                  };
+                const v = Reflect.get(st, sp);
+                return typeof v === "function" ? v.bind(st) : v;
+              },
+            });
+          };
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. Start `d1` and pause it right before it stamps KV_WRITES_OFF.
+    const d1Sync = syncStoreMarkers(inMode("d1", { DB: db }));
+    await beforeStamp;
+    expect(markerReads).toBe(1);
+
+    // 2. Run `dual` while `d1` is paused: no stamp yet, so `dual` succeeds and caches.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(2);
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(2);
+
+    // 3. Release `d1` to stamp KV_WRITES_OFF and finish; its stale gen must invalidate `synced`.
+    releaseStamp();
+    await d1Sync;
+    expect(await offSince()).not.toBeNull();
+
+    // 4. The next `dual` call must re-read markers (not hit stale cache) and refuse.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      /OAUTH_STORE=dual is refused/,
+    );
+    expect(markerReads).toBe(3);
+  });
 });
 
 describe("d1 needs a completed copy only while OAUTH_KV is bound", () => {

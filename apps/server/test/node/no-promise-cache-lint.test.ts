@@ -135,7 +135,7 @@ function typeContainsFlagged(
 interface ExprContext {
   flagged: ReadonlySet<string>;
   asyncFunctions: ReadonlySet<string>;
-  promiseVars?: ReadonlySet<string>;
+  isPromiseVar?: (name: string) => boolean;
 }
 
 function unwrapParens(expr: ts.Expression): ts.Expression {
@@ -162,7 +162,7 @@ function exprContainsFlagged(expr: ts.Expression, ctx: ExprContext): boolean {
     return false;
   }
   if (ts.isIdentifier(expr)) {
-    return ctx.promiseVars?.has(expr.text) ?? false;
+    return ctx.isPromiseVar?.(expr.text) ?? false;
   }
   if (ts.isParenthesizedExpression(expr)) {
     return exprContainsFlagged(expr.expression, ctx);
@@ -247,7 +247,7 @@ function exprContainsFlagged(expr: ts.Expression, ctx: ExprContext): boolean {
       if (ts.isPropertyAssignment(prop)) {
         if (exprContainsFlagged(prop.initializer, ctx)) return true;
       } else if (ts.isShorthandPropertyAssignment(prop)) {
-        if (ctx.promiseVars?.has(prop.name.text)) return true;
+        if (ctx.isPromiseVar?.(prop.name.text)) return true;
       } else if (ts.isSpreadAssignment(prop)) {
         if (exprContainsFlagged(prop.expression, ctx)) return true;
       }
@@ -506,17 +506,45 @@ function scanSource(code: string, file: string): Violation[] {
     kind === ts.SyntaxKind.BarBarEqualsToken ||
     kind === ts.SyntaxKind.AmpersandAmpersandEqualsToken;
 
-  const scanScope = (
-    node: ts.Node,
-    shadowed: ReadonlySet<string>,
-    promiseVars: ReadonlySet<string>,
-  ) => {
-    const localShadowed = new Set(shadowed);
-    const localPromises = new Set(promiseVars);
+  interface LexicalScope {
+    declared: Set<string>;
+    promiseVars: Set<string>;
+    parent: LexicalScope | null;
+  }
+
+  const findOwner = (
+    scope: LexicalScope,
+    name: string,
+  ): LexicalScope | null => {
+    let cur: LexicalScope | null = scope;
+    while (cur) {
+      if (cur.declared.has(name)) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  };
+
+  const isShadowedFromModule = (scope: LexicalScope, name: string): boolean => {
+    const owner = findOwner(scope, name);
+    return owner !== null && owner.parent !== null;
+  };
+
+  const isPromiseVarInScope = (scope: LexicalScope, name: string): boolean => {
+    const owner = findOwner(scope, name);
+    if (owner) return owner.promiseVars.has(name);
+    let cur: LexicalScope | null = scope;
+    while (cur) {
+      if (cur.promiseVars.has(name)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  const scanScope = (node: ts.Node, scope: LexicalScope) => {
     const ctx: ExprContext = {
       flagged,
       asyncFunctions,
-      promiseVars: localPromises,
+      isPromiseVar: (name) => isPromiseVarInScope(scope, name),
     };
 
     const visit = (cur: ts.Node) => {
@@ -527,24 +555,22 @@ function scanSource(code: string, file: string): Violation[] {
           ts.isArrowFunction(cur) ||
           ts.isMethodDeclaration(cur))
       ) {
-        const nextShadowed = new Set(localShadowed);
-        const nextPromises = new Set(localPromises);
+        const fnScope: LexicalScope = {
+          declared: new Set(),
+          promiseVars: new Set(),
+          parent: scope,
+        };
         for (const param of cur.parameters) {
-          const names = new Set<string>();
-          collectBindingNames(param.name, names);
-          for (const n of names) {
-            nextShadowed.add(n);
-            nextPromises.delete(n);
-          }
+          collectBindingNames(param.name, fnScope.declared);
           if (
             ts.isIdentifier(param.name) &&
             param.type &&
             typeContainsFlagged(param.type, flagged)
           ) {
-            nextPromises.add(param.name.text);
+            fnScope.promiseVars.add(param.name.text);
           }
         }
-        if (cur.body) scanScope(cur.body, nextShadowed, nextPromises);
+        if (cur.body) scanScope(cur.body, fnScope);
         return;
       }
 
@@ -557,31 +583,31 @@ function scanSource(code: string, file: string): Violation[] {
           ts.isCatchClause(cur) ||
           ts.isCaseBlock(cur))
       ) {
-        if (ts.isCatchClause(cur) && cur.variableDeclaration) {
-          const nextShadowed = new Set(localShadowed);
-          const nextPromises = new Set(localPromises);
-          const names = new Set<string>();
-          collectBindingNames(cur.variableDeclaration.name, names);
-          for (const n of names) {
-            nextShadowed.add(n);
-            nextPromises.delete(n);
+        const childScope: LexicalScope = {
+          declared: new Set(),
+          promiseVars: new Set(),
+          parent: scope,
+        };
+        if (ts.isCatchClause(cur)) {
+          if (cur.variableDeclaration) {
+            collectBindingNames(
+              cur.variableDeclaration.name,
+              childScope.declared,
+            );
           }
-          scanScope(cur.block, nextShadowed, nextPromises);
+          scanScope(cur.block, childScope);
           return;
         }
-        scanScope(cur, localShadowed, localPromises);
+        scanScope(cur, childScope);
         return;
       }
 
       if (cur !== node && ts.isVariableDeclaration(cur)) {
         const names = new Set<string>();
         collectBindingNames(cur.name, names);
-        // Only shadow when inside a nested scope (not top-level sf).
-        if (node !== sf) {
-          for (const n of names) {
-            localShadowed.add(n);
-            localPromises.delete(n);
-          }
+        for (const n of names) {
+          scope.declared.add(n);
+          scope.promiseVars.delete(n);
         }
         if (ts.isIdentifier(cur.name)) {
           const isPromType =
@@ -590,7 +616,7 @@ function scanSource(code: string, file: string): Violation[] {
             cur.initializer !== undefined &&
             exprContainsFlagged(cur.initializer, ctx);
           if (isPromType || isPromInit) {
-            localPromises.add(cur.name.text);
+            scope.promiseVars.add(cur.name.text);
           }
         }
       }
@@ -601,13 +627,17 @@ function scanSource(code: string, file: string): Violation[] {
         ts.isIdentifier(cur.left)
       ) {
         const target = cur.left.text;
+        const owner = findOwner(scope, target);
         const rhsIsPromise = exprContainsFlagged(cur.right, ctx);
-        if (moduleLets.has(target) && !localShadowed.has(target)) {
+        if (moduleLets.has(target) && !isShadowedFromModule(scope, target)) {
           if (rhsIsPromise) report(cur, target);
         } else if (rhsIsPromise) {
-          localPromises.add(target);
-        } else if (cur.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-          localPromises.delete(target);
+          (owner ?? scope).promiseVars.add(target);
+        } else if (
+          cur.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          (owner === null || owner === scope)
+        ) {
+          (owner ?? scope).promiseVars.delete(target);
         }
       }
 
@@ -618,7 +648,7 @@ function scanSource(code: string, file: string): Violation[] {
       ) {
         const obj = cur.expression.expression.text;
         const method = cur.expression.name.text;
-        if (moduleCollections.has(obj) && !localShadowed.has(obj)) {
+        if (moduleCollections.has(obj) && !isShadowedFromModule(scope, obj)) {
           if (method === "set" && cur.arguments.length >= 2) {
             const valArg = cur.arguments[1];
             if (valArg && exprContainsFlagged(valArg, ctx)) {
@@ -639,7 +669,7 @@ function scanSource(code: string, file: string): Violation[] {
     ts.forEachChild(node, visit);
   };
 
-  scanScope(sf, new Set(), new Set());
+  scanScope(sf, { declared: new Set(), promiseVars: new Set(), parent: null });
   return violations;
 }
 
@@ -816,6 +846,34 @@ describe("no module-level Promise caches in Worker code", () => {
       "method-fetch-and-block-shadow.ts",
     );
     expect(methodFetchAndBlockShadow.map((v) => v.name)).toEqual([
+      "cache.set",
+      "cache.set",
+      "cache.set",
+    ]);
+
+    const blockAssignedOuter = scanSource(
+      `
+      const cache = new Map<string, unknown>();
+      function assignInBlock() {
+        let p: unknown;
+        {
+          p = fetch("/");
+        }
+        cache.set("k", p);
+        let q: unknown;
+        {
+          q ??= fetch("/");
+        }
+        cache.set("k2", q);
+        {
+          const cache = new Map();
+        }
+        cache.set("k3", fetch("/"));
+      }
+      `,
+      "block-assigned-outer.ts",
+    );
+    expect(blockAssignedOuter.map((v) => v.name)).toEqual([
       "cache.set",
       "cache.set",
       "cache.set",

@@ -946,9 +946,18 @@ async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   } else {
     gen = prev.gen;
   }
-  await syncMarkers(env, mode, rollback);
+  try {
+    await syncMarkers(env, mode, rollback);
+  } catch (err) {
+    if (requested.get(env.DB)?.gen !== gen) {
+      synced.delete(env.DB);
+    }
+    throw err;
+  }
   if (requested.get(env.DB)?.gen === gen) {
     synced.set(env.DB, { mode, rollback });
+  } else {
+    synced.delete(env.DB);
   }
 }
 
