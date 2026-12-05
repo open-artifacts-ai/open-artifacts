@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.344.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.2...v0.344.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder lifecycle, sealed folders and revocation ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3883](https://github.com/open-artifacts-ai/open-artifacts/issues/3883)) ([88fba11](https://github.com/open-artifacts-ai/open-artifacts/commit/88fba111b909dcc5f3180004db78a8c5ca318855))
+
 ## [0.343.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.1...v0.343.2) (2026-12-05)
 
 
