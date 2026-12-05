@@ -12,18 +12,21 @@ const STATES = [
     name: "own-agent-chose",
     q: "Monthly or yearly shown first?",
     chose: "Your Claude asked Sam Rivera to decide",
+    reason: "Sam owns pricing.",
     takeBack: true,
   },
   {
     name: "other-agent-chose",
     q: "Monthly or yearly on the annual plan page?",
     chose: "Maya's Claude asked Sam Rivera to decide",
+    reason: "Maya said Sam owns pricing.",
     takeBack: false,
   },
   {
     name: "decider-chosen",
     q: "Monthly or yearly on the pricing table?",
     chose: "Maya's Claude asked you to decide",
+    reason: "Maya said you own pricing.",
     takeBack: false,
     decider: true,
   },
@@ -35,7 +38,7 @@ for (const w of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-      await page.goto(`/a/${ID}?mock=deciders`);
+      await page.goto(`/a/${ID}?mock=deciders&flags=comments.ask_cards_v2`);
       await openAsks(page);
       for (const s of STATES) {
         const card = page
@@ -79,6 +82,16 @@ for (const w of [1280, 720, 390]) {
             ),
           );
         expect(rows.filter((r) => r !== "weighers")).toEqual(["chosen"]);
+        // #3801/#3869: chosenReason sits directly beneath the who-decides box.
+        const reason = card.locator("[data-ask-chosen-reason]");
+        await expect(reason).toHaveText(s.reason);
+        const [boxBottom, reasonTop] = await Promise.all([
+          card
+            .locator("[data-ask-decider]")
+            .evaluate((e) => e.getBoundingClientRect().bottom),
+          reason.evaluate((e) => e.getBoundingClientRect().top),
+        ]);
+        expect(reasonTop).toBeGreaterThanOrEqual(boxBottom);
         // "I'll decide this" is a quiet link AFTER the options, never above.
         const link = card.getByRole("button", { name: "I'll decide this" });
         if (s.takeBack) {

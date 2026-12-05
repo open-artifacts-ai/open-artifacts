@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 const ID = "Cd5fGhJkLm6nPqRs";
 const OUT = process.env.DESIGN_SHOTS_DIR;
 const Q = "Is the waitlist ready to open?";
+const FLAGS = "flags=comments.ask_cards_v2";
 
 // The viewer of a card, read from what it draws: who is asked, who asked, my row's tag.
 const nameOf = (txt: string): string => {
@@ -33,7 +34,7 @@ test("viewer matrix shots", async ({ page }) => {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
       await page
         .getByRole("button", { name: /asks? for you$|comments/i })
         .first()
@@ -58,12 +59,14 @@ test("viewer matrix shots", async ({ page }) => {
       }
     }
   }
-  // Signed out: the page chrome is the visitor's; the server sends the card the reader's data (no `me`, no canSignOff).
+  // Signed out: /me returns 401 so comments.ask_cards_v2 is false (legacy SignoffSummary, no controls).
   for (const width of [1280, 720, 390]) {
     for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&as=signed-out`);
+      await page.goto(
+        `/a/${ID}?mock=deciders&signoff=viewers&as=signed-out&${FLAGS}`,
+      );
       await expect(page.getByText("Log in").first()).toBeVisible();
       await page
         .getByRole("button", { name: /asks? for you$|comments/i })
@@ -71,19 +74,25 @@ test("viewer matrix shots", async ({ page }) => {
         .click();
       const cards = page
         .locator("[data-comment]")
-        .filter({ has: page.locator("[data-signoff-head]") });
+        .filter({ has: page.getByText(Q, { exact: true }) });
       await expect(cards.first()).toBeVisible();
+      await expect(page.locator("[data-signoff-head]")).toHaveCount(0);
+      await expect(page.locator("[data-signoff-row]")).toHaveCount(0);
+      let readers = 0;
       for (let i = 0; i < (await cards.count()); i++) {
         const c = cards.nth(i);
-        const txt = (await c.innerText()).replace(/\n+/g, " | ");
-        const name = nameOf(txt);
-        if (!name.startsWith("reader")) continue;
-        facts.push(`${width}-${theme} signedout-${name}: ${txt}`);
-        if (OUT)
-          await c.screenshot({
-            path: `${OUT}/product-signedout-${name.replace("reader-", "")}-${width}-${theme}.png`,
-          });
+        await expect(c).toContainText(/· \d+ of 3 Ready/);
+        const txt = await c.innerText();
+        if (txt.includes("You ·")) continue;
+        readers++;
+        await expect(
+          c.getByRole("button", { name: "Ready", exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          c.getByRole("button", { name: "Not yet", exact: true }),
+        ).toHaveCount(0);
       }
+      expect(readers).toBeGreaterThanOrEqual(2);
     }
   }
   if (OUT) writeFileSync(`${OUT}/facts.txt`, facts.join("\n"));
@@ -93,7 +102,7 @@ test("viewer matrix shots", async ({ page }) => {
 // What each viewer can do: the people asked get Ready / Not yet; the asker gets the close link; a reader nothing.
 test("viewer actions", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
   await page
     .getByRole("button", { name: /asks? for you$|comments/i })
     .first()

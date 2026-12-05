@@ -1,0 +1,73 @@
+import { z } from "zod";
+
+/**
+ * Runtime rollout flags, owned by Quonfig (#3947). Every flag's compiled
+ * default is `false`: one turns on only when Quonfig (or FLAG_OVERRIDES, or
+ * the legacy FEATURES env) says so.
+ *
+ * Strict separation: billing/entitlements (TIER_FEATURES, PLAN) and security
+ * authz stay authoritative and are never overridden by a runtime flag. These
+ * keys are rollout & visibility switches only.
+ *
+ * `folders.enabled`: the Folders surface (#1499) is on.
+ * `comments.page_chat`: page chat is on for the install (off everywhere by
+ * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
+ * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
+ * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ */
+export const RUNTIME_FLAGS = [
+  "folders.enabled",
+  "comments.page_chat",
+  "comments.ask_cards_v2",
+  "agents.consolidated_view",
+] as const;
+
+export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
+
+/** The full evaluated flag set, one boolean per runtime flag. */
+export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
+
+/** Every runtime flag, compiled to its safe default (all off). */
+export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "folders.enabled": false,
+  "comments.page_chat": false,
+  "comments.ask_cards_v2": false,
+  "agents.consolidated_view": false,
+};
+
+/** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
+export const RuntimeFlagsSchema = z.object({
+  "folders.enabled": z.boolean(),
+  "comments.page_chat": z.boolean(),
+  "comments.ask_cards_v2": z.boolean(),
+  "agents.consolidated_view": z.boolean(),
+});
+
+/** `key` names a runtime flag. */
+export const isRuntimeFlagKey = (key: string): key is RuntimeFlagKey =>
+  (RUNTIME_FLAGS as readonly string[]).includes(key);
+
+/**
+ * Parse a FLAG_OVERRIDES env value: a comma list of `key` or `key=value`.
+ * A bare `key` turns the flag on; a value of `true`/`false`/`1`/`0`/`on`/
+ * `off`/`yes`/`no` (any case) sets it, anything else is read as `false`.
+ * Unknown keys and empty entries are dropped. The only parser: import it from
+ * here. Returns only the overridden keys, so it composes over
+ * DEFAULT_RUNTIME_FLAGS.
+ */
+export function parseFlagOverrides(
+  raw: string | undefined,
+): Partial<RuntimeFlags> {
+  const out: Partial<RuntimeFlags> = {};
+  if (!raw) return out;
+  for (const part of raw.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const eq = item.indexOf("=");
+    const key = (eq === -1 ? item : item.slice(0, eq)).trim();
+    if (!isRuntimeFlagKey(key)) continue;
+    const val = eq === -1 ? "true" : item.slice(eq + 1).trim();
+    out[key] = val === "" ? true : /^(1|true|on|yes)$/i.test(val);
+  }
+  return out;
+}

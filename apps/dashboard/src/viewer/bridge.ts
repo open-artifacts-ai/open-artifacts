@@ -17,9 +17,6 @@ import {
   PROTOCOL_ASK_SLOTS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
-  PROTOCOL_COMMENT_ENTRY,
-  PROTOCOL_ELEMENT_PINS,
-  PROTOCOL_ELEMENT_VERSIONS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -129,14 +126,16 @@ export interface BridgeOptions {
   onCapability?: (cap: keyof Capabilities) => void;
   /** A click in pin mode: x and y are 0..1 of the image or page. */
   onCommentEscape?: () => void;
-  onCommentPinMode?: () => void;
   onCommentSelection?: (has: boolean, bottom: number) => void;
   /** A pointer went down in the frame (outside the runtime's own button). */
   onCommentAway?: () => void;
   /** #2426 B: where the page's `[data-oa-ask]` slots are, in frame-viewport pixels (a frame that said protocol 8 or more). */
   onAskSlots?: (slots: { key: string; rect: AskSlotRect }[]) => void;
   onCommentPin?: (
-    pin: Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+    pin: Exclude<
+      Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+      { kind: "element" }
+    >,
     /** #2019: where the click landed, in frame-viewport pixels. */
     at?: { x: number; y: number },
   ) => void;
@@ -672,9 +671,6 @@ export function createBridge(opts: BridgeOptions) {
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
           opts.onAskSlots?.(m.slots.slice(0, ASK_SLOTS_MAX));
         break;
-      case "comment.pinMode":
-        if (frameProtocol >= PROTOCOL_COMMENT_ENTRY) opts.onCommentPinMode?.();
-        break;
       case "comment.escape":
         opts.onCommentEscape?.();
         break;
@@ -685,7 +681,7 @@ export function createBridge(opts: BridgeOptions) {
         opts.onCommentAway?.();
         break;
       case "comment.pin":
-        if ("kind" in m.pin && frameProtocol < PROTOCOL_ELEMENT_PINS) break;
+        if ("kind" in m.pin) break;
         opts.onCommentPin?.(m.pin, m.at);
         break;
     }
@@ -742,7 +738,6 @@ export function createBridge(opts: BridgeOptions) {
       if (next.id === id) artifact = next;
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
-    supportsElementPins: () => frameProtocol >= PROTOCOL_ELEMENT_PINS,
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
       reply({ oa: 1, type: "comments.mode", mode });
     },
@@ -768,14 +763,7 @@ export function createBridge(opts: BridgeOptions) {
         // over one field it does not know, and every pin would vanish. Leave
         // out what that runtime cannot read; it draws the pins unmarked.
         threads: threads
-          .filter(
-            (t) =>
-              t.anchor.kind !== "element" ||
-              frameProtocol >=
-                (t.earlierVersion
-                  ? PROTOCOL_ELEMENT_VERSIONS
-                  : PROTOCOL_ELEMENT_PINS),
-          )
+          .filter((t) => t.anchor.kind !== "element")
           .map((t) => {
             if (frameProtocol >= PROTOCOL_PIN_BADGE) return t;
             const { badge: _b, ...rest } = t;
@@ -791,7 +779,7 @@ export function createBridge(opts: BridgeOptions) {
             const { changed: _c, ...rest } = t;
             return rest;
           }),
-        ...(ghost && (!ghost.path || frameProtocol >= PROTOCOL_ELEMENT_PINS)
+        ...(ghost && !ghost.path
           ? {
               ghost:
                 frameProtocol >= PROTOCOL_PIN_BADGE

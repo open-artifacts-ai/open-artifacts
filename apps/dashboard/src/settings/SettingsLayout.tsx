@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
 import { ATTENTION, AttentionDot } from "../layout/AttentionDot";
@@ -128,6 +129,9 @@ export function SettingsLayout() {
   ).people;
   const noAgents = useNoAgentsPage();
   const machines = useMachinesAccess();
+  // #3933 PR 2: the consolidated Agents view folds Settings › Agents into the
+  // top-level Agents page, so its Settings tab goes away when the flag is on.
+  const agentsConsolidated = useFlag("agents.consolidated_view");
   const login = useLoginSettings(
     role === "owner" || role === "admin",
   ).isSuccess;
@@ -154,7 +158,7 @@ export function SettingsLayout() {
             (!t.plan || me?.instance.billing || me?.instance.hosted) &&
             (!t.spaces || canAdminSpaces(me)) &&
             (!t.bus || machines === "full" || machines === "revoke") &&
-            (!t.agents || machines === "full") &&
+            (!t.agents || (machines === "full" && !agentsConsolidated)) &&
             (!t.login || login) &&
             (!t.usage || !hasFeature(me, "usage_off")) &&
             (!t.selfHosted || !me?.instance.hosted) &&

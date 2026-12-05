@@ -24,7 +24,10 @@ import {
   planOfMember,
   requireUser,
 } from "../auth/authz.js";
+import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
+import { requireFreshReauth } from "../auth/reauth.js";
+import { clearSessionCookie } from "../auth/session.js";
 import { instanceFeatures, instanceSignIn } from "../auth/sign-in.js";
 import { creatorCount, monthOf } from "../billing/creators.js";
 import { refreshPlan } from "../billing/store.js";
@@ -35,12 +38,14 @@ import {
   readThawNotice,
 } from "../directory/health.js";
 import { emailEnabled, takeAll } from "../email/send.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import { busHub, busOn } from "../services/bus.js";
 import { docsState } from "../services/docs-available.js";
+import { listSignInMethods, removeSignInMethod } from "../services/identity.js";
 import {
   deferItem,
   inboxOf,
@@ -88,6 +93,8 @@ async function toMe(
   const kv = await getSettingsKv(c.env);
   const s = toSettings(kv);
   const appUrl = appOrigin(c.env);
+  // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
+  const flags = await runtimeFlags(c.env, user, execCtx(c));
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {
@@ -110,6 +117,7 @@ async function toMe(
           : instanceUpdate(user.role, kv.get(RELEASE_KEY)),
     },
     ...profile,
+    flags,
   };
   // #2632: for a guest's "ask {owner} to make you a member"; nobody else gets the key.
   if (isGuestRole(user.role)) me.instanceOwner = await instanceOwnerName(c.env);
@@ -279,6 +287,38 @@ export function mountMe(app: AppType): void {
   app.get(R.me, async (c) => {
     const user = requireUser(c);
     return c.json(await toMe(c, user, await getProfile(c.env, user.id)));
+  });
+
+  // #3087 slice 7: the caller's own sign-in methods. Any signed-in user,
+  // guests included; DELETE takes an interactive cookie session (a PAT or
+  // OAuth grant gets 404).
+  app.get(R.meSignInMethods, async (c) => {
+    const user = requireUser(c);
+    return c.json(
+      await listSignInMethods(c.env, authConfig(c.env), user, {
+        method: c.var.authMethod,
+      }),
+    );
+  });
+  app.delete("/api/v1/me/sign-in-methods/:provider", async (c) => {
+    const user = requireUser(c);
+    if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
+    // #3774: changing how you sign in needs a fresh sign-in.
+    requireFreshReauth(c);
+    const out = await removeSignInMethod(
+      c.env,
+      authConfig(c.env),
+      user,
+      {
+        method: c.var.authMethod,
+        epoch: c.var.sessionEpoch,
+        generation: c.var.sessionGeneration ?? null,
+      },
+      c.req.param("provider"),
+      execCtx(c),
+    );
+    if (out.signedOut) c.header("Set-Cookie", clearSessionCookie(c.env));
+    return c.json(out);
   });
 
   // #2512: the "For you" inbox. Signed-in callers only, like /me; the list is

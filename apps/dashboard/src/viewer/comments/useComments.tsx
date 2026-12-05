@@ -45,7 +45,10 @@ export type Lost = {
 };
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type PinPoint = Extract<ArtifactToShell, { type: "comment.pin" }>["pin"];
+export type PinPoint = Exclude<
+  Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+  { kind: "element" }
+>;
 /** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
 export type PanelView = "comments" | "decisions" | "chat";
 /** A piece of state the shell owns, so it outlives a version swap (#3821). */
@@ -57,8 +60,8 @@ let draftSeq = 0;
 export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
 
 export type Draft = { anchor: SelectionAnchor } | { pin: PinPoint } | null;
-/** Images and PDFs use coordinate pins. HTML uses element anchors. */
-export type PinFormat = "image" | "pdf" | "html";
+/** Images and PDFs use coordinate pins. */
+export type PinFormat = "image" | "pdf";
 
 export type CommentsApi = {
   /** Comments are on for this artifact and this viewer isn't an embed. */
@@ -75,7 +78,6 @@ export type CommentsApi = {
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
-  canAsk?: boolean;
   /** #3376 part 2: owner or editor with share rights: may share when @-mentioning a non-reader. */
   canShare: boolean;
   /** A guest or restricted member: the server refuses their writes as read-only. */
@@ -310,15 +312,10 @@ export function useCommentsController({
       older
         ? (all ?? []).filter(
             // A whole-page note isn't tied to a version: it shows on every one.
-            (t) =>
-              t.version === version ||
-              t.anchor.kind === "note" ||
-              (requestedFormat === "html" &&
-                t.anchor.kind === "element" &&
-                t.anchor.version < version),
+            (t) => t.version === version || t.anchor.kind === "note",
           )
         : (all ?? []),
-    [all, older, version, requestedFormat],
+    [all, older, version],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());
@@ -371,12 +368,7 @@ export function useCommentsController({
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
-  const pinFormat =
-    requestedFormat === "html" && !getBridge()?.supportsElementPins?.()
-      ? null
-      : requestedFormat;
-  const formatRef = useRef(pinFormat);
-  formatRef.current = pinFormat;
+  const pinFormat = requestedFormat;
   const pins = wantPin ?? pinFormat === "image";
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
@@ -421,19 +413,17 @@ export function useCommentsController({
     b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
     let pin: Parameters<Bridge["setComments"]>[1];
-    if (draft && "pin" in draft) {
-      const point = draft.pin;
-      if ("kind" in point) {
-        if (pinFormat === "html")
-          pin = { path: point.path, x: point.x, y: point.y };
-      } else if (pinFormat === "image" || pinFormat === "pdf") {
-        pin = {
-          ...point,
-          badge: draftBadge(
-            authed ? (viewerName ?? "") : guestName.trim() || "Guest",
-          ),
-        };
-      }
+    if (
+      draft &&
+      "pin" in draft &&
+      (pinFormat === "image" || pinFormat === "pdf")
+    ) {
+      pin = {
+        ...draft.pin,
+        badge: draftBadge(
+          authed ? (viewerName ?? "") : guestName.trim() || "Guest",
+        ),
+      };
     }
     // #1834: the quote being written about stays highlighted while the
     // composer takes the page's selection away.
@@ -449,7 +439,6 @@ export function useCommentsController({
             ? threadBadge(!authed || readOnly)
             : undefined,
           isAskForMe,
-          pinFormat === "html" ? version : undefined,
         ),
         pin,
         quote,
@@ -464,7 +453,6 @@ export function useCommentsController({
     heldQuote,
     contentHash,
     hello,
-    version,
     getBridge,
     pinFormat,
     authed,
@@ -567,7 +555,6 @@ export function useCommentsController({
       // Page code can send this any time: only a click in pin mode counts, and
       // only for a viewer who can comment.
       if (modeRef.current !== "pin" || !mayRef.current) return;
-      if ("kind" in pin !== (formatRef.current === "html")) return;
       if (!gates.current.pin()) return;
       if (draftRef.current && (dirty.current || typed.current)) {
         // Never swap the draft under typed words: show it, so it can be sent or discarded.
@@ -699,9 +686,6 @@ export function useCommentsController({
       chatOwnerId: artifact.owner.id,
       viewerId,
       canComment: mayComment,
-      // #3376: any signed-in non-guest member who can comment may @-mention
-      // people and their own agents.
-      canAsk: authed && !readOnly && !outsider && artifact.access !== "viewer",
       canMention: authed && !readOnly && !outsider && mayComment,
       canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
       capped: readOnly,

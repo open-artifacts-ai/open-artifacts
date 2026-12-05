@@ -7,7 +7,7 @@ import { openAsks } from "./3801-open";
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
 
-const D = "mock=deciders";
+const D = "mock=deciders&flags=comments.ask_cards_v2";
 const CASES = [
   // [viewer, state, question, query]
   ["asker-chosen", "open", "Monthly or yearly shown first?", D],
@@ -37,13 +37,13 @@ const CASES = [
     "guest-chosen",
     "open",
     "Monthly or yearly on the enterprise page?",
-    "mock=deciders&role=guest",
+    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
   ],
   [
     "guest-chosen",
     "decided",
     "Monthly or yearly on the blog?",
-    "mock=deciders&role=guest",
+    "mock=deciders&role=guest&flags=comments.ask_cards_v2",
   ],
 ] as const;
 
@@ -87,20 +87,24 @@ for (const w of [1280, 720, 390]) {
         };
         await snap(state);
         if (state === "decided") {
-          const show = card.first().locator('button:has-text("Show ▾")');
-          if (await show.count()) {
-            await show.first().click();
-            if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
-              // #3801: the who-asked-whom line stays on a decided card.
-              await expect(
-                card.first().locator("[data-ask-chosen]"),
-              ).toContainText(/asked.*to decide/);
-              await expect(
-                card.first().getByRole("button", { name: "I'll decide this" }),
-              ).toHaveCount(0);
-            }
-            await snap("decided-expanded");
+          const fold = card.first().locator("[data-ask-decided]");
+          if (viewer === "signedout-chosen") {
+            await expect(fold).toBeVisible();
+            await fold.click();
+            await expect(card.first().locator("[data-ask]")).toBeVisible();
+          } else {
+            await expect(fold).toHaveCount(0);
           }
+          if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
+            // #3801: the who-asked-whom line stays on a decided card.
+            await expect(
+              card.first().locator("[data-ask-chosen]"),
+            ).toContainText(/asked.*to decide/);
+            await expect(
+              card.first().getByRole("button", { name: "I'll decide this" }),
+            ).toHaveCount(0);
+          }
+          await snap("decided-expanded");
         }
       }
     });
@@ -137,8 +141,12 @@ test("viewer interactions and a Codex asker", async ({ page }) => {
   }));
   // Asker: take it back.
   const asker = card("Monthly or yearly shown first?");
+  await expect(asker.locator("[data-ask-chosen-reason]")).toHaveText(
+    "Sam owns pricing.",
+  );
   await asker.getByRole("button", { name: "I'll decide this" }).click();
   await expect(asker.locator("[data-ask-chosen]")).toHaveCount(0);
+  await expect(asker.locator("[data-ask-chosen-reason]")).toHaveCount(0);
   rec.askerAfterTakeBack = await asker.evaluate((el) => ({
     who: (el.querySelector("[data-ask-decider]") as HTMLElement | null)
       ?.innerText,

@@ -2,6 +2,7 @@
 // The assertions are the regression test; PNGs are written only when DESIGN_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import { openAsks } from "./3801-open";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 const OUT = process.env.DESIGN_SHOTS_DIR;
@@ -22,8 +23,10 @@ for (const w of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: 1400 });
-      await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await page.goto(
+        `/a/${ID}?mock=deciders&ownwords=1&flags=comments.ask_cards_v2`,
+      );
+      await openAsks(page);
       const card = page
         .locator("[data-comment]")
         .filter({ hasText: "Which plan card is shown first?" });

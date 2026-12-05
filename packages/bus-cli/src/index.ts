@@ -158,7 +158,7 @@ const FLAGS: Record<string, string[]> = {
   namespace: ["yes"],
   upgrade: ["allow-failed", "menubar", "no-menubar"],
   restore: [],
-  start: ["name", "app", "dir", "message"],
+  start: ["name", "role", "app", "dir", "message"],
   menubar: [],
 };
 
@@ -178,6 +178,7 @@ export function parse(argv: string[]): Command {
     options: {
       instance: { type: "string" },
       name: { type: "string" },
+      role: { type: "string" },
       app: { type: "string" },
       dir: { type: "string" },
       message: { type: "string" },
@@ -362,6 +363,7 @@ export function parse(argv: string[]): Command {
 type Values = {
   instance?: string;
   name?: string;
+  role?: string;
   app?: string;
   dir?: string;
   message?: string;
@@ -503,7 +505,14 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "start":
       return {
         cmd,
-        ...(values.name !== undefined ? { name: values.name } : {}),
+        // #3933: --name is the session name. --role is accepted today only
+        // as an alias for it (the session starts under that name); proposing
+        // the role and the browser-confirm handover is a follow-up.
+        ...(values.name !== undefined
+          ? { name: values.name }
+          : values.role !== undefined
+            ? { name: values.role }
+            : {}),
         ...(values.app !== undefined ? { app: values.app } : {}),
         ...(values.dir !== undefined ? { dir: values.dir } : {}),
         ...(values.message !== undefined ? { message: values.message } : {}),

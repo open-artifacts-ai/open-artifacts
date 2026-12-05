@@ -11,6 +11,7 @@ import { type Context, Hono } from "hono";
 import { methodNotAllowed, ROBOTS } from "../app.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { enforceContentPolicy, mw } from "../auth/route-policy.js";
+import { sealedRaw } from "../auth/sealed.js";
 import type { Env } from "../env.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
@@ -181,6 +182,8 @@ type Row = {
   current_version: number;
   visibility: string;
   deleted_at: number | null;
+  /** 1 when the page sits in a sealed folder (memory): never served unsigned. */
+  sealed: number;
   /** The token's bound viewer (P3 T11); null without a uid or a user row. */
   viewer_status: string | null;
   viewer_epoch: number | null;
@@ -196,6 +199,7 @@ type Row = {
 // public links). A synced viewer matches nothing while the directory is in
 // customer_mismatch (P3 T18, as getUser): one directory_state PK probe.
 // Staleness is not checked.
+const SEALED_COL = `${sealedRaw("a")} as sealed`;
 const VIEWER_COLS =
   "u.status as viewer_status, u.session_epoch as viewer_epoch";
 const VIEWER_JOIN = `left join users u on u.id = ?2 and not (
@@ -217,15 +221,16 @@ async function load(
   const cached = lruGet(key);
   if (cached) {
     const row = await env.DB.prepare(
-      `select a.format, a.current_version, a.visibility, a.deleted_at, ${VIEWER_COLS}
+      `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, ${VIEWER_COLS}
        from artifacts a ${VIEWER_JOIN} where a.id = ?1`,
     )
       .bind(id, uid)
       .first<Row>();
     return row ? { row, data: cached } : null;
   }
+  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818); public files use isPubliclyServable
   const row = await env.DB.prepare(
-    `select a.format, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
+    `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
        v.format as vformat, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
@@ -371,6 +376,7 @@ async function serveFile(
   else if (image) headers.set("Content-Disposition", "inline");
   if (image) headers.set("Content-Security-Policy", IMAGE_CSP);
   if (html) {
+    // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
     const { runtimeTag } = await loadOa(c.env);
@@ -383,6 +389,7 @@ async function serveFile(
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 416, headers });
   }
+  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
   const obj = await c.env.FILES.get(e.key, range ? { range } : undefined);
   if (!obj) throw notFound();
   if (range) {
@@ -470,6 +477,7 @@ async function serve(
     !isPubliclyServable({
       visibility: row.visibility,
       deleted: row.deleted_at != null,
+      sealed: row.sealed === 1,
     })
   )
     throw notFound();

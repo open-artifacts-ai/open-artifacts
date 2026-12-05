@@ -122,13 +122,14 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     const space = ns("face-role");
     const roleName = uniq("OAMgr");
 
-    // 1. Linked Claude Code session holding its auto-claimed name-role (like OA Manager L).
+    // 1. Linked Claude Code session with a chosen name, then an explicit role.
+    const sessionName = uniq("Session");
     const s1 = await openSession({
       userId: owner.userId,
       pat: token,
       machineLabel: "Laptop",
       ref: "ref1",
-      name: roleName,
+      name: sessionName,
       namespace: space,
       kind: "claude-code",
       chosen: true,
@@ -136,6 +137,9 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     });
     expect(s1.identityId).toBeTruthy();
     const animal1 = faceOf(s1.identityId as string);
+    const hub = await hubOf(owner.userId);
+    expect((await hub.putRole(space, roleName, s1.agentId)).ok).toBe(true);
+    await waitFor(s1.d, "renamed");
 
     // Publish an artifact as s1 (holding its auto name-role).
     if (!s1.mcp) throw new Error("expected linked mcp for s1");
@@ -362,7 +366,7 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
       pat: token,
       machineLabel: "Laptop",
       ref: "refLinked",
-      name: roleName,
+      name: uniq("LinkedHolder"),
       namespace: space,
       kind: "claude-code",
       chosen: true,
@@ -370,6 +374,11 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
     });
     if (!linkedHolder.mcp)
       throw new Error("expected linked mcp for linkedHolder");
+    const hub = await hubOf(owner.userId);
+    expect((await hub.putRole(space, roleName, linkedHolder.agentId)).ok).toBe(
+      true,
+    );
+    await waitFor(linkedHolder.d, "renamed");
     const pub = await tool(linkedHolder.mcp, "publish_artifact", {
       title: "Role transitions",
       format: "html",

@@ -3,12 +3,13 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
+const FLAGS = "flags=comments.ask_cards_v2";
 
 test("Ready, Waiting, Not yet: the card names everyone still needed", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   // The card where Maya and I are Ready and the third signer has not answered.
   const card0 = page
@@ -60,7 +61,7 @@ test("the asker closes and asks one person on a split with an unanswered signer"
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+  await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   const card = page
     .locator("[data-comment]")
@@ -89,7 +90,7 @@ for (const width of [1280, 720, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers`);
+      await page.goto(`/a/${ID}?mock=deciders&signoff=viewers&${FLAGS}`);
       await page
         .getByRole("button", { name: /asks? for you$|comments/i })
         .first()

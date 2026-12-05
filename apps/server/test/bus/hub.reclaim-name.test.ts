@@ -222,7 +222,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     const ref = uniq("new");
     expect(await reg(s.d, ref, s.name, s.n)).toBe(`${s.name}-2`);
     expect(await awayRows(s.name)).toEqual([s.oldRef]);
-    expect(await asksOf(ref)).toEqual([s.name]);
+    expect(await asksOf(ref)).toEqual([]);
     shut(s);
   });
 
@@ -235,7 +235,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     const r = await rename(s.d, ref, s.name);
     expect(r.bus_name).toBe(`${s.name}-2`);
     expect(await awayRows(s.name)).toEqual([s.oldRef]);
-    expect(await asksOf(ref)).toEqual([s.name]);
+    expect(await asksOf(ref)).toEqual([]);
     shut(s);
   });
 
@@ -245,7 +245,8 @@ describe("a restarted session takes back its own name (#1742)", () => {
     const ref = uniq("new");
     await reg(s.d, ref, s.name, s.n);
     const r = await send(s.snd, "snd", s.name, "after");
-    expect(r).toMatchObject({ state: "refused", reason: "unknown_agent" });
+    // The name is a session name now, not a role: mail queues for the away holder.
+    expect(r).toMatchObject({ state: "pending" });
     await fence(s.d);
     expect(delivers(s.d)).toEqual([]);
     expect(await pendingOf(ref)).toEqual([]);
@@ -328,7 +329,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     const away = uniq("Away");
     await rename(s.d, ref, away);
     expect((await rename(s.d, ref, s.name)).bus_name).toBe(`${s.name}-2`);
-    expect(await asksOf(ref)).toEqual([s.name]);
+    expect(await asksOf(ref)).toEqual([]);
     expect(await pendingOf(ref)).toEqual([]);
     expect(await pendingOf(s.oldRef)).toEqual([a.msg_id]);
     expect(await awayRows(s.name)).toEqual([s.oldRef]);
@@ -365,7 +366,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     expect(delivers(o)).toEqual([]);
     expect(await pendingOf(s.oldRef)).toEqual([q.msg_id]);
     expect(await awayRows(s.name)).toEqual([s.oldRef]);
-    expect(await asksOf(ref)).toEqual([s.name]);
+    expect(await asksOf(ref)).toEqual([]);
     o.close();
     shut(s);
   });
@@ -558,7 +559,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
       ]);
     for (const [i, name] of names.entries()) {
       expect(await awayRows(name)).toEqual([oldRefs[i]]);
-      expect(await asksOf(refs[i] as string)).toEqual([name]);
+      expect(await asksOf(refs[i] as string)).toEqual([]);
     }
     d2.close();
     snd.close();
@@ -677,7 +678,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     await close(s.d, oldRef);
     const ref = uniq("new");
     expect(await reg(s.d, ref, name, s.n, { kind: "codex" })).toBe(`${name}-2`);
-    expect(await asksOf(ref)).toEqual([name]);
+    expect(await asksOf(ref)).toEqual([]);
     shut(s);
   });
 
@@ -745,7 +746,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     await close(s.d, old);
     const sp = uniq("sp");
     expect(await reg(s.d, sp, `${name} `, s.n)).toBe(`${name}-2`);
-    expect(await asksOf(sp)).toEqual([name]);
+    expect(await asksOf(sp)).toEqual([]);
     const name2 = uniq("Two Words");
     const old2 = uniq("old3");
     await reg(s.d, old2, name2, s.n);
@@ -753,7 +754,7 @@ describe("a restarted session takes back its own name (#1742)", () => {
     const dbl = name2.replace(" ", "  ");
     const dref = uniq("dbl");
     expect(await reg(s.d, dref, dbl, s.n)).toBe(`${name2}-2`);
-    expect(await asksOf(dref)).toEqual([name2]);
+    expect(await asksOf(dref)).toEqual([]);
     shut(s);
   });
 
@@ -822,7 +823,7 @@ describe("held mail stays with its session (#3208)", () => {
     await close(d, oldRef);
     const newRef = uniq("codex-2");
     expect(await reg(d, newRef, name, n, { kind: "codex" })).toBe(`${name}-2`);
-    expect(await asksOf(newRef)).toEqual([name]);
+    expect(await asksOf(newRef)).toEqual([]);
     await fence(d);
     expect(
       delivers(d).some((x) => x.to_ref === newRef && x.msg_id === m.msg_id),
