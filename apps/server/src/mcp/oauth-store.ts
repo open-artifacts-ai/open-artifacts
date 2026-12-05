@@ -923,22 +923,39 @@ let synced = new WeakMap<
   { mode: OAuthStoreMode; rollback: boolean }
 >();
 
+/** Latest mode/rollback transition per database, guarding out-of-order completions. */
+let requested = new WeakMap<
+  D1Database,
+  { mode: OAuthStoreMode; rollback: boolean; gen: number }
+>();
+
 /**
  * syncMarkers once per isolate, mode and override; a refusal or an error is
  * retried by the next call.
  */
 async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   const rollback = rollbackOn(env);
-  const c = synced.get(env.DB);
-  if (c && c.mode === mode && c.rollback === rollback) return;
-  if (c) synced.delete(env.DB);
+  const hit = synced.get(env.DB);
+  if (hit && hit.mode === mode && hit.rollback === rollback) return;
+  const prev = requested.get(env.DB);
+  let gen: number;
+  if (!prev || prev.mode !== mode || prev.rollback !== rollback) {
+    synced.delete(env.DB);
+    gen = (prev?.gen ?? 0) + 1;
+    requested.set(env.DB, { mode, rollback, gen });
+  } else {
+    gen = prev.gen;
+  }
   await syncMarkers(env, mode, rollback);
-  synced.set(env.DB, { mode, rollback });
+  if (requested.get(env.DB)?.gen === gen) {
+    synced.set(env.DB, { mode, rollback });
+  }
 }
 
 /** Tests: forget which markers this isolate checked. */
 export function resetOAuthStoreMarkers(): void {
   synced = new WeakMap();
+  requested = new WeakMap();
 }
 
 /**

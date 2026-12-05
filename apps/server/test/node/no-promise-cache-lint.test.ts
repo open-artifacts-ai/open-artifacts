@@ -90,12 +90,7 @@ function isCryptoSubtleCall(callee: ts.Expression): boolean {
 
 function isFetchCall(callee: ts.Expression): boolean {
   if (ts.isIdentifier(callee) && callee.text === "fetch") return true;
-  if (
-    ts.isPropertyAccessExpression(callee) &&
-    ts.isIdentifier(callee.expression) &&
-    callee.expression.text === "globalThis" &&
-    callee.name.text === "fetch"
-  ) {
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === "fetch") {
     return true;
   }
   return false;
@@ -553,6 +548,31 @@ function scanSource(code: string, file: string): Violation[] {
         return;
       }
 
+      if (
+        cur !== node &&
+        (ts.isBlock(cur) ||
+          ts.isForStatement(cur) ||
+          ts.isForInStatement(cur) ||
+          ts.isForOfStatement(cur) ||
+          ts.isCatchClause(cur) ||
+          ts.isCaseBlock(cur))
+      ) {
+        if (ts.isCatchClause(cur) && cur.variableDeclaration) {
+          const nextShadowed = new Set(localShadowed);
+          const nextPromises = new Set(localPromises);
+          const names = new Set<string>();
+          collectBindingNames(cur.variableDeclaration.name, names);
+          for (const n of names) {
+            nextShadowed.add(n);
+            nextPromises.delete(n);
+          }
+          scanScope(cur.block, nextShadowed, nextPromises);
+          return;
+        }
+        scanScope(cur, localShadowed, localPromises);
+        return;
+      }
+
       if (cur !== node && ts.isVariableDeclaration(cur)) {
         const names = new Set<string>();
         collectBindingNames(cur.name, names);
@@ -773,6 +793,32 @@ describe("no module-level Promise caches in Worker code", () => {
       "weak.set",
       "bag.add",
       "slot",
+    ]);
+
+    const methodFetchAndBlockShadow = scanSource(
+      `
+      const cache = new Map<string, unknown>();
+      function writeFetcher(
+        env: { ASSETS: { fetch(r: Request): Promise<Response> } },
+        stub: { fetch(r: Request): Promise<Response> },
+        key: string,
+        req: Request,
+      ) {
+        cache.set(key, env.ASSETS.fetch(req));
+        cache.set(key, stub.fetch(req));
+        {
+          const cache = new Map<string, Promise<Response>>();
+          cache.set(key, fetch(req));
+        }
+        cache.set(key, fetch(req));
+      }
+      `,
+      "method-fetch-and-block-shadow.ts",
+    );
+    expect(methodFetchAndBlockShadow.map((v) => v.name)).toEqual([
+      "cache.set",
+      "cache.set",
+      "cache.set",
     ]);
   });
 
