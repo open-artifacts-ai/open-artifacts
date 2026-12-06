@@ -1,0 +1,211 @@
+import {
+  MAX_FILE_BYTES,
+  MAX_FOLDER_FILES,
+  MAX_PUBLISH_BYTES,
+} from "./constants.ts";
+import { contentTypeForPath } from "./file-capture.ts";
+
+export interface LocalFolderFile {
+  path: string;
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+export interface ValidatedFolderBundle {
+  entry: string;
+  format: "html" | "markdown" | "code";
+  files: LocalFolderFile[];
+  totalBytes: number;
+}
+
+const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db", ".git"]);
+
+/**
+ * Validates and normalizes a relative file path inside a local folder upload.
+ * Strictly rejects:
+ * - Empty paths or paths with null bytes / control characters
+ * - Absolute paths (leading `/` or `\` or Windows drive letters like `C:`)
+ * - Path traversal segments (`.` or `..`)
+ * - Backslashes (normalized/rejected if traversal)
+ * - Paths exceeding 512 characters
+ */
+export function validateRelativePath(raw: string): string {
+  if (!raw || typeof raw !== "string") {
+    throw new Error("File path must be a non-empty string.");
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control chars in paths
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    throw new Error(`Invalid control character in path: ${raw}`);
+  }
+  if (raw.startsWith("/") || raw.startsWith("\\")) {
+    throw new Error(`Absolute paths are not allowed: ${raw}`);
+  }
+  if (/^[a-zA-Z]:/.test(raw)) {
+    throw new Error(`Drive-prefixed paths are not allowed: ${raw}`);
+  }
+
+  const normalized = raw.replaceAll("\\", "/");
+  const segments = normalized.split("/");
+
+  for (const seg of segments) {
+    if (seg === "" || seg === "." || seg === "..") {
+      throw new Error(`Path traversal or empty segment not allowed: ${raw}`);
+    }
+  }
+
+  const joined = segments.join("/");
+  if (joined.length > 512) {
+    throw new Error(`Path exceeds 512 characters: ${joined.slice(0, 64)}...`);
+  }
+
+  return joined;
+}
+
+/**
+ * Validates a collection of local folder files:
+ * - Validates every path (no traversal, no case-insensitive collisions)
+ * - Enforces file-count cap (`MAX_FOLDER_FILES`)
+ * - Enforces per-file size cap (`MAX_FILE_BYTES`, 25 MB)
+ * - Enforces total publish size cap (`MAX_PUBLISH_BYTES`, 100 MB)
+ * - Selects `index.html` as entry when present (multi-file HTML artifact)
+ */
+export function validateFolderFiles(
+  rawFiles: LocalFolderFile[],
+  limits: {
+    maxFiles?: number;
+    maxFileBytes?: number;
+    maxTotalBytes?: number;
+  } = {},
+): ValidatedFolderBundle {
+  const maxFiles = limits.maxFiles ?? MAX_FOLDER_FILES;
+  const maxFileBytes = limits.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotalBytes = limits.maxTotalBytes ?? MAX_PUBLISH_BYTES;
+
+  if (rawFiles.length === 0) {
+    throw new Error("Selected folder contains no publishable files.");
+  }
+  if (rawFiles.length > maxFiles) {
+    throw new Error(
+      `Folder contains ${rawFiles.length} files, exceeding the ${maxFiles}-file limit.`,
+    );
+  }
+
+  const seenLower = new Set<string>();
+  const validated: LocalFolderFile[] = [];
+  let totalBytes = 0;
+
+  for (const file of rawFiles) {
+    const safePath = validateRelativePath(file.path);
+    const lower = safePath.toLowerCase();
+    if (seenLower.has(lower)) {
+      throw new Error(`Duplicate or case-colliding file path: ${safePath}`);
+    }
+    seenLower.add(lower);
+
+    if (file.bytes.byteLength > maxFileBytes) {
+      const mb = (maxFileBytes / (1024 * 1024)).toFixed(0);
+      throw new Error(
+        `File "${safePath}" exceeds the ${mb} MB per-file limit (${file.bytes.byteLength} bytes).`,
+      );
+    }
+    totalBytes += file.bytes.byteLength;
+    if (totalBytes > maxTotalBytes) {
+      const mb = (maxTotalBytes / (1024 * 1024)).toFixed(0);
+      throw new Error(`Folder total size exceeds the ${mb} MB publish limit.`);
+    }
+
+    validated.push({
+      path: safePath,
+      bytes: file.bytes,
+      contentType: file.contentType || contentTypeForPath(safePath),
+    });
+  }
+
+  const hasIndexHtml = validated.some((f) => f.path === "index.html");
+  if (!hasIndexHtml) {
+    throw new Error(
+      'Local folder must contain an "index.html" at its root to publish as a multi-file HTML artifact.',
+    );
+  }
+
+  return {
+    entry: "index.html",
+    format: "html",
+    files: validated,
+    totalBytes,
+  };
+}
+
+export interface FileHandleLike {
+  readonly kind: "file";
+  readonly name: string;
+  getFile(): Promise<File>;
+}
+
+export interface DirectoryHandleLike {
+  readonly kind: "directory";
+  readonly name: string;
+  entries(): AsyncIterableIterator<
+    [string, FileHandleLike | DirectoryHandleLike]
+  >;
+}
+
+/**
+ * Recursively collects files from a `FileSystemDirectoryHandle` returned by
+ * `window.showDirectoryPicker()`, enforcing file-count and size caps as it walks.
+ */
+export async function readDirectoryHandle(
+  rootHandle: DirectoryHandleLike,
+  limits: {
+    maxFiles?: number;
+    maxFileBytes?: number;
+    maxTotalBytes?: number;
+  } = {},
+): Promise<ValidatedFolderBundle> {
+  const maxFiles = limits.maxFiles ?? MAX_FOLDER_FILES;
+  const maxFileBytes = limits.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotalBytes = limits.maxTotalBytes ?? MAX_PUBLISH_BYTES;
+
+  const collected: LocalFolderFile[] = [];
+  let runningBytes = 0;
+
+  async function walk(dir: DirectoryHandleLike, prefix: string): Promise<void> {
+    for await (const [name, handle] of dir.entries()) {
+      if (IGNORED_NAMES.has(name)) continue;
+      const relPath = prefix ? `${prefix}/${name}` : name;
+      // Validate path segments immediately before reading file bytes
+      validateRelativePath(relPath);
+
+      if (handle.kind === "directory") {
+        await walk(handle, relPath);
+      } else {
+        if (collected.length >= maxFiles) {
+          throw new Error(`Folder exceeds the ${maxFiles}-file limit.`);
+        }
+        const file = await handle.getFile();
+        if (file.size > maxFileBytes) {
+          const mb = (maxFileBytes / (1024 * 1024)).toFixed(0);
+          throw new Error(
+            `File "${relPath}" exceeds the ${mb} MB per-file limit.`,
+          );
+        }
+        runningBytes += file.size;
+        if (runningBytes > maxTotalBytes) {
+          const mb = (maxTotalBytes / (1024 * 1024)).toFixed(0);
+          throw new Error(
+            `Folder total size exceeds the ${mb} MB publish limit.`,
+          );
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        collected.push({
+          path: relPath,
+          bytes,
+          contentType: file.type || contentTypeForPath(relPath),
+        });
+      }
+    }
+  }
+
+  await walk(rootHandle, "");
+  return validateFolderFiles(collected, limits);
+}

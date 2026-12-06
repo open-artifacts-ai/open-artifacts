@@ -1,0 +1,93 @@
+import { OaApiClient } from "./lib/api-client.ts";
+import { readDirectoryHandle } from "./lib/folder-upload.ts";
+import { getActiveInstance, getLastFolderId } from "./lib/storage.ts";
+
+function el<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing element #${id}`);
+  return node as T;
+}
+
+const pickBtn = el<HTMLButtonElement>("pick-folder-btn");
+const titleInput = el<HTMLInputElement>("artifact-title");
+const statusEl = el<HTMLDivElement>("status");
+const instanceEl = el<HTMLDivElement>("instance-info");
+
+function setStatus(
+  message: string,
+  kind: "info" | "error" | "success" = "info",
+): void {
+  statusEl.textContent = message;
+  statusEl.dataset.kind = kind;
+  statusEl.hidden = !message;
+}
+
+async function init(): Promise<void> {
+  const instance = await getActiveInstance();
+  if (!instance) {
+    instanceEl.textContent =
+      "No instance configured. Open Extension Options first.";
+    pickBtn.disabled = true;
+    return;
+  }
+  if (!instance.auth?.accessToken) {
+    instanceEl.textContent = `Instance: ${instance.label} (${instance.url}) — Not signed in.`;
+    pickBtn.disabled = true;
+    return;
+  }
+  instanceEl.textContent = `Publishing privately to ${instance.label} (${instance.url})`;
+}
+
+pickBtn.addEventListener("click", () => {
+  void (async () => {
+    try {
+      if (typeof window.showDirectoryPicker !== "function") {
+        throw new Error("Your browser does not support showDirectoryPicker().");
+      }
+      const instance = await getActiveInstance();
+      if (!instance?.auth?.accessToken) {
+        throw new Error("Sign in to an Open Artifacts instance first.");
+      }
+
+      const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+      pickBtn.disabled = true;
+      setStatus("Validating folder contents…", "info");
+
+      const bundle = await readDirectoryHandle(dirHandle);
+      const title =
+        titleInput.value.trim() || dirHandle.name || "Local Folder Artifact";
+      const folderId = await getLastFolderId(instance.url);
+
+      setStatus(
+        `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)…`,
+        "info",
+      );
+
+      const client = new OaApiClient({
+        instanceUrl: instance.url,
+        accessToken: instance.auth.accessToken,
+      });
+      const result = await client.publishFiles({
+        title,
+        format: bundle.format,
+        entry: bundle.entry,
+        files: bundle.files,
+        folderId,
+        message: `Published local folder "${dirHandle.name}"`,
+      });
+
+      setStatus(`Published privately! Opening ${result.url}…`, "success");
+      await chrome.tabs.create({ url: result.url, active: true });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setStatus("Folder selection cancelled.", "info");
+      } else {
+        setStatus(err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      pickBtn.disabled = false;
+    }
+  })();
+});
+
+void init();
