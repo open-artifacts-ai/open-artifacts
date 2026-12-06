@@ -21,6 +21,11 @@ import { isEmbed } from "../../embed";
 import type { createBridge } from "../bridge";
 import { asksForMe } from "./asks";
 import { type Decision, decisionsOf } from "./decisionsModel";
+import {
+  clearCommentDraft,
+  loadCommentDraft,
+  saveCommentDraft,
+} from "./draftStorage";
 import { type LiveReplies, useLiveReplies } from "./liveReplies";
 import { lostKey, putLost } from "./lostPosts";
 import {
@@ -73,6 +78,8 @@ export type CommentsApi = {
   chatOwnerId?: string;
   /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
   viewerId?: string | null;
+  /** The signed-in viewer's display name (null when signed out). */
+  viewerName?: string | null;
   /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
   chatCanWrite?: boolean;
   canComment: boolean;
@@ -498,10 +505,14 @@ export function useCommentsController({
   const dirty = useRef(false);
   // Typed text outlives the composer's unmount (the list closing): closing keeps such a draft.
   const typed = useRef(false);
-  const draftText = useRef("");
-  const setDraftText = useCallback((t: string) => {
-    draftText.current = t;
-  }, []);
+  const draftText = useRef(loadCommentDraft(id, "__new__"));
+  const setDraftText = useCallback(
+    (t: string) => {
+      draftText.current = t;
+      saveCommentDraft(id, "__new__", t);
+    },
+    [id],
+  );
   const mayRef = useRef(mayComment);
   mayRef.current = mayComment;
   const draftRef = useRef<Draft>(null);
@@ -542,11 +553,12 @@ export function useCommentsController({
       dirty.current = false;
       typed.current = false;
       draftText.current = "";
+      clearCommentDraft(id, "__new__");
       setView("comments");
       setDraft({ anchor });
       surface.current();
     },
-    [setView],
+    [id, setView],
   );
   const besideRef = useRef(besideOk);
   besideRef.current = besideOk;
@@ -564,6 +576,7 @@ export function useCommentsController({
       dirty.current = false;
       typed.current = false;
       draftText.current = "";
+      clearCommentDraft(id, "__new__");
       setView("comments");
       setDraft({ pin });
       setPinAt(at ?? null);
@@ -573,7 +586,7 @@ export function useCommentsController({
       // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
       if (!(at && besideRef.current)) surface.current();
     },
-    [setView],
+    [id, setView],
   );
   const selectedRef = useRef(false);
   selectedRef.current = selected;
@@ -583,6 +596,7 @@ export function useCommentsController({
       if (had && !typed.current && !dirty.current) {
         typed.current = false;
         draftText.current = "";
+        clearCommentDraft(id, "__new__");
         setDraft(null);
       }
       // A typed draft keeps its anchor highlight (the shell paints it); only the live selection goes.
@@ -591,7 +605,7 @@ export function useCommentsController({
         setSelected(false);
       }
     },
-    [getBridge],
+    [getBridge, id],
   );
   const onAway = useCallback(() => {
     if (gates.current.away()) {
@@ -661,11 +675,14 @@ export function useCommentsController({
   }, []);
   // #3048: a click on a mark, an amber chip or a pin opens the comments at that
   // thread: part A of #2426 used to float an ask card beside the mark instead.
+  // #3999: bump `revealed` so clicking an inline highlight or marker always
+  // scrolls smoothly to the exact thread, even if it was already active.
   const onOpen = useCallback(
     (tid: string) => {
       if (!gates.current.open() || !ids.current.has(tid)) return;
       setView("comments");
       setActive(tid);
+      setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
       surface.current();
     },
     [setView],
@@ -685,6 +702,7 @@ export function useCommentsController({
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
       chatOwnerId: artifact.owner.id,
       viewerId,
+      viewerName,
       canComment: mayComment,
       canMention: authed && !readOnly && !outsider && mayComment,
       canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
@@ -722,6 +740,7 @@ export function useCommentsController({
         dirty.current = false;
         typed.current = false;
         draftText.current = "";
+        clearCommentDraft(id, "__new__");
         if (posted && draft && "anchor" in draft) setHeldQuote(draft.anchor);
         setDraft(null);
         setDraftSeed(null);
@@ -780,6 +799,7 @@ export function useCommentsController({
       enabled,
       chatEnabled,
       viewerId,
+      viewerName,
       artifact.owner,
       mayComment,
       readOnly,

@@ -7,12 +7,16 @@ import { describe, expect, it, vi } from "vitest";
 const SRC = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 const ORIGIN = "https://app.example.com";
 
-function worker(windows: { url: string }[] = []) {
+function worker(
+  windows: { url: string; visibilityState?: string; focused?: boolean }[] = [],
+) {
   const on: Record<string, (e: unknown) => void> = {};
   const shown: { title: string; options: Record<string, unknown> }[] = [];
   const opened: string[] = [];
   const posted: unknown[] = [];
   const wins = windows.map((w) => ({
+    visibilityState: "visible",
+    focused: false,
     ...w,
     focus: vi.fn(async () => {}),
     postMessage: (m: unknown) => posted.push(m),
@@ -115,5 +119,67 @@ describe("sw.js", () => {
     const w = worker();
     await w.run("notificationclick", click("https://evil.example/"));
     expect(w.opened).toEqual(["/"]);
+  });
+
+  it("#3999: suppresses push notification when the user is viewing the same artifact in a visible, focused tab", async () => {
+    const w = worker([
+      {
+        url: `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/v/2`,
+        visibilityState: "visible",
+        focused: true,
+      },
+    ]);
+    await w.run(
+      "push",
+      push({
+        v: 1,
+        title: "OA Product replied",
+        body: "Updated v3",
+        href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+        tag: "comment:c1",
+      }),
+    );
+    expect(w.shown).toHaveLength(0);
+    expect(w.posted).toEqual([
+      {
+        oa: "push-suppressed",
+        artifactId: "Cd5fGhJkLm6nPqRs",
+        href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+      },
+    ]);
+  });
+
+  it("#3999: still shows push when the tab is unfocused, hidden, or viewing a different artifact", async () => {
+    const cases = [
+      {
+        url: `${ORIGIN}/a/Cd5fGhJkLm6nPqRs`,
+        visibilityState: "visible",
+        focused: false,
+      },
+      {
+        url: `${ORIGIN}/a/Cd5fGhJkLm6nPqRs`,
+        visibilityState: "hidden",
+        focused: true,
+      },
+      {
+        url: `${ORIGIN}/a/OTHER_ARTIFACT`,
+        visibilityState: "visible",
+        focused: true,
+      },
+    ];
+    for (const win of cases) {
+      const w = worker([win]);
+      await w.run(
+        "push",
+        push({
+          v: 1,
+          title: "OA Product replied",
+          body: "Updated v3",
+          href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+          tag: "comment:c1",
+        }),
+      );
+      expect(w.shown).toHaveLength(1);
+    }
   });
 });

@@ -23,6 +23,14 @@ function samePath(href) {
   }
 }
 
+/** Extract the artifact id from a same-origin viewer path (`/a/<id>...`). */
+function artifactIdFromPath(href) {
+  const path = samePath(href);
+  if (!path) return null;
+  const m = /^\/a\/([^/?#]+)/.exec(path);
+  return m ? m[1] : null;
+}
+
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
@@ -36,15 +44,49 @@ self.addEventListener("push", (event) => {
   const ok = p && p.v === 1 && typeof p.title === "string";
   // A push must show something; an unreadable one shows the lock-screen line.
   const title = ok ? p.title : "An agent is waiting for your answer";
+  const href = (ok && samePath(p.href)) || "/";
   const options = {
     body: ok && typeof p.body === "string" ? p.body : "",
     tag: ok && typeof p.tag === "string" ? p.tag : "oa-inbox",
     renotify: true,
     icon: "/apple-touch-icon.png",
-    data: { href: (ok && samePath(p.href)) || "/" },
+    data: { href },
     // No actions: a notification is information, never a yes.
   };
-  event.waitUntil(self.registration.showNotification(title, options));
+  const targetArtifact = ok ? artifactIdFromPath(href) : null;
+  event.waitUntil(
+    (async () => {
+      // #3999: suppress duplicate push pings when the user is already viewing
+      // this artifact in a visible, focused tab.
+      if (targetArtifact) {
+        const wins = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        });
+        const viewing = wins.find((w) => {
+          if (w.visibilityState !== "visible" || !w.focused) return false;
+          try {
+            const u = new URL(w.url);
+            return (
+              u.origin === self.location.origin &&
+              artifactIdFromPath(u.pathname) === targetArtifact
+            );
+          } catch {
+            return false;
+          }
+        });
+        if (viewing) {
+          viewing.postMessage({
+            oa: "push-suppressed",
+            artifactId: targetArtifact,
+            href,
+          });
+          return;
+        }
+      }
+      await self.registration.showNotification(title, options);
+    })(),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {
