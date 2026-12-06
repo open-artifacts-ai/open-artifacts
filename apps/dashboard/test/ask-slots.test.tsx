@@ -877,4 +877,133 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       "Was: Yes, Friday",
     );
   });
+
+  it("hides interactive answer buttons for read-only / guest viewers even when addressed", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": true };
+        me.auth = {
+          method: "code",
+          readOnly: true,
+          cap: "restricted",
+          expiresAt: null,
+        };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([
+      slot("ro-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+      }),
+    ]);
+
+    mount(viewerPath(OWNED));
+    await report(["ro-slot"]);
+    const el = await waitFor(() => {
+      const c = card("ro-slot");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    expect(
+      within(el).queryByRole("button", { name: /Yes, Friday/ }),
+    ).toBeNull();
+    expect(within(el).queryByRole("button", { name: /Not yet/ })).toBeNull();
+    expect(el.querySelector("[data-ask-slot-readonly]")?.textContent).toContain(
+      "Read-only",
+    );
+  });
+
+  it("shows 'Closed.' for a closed unanswered action/passkey ask instead of 'review and answer in context'", async () => {
+    enablePhase2();
+    serve([
+      slot("closed-risky", {
+        home: { artifactId: HOME, title: "Deploy plan" },
+        ask: ask({
+          closed: true,
+          confirm: "passkey",
+          options: [
+            { id: "deploy", label: "Deploy to prod", action: "deploy" },
+            { id: "wait", label: "Wait" },
+          ],
+        }),
+      }),
+    ]);
+
+    mount(viewerPath(OWNED));
+    await report(["closed-risky"]);
+    const el = await waitFor(() => {
+      const c = card("closed-risky");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    expect(el.querySelector("[data-ask-slot-risky]")).toBeNull();
+    expect(el.querySelector("[data-ask-slot-readonly]")?.textContent).toBe(
+      "Closed.",
+    );
+  });
+
+  it("clears stale error alert once the slot updates to answered after refetch", async () => {
+    enablePhase2();
+    let decided = false;
+    const currentSlot = () =>
+      slot("err-clear", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask(
+          decided
+            ? {
+                answer: {
+                  optionId: "yes",
+                  by: { kind: "user", id: "me", name: "Me", me: true },
+                  at: "2026-11-05T11:00:00Z",
+                  typed: true,
+                  yes: true,
+                },
+              }
+            : {},
+        ),
+      });
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([currentSlot()]),
+      ),
+      http.post(`*${R.commentAnswer(HOME, "t-err-clear", "c-err-clear")}`, () =>
+        HttpResponse.json(
+          { error: { code: "forbidden", message: "Nope" } },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["err-clear"]);
+    const el = await waitFor(() => {
+      const c = card("err-clear");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    fireEvent.click(within(el).getByRole("button", { name: /Yes, Friday/ }));
+    await waitFor(() =>
+      expect(el.querySelector("[data-ask-slot-error]")).not.toBeNull(),
+    );
+
+    // Slot updates to answered via live event refetch: stale error clears.
+    decided = true;
+    await waitFor(() => expect(events.connections(OWNED)).toBeGreaterThan(0));
+    act(() => {
+      events.emitComments(OWNED, 0);
+    });
+    await waitFor(() =>
+      expect(card("err-clear")?.textContent).toContain(
+        "✓ Decided: Yes, Friday",
+      ),
+    );
+    expect(
+      card("err-clear")?.querySelector("[data-ask-slot-error]"),
+    ).toBeNull();
+  });
 });

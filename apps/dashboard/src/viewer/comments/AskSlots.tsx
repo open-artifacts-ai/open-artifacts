@@ -109,6 +109,13 @@ function AskSlotCard({
   const who = slot.ask.to.some((a) => a.me) || slot.ask.role !== undefined;
   const from = `${thread.author} asks${askedWho(slot.ask.to, who)}`;
 
+  // Clear stale error alert once the slot updates to answered or closed after refetch.
+  useEffect(() => {
+    if (decided !== null || slot.ask.closed) {
+      setErr(null);
+    }
+  }, [decided, slot.ask.closed]);
+
   const pickOption = (optionId: string) => {
     setErr(null);
     setPendingOpt(optionId);
@@ -237,10 +244,21 @@ function AskSlotCard({
     ? (slot.ask.options.find((o) => o.id === slot.ask.answer?.was?.optionId)
         ?.label ?? slot.ask.answer.was.optionId)
     : null;
+  const viewerReadOnly =
+    api.guest || api.outsider || api.capped || (here && !api.canComment);
   const canPickStandard =
-    !isSignoff && !risky && !slot.ask.closed && decided === null && who;
+    !viewerReadOnly &&
+    !isSignoff &&
+    !risky &&
+    !slot.ask.closed &&
+    decided === null &&
+    who;
   const canPickSignoff =
-    isSignoff && !risky && !slot.ask.closed && !!slot.ask.canSignOff;
+    !viewerReadOnly &&
+    isSignoff &&
+    !risky &&
+    !slot.ask.closed &&
+    !!slot.ask.canSignOff;
   const contextHref = `${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`;
 
   return (
@@ -301,6 +319,10 @@ function AskSlotCard({
               </span>
             )}
           </div>
+        ) : slot.ask.closed ? (
+          <p data-ask-slot-readonly="" className={`m-0 ${TXT} ${MUTED}`}>
+            Closed.
+          </p>
         ) : risky ? (
           <p data-ask-slot-risky="" className={`m-0 ${TXT} ${MUTED}`}>
             {slot.ask.confirm === "passkey"
@@ -370,8 +392,8 @@ function AskSlotCard({
           </div>
         ) : (
           <p data-ask-slot-readonly="" className={`m-0 ${TXT} ${MUTED}`}>
-            {slot.ask.closed
-              ? "Closed."
+            {viewerReadOnly
+              ? "Read-only — you cannot answer this ask."
               : "Read-only — only addressees can answer."}
           </p>
         )}
