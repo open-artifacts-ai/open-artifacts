@@ -4,6 +4,7 @@ import {
   DesignCommitSchema,
   DesignSnapshotSchema,
   designPath,
+  R,
 } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -22,6 +23,76 @@ const off = {
   FLAG_OVERRIDES: undefined,
   FEATURES: undefined,
 } as Env;
+
+it.each(["sample", "blank"] as const)(
+  "flag-off restore cannot bypass rollout through a %s source",
+  async (template) => {
+    const owner = await login(`design-restore-flag-${req()}@x.com`);
+    const credential = await createPat(env, owner.userId, "Restore rollout");
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      credential.token,
+      {
+        method: "POST",
+        body: { requestId: req(), title: "Restore rollout", template },
+      },
+      on,
+    );
+    expect(created.status).toBe(201);
+    const { id } = DesignCommitSchema.parse(await created.json());
+    const snapshot = DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), credential.token, {}, on)).json(),
+    );
+    expect(Boolean(snapshot.native)).toBe(template === "blank");
+    const before = await env.DB.prepare(
+      "select current_version from artifacts where id=?",
+    )
+      .bind(id)
+      .first("current_version");
+    const refused = await api(
+      app,
+      R.restoreVersion(id, 1),
+      credential.token,
+      { method: "POST" },
+      off,
+    );
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toMatchObject({
+      error: { message: "Design is not enabled on this instance." },
+    });
+    expect(
+      await env.DB.prepare("select current_version from artifacts where id=?")
+        .bind(id)
+        .first("current_version"),
+    ).toBe(before);
+    expect(
+      await env.DB.prepare(
+        "select count(*) n from versions where artifact_id=?",
+      )
+        .bind(id)
+        .first("n"),
+    ).toBe(1);
+    const restored = await api(
+      app,
+      R.restoreVersion(id, 1),
+      credential.token,
+      { method: "POST" },
+      on,
+    );
+    expect(restored.status).toBe(201);
+    expect((await restored.json()) as { version: number }).toMatchObject({
+      version: 2,
+    });
+    expect(
+      await env.DB.prepare(
+        "select count(*) n from versions where artifact_id=?",
+      )
+        .bind(id)
+        .first("n"),
+    ).toBe(2);
+  },
+);
 
 it("defaults closed for all four REST routes, before malformed payload parsing", async () => {
   const owner = await login(`design-off-${req()}@x.com`);

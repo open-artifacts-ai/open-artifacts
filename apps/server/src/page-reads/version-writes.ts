@@ -1078,6 +1078,12 @@ export async function restoreVersion(
   const user = who.user;
   const restoreProof = await authorizePage(env, who, id, "restore");
   const { artifact } = restoreProof;
+  if (artifact.nativeDesign === 1) {
+    const { requireDesignEnabled } = await import(
+      "../services/design-enabled.js"
+    );
+    await requireDesignEnabled(env, who, ctx);
+  }
   // #2140: a doc restores through its room (unsaved edits saved, one live
   // edit, "Restored v{v}"), never as a whole-content rewrite.
   if (artifact.doc === 1) {
