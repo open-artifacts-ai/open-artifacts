@@ -1451,6 +1451,37 @@ describe("#2381 deciders on the card", () => {
     }
   });
 
+  it.each([200, 503])(
+    "keeps the pass link hidden when the roster has no eligible editor (HTTP %i)",
+    async (status) => {
+      const t = askThread(
+        {},
+        { to: [me], decider: me, role: "decide", canPass: true },
+      );
+      serveThreads(() => [t]);
+      server.use(
+        http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+          HttpResponse.json({ items: [] }, { status }),
+        ),
+      );
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() =>
+        expect(
+          lastClient
+            .getQueryCache()
+            .findAll({ queryKey: ["pass-candidates"] })
+            .some(
+              (q) => q.state.status === (status === 200 ? "success" : "error"),
+            ),
+        ).toBe(true),
+      );
+      expect(
+        within(c).queryByRole("button", { name: "Not mine to decide" }),
+      ).toBeNull();
+    },
+  );
+
   it("passes to an existing editor on a full ask with an optional reason", async () => {
     const t = askThread(
       {},
@@ -1482,11 +1513,16 @@ describe("#2381 deciders on the card", () => {
       await within(c).findByRole("button", { name: "Not mine to decide" }),
     );
     expect(within(c).getByText(/This ask has ten people/)).toBeInTheDocument();
-    await within(c).findByRole("option", { name: "Sam" });
-    expect(within(c).queryByRole("option", { name: "Maya" })).toBeNull();
-    fireEvent.change(within(c).getByLabelText("New decider"), {
-      target: { value: "sam" },
-    });
+    expect(within(c).queryByPlaceholderText("Search by name")).toBeNull();
+    expect(
+      within(c).queryByRole("combobox", { name: "New decider" }),
+    ).toBeNull();
+    const row = await within(c).findByRole("button", { name: "Sam" });
+    expect(row).toHaveAttribute("aria-pressed", "false");
+    expect(within(c).queryByRole("button", { name: "Maya" })).toBeNull();
+    expect(row.querySelector(".pass-face")).not.toBeNull();
+    fireEvent.click(row);
+    expect(row).toHaveAttribute("aria-pressed", "true");
     fireEvent.change(within(c).getByLabelText("Why (optional)"), {
       target: { value: "Sam owns pricing" },
     });

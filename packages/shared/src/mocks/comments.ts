@@ -148,6 +148,8 @@ type Deps = {
   seedPicturedViewer?: string;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
+  /** #3788: seed the Pass it on ask card ("short" or "overflow"). */
+  seedPass?: "overflow" | "short";
   /** #3797 audit: with seedDeciders, also decided and open asks for every viewer (decider, weigher, unaddressed reader, asker). */
   seedMatrix?: boolean;
   /**
@@ -204,6 +206,7 @@ export function createCommentMock({
   seedPicturedAsks,
   seedPicturedViewer,
   seedDeciders,
+  seedPass,
   seedMatrix,
   seedBarsAs,
   seedSignoffWaiting,
@@ -231,15 +234,32 @@ export function createCommentMock({
   const mine = (): CommentAuthor => ({
     kind: "user",
     id: me.user.id,
-    name: me.user.name ?? me.user.email,
+    name: seedPass ? "Maya" : (me.user.name ?? me.user.email),
     me: true,
   });
   const other: CommentAuthor = {
     kind: "user",
     id: "someone",
-    name: "Sam Rivera",
+    name: seedPass ? "Sam" : "Sam Rivera",
     me: false,
   };
+  const passPeople = [
+    other,
+    { kind: "user" as const, id: "priya", name: "Priya", me: false },
+    { kind: "user" as const, id: "dana", name: "Dana", me: false, guest: true },
+    ...(seedPass === "overflow"
+      ? [
+          "Aisha Alexandra Fernández de la Cruz-Sutherland",
+          "Bea",
+          "Cora",
+          "Eli",
+          "Farah",
+          "Jo",
+          "Kai",
+          "Zoe",
+        ].map((name) => ({ kind: "user" as const, id: name, name, me: false }))
+      : []),
+  ];
   /** Per #1496: edit is the author's; delete is the author's or a moderator's (owner, manager or editor). */
   const comment = (
     body: string,
@@ -406,6 +426,36 @@ export function createCommentMock({
       : [];
     // #2381: one ask per decider state, as the viewer ("You") sees it.
     const deciderAsks: CommentThread[] = [];
+    if (seedPass) {
+      const c = comment("Monthly or yearly shown first on the pricing table?", {
+        kind: "agent",
+        name: "Priya's Claude",
+        me: false,
+      });
+      c.ask = {
+        question: c.body,
+        options: [
+          { id: "yearly", label: "Yearly first" },
+          { id: "monthly", label: "Monthly first" },
+        ],
+        recommended: { optionId: "yearly", why: "" },
+        to: [mine(), ...passPeople.slice(0, 3)],
+        decider: mine(),
+        role: "decide",
+        closed: false,
+        canPass: true,
+      };
+      deciderAsks.push({
+        id: newId(),
+        anchor: { kind: "note" },
+        version: 1,
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: c.createdAt,
+        comments: [c],
+      });
+    }
     if (seedDeciders) {
       const person = (id: string, name: string): CommentAuthor => ({
         kind: "user",
@@ -2167,12 +2217,13 @@ export function createCommentMock({
   const answer = `${A}/:tid/comments/:cid/answer`;
   const challenge = `${A}/:tid/comments/:cid/answer/challenge`;
   const handlers = [
-    ...(seedDeciders
+    ...(seedDeciders || seedPass
       ? [
           http.post(
             "*/api/v1/artifacts/:id/mention-candidates",
             async ({ request }) => {
               const { q } = (await request.json()) as { q: string };
+              if (seedPass) return HttpResponse.json({ items: passPeople });
               return HttpResponse.json({
                 items: other.name.toLowerCase().includes(q.toLowerCase())
                   ? [other]
@@ -2358,20 +2409,23 @@ export function createCommentMock({
         if (body.passTo) {
           if (
             !c.ask.canPass ||
-            body.passTo !== other.id ||
+            !(seedPass
+              ? passPeople.some((p) => p.id === body.passTo && !("guest" in p))
+              : body.passTo === other.id) ||
             body.expectedMoves !== (c.ask.handoffs?.length ?? 0)
           )
             return err("conflict", "Open the ask again");
+          const target = passPeople.find((p) => p.id === body.passTo) ?? other;
           c.ask.handoffs = [
             ...(c.ask.handoffs ?? []),
             {
               from: mine(),
-              to: other,
+              to: target,
               at: new Date().toISOString(),
               reason: body.reason,
             },
           ];
-          c.ask.decider = other;
+          c.ask.decider = target;
           c.ask.role = "weigh";
           c.ask.canPass = undefined;
           c.ask.chosenBy = undefined;

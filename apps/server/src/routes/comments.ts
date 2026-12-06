@@ -917,6 +917,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const pass = raw.data.passFor;
     let passWithin: string[] | undefined;
+    let onAsk: string[] | undefined;
     if (pass) {
       if (
         !viewer.interactive ||
@@ -931,11 +932,16 @@ export function mountComments(app: AppType): void {
         viewer,
         pass.threadId,
         pass.commentId,
+        { withPassMembers: pass.rows },
       );
       const ask = result.threads[0]?.comments.find(
         (row) => row.id === pass.commentId,
       )?.ask;
       if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
+      if (pass.rows) {
+        if (!ask.canPass) return c.json({ items: [] });
+        onAsk = ask.passWithin ?? result.passMembers ?? [];
+      }
       passWithin = ask.passWithin;
     }
     return c.json(
@@ -947,7 +953,14 @@ export function mountComments(app: AppType): void {
         raw.data.q,
         undefined,
         pass?.threadId ?? raw.data.threadId,
-        pass ? { within: passWithin } : undefined,
+        pass
+          ? {
+              within: passWithin,
+              onAsk,
+              ownerId: artifact.ownerId,
+              sharedSpace: artifact.spaceId !== artifact.ownerId,
+            }
+          : undefined,
         raw.data.decidersOnly,
       ),
     );

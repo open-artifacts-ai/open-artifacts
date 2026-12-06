@@ -6,6 +6,7 @@ import {
   MENTION_CANDIDATES_Q_MAX,
   type MentionCandidate,
   MentionCandidatesSchema,
+  PassCandidatesSchema,
   R,
 } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -128,4 +129,24 @@ export function useMentionCandidates(
     items: ask && res.data ? res.data.items : [],
     settled: ask && !res.isFetching && (res.isSuccess || res.isError),
   };
+}
+
+export function usePassCandidates(
+  id: string,
+  threadId: string,
+  commentId: string,
+  moves: number,
+) {
+  return useQuery({
+    queryKey: ["pass-candidates", id, threadId, commentId, moves],
+    retry: false,
+    queryFn: ({ signal }) =>
+      api.send(
+        "POST",
+        R.artifactMentionCandidates(id),
+        { q: "", passFor: { threadId, commentId, rows: true } },
+        PassCandidatesSchema,
+        signal,
+      ),
+  });
 }

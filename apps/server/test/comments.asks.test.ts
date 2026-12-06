@@ -840,11 +840,61 @@ describe("deciders (#2381)", () => {
         body: { passTo, expectedMoves: 0 },
       });
     expect(t.comments[0]?.ask?.passWithin).toHaveLength(10);
+    const roster = await api(
+      app,
+      R.artifactMentionCandidates(s.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+        },
+      },
+    );
+    const rows = (await roster.json()) as { items: { id: string }[] };
+    expect(rows.items.map((p) => p.id)).toContain(editor.userId);
+    expect(rows.items.map((p) => p.id)).not.toContain(stranger.userId);
     const refused = await pass(stranger.userId);
     expect(refused.status).toBe(400);
     expect((await errOf(refused)).message).toContain("ten people");
     expect((await pass(editor.userId)).status).toBe(200);
     expect((await listAsk(s.id, editor, cidOf(t)))?.to).toHaveLength(10);
+  });
+
+  it("lists all eligible pass rows, including editors beyond the eight search suggestions", async () => {
+    const s = await setup();
+    const others = await Promise.all(
+      Array.from({ length: 9 }, (_, i) => mk(`row-${i}`)),
+    );
+    for (const u of others)
+      await api(app, R.shares(s.id), owner.cookie, {
+        method: "PUT",
+        body: { email: u.email, role: "editor" },
+      });
+    const t = await ask(s.id, [editor.userId]);
+    const rows = async (u: U) => {
+      const r = await api(app, R.artifactMentionCandidates(s.id), u.cookie, {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+        },
+      });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { items: { id: string; name: string }[] })
+        .items;
+    };
+    const people = await rows(owner);
+    expect(people[0]?.id).toBe(editor.userId);
+    expect(people.map((p) => p.id)).toEqual(
+      expect.arrayContaining(others.map((u) => u.userId)),
+    );
+    expect(people.map((p) => p.id)).not.toContain(owner.userId);
+    expect(people.map((p) => p.id)).not.toContain(viewer.userId);
+    const rest = people.slice(1).map((p) => p.name);
+    expect(rest).toEqual([...rest].sort((a, b) => a.localeCompare(b)));
+    expect(await rows(editor)).toEqual([]);
   });
 
   it("shows candidate editors only to the current decider of the named ask", async () => {
