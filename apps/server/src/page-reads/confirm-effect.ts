@@ -115,6 +115,13 @@ export type ConfirmOp =
       destinationId: string;
     }
   | {
+      action: "folder.merge";
+      actorId: string;
+      itemId: string;
+      sourceId: string;
+      destinationId: string;
+    }
+  | {
       action: "artifact.move_folder";
       actorId: string;
       itemId: string;

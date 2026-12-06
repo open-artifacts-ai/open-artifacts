@@ -46,6 +46,7 @@ import {
   RestoreVersionInputSchema,
   SetVisibilityInputSchema,
   ShareArtifactInputSchema,
+  SuggestFolderInputSchema,
   UnshareInputSchema,
   WithdrawAskInputSchema,
 } from "@oa/shared";
@@ -127,6 +128,13 @@ export const TOOL_DEFS = [
     example: { id: ID },
     description:
       "Open Artifacts: Bring back a trashed folder with what its trashing took. Refused when its parent folder is in the trash or its name is taken. Owner of My Artifacts, or a manager of the shared space.",
+  },
+  {
+    name: "suggest_folder",
+    inputSchema: SuggestFolderInputSchema,
+    example: { title: "Q3 Engineering Roadmap" },
+    description:
+      "Open Artifacts: Suggest matching non-sealed folders in your space (or `spaceId`) for a page title/description, plus a contextual new-folder name. Never suggests sealed folders. Pass a suggested folder's id as `folderId` to publish_artifact, or pass `autoFile: true` to publish_artifact to auto-file when confident.",
   },
   {
     name: "list_versions",

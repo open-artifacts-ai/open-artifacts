@@ -1,12 +1,20 @@
 import type { AccessChangePreview, Folder } from "@oa/shared";
-import { Button, Skeleton } from "@oa/ui/shadcn";
-import { ChevronLeft, ChevronRight, Folder as FolderIcon } from "lucide-react";
+import { Button, Input, Skeleton } from "@oa/ui/shadcn";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Folder as FolderIcon,
+  FolderPlus,
+  Sparkles,
+} from "lucide-react";
 import { useState } from "react";
 import {
   isAccessChangePreview,
+  useCreateFolder,
   useFolderChildren,
   useMoveArtifactFolder,
   useMoveFolder,
+  useSuggestFolder,
   useTopFolders,
 } from "../api/folders";
 import { Modal } from "../layout/Modal";
@@ -63,17 +71,61 @@ export function FolderMoveDialog({
     stale: boolean;
     message: string;
   } | null>(null);
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [newName, setNewName] = useState("");
 
   const topQ = useTopFolders(target.spaceId, { enabled: current.id === null });
   const kidsQ = useFolderChildren(current.id ?? undefined, {
     enabled: current.id !== null,
   });
+  const suggestQ = useSuggestFolder(
+    { title: target.name, spaceId: target.spaceId, limit: 3 },
+    { enabled: target.kind === "artifact" },
+  );
+  const createFolder = useCreateFolder();
+  const currentArtifactFolderId =
+    target.kind === "artifact" ? target.currentFolderId : undefined;
+  const suggestions = (suggestQ.data?.suggestions ?? []).filter(
+    (s) => s.folder.id !== currentArtifactFolderId,
+  );
+  const suggestedNewName = suggestQ.data?.suggestedNewName ?? null;
 
   const moveFolder = useMoveFolder(target.kind === "folder" ? target.id : "");
   const moveArtifact = useMoveArtifactFolder(
     target.kind === "artifact" ? target.id : "",
   );
-  const busy = moveFolder.isPending || moveArtifact.isPending;
+  const busy =
+    moveFolder.isPending || moveArtifact.isPending || createFolder.isPending;
+
+  const startCreateNew = () => {
+    setError(null);
+    setNewName(suggestedNewName ?? "");
+    setCreatingNew(true);
+  };
+
+  const submitCreateNew = async () => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    setError(null);
+    try {
+      const created = await createFolder.mutateAsync({
+        name: trimmed,
+        ...(current.id ? { parentId: current.id } : {}),
+        ...(current.id === null && target.spaceId
+          ? { spaceId: target.spaceId }
+          : {}),
+      });
+      setCreatingNew(false);
+      setNewName("");
+      setTrail((t) => [
+        ...t,
+        { id: created.id, name: created.name, sealed: false },
+      ]);
+    } catch (err) {
+      const info = folderPreviewError(err);
+      setError({ stale: false, message: info.message });
+    }
+  };
 
   const loading = current.id === null ? topQ.isPending : kidsQ.isPending;
   const listError = current.id === null ? topQ.isError : kidsQ.isError;
@@ -228,52 +280,136 @@ export function FolderMoveDialog({
           </>
         ) : (
           <>
-            <nav
-              aria-label="Destination path"
-              className="flex flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)]"
-            >
-              {trail.length > 1 && (
+            {target.kind === "artifact" && suggestions.length > 0 && (
+              <div
+                data-folder-suggestions=""
+                className="grid gap-1.5 rounded-md border border-border bg-[var(--oa-surface-2)] p-2.5"
+              >
+                <div className="flex items-center gap-1.5 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                  Suggested folders
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {suggestions.map((s) => (
+                    <Button
+                      key={s.folder.id}
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={busy}
+                      title={s.reason}
+                      onClick={() =>
+                        void runPreview(s.folder.id, s.folder.name)
+                      }
+                    >
+                      <FolderIcon className="size-3" aria-hidden="true" />
+                      {s.path}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <nav
+                aria-label="Destination path"
+                className="flex min-w-0 flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)]"
+              >
+                {trail.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="mr-1 size-7"
+                    aria-label="Go up one folder"
+                    onClick={() => goToCrumb(trail.length - 2)}
+                  >
+                    <ChevronLeft className="size-4" aria-hidden="true" />
+                  </Button>
+                )}
+                {trail.map((c, idx) => {
+                  const last = idx === trail.length - 1;
+                  return (
+                    <span
+                      key={c.id ?? "__root"}
+                      className="inline-flex items-center gap-1"
+                    >
+                      {idx > 0 && (
+                        <ChevronRight
+                          className="size-3.5 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {last ? (
+                        <span className="font-medium text-foreground">
+                          {c.name}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+                          onClick={() => goToCrumb(idx)}
+                        >
+                          {c.name}
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </nav>
+              {target.kind === "artifact" && !creatingNew && (
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
-                  className="mr-1 size-7"
-                  aria-label="Go up one folder"
-                  onClick={() => goToCrumb(trail.length - 2)}
+                  size="xs"
+                  disabled={busy}
+                  onClick={startCreateNew}
                 >
-                  <ChevronLeft className="size-4" aria-hidden="true" />
+                  <FolderPlus className="size-3.5" aria-hidden="true" />
+                  {suggestedNewName
+                    ? `New "${suggestedNewName}"`
+                    : "New folder"}
                 </Button>
               )}
-              {trail.map((c, idx) => {
-                const last = idx === trail.length - 1;
-                return (
-                  <span
-                    key={c.id ?? "__root"}
-                    className="inline-flex items-center gap-1"
-                  >
-                    {idx > 0 && (
-                      <ChevronRight
-                        className="size-3.5 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {last ? (
-                      <span className="font-medium text-foreground">
-                        {c.name}
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-[var(--oa-surface-2)] hover:text-foreground"
-                        onClick={() => goToCrumb(idx)}
-                      >
-                        {c.name}
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-            </nav>
+            </div>
+
+            {creatingNew && (
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="New folder name"
+                  placeholder="Folder name"
+                  value={newName}
+                  autoFocus
+                  disabled={busy}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void submitCreateNew();
+                    } else if (e.key === "Escape") {
+                      setCreatingNew(false);
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy || !newName.trim()}
+                  onClick={() => void submitCreateNew()}
+                >
+                  Create
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setCreatingNew(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
 
             <div className="min-h-[140px] rounded-md border border-border">
               {loading ? (

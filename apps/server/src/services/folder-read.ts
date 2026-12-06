@@ -1,4 +1,5 @@
 import type {
+  ArtifactSummary,
   Folder,
   FolderChildren,
   FolderDetail,
@@ -8,9 +9,10 @@ import type {
 import { type Caller, checkListSpace } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { folderRead } from "../page-reads/index.js";
+import { folderRead, pageFolderRefs } from "../page-reads/index.js";
 import { list } from "./artifacts.js";
 import { checkFolderSpace, toFolder } from "./folder-access.js";
+import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, PR 3: reading folders. Access is the folder level (rule 9),
@@ -243,4 +245,25 @@ export async function listTopFolders(
     items: w.folders,
     nextCursor: w.more && last ? encodeFolderCursor(last.name, last.id) : null,
   };
+}
+
+/**
+ * #1499 Slice 2A: attaches rule-10 folder ref and breadcrumb to an artifact
+ * summary when `folders.enabled` is on and the caller has folder access.
+ */
+export async function attachArtifactFolderRefs(
+  env: Env,
+  caller: Caller,
+  page: { folderId: string | null; spaceId: string | null },
+  sealed: boolean,
+  summary: ArtifactSummary,
+): Promise<ArtifactSummary> {
+  if (!page.folderId) return summary;
+  if (!(await isFoldersEnabled(env, caller))) return summary;
+  const refs = await pageFolderRefs(env, caller, page);
+  if (!refs) return summary;
+  summary.folder = refs.ref;
+  summary.folderBreadcrumb = refs.trail;
+  if (sealed) summary.folderSealed = true;
+  return summary;
 }

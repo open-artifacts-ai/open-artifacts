@@ -3,10 +3,13 @@ import {
   FolderShareInputSchema,
   isId,
   MakeFolderInputSchema,
+  MergeFolderInputSchema,
   MoveFolderInputSchema,
   R,
   RenameFolderInputSchema,
+  SuggestFolderInputSchema,
   TopFoldersQuerySchema,
+  UndoMergeFolderInputSchema,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
@@ -25,11 +28,14 @@ import {
   listFolderInheritedShares,
   listFolderShares,
   makeFolder,
+  mergeFolder,
   moveFolder,
   putFolderShare,
   renameFolder,
   restoreFolder,
+  suggestFolders,
   trashFolder,
+  undoMergeFolder,
 } from "../services/folders.js";
 import type { AppType } from "./index.js";
 
@@ -89,6 +95,27 @@ export function mountFolders(app: AppType): void {
     return c.json(toFolder(await makeFolder(c.env, user, body)), 201);
   });
 
+  app.post(R.suggestFolder, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    const body = await jsonBody(c, SuggestFolderInputSchema);
+    return c.json(await suggestFolders(c.env, callerOf(user), body));
+  });
+
+  app.post(R.undoMergeFolder, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    const body = await jsonBody(c, UndoMergeFolderInputSchema);
+    const res = await undoMergeFolder(c.env, user, body.undoToken, execCtx(c));
+    return c.json({
+      restoredFolder: toFolder(res.restoredFolder),
+      restoredArtifacts: res.restoredArtifacts,
+      restoredSubfolders: res.restoredSubfolders,
+    });
+  });
+
   app.get(FOLDER, async (c) => {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
@@ -146,6 +173,34 @@ export function mountFolders(app: AppType): void {
       execCtx(c),
     );
     return c.json("preview" in out ? out : toFolder(out));
+  });
+
+  app.post(`${FOLDER}/merge`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    const id = idParam(c);
+    const body = await jsonBody(c, MergeFolderInputSchema);
+    const out = await mergeFolder(
+      c.env,
+      user,
+      id,
+      body,
+      { interactive: interactiveSession(c) },
+      execCtx(c),
+    );
+    return c.json(
+      "preview" in out
+        ? out
+        : {
+            targetFolder: toFolder(out.targetFolder),
+            mergedFolderId: out.mergedFolderId,
+            movedArtifacts: out.movedArtifacts,
+            movedSubfolders: out.movedSubfolders,
+            undoToken: out.undoToken,
+            undoExpiresAt: out.undoExpiresAt,
+          },
+    );
   });
 
   app.get(`${FOLDER}/shares`, async (c) => {
