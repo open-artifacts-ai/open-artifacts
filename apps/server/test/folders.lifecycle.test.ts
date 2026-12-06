@@ -9,7 +9,7 @@ import { getDb } from "../src/db/client.js";
 import { artifacts, shares, spaceMembers, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
-import { revokeGrantsResult } from "../src/runtime/revoke.js";
+import { advanceOwnedOutboxGrantDemand } from "../src/mcp/oauth-receipts.js";
 import {
   drainRevokeOutbox,
   GRANT_TARGETS,
@@ -1298,9 +1298,23 @@ describe("guests and the folder lifecycle", () => {
       "select id,target_id target from revoke_outbox order by attempts,created_at,id limit 1",
     ).first<{ id: string; target: string }>();
     if (!entry) throw new Error("missing_real_guest_lapse_entry");
-    expect((await revokeGrantsResult(env, entry.target, entry.id)).ok).toBe(
-      false,
+    const captured = await env.DB.prepare(
+      "select json_extract(detail,'$.grantCleanup') proof from audit_events where action='user.status' and target_id=? and json_extract(detail,'$.grantCleanup.entry')=?",
+    )
+      .bind(entry.target, entry.id)
+      .first<string>("proof");
+    expect(captured).not.toBeNull();
+    const reference = JSON.parse(captured as string);
+    expect(typeof reference.value).toBe("string");
+    expect(reference.key).toEqual(
+      expect.stringContaining("oauth:cutoff-demand:"),
     );
+    expect(
+      await advanceOwnedOutboxGrantDemand(env, {
+        entry: entry.id,
+        userId: entry.target,
+      }),
+    ).toBe(false);
     await settlePostCutoffDemand(env, entry.target, "outbox");
     const drained = await drainRevokeOutbox(env);
     expect(drained.closed).toBe(1);
