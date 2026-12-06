@@ -360,16 +360,39 @@ export function mcpUnauthorized(
   });
 }
 
+/** Chrome extension origin format: 32 lowercase characters in `a`–`p`. */
+const CHROME_EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+
+function normalizeMcpExtensionOrigin(request: Request): Request {
+  const origin = request.headers.get("origin");
+  if (origin && CHROME_EXTENSION_ORIGIN.test(origin)) {
+    const headers = new Headers(request.headers);
+    headers.delete("origin");
+    return new Request(request, { headers });
+  }
+  return request;
+}
+
 /**
  * Stateless Streamable HTTP handler: a fresh server per request. No CORS (MCP
- * clients aren't browsers); a browser Origin must be the app host.
+ * clients aren't browsers); a browser Origin must be the app host, except for
+ * valid Chrome extension origins (`chrome-extension://<32 a-p chars>`), which
+ * authenticate strictly via Bearer tokens (never cookies).
  */
 export function mcpHandler(env: Env, factory: () => McpServer) {
-  return createMcpHandler(factory, {
+  const base = createMcpHandler(factory, {
     route: MCP_PATH,
     corsOptions: false,
     allowedOriginHostnames: [new URL(`http://${env.APP_HOST}`).hostname],
     maxRequestBodySize: mcpBodyCap(env),
+  });
+  const callable = (request: Request, envArg: Env, ctx: ExecutionContext) =>
+    base(normalizeMcpExtensionOrigin(request), envArg, ctx);
+  const fetch: typeof base.fetch = (request, requestOptions) =>
+    base.fetch(normalizeMcpExtensionOrigin(request), requestOptions);
+  return Object.assign(callable, {
+    fetch,
+    notify: base.notify,
   });
 }
 
