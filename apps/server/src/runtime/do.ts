@@ -2107,22 +2107,40 @@ export class ArtifactRuntime extends DurableObject<Env> {
         await this.indexer(this.env, job.artifactId, job.version);
         this.sql.exec(`delete from index_job ${same}`, ...key);
       } catch (e) {
-        const attempts = job.attempts + 1;
-        if (attempts >= INDEX_MAX_ATTEMPTS) {
-          logError("index_failed", e, {
+        try {
+          const attempts = job.attempts + 1;
+          if (attempts >= INDEX_MAX_ATTEMPTS) {
+            logError("index_failed", e, {
+              artifactId: job.artifactId,
+              version: job.version,
+              attempts,
+            });
+            this.sql.exec(`delete from index_job ${same}`, ...key);
+            await this.markFailed("index_failed", job.artifactId, job.version);
+          } else
+            this.sql.exec(
+              `update index_job set attempts = ?, due = ? ${same}`,
+              attempts,
+              this.now() + indexBackoffMs(attempts),
+              ...key,
+            );
+        } catch (bookkeepingError) {
+          // RPC error forwarding need not preserve AggregateError.errors/cause.
+          // Keep both failures visible through the existing bounded/redacted channel.
+          const detail = {
             artifactId: job.artifactId,
             version: job.version,
-            attempts,
-          });
-          this.sql.exec(`delete from index_job ${same}`, ...key);
-          await this.markFailed("index_failed", job.artifactId, job.version);
-        } else
-          this.sql.exec(
-            `update index_job set attempts = ?, due = ? ${same}`,
-            attempts,
-            this.now() + indexBackoffMs(attempts),
-            ...key,
+            originalUndefined: e === undefined,
+            bookkeepingUndefined: bookkeepingError === undefined,
+          };
+          logError("index_retry_original_failed", e, detail);
+          logError("index_retry_bookkeeping_failed", bookkeepingError, detail);
+          throw new AggregateError(
+            [e, bookkeepingError],
+            "index retry bookkeeping failed",
+            { cause: e },
           );
+        }
       }
     }
     // The job ended (indexed, or dropped after its attempts): held requests answer.
