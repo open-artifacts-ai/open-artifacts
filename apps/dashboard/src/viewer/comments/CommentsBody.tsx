@@ -2095,13 +2095,21 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
       ? `Line ${a.block.line}`
       : null;
   const original =
-    state === "partial" || state === "collapsed" || state === "orphan";
+    state === "partial" ||
+    state === "collapsed" ||
+    state === "block" ||
+    state === "orphan";
   return (
     <div className="flex flex-col gap-1">
       {where && <p className={`${TXT} ${MUTED}`}>{where}</p>}
       {state === "partial" && (
         <p className={`${TXT} ${MUTED}`}>
           Text changed since this {isAsk ? "ask" : "comment"}
+        </p>
+      )}
+      {state === "block" && (
+        <p className={`${TXT} ${MUTED}`} data-oa-anchor-state="block">
+          Anchored to updated block
         </p>
       )}
       <QuoteBar>

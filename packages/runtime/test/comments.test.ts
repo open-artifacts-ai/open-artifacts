@@ -386,6 +386,7 @@ describe("selection button", () => {
       },
     });
     expect(Object.keys((m as { anchor: object }).anchor).sort()).toEqual([
+      "blockId",
       "exact",
       "kind",
       "prefix",
@@ -1813,7 +1814,12 @@ describe("pins", () => {
 
 describe("the page is left alone", () => {
   it("adds no node to the page outside one overlay host", async () => {
-    const snap = () => [document.head.outerHTML, document.body.outerHTML];
+    // Strip our deterministic `data-oa-id` block anchor attributes (#3999) when
+    // verifying no elements, styles or other attributes were injected.
+    const snap = () => [
+      document.head.outerHTML,
+      document.body.outerHTML.replace(/ data-oa-id="[^"]*"/g, ""),
+    ];
     const before = snap();
     const htmlKids = Array.from(document.documentElement.childNodes);
     await start("select");

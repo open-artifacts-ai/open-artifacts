@@ -325,7 +325,14 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           id: CommentIdSchema,
-          state: z.enum(["exact", "partial", "collapsed", "orphan", "pin"]),
+          state: z.enum([
+            "exact",
+            "partial",
+            "collapsed",
+            "block",
+            "orphan",
+            "pin",
+          ]),
           x: z.number().min(0).max(10_000_000).optional(),
           y: z.number().min(0).max(10_000_000).optional(),
           top: z.number().finite().min(0).max(10_000_000).nullable(),
