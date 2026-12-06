@@ -21,17 +21,20 @@ import { applyUsers } from "../src/directory/apply.js";
 import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
-import * as oauthApiModule from "../src/mcp/oauth-api.js";
 import {
   claimErase,
   eraseMember,
   placeholder,
   reviveFromSync,
   SYSTEM_ACTOR,
-  setUserStatus,
 } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
-import { direct, uniq } from "./auth-helpers.js";
+import {
+  completeCutoffRequestFixture,
+  direct,
+  completeStatusCutoffFixture as setUserStatus,
+  uniq,
+} from "./auth-helpers.js";
 import { hookAfterFirstD1 } from "./d1-hook.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
@@ -80,9 +83,14 @@ const call = (
     e,
   );
 const erase = (id: string, cookie: string | null, e: Env = OFF) =>
-  call(e, R.memberErase(id), cookie, { method: "POST" });
+  completeCutoffRequestFixture(e, id, "erase", () =>
+    call(e, R.memberErase(id), cookie, { method: "POST" }),
+  );
+// This helper establishes a completed removal for the restore/erase fixtures.
 const remove = (id: string, cookie: string, e: Env = OFF) =>
-  call(e, R.member(id), cookie, { method: "DELETE" });
+  completeCutoffRequestFixture(e, id, "status", () =>
+    call(e, R.member(id), cookie, { method: "DELETE" }),
+  );
 
 const one = <T>(sql: string, ...args: unknown[]) =>
   env.DB.prepare(sql)
@@ -589,12 +597,13 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
     expect((await userRow(u.userId))?.status).toBe("removed");
   });
 
-  it("grant revocation failing after the batch still leaves the row erased (logged)", async () => {
+  it("pending durable grant cleanup returns 503 after the erase batch committed", async () => {
     const u = await removed();
-    vi.spyOn(oauthApiModule, "revokeAllGrants").mockRejectedValue(
-      new Error("kv down"),
-    );
-    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    const response = await call(OFF, R.memberErase(u.userId), admin.cookie, {
+      method: "POST",
+    });
+    expect(response.status).toBe(503);
+    expect((await errOf(response)).code).toBe("storage_unavailable");
     expect((await userRow(u.userId))?.erased_at).toEqual(expect.any(Number));
   });
 });

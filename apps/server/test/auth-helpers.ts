@@ -260,3 +260,41 @@ export async function settlePostCutoffDemand(
   )
     throw new Error("cutoff_never_reported_definitive_completion");
 }
+
+/** Explicit multi-invocation fixture workflow; raw api/fetch helpers never retry. */
+export async function completeCutoffRequestFixture(
+  e: Env,
+  userId: string,
+  purpose: Parameters<typeof settlePostCutoffDemand>[2],
+  request: () => Promise<Response>,
+): Promise<Response> {
+  const first = await request();
+  if (first.status !== 503) return first;
+  const error = (await first.clone().json()) as {
+    error?: { code?: string };
+    code?: string;
+  };
+  if ((error.error?.code ?? error.code) !== "storage_unavailable") return first;
+  const demand = await e.DB.prepare(
+    "select 1 from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' and json_valid(value) and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
+  )
+    .bind(userId, purpose)
+    .first();
+  if (!demand) return first;
+  await settlePostCutoffDemand(e, userId, purpose);
+  return request(); // Fresh actor/target checks; never synthesize a success.
+}
+
+/** A completed status fixture uses actual cleanup; authorization errors stay errors. */
+export async function completeStatusCutoffFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").setUserStatus>
+) {
+  const { setUserStatus } = await import("../src/services/members.js");
+  try {
+    await setUserStatus(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+    await settlePostCutoffDemand(args[0], args[1], "status");
+    await setUserStatus(...args);
+  }
+}
