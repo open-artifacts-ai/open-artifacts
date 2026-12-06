@@ -1305,80 +1305,73 @@ export async function eraseMember(
     (ownerEmail !== "" && normalizeEmail(row.email) === ownerEmail)
   )
     throw active();
-  // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
-  if (row.erasedAt !== null) {
-    await postCutoffGrantDemandStatement(env, {
-      userId: id,
-      purpose: "erase",
-    }).run();
-    return finishErasedMemberAccess(env, id, ctx);
-  }
-  // Claim first: from here a restore or revive is refused, so nothing purged
-  // below can belong to a person who came back. A claim that does not take
-  // means they did (or were erased): nothing was touched.
-  if (!(await claimErase(env, id, admins, ownerEmail))) {
-    await raceCheck(env, id, admins);
-    const now = await getRow(env, id);
-    if (now.erasedAt !== null) {
+  eraseWrites: {
+    // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
+    if (row.erasedAt !== null) {
       await postCutoffGrantDemandStatement(env, {
         userId: id,
         purpose: "erase",
       }).run();
-      return finishErasedMemberAccess(env, id, ctx);
+      break eraseWrites;
     }
-    throw active();
-  }
-  try {
-    await purgeSeededWelcome(env, id);
-    await checkNothingLeft(env, id, true);
-  } catch (e) {
-    // Refused before any Memory was purged: a fresh claim is given back, so
-    // the person can still be restored. A resumed one stays.
-    if (row.eraseClaimedAt === null)
-      await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
-    throw e;
-  }
-  if (!(await purgeSealed(env, id)))
-    throw new ApiError(
-      "erase_in_progress",
-      "Erasing this account isn't finished. Erase again to continue.",
-    );
-  await checkNothingLeft(env, id);
-  const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
-  const out = await env.DB.batch([
-    ...ERASE_WIPES.map((q) => stmt(env.DB, q).bind(...args.slice(0, 3))),
-    stmt(env.DB, ERASE_USER).bind(...args),
-    // Directly after the users update: audited only when it changed the row.
-    // No detail: audit rows hold ids and enums only.
-    audit(env, "user.erased", { type: "user", id }, auditActor(actor), {
-      when: { sql: "changes() > 0", args: [] },
-    }),
-    postCutoffGrantDemandStatement(env, { userId: id, purpose: "erase" }),
-  ]);
-  if (!out[ERASE_WIPES.length]?.meta.changes) {
-    // Something committed between the precheck and the batch.
-    await raceCheck(env, id, admins);
-    const now = await getRow(env, id);
-    if (now.erasedAt !== null) {
-      await postCutoffGrantDemandStatement(env, {
-        userId: id,
-        purpose: "erase",
-      }).run();
-      return finishErasedMemberAccess(env, id, ctx);
+    // Claim first: from here a restore or revive is refused, so nothing purged
+    // below can belong to a person who came back. A claim that does not take
+    // means they did (or were erased): nothing was touched.
+    if (!(await claimErase(env, id, admins, ownerEmail))) {
+      await raceCheck(env, id, admins);
+      const now = await getRow(env, id);
+      if (now.erasedAt !== null) {
+        await postCutoffGrantDemandStatement(env, {
+          userId: id,
+          purpose: "erase",
+        }).run();
+        break eraseWrites;
+      }
+      throw active();
     }
-    if (statusOf(now.status) !== "removed") throw active();
+    try {
+      await purgeSeededWelcome(env, id);
+      await checkNothingLeft(env, id, true);
+    } catch (e) {
+      // Refused before any Memory was purged: a fresh claim is given back, so
+      // the person can still be restored. A resumed one stays.
+      if (row.eraseClaimedAt === null)
+        await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
+      throw e;
+    }
+    if (!(await purgeSealed(env, id)))
+      throw new ApiError(
+        "erase_in_progress",
+        "Erasing this account isn't finished. Erase again to continue.",
+      );
     await checkNothingLeft(env, id);
-    throw active();
+    const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
+    const out = await env.DB.batch([
+      ...ERASE_WIPES.map((q) => stmt(env.DB, q).bind(...args.slice(0, 3))),
+      stmt(env.DB, ERASE_USER).bind(...args),
+      // Directly after the users update: audited only when it changed the row.
+      // No detail: audit rows hold ids and enums only.
+      audit(env, "user.erased", { type: "user", id }, auditActor(actor), {
+        when: { sql: "changes() > 0", args: [] },
+      }),
+      postCutoffGrantDemandStatement(env, { userId: id, purpose: "erase" }),
+    ]);
+    if (!out[ERASE_WIPES.length]?.meta.changes) {
+      // Something committed between the precheck and the batch.
+      await raceCheck(env, id, admins);
+      const now = await getRow(env, id);
+      if (now.erasedAt !== null) {
+        await postCutoffGrantDemandStatement(env, {
+          userId: id,
+          purpose: "erase",
+        }).run();
+        break eraseWrites;
+      }
+      if (statusOf(now.status) !== "removed") throw active();
+      await checkNothingLeft(env, id);
+      throw active();
+    }
   }
-  await finishErasedMemberAccess(env, id, ctx);
-}
-
-/** Fixed erase finally sequence: every started obligation keeps its error. */
-async function finishErasedMemberAccess(
-  env: Env,
-  id: string,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-) {
   const errors: unknown[] = [];
   try {
     await requireCompletedPostCutoffGrantDemand(env, {
