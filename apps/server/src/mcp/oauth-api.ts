@@ -7,6 +7,7 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import { MCP_PATH } from "@oa/shared";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { oauthEnv } from "./oauth-store.js";
 import { mcpResource } from "./server.js";
@@ -143,4 +144,10 @@ export async function revokeAllGrants(env: Env, userId: string): Promise<void> {
     if (items.length === 0) return;
     await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
   }
+  // A completed delete page is not a positive observation of the end. Keep
+  // the caller/outbox retryable rather than reporting a partial run as done.
+  throw new ApiError(
+    "storage_unavailable",
+    "That could not be saved right now. Try again.",
+  );
 }
