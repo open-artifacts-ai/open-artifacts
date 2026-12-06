@@ -490,6 +490,12 @@ export const NO_SPACES_TEXT: Readonly<
   delete_artifact: [
     { from: "Owner or space manager only.", to: "Owner only." },
   ],
+  suggest_folder: [
+    {
+      from: "in your space (or `spaceId`)",
+      to: "in your library",
+    },
+  ],
   undelete_artifact: [
     {
       from: "Its personal owner, or in a shared space that space's manager.",
