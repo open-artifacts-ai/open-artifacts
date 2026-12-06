@@ -212,6 +212,7 @@ import {
   freehandSessionAlive,
   freehandSessionsDir,
   readFreeHandSession,
+  readFreeHandWebJson,
 } from "./liveness/freehand.ts";
 import {
   gitRecordRoot,
@@ -1594,6 +1595,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   /** OpenCode v1 sessions owned by an in-process socket plugin, not v2 TUI presence. */
   const socketOpenCodeRefs = new Set<string>();
+  /** PID-less FreeHand Web sessions hosted by a live `web.json` server. */
+  const freehandWebRefs = new Set<string>();
   const presenceDir = oc.presenceDir ?? opencodePresenceDir();
   /** Read on every delivery, hello and tick: the TUI decides, not the adapter's connection. */
   const openCodeSessions =
@@ -4766,19 +4769,20 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           prev.pid = pid;
         // A FreeHand session resumed under a new PID may beat the next sync tick:
         // attest already verified the new PID owns the session, so move the record
-        // once the old PID is gone, session.json has moved to the new PID, or
-        // (for PID-less sessions) the old PID no longer holds session.lock.
+        // once the old PID is gone, session.json has moved to the new PID, web.json
+        // moved/exited, or (for PID-less sessions) the old PID no longer holds session.lock.
         if (
           prev?.live &&
           prev.kind === "freehand" &&
           hello.kind === "freehand" &&
           prev.pid !== pid
         ) {
+          const fhHome = deps.freehand?.freehandHome ?? freehandHome();
           const fhRunning = deps.freehand?.isRunning ?? isRunning;
           const fhSessionsDir =
-            deps.freehand?.sessionsDir ??
-            freehandSessionsDir(deps.freehand?.freehandHome ?? freehandHome());
+            deps.freehand?.sessionsDir ?? freehandSessionsDir(fhHome);
           const read = readFreeHandSession(fhSessionsDir, prev.ref);
+          const web = readFreeHandWebJson(fhHome, { isRunning: fhRunning });
           const oldLockGone = (sessionDir: string, oldPid: number): boolean =>
             deps.freehand?.lockHolder
               ? deps.freehand.lockHolder(sessionDir, [oldPid]) !== oldPid
@@ -4789,8 +4793,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             (read.state === "ok" &&
               (read.rec.pid !== undefined
                 ? read.rec.pid === pid
-                : oldLockGone(read.rec.sessionDir, prev.pid)));
-          if (oldGone) prev.pid = pid;
+                : (web !== null && web.pid === pid && web.pid !== prev.pid) ||
+                  (freehandWebRefs.has(prev.ref) &&
+                    (web === null || web.pid !== prev.pid)) ||
+                  oldLockGone(read.rec.sessionDir, prev.pid)));
+          if (oldGone) {
+            prev.pid = pid;
+            if (
+              read.state === "ok" &&
+              read.rec.pid === undefined &&
+              web !== null &&
+              web.pid === pid
+            ) {
+              freehandWebRefs.add(prev.ref);
+            } else {
+              freehandWebRefs.delete(prev.ref);
+            }
+          }
         }
         if (prev?.live) {
           if (
@@ -5015,6 +5034,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (rec.kind === "codex") {
           persistCodex();
           trackAway();
+        }
+        if (rec.kind === "freehand") {
+          const fhHome = deps.freehand?.freehandHome ?? freehandHome();
+          const fhRunning = deps.freehand?.isRunning ?? isRunning;
+          const fhSessionsDir =
+            deps.freehand?.sessionsDir ?? freehandSessionsDir(fhHome);
+          const read = readFreeHandSession(fhSessionsDir, rec.ref);
+          const web = readFreeHandWebJson(fhHome, { isRunning: fhRunning });
+          if (
+            read.state === "ok" &&
+            read.rec.pid === undefined &&
+            web !== null &&
+            web.pid === pid
+          ) {
+            freehandWebRefs.add(rec.ref);
+          } else {
+            freehandWebRefs.delete(rec.ref);
+          }
         }
         if (rec.kind === "claude-code") {
           // The first sync may have missed the file: seed from the saved hashes (#2050).
@@ -6814,6 +6851,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       deps.freehand?.sessionsDir ?? freehandSessionsDir(fhHome);
     const fhRunning = deps.freehand?.isRunning ?? isRunning;
     const fhProcStart = deps.freehand?.procStart ?? freehandProcStartOf;
+    const web = readFreeHandWebJson(fhHome, { isRunning: fhRunning });
     let closed = false;
     for (const a of agents.all()) {
       if (a.kind !== "freehand" || !a.live) continue;
@@ -6830,17 +6868,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               isRunning: fhRunning,
               procStart: fhProcStart,
             }) === "no";
+        } else if (web !== null && web.pid === a.pid) {
+          // Installed FreeHand (`runtime/agent.py`) releases `session.lock`
+          // as soon as `submit()` finishes a turn. Keep an idle PID-less Web
+          // session live while its `web.json` server is alive and the session
+          // directory still exists.
+          gone = !fhRunning(a.pid);
+        } else if (freehandWebRefs.has(a.ref)) {
+          // Hosted by `web.json`, which is now gone/dead or restarted with a new PID.
+          gone = true;
         } else {
-          const lockGone = deps.freehand?.lockHolder
-            ? deps.freehand.lockHolder(rec.sessionDir, [a.pid]) !== a.pid
-            : freehandSessionLockState(rec.sessionDir, [a.pid]).state ===
-              "not_held";
-          gone = !fhRunning(a.pid) || lockGone;
+          gone = !fhRunning(a.pid);
         }
       }
       if (!gone) continue;
       a.live = false;
       a.closedBy = "liveness";
+      freehandWebRefs.delete(a.ref);
       closed = true;
       ev("agent_leave", agentFields(a, "process_gone"));
     }

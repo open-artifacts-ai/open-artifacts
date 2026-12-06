@@ -12,7 +12,15 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
   removeIfEmpty,
@@ -130,38 +138,94 @@ function splitShellArgs(cmd: string): string[] | null {
   return args;
 }
 
-const isOaBusBin = (tok: string): boolean => {
-  const b = basename(tok).toLowerCase();
-  return (
-    b === "oa-bus" ||
-    b === "oa-bus.js" ||
-    b === "oa-bus.cmd" ||
-    b === "oa-bus.exe"
-  );
+export type FreeHandOwnershipOpts = {
+  /** Expected `oa-bus` command argv (e.g. `["/usr/bin/node", "/opt/oa-bus/index.js"]` or `["oa-bus"]`). */
+  busBin?: string[];
+  /** `$OA_BUS_HOME` whose `bin/...` managed shim is owned by oa-bus. */
+  busHome?: string;
+  /** User home directory (used to derive default `<home>/.oa-bus` when `busHome` is omitted). */
+  home?: string;
+  /** Environment (used to read `OA_BUS_HOME` when `busHome` is omitted). */
+  env?: Env;
+};
+
+const CURRENT_CLI_ROOT = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "..",
+);
+
+const CURRENT_CLI_ENTRYPOINTS = new Set([
+  resolve(CURRENT_CLI_ROOT, "dist", "index.js"),
+  resolve(CURRENT_CLI_ROOT, "src", "index.ts"),
+]);
+
+const isBareOaBusBin = (tok: string): boolean => {
+  if (tok.includes("/") || tok.includes("\\")) return false;
+  const lower = tok.toLowerCase();
+  return lower === "oa-bus" || lower === "oa-bus.exe" || lower === "oa-bus.cmd";
 };
 
 const isNodeBin = (tok: string): boolean =>
   /^node(\d+)?(\.exe)?$/i.test(basename(tok));
 
-const isOaBusScript = (tok: string): boolean => {
-  const norm = tok.replaceAll("\\", "/").toLowerCase();
-  const base = basename(norm);
+const resolvedBusHome = (opts?: FreeHandOwnershipOpts): string | null => {
+  const explicit = opts?.busHome?.trim();
+  if (explicit) return resolve(explicit);
+  const fromEnv = opts?.env?.OA_BUS_HOME?.trim();
+  if (fromEnv) return resolve(fromEnv);
+  const home = opts?.home?.trim();
+  if (home) return resolve(join(home, ".oa-bus"));
+  return null;
+};
+
+const isManagedBusHomeBin = (
+  tok: string,
+  opts?: FreeHandOwnershipOpts,
+): boolean => {
+  const bh = resolvedBusHome(opts);
+  if (!bh || !isAbsolute(tok)) return false;
+  const binDir = resolve(join(bh, "bin"));
+  const rel = relative(binDir, resolve(tok));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+};
+
+const matchesExactSingleBin = (
+  tok: string,
+  opts?: FreeHandOwnershipOpts,
+): boolean => {
+  if (isBareOaBusBin(tok)) return true;
+  if (opts?.busBin && opts.busBin.length === 1) {
+    const expected = opts.busBin[0] as string;
+    if (isAbsolute(expected) && isAbsolute(tok)) {
+      if (resolve(tok) === resolve(expected)) return true;
+    } else if (tok === expected) {
+      return true;
+    }
+  }
+  return isManagedBusHomeBin(tok, opts);
+};
+
+const matchesExactNodeEntrypoint = (
+  script: string,
+  opts?: FreeHandOwnershipOpts,
+): boolean => {
   if (
-    base === "oa-bus" ||
-    base === "oa-bus.js" ||
-    base === "oa-bus.mjs" ||
-    base === "oa-bus.cjs"
+    opts?.busBin &&
+    opts.busBin.length >= 2 &&
+    isNodeBin(opts.busBin[0] as string)
   ) {
+    const expected = opts.busBin[1] as string;
+    if (isAbsolute(expected) && isAbsolute(script)) {
+      if (resolve(script) === resolve(expected)) return true;
+    } else if (script === expected) {
+      return true;
+    }
+  }
+  if (isAbsolute(script) && CURRENT_CLI_ENTRYPOINTS.has(resolve(script))) {
     return true;
   }
-  return (
-    norm.endsWith("/.oa-bus/bin/dist/index.js") ||
-    norm.endsWith("/oa-bus/bin/dist/index.js") ||
-    norm.endsWith("/oa-bus/dist/index.js") ||
-    norm.endsWith("/oa-bus/index.js") ||
-    norm.endsWith("/bus-cli/dist/index.js") ||
-    norm.endsWith("/bus-cli/src/index.ts")
-  );
+  return isManagedBusHomeBin(script, opts);
 };
 
 const hookCommandString = (entry: unknown): string | null => {
@@ -174,22 +238,31 @@ const hookCommandString = (entry: unknown): string | null => {
 
 /**
  * Whether a hook entry (string or `{ command, timeout_s? }` object) is our
- * managed `oa-bus freehand-hello [--home <dir>]` command. Never matches
- * unrelated user commands that merely contain the substring `freehand-hello`.
+ * managed `oa-bus freehand-hello [--home <dir>]` command. Matches ONLY:
+ * - bare `oa-bus` / `oa-bus.exe` / `oa-bus.cmd` command basename, OR
+ * - exact resolved current `oa-bus` binary/entrypoint path (or `opts.busBin`), OR
+ * - a managed shim strictly inside `<OA_BUS_HOME>/bin/`.
+ * Never matches an arbitrary unrelated script ending in `/bus-cli/dist/index.js`.
  */
-export function isOurFreehandHook(entry: unknown): boolean {
+export function isOurFreehandHook(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): boolean {
   const cmd = hookCommandString(entry);
   if (!cmd) return false;
   const tokens = splitShellArgs(cmd.trim());
   if (!tokens || tokens.length < 2) return false;
   let subIdx = -1;
-  if (tokens[1] === "freehand-hello" && isOaBusBin(tokens[0] as string)) {
+  if (
+    tokens[1] === "freehand-hello" &&
+    matchesExactSingleBin(tokens[0] as string, opts)
+  ) {
     subIdx = 1;
   } else if (
     tokens.length >= 3 &&
     tokens[2] === "freehand-hello" &&
     isNodeBin(tokens[0] as string) &&
-    isOaBusScript(tokens[1] as string)
+    matchesExactNodeEntrypoint(tokens[1] as string, opts)
   ) {
     subIdx = 2;
   }
@@ -224,18 +297,21 @@ export function freehandOaBusEntry(
 }
 
 /** Whether an `mcp_servers.oa_bus` entry belongs to oa-bus. */
-export function isOurFreehandMcp(entry: unknown): boolean {
+export function isOurFreehandMcp(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): boolean {
   if (!isPlainObject(entry)) return false;
   const { command, args } = entry;
   if (typeof command !== "string" || !Array.isArray(args)) return false;
   if (!args.every((a): a is string => typeof a === "string")) return false;
-  if (isOaBusBin(command)) {
+  if (matchesExactSingleBin(command, opts)) {
     return args.length === 2 && args[0] === "mcp" && args[1] === "freehand";
   }
   if (isNodeBin(command)) {
     return (
       args.length === 3 &&
-      isOaBusScript(args[0] as string) &&
+      matchesExactNodeEntrypoint(args[0] as string, opts) &&
       args[1] === "mcp" &&
       args[2] === "freehand"
     );
@@ -473,6 +549,13 @@ export function installFreehand(
   const origDoc = read.state === "ok" ? read.doc : {};
   let text = read.state === "ok" ? read.text : "{}\n";
 
+  const ownership: FreeHandOwnershipOpts = {
+    busBin: deps.busBin,
+    ...(deps.busHome !== undefined ? { busHome: deps.busHome } : {}),
+    home: deps.home,
+    env,
+  };
+
   // 1. hooks.on_session_start (supports string, object, and array forms)
   const hookCmd = freehandHookCommand(deps.busBin, deps.busHome);
   if (origDoc.hooks !== undefined && !isPlainObject(origDoc.hooks)) {
@@ -484,13 +567,13 @@ export function installFreehand(
     let nextHook: unknown = curHook;
     let updateHook = true;
     let promotedHook = false;
-    if (curHook === undefined || isOurFreehandHook(curHook)) {
+    if (curHook === undefined || isOurFreehandHook(curHook, ownership)) {
       nextHook = hookCmd;
     } else if (typeof curHook === "string" || isPlainObject(curHook)) {
       nextHook = [curHook, hookCmd];
       promotedHook = true;
     } else if (Array.isArray(curHook)) {
-      const others = curHook.filter((x) => !isOurFreehandHook(x));
+      const others = curHook.filter((x) => !isOurFreehandHook(x, ownership));
       nextHook = [...others, hookCmd];
     } else {
       updateHook = false;
@@ -520,7 +603,10 @@ export function installFreehand(
       ? origDoc.mcp_servers
       : {};
     const desiredOaBus = freehandOaBusEntry(deps.busBin, deps.busHome);
-    if (curMcp.oa_bus === undefined || isOurFreehandMcp(curMcp.oa_bus)) {
+    if (
+      curMcp.oa_bus === undefined ||
+      isOurFreehandMcp(curMcp.oa_bus, ownership)
+    ) {
       if (!isDeepStrictEqual(curMcp.oa_bus, desiredOaBus)) {
         text = setJsoncValue(text, ["mcp_servers", "oa_bus"], desiredOaBus);
       }
@@ -570,10 +656,17 @@ export function installFreehand(
 export function uninstallFreehand(deps: {
   home: string;
   busHome?: string;
+  busBin?: string[];
   env?: Env;
 }): FreeHandInstallResult {
   const notes: string[] = [];
   const env = deps.env ?? {};
+  const ownership: FreeHandOwnershipOpts = {
+    ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
+    ...(deps.busHome !== undefined ? { busHome: deps.busHome } : {}),
+    home: deps.home,
+    env,
+  };
   const cfgPath = freehandConfigFile(deps.home, env);
   const markerPath = openArtifactsMarkerPath(deps.home, deps.busHome);
   const hookMarkerPath = hookPromotedMarkerPath(deps.home, deps.busHome);
@@ -588,11 +681,11 @@ export function uninstallFreehand(deps: {
 
     if (isPlainObject(orig.hooks)) {
       const cur = orig.hooks.on_session_start;
-      if (isOurFreehandHook(cur)) {
+      if (isOurFreehandHook(cur, ownership)) {
         text = removeJsoncValue(text, ["hooks", "on_session_start"]);
         text = removeIfEmpty(text, ["hooks"]);
       } else if (Array.isArray(cur)) {
-        const rest = cur.filter((x) => !isOurFreehandHook(x));
+        const rest = cur.filter((x) => !isOurFreehandHook(x, ownership));
         if (rest.length !== cur.length) {
           const promoted = isHookPromotedFor(hookMarkerPath, cfgPath);
           if (rest.length === 0) {
@@ -613,7 +706,7 @@ export function uninstallFreehand(deps: {
     }
 
     if (isPlainObject(orig.mcp_servers)) {
-      if (isOurFreehandMcp(orig.mcp_servers.oa_bus)) {
+      if (isOurFreehandMcp(orig.mcp_servers.oa_bus, ownership)) {
         text = removeJsoncValue(text, ["mcp_servers", "oa_bus"]);
       }
       const marker = readOpenArtifactsMarker(markerPath);
@@ -670,8 +763,13 @@ export type FreeHandDoctorStatus = {
   webReachable: boolean;
 };
 
-function inspectFreehandConfig(home: string, env: Env = {}) {
+function inspectFreehandConfig(
+  home: string,
+  env: Env = {},
+  ownership?: FreeHandOwnershipOpts,
+) {
   const configFile = freehandConfigFile(home, env);
+  const opts: FreeHandOwnershipOpts = { home, env, ...ownership };
   const read = readConfigObject(configFile);
   let hook = false;
   let mcpOaBus = false;
@@ -681,11 +779,11 @@ function inspectFreehandConfig(home: string, env: Env = {}) {
     if (isPlainObject(doc.hooks)) {
       const h = doc.hooks.on_session_start;
       hook =
-        isOurFreehandHook(h) ||
-        (Array.isArray(h) && h.some((x) => isOurFreehandHook(x)));
+        isOurFreehandHook(h, opts) ||
+        (Array.isArray(h) && h.some((x) => isOurFreehandHook(x, opts)));
     }
     if (isPlainObject(doc.mcp_servers)) {
-      mcpOaBus = isOurFreehandMcp(doc.mcp_servers.oa_bus);
+      mcpOaBus = isOurFreehandMcp(doc.mcp_servers.oa_bus, opts);
       mcpOpenArtifacts = doc.mcp_servers["open-artifacts"] !== undefined;
     }
   }
@@ -698,6 +796,8 @@ function inspectFreehandConfig(home: string, env: Env = {}) {
  */
 export async function inspectFreehand(deps: {
   home: string;
+  busHome?: string;
+  busBin?: string[];
   env?: Env;
   isRunning?: (pid: number) => boolean;
   procStart?: (pid: number) => string | null;
@@ -706,7 +806,10 @@ export async function inspectFreehand(deps: {
 }): Promise<FreeHandDoctorStatus> {
   const env = deps.env ?? {};
   const fhHome = freehandHome(deps.home, env);
-  const cfg = inspectFreehandConfig(deps.home, env);
+  const cfg = inspectFreehandConfig(deps.home, env, {
+    ...(deps.busHome !== undefined ? { busHome: deps.busHome } : {}),
+    ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
+  });
 
   let agentsMdHabits = false;
   const agentsPath = freehandAgentsMdFile(deps.home, env);
@@ -794,8 +897,13 @@ export function hasFreehand(deps: {
 /** Whether FreeHand is fully wired for oa-bus (`config.json` has our hook + `oa_bus` MCP). */
 export function isFreehandConfigured(deps: {
   home: string;
+  busHome?: string;
+  busBin?: string[];
   env?: Env;
 }): boolean {
-  const st = inspectFreehandConfig(deps.home, deps.env ?? {});
+  const st = inspectFreehandConfig(deps.home, deps.env ?? {}, {
+    ...(deps.busHome !== undefined ? { busHome: deps.busHome } : {}),
+    ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
+  });
   return st.config === "ok" && st.hook && st.mcpOaBus;
 }

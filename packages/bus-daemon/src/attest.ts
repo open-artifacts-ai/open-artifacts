@@ -17,11 +17,13 @@ import {
 } from "./codex-attest.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  freehandHome,
   freehandProcStartOf,
   freehandSessionAlive,
   freehandSessionLockPath,
   freehandSessionsDir,
   readFreeHandSession,
+  readFreeHandWebJson,
 } from "./liveness/freehand.ts";
 import {
   type AttachDeps,
@@ -173,15 +175,17 @@ export function defaultFreehandLockHolder(
  * - When `pid` is recorded in `session.json`: checks `pid` + `proc_start` (with
  *   strict local-vs-UTC `lstart` matching on macOS) AND binds the caller's
  *   ancestry to `rec.pid`.
- * - When `pid` is absent (older Web/Desktop builds): strictly requires an
- *   ancestor in `chain` to hold `<sessionDir>/.state/session.lock` (never falls
- *   back to a shared `web.json` ancestor when the session lock is absent/unheld).
+ * - When `pid` is absent (older Web/Desktop builds where `session.lock` is
+ *   released between turns and before the first turn): accepts either an
+ *   ancestor in `chain` actively holding `<sessionDir>/.state/session.lock`,
+ *   OR a live loopback `web.json` server whose `pid` is in `chain`.
  */
 function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   if (hello.attest.session_id !== hello.agent_ref) {
     return { ok: false, reason: "FreeHand hello session_id mismatch" };
   }
-  const dir = deps.freehandSessionsDir ?? freehandSessionsDir();
+  const fhHome = deps.freehandHome ?? freehandHome();
+  const dir = deps.freehandSessionsDir ?? freehandSessionsDir(fhHome);
   const read = readFreeHandSession(dir, hello.agent_ref);
   if (read.state === "none") {
     return { ok: false, reason: "no FreeHand session for agent_ref" };
@@ -224,24 +228,30 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     return { ok: true, cwd: rec.cwd, pid: rec.pid };
   }
 
-  // Older FreeHand without `pid` in session.json: strictly require a live
-  // ancestor holding `<sessionDir>/.state/session.lock`. A shared `web.json`
-  // host PID never bypasses a missing or unheld session lock.
+  // Older FreeHand without `pid` in session.json:
+  // 1. Prefer an ancestor actively holding `<sessionDir>/.state/session.lock`.
   const lockHolder = (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
     rec.sessionDir,
     chain,
   );
-  if (lockHolder === null) {
-    return {
-      ok: false,
-      reason:
-        "FreeHand session has no pid and caller does not hold session lock",
-    };
+  if (lockHolder !== null && running(lockHolder)) {
+    return { ok: true, cwd: rec.cwd, pid: lockHolder };
   }
-  if (!running(lockHolder)) {
-    return { ok: false, reason: "FreeHand process is not running" };
+
+  // 2. Installed FreeHand releases `session.lock` between turns (and does not
+  // hold it during `on_session_start`). When hosted by `freehand web`, verify
+  // `web.json` (loopback URL, token, live `pid`) and that the caller descends
+  // from that live server process.
+  const web = readFreeHandWebJson(fhHome, { isRunning: running });
+  if (web !== null && chain.includes(web.pid)) {
+    return { ok: true, cwd: rec.cwd, pid: web.pid };
   }
-  return { ok: true, cwd: rec.cwd, pid: lockHolder };
+
+  return {
+    ok: false,
+    reason:
+      "FreeHand session has no pid and caller neither holds session lock nor descends from live web.json server",
+  };
 }
 
 function attestClaude(hello: Hello, deps: AttestDeps): Attest {

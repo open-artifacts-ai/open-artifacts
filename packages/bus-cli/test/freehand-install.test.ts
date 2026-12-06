@@ -135,10 +135,10 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     });
     expect(second.ok).toBe(true);
     expect(second.changed).toBe(false);
-    expect(isFreehandConfigured({ home })).toBe(true);
+    expect(isFreehandConfigured({ home, busHome, busBin })).toBe(true);
 
     // Uninstall restores user hook, removes oa_bus, installer-created open-artifacts, and AGENTS.md block, preserves everything else.
-    const un = uninstallFreehand({ home, busHome });
+    const un = uninstallFreehand({ home, busHome, busBin });
     expect(un.ok).toBe(true);
     expect(un.changed).toBe(true);
 
@@ -161,7 +161,7 @@ describe("FreeHand installer, uninstaller & doctor", () => {
 
     const agentsAfter = readFileSync(freehandAgentsMdFile(home), "utf8");
     expect(agentsAfter).toBe("# My FreeHand Rules\n\nAlways write tests.\n");
-    expect(isFreehandConfigured({ home })).toBe(false);
+    expect(isFreehandConfigured({ home, busHome, busBin })).toBe(false);
   });
 
   it("supports object-form hooks, narrows ownership detection, preserves 4-space formatting, and supports PAT auth fallback", () => {
@@ -204,21 +204,47 @@ describe("FreeHand installer, uninstaller & doctor", () => {
         "/usr/bin/node /tmp/unrelated/bin/dist/index.js freehand-hello",
       ),
     ).toBe(false);
-    expect(isOurFreehandHook("oa-bus freehand-hello")).toBe(true);
+    // Arbitrary unrelated project whose script path ends in /bus-cli/dist/index.js MUST NOT match:
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /tmp/other-project/bus-cli/dist/index.js freehand-hello",
+        { busHome },
+      ),
+    ).toBe(false);
     expect(
       isOurFreehandHook(
         "/usr/bin/node /opt/oa-bus/index.js freehand-hello --home /tmp/b",
+        { busHome },
+      ),
+    ).toBe(false);
+    // Bare oa-bus / oa-bus.exe, exact busBin entrypoint, and $OA_BUS_HOME/bin/... shim MUST match:
+    expect(isOurFreehandHook("oa-bus freehand-hello")).toBe(true);
+    expect(isOurFreehandHook("oa-bus.exe freehand-hello")).toBe(true);
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /opt/oa-bus/index.js freehand-hello --home /tmp/b",
+        { busBin: ["/usr/bin/node", "/opt/oa-bus/index.js"] },
       ),
     ).toBe(true);
     expect(
       isOurFreehandHook(
-        "/usr/bin/node /home/user/.oa-bus/bin/dist/index.js freehand-hello --home /tmp/b",
+        `/usr/bin/node ${join(busHome, "bin", "dist", "index.js")} freehand-hello --home ${busHome}`,
+        { busHome },
       ),
     ).toBe(true);
 
-    // MCP ownership must verify executable/managed script + exact args, not just arg suffix.
+    // MCP ownership must verify exact binary / managed shim + exact args, not arbitrary /bus-cli/dist/index.js.
     expect(
       isOurFreehandMcp({ command: "custom-tool", args: ["mcp", "freehand"] }),
+    ).toBe(false);
+    expect(
+      isOurFreehandMcp(
+        {
+          command: "/usr/bin/node",
+          args: ["/tmp/other-project/bus-cli/dist/index.js", "mcp", "freehand"],
+        },
+        { busHome },
+      ),
     ).toBe(false);
     expect(
       isOurFreehandMcp({
@@ -236,10 +262,13 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       isOurFreehandMcp({ command: "oa-bus", args: ["mcp", "freehand"] }),
     ).toBe(true);
     expect(
-      isOurFreehandMcp({
-        command: "/usr/bin/node",
-        args: ["/home/user/.oa-bus/bin/dist/index.js", "mcp", "freehand"],
-      }),
+      isOurFreehandMcp(
+        {
+          command: "/usr/bin/node",
+          args: [join(busHome, "bin", "dist", "index.js"), "mcp", "freehand"],
+        },
+        { busHome },
+      ),
     ).toBe(true);
 
     const r = installFreehand({
@@ -326,6 +355,47 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(afterUninstall.hooks.on_session_start).toEqual([
       "echo user-array-hook",
     ]);
+  });
+
+  it("does not remove unrelated /tmp/other-project/bus-cli/dist/index.js hook or MCP entry on uninstall", () => {
+    const home = makeTempDir();
+    const busHome = join(home, ".oa-bus");
+    const fhHome = join(home, ".freehand");
+    mkdirSync(fhHome, { recursive: true });
+    const unrelatedHook =
+      "/usr/bin/node /tmp/other-project/bus-cli/dist/index.js freehand-hello";
+    const unrelatedMcp = {
+      command: "/usr/bin/node",
+      args: ["/tmp/other-project/bus-cli/dist/index.js", "mcp", "freehand"],
+    };
+    writeFileSync(
+      join(fhHome, "config.json"),
+      JSON.stringify(
+        {
+          hooks: {
+            on_session_start: [unrelatedHook],
+          },
+          mcp_servers: {
+            oa_bus: unrelatedMcp,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const un = uninstallFreehand({ home, busHome, busBin: ["oa-bus"] });
+    expect(un.ok).toBe(true);
+    expect(un.changed).toBe(false);
+
+    const cfgAfter = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as {
+      hooks: { on_session_start: unknown };
+      mcp_servers: Record<string, unknown>;
+    };
+    expect(cfgAfter.hooks.on_session_start).toEqual([unrelatedHook]);
+    expect(cfgAfter.mcp_servers.oa_bus).toEqual(unrelatedMcp);
   });
 
   it("never clobbers explicit user open-artifacts MCP config and honours FREEHAND_HOME", () => {

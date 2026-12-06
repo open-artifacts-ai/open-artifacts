@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
   writeSync,
@@ -13,6 +14,11 @@ import { connectDaemon, type Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../src/agents.ts";
 import { attest } from "../src/attest.ts";
+import {
+  devParts,
+  holdingLinux,
+  parseLsofLockedHolders,
+} from "../src/codex-attest.ts";
 import type { Mail } from "../src/deliver.ts";
 import {
   freehandProcStartsMatch,
@@ -313,7 +319,7 @@ describe("FreeHand attestation", () => {
     expect(res).toEqual({ ok: true, cwd: "/tmp/work", pid: 41203 });
   });
 
-  it("requires session.lock for PID-less sessions (never bypassed by shared web.json) and rejects mismatched session_id", () => {
+  it("attests PID-less sessions via session.lock or live loopback web.json ancestor and rejects spoofed/dead callers", () => {
     const fhHome = makeTempDir();
     writeSession(fhHome, "fh-legacy", {
       id: "fh-legacy",
@@ -366,22 +372,104 @@ describe("FreeHand attestation", () => {
     });
     expect(attest(spoofHello, depsWithLock).ok).toBe(false);
 
-    // 2. When session.lock is absent/unheld, a live shared web.json ancestor MUST NOT bypass it:
-    const depsNoLock = {
+    // 2. Between turns (session.lock released), descendants of the live loopback web.json server still attest,
+    // while unrelated local callers are still rejected:
+    const depsIdleWeb = {
       ...depsWithLock,
       freehandLockHolder: () => null,
     };
-    expect(attest(hookHello, depsNoLock).ok).toBe(false);
-    expect(attest(mcpHello, depsNoLock).ok).toBe(false);
-    expect(attest(spoofHello, depsNoLock).ok).toBe(false);
+    expect(attest(hookHello, depsIdleWeb)).toEqual({
+      ok: true,
+      cwd: "/tmp/work",
+      pid: 5000,
+    });
+    expect(attest(mcpHello, depsIdleWeb)).toEqual({
+      ok: true,
+      cwd: "/tmp/work",
+      pid: 5000,
+    });
+    expect(attest(spoofHello, depsIdleWeb).ok).toBe(false);
 
-    // 3. Mismatched attest.session_id must be rejected:
+    // 3. When web.json server is dead or non-loopback and session.lock is unheld, attest MUST fail:
+    expect(
+      attest(hookHello, {
+        ...depsIdleWeb,
+        isRunning: () => false,
+      }).ok,
+    ).toBe(false);
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({ url: "http://10.0.0.5:8787", token: "tok", pid: 5000 }),
+    );
+    expect(attest(hookHello, depsIdleWeb).ok).toBe(false);
+
+    // 4. Mismatched attest.session_id must be rejected:
     const badSessionId = baseHello({
       agent_ref: "fh-legacy",
       pid: 5100,
       attest: { session_id: "other-session" },
     });
     expect(attest(badSessionId, depsWithLock).ok).toBe(false);
+  });
+
+  it("verifies Linux /proc/locks owner PID (rejecting wrong lock-owner PID) and macOS lsof lock status", () => {
+    const dir = makeTempDir("oa-fh-lock-");
+    const lockFile = join(dir, "session.lock");
+    writeFileSync(lockFile, "");
+    const st = statSync(lockFile, { bigint: true });
+    const { major, minor } = devParts(st.dev);
+    const majHex = major.toString(16).padStart(2, "0");
+    const minHex = minor.toString(16).padStart(2, "0");
+
+    const proc = makeTempDir("oa-fh-proc-");
+    // PID 5000 holds the FLOCK; PID 6000 merely has the file open without holding the lock.
+    writeFileSync(
+      join(proc, "locks"),
+      `1: FLOCK  ADVISORY  WRITE 5000 ${majHex}:${minHex}:${st.ino} 0 EOF\n`,
+    );
+    mkdirSync(join(proc, "5000", "fd"), { recursive: true });
+    symlinkSync(lockFile, join(proc, "5000", "fd", "4"));
+    mkdirSync(join(proc, "6000", "fd"), { recursive: true });
+    symlinkSync(lockFile, join(proc, "6000", "fd", "4"));
+
+    expect(
+      holdingLinux(
+        [
+          { pid: 5000, file: lockFile },
+          { pid: 6000, file: lockFile },
+        ],
+        proc,
+      ),
+    ).toEqual([true, false]);
+
+    // macOS `lsof -F pfnl` lock-status parsing: distinguishes locked fds (`lW`/`lR`)
+    // from open-without-lock fds (no `l` field or blank `l `).
+    const lsofOut = [
+      "p5000",
+      "f4",
+      "lW",
+      "n/tmp/freehand/sessions/s1/.state/session.lock",
+      "f5",
+      "n/tmp/freehand/sessions/s2/.state/session.lock",
+      "p6000",
+      "f3",
+      "n/tmp/freehand/sessions/s1/.state/session.lock",
+      "p7000",
+      "f8",
+      "n/tmp/freehand/sessions/s2/.state/session.lock",
+      "lR",
+      "p8000",
+      "f9",
+      "l ",
+      "n/tmp/freehand/sessions/s1/.state/session.lock",
+    ].join("\n");
+    const parsed = parseLsofLockedHolders(lsofOut);
+    expect([
+      ...(parsed.get("/tmp/freehand/sessions/s1/.state/session.lock") ?? []),
+    ]).toEqual([5000]);
+    expect([
+      ...(parsed.get("/tmp/freehand/sessions/s2/.state/session.lock") ?? []),
+    ]).toEqual([7000]);
   });
 });
 
@@ -826,13 +914,18 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
     });
   });
 
-  it("sweeps PID-less web session when session.lock is released even while shared web host PID stays alive, and hands off cleanly on resume", async () => {
+  it("keeps idle PID-less Web session live when session.lock is released between turns, sweeps when web server exits or session closes, and hands off cleanly to resumed PID", async () => {
     const fhHome = makeTempDir();
     writeSession(fhHome, "fh-web-sess", {
       id: "fh-web-sess",
       cwd: "/tmp/work",
     });
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({ url: "http://127.0.0.1:8787", token: "tok", pid: 5000 }),
+    );
     const running = new Set([5000, 6000]);
+    const procStarts = new Map<number, string>([[6000, "666"]]);
     let activeLockOwner: number | null = 5000;
 
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -841,6 +934,7 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
       freehand: {
         freehandHome: fhHome,
         isRunning: (pid) => running.has(pid),
+        procStart: (pid) => procStarts.get(pid) ?? null,
         lockHolder: (_dir, candidates) =>
           activeLockOwner !== null && candidates.includes(activeLockOwner)
             ? activeLockOwner
@@ -852,6 +946,7 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
           freehandSessionsDir: join(fhHome, "sessions"),
           ancestors: (p) => (p === 5100 ? [5100, 5000, 1] : [p, 6000, 1]),
           isRunning: (pid) => running.has(pid),
+          procStart: (pid) => procStarts.get(pid) ?? null,
           freehandLockHolder: (_dir, candidates) =>
             activeLockOwner !== null && candidates.includes(activeLockOwner)
               ? activeLockOwner
@@ -859,7 +954,7 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
         }),
     });
 
-    // Session registers under shared web server PID 5000 holding session.lock.
+    // 1. Session registers under live web server PID 5000.
     const c1 = await connectDaemon({
       path: h.socketPath,
       hello: {
@@ -879,13 +974,29 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
       live: true,
     });
 
-    // Session closes (lock released), while shared web host PID 5000 keeps running!
+    // 2. Turn finishes and FreeHand releases session.lock while web server PID 5000 stays live:
+    //    IDLE Web session MUST NOT be evicted by the daemon sweep!
     activeLockOwner = null;
+    await vi.advanceTimersByTimeAsync(60);
+    expect(h.daemon.agents.byRef("fh-web-sess")).toMatchObject({
+      pid: 5000,
+      live: true,
+    });
+
+    // 3. Web server exits (and/or web.json disappears): sweep removes the session.
+    running.delete(5000);
+    rmSync(join(fhHome, "web.json"), { force: true });
     await vi.advanceTimersByTimeAsync(20);
     expect(h.daemon.agents.byRef("fh-web-sess")?.live).toBe(false);
 
-    // Re-open under PID 5000, then immediately hand off to PID 6000 before next sync tick:
-    activeLockOwner = 5000;
+    // 4. Resumed session writes a new PID 6000 into session.json: joins cleanly!
+    writeSession(fhHome, "fh-web-sess", {
+      id: "fh-web-sess",
+      cwd: "/tmp/work",
+      pid: 6000,
+      proc_start: "666",
+      inbox: 1,
+    });
     const c2 = await connectDaemon({
       path: h.socketPath,
       hello: {
@@ -894,19 +1005,28 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
         type: "hello",
         kind: "freehand",
         agent_ref: "fh-web-sess",
-        pid: 5100,
+        pid: 6100,
         cwd: "/tmp/work",
-        attest: { session_id: "fh-web-sess" },
+        attest: { session_id: "fh-web-sess", proc_start: "666" },
       },
     });
     c2.close();
     expect(h.daemon.agents.byRef("fh-web-sess")).toMatchObject({
-      pid: 5000,
+      pid: 6000,
       live: true,
     });
 
-    // Lock moves from still-running web host 5000 to new owner 6000: no `agent_ref is in use`.
-    activeLockOwner = 6000;
+    // 5. Direct handoff from idle PID-less Web (5000) to a resumed session with session.json pid (6000)
+    //    even before the next sync tick:
+    writeSession(fhHome, "fh-web-handoff", {
+      id: "fh-web-handoff",
+      cwd: "/tmp/work",
+    });
+    running.add(5000);
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({ url: "http://127.0.0.1:8787", token: "tok", pid: 5000 }),
+    );
     const c3 = await connectDaemon({
       path: h.socketPath,
       hello: {
@@ -914,14 +1034,40 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
         id: "w3",
         type: "hello",
         kind: "freehand",
-        agent_ref: "fh-web-sess",
-        pid: 6100,
+        agent_ref: "fh-web-handoff",
+        pid: 5100,
         cwd: "/tmp/work",
-        attest: { session_id: "fh-web-sess" },
+        attest: { session_id: "fh-web-handoff" },
       },
     });
     c3.close();
-    expect(h.daemon.agents.byRef("fh-web-sess")).toMatchObject({
+    expect(h.daemon.agents.byRef("fh-web-handoff")).toMatchObject({
+      pid: 5000,
+      live: true,
+    });
+
+    writeSession(fhHome, "fh-web-handoff", {
+      id: "fh-web-handoff",
+      cwd: "/tmp/work",
+      pid: 6000,
+      proc_start: "666",
+      inbox: 1,
+    });
+    const c4 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "w4",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-web-handoff",
+        pid: 6100,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-web-handoff", proc_start: "666" },
+      },
+    });
+    c4.close();
+    expect(h.daemon.agents.byRef("fh-web-handoff")).toMatchObject({
       pid: 6000,
       live: true,
     });

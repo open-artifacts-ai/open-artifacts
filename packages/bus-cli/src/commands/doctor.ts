@@ -414,7 +414,13 @@ export async function doctor(ctx: Ctx): Promise<number> {
       }
       continue;
     } else if (h === "freehand") {
-      const fh = await inspectFreehand({ home: ctx.userHome, env: ctx.env });
+      const busBin = ctx.service.argv?.();
+      const fh = await inspectFreehand({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        ...(busBin !== undefined ? { busBin } : {}),
+        env: ctx.env,
+      });
       if (fh.config === "malformed") {
         fail([
           `FreeHand config ${tilde(ctx, fh.configFile)} is not valid JSON.`,

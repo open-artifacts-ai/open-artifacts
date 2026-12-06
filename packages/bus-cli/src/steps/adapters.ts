@@ -1543,6 +1543,7 @@ const uninstall: Record<Harness, Step> = {
     const r = uninstallFreehand({
       home: deps.home,
       busHome: deps.busHome,
+      busBin: deps.busBin,
       env: deps.env,
     });
     notes.push(...r.notes);
@@ -1815,6 +1816,8 @@ export function checkAdapters(
     freehand: state("freehand", () =>
       isFreehandConfigured({
         home: deps.home,
+        busHome: deps.busHome,
+        ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
         env: deps.env,
       }),
     ),
