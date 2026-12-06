@@ -123,6 +123,8 @@ type LinkValue = {
   n: string | null;
   /** The provider of `s` (#3087). Absent (a cookie sealed before it): google. */
   p: LinkProvider;
+  /** Apple "Hide my email" relay: user may supply their real address to confirm (#3087). */
+  relay?: true;
 };
 /**
  * Providers a link cookie may carry: every identity provider but Access
@@ -258,6 +260,9 @@ export async function linkSetCookie(
       h: v.provider === "google" ? (v.hd ?? v.tenant) : null,
       n: v.name,
       p: v.provider,
+      ...(v.provider === "apple" && v.privateEmail
+        ? { relay: true as const }
+        : {}),
     };
     const p: Link = {
       ek,
@@ -326,6 +331,9 @@ async function readLink(c: Context<AppEnv>): Promise<LinkValue | null> {
       h: typeof out.h === "string" ? out.h : null,
       n: typeof out.n === "string" ? out.n : null,
       p: provider as LinkProvider,
+      ...(out.relay === true && provider === "apple"
+        ? { relay: true as const }
+        : {}),
     };
   } catch {
     return null;
@@ -492,7 +500,9 @@ async function verifyLink(
       c.env.DB,
       `insert into identities(provider, subject, tenant, user_id, created_at)
       select ?1, ?2, '', id, ?3 from users where id=?4 and email=?5 and status='active'
-      and session_epoch=?6 and exists(select 1 from settings where key=?7 and value=?8)
+      and session_epoch=?6
+      and ((?8 = 'env' and not exists(select 1 from settings where key=?7))
+        or exists(select 1 from settings where key=?7 and value=?8))
       on conflict do nothing returning user_id`,
     )
       .bind(
@@ -563,7 +573,10 @@ export function mountCodes(app: AppType): void {
     requireCodes(c);
     const link = await readLink(c);
     if (!link) throw new ApiError("not_found", "Not found");
-    const res = c.json({ maskedEmail: mask(link.e) });
+    const res = c.json({
+      maskedEmail: mask(link.e),
+      ...(link.relay ? { relay: true } : {}),
+    });
     res.headers.set("cache-control", "no-store");
     return res;
   });
@@ -574,13 +587,19 @@ export function mountCodes(app: AppType): void {
     const parsed = CodeRequestSchema.safeParse(
       await c.req.json().catch(() => null),
     );
-    // { link: true }: the address is the one in this browser's own link cookie.
+    // { link: true }: the address is the one in this browser's own link cookie,
+    // except for an Apple "Hide my email" relay link where the user supplies
+    // their real invited address to confirm (#3087).
     const link =
       parsed.success && "link" in parsed.data ? await readLink(c) : null;
     const email = !parsed.success
       ? null
       : "link" in parsed.data
-        ? (link?.e ?? null)
+        ? parsed.data.email !== undefined
+          ? link?.relay === true
+            ? normalizeEmail(parsed.data.email)
+            : null
+          : (link?.e ?? null)
         : normalizeEmail(parsed.data.email);
     if (!parsed.success || !email)
       throw new ApiError("bad_request", "Invalid email", { field: "email" });
@@ -720,7 +739,12 @@ export function mountCodes(app: AppType): void {
       // linked and never signed in.
       const done =
         link &&
-        (await matchesLink(p, email, link, (value) => linkBinding(c, value)))
+        (await matchesLink(
+          p,
+          email,
+          link.relay ? { ...link, e: email } : link,
+          (value) => linkBinding(c, value),
+        ))
           ? await verifyLink(c, p, email, link)
           : null;
       if (done) return done;

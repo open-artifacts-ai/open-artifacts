@@ -22,13 +22,19 @@ import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { GetStartedRow } from "./GetStartedRow";
-import { CARD, INSET } from "./ui";
+import { SignInMethodsCard } from "./SignInMethods";
+import { CARD, INSET, STACK } from "./ui";
 
 export function Profile() {
   useDocumentTitle("Profile");
   const state = useMe();
   if (state.status !== "authed") return null;
-  return <ProfileForm key={state.me.user.id} me={state.me} />;
+  return (
+    <div className={`${STACK} max-w-[560px]`}>
+      <ProfileForm key={state.me.user.id} me={state.me} />
+      <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
+    </div>
+  );
 }
 
 function ProfileForm({ me }: { me: Me }) {
@@ -52,7 +58,7 @@ function ProfileForm({ me }: { me: Me }) {
   const hidden = me.nameHiddenAs ?? null;
   const problem = error ?? (tooLong ? TOO_LONG : null);
   return (
-    <section className="max-w-[460px]" aria-label="Profile">
+    <section className="min-w-0" aria-label="Profile">
       <Card className={CARD}>
         <form
           className="contents"

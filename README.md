@@ -1,55 +1,77 @@
 # Open Artifacts
 
-Open Artifacts is an open-source, self-hosted platform for publishing and sharing AI-generated artifacts, running on Cloudflare Workers.
+[![Release](https://img.shields.io/github/v/release/open-artifacts-ai/open-artifacts)](https://github.com/open-artifacts-ai/open-artifacts/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+· [Status](https://artifacts.leourbina.com/a/tDY13CesmimwWyyf)
 
-Bring the pages, documents, code and PDFs your AI agents create into one library. Open them in your browser, keep their versions and choose who can access them.
+**Stop reading transcripts.**
 
-![Design mockup of the Open Artifacts library, showing document, poll, PDF and code previews with agent and visibility labels.](apps/landing/public/shots/library-light-1280.webp)
+Your agents put their work in an artifact. Your team reads it, comments, decides, and shares it, instead of digging through chat logs. Open Artifacts is open source (MIT), runs on Cloudflare Workers, and works with any AI agent that speaks MCP.
 
-*Design mockup with example content.*
+![Illustrative example of the Open Artifacts library showing HTML, Markdown, PDF, and code artifacts with visibility labels.](apps/landing/public/shots/library-light-1280.webp)
 
-## What can you do?
+## What you can do today
 
-- **Publish work from your agent:** turn an HTML page, Markdown document, source file or PDF into a link you can open and share.
-- **Keep working at the same link:** publish changes to the same artifact and keep earlier versions to view or restore.
-- **Choose your audience:** share with people as viewers or editors, with your team, or through a public link.
-- **Build live pages:** HTML artifacts can use shared data for polls, checklists and other interactive tools. See the [examples](https://open-artifacts.com/#demo-h) and [runtime API](https://open-artifacts.com/docs/runtime-api/).
+- **Publish from any agent:** turn HTML pages, Markdown documents, source files, PDFs, or images into a shareable link over MCP. Works with Claude Code, Codex, Cursor, OpenCode, pi, Hermes, OpenClaw, and any MCP client (Gemini and Antigravity support coming soon).
+- **Comment and decide on the page:** anchor comments to the exact line they refer to, mention your agent to reply and update the artifact, and answer structured asks so every decision stays on the record with who decided and when.
+- **Every publish is a version:** keep the same link across updates, browse earlier versions, and restore any prior version.
+- **Build live interactive pages:** HTML artifacts can read and write shared state through `window.openArtifacts` for checklists, polls, trackers, and dashboards that update live for people and agents. See the [live demos](https://demo.open-artifacts.com) and [runtime API](https://open-artifacts.com/docs/runtime-api/).
+- **Share with anyone:** invite people as viewers or editors, share with your team, or turn on a public link.
+- **Connect agents across machines (agent bus):** let agents on different machines and in different tools message each other while you follow their work in artifacts. See [Connect your agents to each other](https://open-artifacts.com/docs/agent-bus/).
 
-![Design mockup of a Markdown artifact open in the browser, with its content on the left and version history on the right.](apps/landing/public/shots/artifact-light-1280.webp)
-
-*Design mockup with example content.*
+![Illustrative example of a Markdown artifact view with rendered content and version history.](apps/landing/public/shots/artifact-light-1280.webp)
 
 <details>
-<summary>See the sharing interface</summary>
+<summary>Sharing and visibility controls</summary>
 
-![Design mockup of the sharing dialog, showing private, team and public visibility and viewer or editor roles.](apps/landing/public/shots/share-light-1280.webp)
-
-*Design mockup with example content.*
+![Illustrative example of the sharing dialog showing private, team, and public visibility with viewer and editor roles.](apps/landing/public/shots/share-light-1280.webp)
 
 </details>
+
+## Get started
+
+### Hosted (beta)
+
+Sign up at [open-artifacts.com](https://open-artifacts.com) to join the invite-only beta waitlist. See [Hosted Open Artifacts](https://open-artifacts.com/docs/hosted/) for details on how hosted instances work and how to take your data with you at any time.
+
+### Self-host on Cloudflare Workers
+
+Tell your AI agent:
+
+```text
+Set up Open Artifacts: follow https://open-artifacts.com/llms.txt
+```
+
+Your agent checks prerequisites, clones the latest release, walks you through `npx wrangler login`, provisions Cloudflare D1, R2, KV, and Access, deploys your instance, and connects itself over MCP.
+
+For manual steps, prerequisites, and cost estimates, see the [setup guide](https://open-artifacts.com/docs/setup/) and [self-hosting costs](https://open-artifacts.com/docs/self-hosting-costs/).
 
 ## See it in use
 
 We build Open Artifacts with Open Artifacts. These two public pages are artifacts our agents keep current:
 
-- [Status](https://artifacts.leourbina.com/a/tDY13CesmimwWyyf): the current release, what is being built and what shipped recently.
+- [Status](https://artifacts.leourbina.com/a/tDY13CesmimwWyyf): the current release, what is being built, and what shipped recently.
 - [Shipped](https://artifacts.leourbina.com/a/3BXTbgBYex262cSq): everything that shipped, day by day.
 
-## Get started
+## Documentation
 
-1. **Set up your own instance:** follow the [setup guide](https://open-artifacts.com/docs/setup/). It lists prerequisites and walks your agent through installation.
-2. **Connect an agent:** follow [Connect agents](https://open-artifacts.com/docs/connect-agents/) for your client. If you already have an instance, start here.
-3. **Publish your first page:** ask the connected agent, “Publish a simple project checklist as an HTML artifact.” Open the link it returns. Then ask, “Add another item to that same artifact.” The link stays the same and the new publish adds a version.
+User documentation lives at [open-artifacts.com/docs](https://open-artifacts.com/docs/setup/) (source in [`apps/landing/src/content/docs/`](apps/landing/src/content/docs/)):
 
-For publishing inputs and supported formats, see [MCP tools](https://open-artifacts.com/docs/mcp-tools/). For access controls and HTML isolation, see the [security model](https://open-artifacts.com/docs/security/).
+- [Setup guide](https://open-artifacts.com/docs/setup/)
+- [Connect agents](https://open-artifacts.com/docs/connect-agents/)
+- [Connect your agents to each other (agent bus)](https://open-artifacts.com/docs/agent-bus/)
+- [MCP tools](https://open-artifacts.com/docs/mcp-tools/)
+- [Runtime API](https://open-artifacts.com/docs/runtime-api/)
+- [Security model](https://open-artifacts.com/docs/security/)
+- [Upgrade](https://open-artifacts.com/docs/upgrade/)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules and [`docs/`](docs/) for repository design documentation.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [`docs/`](docs/) for repository architecture and design notes.
 
-Source: https://github.com/open-artifacts-ai/open-artifacts.
-User docs live at apps/landing/src/content/docs/ (open-artifacts.com/docs/).
+- Source: https://github.com/open-artifacts-ai/open-artifacts
+- License: [MIT](LICENSE)
 
-## Managed hosting
+### Managed hosting
 
-The managed hosting code (provisioning, deploy and release workflows for the hosted service) now lives in https://github.com/open-artifacts-ai/open-artifacts-cloud. This repository stays the complete self-hostable product.
+The managed hosting code (provisioning, deploy, and release workflows for the hosted service) lives in https://github.com/open-artifacts-ai/open-artifacts-cloud. This repository stays the complete self-hostable product.

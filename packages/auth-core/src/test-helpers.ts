@@ -34,6 +34,12 @@ export type VerifiedIdentity = {
   bound?: "email";
   /** When the user last authenticated at the provider (ms), when it says. */
   authTime?: number | null;
+  /**
+   * True when the provider gave a private relay address (Apple "Hide my email")
+   * that won't match an invited real address; the browser may confirm a real
+   * address with an emailed code to link this subject (#3087).
+   */
+  privateEmail?: true;
 };
 
 /**
