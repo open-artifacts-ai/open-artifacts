@@ -55,21 +55,6 @@ const actor = (role: Member["role"], cap: CapReason | null = null) =>
   withCap({ id: `actor-${role}`, role } as Member, cap);
 const admin = actor("admin");
 const ownerActor = actor("owner");
-// Reset rechecks the actual current administrator, not an invented Member id.
-beforeEach(async () => {
-  for (const role of ["owner", "admin"] as const)
-    await env.DB.prepare(
-      "insert or ignore into users(id,email,name,role,created_at) values(?,?,?,?,?)",
-    )
-      .bind(
-        `actor-${role}`,
-        `reset-actor-${role}@example.test`,
-        role,
-        role,
-        Date.now(),
-      )
-      .run();
-});
 
 describe("admit (Google)", () => {
   it("an admin demotion racing the login sticks (role promoted in SQL)", async () => {
@@ -700,6 +685,21 @@ describe("codeEligibility", () => {
 });
 
 describe("resetIdentity", () => {
+  // Reset rechecks the actual current administrator, not an invented Member id.
+  beforeEach(async () => {
+    for (const role of ["owner", "admin"] as const)
+      await env.DB.prepare(
+        "insert or ignore into users(id,email,name,role,created_at) values(?,?,?,?,?)",
+      )
+        .bind(
+          `actor-${role}`,
+          `reset-actor-${role}@example.test`,
+          role,
+          role,
+          Date.now(),
+        )
+        .run();
+  });
   const pats = (uid: string) =>
     count("tokens where user_id = ? and revoked_at is null", uid);
   const grants = async (uid: string) =>

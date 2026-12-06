@@ -23,7 +23,7 @@ import {
 } from "../src/mcp/tool-defs.js";
 import manifest from "../src/mcp/tool-manifest.json";
 import { DOC_GATED_TOOLS, docToolOff } from "../src/services/doc-switch.js";
-import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { login, runIndex } from "./helpers.js";
 import {
   APP,
@@ -1217,3 +1217,5 @@ describe("content revocation (P3 T11)", () => {
     },
   );
 });
+
+import { establishStatusCutoff as setUserStatus } from "./auth-helpers.js";

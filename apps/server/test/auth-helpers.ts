@@ -213,18 +213,14 @@ export async function settlePostCutoffDemand(
     maintenanceBudget(e.DB, 35),
     () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
   );
-  if (!admitted.admitted || admitted.value.error)
-    throw new Error("cutoff_admission_failed", {
-      cause: admitted.admitted ? admitted.value.error : undefined,
-    });
+  if (!admitted.admitted) throw new Error("cutoff_admission_failed");
+  if (admitted.value.error !== undefined) throw admitted.value.error;
   for (let n = 0; n < 16; n++) {
     const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
       api.advanceCutoffUserGrantRetirement(e),
     );
-    if (!out.admitted || out.value.error)
-      throw new Error("cutoff_drain_failed", {
-        cause: out.admitted ? out.value.error : undefined,
-      });
+    if (!out.admitted) throw new Error("cutoff_drain_failed");
+    if (out.value.error !== undefined) throw out.value.error;
     if (
       out.value.outcome === "writers-drained" ||
       out.value.outcome === "empty"
@@ -235,20 +231,16 @@ export async function settlePostCutoffDemand(
     const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
       api.advanceCutoffUserGrantEffects(e),
     );
-    if (!out.admitted || out.value.error)
-      throw new Error("cutoff_effect_failed", {
-        cause: out.admitted ? out.value.error : undefined,
-      });
+    if (!out.admitted) throw new Error("cutoff_effect_failed");
+    if (out.value.error !== undefined) throw out.value.error;
     if (out.value.outcome === "cleanup-complete") break;
   }
   for (let n = 0; n < 32; n++) {
     const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
       api.advanceUserGrantTerminal(e),
     );
-    if (!out.admitted || out.value.error)
-      throw new Error("cutoff_terminal_failed", {
-        cause: out.admitted ? out.value.error : undefined,
-      });
+    if (!out.admitted) throw new Error("cutoff_terminal_failed");
+    if (out.value.error !== undefined) throw out.value.error;
     if (out.value.outcome === "handoff-released") break;
   }
   const done = await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>

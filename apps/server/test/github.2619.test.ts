@@ -24,12 +24,7 @@ import {
   GITHUB_WEBHOOK_MAX_BYTES,
   sweepGithubData,
 } from "../src/services/github.js";
-import {
-  eraseMember,
-  patchMember,
-  removeMember,
-  SYSTEM_ACTOR,
-} from "../src/services/members.js";
+import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import {
   daemon,
   hello,
@@ -981,3 +976,8 @@ describe("#2619 BusHub live socket follow -> GitHub webhook notice roundtrip", (
     expect(fetchAndWait).toBeDefined();
   });
 });
+
+import {
+  completeErasedCutoffFixture as eraseMember,
+  establishRemovedCutoff as removeMember,
+} from "./auth-helpers.js";
