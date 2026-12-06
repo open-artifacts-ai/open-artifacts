@@ -398,6 +398,86 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(cfgAfter.mcp_servers.oa_bus).toEqual(unrelatedMcp);
   });
 
+  it("does not match or remove sibling two-parent packages/dist/index.js path when bundled at packages/bus-cli/dist/index.js", () => {
+    const home = makeTempDir();
+    const busHome = join(home, ".oa-bus");
+    const fhHome = join(home, ".freehand");
+    mkdirSync(fhHome, { recursive: true });
+    const repoPackagesDir = join(home, "repo", "packages");
+    const bundledEntry = join(repoPackagesDir, "bus-cli", "dist", "index.js");
+    const siblingTwoParentPath = join(repoPackagesDir, "dist", "index.js");
+
+    // Exact bundled entryPath matches, but sibling two-parent packages/dist/index.js MUST NOT match.
+    expect(
+      isOurFreehandHook(`/usr/bin/node ${bundledEntry} freehand-hello`, {
+        busHome,
+        entryPath: bundledEntry,
+      }),
+    ).toBe(true);
+    expect(
+      isOurFreehandHook(
+        `/usr/bin/node ${siblingTwoParentPath} freehand-hello`,
+        {
+          busHome,
+          busBin: ["/usr/bin/node", bundledEntry],
+          entryPath: bundledEntry,
+        },
+      ),
+    ).toBe(false);
+    expect(
+      isOurFreehandMcp(
+        {
+          command: "/usr/bin/node",
+          args: [siblingTwoParentPath, "mcp", "freehand"],
+        },
+        {
+          busHome,
+          busBin: ["/usr/bin/node", bundledEntry],
+          entryPath: bundledEntry,
+        },
+      ),
+    ).toBe(false);
+
+    // Uninstall must preserve both the hook and MCP entry pointing at packages/dist/index.js.
+    const siblingHook = `/usr/bin/node ${siblingTwoParentPath} freehand-hello`;
+    const siblingMcp = {
+      command: "/usr/bin/node",
+      args: [siblingTwoParentPath, "mcp", "freehand"],
+    };
+    writeFileSync(
+      join(fhHome, "config.json"),
+      JSON.stringify(
+        {
+          hooks: {
+            on_session_start: [siblingHook],
+          },
+          mcp_servers: {
+            oa_bus: siblingMcp,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const un = uninstallFreehand({
+      home,
+      busHome,
+      busBin: ["/usr/bin/node", bundledEntry],
+    });
+    expect(un.ok).toBe(true);
+    expect(un.changed).toBe(false);
+
+    const cfgAfter = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as {
+      hooks: { on_session_start: unknown };
+      mcp_servers: Record<string, unknown>;
+    };
+    expect(cfgAfter.hooks.on_session_start).toEqual([siblingHook]);
+    expect(cfgAfter.mcp_servers.oa_bus).toEqual(siblingMcp);
+  });
+
   it("never clobbers explicit user open-artifacts MCP config and honours FREEHAND_HOME", () => {
     const home = makeTempDir();
     const customFhHome = join(home, "custom-freehand");

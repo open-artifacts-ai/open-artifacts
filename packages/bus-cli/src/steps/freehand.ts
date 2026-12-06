@@ -12,15 +12,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-} from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   removeIfEmpty,
@@ -141,7 +133,9 @@ function splitShellArgs(cmd: string): string[] | null {
 export type FreeHandOwnershipOpts = {
   /** Expected `oa-bus` command argv (e.g. `["/usr/bin/node", "/opt/oa-bus/index.js"]` or `["oa-bus"]`). */
   busBin?: string[];
-  /** `$OA_BUS_HOME` whose `bin/...` managed shim is owned by oa-bus. */
+  /** Explicit current CLI entrypoint path (defaults to `process.argv[1]` when set). */
+  entryPath?: string;
+  /** `$OA_BUS_HOME` whose managed `bin/dist/index.js` or `bin/oa-bus` shim is owned by oa-bus. */
   busHome?: string;
   /** User home directory (used to derive default `<home>/.oa-bus` when `busHome` is omitted). */
   home?: string;
@@ -149,16 +143,10 @@ export type FreeHandOwnershipOpts = {
   env?: Env;
 };
 
-const CURRENT_CLI_ROOT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "..",
-);
-
-const CURRENT_CLI_ENTRYPOINTS = new Set([
-  resolve(CURRENT_CLI_ROOT, "dist", "index.js"),
-  resolve(CURRENT_CLI_ROOT, "src", "index.ts"),
-]);
+const currentEntryPath = (opts?: FreeHandOwnershipOpts): string | null => {
+  const raw = (opts?.entryPath ?? process.argv[1])?.trim();
+  return raw ? resolve(raw) : null;
+};
 
 const isBareOaBusBin = (tok: string): boolean => {
   if (tok.includes("/") || tok.includes("\\")) return false;
@@ -179,15 +167,27 @@ const resolvedBusHome = (opts?: FreeHandOwnershipOpts): string | null => {
   return null;
 };
 
-const isManagedBusHomeBin = (
+const isManagedBusHomeSingleBin = (
   tok: string,
   opts?: FreeHandOwnershipOpts,
 ): boolean => {
   const bh = resolvedBusHome(opts);
   if (!bh || !isAbsolute(tok)) return false;
-  const binDir = resolve(join(bh, "bin"));
-  const rel = relative(binDir, resolve(tok));
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  const resolved = resolve(tok);
+  return (
+    resolved === resolve(join(bh, "bin", "oa-bus")) ||
+    resolved === resolve(join(bh, "bin", "oa-bus.exe")) ||
+    resolved === resolve(join(bh, "bin", "oa-bus.cmd"))
+  );
+};
+
+const isManagedBusHomeEntrypoint = (
+  script: string,
+  opts?: FreeHandOwnershipOpts,
+): boolean => {
+  const bh = resolvedBusHome(opts);
+  if (!bh || !isAbsolute(script)) return false;
+  return resolve(script) === resolve(join(bh, "bin", "dist", "index.js"));
 };
 
 const matchesExactSingleBin = (
@@ -203,7 +203,7 @@ const matchesExactSingleBin = (
       return true;
     }
   }
-  return isManagedBusHomeBin(tok, opts);
+  return isManagedBusHomeSingleBin(tok, opts);
 };
 
 const matchesExactNodeEntrypoint = (
@@ -222,10 +222,11 @@ const matchesExactNodeEntrypoint = (
       return true;
     }
   }
-  if (isAbsolute(script) && CURRENT_CLI_ENTRYPOINTS.has(resolve(script))) {
+  const entry = currentEntryPath(opts);
+  if (entry && isAbsolute(script) && resolve(script) === entry) {
     return true;
   }
-  return isManagedBusHomeBin(script, opts);
+  return isManagedBusHomeEntrypoint(script, opts);
 };
 
 const hookCommandString = (entry: unknown): string | null => {

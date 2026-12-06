@@ -229,22 +229,25 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   }
 
   // Older FreeHand without `pid` in session.json:
-  // 1. Prefer an ancestor actively holding `<sessionDir>/.state/session.lock`.
+  // 1. When hosted by `freehand web`, check `web.json` (loopback URL, token,
+  // live `pid`) first and record `web.pid` as the attested owner whenever
+  // `web.pid` is in the caller's ancestry — even if a server child currently
+  // holds `session.lock`. That ensures `freehandWebRefs` marks the session as
+  // Web-hosted so removing or replacing `web.json` sweeps it even if a child
+  // stays alive, and idle lock release between turns does not evict it.
+  const web = readFreeHandWebJson(fhHome, { isRunning: running });
+  if (web !== null && chain.includes(web.pid)) {
+    return { ok: true, cwd: rec.cwd, pid: web.pid };
+  }
+
+  // 2. Otherwise (non-Web PID-less session), require an ancestor actively
+  // holding `<sessionDir>/.state/session.lock`.
   const lockHolder = (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
     rec.sessionDir,
     chain,
   );
   if (lockHolder !== null && running(lockHolder)) {
     return { ok: true, cwd: rec.cwd, pid: lockHolder };
-  }
-
-  // 2. Installed FreeHand releases `session.lock` between turns (and does not
-  // hold it during `on_session_start`). When hosted by `freehand web`, verify
-  // `web.json` (loopback URL, token, live `pid`) and that the caller descends
-  // from that live server process.
-  const web = readFreeHandWebJson(fhHome, { isRunning: running });
-  if (web !== null && chain.includes(web.pid)) {
-    return { ok: true, cwd: rec.cwd, pid: web.pid };
   }
 
   return {

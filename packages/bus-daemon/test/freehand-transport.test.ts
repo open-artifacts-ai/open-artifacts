@@ -1072,4 +1072,119 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
       live: true,
     });
   });
+
+  it("records web.json server PID when a server child holds session.lock during registration and sweeps when web.json is removed or replaced while child stays alive", async () => {
+    const fhHome = makeTempDir();
+    writeSession(fhHome, "fh-web-child-rm", {
+      id: "fh-web-child-rm",
+      cwd: "/tmp/work",
+    });
+    writeSession(fhHome, "fh-web-child-replace", {
+      id: "fh-web-child-replace",
+      cwd: "/tmp/work",
+    });
+    const webServerPid = 5000;
+    const childLockHolderPid = 5050;
+    const callerPid = 5100;
+    const replacementServerPid = 5999;
+
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "tok",
+        pid: webServerPid,
+      }),
+    );
+    const running = new Set([
+      webServerPid,
+      childLockHolderPid,
+      replacementServerPid,
+    ]);
+
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = await daemonHarness({
+      claude: { syncMs: 20 },
+      freehand: {
+        freehandHome: fhHome,
+        isRunning: (pid) => running.has(pid),
+        lockHolder: (_dir, candidates) =>
+          candidates.includes(childLockHolderPid) ? childLockHolderPid : null,
+      },
+      attest: (hello) =>
+        attest(hello, {
+          freehandHome: fhHome,
+          freehandSessionsDir: join(fhHome, "sessions"),
+          ancestors: () => [callerPid, childLockHolderPid, webServerPid, 1],
+          isRunning: (pid) => running.has(pid),
+          freehandLockHolder: (_dir, candidates) =>
+            candidates.includes(childLockHolderPid) ? childLockHolderPid : null,
+        }),
+    });
+
+    // Register session while server child 5050 actively holds session.lock.
+    const c1 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "wc1",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-web-child-rm",
+        pid: callerPid,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-web-child-rm" },
+      },
+    });
+    c1.close();
+    expect(h.daemon.agents.byRef("fh-web-child-rm")).toMatchObject({
+      pid: webServerPid,
+      live: true,
+    });
+
+    // Remove web.json while child 5050 stays alive: syncFreeHand must sweep it.
+    rmSync(join(fhHome, "web.json"), { force: true });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.daemon.agents.byRef("fh-web-child-rm")?.live).toBe(false);
+
+    // Restore web.json, register a second session while child 5050 holds session.lock,
+    // then replace web.json with a new server PID while child 5050 stays alive.
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "tok",
+        pid: webServerPid,
+      }),
+    );
+    const c2 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "wc2",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-web-child-replace",
+        pid: callerPid,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-web-child-replace" },
+      },
+    });
+    c2.close();
+    expect(h.daemon.agents.byRef("fh-web-child-replace")).toMatchObject({
+      pid: webServerPid,
+      live: true,
+    });
+
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8788",
+        token: "tok2",
+        pid: replacementServerPid,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.daemon.agents.byRef("fh-web-child-replace")?.live).toBe(false);
+  });
 });
