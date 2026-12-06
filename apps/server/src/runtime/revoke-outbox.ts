@@ -94,7 +94,16 @@ export async function drainRevokeOutbox(
     throw new Error("outbox_child_invalid_result");
   if (report.errors?.length)
     throw new AggregateError(report.errors, "outbox_child_failed");
-  return { closed: report.progress, failed: 0, remaining: !report.complete };
+  if (
+    !Number.isSafeInteger(report.outboxFailures) ||
+    (report.outboxFailures as number) < 0
+  )
+    throw new Error("outbox_child_invalid_failure_count");
+  return {
+    closed: report.progress,
+    failed: report.outboxFailures as number,
+    remaining: !report.complete,
+  };
 }
 
 /** Internal fixed child body. Its real caller owns the whole physical ledger. */

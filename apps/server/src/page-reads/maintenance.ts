@@ -87,6 +87,8 @@ export interface MaintenanceReport {
   emailFailures: number;
   delivery?: ReminderProgress;
   progress: number;
+  /** Exact target failures from the fixed outbox frame, separate from pending. */
+  outboxFailures?: number;
   /** Internal fixed child only; the owned caller preserves the original error. */
   error?: Error;
   /** Explicit elements also preserve aggregate members over the RPC DTO. */
@@ -229,6 +231,7 @@ export async function runMaintenance(
     });
   const env = withRetries({ ...raw, DB: budget.DB, FILES, EMAIL });
   let progress = 0;
+  let outboxFailures: number | undefined;
   let rejected = false;
   let unfinished = false;
   try {
@@ -278,6 +281,7 @@ export async function runMaintenance(
                 request.job === "outbox" ? 1 : 0,
               ),
             );
+            outboxFailures = out.admitted ? out.value.failed : 0;
             unfinished = !out.admitted || out.value.remaining;
             return out.admitted ? out.value.closed : 0;
           }
@@ -422,6 +426,7 @@ export async function runMaintenance(
     emailFailures,
     ...(request.job === "delivery" ? { delivery } : {}),
     progress,
+    ...(outboxFailures === undefined ? {} : { outboxFailures }),
     ...(failures.size === 0
       ? {}
       : {

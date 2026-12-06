@@ -603,6 +603,8 @@ async function fresh(o: ContractSetup = {}) {
   codeTo = null;
   await wipe();
   E = hosted ? hostedEnv(o.hosted) : offEnv();
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(E, { fresh: true });
   // Seeding publishes as the fixture users, which a Workspace mismatch would
   // refuse: the mismatch lands after the world is seeded.
   await seed(hosted, { ...h, breakGlass: undefined });

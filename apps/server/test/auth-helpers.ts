@@ -315,6 +315,8 @@ export async function completeStatusCutoffFixture(
   ...args: Parameters<typeof import("../src/services/members.js").setUserStatus>
 ) {
   const { setUserStatus } = await import("../src/services/members.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
   try {
     await setUserStatus(...args);
   } catch (error) {
@@ -331,6 +333,8 @@ export async function completeIdentityResetFixture(
   >
 ) {
   const { resetIdentity } = await import("../src/services/identity.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
   try {
     await resetIdentity(...args);
   } catch (error) {
@@ -344,6 +348,8 @@ export async function completeErasedCutoffFixture(
   ...args: Parameters<typeof import("../src/services/members.js").eraseMember>
 ) {
   const { eraseMember } = await import("../src/services/members.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
   try {
     await eraseMember(...args);
   } catch (error) {
@@ -370,6 +376,8 @@ export async function completeRemovedCutoffFixture(
   ...args: Parameters<typeof import("../src/services/members.js").removeMember>
 ) {
   const { removeMember } = await import("../src/services/members.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
   try {
     await removeMember(...args);
   } catch (error) {

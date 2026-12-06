@@ -62,7 +62,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
       )
         .bind(outboxId)
         .first<{ id: string; attempts: number }>();
-      expect(stillPending).toEqual({ id: outboxId, attempts: 0 });
+      expect(stillPending).toEqual({ id: outboxId, attempts: 1 });
 
       // Explicit cleanup completes; an unproven outbox is still not ACKed.
       expect(await revokeAllGrants(env, member.userId)).toEqual({
@@ -202,7 +202,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
       )
         .bind(outboxId)
         .first<{ id: string; attempts: number }>();
-      expect(pending).toEqual({ id: outboxId, attempts: 0 });
+      expect(pending).toEqual({ id: outboxId, attempts: 1 });
       // Live 5th grant is still present until reached.
       expect(await env.OAUTH_KV.get(liveKey as string)).not.toBeNull();
 
