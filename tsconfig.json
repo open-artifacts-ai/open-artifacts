@@ -7,6 +7,12 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["scripts/**/*.ts", "scripts/**/*.mjs", "vitest.config.ts"],
+  "include": [
+    "scripts/**/*.ts",
+    "scripts/**/*.mjs",
+    "ops/public-status-job/**/*.ts",
+    "ops/public-status-job/**/*.mjs",
+    "vitest.config.ts"
+  ],
   "exclude": ["**/node_modules/**", "scripts/hosted/**"]
 }
