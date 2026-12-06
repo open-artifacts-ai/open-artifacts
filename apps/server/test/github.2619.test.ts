@@ -24,7 +24,8 @@ import {
   GITHUB_WEBHOOK_MAX_BYTES,
   sweepGithubData,
 } from "../src/services/github.js";
-import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
+import { completeGuestRoleFixture as patchMember } from "./auth-helpers.js";
 import {
   daemon,
   hello,

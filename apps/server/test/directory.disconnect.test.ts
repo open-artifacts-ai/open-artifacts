@@ -27,7 +27,13 @@ import { oauthApi } from "../src/mcp/oauth-api.js";
 import { revokeFanoutCap } from "../src/runtime/revoke.js";
 import { resetSync, SYNC_DO_NAME } from "../src/services/directory.js";
 import { admit } from "../src/services/identity.js";
-import { mailer, type SentMail, seedUser, uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryDisconnectFixture,
+  mailer,
+  type SentMail,
+  seedUser,
+  uniq,
+} from "./auth-helpers.js";
 import {
   APP,
   app,
@@ -274,10 +280,10 @@ describe.each([
   });
 
   it("the platform system job (scheduled, DIRECTORY_DISCONNECT_CRON) disconnects, as system, idempotently", async () => {
-    await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+    await completeDirectoryDisconnectFixture(e, ctx);
     expect(await keys()).toEqual([]);
     expect(g.revoked).toEqual([`rt-${adminSub}`]);
-    await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+    await completeDirectoryDisconnectFixture(e, ctx);
     expect(g.revoked).toHaveLength(1);
     expect(await disconnects()).toEqual([
       {
@@ -324,7 +330,7 @@ describe.each([
         },
       ]);
       g.setRevokeStatus(200);
-      await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+      await completeDirectoryDisconnectFixture(e, ctx);
       expect(g.revoked).toEqual([`rt-${adminSub}`]);
       expect(await keys()).toEqual([]);
       expect((await disconnects())[1]).toEqual({
@@ -355,7 +361,7 @@ describe.each([
 
   it("the system job: Google's already-invalid answer (400 invalid_token) counts as revoked and wipes", async () => {
     g.setRevokeStatus(400, "invalid_token");
-    await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+    await completeDirectoryDisconnectFixture(e, ctx);
     expect(await keys()).toEqual([]);
     expect(await disconnects()).toEqual([
       {
@@ -375,7 +381,7 @@ describe.each([
 
   it("the system job with nothing connected resolves with no audit and no Google call", async () => {
     await env.DB.prepare("delete from directory_state").run();
-    await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+    await completeDirectoryDisconnectFixture(e, ctx);
     expect(g.revoked).toEqual([]);
     expect(await disconnects()).toEqual([]);
   });
@@ -527,8 +533,7 @@ describe("races and retries", () => {
 describe("the system job: late consents and permanent failures", () => {
   let e: Env;
   let m: ReturnType<typeof mailer>;
-  const job = (x: Env = e) =>
-    scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, x, ctx);
+  const job = (x: Env = e) => completeDirectoryDisconnectFixture(x, ctx);
   const outcomes = async () =>
     (await disconnects()).map((r) => r.detail.outcome).sort();
   /** The first Google revoke runs `f` (a racing callback) first. */

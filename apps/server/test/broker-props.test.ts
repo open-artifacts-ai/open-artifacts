@@ -38,7 +38,11 @@ import {
 import type { DirectorySync } from "../src/directory/sync-do.js";
 import type { Env } from "../src/env.js";
 import { feedSync, SYNC_DO_NAME } from "../src/services/directory.js";
-import { mailer, uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryDisconnectFixture,
+  mailer,
+  uniq,
+} from "./auth-helpers.js";
 import {
   type BillingRow,
   cachePlan,
@@ -689,8 +693,7 @@ describe("directory sync driven by the scheduler (hosted)", () => {
     const t0 = Date.now();
     await connected(t0);
     const calls: GateCall[] = [];
-    await scheduled(
-      { cron: DIRECTORY_DISCONNECT_CRON },
+    await completeDirectoryDisconnectFixture(
       e,
       ctxOf({ DIRECTORY_BROKER: brokerGate(calls) }),
     );

@@ -346,3 +346,47 @@ export async function completeRemovedCutoffFixture(
     await removeMember(...args);
   }
 }
+
+export async function completeGuestRoleFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").patchMember>
+) {
+  const { patchMember } = await import("../src/services/members.js");
+  try {
+    await patchMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "role-guest");
+    await settlePostCutoffDemand(args[0], args[1], "role-guest");
+    await patchMember(...args);
+  }
+}
+
+/** Explicit fresh scheduled invocations for a positive completed-disconnect fixture. */
+export async function completeDirectoryDisconnectFixture(
+  e: Env,
+  ctx: ExecutionContext,
+) {
+  const { scheduled, DIRECTORY_DISCONNECT_CRON } = await import(
+    "../src/cron.js"
+  );
+  const { DirectoryMaintenancePending } = await import(
+    "../src/directory/connect.js"
+  );
+  let limit = 2;
+  for (let frame = 0; frame < limit; frame++) {
+    try {
+      await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+      return;
+    } catch (error) {
+      if (!(error instanceof DirectoryMaintenancePending)) throw error;
+      const raw = await e.DB.prepare(
+        "select value from directory_state where key='disconnect.notice'",
+      ).first<string>("value");
+      if (raw === null) throw error;
+      const root = JSON.parse(raw) as { count?: number };
+      if (!Number.isSafeInteger(root.count) || (root.count ?? -1) < 0)
+        throw error;
+      limit = Math.max(limit, (root.count ?? 0) + 3);
+    }
+  }
+  throw new Error("disconnect_fixture_has_unresolved_owned_work");
+}
