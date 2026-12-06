@@ -340,6 +340,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
   [`GET ${ARTS}/content-url`]: art("content.mint"),
+  // #3996: server-side PDF export (gated by `artifacts.pdf_export` runtime flag).
+  [`POST ${ARTS}/pdf`]: art("view"),
+  [`GET ${ARTS}/pdf/download`]: { signed: "PDF export capability token" },
   [`GET ${ARTS}/versions`]: art("versions"),
   [`POST ${ARTS}/versions`]: art("publish", signedIn),
   [`GET ${ARTS}/versions/:v/files/*`]: art("version.file"),
@@ -730,6 +733,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
   get_artifact: art("view"),
+  download_pdf: art("view"),
   list_artifacts: { user: "filtered by listFilterSql" },
   search_artifacts: { user: "filtered by listFilterSql" },
   // #1499: the services decide with the folder level (rule 9).

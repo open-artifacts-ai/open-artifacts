@@ -1278,6 +1278,13 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-print-hint {
     display: block;
   }
+  .oa-viewer,
+  .oa-viewer *,
+  .oa-viewer *::before,
+  .oa-viewer *::after {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   /* Put only the active artifact's printable content into normal page flow. */
   html:has(.oa-viewer),
   body:has(.oa-viewer),
@@ -1290,6 +1297,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     display: block;
     overflow: visible;
     height: auto;
+    max-height: none;
   }
   body:has(.oa-viewer)
     :is(.oa-vlayer[inert], .oa-bare > :not(.oa-vstack, .oa-viewer)),
@@ -1300,5 +1308,11 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-viewer .oa-doc > :not(.oa-doc-scroll),
   .oa-doc-page :is(.oa-doc-selcomment, .oa-doc-caret) {
     display: none;
+  }
+  ::highlight(oa-comment),
+  ::highlight(oa-comment-active),
+  ::highlight(oa-comment-ask) {
+    background: transparent;
+    text-decoration: none;
   }
 }

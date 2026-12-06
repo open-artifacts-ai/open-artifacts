@@ -122,6 +122,8 @@ export const ERROR_CODES = [
   "similar_exists",
   "project_unbound",
   "memory_full",
+  // Server-side PDF export (#3996).
+  "not_configured",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -317,6 +319,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   project_unbound: 400,
   /** Memory (#1218): the scope is at its size cap; merge or forget the items named. */
   memory_full: 409,
+  /** Server-side PDF export (#3996): headless browser rendering is not configured on this instance. */
+  not_configured: 503,
 };
 
 /**

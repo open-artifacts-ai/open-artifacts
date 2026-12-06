@@ -123,9 +123,10 @@ button.pin{border:0;padding:0}
 .dark .askchip,.dark .mark.ask{background:#f2b51d;color:#1b1300}
 .dark .pin.ask{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
 .dark .pin.ask.face.dashed{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
+@media print{:host,.pin,.mark,.askchip,.btn,.ghost{display:none!important}}
 `;
 const PAGE_CSS =
-  "::highlight(oa-comment){background:rgba(255,200,0,.35)}::highlight(oa-comment-active){background:rgba(255,160,0,.6)}::highlight(oa-comment-ask){background:rgba(245,158,11,.45);text-decoration:underline;text-decoration-color:#b45309;text-decoration-thickness:2px}";
+  "::highlight(oa-comment){background:rgba(255,200,0,.35)}::highlight(oa-comment-active){background:rgba(255,160,0,.6)}::highlight(oa-comment-ask){background:rgba(245,158,11,.45);text-decoration:underline;text-decoration-color:#b45309;text-decoration-thickness:2px}@media print{::highlight(oa-comment),::highlight(oa-comment-active),::highlight(oa-comment-ask){background:transparent;text-decoration:none}}";
 
 /** The runtime's current theme and a way to hear it change. */
 export interface ThemeSource {
