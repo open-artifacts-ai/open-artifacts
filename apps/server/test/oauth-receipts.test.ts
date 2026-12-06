@@ -74,9 +74,8 @@ import {
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
-import { setUserStatus } from "../src/services/members.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
-import { seedUser } from "./auth-helpers.js";
+import { establishStatusCutoff, seedUser } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
 async function jsonDigest(value: unknown) {
@@ -154,7 +153,7 @@ beforeEach(async () => {
   // fixture's client. Keep this file's new protocol fixtures isolated, just
   // as its mode-marker fixtures below are reset between scenarios.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%' or key like 'oauth:cutoff-demand:%' or key like 'oauth:cutoff-complete:%'",
   ).run();
   // The eligibility selector also owns this disposable file's client counters.
   // Clearing protocol controls alone leaves prior scenarios' expired n=0
@@ -584,6 +583,25 @@ it("collects only a cancelled partial selector snapshot without deleting unvisit
     ).not.toBeNull();
 });
 
+/** Separate owned completion invocation after the legacy root's positive proof. */
+async function consumePositiveCapturedDemand(e: Env, userId: string) {
+  const key = await e.DB.prepare(
+    "select key from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')='status'",
+  )
+    .bind(userId)
+    .first<string>("key");
+  if (!key) throw new Error("expected_actual_captured_status_demand");
+  const budget = maintenanceBudget(e.DB, 35);
+  const done = await withMaintenanceBudget(budget, () =>
+    advanceOwnedUserGrantDemand(e, { demandKey: key }),
+  );
+  expect(done).toMatchObject({
+    admitted: true,
+    value: { demandComplete: true },
+  });
+  expect(budget.census.rejected).toBe(0);
+}
+
 async function cutoffAdmission(
   e: Env,
   userId: string,
@@ -618,7 +636,14 @@ it("binds a distinct user retirement to a real admin status cutoff and retries w
     admin = await getUser(f.e, adminId);
   if (!admin) throw new Error("missing admin");
   const ctx = createExecutionContext();
-  await setUserStatus(f.e, f.user.id, "suspended", "admin_suspend", admin, ctx);
+  await establishStatusCutoff(
+    f.e,
+    f.user.id,
+    "suspended",
+    "admin_suspend",
+    admin,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   const row = await env.DB.prepare(
     "select session_epoch epoch,status,status_changed_at changed from users where id=?",
@@ -685,7 +710,14 @@ it("captures the actual receipt producer and a separate user-retirement referenc
     admin = await getUser(f.e, adminId);
   if (!admin) throw new Error("missing admin");
   const ctx = createExecutionContext();
-  await setUserStatus(f.e, f.user.id, "suspended", "admin_suspend", admin, ctx);
+  await establishStatusCutoff(
+    f.e,
+    f.user.id,
+    "suspended",
+    "admin_suspend",
+    admin,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
   const result = await cutoffAdmission(f.e, f.user.id, "status");
   expect(result.outcome).toBe("closed");
@@ -746,7 +778,14 @@ async function suspendForUserRetirement(e: Env, userId: string) {
     admin = await getUser(e, adminId);
   if (!admin) throw new Error("missing admin");
   const ctx = createExecutionContext();
-  await setUserStatus(e, userId, "suspended", "admin_suspend", admin, ctx);
+  await establishStatusCutoff(
+    e,
+    userId,
+    "suspended",
+    "admin_suspend",
+    admin,
+    ctx,
+  );
   await waitOnExecutionContext(ctx);
 }
 
@@ -4051,7 +4090,7 @@ for (const mode of ["d1", "dual"])
           admin = await getUser(f.e, aid);
         if (!admin) throw new Error("missing restore admin");
         const ctx = createExecutionContext();
-        await setUserStatus(
+        await establishStatusCutoff(
           f.e,
           f.user.id,
           "active",
@@ -4193,6 +4232,7 @@ for (const mode of ["d1", "dual"])
         members: 3,
         effects: root.cleanup.effects,
       });
+      await consumePositiveCapturedDemand(f.e, f.user.id);
       let freshGrant: string | undefined;
       if (mode === "d1") {
         const aid = await seedUser(
@@ -4202,7 +4242,7 @@ for (const mode of ["d1", "dual"])
           admin = await getUser(f.e, aid);
         if (!admin) throw new Error("missing restore admin");
         const ctx = createExecutionContext();
-        await setUserStatus(
+        await establishStatusCutoff(
           f.e,
           f.user.id,
           "active",
@@ -4464,6 +4504,7 @@ for (const family of ["receipt", "writer"] as const)
       generation: original.generation,
       userCleanup: { proof: cp.terminal.proof },
     });
+    await consumePositiveCapturedDemand(f.e, f.user.id);
     expect((await cutoffAdmission(f.e, f.user.id, "status")).outcome).toBe(
       "cleanup-complete",
     );
@@ -4487,7 +4528,14 @@ for (const family of ["receipt", "writer"] as const)
       admin = await getUser(f.e, adminId);
     if (!admin) throw new Error("missing admin");
     const ctx = createExecutionContext();
-    await setUserStatus(f.e, f.user.id, "active", "admin_restore", admin, ctx);
+    await establishStatusCutoff(
+      f.e,
+      f.user.id,
+      "active",
+      "admin_restore",
+      admin,
+      ctx,
+    );
     await waitOnExecutionContext(ctx);
     const reopened = await withMaintenanceBudget(
       maintenanceBudget(f.e.DB, 30),
@@ -4649,7 +4697,7 @@ it("collects an older terminal root without dropping a later same-generation use
   if (!admin) throw new Error("missing admin");
   const cutoff = async (status: "suspended" | "removed") => {
     const ctx = createExecutionContext();
-    await setUserStatus(
+    await establishStatusCutoff(
       f.e,
       f.user.id,
       status,

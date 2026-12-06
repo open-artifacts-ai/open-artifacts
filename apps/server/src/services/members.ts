@@ -56,6 +56,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  isPendingPostCutoffGrantDemand,
   postCutoffGrantDemandStatement,
   requireCompletedPostCutoffGrantDemand,
 } from "../mcp/oauth-receipts.js";
@@ -969,21 +970,36 @@ export async function removeMember(
         },
       ).run();
   }
-  await setUserStatus(
-    env,
-    id,
-    "removed",
-    self && row.role === "owner" ? "owner_leave" : "admin_remove",
-    actor,
-    ctx,
-    { interactive },
-  );
-  await closeRuntimeSockets(
-    env,
-    shared.map((r) => r.id),
-    "member removed",
-    ctx,
-  );
+  const errors: unknown[] = [];
+  try {
+    await setUserStatus(
+      env,
+      id,
+      "removed",
+      self && row.role === "owner" ? "owner_leave" : "admin_remove",
+      actor,
+      ctx,
+      { interactive },
+    );
+  } catch (error) {
+    // A durable pending cutoff is not an actor refusal. Finish the original
+    // socket obligation, then propagate that exact pending result.
+    if (!isPendingPostCutoffGrantDemand(error)) throw error;
+    errors.push(error);
+  }
+  try {
+    await closeRuntimeSockets(
+      env,
+      shared.map((r) => r.id),
+      "member removed",
+      ctx,
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "removed_member_access_cleanup_failed");
 }
 
 // removed -> active, the restore rules (an admin's restore and directory

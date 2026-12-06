@@ -14,6 +14,7 @@ import {
   advanceUserGrantTerminal,
   beginCutoffUserGrantRetirement,
   collectTerminalUserGrantRetirement,
+  reopenCompletedUserGrantRetirement,
 } from "../src/mcp/oauth-receipts.js";
 import { resetOAuthStoreMarkers } from "../src/mcp/oauth-store.js";
 import {
@@ -49,7 +50,7 @@ const demandFor = (userId: string, purpose: string) =>
     .first<{ key: string; value: string }>();
 
 /** Test driver of separate normal stage invocations, never production self-dispatch. */
-async function finish(key: string) {
+async function terminalize(key: string) {
   const adopt = await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
     advanceOwnedUserGrantDemand(e, { demandKey: key }),
   );
@@ -87,6 +88,9 @@ async function finish(key: string) {
     });
     if (out.admitted && out.value.outcome === "handoff-released") break;
   }
+}
+async function finish(key: string) {
+  await terminalize(key);
   expect(
     await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
       advanceOwnedUserGrantDemand(e, { demandKey: key }),
@@ -324,3 +328,55 @@ for (const collected of [false, true])
     await waitOnExecutionContext(retry);
     expect(await demandFor(id, "status")).toBeNull();
   });
+
+it("keeps a restored user's legitimate reopen pending until the exact captured demand has a positive receipt", async () => {
+  const actor = await admin(),
+    id = await seedUser(`cutoff-reopen-${newId()}@example.test`, "member");
+  const ctx = createExecutionContext();
+  await expect(
+    setUserStatus(e, id, "suspended", "admin_suspend", actor, ctx),
+  ).rejects.toMatchObject({ code: "storage_unavailable" });
+  await waitOnExecutionContext(ctx);
+  const demand = await demandFor(id, "status");
+  if (!demand) throw new Error("missing reopen demand");
+  await terminalize(demand.key);
+  const before = await e.DB.prepare("select value from settings where key=?")
+    .bind(`oauth:control:user:${id}`)
+    .first<string>("value");
+  if (!before) throw new Error("missing retired control");
+  const restore = createExecutionContext();
+  await setUserStatus(e, id, "active", "admin_restore", actor, restore);
+  await waitOnExecutionContext(restore);
+  const pending = await withMaintenanceBudget(maintenanceBudget(e.DB, 30), () =>
+    reopenCompletedUserGrantRetirement(e, { userId: id }),
+  );
+  expect(pending).toMatchObject({
+    admitted: true,
+    value: { outcome: "pending", operationFailed: false },
+  });
+  expect(
+    await e.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${id}`)
+      .first<string>("value"),
+  ).toBe(before);
+  expect(
+    await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+      advanceOwnedUserGrantDemand(e, { demandKey: demand.key }),
+    ),
+  ).toMatchObject({ admitted: true, value: { demandComplete: true } });
+  const reopened = await withMaintenanceBudget(
+    maintenanceBudget(e.DB, 30),
+    () => reopenCompletedUserGrantRetirement(e, { userId: id }),
+  );
+  expect(reopened).toMatchObject({
+    admitted: true,
+    value: { outcome: "reopened", operationFailed: false },
+  });
+  const next = JSON.parse(
+    (await e.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${id}`)
+      .first<string>("value")) as string,
+  );
+  expect(next.legacyAllowed).toBe(false);
+  expect(next.generation).not.toBe(JSON.parse(before).generation);
+});

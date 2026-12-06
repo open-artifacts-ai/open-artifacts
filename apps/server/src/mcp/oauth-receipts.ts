@@ -10759,6 +10759,7 @@ export async function reopenCompletedUserGrantRetirement(
           const writes = [
             e.DB.prepare(`update settings set value=?1 where key=?2 and value=?3 and (${PRODUCER_POLICY.replaceAll("?1", "?4").replaceAll("?2", "?5")})=?6
             and ((?7 is null and not exists(select 1 from settings where key=?8)) or exists(select 1 from settings where key=?8 and value=?7))
+            and ${NO_CUTOFF_DEMAND("?4")}
             and exists(select 1 from users where id=?4 and erased_at is null and guest_lapsed=0)`).bind(
               next,
               key,
@@ -11030,6 +11031,20 @@ async function finishOwnedUserDemand(
   return proof.complete;
 }
 
+const pendingUserCutoffs = new WeakSet<Error>();
+function userCutoffPending() {
+  const error = new ApiError(
+    "storage_unavailable",
+    "That could not be saved right now. Try again.",
+  );
+  pendingUserCutoffs.add(error);
+  return error;
+}
+/** Local typed pending only; RPC uses explicit result DTOs, never error properties. */
+export function isPendingPostCutoffGrantDemand(error: unknown): boolean {
+  return error instanceof Error && pendingUserCutoffs.has(error);
+}
+
 /**
  * Original caller's definitive-cleanup boundary, never actor authorization.
  * The companion has already captured the actual owner batch's cutoff. One
@@ -11060,9 +11075,9 @@ export async function requireCompletedPostCutoffGrantDemand(
       userDemandKey(cutoff, input.purpose),
       authority,
     );
-    if (!state.complete) throw unavailable();
+    if (!state.complete) throw userCutoffPending();
   });
-  if (!result.admitted) throw unavailable();
+  if (!result.admitted) throw userCutoffPending();
 }
 
 /** Exact legacy terminal proof, including the self-contained CP after root GC. */

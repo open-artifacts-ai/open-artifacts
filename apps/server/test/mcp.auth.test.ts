@@ -10,6 +10,7 @@ import { CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
 import { clientNameOf, oauthApi, oauthProvider } from "../src/mcp/oauth.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
 import { oauthApi as helpers } from "../src/mcp/oauth-api.js";
+import { isPendingPostCutoffGrantDemand } from "../src/mcp/oauth-receipts.js";
 import {
   MAX_REGISTRATIONS_PER_DAY,
   sweepUngrantedClients,
@@ -19,8 +20,11 @@ import {
   patchMember,
   removeMember,
   SYSTEM_ACTOR,
-  setUserStatus,
 } from "../src/services/members.js";
+import {
+  establishStatusCutoff,
+  settlePostCutoffDemand,
+} from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 import {
   APP,
@@ -183,7 +187,7 @@ describe("MCP auth: OAuth", () => {
         `oauth-susp-${tag}@x.com`,
       );
       expect((await listTools(`Bearer ${accessToken}`)).status).toBe(200);
-      await setUserStatus(
+      await establishStatusCutoff(
         env,
         member.userId,
         "suspended",
@@ -283,7 +287,7 @@ describe("MCP auth: OAuth", () => {
             get(t, k) {
               if (k === "approveConsent")
                 return async (...a: Parameters<typeof api.approveConsent>) => {
-                  await setUserStatus(
+                  await establishStatusCutoff(
                     env,
                     m.userId,
                     "suspended",
@@ -847,6 +851,10 @@ describe("MCP auth: fix round 1", () => {
     const { token } = await createPat(env, member.userId, "p");
     expect(await grantsOf(member.userId)).toHaveLength(1);
     // MemberPatch allows admin|member only; exercise the guard directly.
+    await expect(
+      patchMember(env, member.userId, { role: "guest" } as never, SYSTEM_ACTOR),
+    ).rejects.toSatisfy(isPendingPostCutoffGrantDemand);
+    await settlePostCutoffDemand(env, member.userId, "role-guest");
     await patchMember(
       env,
       member.userId,
@@ -862,6 +870,10 @@ describe("MCP auth: fix round 1", () => {
     await login(`oauth-rmv-owner-${tag}@x.com`, "owner");
     const { member } = await oauthToken(`oauth-rmv-${tag}@x.com`);
     expect(await grantsOf(member.userId)).toHaveLength(1);
+    await expect(
+      removeMember(env, member.userId, SYSTEM_ACTOR),
+    ).rejects.toSatisfy(isPendingPostCutoffGrantDemand);
+    await settlePostCutoffDemand(env, member.userId, "status");
     await removeMember(env, member.userId, SYSTEM_ACTOR);
     expect(await grantsOf(member.userId)).toEqual([]);
   });

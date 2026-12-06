@@ -122,3 +122,131 @@ export function mailer(fail = false) {
     },
   };
 }
+
+/**
+ * Metadata fixtures need the committed cutoff, not a claim that asynchronous
+ * grant cleanup finished. Accept only the real locally branded pending error
+ * AND its durable row. Other storage/auth/permission failures still reject.
+ */
+async function committedCutoffFixture(
+  error: unknown,
+  e: Env,
+  userId: string,
+  purpose: string,
+) {
+  const { isPendingPostCutoffGrantDemand } = await import(
+    "../src/mcp/oauth-receipts.js"
+  );
+  if (!isPendingPostCutoffGrantDemand(error)) throw error;
+  const demand = await e.DB.prepare(
+    "select value from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
+  )
+    .bind(userId, purpose)
+    .first<string>("value");
+  if (!demand)
+    throw new Error("expected_actual_committed_cutoff_demand", {
+      cause: error,
+    });
+}
+
+export async function establishStatusCutoff(
+  ...args: Parameters<typeof import("../src/services/members.js").setUserStatus>
+) {
+  const { setUserStatus } = await import("../src/services/members.js");
+  try {
+    await setUserStatus(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+  }
+}
+export async function establishRemovedCutoff(
+  ...args: Parameters<typeof import("../src/services/members.js").removeMember>
+) {
+  const { removeMember } = await import("../src/services/members.js");
+  try {
+    await removeMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+  }
+}
+export async function establishDeletedShareCutoff(
+  ...args: Parameters<typeof import("../src/services/shares.js").deleteShare>
+) {
+  const userId = await args[0].DB.prepare(
+    "select id from users where email=? and role='guest'",
+  )
+    .bind(args[3])
+    .first<string>("id");
+  const { deleteShare } = await import("../src/services/shares.js");
+  try {
+    await deleteShare(...args);
+  } catch (error) {
+    if (!userId) throw error;
+    await committedCutoffFixture(error, args[0], userId, "guest-lapse");
+  }
+}
+
+/** Real separate bounded normal stages for tests that require definitive deletion. */
+export async function settlePostCutoffDemand(
+  e: Env,
+  userId: string,
+  purpose: "status" | "role-guest" | "erase" | "guest-lapse",
+) {
+  const api = await import("../src/mcp/oauth-receipts.js");
+  const { maintenanceBudget, withMaintenanceBudget } = await import(
+    "../src/services/maintenance-budget.js"
+  );
+  const key = await e.DB.prepare(
+    "select key from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
+  )
+    .bind(userId, purpose)
+    .first<string>("key");
+  if (!key) throw new Error("expected_pending_cutoff_before_real_stage_driver");
+  const admitted = await withMaintenanceBudget(
+    maintenanceBudget(e.DB, 35),
+    () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
+  );
+  if (!admitted.admitted || admitted.value.error)
+    throw new Error("cutoff_admission_failed", {
+      cause: admitted.admitted ? admitted.value.error : undefined,
+    });
+  for (let n = 0; n < 16; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
+      api.advanceCutoffUserGrantRetirement(e),
+    );
+    if (!out.admitted || out.value.error)
+      throw new Error("cutoff_drain_failed", {
+        cause: out.admitted ? out.value.error : undefined,
+      });
+    if (out.value.outcome === "writers-drained") break;
+  }
+  for (let n = 0; n < 32; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
+      api.advanceCutoffUserGrantEffects(e),
+    );
+    if (!out.admitted || out.value.error)
+      throw new Error("cutoff_effect_failed", {
+        cause: out.admitted ? out.value.error : undefined,
+      });
+    if (out.value.outcome === "cleanup-complete") break;
+  }
+  for (let n = 0; n < 32; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
+      api.advanceUserGrantTerminal(e),
+    );
+    if (!out.admitted || out.value.error)
+      throw new Error("cutoff_terminal_failed", {
+        cause: out.admitted ? out.value.error : undefined,
+      });
+    if (out.value.outcome === "handoff-released") break;
+  }
+  const done = await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+    api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
+  );
+  if (
+    !done.admitted ||
+    !("demandComplete" in done.value) ||
+    !done.value.demandComplete
+  )
+    throw new Error("cutoff_never_reported_definitive_completion");
+}
