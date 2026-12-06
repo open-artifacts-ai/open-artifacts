@@ -15,6 +15,7 @@ import {
   CreateFolderInputSchema,
   CreateUploadInputSchema,
   DATA_WRITERS_NOTE,
+  DownloadPdfToolInputSchema,
   EditCommentInputSchema,
   EditDocInputSchema,
   GetArtifactInputSchema,
@@ -78,6 +79,13 @@ export const TOOL_DEFS = [
     example: { id: ID, path: "index.html" },
     description:
       'Open Artifacts: Read an artifact\'s metadata (with its space and what you may do, when spaces are on) and one version (latest by default). Returns a file\'s text inline when it is text and at most 1 MB; otherwise a short-lived downloadUrl. Download URLs expire after 10 minutes; call get_artifact again for a fresh one. Pass view: "text" to read an HTML page as plain text without CSS or markup. Pass find to return only matching text blocks with context (capped at 4 KB). Pass sinceVersion to get a unified text diff from an earlier version (capped at 8 KB). Use view: "text", find or sinceVersion unless you are editing the HTML.',
+  },
+  {
+    name: "download_pdf",
+    inputSchema: DownloadPdfToolInputSchema,
+    example: { id: ID, format: "Letter", landscape: false },
+    description:
+      'Open Artifacts: Export an artifact (default current version) to PDF. Returns a short-lived (2-hour) capability-scoped download URL bound to the artifact, version, paper format ("Letter" or "A4") and orientation (landscape). Works for private and team artifacts without making them public. Gated behind the artifacts.pdf_export feature flag.',
   },
   {
     name: "list_artifacts",

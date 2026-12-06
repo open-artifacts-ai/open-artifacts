@@ -54,6 +54,7 @@ describe("deriveKey", () => {
       "oa:analytics-member",
       "oa:content-url",
       "oa:upload",
+      "oa:pdf-export",
       "oa:directory-token",
     ]);
   });
@@ -89,7 +90,11 @@ describe("deriveKey", () => {
   });
 
   test("refuses every content label, so content subkeys only come from contentKey", async () => {
-    expect(CONTENT_KEY_LABELS).toEqual(["oa:content-url", "oa:upload"]);
+    expect(CONTENT_KEY_LABELS).toEqual([
+      "oa:content-url",
+      "oa:upload",
+      "oa:pdf-export",
+    ]);
     for (const l of CONTENT_KEY_LABELS)
       await expect(
         // Typed out; cast past it to check the runtime guard.

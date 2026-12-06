@@ -17,7 +17,7 @@ import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
 import { CONTENT_CSP } from "../http/middleware.js";
 import { cancelUnreadOnRefusal } from "../http/unread-body.js";
-import { injectRuntime } from "./inject.js";
+import { injectRuntime, PRINT_STYLE_TAG } from "./inject.js";
 import {
   CAPTURE_HEADER,
   type ContentViewer,
@@ -295,7 +295,7 @@ function renderPage(
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${imageMeta}${oa.runtimeTag ?? ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${imageMeta}${oa.runtimeTag ?? ""}${PRINT_STYLE_TAG}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -384,7 +384,8 @@ async function serveFile(
       await obj.body?.cancel().catch(() => {});
       throw err;
     }
-    return injectRuntime(new Response(obj.body, { headers }), runtimeTag);
+    const headTag = `${runtimeTag ?? ""}${PRINT_STYLE_TAG}`;
+    return injectRuntime(new Response(obj.body, { headers }), headTag);
   }
   headers.set("Accept-Ranges", "bytes");
   const range = parseRange(c.req.header("range"), e.size);

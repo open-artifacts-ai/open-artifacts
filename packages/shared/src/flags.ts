@@ -14,12 +14,17 @@ import { z } from "zod";
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
  */
+/** Runtime flag key for server-side PDF export (#3996). */
+export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
+
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
+  PDF_EXPORT_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -33,6 +38,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
+  "artifacts.pdf_export": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -41,6 +47,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
+  "artifacts.pdf_export": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

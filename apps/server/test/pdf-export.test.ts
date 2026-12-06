@@ -1,0 +1,1143 @@
+import { env } from "cloudflare:workers";
+import { type Member, newId, R } from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { contentApp } from "../src/content/app.js";
+import { PRINT_STYLE_TAG } from "../src/content/inject.js";
+import {
+  CAPTURE_HEADER,
+  signContent,
+  signContentPrefix,
+  signDownload,
+} from "../src/content/signing.js";
+import type { Env } from "../src/env.js";
+import { createServer } from "../src/mcp/server.js";
+import { patch, publish, softDelete } from "../src/services/artifacts.js";
+import { createSealedFolder } from "../src/services/folders.js";
+import {
+  isAllowedPdfFetchUrl,
+  PDF_EXPORT_TTL_SEC,
+  PDF_PAPER_INCHES,
+  pdfFilename,
+  signPdfExportToken,
+  verifyPdfExportToken,
+} from "../src/services/pdf-export.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
+import { getUser } from "../src/services/users.js";
+import { api, login } from "./helpers.js";
+
+const app = createApp();
+const tag = newId().slice(0, 6).toLowerCase();
+
+let owner: Member;
+let ownerCookie: string;
+let other: Member;
+let otherCookie: string;
+
+const envFlagOn = (extra: Partial<Env> = {}): Env => ({
+  ...(env as Env),
+  FLAG_OVERRIDES: "artifacts.pdf_export=true",
+  ...extra,
+});
+
+const envFlagOff = (extra: Partial<Env> = {}): Env => ({
+  ...(env as Env),
+  FLAG_OVERRIDES: "artifacts.pdf_export=false",
+  ...extra,
+});
+
+const FAKE_PDF = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+const FAKE_PDF_B64 = btoa(String.fromCharCode(...FAKE_PDF));
+
+type FakeBrowserOpts = {
+  /** Override URL reported by Page.getFrameTree or trigger off-origin nav. */
+  offOriginRedirect?: string;
+  /** Fail launch with status. */
+  launchStatus?: number;
+  /** Extra paused requests to emit on the main session S1 during Page.navigate. */
+  subresources?: Array<{
+    requestId: string;
+    resourceType: string;
+    url: string;
+    frameId?: string;
+  }>;
+  /** Simulate attaching a child OOPIF/iframe target S2 and emitting paused requests on it. */
+  childIframeRequests?: Array<{
+    requestId: string;
+    resourceType: string;
+    url: string;
+  }>;
+};
+
+function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
+  const calls: {
+    method: string;
+    params: Record<string, unknown>;
+    sessionId?: string;
+  }[] = [];
+  const continued: { params: Record<string, unknown>; sessionId?: string }[] =
+    [];
+  const failed: { params: Record<string, unknown>; sessionId?: string }[] = [];
+  let closed = 0;
+
+  const binding = {
+    async fetch(input: RequestInfo | URL, init?: RequestInit) {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/v1/devtools/browser") && init?.method === "POST") {
+        if (opts.launchStatus) {
+          return new Response("busy", { status: opts.launchStatus });
+        }
+        return new Response(JSON.stringify({ sessionId: "s-pdf-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/v1/devtools/browser/s-pdf-1")) {
+        const pair = new WebSocketPair();
+        const client = pair[0];
+        const server = pair[1];
+        server.accept();
+        let navUrl = "";
+        server.addEventListener("message", (ev) => {
+          const m = JSON.parse(String(ev.data)) as {
+            id: number;
+            method: string;
+            params?: Record<string, unknown>;
+            sessionId?: string;
+          };
+          calls.push({
+            method: m.method,
+            params: m.params ?? {},
+            sessionId: m.sessionId,
+          });
+          const reply = (result: Record<string, unknown> = {}) =>
+            server.send(JSON.stringify({ id: m.id, result }));
+          const emit = (
+            method: string,
+            params: Record<string, unknown>,
+            sessionId?: string,
+          ) =>
+            server.send(
+              JSON.stringify(
+                sessionId ? { method, params, sessionId } : { method, params },
+              ),
+            );
+
+          switch (m.method) {
+            case "Target.createTarget":
+              reply({ targetId: "T1" });
+              break;
+            case "Target.attachToTarget":
+              reply({ sessionId: "S1" });
+              break;
+            case "Page.navigate": {
+              navUrl = String(m.params?.url ?? "");
+              const scope = navUrl.slice(0, navUrl.lastIndexOf("/") + 1);
+              const origin = new URL(navUrl).origin;
+              // Pause main-frame document request (and optional off-origin redirect).
+              emit(
+                "Fetch.requestPaused",
+                {
+                  requestId: "R1",
+                  frameId: "T1",
+                  resourceType: "Document",
+                  request: { url: navUrl, headers: { Accept: "text/html" } },
+                },
+                "S1",
+              );
+              for (const sub of opts.subresources ?? []) {
+                emit(
+                  "Fetch.requestPaused",
+                  {
+                    requestId: sub.requestId,
+                    frameId: sub.frameId ?? "T1",
+                    resourceType: sub.resourceType,
+                    request: {
+                      url: sub.url
+                        .replace("__SCOPE__", scope)
+                        .replace("__ORIGIN__", origin),
+                      headers: {},
+                    },
+                  },
+                  "S1",
+                );
+              }
+              if (opts.childIframeRequests?.length) {
+                emit(
+                  "Target.attachedToTarget",
+                  {
+                    sessionId: "S2",
+                    targetInfo: { targetId: "T2", type: "iframe" },
+                    waitingForDebugger: true,
+                  },
+                  "S1",
+                );
+              }
+              if (opts.offOriginRedirect) {
+                emit(
+                  "Fetch.requestPaused",
+                  {
+                    requestId: "R2",
+                    frameId: "T1",
+                    resourceType: "Document",
+                    request: {
+                      url: opts.offOriginRedirect,
+                      headers: { Accept: "text/html" },
+                    },
+                  },
+                  "S1",
+                );
+              }
+              reply({});
+              if (!opts.childIframeRequests?.length) {
+                emit("Page.loadEventFired", {}, "S1");
+              }
+              break;
+            }
+            case "Runtime.runIfWaitingForDebugger": {
+              reply({});
+              if (m.sessionId === "S2" && opts.childIframeRequests?.length) {
+                const scope = navUrl.slice(0, navUrl.lastIndexOf("/") + 1);
+                for (const req of opts.childIframeRequests) {
+                  emit(
+                    "Fetch.requestPaused",
+                    {
+                      requestId: req.requestId,
+                      frameId: "T2",
+                      resourceType: req.resourceType,
+                      request: {
+                        url: req.url.replace("__SCOPE__", scope),
+                        headers: {},
+                      },
+                    },
+                    "S2",
+                  );
+                }
+                emit("Page.loadEventFired", {}, "S1");
+              }
+              break;
+            }
+            case "Fetch.continueRequest":
+              continued.push({
+                params: m.params ?? {},
+                sessionId: m.sessionId,
+              });
+              reply({});
+              break;
+            case "Fetch.failRequest":
+              failed.push({ params: m.params ?? {}, sessionId: m.sessionId });
+              reply({});
+              break;
+            case "Runtime.evaluate":
+              reply({ result: { value: true } });
+              break;
+            case "Page.getFrameTree":
+              reply({
+                frameTree: {
+                  frame: { url: opts.offOriginRedirect ?? navUrl },
+                },
+              });
+              break;
+            case "Page.printToPDF":
+              reply({ data: FAKE_PDF_B64 });
+              break;
+            case "Browser.close":
+              closed++;
+              reply({});
+              break;
+            default:
+              reply({});
+          }
+        });
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  } as unknown as Fetcher;
+
+  return {
+    binding,
+    calls,
+    continued,
+    failed,
+    get closed() {
+      return closed;
+    },
+  };
+}
+
+/** Call an MCP tool directly via the server's registered tool handler. */
+async function callMcpTool(
+  testEnv: Env,
+  user: Member,
+  toolName: string,
+  args: Record<string, unknown>,
+) {
+  const server = createServer({
+    env: testEnv,
+    user,
+    sessionEpoch: 0,
+    agent: null,
+  });
+  // Access registered tool through MCP SDK internal registry.
+  const tools = (
+    server as unknown as {
+      _registeredTools: Record<
+        string,
+        {
+          handler: (
+            input: Record<string, unknown>,
+            extra: Record<string, unknown>,
+          ) => Promise<{
+            isError?: boolean;
+            content: { type: string; text?: string }[];
+            structuredContent?: Record<string, unknown>;
+          }>;
+        }
+      >;
+    }
+  )._registeredTools;
+  const tool = tools[toolName];
+  if (!tool) throw new Error(`MCP tool not registered: ${toolName}`);
+  return tool.handler(args, {});
+}
+
+beforeAll(async () => {
+  const a = await login(`pdf-owner-${tag}@example.com`);
+  const ownerRow = await getUser(env as Env, a.userId);
+  if (!ownerRow) throw new Error("expected owner user");
+  owner = ownerRow;
+  ownerCookie = a.cookie;
+  const b = await login(`pdf-other-${tag}@example.com`);
+  const otherRow = await getUser(env as Env, b.userId);
+  if (!otherRow) throw new Error("expected other user");
+  other = otherRow;
+  otherCookie = b.cookie;
+});
+
+describe("auto-injected clean print CSS (#3996)", () => {
+  it("injects clean print CSS into served HTML artifacts with zero author config", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Printable Report",
+        format: "html",
+        content:
+          "<!doctype html><html><head><title>R</title></head><body><h1>Hi</h1></body></html>",
+      },
+      null,
+    );
+    const prefix = await signContentPrefix(env as Env, pub.id, 1);
+    const r = await contentApp.fetch(
+      new Request(`http://content.localhost${prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      env as Env,
+    );
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(html).toContain(PRINT_STYLE_TAG);
+    expect(html).toContain("print-color-adjust:exact");
+    expect(html).toContain("overflow:visible!important");
+    expect(html).toContain("::highlight(oa-comment)");
+    expect(html).toContain(
+      "[data-oa-chrome],[data-oa-comment-marker]{display:none!important}",
+    );
+  });
+
+  it("does not inject print CSS into raw file downloads (?dl=1)", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Downloadable",
+        format: "html",
+        content: "<html><head></head><body>raw</body></html>",
+      },
+      null,
+    );
+    const { path } = await signDownload(env as Env, pub.id, 1, "index.html");
+    const r = await contentApp.fetch(
+      new Request(`http://content.localhost${path}`, {
+        headers: { "Sec-Fetch-Dest": "document" },
+      }),
+      env as Env,
+    );
+    expect(r.status).toBe(200);
+    const body = await r.text();
+    expect(body).not.toContain("data-oa-print");
+    expect(body).toBe("<html><head></head><body>raw</body></html>");
+  });
+});
+
+describe("PDF export capability token signing & verification (#3996)", () => {
+  it("binds strictly to (id, version, format, landscape, exp, viewer) and rejects tampering/expiry", async () => {
+    const id = newId();
+    const now = Date.UTC(2026, 11, 6, 12, 0, 0);
+    const { token, exp } = await signPdfExportToken(env as Env, {
+      id,
+      version: 2,
+      format: "A4",
+      landscape: true,
+      viewer: { uid: owner.id, epoch: 0 },
+      now,
+    });
+    expect(exp).toBe(Math.floor(now / 1000) + PDF_EXPORT_TTL_SEC);
+
+    // Valid
+    const ok = await verifyPdfExportToken(env as Env, token, {
+      id,
+      version: 2,
+      format: "A4",
+      landscape: true,
+      now: now + 60_000,
+    });
+    expect(ok).toEqual({ exp, viewer: { uid: owner.id, epoch: 0 } });
+
+    // Tampered artifact id
+    expect(
+      await verifyPdfExportToken(env as Env, token, {
+        id: newId(),
+        version: 2,
+        format: "A4",
+        landscape: true,
+        now,
+      }),
+    ).toBeNull();
+
+    // Tampered version
+    expect(
+      await verifyPdfExportToken(env as Env, token, {
+        id,
+        version: 1,
+        format: "A4",
+        landscape: true,
+        now,
+      }),
+    ).toBeNull();
+
+    // Tampered format
+    expect(
+      await verifyPdfExportToken(env as Env, token, {
+        id,
+        version: 2,
+        format: "Letter",
+        landscape: true,
+        now,
+      }),
+    ).toBeNull();
+
+    // Tampered landscape
+    expect(
+      await verifyPdfExportToken(env as Env, token, {
+        id,
+        version: 2,
+        format: "A4",
+        landscape: false,
+        now,
+      }),
+    ).toBeNull();
+
+    // Expired (past 2 hours)
+    expect(
+      await verifyPdfExportToken(env as Env, token, {
+        id,
+        version: 2,
+        format: "A4",
+        landscape: true,
+        now: now + (PDF_EXPORT_TTL_SEC + 1) * 1000,
+      }),
+    ).toBeNull();
+
+    // Domain separation: a /c/ content token cannot verify as a PDF export token
+    const content = await signContent(env as Env, id, 2, now);
+    const contentTok = content.prefix.split("/")[2] ?? "";
+    expect(
+      await verifyPdfExportToken(env as Env, contentTok, {
+        id,
+        version: 2,
+        format: "A4",
+        landscape: true,
+        now,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
+  it("fails closed when artifacts.pdf_export is false (404 on REST, clean error on MCP)", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Private Doc",
+        format: "html",
+        content: "<h1>Secret</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const offEnv = envFlagOff();
+
+    const r = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      offEnv,
+    );
+    expect(r.status).toBe(404);
+
+    const mcpRes = await callMcpTool(offEnv, owner, "download_pdf", {
+      id: pub.id,
+    });
+    expect(mcpRes.isError).toBe(true);
+    expect(mcpRes.content[0]?.text).toContain("not enabled");
+  });
+
+  it("denies non-members and anonymous callers on private artifacts", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Owner Private",
+        format: "html",
+        content: "<h1>Private</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const onEnv = envFlagOn();
+
+    // Non-member REST
+    const rOther = await api(
+      app,
+      R.artifactPdf(pub.id),
+      otherCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect([403, 404]).toContain(rOther.status);
+
+    // Anonymous REST
+    const rAnon = await api(
+      app,
+      R.artifactPdf(pub.id),
+      null,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect([401, 403, 404]).toContain(rAnon.status);
+
+    // Non-member MCP
+    const mcpOther = await callMcpTool(onEnv, other, "download_pdf", {
+      id: pub.id,
+    });
+    expect(mcpOther.isError).toBe(true);
+  });
+
+  it("returns structured 503 not_configured when BROWSER binding is unset", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "No Browser",
+        format: "html",
+        content: "<h1>Hello</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const onEnv = envFlagOn({ BROWSER: undefined });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: { format: "A4", landscape: true } },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const data = (await mint.json()) as {
+      url: string;
+      expiresAt: string;
+      artifactId: string;
+      version: number;
+      format: string;
+      landscape: boolean;
+    };
+    expect(data.artifactId).toBe(pub.id);
+    expect(data.version).toBe(1);
+    expect(data.format).toBe("A4");
+    expect(data.landscape).toBe(true);
+
+    // Download URL works without cookies and returns clean 503 not_configured
+    const dlPath = new URL(data.url).pathname + new URL(data.url).search;
+    const dl = await api(app, dlPath, null, {}, onEnv);
+    expect(dl.status).toBe(503);
+    const err = (await dl.json()) as {
+      error: { code: string; message: string };
+    };
+    expect(err.error.code).toBe("not_configured");
+  });
+
+  it("renders PDF via BROWSER binding with exact paper size, works cookie-free for private artifacts, and rejects tampering/deletion", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Quarterly Report",
+        format: "html",
+        content: "<h1>Q4</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser();
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    // Mint via MCP download_pdf tool
+    const mcpRes = await callMcpTool(onEnv, owner, "download_pdf", {
+      id: pub.id,
+      format: "A4",
+      landscape: true,
+    });
+    expect(mcpRes.isError).toBeFalsy();
+    const structured = mcpRes.structuredContent as {
+      url: string;
+      expiresAt: string;
+      artifactId: string;
+      version: number;
+      format: string;
+      landscape: boolean;
+    };
+    expect(structured.artifactId).toBe(pub.id);
+    expect(structured.version).toBe(1);
+    expect(structured.format).toBe("A4");
+    expect(structured.landscape).toBe(true);
+
+    // Download cookie-free (no session cookie needed)
+    const dlUrl = new URL(structured.url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-type")).toBe("application/pdf");
+    expect(dl.headers.get("content-disposition")).toContain(
+      "Quarterly Report.pdf",
+    );
+    expect(dl.headers.get("cache-control")).toBe("private, no-store");
+    expect(dl.headers.get("x-content-type-options")).toBe("nosniff");
+    const bytes = new Uint8Array(await dl.arrayBuffer());
+    expect(new TextDecoder().decode(bytes.subarray(0, 5))).toBe("%PDF-");
+
+    // Verify CDP Page.printToPDF params
+    const printCall = fake.calls.find((c) => c.method === "Page.printToPDF");
+    expect(printCall?.params).toMatchObject({
+      landscape: true,
+      printBackground: true,
+      preferCSSPageSize: true,
+      paperWidth: PDF_PAPER_INCHES.A4.paperWidth,
+      paperHeight: PDF_PAPER_INCHES.A4.paperHeight,
+    });
+    // Verify capture header was injected only on content-origin document
+    expect(fake.continued.length).toBeGreaterThanOrEqual(1);
+    const headers = fake.continued[0]?.params.headers as {
+      name: string;
+      value: string;
+    }[];
+    expect(headers?.some((h) => h.name === CAPTURE_HEADER)).toBe(true);
+    expect(fake.closed).toBe(1);
+
+    // Tampering query params is rejected (404)
+    const tampered = new URL(structured.url);
+    tampered.searchParams.set("format", "Letter");
+    const rTampered = await api(
+      app,
+      tampered.pathname + tampered.search,
+      null,
+      {},
+      onEnv,
+    );
+    expect(rTampered.status).toBe(404);
+
+    // Turning off flag invalidates download URL (404)
+    const rFlagOff = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      envFlagOff({ BROWSER: fake.binding }),
+    );
+    expect(rFlagOff.status).toBe(404);
+
+    // Soft-deleting the artifact invalidates the capability link immediately
+    await softDelete(env as Env, owner, pub.id);
+    const rDeleted = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      onEnv,
+    );
+    expect(rDeleted.status).toBe(404);
+  });
+
+  it("blocks SSRF / off-origin main-frame redirects during PDF rendering", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Redirect Attack",
+        format: "html",
+        content:
+          "<script>location='http://169.254.169.254/latest/meta-data/'</script>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser({
+      offOriginRedirect: "http://169.254.169.254/latest/meta-data/",
+    });
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    // Must not return 200 or leak internal error
+    expect(dl.status).toBe(503);
+    expect(fake.failed.length).toBeGreaterThanOrEqual(1);
+    expect(fake.failed[0]?.params).toMatchObject({
+      errorReason: "BlockedByClient",
+    });
+    expect(fake.closed).toBe(1);
+  });
+
+  it("revokes anonymous public-artifact PDF link if artifact becomes private", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Public Then Private",
+        format: "html",
+        content: "<h1>Public</h1>",
+        visibility: "public",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser();
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      null,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+
+    // Works while public
+    const r1 = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(r1.status).toBe(200);
+
+    // Make private -> anonymous PDF link immediately fails with 404
+    await patch(env as Env, owner, pub.id, { visibility: "private" });
+    const r2 = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(r2.status).toBe(404);
+  });
+
+  it("blocks child-iframe/OOPIF and off-scope subresource SSRF while allowing in-scope assets and data:/blob:", async () => {
+    const origin = "https://content.example.com";
+    const scope = `${origin}/c/tok123/`;
+    expect(isAllowedPdfFetchUrl(`${scope}__view`, scope)).toBe(true);
+    expect(isAllowedPdfFetchUrl(`${scope}assets/app.js`, scope)).toBe(true);
+    // Same-origin static renderer/runtime assets under /_oa/
+    expect(isAllowedPdfFetchUrl(`${origin}/_oa/render.js`, scope)).toBe(true);
+    expect(isAllowedPdfFetchUrl("data:image/png;base64,AA==", scope)).toBe(
+      true,
+    );
+    expect(
+      isAllowedPdfFetchUrl("blob:https://content.example.com/uuid", scope),
+    ).toBe(true);
+    expect(isAllowedPdfFetchUrl("file:///etc/passwd", scope)).toBe(false);
+    expect(
+      isAllowedPdfFetchUrl("http://169.254.169.254/latest/meta-data/", scope),
+    ).toBe(false);
+    expect(isAllowedPdfFetchUrl("http://127.0.0.1:8080/secret", scope)).toBe(
+      false,
+    );
+    expect(isAllowedPdfFetchUrl("https://evil.example/leak", scope)).toBe(
+      false,
+    );
+    expect(
+      isAllowedPdfFetchUrl("https://evil.example/_oa/render.js", scope),
+    ).toBe(false);
+    // Same content origin, different artifact/prefix
+    expect(isAllowedPdfFetchUrl(`${origin}/p/other/1/__view`, scope)).toBe(
+      false,
+    );
+    // Path traversal out of scope or out of /_oa/
+    expect(isAllowedPdfFetchUrl(`${scope}../other/__view`, scope)).toBe(false);
+    expect(
+      isAllowedPdfFetchUrl(`${origin}/_oa/../p/other/v1/__view`, scope),
+    ).toBe(false);
+
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Subresource & OOPIF SSRF",
+        format: "html",
+        content: "<h1>Test</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser({
+      subresources: [
+        {
+          requestId: "SUB_OK",
+          resourceType: "Stylesheet",
+          url: "__SCOPE__style.css",
+        },
+        {
+          requestId: "SUB_OA_RENDER",
+          resourceType: "Script",
+          url: "__ORIGIN__/_oa/render.js",
+        },
+        {
+          requestId: "SUB_OA_TRAVERSAL",
+          resourceType: "Script",
+          url: "__ORIGIN__/_oa/../p/other/v1/__view",
+        },
+        {
+          requestId: "SUB_EVIL_OA",
+          resourceType: "Script",
+          url: "https://evil.example/_oa/render.js",
+        },
+        {
+          requestId: "SUB_DATA",
+          resourceType: "Image",
+          url: "data:image/png;base64,iVBORw0KGgo=",
+        },
+        {
+          requestId: "SUB_META",
+          resourceType: "Fetch",
+          url: "http://169.254.169.254/latest/meta-data/",
+        },
+        {
+          requestId: "SUB_OTHER_ART",
+          resourceType: "Image",
+          url: "http://content.localhost/p/otherArtifact/1/secret.png",
+        },
+      ],
+      childIframeRequests: [
+        {
+          requestId: "CHILD_EVIL",
+          resourceType: "Document",
+          url: "https://evil.example/ssrf",
+        },
+        {
+          requestId: "CHILD_FILE",
+          resourceType: "XHR",
+          url: "file:///etc/passwd",
+        },
+      ],
+    });
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+
+    // Main session Fetch.enable must intercept ALL resource types (no resourceType filter)
+    const mainFetchEnable = fake.calls.find(
+      (c) => c.method === "Fetch.enable" && c.sessionId === "S1",
+    );
+    expect(mainFetchEnable?.params).toEqual({
+      patterns: [{ urlPattern: "*" }],
+    });
+
+    // Child OOPIF session S2 must enable Fetch BEFORE Runtime.runIfWaitingForDebugger
+    const childFetchIdx = fake.calls.findIndex(
+      (c) => c.method === "Fetch.enable" && c.sessionId === "S2",
+    );
+    const childResumeIdx = fake.calls.findIndex(
+      (c) =>
+        c.method === "Runtime.runIfWaitingForDebugger" && c.sessionId === "S2",
+    );
+    expect(childFetchIdx).toBeGreaterThan(-1);
+    expect(childResumeIdx).toBeGreaterThan(childFetchIdx);
+
+    // All off-scope requests (main subresources + child OOPIF) must be aborted
+    const failedIds = fake.failed.map((f) => f.params.requestId);
+    expect(failedIds).toContain("SUB_META");
+    expect(failedIds).toContain("SUB_OTHER_ART");
+    expect(failedIds).toContain("SUB_OA_TRAVERSAL");
+    expect(failedIds).toContain("SUB_EVIL_OA");
+    expect(failedIds).toContain("CHILD_EVIL");
+    expect(failedIds).toContain("CHILD_FILE");
+    for (const f of fake.failed) {
+      expect(f.params.errorReason).toBe("BlockedByClient");
+    }
+
+    // In-scope subresource, /_oa/ static asset, and data: URI continued WITHOUT X-OA-Capture header
+    const subOk = fake.continued.find((c) => c.params.requestId === "SUB_OK");
+    expect(subOk).toBeDefined();
+    expect(subOk?.params.headers).toBeUndefined();
+    const subOaRender = fake.continued.find(
+      (c) => c.params.requestId === "SUB_OA_RENDER",
+    );
+    expect(subOaRender).toBeDefined();
+    expect(subOaRender?.params.headers).toBeUndefined();
+    const subData = fake.continued.find(
+      (c) => c.params.requestId === "SUB_DATA",
+    );
+    expect(subData).toBeDefined();
+    expect(subData?.params.headers).toBeUndefined();
+  });
+
+  it("refuses /pdf/download immediately after viewer share revocation or post-mint sealing", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Revocable Share",
+        format: "html",
+        content: "<h1>Shared</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    await putShare(env as Env, owner, pub.id, {
+      email: other.email,
+      role: "viewer",
+    });
+
+    const fake = makeFakeBrowser();
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    // Shared viewer mints a 2-hour capability link
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      otherCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+
+    // Works while share is active
+    const ok = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(ok.status).toBe(200);
+
+    // Revoke share -> 2-hour capability link is immediately refused (404)
+    await deleteShare(env as Env, owner, pub.id, other.email);
+    const revoked = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      onEnv,
+    );
+    expect(revoked.status).toBe(404);
+
+    // Re-share and then move into a sealed folder -> immediately refused (404)
+    await putShare(env as Env, owner, pub.id, {
+      email: other.email,
+      role: "viewer",
+    });
+    const mint2 = await api(
+      app,
+      R.artifactPdf(pub.id),
+      otherCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint2.status).toBe(200);
+    const { url: url2 } = (await mint2.json()) as { url: string };
+    const dlUrl2 = new URL(url2);
+
+    const sealed = await createSealedFolder(
+      env as Env,
+      owner.id,
+      null,
+      "Memory",
+    );
+    await (env as Env).DB.prepare(
+      "update artifacts set folder_id = ?1 where id = ?2",
+    )
+      .bind(sealed.id, pub.id)
+      .run();
+
+    const afterSeal = await api(
+      app,
+      dlUrl2.pathname + dlUrl2.search,
+      null,
+      {},
+      onEnv,
+    );
+    expect(afterSeal.status).toBe(404);
+  });
+
+  it("enforces RL_ANON rate limiting and Referrer-Policy: no-referrer on /pdf/download", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Rate Limited",
+        format: "html",
+        content: "<h1>RL</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser();
+    const allowEnv = envFlagOn({
+      BROWSER: fake.binding,
+      RL_ANON: { limit: async () => ({ success: true }) } as never,
+    });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      allowEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+
+    // Allowed download sets Referrer-Policy: no-referrer
+    const ok = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      allowEnv,
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("referrer-policy")).toBe("no-referrer");
+
+    // Exhausted RL_ANON returns 429 rate_limited without launching Browser Rendering
+    const callsBefore = fake.calls.length;
+    const denyEnv = envFlagOn({
+      BROWSER: fake.binding,
+      RL_ANON: { limit: async () => ({ success: false }) } as never,
+    });
+    const limited = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      denyEnv,
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(fake.calls.length).toBe(callsBefore);
+  });
+
+  it("sanitizes control chars and dot-only filenames in Content-Disposition", async () => {
+    expect(pdfFilename("Q4\r\n\x00\x1f\x7f Report")).toBe("Q4 Report.pdf");
+    expect(pdfFilename("")).toBe("artifact.pdf");
+    expect(pdfFilename("   ")).toBe("artifact.pdf");
+    expect(pdfFilename("\r\n\x00\x7f")).toBe("artifact.pdf");
+    expect(pdfFilename(".")).toBe("artifact.pdf");
+    expect(pdfFilename("..")).toBe("artifact.pdf");
+    expect(pdfFilename("...")).toBe("artifact.pdf");
+    expect(pdfFilename(".pdf")).toBe("artifact.pdf");
+    expect(pdfFilename("..pdf")).toBe("artifact.pdf");
+    expect(pdfFilename("Board Deck.pdf")).toBe("Board Deck.pdf");
+
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "..",
+        format: "html",
+        content: "<h1>Dots</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser();
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-disposition")).toBe(
+      `attachment; filename="artifact.pdf"; filename*=UTF-8''artifact.pdf`,
+    );
+  });
+
+  it("returns original PDF bytes directly from R2 for format='pdf' artifacts without Browser Rendering", async () => {
+    const rawPdf = new TextEncoder().encode(
+      "%PDF-1.7\n%original-r2-bytes-marker\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
+    );
+    const rawPdfB64 = btoa(String.fromCharCode(...rawPdf));
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Native PDF",
+        format: "pdf",
+        files: { "document.pdf": { base64: rawPdfB64 } },
+        entry: "document.pdf",
+        visibility: "private",
+      },
+      null,
+    );
+
+    // BROWSER is intentionally undefined: native PDF must bypass Browser Rendering
+    const onEnv = envFlagOn({ BROWSER: undefined });
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-type")).toBe("application/pdf");
+    const got = new Uint8Array(await dl.arrayBuffer());
+    expect(new TextDecoder().decode(got)).toBe(
+      new TextDecoder().decode(rawPdf),
+    );
+  });
+});

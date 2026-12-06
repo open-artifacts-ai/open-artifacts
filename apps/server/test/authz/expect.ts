@@ -354,6 +354,7 @@ export const CAPPED_WRITES: readonly string[] = [
   "PATCH /api/v1/me",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
+  "POST /api/v1/artifacts/:id/pdf",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
   "DELETE /api/v1/bus/machines/:id",
