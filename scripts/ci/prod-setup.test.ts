@@ -146,6 +146,19 @@ describe("prod-setup.sh", () => {
     expect(r.out + r.err).toContain("token pattern found in output; aborting");
     expect(r.out + r.sum).not.toContain("plain log line containing status");
   });
+  it("aborts when plain text contains a QUONFIG_SDK_KEY with embedded [] or {}", () => {
+    for (const [secret, line] of [
+      ["qf[]key", "plain qf[]key"],
+      ["qf{}key", "plain qf{}key"],
+    ] as const) {
+      const r = install([line], 0, "install", { QUONFIG_SDK_KEY: secret });
+      expect(r.code, secret).not.toBe(0);
+      expect(r.out + r.err).toContain(
+        "token pattern found in output; aborting",
+      );
+      expect(r.out + r.err + r.sum).not.toContain(secret);
+    }
+  });
   it("aborts when the first value of a duplicate JSON key leaks a secret", () => {
     const secret = "qf_sk_dup_SECRET";
     const line = `{"step":"x","status":"ok","note":"${secret}","note":"clean"}`;

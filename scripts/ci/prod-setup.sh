@@ -211,31 +211,44 @@ leaks() {
         if (numRe.exec(buf)) { pos = numRe.lastIndex; return true; }
         return false;
       };
+      const isHws = (c) => c === 0x20 || c === 0x09;
       let rawStart = 0;
       const flushRaw = (end) => {
         if (end > rawStart && hasLeak(buf.slice(rawStart, end))) leaked = true;
       };
+      const nextLineStart = (from) => {
+        const nl = buf.indexOf("\n", from);
+        return nl === -1 ? n : nl + 1;
+      };
       while (pos < n && !leaked) {
-        const c = buf.charCodeAt(pos);
+        const lineStart = pos;
+        while (pos < n && isHws(buf.charCodeAt(pos))) pos++;
+        const c = pos < n ? buf.charCodeAt(pos) : -1;
         if (c === 0x7b || c === 0x5b) {
-          const saved = pos;
           if (parseValue()) {
-            flushRaw(saved);
-            rawStart = pos;
-            continue;
+            let end = pos;
+            while (end < n && isHws(buf.charCodeAt(end))) end++;
+            let after = -1;
+            if (end === n) {
+              after = n;
+            } else if (buf.charCodeAt(end) === 0x0a) {
+              after = end + 1;
+            } else if (
+              buf.charCodeAt(end) === 0x0d &&
+              end + 1 < n &&
+              buf.charCodeAt(end + 1) === 0x0a
+            ) {
+              after = end + 2;
+            }
+            if (after !== -1) {
+              flushRaw(lineStart);
+              pos = after;
+              rawStart = after;
+              continue;
+            }
           }
-          pos = saved + 1;
-        } else if (c === 0x22 && (pos === 0 || isWs(buf.charCodeAt(pos - 1)))) {
-          const saved = pos;
-          if (parseValue() && (pos === n || isWs(buf.charCodeAt(pos)))) {
-            flushRaw(saved);
-            rawStart = pos;
-            continue;
-          }
-          pos = saved + 1;
-        } else {
-          pos++;
         }
+        pos = nextLineStart(lineStart);
       }
       if (!leaked) flushRaw(n);
       process.exit(leaked ? 3 : 0);
