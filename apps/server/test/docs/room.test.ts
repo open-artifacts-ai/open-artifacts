@@ -84,6 +84,9 @@ async function connect(
   const ws = res.webSocket as WebSocket;
   ws.accept();
   const doc = o.doc ?? new Y.Doc();
+  // Direct fixtures follow the app's reservation of the agent namespace.
+  if (!o.doc && doc.clientID >= 0x70000000 && doc.clientID <= 0x7fffffff)
+    doc.clientID += 0x10000000;
   const awareness = new awarenessProtocol.Awareness(doc);
   const texts: string[] = [];
   const hellos: string[] = [];
