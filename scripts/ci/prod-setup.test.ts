@@ -116,6 +116,36 @@ describe("prod-setup.sh", () => {
       expect(r.out + r.sum).not.toContain("qf_sk_123");
     }
   });
+  it("does not false-positive when QUONFIG_SDK_KEY matches a JSON property key", () => {
+    const r = install([ok("secrets")], 0, "install", {
+      QUONFIG_SDK_KEY: "status",
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('{"step":"secrets","status":"ok"}');
+    expect(r.out).toContain('{"step":"setup-exit","status":"ok"}');
+    expect(r.sum).toContain("| secrets | ok |");
+  });
+  it("aborts when QUONFIG_SDK_KEY=status leaks in a top-level or nested JSON string value", () => {
+    for (const line of [
+      `{"step":"x","status":"ok","message":"leaked status here"}`,
+      `{"step":"x","status":"ok","meta":{"items":["ok",{"detail":"my-status"}]}}`,
+    ]) {
+      const r = install([line], 0, "install", { QUONFIG_SDK_KEY: "status" });
+      expect(r.code, line).not.toBe(0);
+      expect(r.out + r.err).toContain(
+        "token pattern found in output; aborting",
+      );
+      expect(r.out).not.toContain(line);
+    }
+  });
+  it("aborts when non-JSON output contains QUONFIG_SDK_KEY", () => {
+    const r = install(["plain log line containing status"], 0, "install", {
+      QUONFIG_SDK_KEY: "status",
+    });
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+    expect(r.out + r.sum).not.toContain("plain log line containing status");
+  });
   it("fails when setup exits non-zero", () => {
     expect(install([ok("a")], 1).code).not.toBe(0);
   });

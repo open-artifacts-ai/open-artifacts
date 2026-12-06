@@ -85,11 +85,31 @@ an_trim="${an_trim%"${an_trim##*[![:space:]]}"}"
 qf_raw="${QUONFIG_SDK_KEY:-}"
 qf_trim="${qf_raw#"${qf_raw%%[![:space:]]*}"}"
 qf_trim="${qf_trim%"${qf_trim##*[![:space:]]}"}"
-leaks() {
+leaks_raw() {
   [[ -n "$an_trim" && "$1" == *"$an_trim"* ]] ||
     [[ -n "${an_raw//[[:space:]]/}" && "$1" == *"$an_raw"* ]] ||
     [[ -n "$qf_trim" && "$1" == *"$qf_trim"* ]] ||
     [[ -n "${qf_raw//[[:space:]]/}" && "$1" == *"$qf_raw"* ]]
+}
+# For valid JSON lines, scan string values recursively (ignoring property keys
+# like "status"); fall back to raw substring matching for non-JSON lines.
+leaks() {
+  [[ -z "$an_trim" && -z "$qf_trim" ]] && return 1
+  local rc=0
+  OA_AN_RAW="${an_trim:+$an_raw}" OA_AN_TRIM="$an_trim" \
+    OA_QF_RAW="${qf_trim:+$qf_raw}" OA_QF_TRIM="$qf_trim" \
+    jq -es '
+      ([env.OA_AN_TRIM, env.OA_AN_RAW, env.OA_QF_TRIM, env.OA_QF_RAW]
+        | map(select(length > 0))
+        | unique) as $secrets
+      | any(.. | strings; . as $v | any($secrets[]; . as $s | $v | contains($s)))
+    ' <<<"$1" >/dev/null 2>&1 || rc=$?
+  if ((rc == 0)); then
+    return 0
+  elif ((rc == 1)); then
+    return 1
+  fi
+  leaks_raw "$1"
 }
 bad=0
 # preflight only: "not installed" (no D1, R2 and KV, and no Worker) is told apart
