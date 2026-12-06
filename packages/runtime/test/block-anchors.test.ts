@@ -1,5 +1,11 @@
-import { type ArtifactToShell, parseArtifactMessage } from "@oa/shared";
+import {
+  type ArtifactToShell,
+  PROTOCOL_BLOCK_ANCHORS,
+  PROTOCOL_VERSION,
+  parseArtifactMessage,
+} from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SHELL_BLOCK_ANCHORS } from "../src/comments.js";
 import { createRuntime } from "../src/index.js";
 import * as schemas from "../src/schemas.js";
 
@@ -57,12 +63,18 @@ function select(node: Node, a: number, node2: Node = node, b: number = a) {
   frames();
 }
 
-async function start(mode: "select" | "view" = "select") {
+async function start(
+  mode: "select" | "view" = "select",
+  shellProtocol: number | null = PROTOCOL_VERSION,
+) {
   createRuntime({
     loadSchemas: async () => schemas,
     signal: ctl.signal,
   });
   await send({ type: "welcome", theme: "light", protocol: 8 });
+  if (shellProtocol !== null) {
+    await send({ type: "shell.protocol", protocol: shellProtocol });
+  }
   await send({ type: "comments.mode", mode });
 }
 
@@ -304,5 +316,84 @@ describe("block-level anchor fallback across v1 -> v2 edits (#3999)", () => {
       );
     await flush();
     expect(last("comment.pin")).toBeUndefined();
+  });
+
+  it("keeps .block-bar as a visual div and leaves .askchip as the single Ask button", async () => {
+    document.body.innerHTML = `
+      <h2>Pricing</h2>
+      <p>Enterprise tiers now include annual volume discounts.</p>
+    `;
+    await start("select");
+    await send({
+      type: "comments.set",
+      threads: [
+        {
+          id: "t-ask",
+          ask: true,
+          anchor: {
+            kind: "text",
+            version: 1,
+            exact: "Old v1 sentence gone",
+            prefix: "",
+            suffix: "",
+            blockId: "oa-b-pricing-p-1",
+          },
+        },
+      ],
+    });
+    const root = roots.at(-1);
+    const bar = root?.querySelector<HTMLElement>(".block-bar");
+    expect(bar).not.toBeNull();
+    expect(bar?.tagName).toBe("DIV");
+    expect(bar?.getAttribute("aria-label")).toBeNull();
+    const askButtons = root?.querySelectorAll(
+      'button[aria-label="Ask: answer here"]',
+    );
+    expect(askButtons).toHaveLength(1);
+    expect(askButtons?.[0]?.classList.contains("askchip")).toBe(true);
+  });
+
+  it("matches shared PROTOCOL_BLOCK_ANCHORS and gates blockId / state:'block' for older shells", async () => {
+    expect(SHELL_BLOCK_ANCHORS).toBe(PROTOCOL_BLOCK_ANCHORS);
+
+    document.body.innerHTML = `
+      <h2>Pricing</h2>
+      <p>Starter plan costs $10 per month.</p>
+    `;
+    // Pre-deploy shell announcing protocol 11 (< PROTOCOL_BLOCK_ANCHORS).
+    await start("select", PROTOCOL_BLOCK_ANCHORS - 1);
+
+    const pText = document.querySelector("p")?.firstChild as Text;
+    select(pText, 0, pText, 12);
+    button()?.click();
+    await flush();
+    const selected = last("comment.select");
+    expect(selected?.type).toBe("comment.select");
+    const anchor =
+      selected?.type === "comment.select" ? selected.anchor : undefined;
+    expect(anchor?.exact).toBe("Starter plan");
+    expect(anchor && "blockId" in anchor).toBe(false);
+
+    // Block-fallback thread degrades to orphan on comment.positions for older shells.
+    await send({
+      type: "comments.set",
+      threads: [
+        {
+          id: "t-old-shell",
+          anchor: {
+            kind: "text",
+            version: 1,
+            exact: "Completely deleted text",
+            prefix: "",
+            suffix: "",
+            blockId: "oa-b-pricing-p-1",
+          },
+        },
+      ],
+    });
+    const pos = last("comment.positions");
+    expect(pos?.type === "comment.positions" ? pos.positions : []).toEqual([
+      { id: "t-old-shell", state: "orphan", top: null },
+    ]);
   });
 });

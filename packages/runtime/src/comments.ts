@@ -9,7 +9,7 @@ import {
   type ShellToArtifact,
   type TextAnchor,
 } from "@oa/shared";
-import { closestBlockId, findBlockById, stampBlockIds } from "./block-ids.js";
+import { closestBlockId, stampBlockIds } from "./block-ids.js";
 import type { Bridge } from "./bridge.js";
 import {
   indexText,
@@ -251,6 +251,8 @@ function fillBadge(el: HTMLElement, badge: PinBadge): void {
 
 /** #2408: the first shell protocol that announces itself (shared PROTOCOL_SHELL_ANNOUNCES; not imported to keep this chunk small). */
 export const SHELL_ANNOUNCES = 6;
+/** #3999: the first shell protocol that accepts `blockId` on text anchors and `state: "block"` on `comment.positions` (shared PROTOCOL_BLOCK_ANCHORS). */
+export const SHELL_BLOCK_ANCHORS = 12;
 export function createComments(
   bridge: Pick<Bridge, "on" | "send"> & Partial<Pick<Bridge, "shellProtocol">>,
   signal?: AbortSignal,
@@ -284,6 +286,7 @@ export function createComments(
   let indexBody: HTMLElement | null = null;
   let stampedVer = -1;
   let stampedBody: HTMLElement | null = null;
+  let blockMap: Map<string, Element> = new Map();
   /** Bumped by every DOM mutation outside the overlay. */
   let textVer = 0;
   /** Resolved threads for the current text and thread set; null = stale. */
@@ -368,13 +371,14 @@ export function createComments(
     return index;
   };
 
-  const ensureBlockIds = (): void => {
+  const ensureBlockIds = (): Map<string, Element> => {
     const body = document.body;
-    if (!body) return;
-    if (stampedVer === textVer && stampedBody === body) return;
-    stampBlockIds(body);
+    if (!body) return new Map();
+    if (stampedVer === textVer && stampedBody === body) return blockMap;
+    blockMap = stampBlockIds(body);
     stampedVer = textVer;
     stampedBody = body;
+    return blockMap;
   };
 
   /** Pin bubbles are this tall and wide; one near an edge flips so it is never clipped. */
@@ -411,7 +415,7 @@ export function createComments(
   /** Resolve every thread once per text version and thread set. */
   function ensureSlots(): Slot[] {
     if (slots) return slots;
-    ensureBlockIds();
+    const blocks = ensureBlockIds();
     const idx = getIndex();
     const resolve = createTextResolver(idx.text);
     slots = threads.map((thread): Slot => {
@@ -421,11 +425,8 @@ export function createComments(
       const res: Resolution = resolve(thread.anchor as TextAnchor);
       if (res.state === "orphan") {
         const blockId = (thread.anchor as TextAnchor).blockId;
-        const el =
-          blockId && document.body
-            ? findBlockById(document.body, blockId)
-            : null;
-        if (el) {
+        const el = blockId ? (blocks.get(blockId) ?? null) : null;
+        if (el?.isConnected) {
           const range = document.createRange();
           range.selectNodeContents(el);
           return { thread, state: "block", range, element: el };
@@ -657,7 +658,7 @@ export function createComments(
           undefined,
           undefined,
           th.id,
-          ask,
+          false,
         );
         d.style.height = `${Math.max(16, rect.height)}px`;
         d.title = "Anchored to updated block";
@@ -758,17 +759,26 @@ export function createComments(
     // #2386: the new-pin flag's place, so the shell's box follows a scroll.
     // #2408: only for a shell that said it knows the field; an older one
     // refuses the whole message.
+    const shellProto = bridge.shellProtocol?.() ?? 0;
+    const wirePositions =
+      shellProto >= SHELL_BLOCK_ANCHORS
+        ? positions
+        : positions.map((p) =>
+            p.state === "block"
+              ? { ...p, state: "orphan" as const, top: null }
+              : p,
+          );
     const at =
-      (bridge.shellProtocol?.() ?? 0) >= SHELL_ANNOUNCES
+      shellProto >= SHELL_ANNOUNCES
         ? (ghostAt as { x: number; y: number } | null)
         : null;
-    const key = JSON.stringify([positions, at]);
+    const key = JSON.stringify([wirePositions, at]);
     if (!force && key === lastReport) return;
     lastReport = key;
     bridge.send({
       oa: 1,
       type: "comment.positions",
-      positions,
+      positions: wirePositions,
       ...(at ? { ghost: at } : {}),
     });
   }
@@ -965,7 +975,10 @@ export function createComments(
         line++;
       block.line = line;
     }
-    const blockId = closestBlockId(nodeAtIndex(idx, s.start));
+    const blockId =
+      (bridge.shellProtocol?.() ?? 0) >= SHELL_BLOCK_ANCHORS
+        ? closestBlockId(nodeAtIndex(idx, s.start))
+        : undefined;
     const { version: _v, ...anchor } = createTextAnchor(
       idx.text,
       s.start,

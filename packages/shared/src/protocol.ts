@@ -49,7 +49,9 @@ export const PROTOCOL_ELEMENT_PINS = 9;
 /** A newer HTML version can re-find an earlier version’s element or use its heading. */
 export const PROTOCOL_ELEMENT_VERSIONS = 10;
 export const PROTOCOL_COMMENT_ENTRY = 11;
-export const PROTOCOL_VERSION = PROTOCOL_COMMENT_ENTRY;
+/** #3999: text anchors may carry `blockId` and `comment.positions` may report `state: "block"`. */
+export const PROTOCOL_BLOCK_ANCHORS = 12;
+export const PROTOCOL_VERSION = PROTOCOL_BLOCK_ANCHORS;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */

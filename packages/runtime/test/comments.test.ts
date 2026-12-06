@@ -386,7 +386,6 @@ describe("selection button", () => {
       },
     });
     expect(Object.keys((m as { anchor: object }).anchor).sort()).toEqual([
-      "blockId",
       "exact",
       "kind",
       "prefix",

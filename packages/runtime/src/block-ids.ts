@@ -53,18 +53,18 @@ function slugify(text: string): string {
     .replace(/-+$/g, "");
 }
 
+const getAttr = (el: Element, name: string): string | null =>
+  Element.prototype.getAttribute.call(el, name);
+const setAttr = (el: Element, name: string, value: string): void =>
+  Element.prototype.setAttribute.call(el, name, value);
+const removeAttr = (el: Element, name: string): void =>
+  Element.prototype.removeAttribute.call(el, name);
+
 function escapeCssAttrValue(id: string): string {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
     return CSS.escape(id);
   }
   return id.replace(/([.:\\"])/g, "\\$1");
-}
-
-function insideSkipped(el: Element, root: Element): boolean {
-  for (let p: Element | null = el; p && p !== root; p = p.parentElement) {
-    if (SKIPPED_TAGS.has(p.localName)) return true;
-  }
-  return false;
 }
 
 /** Allocate a unique ID <= ANCHOR_LIMITS.blockId, avoiding any entry in `used`. */
@@ -98,7 +98,13 @@ function allocate(base: string, used: Set<string>): string {
  */
 export function stampBlockIds(root: Element): Map<string, Element> {
   const doc = root.ownerDocument;
-  const walker = doc.createTreeWalker(root, 1 /* NodeFilter.SHOW_ELEMENT */);
+  const walker = doc.createTreeWalker(root, 1 /* NodeFilter.SHOW_ELEMENT */, {
+    acceptNode(node) {
+      return SKIPPED_TAGS.has((node as Element).localName)
+        ? 2 /* NodeFilter.FILTER_REJECT */
+        : 1 /* NodeFilter.FILTER_ACCEPT */;
+    },
+  });
   const blocks: Element[] = [];
   const used = new Set<string>();
   const byId = new Map<string, Element>();
@@ -107,15 +113,14 @@ export function stampBlockIds(root: Element): Map<string, Element> {
   // attributes so generated IDs can never collide with later author-supplied IDs.
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const el = n as Element;
-    if (insideSkipped(el, root)) continue;
-    const existing = el.getAttribute("data-oa-id");
+    const existing = getAttr(el, "data-oa-id");
     if (existing !== null) {
       if (isValidBlockId(existing) && !used.has(existing)) {
         used.add(existing);
         byId.set(existing, el);
       } else {
         // Reject unsafe or duplicate `data-oa-id`.
-        el.removeAttribute("data-oa-id");
+        removeAttr(el, "data-oa-id");
       }
     }
     if (BLOCK_TAGS.has(el.localName)) {
@@ -130,7 +135,7 @@ export function stampBlockIds(root: Element): Map<string, Element> {
 
   for (const el of blocks) {
     const tag = el.localName;
-    const existing = el.getAttribute("data-oa-id");
+    const existing = getAttr(el, "data-oa-id");
 
     if (HEADING_TAGS.has(tag)) {
       const textSlug = slugify(el.textContent ?? "") || tag;
@@ -145,9 +150,9 @@ export function stampBlockIds(root: Element): Map<string, Element> {
         continue;
       }
 
-      const htmlId = el.getAttribute("id");
+      const htmlId = getAttr(el, "id");
       if (isValidBlockId(htmlId) && !used.has(htmlId)) {
-        el.setAttribute("data-oa-id", htmlId);
+        setAttr(el, "data-oa-id", htmlId);
         used.add(htmlId);
         byId.set(htmlId, el);
         scope = slugify(htmlId) || uniqueSlug;
@@ -155,7 +160,7 @@ export function stampBlockIds(root: Element): Map<string, Element> {
       }
 
       const id = allocate(`oa-b-${tag}-${uniqueSlug}`, used);
-      el.setAttribute("data-oa-id", id);
+      setAttr(el, "data-oa-id", id);
       byId.set(id, el);
       scope = uniqueSlug;
       continue;
@@ -169,31 +174,34 @@ export function stampBlockIds(root: Element): Map<string, Element> {
       continue;
     }
 
-    const htmlId = el.getAttribute("id");
+    const htmlId = getAttr(el, "id");
     if (isValidBlockId(htmlId) && !used.has(htmlId)) {
-      el.setAttribute("data-oa-id", htmlId);
+      setAttr(el, "data-oa-id", htmlId);
       used.add(htmlId);
       byId.set(htmlId, el);
       continue;
     }
 
     const id = allocate(`oa-b-${scope}-${tag}-${count}`, used);
-    el.setAttribute("data-oa-id", id);
+    setAttr(el, "data-oa-id", id);
     byId.set(id, el);
   }
 
   return byId;
 }
 
-/** Find the nearest ancestor `[data-oa-id]` for a DOM node, validated against `BLOCK_ID_RE`. */
+/** Find the nearest descendant-of-body ancestor `[data-oa-id]` for a DOM node, validated against `BLOCK_ID_RE`. */
 export function closestBlockId(node: Node | null): string | undefined {
   if (!node) return undefined;
-  const start = node.nodeType === 3 ? node.parentElement : (node as Element);
-  let cur: Element | null = start?.closest("[data-oa-id]") ?? null;
-  while (cur) {
-    const id = cur.getAttribute("data-oa-id");
+  const doc = node.ownerDocument;
+  const body = doc?.body ?? null;
+  const docEl = doc?.documentElement ?? null;
+  let cur: Element | null =
+    node.nodeType === 3 ? node.parentElement : (node as Element);
+  while (cur && cur !== body && cur !== docEl) {
+    const id = getAttr(cur, "data-oa-id");
     if (isValidBlockId(id)) return id;
-    cur = cur.parentElement?.closest("[data-oa-id]") ?? null;
+    cur = cur.parentElement;
   }
   return undefined;
 }

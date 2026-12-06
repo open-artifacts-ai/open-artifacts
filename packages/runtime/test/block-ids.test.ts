@@ -201,4 +201,38 @@ describe("stampBlockIds (#3999)", () => {
     expect(findBlockById(document.body, 'p"] , *')).toBeNull();
     expect(isValidBlockId('p"] , *')).toBe(false);
   });
+
+  it("resists DOM clobbering on forms with named attribute inputs", () => {
+    document.body.innerHTML = `
+      <form data-oa-id="bad quote">
+        <input name="getAttribute">
+        <input name="setAttribute">
+        <input name="removeAttribute">
+        <p>Safe paragraph</p>
+      </form>
+    `;
+    expect(() => stampBlockIds(document.body)).not.toThrow();
+    const form = document.querySelector("form");
+    expect(
+      form && Element.prototype.hasAttribute.call(form, "data-oa-id"),
+    ).toBe(false);
+    expect(document.querySelector("p")?.getAttribute("data-oa-id")).toBe(
+      "oa-b-doc-p-1",
+    );
+  });
+
+  it("bounds closestBlockId to descendants of document.body", () => {
+    document.documentElement.setAttribute("data-oa-id", "html-id");
+    document.body.setAttribute("data-oa-id", "body-id");
+    document.body.innerHTML = `<div><span>Unstamped text</span></div>`;
+    try {
+      const spanText = document.querySelector("span")?.firstChild ?? null;
+      expect(closestBlockId(spanText)).toBeUndefined();
+      expect(closestBlockId(document.body)).toBeUndefined();
+      expect(closestBlockId(document.documentElement)).toBeUndefined();
+    } finally {
+      document.body.removeAttribute("data-oa-id");
+      document.documentElement.removeAttribute("data-oa-id");
+    }
+  });
 });
