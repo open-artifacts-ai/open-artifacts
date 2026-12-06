@@ -37,7 +37,7 @@ import {
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logWarn } from "../log.js";
+import { logError, logWarn, redact } from "../log.js";
 import {
   fitItemsToBudget,
   type OversizedDataDocSummary,
@@ -2103,8 +2103,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (job && indexDue) {
       const same = "where id = 1 and seq = ?";
       const key = [job.seq] as const;
+      let phase: "index" | "success_delete" = "index";
       try {
         await this.indexer(this.env, job.artifactId, job.version);
+        phase = "success_delete";
         this.sql.exec(`delete from index_job ${same}`, ...key);
       } catch (e) {
         try {
@@ -2135,9 +2137,21 @@ export class ArtifactRuntime extends DurableObject<Env> {
           };
           logError("index_retry_original_failed", e, detail);
           logError("index_retry_bookkeeping_failed", bookkeepingError, detail);
+          const summary = (failure: unknown) => {
+            if (!(failure instanceof Error)) return typeof failure;
+            const message = redact(String(failure.message));
+            const bounded =
+              message.length > 300
+                ? `${message.slice(0, 180)}…${message.slice(-119)}`
+                : message;
+            return `${redact(String(failure.name)).slice(0, 40)}: ${bounded}`;
+          };
           throw new AggregateError(
             [e, bookkeepingError],
-            "index retry bookkeeping failed",
+            `index retry bookkeeping failed; phase=${phase}; primary=${summary(e)}; bookkeeping=${summary(bookkeepingError)}`.slice(
+              0,
+              800,
+            ),
             { cause: e },
           );
         }
