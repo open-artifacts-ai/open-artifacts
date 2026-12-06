@@ -6021,6 +6021,93 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     expect(within(c).queryByText(/Something else/)).toBeNull();
     expect(c.querySelector("[data-own-words]")).toBeNull();
   });
+
+  it("#3803: recommended option gets green outline, Why stays muted, and Something else is a muted dashed row", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          ...OWN,
+          role: "decide",
+          options: [
+            { id: "a", label: "Side by side" },
+            { id: "b", label: "Stacked" },
+          ],
+          recommended: { optionId: "a", why: "Easier to scan on a phone." },
+        },
+      ),
+    ]);
+    const c = await open();
+    const recBtn = await within(c).findByRole("button", {
+      name: /Recommended/,
+    });
+    const plainBtn = within(c).getByRole("button", { name: /Stacked/ });
+    const ownBtn = within(c).getByRole("button", { name: "Something else…" });
+
+    expect(recBtn.className).toContain("border-[var(--oa-success-fg)]");
+    expect(plainBtn.className).toContain("border-border");
+    expect(plainBtn.className).not.toContain("border-[var(--oa-success-fg)]");
+
+    // #3772 override: Why line stays muted, not green.
+    const whyEl = within(recBtn).getByText("Why: Easier to scan on a phone.");
+    expect(whyEl.className).toContain("text-muted-foreground");
+    expect(whyEl.className).not.toContain("text-[var(--oa-success-fg)]");
+
+    // Something else… is a muted dashed row with regular font weight.
+    expect(ownBtn.className).toContain("border-dashed");
+    expect(ownBtn.className).toContain("border-border");
+    expect(ownBtn.className).toContain("bg-transparent");
+    expect(ownBtn.className).toContain("dark:bg-transparent");
+    expect(ownBtn.className).toContain("font-normal");
+    expect(ownBtn.className).toContain("text-muted-foreground");
+    expect(ownBtn.querySelector("b")).toBeNull();
+  });
+
+  it("#3803: pictured ask card applies green outline and muted dashed Something else on option boxes", async () => {
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          question: "Which hero?",
+          role: "decide",
+          options: [
+            {
+              id: "a",
+              label: "Sunrise",
+              picture: { pictureId: "HeroPicA11111111" },
+            },
+            {
+              id: "b",
+              label: "Sunset",
+              picture: { pictureId: "HeroPicB11111111" },
+            },
+          ],
+          recommended: { optionId: "a", why: "Better contrast." },
+        },
+      ),
+    ]);
+    const c = await open();
+    const recBtn = await within(c).findByRole("button", {
+      name: /Recommended/,
+    });
+    const plainBtn = c.querySelector<HTMLButtonElement>('[data-option="b"]');
+    expect(plainBtn).not.toBeNull();
+    const ownBtn = within(c).getByRole("button", { name: "Something else…" });
+
+    const recBox = recBtn.closest("[data-option-box]");
+    const plainBox = plainBtn?.closest("[data-option-box]");
+    const ownBox = ownBtn.closest("[data-option-box]");
+
+    expect(recBox?.className).toContain("border-[var(--oa-success-fg)]");
+    expect(plainBox?.className).toContain("border-[var(--oa-border)]");
+    expect(plainBox?.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(ownBox?.className).toContain("border-dashed");
+    expect(ownBox?.className).toContain("border-border");
+    expect(ownBox?.className).toContain("bg-transparent");
+    expect(ownBtn.className).toContain("font-normal");
+    expect(ownBtn.className).toContain("text-muted-foreground");
+    expect(ownBtn.querySelector("b")).toBeNull();
+  });
 });
 
 describe("mentionMenuPos (#3426)", () => {

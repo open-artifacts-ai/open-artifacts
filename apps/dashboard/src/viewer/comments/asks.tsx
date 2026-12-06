@@ -2248,7 +2248,11 @@ export function AskBlock({
                           ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
                               isDecision || sel
                                 ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
-                                : "border-[var(--oa-border)]"
+                                : isOwn
+                                  ? "border-dashed border-border bg-transparent"
+                                  : rec && !decidedCard
+                                    ? "border-[var(--oa-success-fg)]"
+                                    : "border-[var(--oa-border)]"
                             }${o.picture ? "" : " items-center px-[11px] py-[9px]"}`
                           : undefined
                       }
@@ -2270,6 +2274,8 @@ export function AskBlock({
                         className={
                           optBox
                             ? `static h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal before:absolute before:inset-0 before:rounded-[9px] before:content-[''] hover:bg-transparent dark:hover:bg-transparent ${
+                                isOwn ? "font-normal text-muted-foreground" : ""
+                              } ${
                                 isDecision || (sel && !answer.isPending)
                                   ? "disabled:opacity-100"
                                   : sel
@@ -2277,6 +2283,14 @@ export function AskBlock({
                                     : ""
                               }`
                             : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
+                                isOwn && !sel && !isDecision
+                                  ? "border-dashed border-border bg-transparent font-normal text-muted-foreground shadow-none dark:bg-transparent"
+                                  : isOwn
+                                    ? "border-dashed border-border font-normal text-muted-foreground shadow-none"
+                                    : rec && !decidedCard
+                                      ? "border-[var(--oa-success-fg)]"
+                                      : "border-border"
+                              } ${
                                 !sel && !isDecision
                                   ? "disabled:opacity-100"
                                   : isDecision
@@ -2344,7 +2358,13 @@ export function AskBlock({
                                 {letter(i)}
                               </span>
                             )}
-                            <b>{isOwn ? `${o.label}…` : o.label}</b>
+                            {isOwn ? (
+                              <span className="font-normal">
+                                {`${o.label}…`}
+                              </span>
+                            ) : (
+                              <b>{o.label}</b>
+                            )}
                             {optBox && isDecision && ask.answer?.by.me ? (
                               <span
                                 data-option-pick=""
