@@ -157,8 +157,9 @@ describe("staging-analytics-token.sh", () => {
 
 describe("staging-quonfig-sdk-key.sh", () => {
   const secret = "qf_sk_staging_SECRET_value";
-  const pnpm = 'cat > "$STUB_LOG.stdin"';
-  it("puts QUONFIG_SDK_KEY on the staging Worker via stdin, never argv or output", () => {
+  const pnpm =
+    'cat > "$STUB_LOG.stdin"; printf %s "${QUONFIG_SDK_KEY+set}" > "$STUB_LOG.env"';
+  it("puts QUONFIG_SDK_KEY on the staging Worker via stdin, never argv, env, or output", () => {
     const sb = sandbox({ pnpm });
     const r = sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
       env: { QUONFIG_SDK_KEY: secret },
@@ -168,16 +169,31 @@ describe("staging-quonfig-sdk-key.sh", () => {
       "pnpm exec wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging",
     ]);
     expect(readFileSync(join(sb.dir, "calls.log.stdin"), "utf8")).toBe(secret);
+    expect(readFileSync(join(sb.dir, "calls.log.env"), "utf8")).toBe("");
     expect(r.out + r.err).not.toContain(secret);
   });
-  it("skips cleanly when the secret is empty", () => {
+  it("trims leading and trailing whitespace before putting", () => {
     const sb = sandbox({ pnpm });
     const r = sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
-      env: { QUONFIG_SDK_KEY: "" },
+      env: { QUONFIG_SDK_KEY: `  \t${secret}\n ` },
     });
     expect(r.code).toBe(0);
-    expect(sb.log()).toEqual([]);
-    expect(r.out).toContain("skipping");
+    expect(readFileSync(join(sb.dir, "calls.log.stdin"), "utf8")).toBe(secret);
+    expect(readFileSync(join(sb.dir, "calls.log.env"), "utf8")).toBe("");
+    expect(r.out + r.err).not.toContain(secret);
+  });
+  it("skips cleanly when the secret is empty or whitespace-only", () => {
+    for (const val of ["", "   ", " \t\n "]) {
+      const sb = sandbox({ pnpm });
+      const out = join(sb.dir, "gh-output");
+      const r = sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
+        env: { QUONFIG_SDK_KEY: val, GITHUB_OUTPUT: out },
+      });
+      expect(r.code).toBe(0);
+      expect(sb.log()).toEqual([]);
+      expect(r.out).toContain("skipping");
+      expect(readFileSync(out, "utf8")).toBe("quonfig=skipped\n");
+    }
   });
   it("a failed put reports failed (annotation + output) and exits 0 so smoke runs", () => {
     const sb = sandbox({ pnpm: "cat >/dev/null; exit 1" });

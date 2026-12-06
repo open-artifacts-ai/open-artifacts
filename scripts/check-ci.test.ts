@@ -70,6 +70,10 @@ const ci = (n: string) => read(`scripts/ci/${n}`);
 const A_TOK = "${{ secrets.ANALYTICS_TOKEN }}";
 // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
 const Q_KEY = "${{ secrets.QUONFIG_SDK_KEY }}";
+const secretRef = (names: string) =>
+  new RegExp(
+    `secrets(?:\\.(?:${names})\\b|\\[\\s*(?:\\\\?["'])?(?:${names})(?:\\\\?["'])?\\s*\\])`,
+  );
 const RETRY_FLAGS = /--retry \d+ --retry-delay \d+ --retry-max-time \d+/;
 
 describe("ci.yml", () => {
@@ -1109,17 +1113,19 @@ describe("deploy-staging.yml", () => {
       QUONFIG_SDK_KEY: Q_KEY,
     });
     const scoped = steps.filter((s: Step) =>
-      JSON.stringify(s).includes("secrets.QUONFIG_SDK_KEY"),
+      secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
     );
     expect(scoped).toHaveLength(1);
     expect(JSON.stringify(w.jobs.deploy.env)).not.toContain("QUONFIG");
-    expect(JSON.stringify(w.jobs.smoke)).not.toContain("secrets.QUONFIG");
+    expect(
+      secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(w.jobs.smoke)),
+    ).toBe(false);
     const sh = ci("staging-quonfig-sdk-key.sh");
-    expect(sh).toContain('printf %s "$QUONFIG_SDK_KEY" |');
+    expect(sh).toContain('printf %s "$trimmed" | env -u QUONFIG_SDK_KEY');
     expect(sh).toContain(
       "wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging",
     );
-    expect(sh).not.toMatch(/echo[^\n]*\$\{?QUONFIG_SDK_KEY/);
+    expect(sh).not.toMatch(/echo[^\n]*\$\{?(QUONFIG_SDK_KEY|trimmed)/);
     expect(sh).not.toMatch(/set -[a-z]*x/);
   });
   it("a failed QUONFIG_SDK_KEY put still runs smoke, then fails the run", () => {
@@ -1720,7 +1726,7 @@ describe("prod and staging tokens never cross", () => {
     });
     it("passes QUONFIG_SDK_KEY to the setup step only", () => {
       const withQ = steps.filter((s) =>
-        JSON.stringify(s).includes("secrets.QUONFIG_SDK_KEY"),
+        secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
       );
       expect(withQ.map((s) => s.run)).toEqual([
         "bash scripts/ci/prod-setup.sh install",
@@ -1924,7 +1930,7 @@ describe("prod and staging tokens never cross", () => {
     });
     it("passes QUONFIG_SDK_KEY to the upgrade step only", () => {
       const withQ = steps.filter((s) =>
-        JSON.stringify(s).includes("secrets.QUONFIG_SDK_KEY"),
+        secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
       );
       expect(withQ.map((s) => s.run)).toEqual([
         "bash scripts/ci/prod-setup.sh upgrade",
@@ -1942,17 +1948,33 @@ describe("prod and staging tokens never cross", () => {
     });
   });
   const secretInRun = (run: string) =>
-    /secrets\.(ANALYTICS_TOKEN|QUONFIG_SDK_KEY)/.test(run);
-  it("the run: check catches any spacing", () => {
+    secretRef("ANALYTICS_TOKEN|QUONFIG_SDK_KEY").test(run);
+  it("the run: and step-scope checks catch dot and bracket notation with any spacing", () => {
     for (const r of [
       "echo ${{secrets.ANALYTICS_TOKEN}}",
       "echo ${{ secrets.ANALYTICS_TOKEN }}",
       "echo ${{   secrets.ANALYTICS_TOKEN\t}}",
+      "echo ${{secrets[ANALYTICS_TOKEN]}}",
+      'echo ${{ secrets["ANALYTICS_TOKEN"] }}',
+      "echo ${{ secrets['ANALYTICS_TOKEN'] }}",
       "echo ${{secrets.QUONFIG_SDK_KEY}}",
       "echo ${{ secrets.QUONFIG_SDK_KEY }}",
       "echo ${{   secrets.QUONFIG_SDK_KEY\t}}",
+      "echo ${{secrets[QUONFIG_SDK_KEY]}}",
+      'echo ${{ secrets["QUONFIG_SDK_KEY"] }}',
+      "echo ${{ secrets['QUONFIG_SDK_KEY'] }}",
+      'echo ${{ secrets[ "QUONFIG_SDK_KEY" ] }}',
     ])
       expect(secretInRun(r), r).toBe(true);
+    for (const step of [
+      { env: { K: "${{ secrets.QUONFIG_SDK_KEY }}" } },
+      { env: { K: "${{ secrets[QUONFIG_SDK_KEY] }}" } },
+      { env: { K: '${{ secrets["QUONFIG_SDK_KEY"] }}' } },
+      { env: { K: "${{ secrets['QUONFIG_SDK_KEY'] }}" } },
+    ])
+      expect(secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(step))).toBe(
+        true,
+      );
     expect(secretInRun("bash x.sh")).toBe(false);
   });
   it("ANALYTICS_TOKEN and QUONFIG_SDK_KEY never appear in run: text or workflow/job env", () => {

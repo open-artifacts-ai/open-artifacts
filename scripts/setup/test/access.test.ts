@@ -402,6 +402,24 @@ describe("access + secrets", () => {
     expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
     expect(w.ops).not.toContain("put QUONFIG_SDK_KEY");
   });
+
+  it("scrubs short (< 16 chars) QUONFIG_SDK_KEY values from reported errors", async () => {
+    const shortKey = "qf_short9";
+    expect(shortKey.length).toBeLessThan(16);
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = `${shortKey}\n`;
+    const failingStep: Step = {
+      name: "boom",
+      check: async () => "todo",
+      apply: async () => {
+        throw new Error(`leaked ${shortKey} and raw ${shortKey}\n`);
+      },
+    };
+    expect(await run(HOSTS, w.deps, ROOT, [...B16_2, failingStep])).toBe(1);
+    const out = w.lines.join("\n");
+    expect(out).not.toContain(shortKey);
+    expect(out).toContain("[redacted]");
+  });
 });
 
 describe("B16-2 review fixes", () => {

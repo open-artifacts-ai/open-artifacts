@@ -14,12 +14,15 @@ if [[ "${1:-}" == outcome ]]; then
   echo "QUONFIG_SDK_KEY put: ${QUONFIG_OUTCOME:-unknown}"
   exit 0
 fi
-if [[ -z "${QUONFIG_SDK_KEY:-}" ]]; then
+trimmed="${QUONFIG_SDK_KEY:-}"
+trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+if [[ -z "$trimmed" ]]; then
   echo "QUONFIG_SDK_KEY is empty; skipping"
   echo "quonfig=skipped" >>"$out"
   exit 0
 fi
-if printf %s "$QUONFIG_SDK_KEY" | pnpm exec wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging >/dev/null 2>&1; then
+if printf %s "$trimmed" | env -u QUONFIG_SDK_KEY pnpm exec wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging >/dev/null 2>&1; then
   echo "QUONFIG_SDK_KEY set on the staging Worker"
   echo "quonfig=ok" >>"$out"
 else

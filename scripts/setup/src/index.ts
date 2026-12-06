@@ -507,14 +507,19 @@ export async function run(
       : `${ICON[l.status]} ${l.step}: ${l.message}${extra}`;
     // Belt and braces: a token echoed by a library or wrangler error never reaches the output.
     for (const k of SECRET_ENV) {
-      const t = deps.env[k]?.trim();
-      // Short values (test stand-ins) would shred ordinary words.
-      if (t && t.length >= 16)
+      const raw = deps.env[k];
+      const t = raw?.trim();
+      // Short Cloudflare token test stand-ins would shred ordinary words;
+      // QUONFIG_SDK_KEY is scrubbed for any non-empty value (raw and trimmed).
+      if (!t || (k !== "QUONFIG_SDK_KEY" && t.length < 16)) continue;
+      for (const v of raw && raw !== t ? [raw, t] : [t]) {
+        const escaped = JSON.stringify(v).slice(1, -1);
         text = text
-          .split(JSON.stringify(t).slice(1, -1))
+          .split(escaped)
           .join("[redacted]")
-          .split(t)
+          .split(v)
           .join("[redacted]");
+      }
     }
     // --ci: belt and braces, a PAT echoed by a library error never reaches the output.
     deps.out(ci ? text.replace(PAT_RE, "[redacted]") : text);
