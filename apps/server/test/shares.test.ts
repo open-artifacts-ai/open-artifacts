@@ -150,7 +150,10 @@ describe("shares", () => {
     expect(
       (await api(app, R.versionFile(id, 1, "README.md"), guest.cookie)).status,
     ).toBe(404);
-    expect((await del(id, owner, guest.email)).status).toBe(404);
+    // Exact prior authorized unshare proof permits an idempotent retry even
+    // after cleanup completed; a missing row alone is never sufficient.
+    expect((await del(id, owner, guest.email)).status).toBe(204);
+    expect((await del(id, member, guest.email)).status).toBe(404);
   });
 
   it("non-owners (incl. editor) get 404 on list/put/delete", async () => {

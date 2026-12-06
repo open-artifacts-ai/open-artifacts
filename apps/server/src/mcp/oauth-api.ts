@@ -163,8 +163,9 @@ export const revokeGrantBounds = {
  * (e.g. disappeared/expired values omitted by the provider) never returns
  * early or loops on the same keys. Returns `{ complete: true }` only when no
  * cursor remains; `{ complete: false }` when `maxPages` is exhausted with a
- * cursor still present so callers (such as `revoke_outbox` draining) retain
- * the entry and retry.
+ * cursor still present. Retained for ordinary compatibility; production Cron
+ * and member cleanup use owned, sealed, single-stage receipt executors instead
+ * of this all-at-once API.
  */
 export async function revokeAllGrants(
   env: Env,

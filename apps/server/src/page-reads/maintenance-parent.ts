@@ -144,7 +144,10 @@ export async function runDailyMaintenance(
   const targets = { demand: selected.demand, reopen: selected.reopen };
   // All suffix SQL is reserved BEFORE any external child or inline effect.
   const suffix = reserveMaintenanceUnit(4);
-  const finishEnv = suffix ? withRetries({ ...env, DB: suffix.DB }) : env;
+  // Claiming the day is not permission to start external work without the
+  // complete checkpoint/final-snapshot suffix. Keep the owned day pending.
+  if (!suffix) return result;
+  const finishEnv = withRetries({ ...env, DB: suffix.DB });
   if (targets.demand) next.demandAfter = targets.demand;
   if (targets.reopen) next.reopenAfter = targets.reopen;
   const calls: Promise<unknown>[] = [];
