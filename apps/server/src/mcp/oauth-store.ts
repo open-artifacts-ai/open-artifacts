@@ -1634,28 +1634,55 @@ async function syncMarkers(
 /** This isolate's marker check per database (a refusal is not kept). */
 let synced = new WeakMap<
   D1Database,
-  { mode: OAuthStoreMode; rollback: boolean; done: Promise<void> }
+  { mode: OAuthStoreMode; rollback: boolean }
+>();
+
+/** Latest mode/rollback transition per database, guarding out-of-order completions. */
+let requested = new WeakMap<
+  D1Database,
+  { mode: OAuthStoreMode; rollback: boolean; gen: number }
 >();
 
 /**
- * syncMarkers once per isolate, mode and override (concurrent callers share
- * it); a refusal or an error is retried by the next call.
+ * syncMarkers once per isolate, mode and override; a refusal or an error is
+ * retried by the next call.
  */
-function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
+async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
   const rollback = rollbackOn(env);
-  const c = synced.get(env.DB);
-  if (c && c.mode === mode && c.rollback === rollback) return c.done;
-  const done = syncMarkers(env, mode, rollback);
-  synced.set(env.DB, { mode, rollback, done });
-  done.catch(() => {
-    if (synced.get(env.DB)?.done === done) synced.delete(env.DB);
-  });
-  return done;
+  const hit = synced.get(env.DB);
+  if (hit && hit.mode === mode && hit.rollback === rollback) return;
+  const prev = requested.get(env.DB);
+  let gen: number;
+  if (!prev || prev.mode !== mode || prev.rollback !== rollback) {
+    synced.delete(env.DB);
+    gen = (prev?.gen ?? 0) + 1;
+    requested.set(env.DB, { mode, rollback, gen });
+  } else {
+    gen = prev.gen;
+  }
+  try {
+    await syncMarkers(env, mode, rollback);
+  } catch (err) {
+    const cur = requested.get(env.DB);
+    if (cur?.gen !== gen) {
+      synced.delete(env.DB);
+      if (cur) requested.set(env.DB, { ...cur, gen: cur.gen + 1 });
+    }
+    throw err;
+  }
+  const cur = requested.get(env.DB);
+  if (cur?.gen === gen) {
+    synced.set(env.DB, { mode, rollback });
+  } else {
+    synced.delete(env.DB);
+    if (cur) requested.set(env.DB, { ...cur, gen: cur.gen + 1 });
+  }
 }
 
 /** Tests: forget which markers this isolate checked. */
 export function resetOAuthStoreMarkers(): void {
   synced = new WeakMap();
+  requested = new WeakMap();
 }
 
 /**

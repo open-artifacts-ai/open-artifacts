@@ -148,6 +148,17 @@ type Deps = {
   seedPicturedViewer?: string;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
+  /** #3797 audit: with seedDeciders, also decided and open asks for every viewer (decider, weigher, unaddressed reader, asker). */
+  seedMatrix?: boolean;
+  /**
+   * #3800 (with seedDeciders): replace the 4+ people "weekly email" card with one drawn for a viewer:
+   * decider | weigher | reader | asker, each `-open` or `-decided` (e.g. "reader-decided").
+   */
+  seedBarsAs?: string;
+  /** #3798: with `seedDeciders`, also seed the "everyone signs off: waiting" card. */
+  seedSignoffWaiting?: boolean;
+  /** #3798: with `seedDeciders`, seed every viewer's sign-off card (waiting and split). */
+  seedSignoffViewers?: boolean;
   /** #2381 S2: also seed decided asks on "Landing page" (resolved, replaced, passkey-verified, changed) for the Decisions tab. */
   seedDecisions?: boolean;
   /** #2511: also seed asks in each withdrawn state on "Landing page" (open, withdrawn, replaced below, replaced on another page). */
@@ -193,6 +204,10 @@ export function createCommentMock({
   seedPicturedAsks,
   seedPicturedViewer,
   seedDeciders,
+  seedMatrix,
+  seedBarsAs,
+  seedSignoffWaiting,
+  seedSignoffViewers,
   seedDecisions,
   seedWithdrawn,
   seedAgents,
@@ -475,6 +490,107 @@ export function createCommentMock({
           },
         ],
       });
+      if (seedSignoffWaiting)
+        add("Is the waitlist ready to open?", agentOf("Maya"), {
+          shape: "signoff",
+          canSignOff: true,
+          signoffState: "waiting",
+          recommended: undefined,
+          decider: undefined,
+          to: [maya, other, mine()],
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          picks: [
+            { by: maya, optionId: "ready", at: at(12), typed: true },
+            { by: other, optionId: "ready", at: at(8), typed: true },
+          ],
+        });
+      if (seedSignoffViewers) {
+        const so = {
+          shape: "signoff" as const,
+          recommended: undefined,
+          decider: undefined,
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+        };
+        const rdy = (by: CommentAuthor, m: number) => ({
+          by,
+          optionId: "ready",
+          at: at(m),
+          typed: true,
+        });
+        const no = (by: CommentAuthor, m: number) => ({
+          by,
+          optionId: "not_yet",
+          reason: "Check the approval email in Apple Mail.",
+          at: at(m),
+          typed: true,
+        });
+        const Q = "Is the waitlist ready to open?";
+        // Addressed, I signed Ready; Sam has not: waiting.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          canSignOff: true,
+          signoffState: "waiting",
+          to: [maya, other, mine()],
+          picks: [rdy(maya, 12), rdy(mine(), 3)],
+        });
+        // Addressed, Not yet from me, asked by Maya's agent: split, I am not the asker.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          canSignOff: true,
+          signoffState: "split",
+          to: [maya, other, mine()],
+          picks: [rdy(maya, 12), rdy(other, 8), no(mine(), 3)],
+        });
+        // Addressed, Ready from me, Sam says Not yet: split, I am not the asker.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          canSignOff: true,
+          signoffState: "split",
+          to: [maya, other, mine()],
+          picks: [rdy(maya, 12), rdy(mine(), 8), { ...no(other, 3) }],
+        });
+        // Unaddressed reader: waiting, then split.
+        add(Q, agentOf("Maya"), {
+          ...so,
+          signoffState: "waiting",
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8)],
+        });
+        add(Q, agentOf("Maya"), {
+          ...so,
+          signoffState: "split",
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8), no(priya, 3)],
+        });
+        // The asker's own user, not asked: waiting, then split (can close and ask one person).
+        add(Q, mine(), {
+          ...so,
+          signoffState: "waiting",
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8)],
+        });
+        add(Q, mine(), {
+          ...so,
+          signoffState: "split",
+          canReask: true,
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), rdy(other, 8), no(priya, 3)],
+        });
+        // The asker's own user, not asked: Not yet from one signer, one has not answered (#3798 review).
+        add(Q, mine(), {
+          ...so,
+          signoffState: "split",
+          canReask: true,
+          to: [maya, other, priya],
+          picks: [rdy(maya, 12), no(priya, 3)],
+        });
+      }
       // You weigh in; Maya decides; Priya has weighed in.
       add("Which pricing table goes on the landing page?", agentOf("Maya"), {
         to: [maya, priya, mine()],
@@ -510,31 +626,366 @@ export function createCommentMock({
         ],
       });
       // You decide, six asked, four weighed in: bars.
-      add("What do we call the weekly email?", agentOf("Maya"), {
-        options: [
-          { id: "a", label: "The Changelog" },
-          { id: "b", label: "Shipped" },
-          { id: "c", label: "What's new" },
-        ],
-        recommended: undefined,
-        to: [mine(), maya, other, priya, lee, dana],
-        decider: mine(),
-        role: "decide",
-        canPass: true,
-        picks: [
-          { by: maya, optionId: "a", at: at(50), typed: true },
+      if (!seedBarsAs)
+        add("What do we call the weekly email?", agentOf("Maya"), {
+          options: [
+            { id: "a", label: "The Changelog" },
+            { id: "b", label: "Shipped" },
+            { id: "c", label: "What's new" },
+          ],
+          recommended: undefined,
+          to: [mine(), maya, other, priya, lee, dana],
+          decider: mine(),
+          role: "decide",
+          canPass: true,
+          picks: [
+            { by: maya, optionId: "a", at: at(50), typed: true },
+            { by: other, optionId: "a", at: at(45), typed: true },
+            { by: priya, optionId: "a", at: at(40), typed: true },
+            { by: lee, optionId: "b", at: at(35), typed: true },
+          ],
+        });
+      if (seedBarsAs) {
+        // #3800: the same 4+ card as each viewer. Maya decides unless the viewer does.
+        const [who, state] = seedBarsAs.split("-");
+        const decided = state === "decided";
+        const youDecide = who === "decider";
+        const decider = youDecide ? mine() : maya;
+        const picks = [
           { by: other, optionId: "a", at: at(45), typed: true },
           { by: priya, optionId: "a", at: at(40), typed: true },
-          { by: lee, optionId: "b", at: at(35), typed: true },
-        ],
-      });
+          { by: lee, optionId: "a", at: at(35), typed: true },
+          { by: dana, optionId: "b", at: at(30), typed: true, guest: true },
+        ];
+        const decision = {
+          optionId: "b",
+          by: decider,
+          at: at(10),
+          typed: true,
+          yes: false,
+        };
+        const to = [maya, other, priya, lee, dana];
+        const author =
+          who === "asker"
+            ? { ...agentOf("Ada"), for: mine().name }
+            : agentOf("Maya");
+        add("What do we call the weekly email?", author, {
+          options: [
+            { id: "a", label: "The Changelog" },
+            { id: "b", label: "Shipped" },
+            { id: "c", label: "What's new" },
+          ],
+          recommended: undefined,
+          decider,
+          to:
+            who === "reader" || who === "asker"
+              ? to
+              : [mine(), ...to.filter((p) => p !== decider)],
+          ...(who === "reader" || who === "asker"
+            ? {}
+            : { role: youDecide ? ("decide" as const) : ("weigh" as const) }),
+          ...(youDecide && !decided ? { canPass: true } : {}),
+          ...(who === "asker" ? { canTakeBack: !decided } : {}),
+          closed: decided,
+          ...(decided ? { answer: decision } : {}),
+          picks: decided
+            ? [
+                ...picks,
+                { by: decider, optionId: "b", at: at(10), typed: true },
+              ]
+            : picks,
+        });
+      }
       // Your agent asked Sam to decide: take it back.
-      add("Monthly or yearly shown first?", mine(), {
+      const yearlyOpts = [
+        {
+          id: "yearly",
+          label: "Yearly first",
+          detail: "The lower monthly figure leads.",
+        },
+        {
+          id: "monthly",
+          label: "Monthly first",
+          detail: "The simpler number leads.",
+        },
+      ];
+      // #3801: your own agent chose Sam: the asker is your Claude, so take it back.
+      const myClaude: CommentAuthor = {
+        ...agentOf(mine().name),
+        me: true,
+      };
+      add("Monthly or yearly shown first?", myClaude, {
+        options: yearlyOpts,
+        recommended: { optionId: "yearly", why: "" },
         to: [other, mine()],
         decider: other,
-        chosenBy: mine(),
+        chosenBy: myClaude,
+        chosenReason: "Sam owns pricing.",
         role: "weigh",
         canTakeBack: true,
+        picks: [],
+      });
+      if (seedMatrix) {
+        const sam = other;
+        // DECIDED, you decide (closed).
+        add("Which footer goes on the docs?", agentOf("Maya"), {
+          to: [mine(), maya, priya],
+          decider: mine(),
+          role: "decide",
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: mine(),
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [
+            { by: priya, optionId: "a", at: at(90), typed: true },
+            { by: mine(), optionId: "b", at: at(60), typed: true },
+          ],
+        });
+        // DECIDED by Maya, you are not asked (role absent).
+        add("Which badge goes on the docs?", agentOf("Maya"), {
+          to: [maya, priya],
+          role: undefined,
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: maya,
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [
+            { by: priya, optionId: "a", at: at(90), typed: true },
+            { by: maya, optionId: "b", at: at(60), typed: true },
+          ],
+        });
+        // OPEN, you are not asked.
+        add("Which logo goes on the docs?", agentOf("Maya"), {
+          to: [maya, priya],
+          role: undefined,
+          picks: [{ by: priya, optionId: "a", at: at(20), typed: true }],
+        });
+        // DECIDED by Sam; your own agent asked, Sam decides (asker, not decider).
+        add("Monthly or yearly on the invoice?", mine(), {
+          to: [sam, mine()],
+          decider: sam,
+          chosenBy: mine(),
+          role: "weigh",
+          closed: true,
+          answer: {
+            optionId: "a",
+            by: sam,
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [{ by: sam, optionId: "a", at: at(60), typed: true }],
+        });
+        // OPEN, your agent asked you (asker and decider).
+        add("Which sidebar order?", mine(), {
+          to: [mine(), priya],
+          decider: mine(),
+          role: "decide",
+          picks: [{ by: priya, optionId: "a", at: at(20), typed: true }],
+        });
+        // DECIDED, your agent asked you and you decided (asker and decider).
+        add("Which sidebar icon set?", mine(), {
+          to: [mine(), priya],
+          decider: mine(),
+          role: "decide",
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: mine(),
+            at: at(60),
+            typed: true,
+            yes: false,
+          },
+          picks: [
+            { by: priya, optionId: "a", at: at(90), typed: true },
+            { by: mine(), optionId: "b", at: at(60), typed: true },
+          ],
+        });
+        // DECIDED in Maya's own words; you weigh.
+        add("Which tagline goes on the page?", agentOf("Maya"), {
+          to: [maya, priya, mine()],
+          role: "weigh",
+          closed: true,
+          answer: {
+            optionId: undefined,
+            by: maya,
+            at: at(60),
+            typed: true,
+            yes: false,
+            ownWords: {
+              text: "Ship it in two columns, with Business as a line.",
+            },
+          } as never,
+          picks: [{ by: priya, optionId: "a", at: at(90), typed: true }],
+        });
+      }
+      // #3801: your own Codex agent (not Claude) chose Sam.
+      const myCodex: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Atlas",
+        product: "Codex",
+        me: true,
+      };
+      add("Monthly or yearly on the team page?", myCodex, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myCodex,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: the server's owner-facing shape for an unlinked Codex: no product, no appKind.
+      const myUnlinkedCodex: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Codex",
+        product: undefined,
+        appKind: undefined,
+        linked: false,
+        me: true,
+      };
+      add("Monthly or yearly on the settings page?", myUnlinkedCodex, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myUnlinkedCodex,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: an agent the server could not name (neutral "Agent").
+      const myUnknownAgent: CommentAuthor = {
+        ...agentOf(mine().name),
+        name: "Agent",
+        product: undefined,
+        appKind: undefined,
+        linked: false,
+        me: true,
+      };
+      add("Monthly or yearly on the status page?", myUnknownAgent, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myUnknownAgent,
+        role: "weigh",
+        canTakeBack: true,
+        picks: [],
+      });
+      // #3801: someone else's agent chose Sam, and you weigh in.
+      add("Monthly or yearly on the annual plan page?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said Sam owns pricing.",
+        role: "weigh",
+        picks: [],
+      });
+      // #3801: someone else's agent chose you to decide.
+      add("Monthly or yearly on the pricing table?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        chosenBy: agentOf("Maya"),
+        chosenReason: "Maya said you own pricing.",
+        role: "decide",
+        picks: [],
+      });
+      // #3801 viewer matrix: each viewer of a chosen decider, open and decided.
+      const decidedBy = (by: CommentAuthor, at0: number) => ({
+        closed: true,
+        canTakeBack: false,
+        answer: {
+          optionId: "yearly",
+          by,
+          at: at(at0),
+          typed: true,
+          yes: false,
+        },
+        picks: [{ by, optionId: "yearly", at: at(at0), typed: true }],
+      });
+      // The asker's own user (a chosen decider), decided.
+      add("Yearly or monthly on the checkout page?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: myClaude,
+        role: "weigh",
+        ...decidedBy(other, 15),
+      });
+      // The decider, decided.
+      add("Monthly or yearly on the invoice?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        chosenBy: agentOf("Maya"),
+        role: "decide",
+        ...decidedBy(mine(), 15),
+      });
+      // An invited weigher, decided.
+      add("Monthly or yearly in the footer?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, mine()],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        role: "weigh",
+        ...decidedBy(other, 15),
+      });
+      // An unaddressed reader (not asked, role absent), open and decided.
+      add("Monthly or yearly on the enterprise page?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, priya],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        picks: [],
+      });
+      add("Monthly or yearly on the blog?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [other, priya],
+        decider: other,
+        chosenBy: agentOf("Maya"),
+        ...decidedBy(other, 15),
+      });
+      // The default decider (the asker's own user): no chosenBy, no take back.
+      add("Which sidebar goes in the app?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        role: "decide",
+        picks: [],
+      });
+      add("Which sidebar goes in the mobile app?", myClaude, {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [mine(), other, priya],
+        decider: mine(),
+        role: "decide",
+        ...decidedBy(mine(), 15),
+      });
+      add("Which sidebar goes in the docs?", agentOf("Maya"), {
+        options: yearlyOpts,
+        recommended: undefined,
+        to: [maya, priya],
+        decider: maya,
         picks: [],
       });
       // #3794 viewer matrix. A reader: can read the page, was not asked, no role.
@@ -1924,6 +2375,7 @@ export function createCommentMock({
           c.ask.role = "weigh";
           c.ask.canPass = undefined;
           c.ask.chosenBy = undefined;
+          c.ask.chosenReason = undefined;
           emit(String(params.id), open(String(params.id)));
           return HttpResponse.json(c);
         }
@@ -1932,6 +2384,7 @@ export function createCommentMock({
         c.ask.decider = mine();
         c.ask.role = "decide";
         c.ask.chosenBy = undefined;
+        c.ask.chosenReason = undefined;
         c.ask.canTakeBack = undefined;
         emit(String(params.id), open(String(params.id)));
         return HttpResponse.json(c);
@@ -1942,17 +2395,59 @@ export function createCommentMock({
       const bad = guard(params.id);
       if (bad) return bad;
       const s = new URL(request.url).searchParams.get("status") ?? "all";
-      // A signed-out caller (no session, no guest token) can edit or delete nothing (#2080).
+      // A signed-out caller (no session, no guest token) has no viewer identity or permissions (#2080, #3798).
       const anon =
         !request.headers.has("cookie") &&
         !/^bearer\s/i.test(request.headers.get("authorization") ?? "");
+      const stripMe = <T extends CommentAuthor>(a: T): T => ({
+        ...a,
+        me: false,
+      });
       const all = list(String(params.id)).map((t) =>
         anon
           ? {
               ...t,
+              resolvedBy: t.resolvedBy ? stripMe(t.resolvedBy) : null,
+              agents: t.agents?.map((a) => ({ ...a, canRemove: false })),
               comments: t.comments.map((c) => ({
                 ...c,
+                author: stripMe(c.author),
+                people: c.people?.map(stripMe),
                 can: { edit: false, delete: false },
+                ask: c.ask
+                  ? {
+                      ...c.ask,
+                      to: c.ask.to.map(stripMe),
+                      decider: c.ask.decider
+                        ? stripMe(c.ask.decider)
+                        : undefined,
+                      chosenBy: c.ask.chosenBy
+                        ? stripMe(c.ask.chosenBy)
+                        : undefined,
+                      picks: c.ask.picks?.map((p) => ({
+                        ...p,
+                        by: stripMe(p.by),
+                      })),
+                      answer: c.ask.answer
+                        ? {
+                            ...c.ask.answer,
+                            by: stripMe(c.ask.answer.by),
+                            yes: false,
+                          }
+                        : undefined,
+                      handoffs: c.ask.handoffs?.map((h) => ({
+                        ...h,
+                        from: stripMe(h.from),
+                        to: stripMe(h.to),
+                      })),
+                      role: undefined,
+                      canSignOff: false,
+                      canReask: false,
+                      canPass: false,
+                      canTakeBack: false,
+                      canAddToAnswer: false,
+                    }
+                  : undefined,
               })),
             }
           : t,

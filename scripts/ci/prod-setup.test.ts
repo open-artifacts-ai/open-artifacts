@@ -87,6 +87,176 @@ describe("prod-setup.sh", () => {
       expect(r.out + r.sum).not.toContain("abc123");
     }
   });
+  it("passes QUONFIG_SDK_KEY through env, never argv; aborts if it is echoed", () => {
+    const q = "qf_sk_prod_SECRET_value";
+    const env = { QUONFIG_SDK_KEY: q };
+    const fine = install([ok("secrets")], 0, "install", env);
+    expect(fine.code).toBe(0);
+    expect(fine.calls.join("\n")).not.toContain(q);
+    const r = install(
+      [`{"step":"x","status":"ok","m":"${q}"}`],
+      0,
+      "install",
+      env,
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err + r.sum).not.toContain(q);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+  });
+  it("aborts on a trimmed or untrimmed echo of QUONFIG_SDK_KEY", () => {
+    for (const [secret, echoed] of [
+      ["qf_sk_123\n", "qf_sk_123"],
+      ["  qf_sk_123 ", "qf_sk_123"],
+      ["  qf_sk_123 ", "  qf_sk_123 "],
+    ] as const) {
+      const r = install([`{"step":"x","m":"${echoed}"}`], 0, "install", {
+        QUONFIG_SDK_KEY: secret,
+      });
+      expect(r.code, JSON.stringify(secret)).not.toBe(0);
+      expect(r.out + r.sum).not.toContain("qf_sk_123");
+    }
+  });
+  it("does not false-positive when QUONFIG_SDK_KEY matches a JSON property key", () => {
+    const r = install([ok("secrets")], 0, "install", {
+      QUONFIG_SDK_KEY: "status",
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('{"step":"secrets","status":"ok"}');
+    expect(r.out).toContain('{"step":"setup-exit","status":"ok"}');
+    expect(r.sum).toContain("| secrets | ok |");
+  });
+  it("aborts when QUONFIG_SDK_KEY=status leaks in a top-level or nested JSON string value", () => {
+    for (const line of [
+      `{"step":"x","status":"ok","message":"leaked status here"}`,
+      `{"step":"x","status":"ok","meta":{"items":["ok",{"detail":"my-status"}]}}`,
+    ]) {
+      const r = install([line], 0, "install", { QUONFIG_SDK_KEY: "status" });
+      expect(r.code, line).not.toBe(0);
+      expect(r.out + r.err).toContain(
+        "token pattern found in output; aborting",
+      );
+      expect(r.out).not.toContain(line);
+    }
+  });
+  it("aborts when non-JSON output contains QUONFIG_SDK_KEY", () => {
+    const r = install(["plain log line containing status"], 0, "install", {
+      QUONFIG_SDK_KEY: "status",
+    });
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+    expect(r.out + r.sum).not.toContain("plain log line containing status");
+  });
+  it("aborts when plain text contains a QUONFIG_SDK_KEY with embedded [] or {}", () => {
+    for (const [secret, line] of [
+      ["qf[]key", "plain qf[]key"],
+      ["qf{}key", "plain qf{}key"],
+    ] as const) {
+      const r = install([line], 0, "install", { QUONFIG_SDK_KEY: secret });
+      expect(r.code, secret).not.toBe(0);
+      expect(r.out + r.err).toContain(
+        "token pattern found in output; aborting",
+      );
+      expect(r.out + r.err + r.sum).not.toContain(secret);
+    }
+  });
+  it("aborts when the first value of a duplicate JSON key leaks a secret", () => {
+    const secret = "qf_sk_dup_SECRET";
+    const line = `{"step":"x","status":"ok","note":"${secret}","note":"clean"}`;
+    const r = install([line], 0, "install", { QUONFIG_SDK_KEY: secret });
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err + r.sum).not.toContain(secret);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+  });
+  it("does not false-positive on pretty-printed multi-line JSON when QUONFIG_SDK_KEY matches a property key", () => {
+    const r = install(["{", '  "status": "ok"', "}"], 0, "install", {
+      QUONFIG_SDK_KEY: "status",
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('"status": "ok"');
+    expect(r.out).toContain('{"step":"setup-exit","status":"ok"}');
+  });
+  it("aborts when pretty-printed multi-line JSON contains the secret in a value", () => {
+    const r = install(
+      ["{", '  "step": "x",', '  "status": "ok",', '  "note": "status"', "}"],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: "status" },
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+    expect(r.out).not.toContain('"note": "status"');
+  });
+  it("catches JSON escape-encoded secrets, literal regex metacharacters, and ignores whitespace-only keys", () => {
+    const escaped = install(
+      ['{"step":"x","status":"ok","note":"\\u0073tatus"}'],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: "status" },
+    );
+    expect(escaped.code).not.toBe(0);
+    expect(escaped.out + escaped.err).toContain(
+      "token pattern found in output; aborting",
+    );
+
+    const meta = "a.*b[c]+(d)$^";
+    const metaHit = install(
+      [`{"step":"x","status":"ok","note":"val:${meta}"}`],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: meta },
+    );
+    expect(metaHit.code).not.toBe(0);
+    expect(metaHit.out + metaHit.err + metaHit.sum).not.toContain(meta);
+
+    const metaMiss = install(
+      ['{"step":"x","status":"ok","note":"aXXbc(d)"}'],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: meta },
+    );
+    expect(metaMiss.code).toBe(0);
+
+    const wsOnly = install([ok("secrets")], 0, "install", {
+      QUONFIG_SDK_KEY: "   \t\n  ",
+    });
+    expect(wsOnly.code).toBe(0);
+  });
+  it("falls back to raw scan when a candidate JSON value has trailing text", () => {
+    const line = '{"x":"\\u0073ecret"} trailing text';
+    const r = install([line], 0, "install", { QUONFIG_SDK_KEY: "secret" });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(line);
+  });
+  it("aborts when a numeric JSON value leaks ANALYTICS_TOKEN or QUONFIG_SDK_KEY", () => {
+    const envs: Record<string, string>[] = [
+      { ANALYTICS_TOKEN: "123456" },
+      { QUONFIG_SDK_KEY: "123456" },
+    ];
+    for (const env of envs) {
+      const r = install(['{"value":123456}'], 0, "install", env);
+      expect(r.code, JSON.stringify(env)).not.toBe(0);
+      expect(r.out + r.err).toContain(
+        "token pattern found in output; aborting",
+      );
+      expect(r.out + r.err + r.sum).not.toContain("123456");
+    }
+  });
+  it("aborts when a literal JSON value (true, false, null) leaks ANALYTICS_TOKEN or QUONFIG_SDK_KEY", () => {
+    for (const lit of ["true", "false", "null"] as const) {
+      const envs: Record<string, string>[] = [
+        { ANALYTICS_TOKEN: lit },
+        { QUONFIG_SDK_KEY: lit },
+      ];
+      for (const env of envs) {
+        const r = install([`{"value":${lit}}`], 0, "install", env);
+        expect(r.code, `${lit} ${JSON.stringify(env)}`).not.toBe(0);
+        expect(r.out + r.err).toContain(
+          "token pattern found in output; aborting",
+        );
+        expect(r.out + r.err + r.sum).not.toContain(lit);
+      }
+    }
+  });
   it("fails when setup exits non-zero", () => {
     expect(install([ok("a")], 1).code).not.toBe(0);
   });

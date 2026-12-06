@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { ContentUrlSchema, type Member, newId, R } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import {
@@ -20,6 +20,7 @@ import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import {
   CHUNK_JS,
   contentCall as call,
+  DEFAULT_FILES,
   fakeAssets,
   LAZY_JS,
   ORPHAN_JS,
@@ -954,5 +955,88 @@ describe("content host revocation in D1 (P3 T11)", () => {
       expect(r.status, path).toBe(200);
       expect(statements, path).toBe(1);
     }
+  });
+});
+
+describe("oaCache cross-request resilience", () => {
+  it("a hanging first ASSETS fetch does not poison oaCache for subsequent requests", async () => {
+    const id = await pubSite();
+    const prefix = await signContentPrefix(env, id, 1);
+    const calls: string[] = [];
+    let signalFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      signalFirstStarted = resolve;
+    });
+    const fetcher = {
+      fetch(input: Request | string) {
+        const u = new URL(typeof input === "string" ? input : input.url);
+        calls.push(u.pathname);
+        if (calls.length <= 2) {
+          if (calls.length === 2) signalFirstStarted();
+          return new Promise<Response>(() => {});
+        }
+        const f = DEFAULT_FILES[u.pathname] ?? DEFAULT_FILES["/index.html"];
+        if (!f) return Promise.resolve(new Response("nf", { status: 404 }));
+        return Promise.resolve(
+          new Response(f.body, {
+            headers: { "content-type": f.type, etag: '"e1"' },
+          }),
+        );
+      },
+    };
+
+    // Request 1 starts loadOa() and never settles (simulates an aborted Request 0).
+    void call(`${prefix}__view`, undefined, fetcher);
+    await firstStarted;
+    expect(calls).toHaveLength(2);
+
+    // Request 2 with the same env.ASSETS must not share Request 1's dead promise.
+    const res2 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res2.status).toBe(200);
+    expect(await res2.text()).toContain(RUNTIME_TAG);
+    expect(calls).toHaveLength(4);
+
+    // Request 3 hits the resolved oaCache entry with zero extra ASSETS fetches.
+    const res3 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res3.status).toBe(200);
+    expect(await res3.text()).toContain(RUNTIME_TAG);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("a failed ASSETS fetch (500) does not poison oaCache", async () => {
+    const id = await pubSite();
+    const prefix = await signContentPrefix(env, id, 1);
+    const calls: string[] = [];
+    const fetcher = {
+      fetch(input: Request | string) {
+        const u = new URL(typeof input === "string" ? input : input.url);
+        calls.push(u.pathname);
+        if (calls.length <= 2) {
+          return Promise.resolve(new Response("assets down", { status: 500 }));
+        }
+        const f = DEFAULT_FILES[u.pathname] ?? DEFAULT_FILES["/index.html"];
+        if (!f) return Promise.resolve(new Response("nf", { status: 404 }));
+        return Promise.resolve(
+          new Response(f.body, {
+            headers: { "content-type": f.type, etag: '"e1"' },
+          }),
+        );
+      },
+    };
+
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res1 = await call(`${prefix}__view`, undefined, fetcher);
+    err.mockRestore();
+    expect(res1.status).toBe(500);
+    expect(calls).toHaveLength(2);
+
+    const res2 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res2.status).toBe(200);
+    expect(await res2.text()).toContain(RUNTIME_TAG);
+    expect(calls).toHaveLength(4);
+
+    const res3 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res3.status).toBe(200);
+    expect(calls).toHaveLength(4);
   });
 });

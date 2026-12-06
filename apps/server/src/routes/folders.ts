@@ -1,13 +1,15 @@
 import {
   FolderChildrenQuerySchema,
+  FolderShareInputSchema,
   isId,
   MakeFolderInputSchema,
+  MoveFolderInputSchema,
   R,
   RenameFolderInputSchema,
   TopFoldersQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { callerOf, requireUser } from "../auth/authz.js";
+import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -18,8 +20,13 @@ import {
   listTopFolders,
 } from "../services/folder-read.js";
 import {
+  deleteFolderShare,
   isFoldersEnabled,
+  listFolderInheritedShares,
+  listFolderShares,
   makeFolder,
+  moveFolder,
+  putFolderShare,
   renameFolder,
   restoreFolder,
   trashFolder,
@@ -122,5 +129,71 @@ export function mountFolders(app: AppType): void {
     return c.json(
       toFolder(await restoreFolder(c.env, user, idParam(c), execCtx(c))),
     );
+  });
+
+  app.post(`${FOLDER}/move`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    const id = idParam(c);
+    const body = await jsonBody(c, MoveFolderInputSchema);
+    const out = await moveFolder(
+      c.env,
+      user,
+      id,
+      body,
+      { interactive: interactiveSession(c) },
+      execCtx(c),
+    );
+    return c.json("preview" in out ? out : toFolder(out));
+  });
+
+  app.get(`${FOLDER}/shares`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    if (c.req.query("inherited") === "1") {
+      return c.json(
+        await listFolderInheritedShares(
+          c.env,
+          user,
+          idParam(c),
+          c.req.query("cursor") || undefined,
+        ),
+      );
+    }
+    return c.json(await listFolderShares(c.env, user, idParam(c)));
+  });
+
+  app.put(`${FOLDER}/shares`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    const id = idParam(c);
+    const body = await jsonBody(c, FolderShareInputSchema);
+    return c.json(
+      await putFolderShare(
+        c.env,
+        user,
+        id,
+        body,
+        { interactive: interactiveSession(c) },
+        execCtx(c),
+      ),
+    );
+  });
+
+  app.delete(`${FOLDER}/shares/:email`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw notFound();
+    await deleteFolderShare(
+      c.env,
+      user,
+      idParam(c),
+      c.req.param("email"),
+      execCtx(c),
+    );
+    return c.body(null, 204);
   });
 }

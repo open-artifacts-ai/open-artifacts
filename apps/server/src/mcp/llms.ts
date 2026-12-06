@@ -299,7 +299,7 @@ ${
 `;
 }
 
-const memo = new Map<string, Promise<{ body: string; etag: string }>>();
+const memo = new Map<string, { body: string; etag: string }>();
 
 const sha8 = async (s: string): Promise<string> => {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -309,22 +309,19 @@ const sha8 = async (s: string): Promise<string> => {
 };
 
 /** The body and its ETag (version plus the body's hash), memoized per isolate. */
-export function llmsDoc(env: LlmsEnv): Promise<{ body: string; etag: string }> {
+export async function llmsDoc(
+  env: LlmsEnv,
+): Promise<{ body: string; etag: string }> {
   const skill = skillEnabled(env);
   const bus = busOn(env);
   const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}`;
-  let p = memo.get(key);
-  if (!p) {
-    const body = renderLlms(env.APP_HOST, { skill, bus });
-    p = sha8(body).then((h) => ({ body, etag: `"${VERSION}-llms-${h}"` }));
-    // A failure is not memoized: the next request tries again.
-    p = p.catch((e: unknown) => {
-      memo.delete(key);
-      throw e;
-    });
-    memo.set(key, p);
-  }
-  return p;
+  const hit = memo.get(key);
+  if (hit) return hit;
+  const body = renderLlms(env.APP_HOST, { skill, bus });
+  const h = await sha8(body);
+  const doc = { body, etag: `"${VERSION}-llms-${h}"` };
+  memo.set(key, doc);
+  return doc;
 }
 
 export async function serveLlms(c: Context<AppEnv>) {

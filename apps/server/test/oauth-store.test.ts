@@ -21,10 +21,12 @@ import {
   keyCompare,
   mapStoreError,
   OAUTH_SWEEP_QUERIES,
+  OAuthStoreMarkersError,
   type OAuthStoreMode,
   oauthEnv,
   resetOAuthStoreMarkers,
   sweepOAuthStore,
+  syncStoreMarkers,
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
@@ -1213,6 +1215,149 @@ describe("leaving d1 is refused", () => {
     resetOAuthStoreMarkers();
     expect((await robots(inMode("kv"))).status).toBe(200);
   });
+
+  it("starting a mode transition invalidates the cached mode before syncMarkers settles", async () => {
+    let markerReads = 0;
+    let notifyD1Started!: () => void;
+    const d1Started = new Promise<void>((r) => {
+      notifyD1Started = r;
+    });
+    let releaseD1!: () => void;
+    const d1Gate = new Promise<void>((r) => {
+      releaseD1 = r;
+    });
+
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => {
+            const prepared = t.prepare(sql);
+            if (!/^select key, value from settings/.test(sql)) return prepared;
+            return new Proxy(prepared, {
+              get(st, sp) {
+                if (sp === "bind")
+                  return (...args: unknown[]) => {
+                    const bound = st.bind(...args);
+                    return new Proxy(bound, {
+                      get(bt, bp) {
+                        if (bp === "all")
+                          return async () => {
+                            const readIndex = ++markerReads;
+                            if (readIndex === 2) {
+                              notifyD1Started();
+                              await d1Gate;
+                            }
+                            return bt.all();
+                          };
+                        const v = Reflect.get(bt, bp);
+                        return typeof v === "function" ? v.bind(bt) : v;
+                      },
+                    });
+                  };
+                const v = Reflect.get(st, sp);
+                return typeof v === "function" ? v.bind(st) : v;
+              },
+            });
+          };
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. Prime and confirm the `dual` cache hit.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(1);
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(1);
+
+    // 2. Start transitioning to `d1` and hold it unsettled mid-flight.
+    const d1Transition = syncStoreMarkers(inMode("d1", { DB: db }));
+    await d1Started;
+    expect(markerReads).toBe(2);
+
+    // 3. An overlapping `dual` caller must re-read D1 markers, not reuse stale cache.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(3);
+
+    // 4. Let the `d1` transition complete cleanly.
+    releaseD1();
+    await d1Transition;
+  });
+
+  it("late d1 stamp invalidates a dual cache entry that settled while d1 was paused", async () => {
+    let markerReads = 0;
+    let notifyBeforeStamp!: () => void;
+    const beforeStamp = new Promise<void>((r) => {
+      notifyBeforeStamp = r;
+    });
+    let releaseStamp!: () => void;
+    const stampGate = new Promise<void>((r) => {
+      releaseStamp = r;
+    });
+
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => {
+            const prepared = t.prepare(sql);
+            const isMarkerRead = /^select key, value from settings/.test(sql);
+            const isStampWrite = /^insert into settings/.test(sql);
+            if (!isMarkerRead && !isStampWrite) return prepared;
+            return new Proxy(prepared, {
+              get(st, sp) {
+                if (sp === "bind")
+                  return (...args: unknown[]) => {
+                    const bound = st.bind(...args);
+                    return new Proxy(bound, {
+                      get(bt, bp) {
+                        if (isMarkerRead && bp === "all")
+                          return async () => {
+                            markerReads++;
+                            return bt.all();
+                          };
+                        if (isStampWrite && bp === "run")
+                          return async () => {
+                            notifyBeforeStamp();
+                            await stampGate;
+                            return bt.run();
+                          };
+                        const v = Reflect.get(bt, bp);
+                        return typeof v === "function" ? v.bind(bt) : v;
+                      },
+                    });
+                  };
+                const v = Reflect.get(st, sp);
+                return typeof v === "function" ? v.bind(st) : v;
+              },
+            });
+          };
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. Start `d1` and pause it right before it stamps KV_WRITES_OFF.
+    const d1Sync = syncStoreMarkers(inMode("d1", { DB: db }));
+    await beforeStamp;
+    expect(markerReads).toBe(1);
+
+    // 2. Run `dual` while `d1` is paused: no stamp yet, so `dual` succeeds and caches.
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(2);
+    await syncStoreMarkers(inMode("dual", { DB: db }));
+    expect(markerReads).toBe(2);
+
+    // 3. Release `d1` to stamp KV_WRITES_OFF and finish; its stale gen must invalidate `synced`.
+    releaseStamp();
+    await d1Sync;
+    expect(await offSince()).not.toBeNull();
+
+    // 4. The next `dual` call must re-read markers (not hit stale cache) and refuse.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      /OAUTH_STORE=dual is refused/,
+    );
+    expect(markerReads).toBe(3);
+  });
 });
 
 describe("d1 needs a completed copy only while OAUTH_KV is bound", () => {
@@ -1748,5 +1893,219 @@ describe("a storage error on the token endpoint (#2155)", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(exchange(e, clientId, code, verifier)).rejects.toThrow(/boom/);
     err.mockRestore();
+  });
+});
+
+describe("syncStoreMarkers cross-request resilience", () => {
+  it("a hanging first readMarkers call does not poison synced cache", async () => {
+    let reads = 0;
+    let signalFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      signalFirstStarted = resolve;
+    });
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return (...a: unknown[]) => {
+              reads++;
+              if (reads === 1) {
+                signalFirstStarted();
+                return new Promise(() => {});
+              }
+              return (Reflect.get(t, p) as (...x: unknown[]) => unknown).apply(
+                t,
+                a,
+              );
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const e = inMode("d1", { DB: db });
+
+    // Request 1 starts readMarkers() and never settles (simulates an aborted Request 0).
+    void syncStoreMarkers(e);
+    await firstStarted;
+    expect(reads).toBe(1);
+
+    // Request 2 completes cleanly and populates synced.
+    await syncStoreMarkers(e);
+    expect(reads).toBe(2);
+
+    // Request 3 hits synced cache with zero extra D1 reads.
+    await syncStoreMarkers(e);
+    expect(reads).toBe(2);
+  });
+
+  it("a stale out-of-order dual completion cannot overwrite a newer d1 transition", async () => {
+    let reads = 0;
+    let signalDualSnapshotted!: () => void;
+    const dualSnapshotted = new Promise<void>((resolve) => {
+      signalDualSnapshotted = resolve;
+    });
+    let releaseStaleDual!: () => void;
+    const staleDualGate = new Promise<void>((resolve) => {
+      releaseStaleDual = resolve;
+    });
+
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return async (...a: unknown[]) => {
+              reads++;
+              const result = await (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+              if (reads === 1) {
+                signalDualSnapshotted();
+                await staleDualGate;
+              }
+              return result;
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. `dual` snapshots markers (KV_WRITES_OFF unset) and pauses before returning.
+    const staleDual = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dualSnapshotted;
+    expect(reads).toBe(1);
+
+    // 2. `d1` runs to completion and stamps KV_WRITES_OFF.
+    await syncStoreMarkers(inMode("d1", { DB: db }));
+    expect(reads).toBe(2);
+    expect(await offSince()).not.toBeNull();
+
+    // 3. Stale `dual` finishes with its pre-d1 snapshot; must NOT overwrite `synced`.
+    releaseStaleDual();
+    await staleDual;
+
+    // 4. Subsequent `dual` must NOT hit stale cache and MUST re-read markers and reject.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      OAuthStoreMarkersError,
+    );
+    expect(reads).toBe(3);
+  });
+
+  it("stale d1 completion advances generation so a second in-flight dual caller cannot repopulate synced", async () => {
+    let reads = 0;
+    const gate = () => {
+      let open!: () => void;
+      const done = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { open, done };
+    };
+    const d1BeforeStamp = gate();
+    const releaseD1Stamp = gate();
+    const dual1Snapshotted = gate();
+    const releaseDual1 = gate();
+    const dual2Snapshotted = gate();
+    const releaseDual2 = gate();
+
+    const wrapStmt = (
+      st: D1PreparedStatement,
+      sql: string,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(t, p) {
+          if (p === "bind")
+            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+          if (p === "all" && sql.includes("from settings"))
+            return async (...a: unknown[]) => {
+              reads++;
+              const n = reads;
+              const result = await (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+              if (n === 2) {
+                dual1Snapshotted.open();
+                await releaseDual1.done;
+              } else if (n === 3) {
+                dual2Snapshotted.open();
+                await releaseDual2.done;
+              }
+              return result;
+            };
+          if (p === "run" && sql.includes("insert into settings"))
+            return async (...a: unknown[]) => {
+              d1BeforeStamp.open();
+              await releaseD1Stamp.done;
+              return (
+                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
+              ).apply(t, a);
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      });
+    const db = new Proxy(env.DB, {
+      get(t, p) {
+        if (p === "prepare")
+          return (sql: string) => wrapStmt(t.prepare(sql), sql);
+        const v = Reflect.get(t, p);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+
+    // 1. `d1` reads markers and pauses before stamping KV_WRITES_OFF.
+    const d1Call = syncStoreMarkers(inMode("d1", { DB: db }));
+    await d1BeforeStamp.done;
+    expect(reads).toBe(1);
+
+    // 2. `dual-1` and `dual-2` both snapshot markers before `d1` stamps.
+    const dual1 = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dual1Snapshotted.done;
+    const dual2 = syncStoreMarkers(inMode("dual", { DB: db }));
+    await dual2Snapshotted.done;
+    expect(reads).toBe(3);
+
+    // 3. `dual-1` finishes and caches `dual`.
+    releaseDual1.open();
+    await dual1;
+
+    // 4. `d1` stamps KV_WRITES_OFF and finishes (clears `synced` and advances `gen`).
+    releaseD1Stamp.open();
+    await d1Call;
+    expect(await offSince()).not.toBeNull();
+
+    // 5. `dual-2` finishes with its pre-stamp snapshot; must NOT repopulate `synced`.
+    releaseDual2.open();
+    await dual2;
+
+    // 6. Next `dual` call must re-read D1 markers and refuse.
+    await expect(syncStoreMarkers(inMode("dual", { DB: db }))).rejects.toThrow(
+      OAuthStoreMarkersError,
+    );
+    expect(reads).toBe(4);
   });
 });

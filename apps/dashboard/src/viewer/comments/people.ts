@@ -41,6 +41,10 @@ export type MentionEntry = ArtifactAgent & {
   me?: boolean;
 };
 
+/** A role entry in the mention list is keyed apart from sessions and people. */
+export const ROLE_KEY = "role:";
+export const isRoleKey = (k: string) => k.startsWith(ROLE_KEY);
+
 /** A picked person as the entry the @-text matching works on (by name). */
 export const personAsAgent = (p: MentionCandidate): MentionEntry => ({
   key: `${PERSON_KEY}${p.id ?? p.name}`,

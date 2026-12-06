@@ -133,6 +133,7 @@ const RPC_ALLOWLIST = [
   "restoreClearedRole",
   "revokeMachine",
   // #3132: read-only; the live holder a moved role names, as an address.
+  "roleAskOwner",
   "roleHolderFor",
   // #3335: read-only; current role name and holder for role-keyed comment views.
   "rolesOf",

@@ -45,4 +45,15 @@ describe("the brief rules (#3043)", () => {
       'End each step they do outside Open Artifacts with a "Done?" ask.',
     );
   });
+
+  it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", () => {
+    expect(BRIEF_RULES).toContain(
+      "Keep chat terse even in direct conversation; publish and link an Open Artifacts page when an answer needs length or detail.",
+    );
+    expect(BRIEF_RULES).toContain(
+      "Outside direct replies to your user (peer messages, subagent reports, timers, notifications, background work): one line of at most 140 characters.",
+    );
+    expect(BRIEF_RULES).not.toContain("under 140");
+    expect(BRIEF_RULES).not.toContain("\u2014");
+  });
 });

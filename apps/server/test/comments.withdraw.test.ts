@@ -299,6 +299,40 @@ describe("replace", () => {
     });
   });
 
+  it("same-page replace accepts a token without agent identity for its own ask, while blocking other users and agents", async () => {
+    const id = await page();
+    const unattributed = (u: U): CommentWho => ({ kind: "user", id: u.userId });
+    const ownerTok = unattributed(owner);
+    const otherTok = unattributed(other);
+    const bot = asAgent(owner, "Bot");
+
+    const first = await ask(id, ownerTok);
+
+    // Different user without agent attribution is blocked.
+    await expect(
+      ask(id, otherTok, { replaces: first.c }),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    // An attributed agent of the same user is blocked from replacing an unattributed ask.
+    await expect(ask(id, bot, { replaces: first.c })).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    // An unattributed token is blocked from replacing an attributed agent's ask.
+    const botAsk = await ask(id, bot);
+    await expect(
+      ask(id, ownerTok, { replaces: botAsk.c }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    // Same user without agent attribution can replace their own open ask on the same page.
+    const second = await ask(id, ownerTok, { replaces: first.c });
+    expect(await rows(id, first.c)).toBe(0);
+    expect(await rows(id, second.c)).toBeGreaterThan(0);
+    await expect(pick(id, first.t.id, first.c)).rejects.toMatchObject({
+      code: "replaced",
+    });
+  });
+
   it("across pages: the new card is posted and the old one is withdrawn with a link", async () => {
     const a = await page("Old page");
     const b = await page("New page");
@@ -722,6 +756,48 @@ describe("Axe's checks (#2623)", () => {
       },
     );
     expect(done.ask?.withdrawn?.replacedBy?.commentId).toBe(fresh.c);
+    expect(await rows(a, old.c)).toBe(0);
+  });
+
+  it("withdraw_ask with replacedBy rejects a plainly withdrawn replacement card", async () => {
+    const a = await page();
+    const b = await page();
+    const bot = asAgent(owner, "Bot");
+    const old = await ask(a, bot);
+    const dead = await ask(b, bot);
+    // Plainly withdraw the candidate replacement card so it is dead.
+    await withdrawAsk(E, b, dead.t.id, dead.c, bot, view(bot, owner));
+    await expect(
+      withdrawAsk(E, a, old.t.id, old.c, bot, view(bot, owner), {
+        artifactId: b,
+        threadId: dead.t.id,
+        commentId: dead.c,
+      }),
+    ).rejects.toMatchObject({ code: "withdrawn" });
+    // The original open ask must remain open in the index.
+    expect(await rows(a, old.c)).toBeGreaterThan(0);
+
+    // By contrast, a replacement card that was itself replaced (not plainly withdrawn)
+    // is still accepted in lenient mode.
+    const c = await page();
+    const mid = await ask(b, bot);
+    await ask(c, bot, {
+      replaces: { artifactId: b, threadId: mid.t.id, commentId: mid.c },
+    });
+    const done = await withdrawAsk(
+      E,
+      a,
+      old.t.id,
+      old.c,
+      bot,
+      view(bot, owner),
+      {
+        artifactId: b,
+        threadId: mid.t.id,
+        commentId: mid.c,
+      },
+    );
+    expect(done.ask?.withdrawn?.replacedBy?.commentId).toBe(mid.c);
     expect(await rows(a, old.c)).toBe(0);
   });
 

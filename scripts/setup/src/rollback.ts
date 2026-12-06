@@ -34,7 +34,13 @@ export async function rollbackCommand(
       deps.env.CLOUDFLARE_API_TOKEN,
       deps.env.OA_ACCESS_TOKEN,
       deps.env.ANALYTICS_TOKEN,
-    ].filter((s): s is string => Boolean(s));
+      deps.env.QUONFIG_SDK_KEY,
+    ].flatMap((raw) => {
+      if (!raw) return [];
+      const trimmed = raw.trim();
+      if (!trimmed) return [];
+      return trimmed === raw ? [raw] : [raw, trimmed];
+    });
     let safe = message.replace(PAT_RE, "[redacted]");
     for (const s of secrets) safe = safe.split(s).join("[redacted]");
     deps.out(

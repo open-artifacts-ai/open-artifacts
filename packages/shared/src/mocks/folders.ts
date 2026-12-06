@@ -12,16 +12,25 @@ import type { z } from "zod";
 import type { ErrorCode } from "../errors.js";
 import type { CapReason, SpaceRole } from "../hosted/core.js";
 import { newId } from "../ids.js";
+import { LIMITS } from "../limits.js";
 import {
+  type AccessChangePreview,
   type AccessLevel,
   type ArtifactSummary,
   type Folder,
+  type FolderCan,
   FolderChildrenQuerySchema,
   type FolderDetail,
+  FolderShareInputSchema,
   MakeFolderInputSchema,
+  MoveArtifactFolderInputSchema,
+  MoveFolderInputSchema,
   RenameFolderInputSchema,
+  type Share,
+  type ShareRole,
   stripNameControls,
   TopFoldersQuerySchema,
+  type TrashFolder,
 } from "../schemas.js";
 
 type Rec = {
@@ -54,7 +63,7 @@ export type FolderMockDeps = {
   spacesOn: boolean;
   space: (
     id: string,
-  ) => { id: string; kind: "personal" | "shared" } | undefined;
+  ) => { id: string; kind: "personal" | "shared"; name?: string } | undefined;
   roleIn: (spaceId: string) => SpaceRole | null;
   artifacts: ArtifactSummary[];
   hidden: (id: string) => boolean;
@@ -73,14 +82,45 @@ export type FolderPageRules = {
 };
 
 const DEPTH = 20;
+const MAX_INHERITED_SHARES = 200;
 const RANK = { viewer: 1, editor: 2, manager: 3 } as const;
 const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+type InhCursor = { e: string; i: string };
+const encodeInhCursor = (c: InhCursor): string =>
+  btoa(JSON.stringify(c))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+function decodeInhCursor(raw: string): InhCursor | null {
+  try {
+    const pad = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const v = JSON.parse(
+      atob(pad + "=".repeat((4 - (pad.length % 4)) % 4)),
+    ) as unknown;
+    if (
+      typeof v === "object" &&
+      v !== null &&
+      typeof (v as InhCursor).e === "string" &&
+      typeof (v as InhCursor).i === "string"
+    )
+      return { e: (v as InhCursor).e, i: (v as InhCursor).i };
+  } catch {
+    // malformed cursor
+  }
+  return null;
+}
+const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+type MockShareRow = Share & { id: string };
 
 export function createFolderMock(d: FolderMockDeps) {
   let rules: FolderPageRules = { decorate: (a) => a, filter: () => true };
   const folders: Rec[] = [];
   /** Page id -> the folder it sits in. */
   const pageFolder = new Map<string, string>();
+  /** Folder id -> (canonical email -> MockShareRow). */
+  const folderShares = new Map<string, Map<string, MockShareRow>>();
   const notFound = () => d.err("not_found", "Not found");
   const iso = () => new Date().toISOString();
   const byId = (id: string) => folders.find((f) => f.id === id);
@@ -411,6 +451,44 @@ export function createFolderMock(d: FolderMockDeps) {
           x = x.parentId ? byId(x.parentId) : undefined
         )
           trail.unshift(x);
+        const sp = d.space(o.f.spaceId);
+        const cap = d.cap();
+        let can: FolderCan;
+        if (!sp) {
+          can = {
+            rename: false,
+            move: false,
+            share: false,
+            trash: false,
+            createFolder: false,
+            createPage: false,
+          };
+        } else if (sp.kind === "personal") {
+          const isOwner = sp.id === d.meId();
+          const ownerOrPlan = isOwner && (cap === null || cap === "plan");
+          can = {
+            rename: ownerOrPlan,
+            move: ownerOrPlan,
+            share: ownerOrPlan,
+            trash: ownerOrPlan,
+            createFolder: ownerOrPlan,
+            createPage: isOwner && cap === null,
+          };
+        } else {
+          const r = d.spacesOn ? d.roleIn(sp.id) : null;
+          const canPublish =
+            cap === null && (r === "editor" || r === "manager");
+          const canManage = cap === null && r === "manager";
+          const canShare = (cap === null || cap === "plan") && r === "manager";
+          can = {
+            rename: canPublish,
+            move: canManage,
+            share: canShare,
+            trash: canManage,
+            createFolder: canPublish,
+            createPage: canPublish,
+          };
+        }
         const out: FolderDetail = {
           ...view(o.f),
           access: o.lvl,
@@ -419,6 +497,7 @@ export function createFolderMock(d: FolderMockDeps) {
             name: t.name,
             parentId: t.parentId,
           })),
+          can,
         };
         return HttpResponse.json(out);
       }),
@@ -513,6 +592,293 @@ export function createFolderMock(d: FolderMockDeps) {
         return HttpResponse.json(view(f));
       }),
     ),
+    http.get(
+      "*/api/v1/folders/:id/shares",
+      authed(({ params, request }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const url = new URL(request.url);
+        if (url.searchParams.get("inherited") === "1") {
+          const rawCursor = url.searchParams.get("cursor");
+          const after = rawCursor !== null ? decodeInhCursor(rawCursor) : null;
+          if (rawCursor !== null && !after)
+            return d.err("bad_request", "Invalid cursor");
+          const all: {
+            id: string;
+            email: string;
+            role: ShareRole;
+            createdAt: string;
+            from: { id: string; name: string };
+          }[] = [];
+          let cur = o.f.parentId ? byId(o.f.parentId) : undefined;
+          while (cur && cur.deletedAt === null && cur.spaceId === o.f.spaceId) {
+            for (const s of folderShares.get(cur.id)?.values() ?? []) {
+              all.push({
+                id: s.id,
+                email: s.email,
+                role: s.role,
+                createdAt: s.createdAt,
+                from: { id: cur.id, name: cur.name },
+              });
+            }
+            cur = cur.parentId ? byId(cur.parentId) : undefined;
+          }
+          all.sort((a, b) => cmpStr(a.email, b.email) || cmpStr(a.id, b.id));
+          const filtered = after
+            ? all.filter(
+                (r) =>
+                  r.email > after.e || (r.email === after.e && r.id > after.i),
+              )
+            : all;
+          const page = filtered.slice(0, MAX_INHERITED_SHARES);
+          const last = page[page.length - 1];
+          return HttpResponse.json({
+            inherited: page.map(({ id: _id, ...rest }) => rest),
+            nextCursor:
+              filtered.length > MAX_INHERITED_SHARES && last
+                ? encodeInhCursor({ e: last.email, i: last.id })
+                : null,
+          });
+        }
+        const rows = [...(folderShares.get(o.f.id)?.values() ?? [])].map(
+          ({ id: _id, ...rest }) => rest,
+        );
+        return HttpResponse.json(rows);
+      }),
+    ),
+    http.put(
+      "*/api/v1/folders/:id/shares",
+      authed(async ({ params, request }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const b = await d.body(request, FolderShareInputSchema);
+        if (b.error) return b.error;
+        const email = b.data.email.trim().toLowerCase();
+        const role: ShareRole = b.data.role ?? "editor";
+        let map = folderShares.get(o.f.id);
+        if (!map) {
+          map = new Map();
+          folderShares.set(o.f.id, map);
+        }
+        const existing = map.get(email);
+        if (existing && existing.role === role) {
+          const { id: _id, ...share } = existing;
+          return HttpResponse.json(share);
+        }
+        const widening = !existing || role !== "viewer";
+        if (widening && !b.data.confirmToken) {
+          const sub = subtree(o.f.id);
+          const pages = sub.reduce((n, x) => n + pagesIn(x.id).length, 0);
+          const preview: AccessChangePreview = {
+            preview: true,
+            confirmToken: `mock-confirm-${newId()}`,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            gains: existing
+              ? []
+              : [{ role, people: 1, pages, folders: sub.length }],
+            losses: { people: 0, pages: 0, folders: 0 },
+            roleChanges: existing
+              ? [
+                  {
+                    from: existing.role,
+                    to: role,
+                    people: 1,
+                    pages,
+                    folders: sub.length,
+                  },
+                ]
+              : [],
+            trashedOpens: { people: 0, pages: 0, folders: 0 },
+            publicLinksLost: { lost: false, pages: 0 },
+          };
+          return HttpResponse.json(preview);
+        }
+        const share: Share = {
+          email,
+          role,
+          createdAt: existing?.createdAt ?? iso(),
+        };
+        map.set(email, { ...share, id: existing?.id ?? newId() });
+        return HttpResponse.json(share);
+      }),
+    ),
+    http.delete(
+      "*/api/v1/folders/:id/shares/:email",
+      authed(({ params }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const email = decodeURIComponent(String(params.email))
+          .trim()
+          .toLowerCase();
+        const map = folderShares.get(o.f.id);
+        if (!map?.delete(email)) return notFound();
+        return new HttpResponse(null, { status: 204 });
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders/:id/move",
+      authed(async ({ params, request }) => {
+        const o = open(params.id);
+        if (o instanceof Response) return o;
+        const refused = need(o.f, 3);
+        if (refused) return refused;
+        const b = await d.body(request, MoveFolderInputSchema);
+        if (b.error) return b.error;
+        const destId = b.data.parentId;
+        let dest: Rec | null = null;
+        if (destId !== null) {
+          const dOpen = open(destId);
+          if (dOpen instanceof Response) return dOpen;
+          dest = dOpen.f;
+          if (dest.spaceId !== o.f.spaceId) return mismatch();
+          if (subtree(o.f.id).some((x) => x.id === dest?.id))
+            return d.err(
+              "folder_cycle",
+              "A folder cannot be moved into itself or one of its subfolders.",
+            );
+          const subMax = Math.max(
+            ...subtree(o.f.id).map((x) => x.depth - o.f.depth),
+          );
+          if (dest.depth + 1 + subMax > DEPTH)
+            return d.err(
+              "folder_too_deep",
+              `Folders can go ${DEPTH} levels deep.`,
+            );
+        }
+        if (o.f.parentId === destId) return HttpResponse.json(view(o.f));
+        if (taken(o.f.spaceId, destId, o.f.name)) return nameTaken();
+        if (!b.data.confirmToken) {
+          const ancestorShares = (startId: string | null) => {
+            const out = new Map<string, ShareRole>();
+            let cur = startId ? byId(startId) : undefined;
+            while (cur && cur.deletedAt === null) {
+              for (const s of folderShares.get(cur.id)?.values() ?? []) {
+                const prev = out.get(s.email);
+                if (!prev || (prev === "viewer" && s.role !== "viewer"))
+                  out.set(s.email, s.role);
+              }
+              cur = cur.parentId ? byId(cur.parentId) : undefined;
+            }
+            return out;
+          };
+          const oldAnc = ancestorShares(o.f.parentId);
+          const newAnc = ancestorShares(destId);
+          const sub = subtree(o.f.id);
+          const pageCount = sub.reduce((n, x) => n + pagesIn(x.id).length, 0);
+          const gainCounts = new Map<ShareRole, number>();
+          let lossPeople = 0;
+          for (const [email, role] of newAnc) {
+            if (!oldAnc.has(email))
+              gainCounts.set(role, (gainCounts.get(role) ?? 0) + 1);
+          }
+          for (const email of oldAnc.keys()) {
+            if (!newAnc.has(email)) lossPeople++;
+          }
+          const gains = [...gainCounts.entries()].map(([role, people]) => ({
+            role,
+            people,
+            pages: pageCount,
+            folders: sub.length,
+          }));
+          const preview: AccessChangePreview = {
+            preview: true,
+            confirmToken: `mock-confirm-${newId()}`,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            gains,
+            losses: {
+              people: lossPeople,
+              pages: lossPeople > 0 ? pageCount : 0,
+              folders: lossPeople > 0 ? sub.length : 0,
+            },
+            roleChanges: [],
+            trashedOpens: { people: 0, pages: 0, folders: 0 },
+            publicLinksLost: { lost: false, pages: 0 },
+          };
+          return HttpResponse.json(preview);
+        }
+        const delta = (dest ? dest.depth + 1 : 1) - o.f.depth;
+        o.f.parentId = destId;
+        o.f.updatedAt = iso();
+        for (const x of subtree(o.f.id)) x.depth += delta;
+        return HttpResponse.json(view(o.f));
+      }),
+    ),
+    http.post(
+      "*/api/v1/artifacts/:id/folder",
+      authed(async ({ params, request }) => {
+        const a = d.artifacts.find(
+          (x) => x.id === String(params.id) && x.deletedAt === null,
+        );
+        if (!a || d.hidden(a.id)) return notFound();
+        const b = await d.body(request, MoveArtifactFolderInputSchema);
+        if (b.error) return b.error;
+        const destId = b.data.folderId;
+        if (destId !== null) {
+          const dOpen = open(destId);
+          if (dOpen instanceof Response) return dOpen;
+          if (a.space?.id && dOpen.f.spaceId !== a.space.id) return mismatch();
+        }
+        const cur = pageFolder.get(a.id) ?? null;
+        if (cur === destId)
+          return HttpResponse.json(rules.decorate(a, request));
+        if (!b.data.confirmToken) {
+          const ancestorShares = (startId: string | null) => {
+            const out = new Map<string, ShareRole>();
+            let curF = startId ? byId(startId) : undefined;
+            while (curF && curF.deletedAt === null) {
+              for (const s of folderShares.get(curF.id)?.values() ?? []) {
+                const prev = out.get(s.email);
+                if (!prev || (prev === "viewer" && s.role !== "viewer"))
+                  out.set(s.email, s.role);
+              }
+              curF = curF.parentId ? byId(curF.parentId) : undefined;
+            }
+            return out;
+          };
+          const oldAnc = ancestorShares(cur);
+          const newAnc = ancestorShares(destId);
+          const gainCounts = new Map<ShareRole, number>();
+          let lossPeople = 0;
+          for (const [email, role] of newAnc) {
+            if (!oldAnc.has(email))
+              gainCounts.set(role, (gainCounts.get(role) ?? 0) + 1);
+          }
+          for (const email of oldAnc.keys()) {
+            if (!newAnc.has(email)) lossPeople++;
+          }
+          const gains = [...gainCounts.entries()].map(([role, people]) => ({
+            role,
+            people,
+            pages: 1,
+            folders: 0,
+          }));
+          const preview: AccessChangePreview = {
+            preview: true,
+            confirmToken: `mock-confirm-${newId()}`,
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+            gains,
+            losses: {
+              people: lossPeople,
+              pages: lossPeople > 0 ? 1 : 0,
+              folders: 0,
+            },
+            roleChanges: [],
+            trashedOpens: { people: 0, pages: 0, folders: 0 },
+            publicLinksLost: { lost: false, pages: 0 },
+          };
+          return HttpResponse.json(preview);
+        }
+        if (destId === null) pageFolder.delete(a.id);
+        else pageFolder.set(a.id, destId);
+        return HttpResponse.json(rules.decorate(a, request));
+      }),
+    ),
   ];
 
   return {
@@ -562,5 +928,174 @@ export function createFolderMock(d: FolderMockDeps) {
         : null;
     },
     spaceOf: (folderId: string) => byId(folderId)?.spaceId,
+    /** GET R.shares(artifactId)?inherited=1: grants inherited from the page's folder chain. */
+    artifactInheritedShares: (artifactId: string, req: Request): Response => {
+      const url = new URL(req.url);
+      const rawCursor = url.searchParams.get("cursor");
+      const after = rawCursor !== null ? decodeInhCursor(rawCursor) : null;
+      if (rawCursor !== null && !after)
+        return d.err("bad_request", "Invalid cursor");
+      const folderId = pageFolder.get(artifactId);
+      let cur = folderId ? byId(folderId) : undefined;
+      const all: {
+        id: string;
+        email: string;
+        role: ShareRole;
+        createdAt: string;
+        from?: { id: string; name: string };
+      }[] = [];
+      while (cur && cur.deletedAt === null) {
+        const canSee = level(cur) !== null;
+        for (const s of folderShares.get(cur.id)?.values() ?? []) {
+          all.push({
+            id: s.id,
+            email: s.email,
+            role: s.role,
+            createdAt: s.createdAt,
+            ...(canSee ? { from: { id: cur.id, name: cur.name } } : {}),
+          });
+        }
+        cur = cur.parentId ? byId(cur.parentId) : undefined;
+      }
+      all.sort((a, b) => cmpStr(a.email, b.email) || cmpStr(a.id, b.id));
+      const filtered = after
+        ? all.filter(
+            (r) => r.email > after.e || (r.email === after.e && r.id > after.i),
+          )
+        : all;
+      const page = filtered.slice(0, MAX_INHERITED_SHARES);
+      const last = page[page.length - 1];
+      return HttpResponse.json({
+        inherited: page.map(({ id: _id, ...rest }) => rest),
+        nextCursor:
+          filtered.length > MAX_INHERITED_SHARES && last
+            ? encodeInhCursor({ e: last.email, i: last.id })
+            : null,
+      });
+    },
+    /** Trashed top-level folders the caller may restore, newest deletedAt first. */
+    trashedFolders: (spaceId?: string): TrashFolder[] => {
+      const cutoff = Date.now() - LIMITS.softDeleteDays * 86_400_000;
+      const out: TrashFolder[] = [];
+      for (const f of folders) {
+        if (f.deletedAt === null || f.deletedVia !== f.id) continue;
+        if (Date.parse(f.deletedAt) < cutoff) continue;
+        if (spaceId !== undefined && f.spaceId !== spaceId) continue;
+        if (openOrTrashed(f.id) !== f) continue;
+        const sp = d.space(f.spaceId);
+        if (!sp) continue;
+        const personal = sp.kind === "personal";
+        out.push({
+          id: f.id,
+          name: f.name,
+          spaceId: f.spaceId,
+          parentId: f.parentId,
+          deletedAt: f.deletedAt,
+          purgeAt: new Date(
+            Date.parse(f.deletedAt) + LIMITS.softDeleteDays * 86_400_000,
+          ).toISOString(),
+          space: {
+            id: sp.id,
+            name: personal ? "Personal" : (sp.name ?? "Space"),
+            personal,
+          },
+        });
+      }
+      return out.sort(
+        (a, b) =>
+          b.deletedAt.localeCompare(a.deletedAt) || b.id.localeCompare(a.id),
+      );
+    },
+    /** Seeds realistic folders, subfolders, filed pages, inherited shares, and a trashed folder for mock mode. */
+    seedDemo: (sharedSpaceIds: string[] = []) => {
+      if (folders.length > 0) return;
+      const now = iso();
+      const personalId = d.meId();
+      const q4: Rec = {
+        id: "FldQ4Launch00001",
+        spaceId: personalId,
+        parentId: null,
+        name: "Q4 Launch",
+        depth: 1,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        deletedVia: null,
+      };
+      const specs: Rec = {
+        id: "FldDesignSpecs02",
+        spaceId: personalId,
+        parentId: q4.id,
+        name: "Design Specs",
+        depth: 2,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        deletedVia: null,
+      };
+      const research: Rec = {
+        id: "FldResearch00003",
+        spaceId: personalId,
+        parentId: null,
+        name: "Research Notes",
+        depth: 1,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        deletedVia: null,
+      };
+      const trashedAt = new Date(Date.now() - 2 * 86_400_000).toISOString();
+      const oldDrafts: Rec = {
+        id: "FldOldDrafts0004",
+        spaceId: personalId,
+        parentId: null,
+        name: "Old Drafts",
+        depth: 1,
+        createdAt: now,
+        updatedAt: trashedAt,
+        deletedAt: trashedAt,
+        deletedVia: "FldOldDrafts0004",
+      };
+      folders.push(q4, specs, research, oldDrafts);
+      // Direct share on Q4 Launch so Design Specs and pages inside inherit it.
+      folderShares.set(
+        q4.id,
+        new Map([
+          [
+            "bob@example.com",
+            {
+              id: "FshQ4Bob00000001",
+              email: "bob@example.com",
+              role: "editor",
+              createdAt: now,
+            },
+          ],
+        ]),
+      );
+      // File first two live personal artifacts into Q4 Launch and Design Specs.
+      const livePersonal = d.artifacts.filter(
+        (a) =>
+          a.deletedAt === null &&
+          !d.hidden(a.id) &&
+          (a.space === undefined || a.space.id === personalId),
+      );
+      if (livePersonal[0]) pageFolder.set(livePersonal[0].id, q4.id);
+      if (livePersonal[1]) pageFolder.set(livePersonal[1].id, specs.id);
+      // Optional shared space folder when hosted spaces are active.
+      const firstShared = sharedSpaceIds[0];
+      if (firstShared && d.space(firstShared)) {
+        folders.push({
+          id: "FldSpaceRfcs0005",
+          spaceId: firstShared,
+          parentId: null,
+          name: "RFCs",
+          depth: 1,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          deletedVia: null,
+        });
+      }
+    },
   };
 }

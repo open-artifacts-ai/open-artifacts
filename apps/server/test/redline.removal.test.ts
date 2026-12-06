@@ -268,7 +268,9 @@ describe("red-line: a restored member's old credentials stay refused", () => {
     );
     expect((await listTools(accessToken)).status).toBe(200);
     // The KV grant revocation misses: only D1 (status_changed_at) refuses it.
-    vi.spyOn(oauthApiModule, "revokeAllGrants").mockResolvedValue(undefined);
+    vi.spyOn(oauthApiModule, "revokeAllGrants").mockResolvedValue({
+      complete: true,
+    });
     expect(
       (
         await call(env as Env, R.member(m.userId), admin.cookie, {
@@ -446,7 +448,9 @@ describe("red-line: directory sync revive (parity 1 round 2)", () => {
       200,
     );
     expect((await listTools(accessToken)).status).toBe(200);
-    vi.spyOn(oauthApiModule, "revokeAllGrants").mockResolvedValue(undefined);
+    vi.spyOn(oauthApiModule, "revokeAllGrants").mockResolvedValue({
+      complete: true,
+    });
     await list(gu(sub, email, { deleted: true }));
     expect((await listTools(accessToken)).status).toBe(401);
     vi.restoreAllMocks();

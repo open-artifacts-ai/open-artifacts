@@ -68,6 +68,7 @@ import {
   addParticipants,
   addPick,
   askAuthors,
+  askCommentMeta,
   askedByOf,
   askerNoticeDue,
   askMembers,
@@ -3223,6 +3224,18 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return askAuthors(this.sql, a.threadId);
   }
 
+  /** #3973: one ask comment (with threadId) or its author/createdAt meta (threadId null), or null. */
+  commentsAskRead(
+    threadId: string | null,
+    commentId: string,
+  ): StoredComment | { author: StoredActor; createdAt: string } | null {
+    this.ensureSchema();
+    if (threadId === null) return askCommentMeta(this.sql, commentId);
+    const t = getThread(this.sql, threadId);
+    const c = t?.comments.find((x) => x.id === commentId);
+    return c?.ask ? c : null;
+  }
+
   /** #2175: marks the targets the hub withdrew and gives back their spends. */
   commentsTargetsWithdraw(a: {
     threadId: string;
@@ -3711,6 +3724,7 @@ type RpcMethods =
   | "commentsParticipantSet"
   | "commentsHeldTargets"
   | "commentsAskAuthors"
+  | "commentsAskRead"
   | "commentsTargetsWithdraw"
   | "commentsReplyTargets"
   | "commentsUnhold"
