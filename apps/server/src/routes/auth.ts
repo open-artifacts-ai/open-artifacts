@@ -591,16 +591,18 @@ function mountLinkOnlyProvider(
       const now = Date.now();
       // Only stamp fresh authAt on a requested step-up when the provider
       // actually vouches for a fresh authentication via auth_time (never GitHub).
-      const freshStepUp =
+      const authAt =
         verified.reauth &&
         id !== "github" &&
-        isFreshAuthTime(verified.authTime, now);
+        isFreshAuthTime(verified.authTime, now)
+          ? Math.min(verified.authTime, now)
+          : undefined;
       const sess = sessionCookie(
         await signSession(c.env, r.user.id, now, {
           provider: id,
           linkGeneration: gen,
           epoch: row.sessionEpoch,
-          ...(freshStepUp ? { authAt: now } : {}),
+          ...(authAt !== undefined ? { authAt } : {}),
         }),
         c.env,
       );

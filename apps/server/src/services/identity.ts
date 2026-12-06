@@ -16,7 +16,11 @@ import {
   isAdminRow,
   managesAdmins,
 } from "../auth/authz.js";
-import type { AuthConfig, IdentityProvider } from "../auth/config.js";
+import {
+  type AuthConfig,
+  codesAvailable,
+  type IdentityProvider,
+} from "../auth/config.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import {
@@ -739,12 +743,6 @@ export type MethodsSession = {
   /** A link-only session's provider generation (SessionPayload.g). */
   generation?: string | null;
 };
-
-/** Whether this install can send a sign-in code at all (the code request's own rule). */
-export function codesAvailable(env: Env, cfg: AuthConfig): boolean {
-  if (!cfg.emailCodes) return false;
-  return !(env.HOSTED === "1" && !cfg.turnstile);
-}
 
 /**
  * Whether a link to `provider` can sign in now (see the table above).

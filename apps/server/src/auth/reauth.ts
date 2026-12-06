@@ -2,7 +2,7 @@ import { AUTH, SIGN_IN_PAGE } from "@oa/shared";
 import type { Context } from "hono";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, BREAK_GLASS_MS } from "../http/middleware.js";
-import { authConfig } from "./config.js";
+import { authConfig, codesAvailable } from "./config.js";
 
 /** How recent the session's forced sign-in must be for a sensitive change (the break-glass window). */
 export const REAUTH_FRESH_MS = BREAK_GLASS_MS;
@@ -14,7 +14,7 @@ export const REAUTH_CLOCK_SKEW_MS = 60_000;
 export function isFreshAuthTime(
   t: number | null | undefined,
   now = Date.now(),
-): boolean {
+): t is number {
   return (
     t !== null &&
     t !== undefined &&
@@ -51,9 +51,7 @@ export function reauthUrl(c: Context<AppEnv>, next: string): string | null {
     return `${AUTH.loginMicrosoft}?reauth=1&next=${n}`;
   if (c.var.authMethod === "github") {
     const cfg = authConfig(c.env);
-    const emailCodesOn =
-      cfg.emailCodes && !(c.env.HOSTED === "1" && !cfg.turnstile);
-    return emailCodesOn ? `${SIGN_IN_PAGE}?next=${n}` : null;
+    return codesAvailable(c.env, cfg) ? `${SIGN_IN_PAGE}?next=${n}` : null;
   }
   if (c.var.authMethod === "apple")
     return `${AUTH.loginApple}?reauth=1&next=${n}`;

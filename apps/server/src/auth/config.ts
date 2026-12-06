@@ -421,3 +421,9 @@ export function authConfig(env: Env): AuthConfig {
   }
   return c;
 }
+
+/** Whether this install can send a sign-in code at all (the code request's own rule). */
+export function codesAvailable(env: Env, cfg: AuthConfig): boolean {
+  if (!cfg.emailCodes) return false;
+  return !(env.HOSTED === "1" && !cfg.turnstile);
+}
