@@ -61,7 +61,7 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
-import { BAR, ICON, TXT, VisibilityBadge } from "./ui";
+import { BAR, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
 
@@ -286,7 +286,10 @@ export function TitleBar({
   org = "",
   outsider = false,
   meId = null,
+  onRequestSignatures,
 }: {
+  /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
+  onRequestSignatures?: () => void;
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
   meId?: string | null;
   /** #2509: the instance's name, which a team badge shows. */
@@ -552,6 +555,15 @@ export function TitleBar({
           () => {},
         ),
     },
+    ...(authed && onRequestSignatures
+      ? [
+          {
+            label: "Request signatures",
+            disabled: gone,
+            onSelect: onRequestSignatures,
+          },
+        ]
+      : []),
     ...(authed && canCreate
       ? [
           {

@@ -128,11 +128,12 @@ async function toMe(
   if (notices) me.notices = notices;
   // #2512: the header badge, from one indexed query (no bus lookups). A
   // failure leaves it out: /me still answers.
+  const memoryOpts = { excludeMemory: !interactiveSession(c) };
   if (who0.kind === "user") {
     try {
       me.inbox = {
-        needsYou: await needsYouCount(c.env, who0),
-        unreadUpdates: await unreadUpdateCount(c.env, who0),
+        needsYou: await needsYouCount(c.env, who0, memoryOpts),
+        unreadUpdates: await unreadUpdateCount(c.env, who0, memoryOpts),
       };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
@@ -329,7 +330,11 @@ export function mountMe(app: AppType): void {
     const who = caller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
-    return c.json(await inboxOf(c.env, who, c.req.query("cursor")));
+    return c.json(
+      await inboxOf(c.env, who, c.req.query("cursor"), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   // Mark items read by id (an update, or a mention): another person's ids and
@@ -397,7 +402,9 @@ export function mountMe(app: AppType): void {
   // browser (never a token, a grant or an agent).
   app.get(R.meInboxMutes, async (c) => {
     const user = requireUser(c);
-    return c.json(await listMutes(c.env, user));
+    return c.json(
+      await listMutes(c.env, user, { excludeMemory: !interactiveSession(c) }),
+    );
   });
   app.post(R.meInboxMutes, async (c) => {
     const user = requireUser(c);

@@ -4,6 +4,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { machineUpdateNotices, readUpdateState } from "../bus/updates.js";
 import { getDb } from "../db/client.js";
 import { artifactAsks, artifacts, inboxItems } from "../db/schema.js";
@@ -24,9 +25,11 @@ import {
 } from "./comments.js";
 import { awayItem } from "./inbox-away.js";
 import {
+  type InboxOpts,
   type ItemRow,
   mentionsOfMe,
   unreadUpdateCount,
+  unsealed,
   updatesPage,
 } from "./inbox-items.js";
 import {
@@ -46,9 +49,10 @@ export const REPAIR_MAX = 10;
 type Me = Extract<Caller, { kind: "user" }>;
 
 /** The rows that make an ask "for me": the same conditions as the library's asksForYou, behind the same access filter. */
-const forMe = (caller: Me) =>
+const forMe = (caller: Me, opts?: InboxOpts) =>
   and(
     listFilterSql(caller, "all"),
+    unsealed(opts),
     eq(artifactAsks.addressee, caller.user.id),
     eq(artifactAsks.open, 1),
     // A row not yet filled (before #2512) can't be shown, so it is not counted.
@@ -99,7 +103,11 @@ async function machineItems(env: Env, caller: Me): Promise<InboxItem[]> {
 }
 
 /** How many open asks wait for the caller (the /me badge): one indexed query. */
-export async function needsYouCount(env: Env, caller: Me): Promise<number> {
+export async function needsYouCount(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<number> {
   const now = Date.now();
   // #2762: an item put off and not yet back is not counted (the bell leaves it out).
   const r = await getDb(env)
@@ -108,7 +116,7 @@ export async function needsYouCount(env: Env, caller: Me): Promise<number> {
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
     .where(
       and(
-        forMe(caller),
+        forMe(caller, opts),
         // #3024 step 5: only what the list can show. A row written before
         // #2512 has no question, asker or time: the list leaves it out (it is
         // repaired on read), so the red dot must not count it.
@@ -116,7 +124,7 @@ export async function needsYouCount(env: Env, caller: Me): Promise<number> {
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
       ),
     );
-  const held = await heldRequestRows(env, caller).catch(() => []);
+  const held = await heldRequestRows(env, caller, opts).catch(() => []);
   const away = await laterRows(env, caller.user.id).catch(
     () => new Map<string, number>(),
   );
@@ -129,6 +137,7 @@ export async function needsYouCount(env: Env, caller: Me): Promise<number> {
     .where(
       and(
         listFilterSql(caller, "all"),
+        unsealed(opts),
         eq(inboxItems.userId, caller.user.id),
         eq(inboxItems.level, "needs_you"),
         isNull(inboxItems.readAt),
@@ -164,7 +173,7 @@ type Row = {
   confirm: number | null;
 };
 
-const readRows = (env: Env, caller: Me): Promise<Row[]> =>
+const readRows = (env: Env, caller: Me, opts?: InboxOpts): Promise<Row[]> =>
   getDb(env)
     .select({
       artifactId: artifactAsks.artifactId,
@@ -178,12 +187,16 @@ const readRows = (env: Env, caller: Me): Promise<Row[]> =>
     })
     .from(artifactAsks)
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
-    .where(forMe(caller))
+    .where(forMe(caller, opts))
     .orderBy(artifactAsks.askedAt)
     .limit(NEEDS_YOU_MAX * 2);
 
 /** Rows to repair: mine and open, but never filled in (written before #2512). */
-const unfilled = (env: Env, caller: Me): Promise<{ artifactId: string }[]> =>
+const unfilled = (
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<{ artifactId: string }[]> =>
   getDb(env)
     .select({ artifactId: artifactAsks.artifactId })
     .from(artifactAsks)
@@ -191,6 +204,7 @@ const unfilled = (env: Env, caller: Me): Promise<{ artifactId: string }[]> =>
     .where(
       and(
         listFilterSql(caller, "all"),
+        unsealed(opts),
         eq(artifactAsks.addressee, caller.user.id),
         eq(artifactAsks.open, 1),
         sql`${artifactAsks.question} is null`,
@@ -211,7 +225,11 @@ const iso = (s: string): string => {
  * then those that need a passkey or a risky confirm, then the rest, oldest
  * first in each group.
  */
-export async function needsYou(env: Env, caller: Me): Promise<InboxItem[]> {
+export async function needsYou(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<InboxItem[]> {
   const viewer: CommentViewer = {
     userId: caller.user.id,
     short: null,
@@ -224,7 +242,7 @@ export async function needsYou(env: Env, caller: Me): Promise<InboxItem[]> {
   // its artifact was read is not an open ask the DO knows: it is closed, so it
   // never costs another read.
   const old = [
-    ...new Set((await unfilled(env, caller)).map((r) => r.artifactId)),
+    ...new Set((await unfilled(env, caller, opts)).map((r) => r.artifactId)),
   ].slice(0, REPAIR_MAX);
   if (old.length > 0) {
     await Promise.all(
@@ -243,7 +261,7 @@ export async function needsYou(env: Env, caller: Me): Promise<InboxItem[]> {
       }),
     );
   }
-  const rows = await readRows(env, caller);
+  const rows = await readRows(env, caller, opts);
   const ready = rows.filter(
     (r): r is Row & { question: string; asker: string; askedAt: string } =>
       r.question !== null && r.asker !== null && r.askedAt !== null,
@@ -363,13 +381,19 @@ async function itemsOf(
 }
 
 /** Requests to the caller's agents that wait for them, not quieted by "Not now": one row each. */
-const heldRequestRows = async (env: Env, caller: Me, now = Date.now()) => {
+const heldRequestRows = async (
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+  now = Date.now(),
+) => {
   const rows = (
     await env.DB.prepare(
       `select r.id, r.sender_id, r.artifact_id, r.created_at, a.title as title
          from held_requests r join artifacts a on a.id = r.artifact_id and a.deleted_at is null
         where r.receiver_id = ?1 and (r.quiet_until is null or r.quiet_until <= ?2)
           and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
+          ${opts?.excludeMemory ? `and ${notSealedRaw("a")}` : ""}
         order by r.last_at limit ?3`,
     )
       .bind(caller.user.id, now, NEEDS_YOU_MAX)
@@ -395,8 +419,9 @@ const heldRequestRows = async (env: Env, caller: Me, now = Date.now()) => {
 export async function heldRequestItems(
   env: Env,
   caller: Me,
+  opts?: InboxOpts,
 ): Promise<InboxItem[]> {
-  const rows = await heldRequestRows(env, caller);
+  const rows = await heldRequestRows(env, caller, opts);
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
     userId: caller.user.id,
@@ -462,11 +487,12 @@ export async function inboxOf(
   env: Env,
   caller: Me,
   cursor?: string,
+  opts?: InboxOpts,
 ): Promise<Inbox> {
   const [asks, requests, roles, mentionRows, page, unread, awayRow] =
     await Promise.all([
-      needsYou(env, caller),
-      heldRequestItems(env, caller).catch((e) => {
+      needsYou(env, caller, opts),
+      heldRequestItems(env, caller, opts).catch((e) => {
         logWarn("inbox_held_requests_failed", e);
         return [] as InboxItem[];
       }),
@@ -475,16 +501,16 @@ export async function inboxOf(
         return [] as InboxItem[];
       }),
       // #2770: people who @mentioned me, still waiting.
-      mentionsOfMe(env, caller).catch((e) => {
+      mentionsOfMe(env, caller, opts).catch((e) => {
         logWarn("inbox_mentions_failed", e);
         return [] as ItemRow[];
       }),
-      updatesPage(env, caller, cursor),
-      unreadUpdateCount(env, caller),
+      updatesPage(env, caller, cursor, opts),
+      unreadUpdateCount(env, caller, opts),
       // "While you were away": the quiet-hours summary, on the first page only.
       cursor
         ? Promise.resolve(null)
-        : awayItem(env, caller).catch((e) => {
+        : awayItem(env, caller, Date.now(), opts).catch((e) => {
             logWarn("inbox_away_failed", e);
             return null;
           }),

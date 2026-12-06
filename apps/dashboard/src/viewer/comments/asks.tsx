@@ -3171,6 +3171,7 @@ export function MentionMenu({
   id,
   matches,
   all = matches,
+  recentCount = 0,
   active,
   query,
   onPick,
@@ -3182,6 +3183,8 @@ export function MentionMenu({
   matches: readonly ArtifactAgent[];
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
   all?: readonly ArtifactAgent[];
+  /** #3999: leading promoted entries rendered under a dedicated `Recent` group so remaining People/Roles/Sessions runs stay contiguous. */
+  recentCount?: number;
   active: number;
   /** The typed query after `@`, for the empty-match message (#3376). */
   query?: string;
@@ -3459,16 +3462,19 @@ export function MentionMenu({
       {matches.slice(from, to).map((a, j) => row(a, from + j))}
     </fieldset>
   );
-  // People first, then roles, then sessions: each run is contiguous (the
-  // composer builds it so, #3933).
-  const agentFrom = matches.findIndex((a) => !isPersonKey(a.key));
-  const peopleEnd = agentFrom < 0 ? matches.length : agentFrom;
-  const firstRole = matches.findIndex((a) => isRoleKey(a.key));
-  const roleFrom = firstRole < 0 ? matches.length : firstRole;
-  const firstSession = matches.findIndex(
+  // #3999: promoted recent entries sit in a leading `Recent` group; the
+  // remaining slice keeps contiguous People -> Roles -> Sessions runs (#3933).
+  const recentEnd = Math.max(0, Math.min(recentCount, matches.length));
+  const rest = matches.slice(recentEnd);
+  const agentOffset = rest.findIndex((a) => !isPersonKey(a.key));
+  const peopleEnd = recentEnd + (agentOffset < 0 ? rest.length : agentOffset);
+  const roleOffset = rest.findIndex((a) => isRoleKey(a.key));
+  const roleFrom = recentEnd + (roleOffset < 0 ? rest.length : roleOffset);
+  const sessionOffset = rest.findIndex(
     (a) => !isPersonKey(a.key) && !isRoleKey(a.key),
   );
-  const sessionFrom = firstSession < 0 ? matches.length : firstSession;
+  const sessionFrom =
+    recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
   return (
     <div
       id={id}
@@ -3505,7 +3511,8 @@ export function MentionMenu({
         </p>
       ) : (
         <>
-          {peopleEnd > 0 && group("People", 0, peopleEnd)}
+          {recentEnd > 0 && group("Recent", 0, recentEnd)}
+          {peopleEnd > recentEnd && group("People", recentEnd, peopleEnd)}
           {roleFrom < sessionFrom && group("Roles", roleFrom, sessionFrom)}
           {sessionFrom < matches.length &&
             group("Sessions", sessionFrom, matches.length)}

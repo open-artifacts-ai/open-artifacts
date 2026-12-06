@@ -38,7 +38,6 @@ import {
   type MemberPatch,
   MemberSchema,
   type MePatch,
-  MeSchema,
   type NoticeId,
   type OAuthClient,
   OAuthClientSchema,
@@ -72,6 +71,7 @@ import { z } from "zod";
 import { toast } from "../layout/toast";
 import { ApiClientError, api } from "./client";
 import {
+  DashboardMeSchema,
   DirectoryGroupSchema,
   GroupMappingSchema,
   RestrictedGroupSchema,
@@ -971,7 +971,8 @@ export const useDismissNotice = () => {
 export const useUpdateMe = () => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: MePatch) => api.send("PATCH", R.me, patch, MeSchema),
+    mutationFn: (patch: MePatch) =>
+      api.send("PATCH", R.me, patch, DashboardMeSchema),
     onSuccess: (me) => {
       qc.setQueryData(qk.me, me);
       void qc.invalidateQueries({ queryKey: qk.members });
