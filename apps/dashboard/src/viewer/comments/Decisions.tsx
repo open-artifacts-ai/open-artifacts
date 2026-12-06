@@ -183,31 +183,40 @@ function Row({
         : d.ask.decider
           ? `Waiting on ${d.ask.decider.name}`
           : `Waiting on ${d.ask.to[0]?.name ?? "a decision"}`;
-    const tag = isSignoff
-      ? waitingOnMe
-        ? "Sign off"
-        : undefined
-      : iDecide
-        ? d.ask.role === "decide" || d.ask.decider?.me
-          ? "You decide"
-          : undefined
-        : waitingOnMe
-          ? "Weigh in"
-          : undefined;
+    const tag =
+      !isSignoff && iDecide && (d.ask.role === "decide" || d.ask.decider?.me)
+        ? "You decide"
+        : undefined;
     const weighers = !isSignoff
       ? (d.ask.picks ?? []).filter((p) =>
-          d.ask.decider?.id ? p.by.id !== d.ask.decider.id : true,
+          !d.ask.decider
+            ? true
+            : d.ask.decider.id
+              ? p.by.id !== d.ask.decider.id
+              : p.by.name !== d.ask.decider.name,
         )
       : [];
-    const readyPicks = isSignoff
-      ? (d.ask.picks ?? []).filter((p) => p.optionId === "ready")
+    const signoffGroups = isSignoff
+      ? (["ready", "not_yet"] as const)
+          .map((choice) => ({
+            choice,
+            picks: (d.ask.picks ?? []).filter((p) => p.optionId === choice),
+          }))
+          .filter((g) => g.picks.length > 0)
       : [];
     const parts: { key: string; el: ReactNode }[] = [
-      ...(handoff && !handoff.takeBack
+      ...(handoff
         ? [
             {
               key: "handoff",
-              el: (
+              el: handoff.takeBack ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <FaceStack faces={[faceOf(handoff.to)]} />
+                  {handoff.to.me
+                    ? "You took the decision back"
+                    : `${handoff.to.name} took the decision back`}
+                </span>
+              ) : (
                 <span className="inline-flex items-center gap-1.5">
                   <FaceStack faces={[faceOf(handoff.from)]} />
                   {handoff.to.me
@@ -218,25 +227,23 @@ function Row({
             },
           ]
         : []),
-      ...(readyPicks.length > 0
-        ? [
-            {
-              key: "ready",
-              el: (
-                <span
-                  data-signoff-group="ready"
-                  className="inline-flex items-center gap-1.5"
-                >
-                  <FaceStack
-                    faces={readyPicks.map((p) => faceOf(p.by))}
-                    shown={3}
-                  />
-                  <span>Ready</span>
-                </span>
-              ),
-            },
-          ]
-        : []),
+      ...signoffGroups.map(({ choice, picks }) => ({
+        key: choice,
+        el: (
+          <span
+            data-signoff-group={choice}
+            className="inline-flex items-center gap-1.5"
+          >
+            <FaceStack
+              faces={picks.map((p) => faceOf(p.by))}
+              shown={3}
+              more
+              moreClass={TXT}
+            />
+            <span>{choice === "ready" ? "Ready" : "Not yet"}</span>
+          </span>
+        ),
+      })),
       ...(weighers.length > 0
         ? [
             {
@@ -320,7 +327,12 @@ function Row({
                 key={choice}
                 data-signoff-group={choice}
               >
-                <FaceStack faces={picks.map((p) => faceOf(p.by))} shown={3} />
+                <FaceStack
+                  faces={picks.map((p) => faceOf(p.by))}
+                  shown={3}
+                  more
+                  moreClass={TXT}
+                />
                 <span>{choice === "ready" ? "Ready" : "Not yet"}</span>
               </span>
             ) : null;
@@ -534,12 +546,22 @@ export function DecisionsView({
     : undefined;
   const back = useRef<HTMLButtonElement>(null);
   const lastRow = useRef<string | null>(null);
-  // Back: the list is back in the DOM; put the scroll where it was.
+  // On mount (entering Decisions) or opening a thread, start at the top of the
+  // scroller so prior scroll from Comments doesn't hide filters/rows; on Back,
+  // restore the saved list scroll position.
   useLayoutEffect(() => {
-    if (open || saved.current === null) return;
     const s = scroller(root.current);
-    if (s) s.scrollTop = saved.current;
-    saved.current = null;
+    if (!s) return;
+    if (open) {
+      s.scrollTop = 0;
+      return;
+    }
+    if (saved.current !== null) {
+      s.scrollTop = saved.current;
+      saved.current = null;
+      return;
+    }
+    s.scrollTop = 0;
   }, [open]);
   // Focus: the back control when a row opens, that row's button on back.
   useEffect(() => {
@@ -608,7 +630,10 @@ export function DecisionsView({
     );
   const shown = groups[filter];
   return (
-    <div ref={root} className="overflow-hidden rounded-xl border bg-card">
+    <div
+      ref={root}
+      className="overflow-hidden rounded-xl border border-[var(--oa-border)] bg-card"
+    >
       <fieldset className="decision-filters" aria-label="Filter decisions">
         {(["All", "Waiting on me", "Split"] as const).map((label) => {
           const count = groups[label].length;
@@ -644,7 +669,7 @@ export function DecisionsView({
       ) : (
         <p
           data-decisions-filter-empty=""
-          className={`m-0 border-t border-[var(--oa-border)] px-3 py-4 text-center ${TXT} ${MUTED}`}
+          className={`m-0 border-t border-[var(--oa-divider)] px-3 py-4 text-center ${TXT} ${MUTED}`}
         >
           {filter === "Split"
             ? "No split sign-offs on this page."

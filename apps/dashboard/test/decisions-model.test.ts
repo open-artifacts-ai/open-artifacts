@@ -121,9 +121,59 @@ describe("decisionsModel (#3799, #3802)", () => {
     ]);
   });
 
-  it("excludes withdrawn, replaced-unanswered, and resolved-unanswered asks while keeping resolved decisions", () => {
+  it("sorts decider-owned waiting-on-you asks ahead of weigh-in asks even when weigh-in is newer", () => {
+    const weighInNewer = makeThread("weigh-newer", {
+      decider: sam,
+      role: "weigh",
+      to: [me, sam],
+      picks: [],
+    });
+    weighInNewer.comments[0].createdAt = "2026-11-05T15:00:00Z";
+    const deciderOlder = makeThread("decide-older", {
+      decider: me,
+      role: "decide",
+      to: [me, sam],
+      picks: [],
+    });
+    deciderOlder.comments[0].createdAt = "2026-11-05T09:00:00Z";
+    const openOther = makeThread("open-other", {
+      decider: maya,
+      role: undefined,
+      to: [maya, sam],
+    });
+    openOther.comments[0].createdAt = "2026-11-05T16:00:00Z";
+
+    const out = decisionsOf([openOther, weighInNewer, deciderOlder]);
+    expect(out.map((d) => d.id)).toEqual([
+      "c-decide-older",
+      "c-weigh-newer",
+      "c-open-other",
+    ]);
+  });
+
+  it("excludes withdrawn, withdrawn split sign-offs, replaced-unanswered, and resolved-unanswered asks while keeping resolved decisions", () => {
     const withdrawn = makeThread("withdrawn", {
       withdrawn: { at: "2026-11-05T11:00:00Z" },
+    });
+    const withdrawnSplit = makeThread("withdrawn-split", {
+      shape: "signoff",
+      signoffState: "split",
+      withdrawn: { at: "2026-11-05T11:30:00Z" },
+      to: [maya, priya],
+      picks: [
+        {
+          by: maya,
+          optionId: "ready",
+          at: "2026-11-05T11:00:00Z",
+          typed: true,
+        },
+        {
+          by: priya,
+          optionId: "not_yet",
+          at: "2026-11-05T11:10:00Z",
+          typed: true,
+        },
+      ],
     });
     const replacedOpen = makeThread("replaced-open", { replacedBy: "c-next" });
     const resolvedOpen = makeThread(
@@ -149,6 +199,7 @@ describe("decisionsModel (#3799, #3802)", () => {
 
     const out = decisionsOf([
       withdrawn,
+      withdrawnSplit,
       replacedOpen,
       resolvedOpen,
       resolvedDecided,

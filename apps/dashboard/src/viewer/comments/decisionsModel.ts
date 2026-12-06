@@ -36,6 +36,7 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
       const answer = ask?.answer;
       if (!ask) continue;
       if (ask.shape === "signoff") {
+        if (ask.withdrawn) continue;
         if (ask.signoffState === "ready" || ask.signoffState === "split") {
           out.push({
             id: comment.id,
@@ -101,13 +102,22 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
   const open = (d: Decision) =>
     d.kind === "waiting" ||
     (d.kind === "signoff" && d.ask.signoffState === "split" && !d.ask.closed);
+  const iDecide = (ask: Decision["ask"]): boolean =>
+    ask.shape !== "signoff" &&
+    (ask.role === "decide" ||
+      ask.decider?.me === true ||
+      (!ask.decider && needsMe(ask)));
+  // Open decider-owned ("Waiting on you") asks first, then other waiting-on-me
+  // asks (weigh-ins and open sign-offs), then other open asks/splits, then
+  // settled decisions/sign-offs — newest first within each tier.
+  const priority = (d: Decision): number => {
+    if (!open(d)) return 0;
+    if (!needsMe(d.ask)) return 1;
+    if (iDecide(d.ask)) return 3;
+    return 2;
+  };
   return out.sort(
-    (a, b) =>
-      Number(open(b)) - Number(open(a)) ||
-      (open(a) && open(b)
-        ? Number(needsMe(b.ask)) - Number(needsMe(a.ask))
-        : 0) ||
-      b.at.localeCompare(a.at),
+    (a, b) => priority(b) - priority(a) || b.at.localeCompare(a.at),
   );
 }
 

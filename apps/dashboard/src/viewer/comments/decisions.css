@@ -46,7 +46,7 @@
 .decision-row {
   position: relative;
   padding: 11px 12px;
-  border-top: 1px solid var(--oa-border);
+  border-top: 1px solid var(--oa-divider);
   font-size: 14px;
 }
 

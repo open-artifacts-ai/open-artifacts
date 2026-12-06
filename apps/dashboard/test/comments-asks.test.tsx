@@ -1,6 +1,5 @@
 import {
   type ArtifactAgent,
-  type CommentThread,
   DEFAULT_RUNTIME_FLAGS,
   R,
   viewerPath,
@@ -28,9 +27,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { qk } from "../src/api/queries";
 import {
-  AskBlock,
   actor,
   MentionMenu,
   matchAgents,
@@ -46,13 +43,11 @@ import { clockTime } from "../src/viewer/versionDate";
 import { installClock, settle } from "./clock";
 import {
   calls,
-  events,
   installHarness,
   lastClient,
   mount,
   server,
   wait,
-  wrapper,
 } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -112,10 +107,6 @@ installHarness();
 const defaultAsyncTimeout = getConfig().asyncUtilTimeout;
 beforeAll(() => configure({ asyncUtilTimeout: FIRST_LOAD_MS }));
 afterAll(() => configure({ asyncUtilTimeout: defaultAsyncTimeout }));
-
-const PUBLIC = (
-  fixtures.artifacts.find((a) => a.title === "Q4 report") as { id: string }
-).id;
 
 /** A viewport: matchMedia answers the two breakpoints the comments layout uses. */
 const viewport = (width: number) => {
@@ -3472,6 +3463,171 @@ describe("#2381 S2 the Decisions tab", () => {
         r.getAttribute("data-decision"),
       ),
     ).toEqual(["c-passed"]);
+  });
+
+  it("#3799/#3802 omits invented tags, shows not_yet faces, +N badge on 4+ signers, take-back metadata, and name-fallback weigher exclusion", async () => {
+    const me = person("me", "Ada", true);
+    const dana = person("dana", "Dana");
+    const eli = person("eli", "Eli");
+    const deciderNoId = { kind: "user" as const, name: "Maya", me: false };
+    const weighAsk = askThread(
+      { id: "t-weigh" },
+      {
+        question: "Should we launch on Tuesday?",
+        to: [me, sam],
+        decider: sam,
+        role: "weigh",
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    weighAsk.comments[0].id = "c-weigh";
+
+    const takenBack = askThread(
+      { id: "t-taken-back" },
+      {
+        question: "Which footer copy?",
+        to: [me, maya],
+        decider: me,
+        role: "decide",
+        handoffs: [
+          { from: maya, to: me, at: "2026-11-05T12:30:00Z", takeBack: true },
+        ],
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    takenBack.comments[0].id = "c-taken-back";
+
+    const notYetOpenSignoff = askThread(
+      { id: "t-not-yet" },
+      {
+        question: "Ready to cut the release branch?",
+        shape: "signoff",
+        signoffState: "waiting",
+        canSignOff: true,
+        to: [me, maya, sam, priya, dana],
+        decider: undefined,
+        picks: [
+          {
+            by: priya,
+            optionId: "not_yet",
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+          },
+        ],
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    notYetOpenSignoff.comments[0].id = "c-not-yet";
+
+    const fourReadySplit = askThread(
+      { id: "t-four-ready" },
+      {
+        question: "Ship the migration?",
+        shape: "signoff",
+        signoffState: "split",
+        to: [maya, sam, priya, dana, eli],
+        decider: undefined,
+        picks: [
+          {
+            by: maya,
+            optionId: "ready",
+            at: "2026-11-05T10:00:00Z",
+            typed: true,
+          },
+          {
+            by: sam,
+            optionId: "ready",
+            at: "2026-11-05T10:01:00Z",
+            typed: true,
+          },
+          {
+            by: dana,
+            optionId: "ready",
+            at: "2026-11-05T10:02:00Z",
+            typed: true,
+          },
+          {
+            by: eli,
+            optionId: "ready",
+            at: "2026-11-05T10:03:00Z",
+            typed: true,
+          },
+          {
+            by: priya,
+            optionId: "not_yet",
+            at: "2026-11-05T10:04:00Z",
+            typed: true,
+          },
+        ],
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    fourReadySplit.comments[0].id = "c-four-ready";
+
+    const noIdDecider = askThread(
+      { id: "t-noid" },
+      {
+        question: "Which chart library?",
+        to: [deciderNoId, priya],
+        decider: deciderNoId,
+        picks: [
+          {
+            by: deciderNoId,
+            optionId: "a",
+            at: "2026-11-05T09:00:00Z",
+            typed: true,
+          },
+          { by: priya, optionId: "b", at: "2026-11-05T09:05:00Z", typed: true },
+        ],
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    noIdDecider.comments[0].id = "c-noid";
+
+    serveThreads(() => [
+      noIdDecider,
+      weighAsk,
+      notYetOpenSignoff,
+      fourReadySplit,
+      takenBack,
+    ]);
+    const c = await open();
+    await within(c).findByRole("list", { name: "Decisions" });
+
+    // No invented "Weigh in" or "Sign off" tags anywhere in Decisions.
+    expect(c.textContent).not.toContain("Weigh in");
+    expect(c.textContent).not.toContain("Sign off");
+
+    // Decider-owned "Waiting on you" row sorts first and shows take-back metadata.
+    const rows = [...c.querySelectorAll("[data-decision]")];
+    expect(rows[0]?.getAttribute("data-decision")).toBe("c-taken-back");
+    expect(rows[0]?.textContent).toContain("You decide");
+    expect(rows[0]?.textContent).toContain("You took the decision back");
+
+    // Open sign-off with only not_yet picks renders its not_yet face group.
+    const notYetRow = c.querySelector(
+      '[data-decision="c-not-yet"]',
+    ) as HTMLElement;
+    expect(
+      notYetRow.querySelector('[data-signoff-group="not_yet"]')?.textContent,
+    ).toContain("Not yet");
+    expect(
+      notYetRow.querySelectorAll('[data-signoff-group="not_yet"] [data-face]'),
+    ).toHaveLength(1);
+
+    // 4+ signers in a group show 3 faces plus "+1" badge.
+    const fourRow = c.querySelector(
+      '[data-decision="c-four-ready"]',
+    ) as HTMLElement;
+    expect(
+      fourRow.querySelectorAll('[data-signoff-group="ready"] [data-face]'),
+    ).toHaveLength(3);
+    expect(
+      fourRow.querySelector('[data-signoff-group="ready"] [data-more]')
+        ?.textContent,
+    ).toBe("+1");
+
+    // Decider without id is excluded from weighers by name fallback.
+    const noIdRow = c.querySelector('[data-decision="c-noid"]') as HTMLElement;
+    expect(noIdRow.textContent).toContain("1 weighed in");
+    expect(noIdRow.querySelectorAll("[data-weighed] [data-face]")).toHaveLength(
+      1,
+    );
   });
   it("says 'No decisions yet' when there are no decisions or asks waiting on me", async () => {
     serveThreads(() => []);

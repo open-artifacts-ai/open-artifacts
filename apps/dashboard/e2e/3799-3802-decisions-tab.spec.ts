@@ -30,7 +30,11 @@ for (const width of [1280, 390]) {
       });
       await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
 
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await page
+        .getByRole("button", {
+          name: width <= 600 ? /asks? for you$|comments/i : /^Comments/,
+        })
+        .click();
       const pane =
         width <= 600
           ? page.getByRole("dialog")
@@ -42,8 +46,19 @@ for (const width of [1280, 390]) {
       await expect(tab).toHaveAttribute("aria-selected", "true");
 
       // Filter pills: All, Waiting on me <count>, Split <count>
+      // Switching to Decisions resets scrollTop to 0 so filters and top rows are
+      // never clipped off-screen on 390px mobile sheets.
       const filters = page.getByRole("group", { name: "Filter decisions" });
       await expect(filters).toBeVisible();
+      await expect(filters).toBeInViewport();
+      const scrollTop = await filters.evaluate((el) => {
+        for (let n = el.parentElement; n; n = n.parentElement) {
+          const o = getComputedStyle(n).overflowY;
+          if (o === "auto" || o === "scroll") return n.scrollTop;
+        }
+        return 0;
+      });
+      expect(scrollTop).toBe(0);
       const allBtn = filters.getByRole("button", { name: "All" });
       const waitingBtn = filters.getByRole("button", {
         name: /^Waiting on me \d+$/,
@@ -109,10 +124,17 @@ for (const width of [1280, 390]) {
         splitRow.locator('[data-signoff-group="not_yet"] [data-face]'),
       ).toHaveCount(1);
 
-      // Open rows appear before settled rows in DOM order.
+      // Open decider-owned "Waiting on you" rows sort at the top (first row is
+      // "Waiting on you" / "You decide"), ahead of weigh-in rows, open splits,
+      // and settled rows.
+      await expect(rows.first()).toContainText("Waiting on you");
+      await expect(rows.first()).toContainText("You decide");
       const order = await rows.evaluateAll((els) => ({
         hero: els.findIndex((e) =>
           e.textContent?.includes("Which hero image goes on the launch post?"),
+        ),
+        firstWeigh: els.findIndex((e) =>
+          e.textContent?.includes("Waiting on Sam Rivera"),
         ),
         split: els.findIndex((e) =>
           e.textContent?.includes("Is the waitlist ready to open?"),
@@ -122,11 +144,15 @@ for (const width of [1280, 390]) {
         ),
       }));
       expect(order.hero).toBeGreaterThanOrEqual(0);
+      expect(order.firstWeigh).toBeGreaterThan(order.hero);
       expect(order.split).toBeGreaterThan(order.hero);
       expect(order.decided).toBeGreaterThan(order.split);
 
-      // No row adds the extra "Asked by" line.
+      // No row adds the extra "Asked by" line or unapproved "Weigh in" / "Sign off" tags.
       await expect(pane.first()).not.toContainText("Asked by");
+      await expect(
+        pane.first().locator(".decision-tag", { hasText: /Weigh in|Sign off/ }),
+      ).toHaveCount(0);
 
       // Zero horizontal overflow at both desktop and 390px.
       expect(
