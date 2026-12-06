@@ -37,11 +37,6 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
-  "readSlidesManifest",
-  "slidesFilterConditions",
-  "allocateVersion",
-  "PIN_CHAT_SQL",
-  "PIN_CHAT",
   "ABOUT_SEALED_AUDIT_SQL",
   "ABOVE_VIEWER_GRANTS",
   "AUDIT_ARTIFACT_DETAIL_ACTIONS",
@@ -54,6 +49,8 @@ const API = [
   "MAX_CLOSE",
   "MAX_FOLDER_DEPTH",
   "MAX_FOLDER_NAME",
+  "PIN_CHAT",
+  "PIN_CHAT_SQL",
   "PURGE_FOLDER_BATCH",
   "PURGE_PASS_QUERIES",
   "PURGE_QUERIES",
@@ -65,6 +62,7 @@ const API = [
   "WIDEN_MAX_FOLDERS",
   "WIDEN_MAX_PAGES",
   "accessQuery",
+  "allocateVersion",
   "ancestorLevelsQuery",
   "anyOutsideGrantRaw",
   "authorizePage",
@@ -88,8 +86,8 @@ const API = [
   "folderCommenterSql",
   "folderLevel",
   "folderName",
-  "folderRead",
   "folderRankSql",
+  "folderRead",
   "folderRefs",
   "folderSharedIdsSql",
   "folderSharerSql",
@@ -148,6 +146,7 @@ const API = [
   "shareRank",
   "shareWordOf",
   "sharedByName",
+  "slidesFilterConditions",
   "storeCall",
   "subtreePages",
   "transferPersonalGate",
@@ -545,7 +544,7 @@ describe("page-reads module lint", () => {
           if (!el.isTypeOnly) names.push(el.name.text);
     }
     expect(sf.statements.every((s) => ts.isExportDeclaration(s))).toBe(true);
-    expect(names.sort()).toEqual(API.sort());
+    expect(names.sort()).toEqual(API);
     const bad: string[] = [];
     for (const f of sources(SRC)) {
       const r = rel(f);

@@ -6,10 +6,11 @@ import {
   type SlidesManifest,
   UploadCreatedSchema,
 } from "@oa/shared";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { publicPrefix, signContent } from "../src/content/signing.js";
+import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall, ctx, RUNTIME_TAG } from "./assets-stub.js";
 import { api, errOf, login, runIndex } from "./helpers.js";
 
@@ -548,4 +549,68 @@ it("fails closed with Slides off for REST and private notes", async () => {
       .filter(Boolean)
       .join(",");
   }
+});
+
+it("skips a missing Slides object in background indexing without a publish ApiError", async () => {
+  const { id } = await publish(R.artifacts, bundle("missing index object"));
+  const version = await env.DB.prepare(
+    "select manifest from versions where artifact_id = ? and version = 1",
+  )
+    .bind(id)
+    .first<{ manifest: string }>();
+  const file = (
+    JSON.parse(version?.manifest ?? "[]") as { path: string; key: string }[]
+  ).find((f) => f.path === manifestPath);
+  expect(file).toBeDefined();
+  await env.FILES.delete(file?.key as string);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(indexVersionOrThrow(env, id, 1)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("slides_index_missing_manifest"),
+    );
+    expect(
+      await env.DB.prepare(
+        "select text_indexed from versions where artifact_id = ? and version = 1",
+      )
+        .bind(id)
+        .first(),
+    ).toEqual({ text_indexed: 0 });
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it("leaves non-Slides legacy format switches unchanged and drops stray notes on restore", async () => {
+  const { id } = await publish(R.artifacts, {
+    title: "Legacy unrelated switch",
+    format: "pdf",
+    content: "%PDF-1.4\nlegacy",
+  });
+  await env.DB.prepare(
+    "update versions set format = null where artifact_id = ? and version = 1",
+  )
+    .bind(id)
+    .run();
+  await publish(R.versions(id), { format: "markdown", content: "Plain text" });
+  expect(
+    await env.DB.prepare(
+      "select format from versions where artifact_id = ? and version = 1",
+    )
+      .bind(id)
+      .first(),
+  ).toEqual({ format: null });
+  await env.DB.prepare(
+    "update versions set format = 'pdf', presenter_notes = ? where artifact_id = ? and version = 1",
+  )
+    .bind('{"cover":"stray private data"}', id)
+    .run();
+  await publish(R.restoreVersion(id, 1));
+  expect(
+    await env.DB.prepare(
+      "select format, presenter_notes from versions where artifact_id = ? and version = 3",
+    )
+      .bind(id)
+      .first(),
+  ).toEqual({ format: "pdf", presenter_notes: null });
 });

@@ -48,9 +48,10 @@ type Alloc = {
 
 /**
  * The race-safe version allocation shared by publish and restore.
- * The first pins legacy NULL version formats before a format switch; the
- * second bumps `current_version` (RETURNING
- * it; no row → artifact gone), the second inserts the version row reading that
+ * The first pins legacy NULL version formats only when entering/leaving
+ * Slides, whose stored format is HTML. Other format switches retain their
+ * existing behavior. The second bumps `current_version` (RETURNING
+ * it; no row → artifact gone), the third inserts the version row reading that
  * same number via INSERT … SELECT, so concurrent writers never collide. With
  * a grant or token behind the agent, an additional statement counts the version
  * for it (countVersionStmt: only if the version row was written).
@@ -95,6 +96,7 @@ export function allocateVersion(
         `update versions set format = (select format from artifacts where id = ?)
          where artifact_id = ? and format is null and exists (
            select 1 from artifacts where id = ? and format <> ?
+             and (slides = 1 or ? = 1)
              and deleted_at is null${before}${guard}
          )`,
       )
@@ -103,6 +105,7 @@ export function allocateVersion(
         a.id,
         a.id,
         storedFormat(a.format),
+        a.format === "slides" ? 1 : 0,
         ...beforeArgs,
         ...guardArgs,
       ),
@@ -123,7 +126,7 @@ export function allocateVersion(
         a.entry,
         a.manifest,
         a.format === "slides" ? 1 : 0,
-        a.presenterNotes ?? null,
+        a.format === "slides" ? (a.presenterNotes ?? null) : null,
         a.language,
         a.message,
         a.agent?.name ?? null,

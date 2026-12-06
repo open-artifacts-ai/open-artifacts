@@ -16,6 +16,7 @@ import {
   type PresenterNotes,
   type PublishInput,
   SLIDES_MANIFEST_PATH,
+  type SlidesManifest,
   SNIFF_BYTES,
   textHead,
   UNSUPPORTED_FORMAT_MESSAGE,
@@ -23,10 +24,13 @@ import {
 import { putIdempotent } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { readSlidesManifest } from "../page-reads/index.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
-import { checkSlidesManifestSize, parseSlidesManifest } from "./slides.js";
+import {
+  checkSlidesManifestSize,
+  consumeSlidesManifest,
+  parseSlidesManifest,
+} from "./slides.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -538,32 +542,83 @@ type UploadRow = {
 };
 
 /**
- * An uploaded entry's first SNIFF_BYTES (one R2 range read, the entry only)
- * against the plan's format: 400 binary_entry (unsupported_format when the
- * format came from the bytes). Runs before anything is written or consumed.
+ * Validate stored publish inputs after materialize checked every upload's
+ * artifact, owner, path and completion. Entry sniffing reads only SNIFF_BYTES;
+ * a Slides manifest is read in full within its separate 64 KiB bound. Kept
+ * files originate in the current version's authorized edit plan, never raw
+ * client keys. Runs before anything is written or consumed.
  */
 async function checkUploadedEntry(
   env: Env,
   plan: Plan,
   rows: Map<string, UploadRow>,
-): Promise<void> {
+): Promise<SlidesManifest | undefined> {
   const f = plan.files.find((x) => x.path === plan.entry);
-  if (!f || !("uploadId" in f.source)) return;
-  const row = rows.get(f.source.uploadId) as UploadRow;
-  const obj = await env.FILES.get(row.r2_key, {
-    range: { offset: 0, length: SNIFF_BYTES },
-  });
-  if (!obj) throw bad(f.path, "upload_incomplete");
-  const head = new Uint8Array(await obj.arrayBuffer());
-  if (isHeic(f.path, head)) throw heic(f.path);
-  const r = checkEntry(
-    f.path,
-    plan.format,
-    head,
-    row.size > head.length,
-    row.content_type,
-  );
-  if (r) throw plan.byBytes ? noViewer(f.path) : refuse(f.path, r);
+  const row = f && "uploadId" in f.source ? rows.get(f.source.uploadId) : null;
+  const source =
+    plan.format === "slides"
+      ? plan.files.find((file) => file.path === SLIDES_MANIFEST_PATH)?.source
+      : undefined;
+  let manifest: SlidesManifest | undefined;
+  if (source && !("uploadId" in source) && !("keep" in source)) {
+    checkSlidesManifestSize(inlineSize(source));
+    manifest = parseSlidesManifest(
+      "text" in source ? source.text : source.bytes,
+    );
+  }
+  const stored =
+    source && "uploadId" in source
+      ? rows.get(source.uploadId)
+      : source && "keep" in source
+        ? source.keep
+        : null;
+  const inputs = [
+    ...(row && f
+      ? [
+          {
+            path: f.path,
+            key: row.r2_key,
+            size: row.size,
+            contentType: row.content_type,
+            entry: true,
+          },
+        ]
+      : []),
+    ...(stored
+      ? [
+          {
+            path: SLIDES_MANIFEST_PATH,
+            key: "r2_key" in stored ? stored.r2_key : stored.key,
+            size: stored.size,
+            contentType: "application/json",
+            entry: false,
+          },
+        ]
+      : []),
+  ];
+  for (const input of inputs) {
+    if (!input.entry) checkSlidesManifestSize(input.size);
+    const obj = await env.FILES.get(
+      input.key,
+      input.entry ? { range: { offset: 0, length: SNIFF_BYTES } } : undefined,
+    );
+    if (!obj) throw bad(input.path, "upload_incomplete");
+    if (!input.entry) {
+      manifest = await consumeSlidesManifest(obj);
+      continue;
+    }
+    const head = new Uint8Array(await obj.arrayBuffer());
+    if (isHeic(input.path, head)) throw heic(input.path);
+    const r = checkEntry(
+      input.path,
+      plan.format,
+      head,
+      input.size > head.length,
+      input.contentType,
+    );
+    if (r) throw plan.byBytes ? noViewer(input.path) : refuse(input.path, r);
+  }
+  return manifest;
 }
 
 /**
@@ -621,9 +676,9 @@ export async function materialize(
     total += row.size;
   }
   if (total > LIMITS.publishBytes) throw tooLarge("files", LIMITS.publishBytes);
-  await checkUploadedEntry(env, plan, rows);
+  const slidesManifest = await checkUploadedEntry(env, plan, rows);
   if (plan.format === "slides")
-    await checkSlidesBundle(env, plan, rows, o.presenterNotes);
+    checkSlidesBundle(plan, slidesManifest, o.presenterNotes);
 
   const written: string[] = [];
   const manifest: ManifestEntry[] = [];
@@ -676,34 +731,18 @@ export async function materialize(
   return { manifest, written, uploadIds: ids };
 }
 
-async function checkSlidesBundle(
-  env: Env,
+function checkSlidesBundle(
   plan: Plan,
-  rows: Map<string, UploadRow>,
+  manifest: SlidesManifest | undefined,
   presenterNotes?: PresenterNotes,
-): Promise<void> {
+): void {
   const files = new Map(plan.files.map((file) => [file.path, file.source]));
-  const source = files.get(SLIDES_MANIFEST_PATH);
-  if (!source)
+  if (!manifest)
     throw bad(
       SLIDES_MANIFEST_PATH,
       "missing_slides_manifest",
       "Include slides.json at the bundle root.",
     );
-  let manifest: Awaited<ReturnType<typeof readSlidesManifest>>;
-  if ("uploadId" in source) {
-    const row = rows.get(source.uploadId);
-    if (!row) throw bad(SLIDES_MANIFEST_PATH, "invalid_upload");
-    checkSlidesManifestSize(row.size);
-    manifest = await readSlidesManifest(env, row.r2_key);
-  } else if ("keep" in source) {
-    manifest = await readSlidesManifest(env, source.keep.key);
-  } else {
-    checkSlidesManifestSize(inlineSize(source));
-    manifest = parseSlidesManifest(
-      "text" in source ? source.text : source.bytes,
-    );
-  }
   for (const path of manifest.assets) {
     if (!files.has(path))
       throw bad(

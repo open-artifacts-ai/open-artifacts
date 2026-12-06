@@ -144,7 +144,7 @@ export {
   trashFolder,
 } from "./folders-lifecycle.js";
 
-export { readPresenterNotes, readSlidesManifest } from "./slides.js";
+export { readPresenterNotes } from "./slides.js";
 
 export {
   allocateVersion,

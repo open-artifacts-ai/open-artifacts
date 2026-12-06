@@ -1,13 +1,9 @@
-import type { PresenterNotes, SlidesManifest } from "@oa/shared";
+import type { PresenterNotes } from "@oa/shared";
 import { and, eq } from "drizzle-orm";
 import { artifacts, shares, spaces, versions } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import {
-  checkSlidesManifestSize,
-  isSlidesEnabled,
-  parseSlidesManifest,
-} from "../services/slides.js";
+import { isSlidesEnabled } from "../services/slides.js";
 import type { RequestCaller } from "./caller.js";
 import { capsActionSql, capsInputsSql, capsStaticOf } from "./caps.js";
 import { pageDb } from "./db.js";
@@ -44,19 +40,4 @@ export async function readPresenterNotes(
     .limit(1);
   if (!row) throw missing();
   return { notes: JSON.parse(row.notes ?? "{}") as PresenterNotes };
-}
-
-export async function readSlidesManifest(
-  env: Pick<Env, "FILES">,
-  key: string,
-): Promise<SlidesManifest> {
-  const obj = await env.FILES.get(key);
-  if (!obj)
-    throw new ApiError(
-      "bad_request",
-      "The slides.json upload is missing. Upload it again before publishing.",
-      { path: "slides.json", reason: "upload_incomplete" },
-    );
-  checkSlidesManifestSize(obj.size);
-  return parseSlidesManifest(await obj.arrayBuffer());
 }

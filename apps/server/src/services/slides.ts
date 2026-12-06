@@ -74,6 +74,20 @@ export function parseSlidesManifest(
   return parsed.data;
 }
 
+/** Consumes an object already obtained by the validated publish path or the
+ * system indexer. This parser accepts neither an R2 binding nor a raw key. */
+export async function consumeSlidesManifest(
+  obj: R2ObjectBody,
+): Promise<SlidesManifest> {
+  try {
+    checkSlidesManifestSize(obj.size);
+  } catch (error) {
+    await obj.body?.cancel().catch(() => {});
+    throw error;
+  }
+  return parseSlidesManifest(await obj.arrayBuffer());
+}
+
 export const isSlidesEnabled = async (
   env: Env,
   caller: Caller,

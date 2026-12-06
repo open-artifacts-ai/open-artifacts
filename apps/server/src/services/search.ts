@@ -28,7 +28,7 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
-import { folderSubtreeSql, readSlidesManifest } from "../page-reads/index.js";
+import { folderSubtreeSql } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -46,7 +46,7 @@ import {
 import { isPageChatEnabled } from "./chat.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
-import { isSlidesEnabled } from "./slides.js";
+import { consumeSlidesManifest, isSlidesEnabled } from "./slides.js";
 import { imageThumbnail } from "./thumbs.js";
 
 /**
@@ -396,10 +396,34 @@ export async function indexVersionOrThrow(
   const pdf = row.format === "pdf";
   const files = JSON.parse(row.manifest) as ManifestEntry[];
   const entry = files.find((e) => e.path === row.entry);
+  const textEntry =
+    row.format === "slides"
+      ? files.find((file) => file.path === SLIDES_MANIFEST_PATH)
+      : entry;
+  // System indexing reads only the key from this artifact/version's DB
+  // manifest. Ordinary text is range-bounded; Slides has its own size check.
+  // page-read-ok: system FTS indexing job
+  const obj =
+    !pdf && row.format !== "image" && textEntry
+      ? await env.FILES.get(
+          textEntry.key,
+          row.format !== "slides" && textEntry.size > INDEX_INPUT_BYTES
+            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
+            : undefined,
+        )
+      : null;
   if (row.format === "slides") {
-    const manifest = files.find((file) => file.path === SLIDES_MANIFEST_PATH);
-    if (!manifest) throw new Error("The Slides version has no slides.json.");
-    const deck = await readSlidesManifest(env, manifest.key);
+    if (!obj) {
+      console.warn(
+        JSON.stringify({
+          evt: "slides_index_missing_manifest",
+          artifactId,
+          version,
+        }),
+      );
+      return;
+    }
+    const deck = await consumeSlidesManifest(obj);
     body = stripMarks(
       deck.slides
         .flatMap(({ title, text, alt }) => [title, text, ...alt])
@@ -420,16 +444,6 @@ export async function indexVersionOrThrow(
       body = old?.body ?? "";
     }
   } else {
-    // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
-    // page-read-ok: system FTS indexing job
-    const obj = entry
-      ? await env.FILES.get(
-          entry.key,
-          entry.size > INDEX_INPUT_BYTES
-            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
-            : undefined,
-        )
-      : null;
     if (obj) body = await extractText(row.format, obj.body);
   }
   const guard = [artifactId, version] as const;

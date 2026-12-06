@@ -386,7 +386,7 @@ function Viewer({
         document.fullscreenElement !== viewerElement.current &&
         !presenterTokenRef.current
       )
-        setPresentingSlides(false);
+        stopPresentation();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (

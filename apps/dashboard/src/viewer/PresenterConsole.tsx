@@ -30,7 +30,7 @@ type Blank = "black" | "white" | null;
 
 /** A second, sandboxed rendering of the same signed deck, positioned by the
  *  shell's nonce-bound slide protocol. It never receives speaker notes. */
-function PreviewFrame({
+export function PreviewFrame({
   url,
   target,
   title,
@@ -44,8 +44,6 @@ function PreviewFrame({
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [ready, setReady] = useState(false);
   const nonce = useRef<string | null>(null);
-  const desired = useRef(target);
-  desired.current = target;
   const readyCallback = useRef(onReady);
   readyCallback.current = onReady;
   const targetIndex = target?.index;
@@ -56,27 +54,37 @@ function PreviewFrame({
     setReady(false);
     const load = loadArtifactFrame(frame, url);
     nonce.current = load.nonce;
+    let disposed = false;
     const onLoad = () => {
-      if (load.expected) load.expected = false;
+      if (disposed) return;
+      if (!load.expected) {
+        // A different document never receives this load's nonce or commands.
+        disposed = true;
+        nonce.current = null;
+        setReady(false);
+        frame.removeEventListener("load", onLoad);
+        window.removeEventListener("message", onMessage);
+        return;
+      }
+      load.expected = false;
       postSlideFrameCommand(frame, "state");
     };
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== frame.contentWindow || event.origin !== "null")
+      if (
+        disposed ||
+        event.source !== frame.contentWindow ||
+        event.origin !== "null"
+      )
         return;
       const state = parseSlideState(event.data, load.nonce);
       if (!state) return;
       setReady(true);
       readyCallback.current();
-      if (
-        desired.current &&
-        (state.index !== desired.current.index ||
-          state.step !== desired.current.step)
-      )
-        postSlideFrameCommand(frame, "goto", desired.current);
     };
     frame.addEventListener("load", onLoad);
     window.addEventListener("message", onMessage);
     return () => {
+      disposed = true;
       frame.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
       nonce.current = null;
@@ -175,7 +183,7 @@ function PresenterContent({
     void api
       .get(
         R.presenterNotes(artifact.id, version),
-        z.strictObject({ notes: PresenterNotesSchema }),
+        z.object({ notes: PresenterNotesSchema }),
         abort.signal,
       )
       .then(

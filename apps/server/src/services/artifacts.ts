@@ -2505,7 +2505,7 @@ export async function restoreVersion(
       format: src.format,
       entry: src.entry,
       manifest: src.manifest,
-      presenterNotes: src.presenterNotes,
+      presenterNotes: src.format === "slides" ? src.presenterNotes : null,
       language: src.language,
       message: `Restored v${v}`,
     }),
