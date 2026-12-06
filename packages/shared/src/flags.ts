@@ -14,6 +14,7 @@ import { z } from "zod";
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
  */
@@ -24,6 +25,7 @@ export const RUNTIME_FLAGS = [
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
+  "auth.readonly_tokens",
   FLAG_SLUG_URLS,
 ] as const;
 
@@ -38,6 +40,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
+  "auth.readonly_tokens": false,
   "artifacts.slug_urls": false,
 };
 
@@ -47,6 +50,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
+  "auth.readonly_tokens": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
 });
 

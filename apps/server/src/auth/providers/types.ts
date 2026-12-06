@@ -12,6 +12,12 @@ export interface OidcProvider {
   id: ProviderId;
   /** The path its authorization response comes back to. */
   callbackPath: string;
+  /**
+   * How the provider delivers the authorization response. "form_post" (Apple)
+   * sends a cross-site POST body and needs SameSite=None; Secure on the state
+   * cookie in production. Defaults to "query".
+   */
+  responseMode?: "query" | "form_post";
   authorizeUrl(
     env: Env,
     a: {

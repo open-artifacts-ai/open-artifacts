@@ -718,6 +718,18 @@ export const AUTH = {
   loginGoogle: "/auth/login/google",
   /** GET (OAuth) -> 302 next, or (any refusal) SIGN_IN_PAGE?error=SignInError&next; no_access adds &via=google (SignInVia). */
   callbackGoogle: "/auth/callback/google",
+  /** GET ?next -> 302 to Microsoft (404 when Microsoft is off; #3087). */
+  loginMicrosoft: "/auth/login/microsoft",
+  /** GET (OIDC) -> 302 next, or SIGN_IN_PAGE?error=SignInError&next (#3087). */
+  callbackMicrosoft: "/auth/callback/microsoft",
+  /** GET ?next -> 302 to GitHub (404 when GitHub is off; #3087). */
+  loginGithub: "/auth/login/github",
+  /** GET (OAuth2) -> 302 next, or SIGN_IN_PAGE?error=SignInError&next (#3087). */
+  callbackGithub: "/auth/callback/github",
+  /** GET ?next -> 302 to Apple (404 when Apple is off; #3087). */
+  loginApple: "/auth/login/apple",
+  /** POST (OIDC form_post) -> 302 next, or SIGN_IN_PAGE?error=SignInError&next (#3087). */
+  callbackApple: "/auth/callback/apple",
   /** POST CodeRequest -> 202 CodeRequested. */
   codeRequest: "/auth/code/request",
   /** POST CodeVerify -> 200 CodeVerified. */

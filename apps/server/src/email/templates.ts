@@ -113,6 +113,9 @@ const FORMAT_LABEL: Record<Format, string> = {
 };
 const METHOD_PHRASE: Record<SignInProvider, (to: string) => string> = {
   google: () => "your Google account",
+  microsoft: () => "your Microsoft account",
+  github: () => "your GitHub account",
+  apple: () => "your Apple account",
   access: () => "your organization's single sign-on",
   email: (to) => `a one-time code sent to ${to}`,
 };
