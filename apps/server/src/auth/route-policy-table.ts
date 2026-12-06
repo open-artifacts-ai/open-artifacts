@@ -66,7 +66,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "ALL /upgrade.md": { public: "405" },
   "ALL /llms.txt": { public: "405" },
   "GET /auth/providers": {
-    public: "sign-in offering; config only, never D1",
+    public:
+      "sign-in offering; config only unless Microsoft/GitHub/Apple configured (reads D1 provider-generation settings)",
   },
   "GET /auth/login": { public: "sign-in start" },
   "GET /auth/callback": { public: "sign-in callback" },

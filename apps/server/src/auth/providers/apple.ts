@@ -31,6 +31,7 @@ const CLOCK_TOLERANCE_S = 60;
 const MAX_TOKEN_AGE = "1h";
 /** Short-lived ES256 client secret lifetime (5 minutes, well under Apple's 6-month cap). */
 const CLIENT_SECRET_TTL_S = 300;
+const FETCH_TIMEOUT_MS = 10_000;
 
 const redirectUri = (env: Env) => `${appOrigin(env)}${AUTH.callbackApple}`;
 
@@ -81,6 +82,7 @@ export const appleProvider: OidcProvider = {
       nonce: a.nonce,
       code_challenge: a.challenge,
       code_challenge_method: "S256",
+      ...(a.reauth ? { max_age: "0" } : {}),
     }).toString();
     return u.toString();
   },
@@ -111,6 +113,7 @@ export const appleProvider: OidcProvider = {
           code_verifier: a.verifier,
         }),
         redirect: "manual",
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
         await res.body?.cancel();
@@ -177,6 +180,11 @@ export const appleProvider: OidcProvider = {
       isTrue(claims.is_private_email) ||
       email.endsWith(`@${APPLE_RELAY_DOMAIN}`);
 
+    const authTime =
+      typeof claims.auth_time === "number" && Number.isFinite(claims.auth_time)
+        ? claims.auth_time * 1000
+        : null;
+
     return {
       provider: "apple",
       subject: sub.trim(),
@@ -184,6 +192,7 @@ export const appleProvider: OidcProvider = {
       emailVerified: true,
       name: null,
       tenant: null,
+      authTime,
       ...(privateEmail ? { privateEmail: true as const } : {}),
     };
   },

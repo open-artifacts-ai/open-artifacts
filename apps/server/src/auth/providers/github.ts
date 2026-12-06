@@ -17,6 +17,7 @@ export const GITHUB_USER_URL = "https://api.github.com/user";
 export const GITHUB_EMAILS_URL = "https://api.github.com/user/emails";
 
 const MAX_NAME = 200;
+const FETCH_TIMEOUT_MS = 10_000;
 
 const redirectUri = (env: Env) => `${appOrigin(env)}${AUTH.callbackGithub}`;
 
@@ -75,6 +76,7 @@ export const githubProvider: OidcProvider = {
           code_verifier: a.verifier,
         }),
         redirect: "manual",
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
         await res.body?.cancel();
@@ -101,8 +103,16 @@ export const githubProvider: OidcProvider = {
     try {
       const headers = apiHeaders(accessToken);
       const [userRes, emailsRes] = await Promise.all([
-        fetch(GITHUB_USER_URL, { headers, redirect: "manual" }),
-        fetch(GITHUB_EMAILS_URL, { headers, redirect: "manual" }),
+        fetch(GITHUB_USER_URL, {
+          headers,
+          redirect: "manual",
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        }),
+        fetch(GITHUB_EMAILS_URL, {
+          headers,
+          redirect: "manual",
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        }),
       ]);
       if (!userRes.ok) {
         await userRes.body?.cancel();

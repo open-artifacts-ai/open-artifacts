@@ -37,6 +37,7 @@ import {
   MICROSOFT_AUTHORIZE_URL,
   MICROSOFT_JWKS_URL,
   MICROSOFT_TOKEN_URL,
+  microsoftProvider,
 } from "../src/auth/providers/microsoft.js";
 import {
   readSession,
@@ -978,5 +979,391 @@ describe("Apple OIDC form_post provider (#3087)", () => {
       id: owner.userId,
     });
     expect(await readSession(e, tok)).toBeNull();
+  });
+});
+
+describe("security regressions (#3087 review)", () => {
+  it("returns 404 on disabled Microsoft, GitHub, and Apple callbacks", async () => {
+    const { e } = providersEnv();
+    const owner = await login(uniq("dis-own", "a.com"), "owner");
+    const actor = { kind: "user" as const, id: owner.userId };
+    await setProviderEnabled(e, "microsoft", false, actor);
+    await setProviderEnabled(e, "github", false, actor);
+    await setProviderEnabled(e, "apple", false, actor);
+
+    const ms = await get(e, `${AUTH.callbackMicrosoft}?state=x&code=y`);
+    expect(ms.status).toBe(404);
+    const gh = await get(e, `${AUTH.callbackGithub}?state=x&code=y`);
+    expect(gh.status).toBe(404);
+    const ap = await postForm(e, AUTH.callbackApple, { state: "x", code: "y" });
+    expect(ap.status).toBe(404);
+  });
+
+  it("refuses cross-provider state cookie mix-up", async () => {
+    const { e } = providersEnv();
+    const gh = fakeGithub({});
+
+    // Start a Microsoft flow to obtain a valid signed state + cookie.
+    const msStart = await get(e, `${AUTH.loginMicrosoft}?next=/a/mixup`);
+    expect(msStart.status).toBe(302);
+    const msUrl = new URL(loc(msStart));
+    const msState = msUrl.searchParams.get("state") as string;
+    const msCookie = cookieOf(msStart, /oa_oidc_/) ?? "";
+
+    // Replay the Microsoft state + cookie at GitHub's callback.
+    const ghCb = await get(
+      e,
+      `${AUTH.callbackGithub}?state=${encodeURIComponent(msState)}&code=any`,
+      msCookie,
+    );
+    expect(ghCb.status).toBe(302);
+    expect(loc(ghCb)).toContain(`${AUTH.loginGithub}?next=`);
+    expect(loc(ghCb)).toContain("&retry=1");
+    expect(cookieOf(ghCb, new RegExp(`${SESSION}=`))).toBeUndefined();
+    expect(gh.tokenCalls).toHaveLength(0);
+
+    // Replay the Microsoft state + cookie at Apple's callback.
+    const apCb = await postForm(
+      e,
+      AUTH.callbackApple,
+      { state: msState, code: "any" },
+      msCookie,
+    );
+    expect(apCb.status).toBe(302);
+    expect(loc(apCb)).toContain(`${AUTH.loginApple}?next=`);
+    expect(loc(apCb)).toContain("&retry=1");
+    expect(cookieOf(apCb, new RegExp(`${SESSION}=`))).toBeUndefined();
+  });
+
+  it("never mints fresh authAt from GitHub ?reauth=1 and routes GitHub step-up safely", async () => {
+    const { e } = providersEnv();
+    const email = uniq("gh-reauth", "a.com");
+    const uid = await seedUser(email, "member");
+    const ghId = 818181;
+    await env.DB.prepare(
+      "insert into identities (provider, subject, user_id, tenant, created_at) values ('github', ?, ?, '', ?)",
+    )
+      .bind(String(ghId), uid, Date.now())
+      .run();
+
+    fakeGithub({
+      user: { id: ghId, login: "reauthuser", name: "Reauth User" },
+      emails: [{ email, primary: true, verified: true }],
+    });
+
+    const start = await get(
+      e,
+      `${AUTH.loginGithub}?reauth=1&next=/settings/security`,
+    );
+    expect(start.status).toBe(302);
+    const u = new URL(loc(start));
+    const stateCookie = cookieOf(start, /oa_oidc_/) ?? "";
+
+    const cb = await get(
+      e,
+      `${AUTH.callbackGithub}?state=${encodeURIComponent(u.searchParams.get("state") as string)}&code=gh-reauth-code`,
+      stateCookie,
+    );
+    expect(cb.status).toBe(302);
+    expect(loc(cb)).toBe("/settings/security");
+    const sessTok = cookieOf(cb, new RegExp(`${SESSION}=`))?.split("=")[1];
+    const sess = await readSession(e, sessTok);
+    expect(sess).toMatchObject({ uid, p: "github" });
+    expect(sess?.a).toBeUndefined();
+
+    // requireFreshReauth on this GitHub session returns 401 reauth_required with /sign-in when email codes are on.
+    const delWithCodes = await app.fetch(
+      new Request(`${APP}/api/v1/me/sign-in-methods/github`, {
+        method: "DELETE",
+        headers: {
+          "x-oa-request": "1",
+          cookie: `${SESSION}=${sessTok}`,
+        },
+      }),
+      e,
+      ctx,
+    );
+    expect(delWithCodes.status).toBe(401);
+    const bodyWithCodes = (await delWithCodes.json()) as {
+      error: { code: string; details?: { reauthUrl?: string | null } };
+    };
+    expect(bodyWithCodes.error.code).toBe("reauth_required");
+    expect(bodyWithCodes.error.details?.reauthUrl).toContain(SIGN_IN_PAGE);
+    expect(bodyWithCodes.error.details?.reauthUrl).not.toContain(
+      AUTH.loginGithub,
+    );
+
+    // Without email codes available, reauthUrl is null (never silently loops to GitHub).
+    const { e: noCodesEnv } = providersEnv({
+      AUTH_PROVIDERS: "google,github",
+    });
+    const delNoCodes = await app.fetch(
+      new Request(`${APP}/api/v1/me/sign-in-methods/github`, {
+        method: "DELETE",
+        headers: {
+          "x-oa-request": "1",
+          cookie: `${SESSION}=${sessTok}`,
+        },
+      }),
+      noCodesEnv,
+      ctx,
+    );
+    expect(delNoCodes.status).toBe(401);
+    const bodyNoCodes = (await delNoCodes.json()) as {
+      error: { code: string; details?: { reauthUrl?: string | null } };
+    };
+    expect(bodyNoCodes.error.code).toBe("reauth_required");
+    expect(bodyNoCodes.error.details?.reauthUrl).toBeNull();
+  });
+
+  it("requires fresh numeric auth_time on Apple and Microsoft ?reauth=1 before stamping authAt", async () => {
+    const { e } = providersEnv();
+    const email = uniq("reauth-time", "a.com");
+    const uid = await seedUser(email, "member");
+    const appleSub = `001234.reauth.${crypto.randomUUID()}`;
+    const msOid = `ms-reauth-${crypto.randomUUID()}`;
+    await env.DB.prepare(
+      "insert into identities (provider, subject, user_id, tenant, created_at) values ('apple', ?, ?, '', ?), ('microsoft', ?, ?, '', ?)",
+    )
+      .bind(appleSub, uid, Date.now(), `${MS_TID}:${msOid}`, uid, Date.now())
+      .run();
+
+    // Apple: missing auth_time -> no authAt; stale auth_time -> no authAt; fresh auth_time -> stamps authAt.
+    const ap = await fakeApple();
+    const runAppleReauth = async (authTimeClaim: unknown) => {
+      const start = await get(e, `${AUTH.loginApple}?reauth=1&next=/a/ap`);
+      expect(start.status).toBe(302);
+      const u = new URL(loc(start));
+      expect(u.searchParams.get("max_age")).toBe("0");
+      const code = ap.issueCode(
+        {
+          nonce: u.searchParams.get("nonce"),
+          sub: appleSub,
+          email,
+          email_verified: "true",
+          ...(authTimeClaim !== undefined ? { auth_time: authTimeClaim } : {}),
+        },
+        u.searchParams.get("code_challenge") as string,
+      );
+      const cb = await postForm(
+        e,
+        AUTH.callbackApple,
+        { state: u.searchParams.get("state") as string, code },
+        cookieOf(start, /oa_oidc_/) ?? "",
+      );
+      expect(cb.status).toBe(302);
+      return readSession(
+        e,
+        cookieOf(cb, new RegExp(`${SESSION}=`))?.split("=")[1],
+      );
+    };
+
+    const apMissing = await runAppleReauth(undefined);
+    expect(apMissing?.a).toBeUndefined();
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const apStale = await runAppleReauth(nowSec - 1200);
+    expect(apStale?.a).toBeUndefined();
+
+    const apFresh = await runAppleReauth(nowSec);
+    expect(typeof apFresh?.a).toBe("number");
+
+    vi.restoreAllMocks();
+
+    // Microsoft: prompt=login + max_age=0; stale auth_time -> no authAt; fresh auth_time -> stamps authAt.
+    const ms = await fakeMicrosoft();
+    const runMsReauth = async (authTimeClaim: unknown) => {
+      const start = await get(e, `${AUTH.loginMicrosoft}?reauth=1&next=/a/ms`);
+      expect(start.status).toBe(302);
+      const u = new URL(loc(start));
+      expect(u.searchParams.get("prompt")).toBe("login");
+      expect(u.searchParams.get("max_age")).toBe("0");
+      const code = ms.issueCode(
+        {
+          nonce: u.searchParams.get("nonce"),
+          tid: MS_TID,
+          oid: msOid,
+          email,
+          xms_edov: 1,
+          ...(authTimeClaim !== undefined ? { auth_time: authTimeClaim } : {}),
+        },
+        u.searchParams.get("code_challenge") as string,
+      );
+      const cb = await get(
+        e,
+        `${AUTH.callbackMicrosoft}?state=${encodeURIComponent(u.searchParams.get("state") as string)}&code=${encodeURIComponent(code)}`,
+        cookieOf(start, /oa_oidc_/) ?? "",
+      );
+      expect(cb.status).toBe(302);
+      return readSession(
+        e,
+        cookieOf(cb, new RegExp(`${SESSION}=`))?.split("=")[1],
+      );
+    };
+
+    const msStale = await runMsReauth(nowSec - 1200);
+    expect(msStale?.a).toBeUndefined();
+
+    const msFresh = await runMsReauth(nowSec);
+    expect(typeof msFresh?.a).toBe("number");
+  });
+
+  it("rejects bad Origin, wrong Content-Type, and oversized body on POST /auth/callback/apple", async () => {
+    const { e } = providersEnv();
+
+    // Bad Origin -> 403
+    const badOrigin = await app.fetch(
+      new Request(`${APP}${AUTH.callbackApple}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "https://evil.example",
+        },
+        body: "state=x&code=y",
+      }),
+      e,
+      ctx,
+    );
+    expect(badOrigin.status).toBe(403);
+
+    // Origin: null -> 403
+    const nullOrigin = await app.fetch(
+      new Request(`${APP}${AUTH.callbackApple}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "null",
+        },
+        body: "state=x&code=y",
+      }),
+      e,
+      ctx,
+    );
+    expect(nullOrigin.status).toBe(403);
+
+    // Wrong Content-Type -> 400
+    const badCt = await app.fetch(
+      new Request(`${APP}${AUTH.callbackApple}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: APPLE_ISSUER,
+        },
+        body: JSON.stringify({ state: "x", code: "y" }),
+      }),
+      e,
+      ctx,
+    );
+    expect(badCt.status).toBe(400);
+
+    // Oversized body (> 32KB) -> 413
+    const oversized = await app.fetch(
+      new Request(`${APP}${AUTH.callbackApple}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: APPLE_ISSUER,
+        },
+        body: `state=${"a".repeat(33_000)}&code=y`,
+      }),
+      e,
+      ctx,
+    );
+    expect(oversized.status).toBe(413);
+  });
+
+  it("keeps emailVerified false when Microsoft falls back to preferred_username even with xms_edov: 1", async () => {
+    const { e } = providersEnv();
+    const ms = await fakeMicrosoft();
+    const verifier = "v".repeat(43);
+    const challenge = b64urlEncode(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(verifier),
+        ),
+      ),
+    );
+    const nonce = "ms-nonce-fallback";
+    const code = ms.issueCode(
+      {
+        nonce,
+        tid: MS_TID,
+        oid: "oid-fallback-1",
+        email: undefined,
+        preferred_username: "fallback@a.com",
+        xms_edov: 1,
+        email_verified: true,
+      },
+      challenge,
+    );
+
+    const id = await microsoftProvider.redeem(e, { code, verifier, nonce });
+    expect(id.email).toBe("fallback@a.com");
+    expect(id.emailVerified).toBe(false);
+  });
+
+  it("allows DELETE /api/v1/me/sign-in-methods/google when an env-default Microsoft link remains", async () => {
+    // Email codes OFF, only google + env-default microsoft (no settings row).
+    const { e } = providersEnv({
+      AUTH_PROVIDERS: "google,microsoft",
+    });
+    const email = uniq("env-del", "a.com");
+    const uid = await seedUser(email, "member");
+    await env.DB.prepare(
+      "insert into identities (provider, subject, user_id, tenant, created_at) values ('google', ?, ?, '', ?), ('microsoft', ?, ?, '', ?)",
+    )
+      .bind(
+        `g-sub-${crypto.randomUUID()}`,
+        uid,
+        Date.now(),
+        `${MS_TID}:ms-env-del`,
+        uid,
+        Date.now(),
+      )
+      .run();
+
+    const now = Date.now();
+    const tok = await signSession(e, uid, now, {
+      provider: "google",
+      epoch: 0,
+      authAt: now,
+    });
+    const res = await app.fetch(
+      new Request(`${APP}/api/v1/me/sign-in-methods/google`, {
+        method: "DELETE",
+        headers: {
+          "x-oa-request": "1",
+          cookie: `${SESSION}=${tok}`,
+        },
+      }),
+      e,
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ signedOut: true });
+  });
+
+  it("reflects per-instance enabled Microsoft in GET /auth/login and GET /api/v1/me on an Access-default install", async () => {
+    const { e } = providersEnv({
+      AUTH_PROVIDERS: "access",
+    });
+    const owner = await login(uniq("acc-live", "a.com"), "owner");
+    await setProviderEnabled(e, "microsoft", true, {
+      kind: "user",
+      id: owner.userId,
+    });
+
+    const loginRes = await get(e, `${AUTH.login}?next=/a/live`);
+    expect(loginRes.status).toBe(302);
+    expect(loc(loginRes)).toBe(`${SIGN_IN_PAGE}?next=%2Fa%2Flive`);
+
+    const meRes = await get(e, R.me, owner.cookie);
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as {
+      instance: { signIn: { mode: string; providers: string[] } };
+    };
+    expect(me.instance.signIn.mode).toBe("direct");
+    expect(me.instance.signIn.providers).toContain("microsoft");
   });
 });

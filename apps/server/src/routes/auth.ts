@@ -28,11 +28,12 @@ import {
   providerGeneration,
 } from "../auth/provider-sessions.js";
 import { accessProvider } from "../auth/providers/access.js";
-import { appleProvider } from "../auth/providers/apple.js";
+import { APPLE_ISSUER, appleProvider } from "../auth/providers/apple.js";
 import { githubProvider } from "../auth/providers/github.js";
 import { googleProvider } from "../auth/providers/google.js";
 import { microsoftProvider } from "../auth/providers/microsoft.js";
 import type { OidcProvider } from "../auth/providers/types.js";
+import { isFreshAuthTime } from "../auth/reauth.js";
 import {
   clearSessionCookie,
   readSession,
@@ -40,8 +41,9 @@ import {
   sessionCookieName,
   signSession,
 } from "../auth/session.js";
-import { signInMode } from "../auth/sign-in.js";
+import { authProvidersLive, signInMode } from "../auth/sign-in.js";
 import { SignInRefused } from "../directory/signin.js";
+import { readCapped } from "../http/body.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
 import { FAVICON_TAGS } from "../http/head.js";
 import type { AppEnv } from "../http/middleware.js";
@@ -54,6 +56,7 @@ import {
   upsertOnLogin,
   upsertWithRole,
 } from "../services/users.js";
+import { utf8Decoder } from "../util/text.js";
 import { linkSetCookie } from "./codes.js";
 import type { AppType } from "./index.js";
 
@@ -125,9 +128,10 @@ const catchStage = (e: unknown) =>
 export function mountAuth(app: AppType): void {
   app.get(AUTH.login, async (c) => {
     const cfg = authConfig(c.env);
+    const live = await authProvidersLive(c.env);
     // Direct sign-in: the SPA chooser; its Access button comes back with via=access.
     if (
-      signInMode(cfg) === "direct" &&
+      live.mode === "direct" &&
       !(cfg.providers.has("access") && c.req.query("via") === "access")
     )
       return redirect(
@@ -511,7 +515,9 @@ function mountLinkOnlyProvider(
       {
         retry: c.req.query("retry") === "1",
         cookieHeader: c.req.header("cookie"),
-        reauth: c.req.query("reauth") === "1",
+        // GitHub OAuth Apps do not support prompt=login / max_age=0 and
+        // redirect back silently; never mark a GitHub flow as step-up reauth.
+        reauth: id !== "github" && c.req.query("reauth") === "1",
       },
     );
     return redirect(location, [...evict, stateCookie]);
@@ -521,10 +527,19 @@ function mountLinkOnlyProvider(
     const cfg = authConfig(c.env);
     const gen = cfg[id] ? await providerGeneration(c.env, id) : null;
     if (!gen) throw new ApiError("not_found", "Not found");
-    const params =
-      provider.responseMode === "form_post"
-        ? new URLSearchParams(await c.req.raw.text())
-        : new URL(c.req.raw.url).searchParams;
+    let params: URLSearchParams;
+    if (provider.responseMode === "form_post") {
+      const origin = c.req.header("origin");
+      if (origin !== undefined && origin !== APPLE_ISSUER)
+        throw new ApiError("forbidden", "Invalid origin");
+      const ct = (c.req.header("content-type") ?? "").toLowerCase();
+      if (!ct.startsWith("application/x-www-form-urlencoded"))
+        throw new ApiError("bad_request", "Invalid content type");
+      const raw = await readCapped(c, 32_768);
+      params = new URLSearchParams(utf8Decoder.decode(raw));
+    } else {
+      params = new URL(c.req.raw.url).searchParams;
+    }
     const picked = await pickStateCookie(
       c.env,
       c.req.raw,
@@ -574,12 +589,18 @@ function mountLinkOnlyProvider(
         return toSignIn("failed", verified.next, clear, id);
       }
       const now = Date.now();
+      // Only stamp fresh authAt on a requested step-up when the provider
+      // actually vouches for a fresh authentication via auth_time (never GitHub).
+      const freshStepUp =
+        verified.reauth &&
+        id !== "github" &&
+        isFreshAuthTime(verified.authTime, now);
       const sess = sessionCookie(
         await signSession(c.env, r.user.id, now, {
           provider: id,
           linkGeneration: gen,
           epoch: row.sessionEpoch,
-          ...(verified.reauth ? { authAt: now } : {}),
+          ...(freshStepUp ? { authAt: now } : {}),
         }),
         c.env,
       );

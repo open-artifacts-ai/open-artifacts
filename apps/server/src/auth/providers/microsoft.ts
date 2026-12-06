@@ -23,6 +23,7 @@ export const MICROSOFT_JWKS_URL =
 const CLOCK_TOLERANCE_S = 60;
 const MAX_TOKEN_AGE = "1h";
 const MAX_NAME = 200;
+const FETCH_TIMEOUT_MS = 10_000;
 const GUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -81,6 +82,7 @@ export const microsoftProvider: OidcProvider = {
           code_verifier: a.verifier,
         }),
         redirect: "manual",
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
         await res.body?.cancel();
@@ -143,17 +145,20 @@ export const microsoftProvider: OidcProvider = {
     )
       return fail("nonce");
 
-    const rawEmail =
-      typeof claims.email === "string"
-        ? claims.email
-        : typeof claims.preferred_username === "string" &&
-            claims.preferred_username.includes("@")
-          ? claims.preferred_username
-          : "";
-    const email = rawEmail ? normalizeEmail(rawEmail) : null;
+    const emailClaim =
+      typeof claims.email === "string" ? normalizeEmail(claims.email) : null;
+    const fallbackEmail =
+      !emailClaim &&
+      typeof claims.preferred_username === "string" &&
+      claims.preferred_username.includes("@")
+        ? normalizeEmail(claims.preferred_username)
+        : null;
+    const email = emailClaim ?? fallbackEmail;
     // Microsoft Entra ID emails are unverified unless Microsoft vouches for
-    // them (xms_edov: 1/true or email_verified: true). Even when verified,
-    // admitLinkOnly requires an emailed code for every first-time link.
+    // them (xms_edov: 1/true or email_verified: true), and ONLY when the
+    // address came from `claims.email` itself (never `preferred_username`).
+    // Even when verified, admitLinkOnly requires an emailed code for every
+    // first-time link.
     const explicitUnverified =
       claims.email_verified === false ||
       claims.xms_edov === 0 ||
@@ -163,8 +168,13 @@ export const microsoftProvider: OidcProvider = {
       claims.xms_edov === true ||
       claims.email_verified === true;
     const emailVerified = Boolean(
-      email && !explicitUnverified && verifiedClaim,
+      emailClaim && !explicitUnverified && verifiedClaim,
     );
+
+    const authTime =
+      typeof claims.auth_time === "number" && Number.isFinite(claims.auth_time)
+        ? claims.auth_time * 1000
+        : null;
 
     const name =
       typeof claims.name === "string" && claims.name.trim()
@@ -178,6 +188,7 @@ export const microsoftProvider: OidcProvider = {
       emailVerified,
       name,
       tenant: null,
+      authTime,
     };
   },
 };

@@ -765,13 +765,16 @@ function linkUsable(
   );
 }
 
-/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: usable providers, JSON). */
+/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: always-on usable providers, ?9: configured link-only providers, ?10: env-default link-only providers, JSON). */
 const USABLE_OTHER_LINK = `exists (select 1 from identities i2
   where i2.user_id = ?1 and i2.provider <> ?2
     and (i2.provider in (select value from json_each(?3))
       or (i2.provider in (select value from json_each(?9))
-        and coalesce((select value from settings
-          where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
+        and (coalesce((select value from settings
+            where key = 'auth.provider-generation.' || i2.provider), '') <> ''
+          or (i2.provider in (select value from json_each(?10))
+            and not exists (select 1 from settings
+              where key = 'auth.provider-generation.' || i2.provider))))))`;
 
 /** Email-code eligibility of `user` now (codeEligibility), or as if their links were gone. */
 async function emailUsable(
@@ -968,6 +971,11 @@ export async function removeSignInMethod(
   const configuredLinkOnly = JSON.stringify(
     LINK_ONLY_SIGN_IN.filter((p) => p !== provider && cfg[p] !== null),
   );
+  const envDefaultLinkOnly = JSON.stringify(
+    LINK_ONLY_SIGN_IN.filter(
+      (p) => p !== provider && cfg[p] !== null && cfg.providers.has(p),
+    ),
+  );
   const sessionGen =
     isLinkOnlyProvider(session.method ?? "") && session.generation
       ? session.generation
@@ -997,6 +1005,7 @@ export async function removeSignInMethod(
       sessionGen,
       session.method,
       configuredLinkOnly,
+      envDefaultLinkOnly,
     ),
     // There is no per-provider session epoch; bumping users.session_epoch ends
     // all of the user's browser sessions (including the caller's own).

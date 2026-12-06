@@ -113,8 +113,11 @@ export async function authProvidersLive(env: Env): Promise<AuthProviders> {
 }
 
 /** Me.instance.signIn; with `owner`, also why configured sign-in is off (problems). */
-export function instanceSignIn(env: Env, owner = false): InstanceSignIn {
-  const p = authProviders(env);
+export async function instanceSignIn(
+  env: Env,
+  owner = false,
+): Promise<InstanceSignIn> {
+  const p = await authProvidersLive(env);
   const out: InstanceSignIn = {
     mode: p.mode,
     providers: p.providers.map((x) => x.id),
