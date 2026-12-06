@@ -45,6 +45,19 @@ describe("isDangerousUrl", () => {
     expect(isDangerousUrl("mailto:user@example.com")).toBe(false);
     expect(isDangerousUrl("/relative/path")).toBe(false);
     expect(isDangerousUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(false);
+    expect(isDangerousUrl("data:image/jpeg;base64,AAAA")).toBe(false);
+    expect(isDangerousUrl("data:image/webp,AAAA")).toBe(false);
+    expect(isDangerousUrl("data:image/avif;base64,AAAA")).toBe(false);
+  });
+
+  it("catches leading-zero numeric entities and enforces strict data: allowlist", () => {
+    expect(isDangerousUrl("&#0000000106;avascript:alert(1)")).toBe(true);
+    expect(isDangerousUrl("&#x00000006a;avascript:alert(1)")).toBe(true);
+    expect(isDangerousUrl("data:application/xml,<x/>")).toBe(true);
+    expect(isDangerousUrl("data:text/xml,<x/>")).toBe(true);
+    expect(isDangerousUrl("data:text/plain,hello")).toBe(true);
+    expect(isDangerousUrl("data:image/svg+xml;base64,PHN2Zz4=")).toBe(true);
+    expect(isDangerousUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(false);
   });
 });
 
@@ -93,6 +106,41 @@ describe("sanitizeCss", () => {
       "body { color: red; } </StYlE><script>alert(1)</script>",
     );
     expect(breakout.toLowerCase()).not.toContain("</style");
+  });
+
+  it("defeats double-escaped backslashes, reassembled @import, and image-set() javascript URLs", () => {
+    // Double-escaped backslash in @import
+    const dblImport = sanitizeCss(
+      '@\\5c 69 mport "https://evil.example/a.css";',
+    );
+    expect(dblImport.toLowerCase()).not.toContain("@import");
+    expect(dblImport).not.toContain("evil.example");
+
+    // Double-escaped backslash in url()
+    const dblUrl = sanitizeCss("background: url(\\5c 6a avascript:alert(1));");
+    expect(dblUrl.toLowerCase()).not.toContain("javascript:");
+    expect(dblUrl).toContain("url()");
+
+    // Token reassembly via expression() removal
+    const reassembled = sanitizeCss(
+      '@expression()import "https://evil.example/a.css"; body { color: green; }',
+    );
+    expect(reassembled.toLowerCase()).not.toContain("@import");
+    expect(reassembled).not.toContain("evil.example");
+    expect(reassembled).toContain("color: green");
+
+    // image-set() and -webkit-image-set() with dangerous URLs
+    const imgSet = sanitizeCss(
+      'background-image: image-set("javascript:alert(1)" 1x);',
+    );
+    expect(imgSet.toLowerCase()).not.toContain("javascript:");
+    expect(imgSet).toContain("image-set()");
+
+    const webkitImgSet = sanitizeCss(
+      "background-image: -webkit-image-set('javascript:alert(1)' 1x);",
+    );
+    expect(webkitImgSet.toLowerCase()).not.toContain("javascript:");
+    expect(webkitImgSet).toContain("-webkit-image-set()");
   });
 });
 
@@ -150,6 +198,23 @@ describe("sanitizeDocument (DOM)", () => {
     expect(doc.querySelectorAll('link[rel="modulepreload"]').length).toBe(0);
     expect(doc.querySelectorAll('link[as="script"]').length).toBe(0);
     expect(doc.querySelector("h1")?.textContent).toBe("Hello");
+  });
+
+  it("strips <template> elements and their nested scripts/handlers", () => {
+    const doc = parseDom(`<!DOCTYPE html>
+      <html><body>
+        <template><script>alert(1)</script><img src="x" onerror="alert(1)"></template>
+        <p>Safe</p>
+      </body></html>`);
+    sanitizeDocument(doc);
+    expect(doc.querySelectorAll("template").length).toBe(0);
+    expect(doc.documentElement.outerHTML.toLowerCase()).not.toContain(
+      "<template",
+    );
+    expect(doc.documentElement.outerHTML.toLowerCase()).not.toContain(
+      "alert(1)",
+    );
+    expect(doc.querySelector("p")?.textContent).toBe("Safe");
   });
 
   it("strips all on* event handlers and dangerous URL attributes while keeping safe content", () => {
@@ -225,6 +290,36 @@ describe("sanitizeHtmlString (state-machine tokenizer)", () => {
     expect(lower).not.toContain("<![cdata[");
     expect(clean).toContain('href="https://safe.example"');
     expect(clean).toContain('src="https://safe.example/a.png"');
+  });
+
+  it("defeats <style/> self-closing bypass, <template>, leading-zero entities, and non-image data: URLs", () => {
+    const dirty = `<!DOCTYPE html>
+      <html>
+        <head>
+          <style/>@import "https://evil.example/a.css"; background: url(javascript:alert(1));</style>
+        </head>
+        <body>
+          <template><script>alert(1)</script><img src="x" onerror="alert(1)"></template>
+          <a href="&#0000000106;avascript:alert(1)">Bad1</a>
+          <a href="&#x00000006a;avascript:alert(1)">Bad2</a>
+          <a href="data:application/xml,<x/>">Bad3</a>
+          <a href="data:text/xml,<x/>">Bad4</a>
+          <img src="data:image/png;base64,iVBORw0KGgo=" alt="ok">
+        </body>
+      </html>`;
+
+    const clean = sanitizeHtmlString(dirty);
+    const lower = clean.toLowerCase();
+    expect(lower).not.toContain("@import");
+    expect(lower).not.toContain("evil.example");
+    expect(lower).not.toContain("javascript:");
+    expect(lower).not.toContain("<template");
+    expect(lower).not.toContain("<script");
+    expect(lower).not.toContain("onerror");
+    expect(lower).not.toContain("alert(1)");
+    expect(lower).not.toContain("application/xml");
+    expect(lower).not.toContain("text/xml");
+    expect(clean).toContain('src="data:image/png;base64,iVBORw0KGgo="');
   });
 });
 

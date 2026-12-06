@@ -3,6 +3,7 @@ import {
   MAX_TOTAL_INLINED_BYTES,
 } from "./constants.ts";
 import { sanitizeCss, sanitizeDocument } from "./dom-sanitizer.ts";
+import { readResponseBytesCapped } from "./file-capture.ts";
 
 export interface CaptureOptions {
   /** Base URL used to resolve relative links/images. Defaults to `doc.URL`. */
@@ -32,6 +33,18 @@ function bytesToBase64(bytes: Uint8Array): string {
 function resolveUrl(href: string, baseUrl: string): string | null {
   try {
     return new URL(href, baseUrl).toString();
+  } catch {
+    return null;
+  }
+}
+
+function resolveHttpUrl(href: string, baseUrl: string): string | null {
+  try {
+    const parsed = new URL(href, baseUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.toString();
   } catch {
     return null;
   }
@@ -82,7 +95,7 @@ export async function captureDomDocument(
     for (const link of links) {
       const rawHref = link.getAttribute("href");
       if (!rawHref) continue;
-      const absUrl = resolveUrl(rawHref, sourceUrl);
+      const absUrl = resolveHttpUrl(rawHref, sourceUrl);
       if (!absUrl) continue;
 
       let cssText: string | null = null;
@@ -104,14 +117,20 @@ export async function captureDomDocument(
         }
       }
 
-      if (cssText === null && fetchFn) {
+      const remainingCssBudget = MAX_TOTAL_INLINED_BYTES - totalInlined;
+      if (cssText === null && fetchFn && remainingCssBudget > 0) {
         try {
           const res = await fetchFn(absUrl);
           if (res.ok) {
-            cssText = await res.text();
+            const cssBytes = await readResponseBytesCapped(
+              res,
+              remainingCssBudget,
+              "Stylesheet",
+            );
+            cssText = new TextDecoder().decode(cssBytes);
           }
         } catch {
-          // Leave stylesheet link resolved to absolute URL if unreachable
+          // Leave stylesheet link resolved to absolute URL if unreachable or oversized
         }
       }
 
@@ -133,11 +152,15 @@ export async function captureDomDocument(
     for (const img of imgs) {
       const rawSrc = img.getAttribute("src");
       if (!rawSrc || rawSrc.startsWith("data:")) continue;
-      const absUrl = resolveUrl(rawSrc, sourceUrl);
+      const absUrl = resolveHttpUrl(rawSrc, sourceUrl);
       if (!absUrl) continue;
 
       let inlined = false;
-      if (fetchFn && totalInlined < MAX_TOTAL_INLINED_BYTES) {
+      const remainingImgBudget = Math.min(
+        MAX_INLINED_IMAGE_BYTES,
+        MAX_TOTAL_INLINED_BYTES - totalInlined,
+      );
+      if (fetchFn && remainingImgBudget > 0) {
         try {
           const res = await fetchFn(absUrl);
           if (res.ok) {
@@ -149,12 +172,12 @@ export async function captureDomDocument(
               .toLowerCase();
             // Never inline SVG as data URI (SVG can embed scripts)
             if (ct.startsWith("image/") && ct !== "image/svg+xml") {
-              const buf = new Uint8Array(await res.arrayBuffer());
-              if (
-                buf.byteLength > 0 &&
-                buf.byteLength <= MAX_INLINED_IMAGE_BYTES &&
-                totalInlined + buf.byteLength <= MAX_TOTAL_INLINED_BYTES
-              ) {
+              const buf = await readResponseBytesCapped(
+                res,
+                remainingImgBudget,
+                "Image",
+              );
+              if (buf.byteLength > 0) {
                 totalInlined += buf.byteLength;
                 img.setAttribute(
                   "src",

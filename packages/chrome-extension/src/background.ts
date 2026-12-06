@@ -89,6 +89,99 @@ async function captureLiveTabViaScripting(
 }
 
 /**
+ * Fetches a raw-file tab's bytes from inside the active tab via
+ * `chrome.scripting.executeScript` (activeTab grant, same-origin) so sites
+ * without CORS headers still succeed. Returns `null` if script injection is
+ * unavailable (e.g., Chrome's built-in PDF viewer).
+ */
+async function fetchRawTabViaScripting(
+  tabId: number,
+  tabUrl: string,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; contentType: string | null } | null> {
+  if (typeof chrome === "undefined" || !chrome.scripting?.executeScript) {
+    return null;
+  }
+  try {
+    const results = await chrome.scripting.executeScript<
+      Promise<{ base64: string; contentType: string | null } | null>,
+      [string, number]
+    >({
+      target: { tabId },
+      args: [tabUrl, maxBytes],
+      func: async (url: string, cap: number) => {
+        const res = await fetch(url, { credentials: "include" });
+        if (!res.ok) return null;
+        const cl = res.headers.get("content-length");
+        if (cl) {
+          const parsed = Number.parseInt(cl, 10);
+          if (Number.isFinite(parsed) && parsed > cap) {
+            throw new Error(
+              `File exceeds the ${Math.round(cap / (1024 * 1024))} MB limit.`,
+            );
+          }
+        }
+        const reader = res.body?.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        if (reader) {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > cap) {
+              await reader.cancel().catch(() => {});
+              throw new Error(
+                `File exceeds the ${Math.round(cap / (1024 * 1024))} MB limit.`,
+              );
+            }
+            chunks.push(value);
+          }
+        } else {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          if (buf.byteLength > cap) {
+            throw new Error(
+              `File exceeds the ${Math.round(cap / (1024 * 1024))} MB limit.`,
+            );
+          }
+          chunks.push(buf);
+          total = buf.byteLength;
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        let binary = "";
+        const chunkSize = 0x8000;
+        for (let i = 0; i < merged.length; i += chunkSize) {
+          binary += String.fromCharCode(...merged.subarray(i, i + chunkSize));
+        }
+        return {
+          base64: btoa(binary),
+          contentType: res.headers.get("content-type"),
+        };
+      },
+    });
+    const payload = await results[0]?.result;
+    if (!payload) return null;
+    const bin = atob(payload.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return { bytes, contentType: payload.contentType };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("MB limit")) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+/**
  * Captures the active tab:
  * - For web pages, runs `captureDomDocument` inside the live tab via `chrome.scripting.executeScript`
  *   so the live rendered DOM is captured and DOM-sanitized without CORS issues.
@@ -158,23 +251,46 @@ async function captureTab(
       message: commitMessage,
     });
   } else {
-    // Direct raw-file tab (PDF/image/MD/CSV) or fallback when scripting is unavailable
-    const res = await fetch(tabUrl, { credentials: "include" });
-    if (!res.ok) {
-      throw new Error(`Could not fetch tab content (HTTP ${res.status}).`);
+    // Direct raw-file tab (PDF/image/MD/CSV) or fallback when scripting is unavailable.
+    // Try activeTab-compatible same-origin fetch inside the tab first; fall back to
+    // service-worker fetch (e.g. for Chrome's built-in PDF viewer).
+    let rawBytes: Uint8Array;
+    let contentTypeHeader: string | null =
+      scriptedCapture?.kind === "raw" ? scriptedCapture.contentType : null;
+
+    const scriptedRaw =
+      typeof tab.id === "number"
+        ? await fetchRawTabViaScripting(tab.id, tabUrl, MAX_FILE_BYTES)
+        : null;
+
+    if (scriptedRaw) {
+      rawBytes = scriptedRaw.bytes;
+      contentTypeHeader = scriptedRaw.contentType ?? contentTypeHeader;
+    } else {
+      let res: Response;
+      try {
+        res = await fetch(tabUrl, { credentials: "include" });
+      } catch {
+        throw new Error(
+          "Could not read this raw file tab (blocked by site permissions or CORS). Download the file and use 'Publish local folder…' instead.",
+        );
+      }
+      if (!res.ok) {
+        throw new Error(`Could not fetch tab content (HTTP ${res.status}).`);
+      }
+      contentTypeHeader = res.headers.get("content-type") ?? contentTypeHeader;
+      rawBytes = await readResponseBytesCapped(
+        res,
+        MAX_FILE_BYTES,
+        "Captured page",
+      );
     }
-    const contentTypeHeader =
-      res.headers.get("content-type") ??
-      (scriptedCapture?.kind === "raw" ? scriptedCapture.contentType : null);
+
     const detectedRaw = detectRawFileType(tabUrl, contentTypeHeader);
 
     if (detectedRaw) {
       const filename = deriveFilename(tabUrl, detectedRaw.extension);
-      const bytes = await readResponseBytesCapped(
-        res,
-        MAX_FILE_BYTES,
-        filename,
-      );
+      assertFileSizeWithinLimit(rawBytes.byteLength, filename);
       result = await client.publishFiles({
         title: pageTitle,
         format: detectedRaw.format,
@@ -182,7 +298,7 @@ async function captureTab(
         files: [
           {
             path: filename,
-            bytes,
+            bytes: rawBytes,
             contentType: detectedRaw.contentType,
           },
         ],
@@ -191,11 +307,6 @@ async function captureTab(
         message: commitMessage,
       });
     } else {
-      const rawBytes = await readResponseBytesCapped(
-        res,
-        MAX_FILE_BYTES,
-        "Captured page",
-      );
       const rawHtml = new TextDecoder().decode(rawBytes);
       const sanitizedHtml = sanitizeHtmlDocument(rawHtml);
       const bytes = new TextEncoder().encode(sanitizedHtml);

@@ -15,6 +15,21 @@ const FORBIDDEN_TAGS = new Set([
   "animatemotion",
   "foreignobject",
   "use",
+  "template",
+]);
+
+/**
+ * HTML5 rawtext / RCDATA tags that ignore trailing `/` on start tags
+ * (e.g. `<style/>` is NOT self-closing — everything until `</style>` is rawtext).
+ */
+const RAWTEXT_TAGS = new Set([
+  "style",
+  "title",
+  "textarea",
+  "xmp",
+  "noscript",
+  "script",
+  "iframe",
 ]);
 
 const VOID_TAGS = new Set([
@@ -65,13 +80,15 @@ function safeFromCodePoint(cp: number): string {
 function decodeBasicEntities(value: string): string {
   return value
     .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
-      // Limit hex length to avoid overflow before parseInt
-      if (hex.length > 8) return "\uFFFD";
-      return safeFromCodePoint(Number.parseInt(hex, 16));
+      // Strip leading zeros before length check so `&#x00000006a;` is decoded
+      const trimmed = hex.replace(/^0+/, "") || "0";
+      if (trimmed.length > 8) return "\uFFFD";
+      return safeFromCodePoint(Number.parseInt(trimmed, 16));
     })
     .replace(/&#(\d+);?/g, (_, dec: string) => {
-      if (dec.length > 9) return "\uFFFD";
-      return safeFromCodePoint(Number.parseInt(dec, 10));
+      const trimmed = dec.replace(/^0+/, "") || "0";
+      if (trimmed.length > 9) return "\uFFFD";
+      return safeFromCodePoint(Number.parseInt(trimmed, 10));
     })
     .replace(/&colon;/gi, ":")
     .replace(/&tab;/gi, "\t")
@@ -83,10 +100,12 @@ function decodeBasicEntities(value: string): string {
     .replace(/&amp;/gi, "&");
 }
 
+const SAFE_DATA_IMAGE_RE = /^image\/(png|jpeg|jpg|gif|webp|avif)(;base64)?,/;
+
 /**
  * Returns true if the URL uses a dangerous executable scheme:
- * `javascript:`, `vbscript:`, `data:text/html`, `data:application/xhtml+xml`,
- * `data:image/svg+xml`, `data:text/javascript`, or `data:application/javascript`.
+ * `javascript:`, `vbscript:`, or any `data:` URL outside the strict raster image
+ * allowlist (`data:image/(png|jpeg|jpg|gif|webp|avif)(;base64)?,`).
  */
 export function isDangerousUrl(raw: string): boolean {
   const decoded = decodeBasicEntities(raw);
@@ -97,15 +116,7 @@ export function isDangerousUrl(raw: string): boolean {
   if (compact.startsWith("vbscript:")) return true;
   if (compact.startsWith("data:")) {
     const media = compact.slice(5);
-    if (
-      media.startsWith("text/html") ||
-      media.startsWith("application/xhtml+xml") ||
-      media.startsWith("image/svg+xml") ||
-      media.startsWith("text/javascript") ||
-      media.startsWith("application/javascript")
-    ) {
-      return true;
-    }
+    return !SAFE_DATA_IMAGE_RE.test(media);
   }
   return false;
 }
@@ -283,6 +294,100 @@ function sanitizeCssUrls(css: string): string {
 }
 
 /**
+ * Strips `behavior:` and `-moz-binding:` declarations from CSS.
+ */
+function stripCssBehaviors(css: string): string {
+  return css
+    .replace(/behavior\s*:\s*[^;}\n]+/gi, "")
+    .replace(/-moz-binding\s*:\s*[^;}\n]+/gi, "");
+}
+
+/**
+ * Sanitizes `image-set(...)` and `-webkit-image-set(...)` calls in CSS by
+ * checking any quoted URL strings inside the argument list against `isDangerousUrl`.
+ */
+function sanitizeCssImageSets(css: string): string {
+  let out = "";
+  let i = 0;
+  const lower = css.toLowerCase();
+
+  while (i < css.length) {
+    const idxStd = lower.indexOf("image-set", i);
+    if (idxStd < 0) {
+      out += css.slice(i);
+      break;
+    }
+    // Check if preceded by `-webkit-`
+    const hasWebkitPrefix =
+      idxStd >= 8 && lower.slice(idxStd - 8, idxStd) === "-webkit-";
+    const fnStart = hasWebkitPrefix ? idxStd - 8 : idxStd;
+    const fnEnd = idxStd + 9; // length of "image-set"
+
+    const prevChar = fnStart > 0 ? lower[fnStart - 1] : " ";
+    if (/[a-z0-9_-]/.test(prevChar)) {
+      out += css.slice(i, fnEnd);
+      i = fnEnd;
+      continue;
+    }
+
+    let j = fnEnd;
+    while (j < css.length && /\s/.test(css[j])) j++;
+    if (css[j] !== "(") {
+      out += css.slice(i, fnEnd);
+      i = fnEnd;
+      continue;
+    }
+
+    const openParen = j;
+    j += 1;
+    let depth = 1;
+    let inQuote: string | null = null;
+    while (j < css.length && depth > 0) {
+      const ch = css[j];
+      if (inQuote) {
+        if (ch === "\\" && j + 1 < css.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === inQuote) inQuote = null;
+      } else if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+      j += 1;
+    }
+
+    const inner = css.slice(openParen + 1, j);
+    const endPos = j < css.length && css[j] === ")" ? j + 1 : j;
+
+    // Inspect every quoted string inside image-set(...)
+    let hasDangerous = false;
+    const stringRe = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'/g;
+    for (const m of inner.matchAll(stringRe)) {
+      const val = m[1] ?? m[2] ?? "";
+      if (isDangerousUrl(val)) {
+        hasDangerous = true;
+        break;
+      }
+    }
+
+    out += css.slice(i, fnStart);
+    if (hasDangerous) {
+      out += `${css.slice(fnStart, fnEnd)}()`;
+    } else {
+      out += css.slice(fnStart, endPos);
+    }
+    i = endPos;
+  }
+
+  return out;
+}
+
+/**
  * Strips `@import ...;` rules from CSS.
  */
 function stripCssImports(css: string): string {
@@ -302,24 +407,41 @@ export function escapeStyleTagBreakout(css: string): string {
 
 /**
  * Sanitizes inline CSS text (`<style>` contents or `style="..."` attribute):
- * - Strips CSS comments `/* ... *\/`
- * - Decodes CSS backslash escapes so obfuscated payloads cannot hide
- * - Strips `@import` rules
- * - Strips `expression(...)` (including nested parentheses)
- * - Strips `behavior:` and `-moz-binding:` declarations
- * - Neutralizes `url(...)` referencing `javascript:`, `vbscript:`,
- *   `data:text/html`, `data:image/svg+xml`, etc.
- * - Escapes `</style` breakout sequences
+ * - Runs comments, backslash-escape decoding, `@import`, `expression(...)`,
+ *   `behavior:` / `-moz-binding:`, `url(...)`, and `image-set(...)` sanitization
+ *   in a bounded fixed-point loop (up to 10 passes) until output stabilizes
+ * - Strips any remaining literal `\` characters and runs a final cleanup pass
+ *   so multi-encoded or reassembled payloads (`@\5c 69 mport`, `@expression()import`)
+ *   can never survive
+ * - Escapes `<` and `</style` breakout sequences
  */
 export function sanitizeCss(css: string): string {
-  let cleaned = stripCssComments(css);
-  cleaned = decodeCssEscapes(cleaned);
-  cleaned = stripCssComments(cleaned);
-  cleaned = stripCssImports(cleaned);
-  cleaned = stripCssExpressions(cleaned);
-  cleaned = cleaned.replace(/behavior\s*:\s*[^;}\n]+/gi, "");
-  cleaned = cleaned.replace(/-moz-binding\s*:\s*[^;}\n]+/gi, "");
-  cleaned = sanitizeCssUrls(cleaned);
+  let cleaned = css;
+  for (let pass = 0; pass < 10; pass++) {
+    const prev = cleaned;
+    cleaned = stripCssComments(cleaned);
+    cleaned = decodeCssEscapes(cleaned);
+    cleaned = stripCssComments(cleaned);
+    cleaned = stripCssImports(cleaned);
+    cleaned = stripCssExpressions(cleaned);
+    cleaned = stripCssBehaviors(cleaned);
+    cleaned = sanitizeCssUrls(cleaned);
+    cleaned = sanitizeCssImageSets(cleaned);
+    if (cleaned === prev) break;
+  }
+
+  // Strip any remaining literal backslashes so no escape sequence can survive
+  // or reassemble after the fixed-point loop, then run one final cleanup pass.
+  if (cleaned.includes("\\")) {
+    cleaned = cleaned.replaceAll("\\", "");
+    cleaned = stripCssComments(cleaned);
+    cleaned = stripCssImports(cleaned);
+    cleaned = stripCssExpressions(cleaned);
+    cleaned = stripCssBehaviors(cleaned);
+    cleaned = sanitizeCssUrls(cleaned);
+    cleaned = sanitizeCssImageSets(cleaned);
+  }
+
   cleaned = escapeStyleTagBreakout(cleaned);
   return cleaned;
 }
@@ -615,21 +737,19 @@ export function sanitizeHtmlString(html: string): string {
 
     // Handle forbidden tags
     if (FORBIDDEN_TAGS.has(tagName)) {
-      if (!selfClosing && !VOID_TAGS.has(tagName)) {
-        // For rawtext forbidden tags like <script> / <noscript> / <iframe>,
-        // scan directly to their matching closing tag so quoted tags inside JS don't confuse nesting.
-        if (
-          tagName === "script" ||
-          tagName === "noscript" ||
-          tagName === "iframe"
-        ) {
-          const closeRe = new RegExp(`<\\/\\s*${tagName}\\b[^>]*>`, "i");
-          const rest = html.slice(i);
-          const match = closeRe.exec(rest);
-          i = match ? i + match.index + match[0].length : len;
-        } else {
-          forbiddenStack.push(tagName);
-        }
+      // HTML5 ignores trailing `/` on rawtext tags (`<script/>`, `<noscript/>`, `<iframe/>`)
+      // and always parses rawtext until their matching closing tag.
+      if (
+        tagName === "script" ||
+        tagName === "noscript" ||
+        tagName === "iframe"
+      ) {
+        const closeRe = new RegExp(`<\\/\\s*${tagName}\\b[^>]*>`, "i");
+        const rest = html.slice(i);
+        const match = closeRe.exec(rest);
+        i = match ? i + match.index + match[0].length : len;
+      } else if (!selfClosing && !VOID_TAGS.has(tagName)) {
+        forbiddenStack.push(tagName);
       }
       continue;
     }
@@ -699,10 +819,13 @@ export function sanitizeHtmlString(html: string): string {
     }
 
     const attrStr = cleanAttrs.length > 0 ? ` ${cleanAttrs.join(" ")}` : "";
-    const closingSlash = selfClosing && !VOID_TAGS.has(tagName) ? " /" : "";
+    const closingSlash =
+      selfClosing && !VOID_TAGS.has(tagName) && !RAWTEXT_TAGS.has(tagName)
+        ? " /"
+        : "";
 
-    // Handle <style> rawtext body
-    if (tagName === "style" && !selfClosing) {
+    // Handle <style> rawtext body (HTML5 ignores trailing `/` on `<style/>`)
+    if (tagName === "style") {
       const closeRe = /<\/\s*style\b[^>]*>/i;
       const rest = html.slice(i);
       const match = closeRe.exec(rest);

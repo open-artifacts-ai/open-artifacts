@@ -399,6 +399,70 @@ describe("OaApiClient (OAuth 2.1 mode -> POST /mcp JSON-RPC 2.0)", () => {
     expect(me.name).toBe("Open Artifacts (OAuth)");
   });
 
+  it("listFolders(folderId) calls list_artifacts with { folderId, limit: 100 } (never nonexistent list_folders) and filters sealed folders", async () => {
+    const seenCalls: Array<{
+      name: string;
+      arguments: Record<string, unknown>;
+    }> = [];
+    const client = new OaApiClient({
+      instanceUrl: "https://oa.example.com",
+      accessToken: "oauth_bearer_tok",
+      authMode: "oauth",
+      fetchFn: async (_input, init) => {
+        const rpc = JSON.parse(String(init?.body)) as {
+          id: number;
+          method: string;
+          params: { name: string; arguments: Record<string, unknown> };
+        };
+        expect(rpc.method).toBe("tools/call");
+        seenCalls.push(rpc.params);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              content: [{ type: "text", text: "2 folders, 0 artifacts" }],
+              structuredContent: {
+                folders: [
+                  {
+                    id: "f1",
+                    name: "Docs",
+                    parentId: "fld_parent",
+                    kind: "normal",
+                  },
+                  {
+                    id: "f2",
+                    name: "Memory",
+                    parentId: "fld_parent",
+                    kind: "sealed",
+                  },
+                ],
+                items: [],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    // Omitting folderId returns [] without calling nonexistent list_folders
+    expect(await client.listFolders()).toEqual([]);
+    expect(seenCalls).toHaveLength(0);
+
+    // Passing folderId calls list_artifacts with exact server args
+    const folders = await client.listFolders("fld_parent");
+    expect(seenCalls).toEqual([
+      {
+        name: "list_artifacts",
+        arguments: { folderId: "fld_parent", limit: 100 },
+      },
+    ]);
+    expect(folders).toEqual([
+      { id: "f1", name: "Docs", parentId: "fld_parent", kind: "normal" },
+    ]);
+  });
+
   it("publishes via /mcp tools/call create_upload + signed PUT + publish_artifact without touching /api/v1/*", async () => {
     const seenUrls: string[] = [];
     const seenTools: string[] = [];

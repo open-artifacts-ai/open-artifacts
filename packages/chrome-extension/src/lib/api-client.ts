@@ -410,34 +410,27 @@ export class OaApiClient {
   }
 
   /**
-   * Lists top-level folders for the compact folder picker.
-   * Returns an empty list gracefully if folders are disabled on the instance.
+   * Lists folders for the compact folder picker.
+   * - PAT mode: calls `GET /api/v1/folders` (returns `[]` on 404 when folders are off).
+   * - OAuth mode: OA's MCP server has no top-level `list_folders` tool; `list_artifacts`
+   *   only returns `{ folders, items }` when a specific `folderId` is passed
+   *   (`apps/server/src/mcp/tools/artifacts.ts`). Passing `folderId` lists its child
+   *   folders via `list_artifacts`; omitting `folderId` returns `[]` gracefully.
    */
-  async listFolders(): Promise<FolderItem[]> {
+  async listFolders(folderId?: string): Promise<FolderItem[]> {
     if (this.authMode === "oauth") {
+      if (!folderId) {
+        return [];
+      }
       try {
         const data = await this.mcpCallTool<{
-          items?: FolderItem[];
           folders?: FolderItem[];
-        }>("list_folders", { limit: 100 });
-        const list = Array.isArray(data.folders)
-          ? data.folders
-          : Array.isArray(data.items)
-            ? data.items
-            : [];
-        return list.filter((f) => f.kind !== "sealed");
+        }>("list_artifacts", { folderId, limit: 100 });
+        return Array.isArray(data.folders)
+          ? data.folders.filter((f) => f.kind !== "sealed")
+          : [];
       } catch {
-        // Fallback: try list_artifacts which returns folders when listing a folder, or return []
-        try {
-          const data = await this.mcpCallTool<{
-            folders?: FolderItem[];
-          }>("list_artifacts", { scope: "mine", limit: 100 });
-          return Array.isArray(data.folders)
-            ? data.folders.filter((f) => f.kind !== "sealed")
-            : [];
-        } catch {
-          return [];
-        }
+        return [];
       }
     }
 
