@@ -210,9 +210,9 @@ leaks() {
           vals.push(s);
           return true;
         }
-        if (buf.startsWith("true", pos)) { pos += 4; return true; }
-        if (buf.startsWith("false", pos)) { pos += 5; return true; }
-        if (buf.startsWith("null", pos)) { pos += 4; return true; }
+        if (buf.startsWith("true", pos)) { pos += 4; vals.push("true"); return true; }
+        if (buf.startsWith("false", pos)) { pos += 5; vals.push("false"); return true; }
+        if (buf.startsWith("null", pos)) { pos += 4; vals.push("null"); return true; }
         numRe.lastIndex = pos;
         const num = numRe.exec(buf);
         if (num) { pos = numRe.lastIndex; vals.push(num[0]); return true; }

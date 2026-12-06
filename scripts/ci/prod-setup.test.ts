@@ -241,6 +241,22 @@ describe("prod-setup.sh", () => {
       expect(r.out + r.err + r.sum).not.toContain("123456");
     }
   });
+  it("aborts when a literal JSON value (true, false, null) leaks ANALYTICS_TOKEN or QUONFIG_SDK_KEY", () => {
+    for (const lit of ["true", "false", "null"] as const) {
+      const envs: Record<string, string>[] = [
+        { ANALYTICS_TOKEN: lit },
+        { QUONFIG_SDK_KEY: lit },
+      ];
+      for (const env of envs) {
+        const r = install([`{"value":${lit}}`], 0, "install", env);
+        expect(r.code, `${lit} ${JSON.stringify(env)}`).not.toBe(0);
+        expect(r.out + r.err).toContain(
+          "token pattern found in output; aborting",
+        );
+        expect(r.out + r.err + r.sum).not.toContain(lit);
+      }
+    }
+  });
   it("fails when setup exits non-zero", () => {
     expect(install([ok("a")], 1).code).not.toBe(0);
   });
