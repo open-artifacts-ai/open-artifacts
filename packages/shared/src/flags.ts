@@ -14,12 +14,15 @@ import { z } from "zod";
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
+ * cards and the dedicated Decisions sidebar view (#2456).
  */
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
+  "asks.phase2",
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -33,6 +36,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
+  "asks.phase2": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -41,6 +45,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
+  "asks.phase2": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

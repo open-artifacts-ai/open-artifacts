@@ -1,9 +1,16 @@
 import { ASK_SLOT_H_MAX, viewerPath } from "@oa/shared";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type AskSlot, useAskSlots } from "../../api/askSlots";
+import {
+  answerError,
+  useAnswerAsk,
+  useCommentErrorCtx,
+} from "../../api/comments";
+import { useFlag } from "../../api/useFlag";
 import type { AskSlotRect } from "../bridge";
 import { TXT } from "../ui";
-import { askedWho } from "./asks";
+import { myPickOf } from "./askState";
+import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
 import { useCommentsApi } from "./useComments";
 
@@ -36,14 +43,19 @@ function askThread(s: AskSlot): { id: string; author: string } {
   return { id: s.threadId, author: s.author?.name ?? "An agent" };
 }
 
-function decisionText(s: AskSlot): string | null {
+function decisionText(s: AskSlot, includeOpenAnswer = false): string | null {
   const a = s.ask;
-  if (!a.closed || !a.answer) return null;
   if (a.signoffState === "ready") return "Everyone is Ready";
+  if ((!includeOpenAnswer && !a.closed) || !a.answer) return null;
   const words = textOf(a.answer);
   if (words) return words;
   const id = optionIdOf(a.answer);
-  return a.options.find((o) => o.id === id)?.label ?? null;
+  return a.options.find((o) => o.id === id)?.label ?? id ?? null;
+}
+
+/** #2456 Phase 2: action-asks and passkey-gated asks never allow one-click answering on a placed card. */
+function requiresContextToAnswer(ask: AskSlot["ask"]): boolean {
+  return isRiskyAsk(ask) || ask.confirm === "passkey";
 }
 
 function AskSlotCard({
@@ -51,6 +63,7 @@ function AskSlotCard({
   rect,
   frame,
   here,
+  phase2,
   onSize,
 }: {
   slot: AskSlot;
@@ -58,9 +71,15 @@ function AskSlotCard({
   frame: HTMLElement;
   /** True when the ask lives on this page. */
   here: boolean;
+  /** True when `asks.phase2` is enabled (answer-in-place on placed cards). */
+  phase2: boolean;
   onSize: (key: string, h: number) => void;
 }) {
   const api = useCommentsApi();
+  const answer = useAnswerAsk(slot.home.artifactId);
+  const errCtx = useCommentErrorCtx();
+  const [err, setErr] = useState<unknown>(null);
+  const [pendingOpt, setPendingOpt] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const { key } = slot;
   // The height the page's slot needs: the card and its note, as drawn.
@@ -85,48 +104,145 @@ function AskSlotCard({
   const py = Math.round(place.y);
   const pw = Math.round(place.w);
   const thread = askThread(slot);
-  const decided = decisionText(slot);
+  const decided = decisionText(slot, phase2);
   const home = slot.home;
   const who = slot.ask.to.some((a) => a.me) || slot.ask.role !== undefined;
   const from = `${thread.author} asks${askedWho(slot.ask.to, who)}`;
-  // #3048: an ask opens its thread in the comments; the card in the page is a
-  // summary that says one is there. Answering happens in the thread.
-  const body = (
-    <>
-      <span className={`block ${TXT} ${MUTED}`}>
-        {from}
-        {!here && (
-          <>
-            {" · from "}
-            <a
-              href={viewerPath(home.artifactId)}
-              target="_blank"
-              rel="noopener"
-              className="underline underline-offset-2"
-            >
-              {home.title} ↗
-            </a>
-          </>
-        )}
-      </span>
-      <span className={`block ${TXT} font-medium break-words`}>
-        {slot.ask.question}
-      </span>
-      {decided !== null && (
-        <span
-          data-ask-slot-decided=""
-          className={`block ${TXT} font-medium text-[var(--oa-success-fg)]`}
-        >
-          ✓ Decided: {decided}
-        </span>
-      )}
-      {here && decided === null && (
+
+  const pickOption = (optionId: string) => {
+    setErr(null);
+    setPendingOpt(optionId);
+    answer.mutate(
+      {
+        thread: slot.threadId,
+        comment: slot.commentId,
+        optionId,
+      },
+      {
+        onError: (e) => {
+          setPendingOpt(null);
+          setErr(e);
+        },
+        onSuccess: () => {
+          setPendingOpt(null);
+        },
+      },
+    );
+  };
+
+  if (!phase2) {
+    // #3048 (flag off): an ask opens its thread in the comments; the card in
+    // the page is a summary that says one is there. Answering happens in the thread.
+    const body = (
+      <>
         <span className={`block ${TXT} ${MUTED}`}>
-          Open the thread to answer.
+          {from}
+          {!here && (
+            <>
+              {" · from "}
+              <a
+                href={viewerPath(home.artifactId)}
+                target="_blank"
+                rel="noopener"
+                className="underline underline-offset-2"
+              >
+                {home.title} ↗
+              </a>
+            </>
+          )}
         </span>
-      )}
-    </>
-  );
+        <span className={`block ${TXT} font-medium break-words`}>
+          {slot.ask.question}
+        </span>
+        {decided !== null && (
+          <span
+            data-ask-slot-decided=""
+            className={`block ${TXT} font-medium text-[var(--oa-success-fg)]`}
+          >
+            ✓ Decided: {decided}
+          </span>
+        )}
+        {here && decided === null && (
+          <span className={`block ${TXT} ${MUTED}`}>
+            Open the thread to answer.
+          </span>
+        )}
+      </>
+    );
+    return (
+      <div
+        ref={ref}
+        data-ask-slot={key}
+        data-oa-keep-selection=""
+        style={{
+          left: px,
+          top: py,
+          width: pw,
+          visibility: place.visible ? "visible" : "hidden",
+          pointerEvents: place.visible ? "auto" : "none",
+          maxHeight: ASK_SLOT_H_MAX,
+        }}
+        className="absolute flex flex-col gap-1.5 overflow-y-auto"
+      >
+        <section
+          aria-label="Ask"
+          className="rounded-xl border border-border bg-card p-3 shadow-sm"
+        >
+          {here ? (
+            <button
+              type="button"
+              data-ask-slot-open=""
+              onClick={() => api.onOpen(thread.id)}
+              className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
+            >
+              {body}
+            </button>
+          ) : (
+            <>
+              {body}
+              <p className={`mb-0 ${TXT}`}>
+                <a
+                  href={`${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`}
+                  target="_blank"
+                  rel="noopener"
+                  data-ask-slot-context=""
+                  className="underline underline-offset-2"
+                >
+                  See it in context
+                </a>
+              </p>
+            </>
+          )}
+        </section>
+        {slot.note && (
+          <p data-ask-slot-note="" className={`m-0 px-1 ${TXT} ${MUTED}`}>
+            Note from {slot.placer?.name ?? "someone"}, who put this here:{" "}
+            {slot.note}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  // #2456 Phase 2 Slice A: answer-in-place on placed ask cards.
+  const risky = requiresContextToAnswer(slot.ask);
+  const isSignoff = slot.ask.shape === "signoff";
+  const myPick = myPickOf(slot.ask);
+  const myPickLabel = myPick
+    ? (textOf(myPick) ??
+      slot.ask.options.find((o) => o.id === optionIdOf(myPick))?.label ??
+      optionIdOf(myPick))
+    : null;
+  const wasLabel = slot.ask.answer?.was
+    ? (slot.ask.options.find((o) => o.id === slot.ask.answer?.was?.optionId)
+        ?.label ?? slot.ask.answer.was.optionId)
+    : null;
+  const canPickStandard =
+    !isSignoff && !risky && !slot.ask.closed && decided === null && who;
+  const canPickSignoff =
+    isSignoff && !risky && !slot.ask.closed && !!slot.ask.canSignOff;
+  const contextHref = `${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`;
+
   return (
     <div
       ref={ref}
@@ -144,33 +260,154 @@ function AskSlotCard({
     >
       <section
         aria-label="Ask"
-        className="rounded-xl border border-border bg-card p-3 shadow-sm"
+        className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-sm"
       >
-        {here ? (
-          <button
-            type="button"
-            data-ask-slot-open=""
-            onClick={() => api.onOpen(thread.id)}
-            className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
-          >
-            {body}
-          </button>
-        ) : (
-          <>
-            {body}
-            <p className={`mb-0 ${TXT}`}>
-              <a
-                href={`${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`}
-                target="_blank"
-                rel="noopener"
-                data-ask-slot-context=""
-                className="underline underline-offset-2"
+        <div className="flex flex-col gap-0.5">
+          <span className={`block ${TXT} ${MUTED}`}>
+            {from}
+            {!here && (
+              <>
+                {" · from "}
+                <a
+                  href={viewerPath(home.artifactId)}
+                  target="_blank"
+                  rel="noopener"
+                  className="underline underline-offset-2"
+                >
+                  {home.title} ↗
+                </a>
+              </>
+            )}
+          </span>
+          <span className={`block ${TXT} font-medium break-words`}>
+            {slot.ask.question}
+          </span>
+        </div>
+
+        {decided !== null ? (
+          <div className="flex flex-col gap-0.5">
+            <span
+              data-ask-slot-decided=""
+              className={`block ${TXT} font-medium text-[var(--oa-success-fg)]`}
+            >
+              ✓ Decided: {decided}
+            </span>
+            {wasLabel && (
+              <span
+                data-ask-slot-was=""
+                className={`block text-[12px] ${MUTED}`}
               >
-                See it in context
-              </a>
-            </p>
-          </>
+                Was: {wasLabel}
+              </span>
+            )}
+          </div>
+        ) : risky ? (
+          <p data-ask-slot-risky="" className={`m-0 ${TXT} ${MUTED}`}>
+            {slot.ask.confirm === "passkey"
+              ? "Verification required — review and answer in context."
+              : "Action ask — review and answer in context."}
+          </p>
+        ) : canPickSignoff ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-ask-slot-option="ready"
+              disabled={answer.isPending || myPick?.optionId === "ready"}
+              onClick={() => pickOption("ready")}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[var(--oa-surface)] px-2.5 py-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {pendingOpt === "ready"
+                ? "Saving…"
+                : myPick?.optionId === "ready"
+                  ? "✓ Ready"
+                  : "Ready"}
+            </button>
+          </div>
+        ) : canPickStandard ? (
+          <div className="flex flex-col gap-1.5">
+            {slot.ask.role === "weigh" && myPickLabel && (
+              <span
+                data-ask-slot-weighed=""
+                className={`block text-[12px] font-medium ${MUTED}`}
+              >
+                ✓ Your view: {myPickLabel}
+              </span>
+            )}
+            {/* biome-ignore lint/a11y/useSemanticElements: option button group without fieldset border */}
+            <div
+              role="group"
+              aria-label="Answer options"
+              className="flex flex-wrap gap-1.5"
+            >
+              {slot.ask.options.map((opt) => {
+                const isSending = answer.isPending && pendingOpt === opt.id;
+                const isPicked =
+                  slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-ask-slot-option={opt.id}
+                    aria-pressed={isPicked ? "true" : undefined}
+                    disabled={answer.isPending || isPicked}
+                    onClick={() => pickOption(opt.id)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isPicked
+                        ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground"
+                        : "border-border bg-[var(--oa-surface)] text-foreground hover:bg-muted"
+                    }`}
+                  >
+                    <span>{isSending ? `${opt.label}…` : opt.label}</span>
+                    {slot.ask.recommended?.optionId === opt.id && (
+                      <span className="rounded bg-muted px-1 py-px text-[11px] font-normal text-muted-foreground">
+                        Recommended
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <p data-ask-slot-readonly="" className={`m-0 ${TXT} ${MUTED}`}>
+            {slot.ask.closed
+              ? "Closed."
+              : "Read-only — only addressees can answer."}
+          </p>
         )}
+
+        {err != null && (
+          <p
+            role="alert"
+            data-ask-slot-error=""
+            className="m-0 text-[12.5px] text-destructive"
+          >
+            {answerError(err, errCtx)}
+          </p>
+        )}
+
+        <p className={`m-0 ${TXT}`}>
+          {here ? (
+            <button
+              type="button"
+              data-ask-slot-open=""
+              onClick={() => api.onOpen(thread.id)}
+              className="cursor-pointer border-0 bg-transparent p-0 text-left text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            >
+              View context in thread
+            </button>
+          ) : (
+            <a
+              href={contextHref}
+              target="_blank"
+              rel="noopener"
+              data-ask-slot-context=""
+              className="text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            >
+              View context on {home.title} ↗
+            </a>
+          )}
+        </p>
       </section>
       {slot.note && (
         <p data-ask-slot-note="" className={`m-0 px-1 ${TXT} ${MUTED}`}>
@@ -183,12 +420,13 @@ function AskSlotCard({
 }
 
 /**
- * #2426 B: the cards for the page's `[data-oa-ask]` slots, drawn here over the
- * frame, never inside the sandbox. A card exists only for a key the frame
- * reported and the server has an ask for; every other reported key is told
- * h 0 and closes up. A card is a summary: clicking it opens the thread in the
- * comments (#3048), where the answer goes. It is clamped into the frame and
- * hidden while its slot is off-screen.
+ * #2426 B / #2456 Phase 2: the cards for the page's `[data-oa-ask]` slots,
+ * drawn here over the frame, never inside the sandbox. A card exists only for a
+ * key the frame reported and the server has an ask for; every other reported
+ * key is told h 0 and closes up. Under `asks.phase2`, authorized addressees can
+ * answer directly in place (respecting action-ask and passkey safeguards),
+ * updating the single canonical ask on its home thread while keeping a context
+ * link to the home page.
  */
 export function AskSlots({
   frame,
@@ -203,6 +441,7 @@ export function AskSlots({
   setSize: (key: string, h: number) => void;
   enabled?: boolean;
 }) {
+  const phase2 = useFlag("asks.phase2");
   const q = useAskSlots(artifactId, enabled && reported.length > 0);
   const settled = q.isSuccess || q.isError;
   const known = new Map(
@@ -252,6 +491,7 @@ export function AskSlots({
             rect={r.rect}
             frame={frame}
             here={s.home.artifactId === artifactId}
+            phase2={phase2}
             onSize={onSize}
           />
         ) : null;

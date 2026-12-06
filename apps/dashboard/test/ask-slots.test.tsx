@@ -663,3 +663,218 @@ describe("ask cards in page slots (#2426 B)", () => {
     expect(seen.at(-1)).toEqual({ cache: "reload", cc: "no-cache" });
   });
 });
+
+describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", () => {
+  const enablePhase2 = () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": true };
+        return HttpResponse.json(me);
+      }),
+    );
+  };
+
+  it("renders interactive option buttons on a cross-page placed card, posts to home thread, and refreshes immediately", async () => {
+    enablePhase2();
+    let answeredBody: unknown = null;
+    let decided = false;
+    const currentSlot = () =>
+      slot("runbook", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        note: "Sign off by noon",
+        placer: { name: "Sam" },
+        ask: ask(
+          decided
+            ? {
+                answer: {
+                  optionId: "yes",
+                  by: { kind: "user", id: "me", name: "Me", me: true },
+                  at: "2026-11-05T11:00:00Z",
+                  typed: true,
+                  yes: true,
+                },
+              }
+            : {},
+        ),
+      });
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([currentSlot()]),
+      ),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-runbook", "c-runbook")}`,
+        async ({ request }) => {
+          answeredBody = await request.json();
+          decided = true;
+          return HttpResponse.json({
+            id: "c-runbook",
+            body: "Ship it Friday?",
+            author: { kind: "agent", name: "Atlas", me: false },
+            createdAt: "2026-11-05T10:00:00Z",
+            editedAt: null,
+            typed: false,
+            can: { edit: false, delete: false },
+            ask: currentSlot().ask,
+          });
+        },
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["runbook"]);
+    const el = await waitFor(() => {
+      const c = card("runbook");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    // Context link to home page is preserved.
+    expect(
+      within(el).getByRole("link", { name: /View context on Opening runbook/ }),
+    ).toHaveAttribute("href", `${viewerPath(HOME)}?thread=t-runbook`);
+
+    // Interactive option buttons are rendered right on the placed card.
+    const yesBtn = within(el).getByRole("button", { name: /Yes, Friday/ });
+    expect(within(el).getByRole("button", { name: /Not yet/ })).toBeEnabled();
+
+    // Clicking posts to the canonical ask on HOME and immediately refreshes the card.
+    fireEvent.click(yesBtn);
+    await waitFor(() => expect(answeredBody).toEqual({ optionId: "yes" }));
+    await waitFor(() =>
+      expect(card("runbook")?.textContent).toContain("✓ Decided: Yes, Friday"),
+    );
+    expect(
+      within(card("runbook") as HTMLElement).queryByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps non-addressee / unauthorized viewer in read-only state with no answer buttons", async () => {
+    enablePhase2();
+    serve([
+      slot("other", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask({
+          to: [{ kind: "user", id: "u_sam", name: "Sam", me: false }],
+        }),
+      }),
+    ]);
+
+    mount(viewerPath(OWNED));
+    await report(["other"]);
+    const el = await waitFor(() => {
+      const c = card("other");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    expect(
+      within(el).queryByRole("button", { name: /Yes, Friday/ }),
+    ).toBeNull();
+    expect(within(el).queryByRole("button", { name: /Not yet/ })).toBeNull();
+    expect(el.querySelector("[data-ask-slot-readonly]")?.textContent).toContain(
+      "Read-only",
+    );
+    expect(
+      within(el).getByRole("link", { name: /View context on Opening runbook/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("blocks one-click answering on action-asks and directs viewer to context", async () => {
+    enablePhase2();
+    serve([
+      slot("risky", {
+        home: { artifactId: HOME, title: "Deploy plan" },
+        ask: ask({
+          options: [
+            {
+              id: "deploy",
+              label: "Deploy to prod",
+              action: "deploy",
+            },
+            { id: "wait", label: "Wait" },
+          ],
+        }),
+      }),
+    ]);
+
+    mount(viewerPath(OWNED));
+    await report(["risky"]);
+    const el = await waitFor(() => {
+      const c = card("risky");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    expect(
+      within(el).queryByRole("button", { name: /Deploy to prod/ }),
+    ).toBeNull();
+    expect(within(el).queryByRole("button", { name: /Wait/ })).toBeNull();
+    expect(el.querySelector("[data-ask-slot-risky]")?.textContent).toContain(
+      "Action ask — review and answer in context.",
+    );
+    expect(
+      within(el).getByRole("link", { name: /View context on Deploy plan/ }),
+    ).toHaveAttribute("href", `${viewerPath(HOME)}?thread=t-risky`);
+  });
+
+  it("blocks one-click answering on passkey-gated asks and directs viewer to context", async () => {
+    enablePhase2();
+    serve([
+      slot("passkey", {
+        home: { artifactId: HOME, title: "Access change" },
+        ask: ask({ confirm: "passkey" }),
+      }),
+    ]);
+
+    mount(viewerPath(OWNED));
+    await report(["passkey"]);
+    const el = await waitFor(() => {
+      const c = card("passkey");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    expect(
+      within(el).queryByRole("button", { name: /Yes, Friday/ }),
+    ).toBeNull();
+    expect(el.querySelector("[data-ask-slot-risky]")?.textContent).toContain(
+      "Verification required — review and answer in context.",
+    );
+  });
+
+  it("shows pick history ('Was: ...') on a decided placed card when changed", async () => {
+    enablePhase2();
+    serve([
+      slot("changed", {
+        home: { artifactId: HOME, title: "Launch checklist" },
+        ask: ask({
+          closed: true,
+          answer: {
+            optionId: "no",
+            by: { kind: "user", id: "me", name: "Me", me: true },
+            at: "2026-11-05T12:00:00Z",
+            typed: true,
+            yes: true,
+            was: { optionId: "yes", at: "2026-11-05T11:00:00Z" },
+          },
+        }),
+      }),
+    ]);
+
+    mount(viewerPath(OWNED));
+    await report(["changed"]);
+    const el = await waitFor(() => {
+      const c = card("changed");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    expect(el.textContent).toContain("✓ Decided: Not yet");
+    expect(el.querySelector("[data-ask-slot-was]")?.textContent).toBe(
+      "Was: Yes, Friday",
+    );
+  });
+});
