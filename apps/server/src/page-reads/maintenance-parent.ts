@@ -76,6 +76,7 @@ export async function runFixedMaintenanceChild(
 export async function runDailyMaintenance(
   env: Env,
   at: number,
+  repeatCompleted = env.HOSTED === "1",
 ): Promise<DailyMaintenanceResult> {
   const result: DailyMaintenanceResult = {
     claim: null,
@@ -84,12 +85,7 @@ export async function runDailyMaintenance(
     children: [],
     checkpointed: false,
   };
-  const claim = await claimMaintenanceDay(
-    env,
-    at,
-    Date.now(),
-    env.HOSTED === "1",
-  );
+  const claim = await claimMaintenanceDay(env, at, Date.now(), repeatCompleted);
   result.claim = claim;
   if (!claim) return result;
   // Cursor and both bounded indexed wrap selectors share one strong snapshot.

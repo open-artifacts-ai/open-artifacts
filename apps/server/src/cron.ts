@@ -332,7 +332,7 @@ async function run(
     daily(env, ctx, event.scheduledTime ?? Date.now(), frame);
     return;
   }
-  daily(env, ctx, event.scheduledTime ?? Date.now(), frame);
+  daily(env, ctx, event.scheduledTime ?? Date.now(), frame, true);
 }
 
 /**
@@ -382,21 +382,9 @@ export const inDailySlot = (t: number): boolean => {
 
 /** settings row: the UTC day (YYYY-MM-DD) the daily work last ran. */
 export const DAILY_RAN_KEY = "cron_daily_ran";
-const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
-/**
- * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
- * paid) among all its tasks, counted per statement (oauth-store.test.ts
- * "the nightly cron" pins the whole run). Slots:
- *  - NIGHTLY_OTHER_QUERIES: every task before #1499, 34 on an idle night with
- *    the OAuth sweep at its OAUTH_SWEEP_QUERIES.
- *  - CONFIRM_SWEEP_QUERIES (2): the confirm-effects sweep (two deletes, one batch).
- *  - NIGHTLY_FOLDER_QUERIES: the folder purge, then the outbox backstop, which
- *    takes what the purge left. Idle: 1 + 1. Busiest on Free: one purge pass
- *    (10) then the backstop's empty check and closing count (2), no drain run
- *    (the alarm the purge's writes armed drains). A night with nothing to purge
- *    leaves the backstop 13: one drain run of 8 inside its slot of 10.
- * Whatever a task cannot start stays queued and resumes the next night.
- * Free: 34 + 2 + 14 = 50.
+/** Legacy exported slot constants retained for import compatibility only.
+ * Actual production admission uses each fixed child's physical ledger and
+ * the owning parent's complete suffix, never this historical idle estimate.
  */
 export const NIGHTLY_OTHER_QUERIES = 34;
 export const NIGHTLY_FOLDER_QUERIES = { free: 14, paid: 900 } as const;
@@ -407,7 +395,8 @@ function daily(
   ctx: ExecutionContext,
   at: number,
   frame: ScheduledFrame,
+  repeatCompleted = env.HOSTED === "1",
 ): void {
-  frame.daily = runDailyMaintenance(env, at);
+  frame.daily = runDailyMaintenance(env, at, repeatCompleted);
   ctx.waitUntil(frame.daily.then(() => undefined));
 }

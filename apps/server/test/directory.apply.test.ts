@@ -11,8 +11,8 @@ import { authConfig } from "../src/auth/config.js";
 import { setProviderEnabled } from "../src/auth/provider-sessions.js";
 import {
   applyGroupDiff,
-  applyUsers,
   DIFF_CHUNK,
+  applyUsers as rawApplyUsers,
 } from "../src/directory/apply.js";
 import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
@@ -24,15 +24,21 @@ import {
   checkDirectorySignIn,
   SYNC_DO_NAME,
 } from "../src/services/directory.js";
-import { admit, resetIdentity } from "../src/services/identity.js";
-import {
-  eraseMember,
-  removeMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
+import { admit } from "../src/services/identity.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
-import { direct, mailer, seedShare, seedUser, uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryApplyFixture,
+  direct,
+  completeErasedCutoffFixture as eraseMember,
+  mailer,
+  completeRemovedCutoffFixture as removeMember,
+  completeIdentityResetFixture as resetIdentity,
+  seedShare,
+  seedUser,
+  completeStatusCutoffFixture as setUserStatus,
+  uniq,
+} from "./auth-helpers.js";
 import {
   connect,
   directEnv,
@@ -44,6 +50,9 @@ import {
   fakeDirectory,
 } from "./fixtures/fake-directory.js";
 import { login } from "./helpers.js";
+
+const applyUsers = (...args: Parameters<typeof rawApplyUsers>) =>
+  completeDirectoryApplyFixture(args[0], () => rawApplyUsers(...args));
 
 const MIN = 60_000;
 const SYNC = { kind: "sync", id: null } as const;
@@ -68,7 +77,9 @@ const inDo = <T>(f: (s: DurableObjectState) => T | Promise<T>) =>
 async function drain(now: number) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await new SyncEngine(e, s.storage).alarm(now);
+      await completeDirectoryApplyFixture(e, () =>
+        new SyncEngine(e, s.storage).alarm(now),
+      );
       if (!new SyncEngine(e, s.storage).due(now)) return true;
     }
     return false;

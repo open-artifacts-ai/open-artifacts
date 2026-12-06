@@ -254,6 +254,44 @@ export async function settlePostCutoffDemand(
     throw new Error("cutoff_never_reported_definitive_completion");
 }
 
+/** Explicit directory fixture workflow, never installed on the raw API helper.
+ * A sync page can commit its cutoff and return pending. Advance the actual
+ * captured demands through the canonical stages before retrying that page.
+ */
+export async function completeDirectoryApplyFixture<T>(
+  e: Env,
+  run: () => Promise<T>,
+): Promise<T> {
+  const { isPendingPostCutoffGrantDemand } = await import(
+    "../src/mcp/oauth-receipts.js"
+  );
+  for (let frame = 0; frame < 128; frame++) {
+    let value: T | undefined;
+    let error: unknown;
+    try {
+      value = await run();
+    } catch (e) {
+      error = e;
+    }
+    if (error !== undefined && !isPendingPostCutoffGrantDemand(error))
+      throw error;
+    const rows = (
+      await e.DB.prepare(
+        "select value from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' order by key",
+      ).all<{ value: string }>()
+    ).results;
+    if (!rows.length) {
+      if (error !== undefined) throw error;
+      return value as T;
+    }
+    for (const row of rows) {
+      const demand = JSON.parse(row.value);
+      await settlePostCutoffDemand(e, demand.cutoff.id, demand.purpose);
+    }
+  }
+  throw new Error("directory_fixture_did_not_reach_positive_completion");
+}
+
 /** Explicit multi-invocation fixture workflow; raw api/fetch helpers never retry. */
 export async function completeCutoffRequestFixture(
   e: Env,
