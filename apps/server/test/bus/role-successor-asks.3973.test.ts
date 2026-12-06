@@ -15,12 +15,19 @@ import {
   LINK_PROOF_HEADER,
   MAILBOX_RETAIN_MS,
 } from "@oa/bus-protocol";
-import { type CommentList, type Member, R, STATUS_FOR } from "@oa/shared";
+import {
+  type CommentList,
+  type Member,
+  NOTICE_SENDER,
+  R,
+  STATUS_FOR,
+} from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
 import { BusHub } from "../../src/bus/hub.js";
+import { roleForward } from "../../src/bus/roles.js";
 import type { Env } from "../../src/env.js";
 import { publish } from "../../src/services/artifacts.js";
 import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
@@ -1408,5 +1415,124 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     });
     expect(bReplace.isError, toolText(bReplace)).toBeFalsy();
     expect(await askIndexCount(doc.id, askReplace.commentId)).toBe(0);
+  });
+
+  it("undated personal mention to A after vacate + B takes role does NOT forward to B, while ask inheritance still works", async () => {
+    const owner = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(
+      e,
+      owner.userId,
+      "vacate-undated-3973",
+    );
+    const space = ns("vacateundated3973");
+    const doc = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Vacate Undated Forward Doc",
+        format: "html",
+        content: "<p>Doc</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const sA = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "UndatedBoxA",
+      "undatedA",
+      "Undated A",
+      space,
+      clients,
+    );
+    const sB = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "UndatedBoxB",
+      "undatedB",
+      "Undated B",
+      space,
+      clients,
+    );
+
+    // A holds role R ("Ops") and posts an ask during A's tenure.
+    await assignRole(owner.cookie, space, "Ops", sA.agentId);
+    await waitFor(sA.d, "renamed");
+
+    const askDuringTenure = (await postAsk(sA.mcp, doc.id, "Tenure ask?"))
+      .structuredContent as { threadId: string; commentId: string };
+
+    // A vacates role R (holds no current role), then B takes role R.
+    await assignRole(owner.cookie, space, "Ops", null);
+    await waitFor(sA.d, "renamed");
+    await assignRole(owner.cookie, space, "Ops", sB.agentId);
+    await waitFor(sB.d, "renamed");
+
+    const hub = await hubOf(owner.userId);
+    const aRow = (await hub.snapshot()).agents.find((a) => a.id === sA.agentId);
+    expect(aRow).toBeDefined();
+    if (!aRow) throw new Error("expected agent A in hub snapshot");
+    const aIdentity = sA.identityId;
+
+    // Undated roleForward (both by A's identity and by name) must exclude vacancy rows.
+    const fwdByIdentity = await runInDurableObject(hub, (_, st) =>
+      roleForward(st.storage.sql, "owner", space, "ops", aIdentity, null),
+    );
+    expect(fwdByIdentity).toBeNull();
+
+    const fwdByName = await runInDurableObject(hub, (_, st) =>
+      roleForward(st.storage.sql, "owner", space, "ops", null, null),
+    );
+    expect(fwdByName).toBeNull();
+
+    // Real hub undated mention addressed to A's identity at A's old role name is
+    // NOT forwarded to B (dropped on identity mismatch), while a mention to A's
+    // identity at A's current name still reaches A.
+    const docUrl = `https://app.test/a/${doc.id}`;
+    const mentionOldName = await hub.deliverNotice({
+      id: id("mention-old"),
+      to: { namespace: space, name: "Ops" },
+      toIdentity: aIdentity,
+      kind: "comment",
+      text: "personal mention for A (old name)",
+      artifactId: doc.id,
+      version: 1,
+      url: docUrl,
+      coalesceKey: `${doc.id}:old`,
+      from: NOTICE_SENDER,
+    });
+    expect(mentionOldName).toBe("dropped");
+
+    const mentionCurrentName = await hub.deliverNotice({
+      id: id("mention-cur"),
+      to: { namespace: space, name: aRow.name },
+      toIdentity: aIdentity,
+      kind: "comment",
+      text: "personal mention for A (current name)",
+      artifactId: doc.id,
+      version: 1,
+      url: docUrl,
+      coalesceKey: `${doc.id}:cur`,
+      from: NOTICE_SENDER,
+    });
+    expect(mentionCurrentName).toBe("delivered");
+    const deliveredToA = await waitFor(sA.d, "deliver");
+    expect(deliveredToA.to_ref).toBe("undatedA");
+    expect(deliveredToA.body).toContain(
+      "personal mention for A (current name)",
+    );
+
+    // Role-scoped ask inheritance for asks posted during A's tenure still works for B.
+    const bWithdraw = await tool(sB.mcp, "withdraw_ask", {
+      id: doc.id,
+      threadId: askDuringTenure.threadId,
+      commentId: askDuringTenure.commentId,
+    });
+    expect(bWithdraw.isError, toolText(bWithdraw)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askDuringTenure.commentId)).toBe(0);
   });
 });

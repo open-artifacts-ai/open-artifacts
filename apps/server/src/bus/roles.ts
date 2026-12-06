@@ -1637,7 +1637,7 @@ export function roleForward(
 ): AgentRow | null {
   const scope =
     originAt === null
-      ? "not exists (select 1 from roles h where h.org_id = m.org_id and h.agent_id = m.from_agent_id)"
+      ? "m.to_agent_id <> '' and not exists (select 1 from roles h where h.org_id = m.org_id and h.agent_id = m.from_agent_id)"
       : "m.held_from <= ? and ? < m.at";
   const times = originAt === null ? [] : [originAt, originAt];
   const order =
