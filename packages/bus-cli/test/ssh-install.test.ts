@@ -6,6 +6,7 @@ import { copyFor } from "../src/bus-cmd.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
 import {
+  parseSshProbe,
   parseSshTargets,
   provisionSshHosts,
   SSH_PROBE_SCRIPT,
@@ -32,6 +33,8 @@ afterEach(() => {
 
 const LOCAL_TOKEN = "oa_machine_22222222222222222222222222222222";
 const REMOTE_TOKEN_1 = "oa_machine_33333333333333333333333333333333";
+const REMOTE_TOKEN_2 = "oa_machine_44444444444444444444444444444444";
+const DEVICE_CODE = "a".repeat(43);
 
 function makeCtx(
   home: string,
@@ -137,7 +140,7 @@ describe("CLI parsing for mcp-artifacts and install --ssh (#3995)", () => {
   });
 });
 
-describe("SSH target validation (#3995)", () => {
+describe("SSH target validation & hardened remote scripts (#3995)", () => {
   it("accepts valid hostnames and user@host targets", () => {
     expect(validateSshTarget("prod-1")).toBe("prod-1");
     expect(validateSshTarget("leo@mac-studio.local")).toBe(
@@ -167,10 +170,31 @@ describe("SSH target validation (#3995)", () => {
   ])("rejects malicious or malformed SSH target: %j", (bad) => {
     expect(() => validateSshTarget(bad)).toThrow();
   });
+
+  it("wraps remote scripts in sh -c with cleanup trap and mv -f", () => {
+    expect(SSH_PROBE_SCRIPT.startsWith("sh -c '")).toBe(true);
+    expect(SSH_WRITE_MACHINE_SCRIPT.startsWith("sh -c '")).toBe(true);
+    expect(SSH_WRITE_MACHINE_SCRIPT).toContain("trap ");
+    expect(SSH_WRITE_MACHINE_SCRIPT).toContain("mv -f");
+  });
+
+  it("parses OA_BUS_PROBE sentinel lines cleanly despite MOTD/profile noise", () => {
+    expect(
+      parseSshProbe(
+        "Welcome to Ubuntu 24.04!\nLast login: Mon Dec 6\nOA_BUS_PROBE=SIGNED_IN:https://artifacts.example.com\n",
+      ),
+    ).toEqual({ state: "signed_in", hub: "https://artifacts.example.com" });
+    expect(parseSshProbe("MOTD\nOA_BUS_PROBE=UNSIGNED\n")).toEqual({
+      state: "unsigned",
+    });
+    expect(parseSshProbe("OA_BUS_PROBE=REVOKED\n")).toEqual({
+      state: "revoked",
+    });
+  });
 });
 
-describe("oa-bus install --ssh provisioning (#3995)", () => {
-  it("skips already-signed-in hosts and provisions unsigned hosts via stdin without leaking tokens", async () => {
+describe("oa-bus install --ssh batch browser-approved provisioning (#3995)", () => {
+  it("skips hosts signed into the same hub, re-provisions wrong-hub and unsigned hosts via one batch device flow, and never leaks tokens", async () => {
     const home = makeTmpDir();
     writeLocalMachine(home);
 
@@ -178,9 +202,25 @@ describe("oa-bus install --ssh provisioning (#3995)", () => {
     const sshExec: SshExec = async (target, remoteCmd, stdin) => {
       sshCalls.push({ target, cmd: remoteCmd, stdin });
       if (remoteCmd === SSH_PROBE_SCRIPT) {
+        if (target === "already-box") {
+          return {
+            code: 0,
+            stdout:
+              "Welcome banner\nOA_BUS_PROBE=SIGNED_IN:https://artifacts.example.com\n",
+            stderr: "",
+          };
+        }
+        if (target === "other-hub-box") {
+          return {
+            code: 0,
+            stdout:
+              "OA_BUS_PROBE=SIGNED_IN:https://different-instance.example.com\n",
+            stderr: "",
+          };
+        }
         return {
           code: 0,
-          stdout: target === "already-box" ? "SIGNED_IN\n" : "UNSIGNED\n",
+          stdout: "MOTD noise\nOA_BUS_PROBE=UNSIGNED\n",
           stderr: "",
         };
       }
@@ -190,62 +230,109 @@ describe("oa-bus install --ssh provisioning (#3995)", () => {
       return { code: 1, stdout: "", stderr: "unexpected command" };
     };
 
-    const provisionCalls: Array<{ auth: string | null; body: unknown }> = [];
+    const fetchCalls: Array<{
+      url: string;
+      auth: string | null;
+      body: unknown;
+    }> = [];
     const fetchFn: typeof fetch = async (input, init) => {
       const url = String(input);
-      expect(url).toBe(
-        "https://artifacts.example.com/api/v1/bus/machines/provision",
-      );
-      provisionCalls.push({
+      fetchCalls.push({
+        url,
         auth: new Headers(init?.headers).get("authorization"),
         body: JSON.parse(String(init?.body)),
       });
-      return new Response(
-        JSON.stringify({
-          machine_id: "m_remote_1",
-          label: "fresh-box",
-          machine_token: REMOTE_TOKEN_1,
-        }),
-        { status: 201, headers: { "content-type": "application/json" } },
-      );
+      if (url === "https://artifacts.example.com/bus/device") {
+        return new Response(
+          JSON.stringify({
+            device_code: DEVICE_CODE,
+            user_code: "ABCD-EFGH",
+            verification_uri: "https://artifacts.example.com/bus/approve",
+            expires_in: 600,
+            interval: 5,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://artifacts.example.com/bus/device/token") {
+        return new Response(
+          JSON.stringify({
+            status: "approved",
+            machine_token: REMOTE_TOKEN_1,
+            machines: [
+              {
+                machine_id: "m_remote_1",
+                label: "fresh-box",
+                machine_token: REMOTE_TOKEN_1,
+              },
+              {
+                machine_id: "m_remote_2",
+                label: "other-hub-box",
+                machine_token: REMOTE_TOKEN_2,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected fetch URL: ${url}`);
     };
 
     const { ctx, out, err } = makeCtx(home, fetchFn);
     const code = await install(
-      { ssh: ["already-box", "leo@fresh-box"], sshExec },
+      { ssh: ["already-box", "leo@fresh-box", "other-hub-box"], sshExec },
       ctx,
     );
 
     expect(code).toBe(0);
-    // Only fresh-box minted a new machine key (already-box was skipped idempotently)
-    expect(provisionCalls).toEqual([
+    // One batch device-flow request with ZERO bearer machine token sent
+    expect(fetchCalls).toEqual([
       {
-        auth: `Bearer ${LOCAL_TOKEN}`,
-        body: { machine_label: "fresh-box" },
+        url: "https://artifacts.example.com/bus/device",
+        auth: null,
+        body: { hosts: ["fresh-box", "other-hub-box"] },
+      },
+      {
+        url: "https://artifacts.example.com/bus/device/token",
+        auth: null,
+        body: { device_code: DEVICE_CODE },
       },
     ]);
 
-    // Token was passed ONLY over stdin, never in remoteCmd argv
-    const writeCall = sshCalls.find((c) => c.cmd === SSH_WRITE_MACHINE_SCRIPT);
-    expect(writeCall?.target).toBe("leo@fresh-box");
-    expect(writeCall?.cmd).not.toContain(REMOTE_TOKEN_1);
-    expect(JSON.parse(writeCall?.stdin ?? "{}")).toEqual({
+    // Tokens were passed ONLY over stdin, never in remoteCmd argv
+    const writeCalls = sshCalls.filter(
+      (c) => c.cmd === SSH_WRITE_MACHINE_SCRIPT,
+    );
+    expect(writeCalls).toHaveLength(2);
+    expect(writeCalls[0]?.target).toBe("leo@fresh-box");
+    expect(writeCalls[0]?.cmd).not.toContain(REMOTE_TOKEN_1);
+    expect(JSON.parse(writeCalls[0]?.stdin ?? "{}")).toEqual({
       hub: "https://artifacts.example.com",
       label: "fresh-box",
       machine_token: REMOTE_TOKEN_1,
     });
+    expect(writeCalls[1]?.target).toBe("other-hub-box");
+    expect(JSON.parse(writeCalls[1]?.stdin ?? "{}")).toEqual({
+      hub: "https://artifacts.example.com",
+      label: "other-hub-box",
+      machine_token: REMOTE_TOKEN_2,
+    });
 
-    // Neither local nor remote token ever appears on stdout or stderr
+    // Neither local nor remote tokens ever appear on stdout or stderr
     const allOutput = [...out, ...err].join("");
     expect(allOutput).not.toContain(LOCAL_TOKEN);
     expect(allOutput).not.toContain(REMOTE_TOKEN_1);
+    expect(allOutput).not.toContain(REMOTE_TOKEN_2);
     expect(allOutput).toContain("already-box: already signed in (skipped)");
     expect(allOutput).toContain(
       'leo@fresh-box: provisioned machine "fresh-box"',
     );
+    expect(allOutput).toContain(
+      'other-hub-box: provisioned machine "other-hub-box"',
+    );
   });
 
-  it("refuses to provision over SSH if the local machine is not signed in", async () => {
+  it("refuses to provision over SSH if no instance is configured", async () => {
     const home = makeTmpDir();
     const { ctx, err } = makeCtx(home, async () => new Response("ok"));
     const res = await provisionSshHosts(["host1"], ctx, {
@@ -254,7 +341,7 @@ describe("oa-bus install --ssh provisioning (#3995)", () => {
       },
     });
     expect(res.ok).toBe(false);
-    expect(err.join("")).toContain("must be signed in");
+    expect(err.join("")).toContain("No Open Artifacts instance configured");
   });
 
   it("reports local MCP proxy readiness in oa-bus doctor", async () => {

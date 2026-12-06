@@ -10,14 +10,13 @@ import {
   formatUserCode,
   isMachineToken,
   LIMITS,
-  MachineProvisionRequestSchema,
-  type MachineProvisionResponse,
   newDeviceSecret,
   newId,
   newMachineLabel,
   newMachineToken,
   newUserCode,
   normalizeUserCode,
+  type ProvisionedMachine,
   parseMaxCapsHeader,
   WAITING_PERMISSION_HEADER,
 } from "@oa/bus-protocol";
@@ -214,6 +213,56 @@ async function limited(
 
 // ------------------------------------------------------------ device flow
 
+/**
+ * Encodes either a single machine label or a batch of remote host labels
+ * (`hosts`) into `bus_device_codes.label`. `MachineLabelSchema` forbids `\n`,
+ * so a leading `\n` unambiguously marks a batch request with zero schema changes.
+ */
+function encodeDeviceLabels(body: {
+  machine_label?: string;
+  hosts?: string[];
+}): string {
+  if (body.hosts && body.hosts.length > 0) {
+    return `\n${body.hosts.map((h) => newMachineLabel(h)).join("\n")}`;
+  }
+  return newMachineLabel(body.machine_label ?? "machine");
+}
+
+function parseDeviceLabels(stored: string): {
+  batch: boolean;
+  labels: string[];
+} {
+  if (stored.startsWith("\n")) {
+    const labels = stored.slice(1).split("\n").filter(Boolean);
+    return {
+      batch: true,
+      labels: labels.length > 0 ? labels : ["machine"],
+    };
+  }
+  return { batch: false, labels: [stored] };
+}
+
+function displayDeviceLabel(stored: string): string {
+  return parseDeviceLabels(stored).labels.join(", ");
+}
+
+async function checkNotSuspended(env: Env): Promise<Response | null> {
+  let suspended: boolean;
+  try {
+    suspended = await isSuspended(env);
+  } catch {
+    logWarn("bus_suspend_read_failed");
+    return errorJson(
+      503,
+      "storage_unavailable",
+      "Try again in a few seconds",
+      undefined,
+      { "retry-after": "5" },
+    );
+  }
+  return suspended ? pausedResponse() : null;
+}
+
 const PURGE_CODES = `delete from bus_device_codes where id in
   (select id from bus_device_codes indexed by bus_device_codes_expires_idx
     where expires_at < ?1 limit ?2)`;
@@ -234,8 +283,10 @@ async function deviceCode(c: Context<AppEnv>): Promise<Response> {
   const ip = clientIp(c);
   const rl = await limited(env, RL_KEYS.device + ip);
   if (rl) return rl;
+  const paused = await checkNotSuspended(env);
+  if (paused) return paused;
   const body = await jsonBody(c, DeviceCodeRequestSchema);
-  const label = newMachineLabel(body.machine_label ?? "machine");
+  const label = encodeDeviceLabels(body);
   // The IP is never stored: only its HMAC, for the per-IP share of the cap.
   const ipTag = await hmacSign(env.SESSION_SECRET, `bus-device-ip:${ip}`);
   const origin = originOf(c.req.raw);
@@ -306,10 +357,22 @@ const REDEEM = `insert into bus_machines (id, user_id, label, token_hash, create
     and exists (select 1 from users u where u.id = d.user_id and u.status = 'active')
     and (select count(*) from bus_machines m
       where m.user_id = d.user_id and m.revoked_at is null) < ?5`;
+// Batch redeem (#3995): first host checks approval + active user + atomic cap
+// for the entire batch size (?7); remaining hosts insert only if the first succeeded.
+const REDEEM_BATCH_FIRST = `insert into bus_machines (id, user_id, label, token_hash, created_at)
+  select ?1, d.user_id, ?2, ?3, ?4 from bus_device_codes d
+  where d.id = ?5 and d.approved_at is not null and d.denied_at is null
+    and d.user_id is not null and d.expires_at > ?4
+    and exists (select 1 from users u where u.id = d.user_id and u.status = 'active')
+    and (select count(*) from bus_machines m
+      where m.user_id = d.user_id and m.revoked_at is null) + ?7 <= ?6`;
+const REDEEM_BATCH_REST = `insert into bus_machines (id, user_id, label, token_hash, created_at)
+  select ?1, d.user_id, ?2, ?3, ?4 from bus_device_codes d
+  where d.id = ?5 and exists (select 1 from bus_machines where id = ?6)`;
 const DROP_REDEEMED = `delete from bus_device_codes
   where id = ?1 and exists (select 1 from bus_machines where id = ?2)`;
 const AT_LIMIT = `select (select count(*) from bus_machines m
-    where m.user_id = d.user_id and m.revoked_at is null) >= ?2 as full
+    where m.user_id = d.user_id and m.revoked_at is null) + ?3 > ?2 as full
   from bus_device_codes d join users u on u.id = d.user_id and u.status = 'active'
   where d.id = ?1`;
 const DROP_CODE = "delete from bus_device_codes where id = ?1";
@@ -319,6 +382,8 @@ async function deviceToken(c: Context<AppEnv>): Promise<Response> {
   if (!busOn(env)) throw notFound();
   const rl = await limited(env, RL_KEYS.tokenIp + clientIp(c));
   if (rl) return rl;
+  const paused = await checkNotSuspended(env);
+  if (paused) return paused;
   const { device_code } = await jsonBody(c, DeviceTokenRequestSchema);
   const hash = await sha256Hex(device_code);
   // Per device code too, so one code can't be polled from many addresses.
@@ -351,39 +416,100 @@ async function deviceToken(c: Context<AppEnv>): Promise<Response> {
     return reply({ status: "denied" });
   }
   if (row.approvedAt === null) return reply({ status: "pending" });
-  const token = newMachineToken();
-  const machineId = newId();
-  const [made] = await env.DB.batch([
-    stmt(env.DB, REDEEM).bind(
-      machineId,
-      await sha256Hex(token),
-      now,
-      row.id,
-      MAX_ACTIVE_MACHINES,
-    ),
-    // machine.approve: the approval is recorded where the machine comes to
-    // exist (its id is the audit target), in the redeem batch and only when
-    // that insert made the machine. The approver is the code's user; this
-    // poll carries no credential of theirs, so none is recorded. Label only,
-    // never the code or token.
-    audit(
-      env,
-      "machine.approve",
-      { type: "bus_machine", id: machineId },
-      { kind: "user", id: row.userId, cred: null },
-      {
-        when: { sql: "changes() > 0", args: [] },
-        detail: { label: auditText(row.label) },
-      },
-    ),
-    stmt(env.DB, DROP_REDEEMED).bind(row.id, machineId),
-  ]);
-  if (made?.meta.changes) {
-    logInfo("bus_machine_created", { machineId });
-    return reply({ status: "approved", machine_token: token });
+  const { batch, labels } = parseDeviceLabels(row.label);
+  if (!batch) {
+    const token = newMachineToken();
+    const machineId = newId();
+    const [made] = await env.DB.batch([
+      stmt(env.DB, REDEEM).bind(
+        machineId,
+        await sha256Hex(token),
+        now,
+        row.id,
+        MAX_ACTIVE_MACHINES,
+      ),
+      // machine.approve: the approval is recorded where the machine comes to
+      // exist (its id is the audit target), in the redeem batch and only when
+      // that insert made the machine. The approver is the code's user; this
+      // poll carries no credential of theirs, so none is recorded. Label only,
+      // never the code or token.
+      audit(
+        env,
+        "machine.approve",
+        { type: "bus_machine", id: machineId },
+        { kind: "user", id: row.userId, cred: null },
+        {
+          when: { sql: "changes() > 0", args: [] },
+          detail: { label: auditText(row.label) },
+        },
+      ),
+      stmt(env.DB, DROP_REDEEMED).bind(row.id, machineId),
+    ]);
+    if (made?.meta.changes) {
+      logInfo("bus_machine_created", { machineId });
+      return reply({ status: "approved", machine_token: token });
+    }
+  } else {
+    const minted: ProvisionedMachine[] = [];
+    const stmts: D1PreparedStatement[] = [];
+    let firstMachineId = "";
+    for (let i = 0; i < labels.length; i++) {
+      const label = labels[i] ?? "machine";
+      const token = newMachineToken();
+      const machineId = newId();
+      const tokenHash = await sha256Hex(token);
+      if (i === 0) {
+        firstMachineId = machineId;
+        stmts.push(
+          stmt(env.DB, REDEEM_BATCH_FIRST).bind(
+            machineId,
+            label,
+            tokenHash,
+            now,
+            row.id,
+            MAX_ACTIVE_MACHINES,
+            labels.length,
+          ),
+        );
+      } else {
+        stmts.push(
+          stmt(env.DB, REDEEM_BATCH_REST).bind(
+            machineId,
+            label,
+            tokenHash,
+            now,
+            row.id,
+            firstMachineId,
+          ),
+        );
+      }
+      stmts.push(
+        audit(
+          env,
+          "machine.approve",
+          { type: "bus_machine", id: machineId },
+          { kind: "user", id: row.userId, cred: null },
+          {
+            when: { sql: "changes() > 0", args: [] },
+            detail: { label: auditText(label) },
+          },
+        ),
+      );
+      minted.push({ machine_id: machineId, label, machine_token: token });
+    }
+    stmts.push(stmt(env.DB, DROP_REDEEMED).bind(row.id, firstMachineId));
+    const [made] = await env.DB.batch(stmts);
+    if (made?.meta.changes) {
+      logInfo("bus_machines_batch_created", { count: minted.length });
+      return reply({
+        status: "approved",
+        machine_token: minted[0]?.machine_token ?? "",
+        machines: minted,
+      });
+    }
   }
   const full = await stmt(env.DB, AT_LIMIT)
-    .bind(row.id, MAX_ACTIVE_MACHINES)
+    .bind(row.id, MAX_ACTIVE_MACHINES, labels.length)
     .first<{ full: number }>();
   if (full?.full)
     throw new ApiError(
@@ -588,7 +714,7 @@ async function postApprove(c: Context<AppEnv>): Promise<Response> {
       renderApprove({
         instanceName: settings.name,
         instanceHost: env.APP_HOST,
-        label: row.label,
+        label: displayDeviceLabel(row.label),
         userCode: code,
         ageMs: now - row.createdAt,
         country: countryName(row.country),
@@ -626,17 +752,18 @@ async function postApprove(c: Context<AppEnv>): Promise<Response> {
     .bind(code, user.id, now)
     .first<{ label: string }>();
   if (!row) return gonePage();
+  const shownLabel = displayDeviceLabel(row.label);
   logInfo(decision === "approve" ? "bus_device_approved" : "bus_device_denied");
   if (decision === "deny")
     return messagePage(
       "Machine not connected",
-      `"${row.label}" was not connected. Nothing was added.`,
+      `"${shownLabel}" was not connected. Nothing was added.`,
       200,
     );
   return pageResponse(
     renderApproved({
       instanceHost: env.APP_HOST,
-      label: row.label,
+      label: shownLabel,
       userEmail: user.email,
       busUrl: `${appOrigin(env)}${BUS_ROUTES.page}`,
     }),
@@ -820,78 +947,6 @@ export function mountBus(app: AppType): void {
       });
     return c.json(result);
   });
-  // #3995: `oa-bus install --ssh` provisions a new revocable machine key for a
-  // remote host using an already-approved machine's token (never a session, a
-  // PAT or an OAuth grant). Each provisioned host gets its own `bus_machines`
-  // row, revocable in one click from Settings > Machines.
-  app.post(R.busMachinesProvision, async (c) => {
-    if (!busOn(c.env)) throw notFound();
-    const token = BEARER.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
-    if (!isMachineToken(token)) return unauthorized();
-    const m = await stmt(c.env.DB, MACHINE_BY_HASH)
-      .bind(await sha256Hex(token))
-      .first<{ id: string; userId: string; revokedAt: number | null }>();
-    if (!m || m.revokedAt !== null) return unauthorized();
-    const user = await getUser(c.env, m.userId);
-    if (!user || !canConnect(user)) return unauthorized();
-    busConfigCap(user);
-    const rl = await limited(c.env, RL_KEYS.write + user.id);
-    if (rl) return rl;
-    const { machine_label } = await jsonBody(c, MachineProvisionRequestSchema);
-    const label = newMachineLabel(machine_label);
-    const newToken = newMachineToken();
-    const machineId = newId();
-    const now = Date.now();
-    const [made] = await c.env.DB.batch([
-      stmt(
-        c.env.DB,
-        `insert into bus_machines (id, user_id, label, token_hash, created_at)
-         select ?1, ?2, ?3, ?4, ?5
-         where exists (select 1 from users u where u.id = ?2 and u.status = 'active')
-           and (select count(*) from bus_machines m
-             where m.user_id = ?2 and m.revoked_at is null) < ?6`,
-      ).bind(
-        machineId,
-        user.id,
-        label,
-        await sha256Hex(newToken),
-        now,
-        MAX_ACTIVE_MACHINES,
-      ),
-      audit(
-        c.env,
-        "machine.approve",
-        { type: "bus_machine", id: machineId },
-        { kind: "user", id: user.id, cred: { kind: "machine", id: m.id } },
-        {
-          when: { sql: "changes() > 0", args: [] },
-          detail: { label: auditText(label), provisionedBy: m.id },
-        },
-      ),
-    ]);
-    if (!made?.meta.changes) {
-      const countRow = await stmt(
-        c.env.DB,
-        "select count(*) as n from bus_machines where user_id = ?1 and revoked_at is null",
-      )
-        .bind(user.id)
-        .first<{ n: number }>();
-      if ((countRow?.n ?? 0) >= MAX_ACTIVE_MACHINES)
-        throw new ApiError(
-          "conflict",
-          "Machine limit reached; revoke a machine, then try again",
-        );
-      return unauthorized();
-    }
-    logInfo("bus_machine_provisioned", { machineId, provisionedBy: m.id });
-    const out: MachineProvisionResponse = {
-      machine_id: machineId,
-      label,
-      machine_token: newToken,
-    };
-    return c.json(out, 201, NO_STORE);
-  });
-
   // In CAPPED_ALLOWED: cutting off a credential never sits behind a cap.
   app.delete(`${R.busMachines}/:id`, async (c) => {
     const user = requireUser(c);

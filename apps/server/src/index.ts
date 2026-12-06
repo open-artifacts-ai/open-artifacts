@@ -5,7 +5,7 @@ import { withBrokerProps } from "./auth/broker-transport.js";
 import { withCred } from "./auth/cred.js";
 import { verifyPat } from "./auth/pat.js";
 import { withPlanScope } from "./billing/features.js";
-import { verifyMachineToken } from "./bus/machine-auth.js";
+import { touchMachine, verifyMachineToken } from "./bus/machine-auth.js";
 import { RELEASE_LAG_HUB, releaseOf } from "./bus/updates.js";
 import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
@@ -168,12 +168,13 @@ async function mcpWithMachineUnguarded(
   token: string,
 ): Promise<Response> {
   if (!busOn(env)) return mcpUnauthorized(env);
-  const machine = await verifyMachineToken(env, token, ctx);
+  const machine = await verifyMachineToken(env, token);
   const row = machine ? await getUserWithEpoch(env, machine.userId) : null;
   if (!machine || !row) return mcpUnauthorized(env);
   const { user, sessionEpoch } = row;
   if (!canConnect(user))
     return mcpUnauthorized(env, "Only members can connect agents");
+  if (!(await touchMachine(env, machine, ctx))) return mcpUnauthorized(env);
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   const link = await linkOrUnlinked(env, user.id, capped, ctx);

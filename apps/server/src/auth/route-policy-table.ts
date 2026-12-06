@@ -551,9 +551,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     public: "revoke; form CSRF, the caller's own machine only",
   },
   "GET /api/v1/bus/machines": { user: "the caller's bus machines" },
-  "POST /api/v1/bus/machines/provision": {
-    signed: "bus machine token (oa_machine_), D1",
-  },
   // #2552 the version the instance names: owner only, cookie session only (handler).
   "GET /api/v1/sites": { org: "sites.manage" },
   "PUT /api/v1/sites/:host": { org: "sites.manage" },

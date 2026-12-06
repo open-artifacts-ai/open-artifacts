@@ -7,14 +7,12 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   ArtifactsMcpProxy,
+  originOf,
   readMachineCredential,
+  readSafeMachineToken,
   SingleFlightTokenStore,
 } from "./artifacts-proxy.ts";
 import { busHome } from "./session.ts";
-
-function originOf(hub: string): string {
-  return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
-}
 
 /**
  * Starts the per-machine local stdio MCP proxy for Open Artifacts (#3995).
@@ -33,12 +31,29 @@ export async function startArtifactsProxy(
       "No Open Artifacts instance configured. Run 'oa-bus install' or pass --instance <url>.",
     );
   }
+  const expectedOrigin = originOf(instance);
+  if (initial) {
+    if (initial.open) {
+      throw new Error(
+        `Refusing to use ${join(home, "machine.json")}: file permissions are too open. Run 'chmod 600 ${join(home, "machine.json")}'.`,
+      );
+    }
+    const credOrigin = originOf(initial.hub);
+    if (credOrigin !== expectedOrigin) {
+      throw new Error(
+        `--instance origin (${expectedOrigin}) does not match machine.json hub origin (${credOrigin}). Refusing to send machine credentials to a different origin.`,
+      );
+    }
+  }
   const tokens = new SingleFlightTokenStore({
-    getToken: () => readMachineCredential(home)?.token,
+    getToken: () =>
+      readSafeMachineToken(home, expectedOrigin, (msg) => {
+        process.stderr.write(`${msg}\n`);
+      }),
     lockPath: join(home, "mcp-auth.lock"),
   });
   const proxy = new ArtifactsMcpProxy({
-    instance,
+    instance: expectedOrigin,
     tokens,
   });
   const instructions = await proxy

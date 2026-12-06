@@ -42,10 +42,10 @@ oa-bus install --ssh host1,user@host2
 ```
 
 How it works:
-- All SSH targets are validated up front (only `host` or `user@host`; leading `-` options and shell metacharacters are rejected, and `ssh` is always invoked with `--`).
-- Hosts that already have a live `~/.oa-bus/machine.json` are skipped idempotently.
-- For each unsigned host, `oa-bus` calls `POST /api/v1/bus/machines/provision` using the local machine token to mint a separate revocable machine key for that remote host.
-- The remote `machine.json` is piped over SSH `stdin` and written atomically with mode `0600` inside `0700` `~/.oa-bus/`. The key is never printed to stdout/stderr and never passed in command-line arguments.
+- All SSH targets are validated up front (only `host` or `user@host`; leading `-` options and shell metacharacters are rejected, and `ssh` is always invoked with `-T --`).
+- All hosts are probed first; hosts that already have a live `~/.oa-bus/machine.json` matching the target instance origin are skipped idempotently.
+- For all unsigned hosts, `oa-bus` triggers a single browser-approved device flow (`POST /bus/device` with `hosts`) showing the exact hostnames, then mints one independent revocable machine key per approved host once you click Approve.
+- Each remote `machine.json` is piped over SSH `stdin` (with PTY disabled) and written atomically with mode `0600` inside `0700` `~/.oa-bus/`. Keys are never printed to stdout/stderr and never passed in command-line arguments.
 - Each provisioned host appears as its own entry in **Settings > Machines** and can be revoked in one click without affecting any other machine.
 
 ## Diagnostics

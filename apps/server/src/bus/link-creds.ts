@@ -1,4 +1,4 @@
-// #3593: which credentials (an OAuth grant or a PAT) have proven a bus link
+// #3593: which credentials (an OAuth grant, PAT, or bus machine) have proven a bus link
 // on this hub, and the calls that later came without proof. A credential that
 // has linked once is "must-link": its proof-less writes are refused (mcp/
 // server.ts), because a session that linked before and lost its proof is a
@@ -36,7 +36,7 @@ export type LinkReport = {
   }[];
 };
 
-const CRED_RE = /^(grant|token):[A-Za-z0-9_-]{1,128}$/;
+const CRED_RE = /^(grant|token|machine):[A-Za-z0-9_-]{1,128}$/;
 
 export function linkVerdict(
   sql: SqlStorage,

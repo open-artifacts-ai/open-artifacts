@@ -1,8 +1,13 @@
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  constants,
+  existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -44,13 +49,19 @@ export type MachineCredential = {
   open: boolean;
 };
 
+export function originOf(hub: string): string {
+  return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
+}
+
 /**
- * Reads `~/.oa-bus/machine.json` and returns the machine credential if valid.
+ * Reads `~/.oa-bus/machine.json` and returns the machine credential if valid
+ * and not marked revoked (`~/.oa-bus/revoked`).
  * Never logs or prints `token`.
  */
 export function readMachineCredential(
   home: string,
 ): MachineCredential | undefined {
+  if (existsSync(join(home, "revoked"))) return undefined;
   const file = join(home, "machine.json");
   let text: string;
   let mode: number;
@@ -80,8 +91,44 @@ export function readMachineCredential(
 }
 
 /**
+ * Reads the machine token only if `machine.json` exists, is not revoked, is not
+ * group/world-readable (`open === false`), and its `hub` origin matches
+ * `expectedOrigin`. Prevents leaking `oa_machine_...` tokens to mismatched
+ * origins or trusting insecurely permissioned files.
+ */
+export function readSafeMachineToken(
+  home: string,
+  expectedOrigin: string,
+  onWarn?: (msg: string) => void,
+): string | undefined {
+  const cred = readMachineCredential(home);
+  if (!cred) return undefined;
+  if (cred.open) {
+    onWarn?.(
+      `Refusing to use ${join(home, "machine.json")}: file permissions are too open. Run 'chmod 600 ${join(home, "machine.json")}'.`,
+    );
+    return undefined;
+  }
+  let credOrigin: string;
+  try {
+    credOrigin = originOf(cred.hub);
+  } catch {
+    return undefined;
+  }
+  if (credOrigin !== expectedOrigin) {
+    onWarn?.(
+      `Refusing to send machine token for ${credOrigin} to mismatched instance ${expectedOrigin}.`,
+    );
+    return undefined;
+  }
+  return cred.token;
+}
+
+/**
  * Acquires an exclusive lockfile (mode 0600) across processes so concurrent
  * proxy instances on the same machine serialize token refreshes.
+ * Fails closed on timeout or symlink lockfiles; verifies ownership nonce
+ * before unlinking and recovers stale locks via atomic rename.
  */
 export async function withCrossProcessLock<T>(
   lockPath: string | undefined,
@@ -106,39 +153,68 @@ export async function withCrossProcessLock<T>(
       }));
 
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  const nonce = `${process.pid}:${randomBytes(16).toString("hex")}\n`;
+  const flags =
+    constants.O_CREAT |
+    constants.O_EXCL |
+    constants.O_WRONLY |
+    (constants.O_NOFOLLOW ?? 0);
+
   let acquired = false;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const fd = openSync(lockPath, "wx", 0o600);
+      const fd = openSync(lockPath, flags, 0o600);
       try {
-        writeSync(fd, `${process.pid}\n`);
+        writeSync(fd, nonce);
       } finally {
         closeSync(fd);
       }
       acquired = true;
       break;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ELOOP") {
+        throw new Error(`Refusing to use symlink lockfile: ${lockPath}`);
+      }
+      if (code !== "EEXIST") throw e;
+      let st: ReturnType<typeof lstatSync>;
       try {
-        const st = statSync(lockPath);
-        if (now() - st.mtimeMs >= staleMs) {
-          unlinkSync(lockPath);
-          continue;
-        }
+        st = lstatSync(lockPath);
       } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing to use symlink lockfile: ${lockPath}`);
+      }
+      if (now() - st.mtimeMs >= staleMs) {
+        const stalePath = `${lockPath}.stale.${randomBytes(8).toString("hex")}`;
+        try {
+          renameSync(lockPath, stalePath);
+          try {
+            unlinkSync(stalePath);
+          } catch {}
+        } catch {
+          // Another waiter already recovered or unlocked it.
+        }
         continue;
       }
       await wait(LOCK_RETRY_MS);
     }
   }
+  if (!acquired) {
+    throw new Error(
+      `Timed out waiting for cross-process MCP auth lock: ${lockPath}`,
+    );
+  }
   try {
     return await fn();
   } finally {
-    if (acquired) {
-      try {
+    try {
+      const st = lstatSync(lockPath);
+      if (!st.isSymbolicLink() && readFileSync(lockPath, "utf8") === nonce) {
         unlinkSync(lockPath);
-      } catch {}
-    }
+      }
+    } catch {}
   }
 }
 
@@ -173,7 +249,7 @@ export class SingleFlightTokenStore {
 
   get(): string | undefined {
     const latest = this.deps.getToken();
-    if (latest !== undefined && latest !== this.current) {
+    if (latest !== this.current) {
       this.current = latest;
     }
     return this.current;

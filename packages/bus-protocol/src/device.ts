@@ -48,25 +48,23 @@ export const BUS_ROUTES = {
    * `GET`, `Authorization: Bearer oa_machine_...` (#3593): the member's own
    * hub link report, for `oa-bus doctor`: `{ creds: [{ cred, first_linked_at,
    * last_linked_at, last_ref }], misses: [{ at, cred, why }] }`. `cred` is
-   * `grant:<id>` or `token:<id>` (ids only). `misses` are the last proof-less
+   * `cred` is `grant:<id>`, `token:<id>`, or `machine:<id>` (ids only). `misses` are the last proof-less
    * write calls of credentials that had linked before (newest first, at most
    * 50). 404 while the bus is off.
    */
   linkReport: "/api/v1/bus/link-report",
-  /**
-   * `POST`, `Authorization: Bearer oa_machine_...` (#3995): provisions a new
-   * revocable machine key for a remote host (used by `oa-bus install --ssh`).
-   * Body `MachineProvisionRequestSchema`; returns 201 `MachineProvisionResponseSchema`
-   * with `Cache-Control: no-store`.
-   */
-  provision: "/api/v1/bus/machines/provision",
 } as const;
+
+/** Most remote hosts one batch device-flow approval may provision (#3995). */
+export const MAX_BATCH_HOSTS = 20;
 
 /** Most namespaces one reach proposal names; equals BUS_REACH_PER_ROLE in @oa/shared (a server test pins the two). */
 export const REACH_PROPOSAL_MAX = 10;
 
 export const DeviceCodeRequestSchema = z.strictObject({
   machine_label: MachineLabelSchema.optional(),
+  /** Optional list of remote host labels for batch browser-approved SSH provisioning (#3995). */
+  hosts: z.array(MachineLabelSchema).min(1).max(MAX_BATCH_HOSTS).optional(),
 });
 export type DeviceCodeRequest = z.infer<typeof DeviceCodeRequestSchema>;
 
@@ -153,6 +151,13 @@ const MachineTokenSchema = z
   .string()
   .regex(new RegExp(`^${MACHINE_TOKEN_PREFIX}[1-9A-HJ-NP-Za-km-z]{32}$`));
 
+export const ProvisionedMachineSchema = z.strictObject({
+  machine_id: z.string().min(1).max(64),
+  label: MachineLabelSchema,
+  machine_token: MachineTokenSchema,
+});
+export type ProvisionedMachine = z.infer<typeof ProvisionedMachineSchema>;
+
 /**
  * `POST /bus/device/token`. Consumed, expired and unknown codes all read as
  * `expired`. Polling faster than `interval` answers HTTP 429 with
@@ -163,6 +168,8 @@ export const DeviceTokenResponseSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("approved"),
     machine_token: MachineTokenSchema,
+    /** Present for batch `hosts` approvals (#3995): one independent revocable key per approved host. */
+    machines: z.array(ProvisionedMachineSchema).min(1).optional(),
   }),
   z.strictObject({ status: z.literal("denied") }),
   z.strictObject({ status: z.literal("expired") }),
@@ -174,23 +181,6 @@ export const ApprovalBodySchema = z.strictObject({
   decision: z.enum(["approve", "deny"]),
   label: MachineLabelSchema.optional(),
 });
-
-/** `POST /api/v1/bus/machines/provision` (#3995): mint a new revocable machine key for a remote host. */
-export const MachineProvisionRequestSchema = z.strictObject({
-  machine_label: MachineLabelSchema,
-});
-export type MachineProvisionRequest = z.infer<
-  typeof MachineProvisionRequestSchema
->;
-
-export const MachineProvisionResponseSchema = z.strictObject({
-  machine_id: z.string().min(1).max(64),
-  label: MachineLabelSchema,
-  machine_token: MachineTokenSchema,
-});
-export type MachineProvisionResponse = z.infer<
-  typeof MachineProvisionResponseSchema
->;
 
 const BAD_LABEL_CHARS = new RegExp(BAD_NS_CHARS.source, "gu");
 const MAX_LABEL_UNITS = 2 * LIMITS.maxLabelChars;

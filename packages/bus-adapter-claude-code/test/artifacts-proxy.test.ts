@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
   ArtifactsMcpProxy,
   MachineRevokedError,
   readMachineCredential,
+  readSafeMachineToken,
   SingleFlightTokenStore,
   withCrossProcessLock,
 } from "../src/artifacts-proxy.ts";
@@ -252,5 +254,97 @@ describe("ArtifactsMcpProxy (#3995)", () => {
     );
     expect(result).toBe("recovered");
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("fails closed when cross-process lock acquisition times out (never runs unlocked)", async () => {
+    const dir = makeTmpDir();
+    const lockPath = join(dir, "mcp-auth.lock");
+    writeFileSync(lockPath, "other-owner:nonce\n", { mode: 0o600 });
+
+    let ran = false;
+    await expect(
+      withCrossProcessLock(
+        lockPath,
+        async () => {
+          ran = true;
+          return "should-not-run";
+        },
+        {
+          maxAttempts: 2,
+          staleMs: 60_000,
+          wait: async () => {},
+        },
+      ),
+    ).rejects.toThrow(/Timed out waiting for cross-process MCP auth lock/);
+    expect(ran).toBe(false);
+    expect(existsSync(lockPath)).toBe(true);
+  });
+
+  it("rejects symlink lockfiles strictly", async () => {
+    const dir = makeTmpDir();
+    const target = join(dir, "target.txt");
+    const lockPath = join(dir, "mcp-auth.lock");
+    writeFileSync(target, "important", { mode: 0o600 });
+    symlinkSync(target, lockPath);
+
+    let ran = false;
+    await expect(
+      withCrossProcessLock(
+        lockPath,
+        async () => {
+          ran = true;
+        },
+        { maxAttempts: 2, wait: async () => {} },
+      ),
+    ).rejects.toThrow(/symlink lockfile/i);
+    expect(ran).toBe(false);
+  });
+
+  it("clears cached token when machine.json is deleted, respects revoked marker, and enforces origin/permissions", () => {
+    const dir = makeTmpDir();
+    const file = join(dir, "machine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hub: "https://artifacts.example.com",
+        label: "mac-studio",
+        machine_token: "oa_machine_11111111111111111111111111111111",
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(file, 0o600);
+
+    // Origin match succeeds; mismatched origin is refused
+    expect(readSafeMachineToken(dir, "https://artifacts.example.com")).toBe(
+      "oa_machine_11111111111111111111111111111111",
+    );
+    const warnings: string[] = [];
+    expect(
+      readSafeMachineToken(dir, "https://evil.example.com", (m) =>
+        warnings.push(m),
+      ),
+    ).toBeUndefined();
+    expect(warnings[0]).toContain("mismatched instance");
+
+    // SingleFlightTokenStore clears cache when credential disappears
+    let diskToken: string | undefined =
+      "oa_machine_11111111111111111111111111111111";
+    const store = new SingleFlightTokenStore({ getToken: () => diskToken });
+    expect(store.get()).toBe("oa_machine_11111111111111111111111111111111");
+    diskToken = undefined;
+    expect(store.get()).toBeUndefined();
+
+    // Open permissions (0644) are refused by readSafeMachineToken
+    if (process.platform !== "win32") {
+      chmodSync(file, 0o644);
+      expect(
+        readSafeMachineToken(dir, "https://artifacts.example.com"),
+      ).toBeUndefined();
+      chmodSync(file, 0o600);
+    }
+
+    // ~/.oa-bus/revoked marker causes readMachineCredential to return undefined
+    writeFileSync(join(dir, "revoked"), "1\n");
+    expect(readMachineCredential(dir)).toBeUndefined();
   });
 });

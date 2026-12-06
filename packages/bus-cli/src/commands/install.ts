@@ -675,6 +675,8 @@ async function installRun(
     const ctx: Ctx = json ? { ...realCtx, stdout: realCtx.stderr } : realCtx;
     say(ctx, ctx.copy.header(ctx.version), "");
     const res = await provisionSshHosts(opts.ssh, ctx, {
+      ...(opts.hub ? { hub: opts.hub } : {}),
+      ...(opts.noOpen !== undefined ? { noOpen: opts.noOpen } : {}),
       ...(opts.sshExec ? { sshExec: opts.sshExec } : {}),
     });
     if (json) {

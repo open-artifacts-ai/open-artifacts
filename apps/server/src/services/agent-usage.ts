@@ -200,30 +200,35 @@ export const clientVersionOf = (v: unknown): string | null => {
  */
 export function countVersionStmt(
   db: D1Database,
-  via: Via,
+  via: Via | undefined,
   userId: string,
   artifactId: string,
   now: number,
-): D1PreparedStatement {
+): D1PreparedStatement[] {
+  if (!via || via.kind === "machine") return [];
   const wrote = `exists (select 1 from versions v join artifacts a
       on v.artifact_id = a.id and v.version = a.current_version
     where a.id = ? and v.agent_via = ? and v.created_at = ?)`;
   if (via.kind === "token")
-    return db
-      .prepare(
-        `update tokens set versions_published = versions_published + 1
+    return [
+      db
+        .prepare(
+          `update tokens set versions_published = versions_published + 1
          where id = ? and user_id = ? and ${wrote}`,
-      )
-      .bind(via.id, userId, artifactId, viaKey(via), now);
-  return db
-    .prepare(
-      `insert into agent_grants (grant_id, user_id, versions_published)
+        )
+        .bind(via.id, userId, artifactId, viaKey(via), now),
+    ];
+  return [
+    db
+      .prepare(
+        `insert into agent_grants (grant_id, user_id, versions_published)
        select ?, ?, 1 where ${wrote}
        on conflict (grant_id) do update set
          versions_published = agent_grants.versions_published + 1
        where agent_grants.user_id = excluded.user_id`,
-    )
-    .bind(via.id, userId, artifactId, viaKey(via), now);
+      )
+      .bind(via.id, userId, artifactId, viaKey(via), now),
+  ];
 }
 
 // -------------------------------------------------------------- list reads
