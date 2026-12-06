@@ -95,11 +95,48 @@ export function createTrackedExecutionContext(
 /**
  * Awaits all tracked `ctx.waitUntil` promises until none remain pending,
  * looping in case a background task enqueues another `waitUntil`.
+ * Fails fast if the round cap or deadline is exceeded, clearing the module-level
+ * set so a stuck promise cannot leak across tests.
  */
-export async function drainPendingWaitUntil(): Promise<void> {
-  while (pendingWaitUntil.size > 0) {
-    await Promise.all([...pendingWaitUntil]);
-  }
+export async function drainPendingWaitUntil(
+  deadlineMs = 15_000,
+): Promise<void> {
+  if (pendingWaitUntil.size === 0) return;
+
+  const MAX_ROUNDS = 32;
+  await new Promise<void>((resolve, reject) => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const pending = pendingWaitUntil.size;
+      pendingWaitUntil.clear();
+      reject(
+        new Error(
+          `drainPendingWaitUntil timed out after ${deadlineMs}ms with ${pending} pending promise(s)`,
+        ),
+      );
+    }, deadlineMs);
+
+    void (async () => {
+      try {
+        let rounds = 0;
+        while (pendingWaitUntil.size > 0) {
+          if (++rounds > MAX_ROUNDS) {
+            throw new Error(
+              `drainPendingWaitUntil exceeded ${MAX_ROUNDS} rounds with ${pendingWaitUntil.size} pending promise(s)`,
+            );
+          }
+          await Promise.all([...pendingWaitUntil]);
+        }
+        resolve();
+      } catch (err) {
+        reject(err);
+      } finally {
+        clearTimeout(timer);
+        if (!timedOut) pendingWaitUntil.clear();
+      }
+    })();
+  });
 }
 
 /**
