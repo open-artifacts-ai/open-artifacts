@@ -8,6 +8,7 @@ import {
   newId,
   normalizeProjectKey,
   ProjectKeySchema,
+  SaveMemoryInputSchema,
   STATUS_FOR,
 } from "../src/index.js";
 
@@ -270,5 +271,26 @@ describe("checkMemoryCaps", () => {
     expect(checkMemoryCaps([item("a", 25600)], cand(1, "global")).ok).toBe(
       false,
     );
+  });
+});
+
+describe("SaveMemoryInputSchema", () => {
+  const ok = { title: "t", summary: "s", body: "b" };
+  const id = "a".repeat(16);
+  it("takes a new item and an update with its version", () => {
+    expect(SaveMemoryInputSchema.safeParse(ok).success).toBe(true);
+    expect(
+      SaveMemoryInputSchema.safeParse({ ...ok, id, expectedVersion: 1 })
+        .success,
+    ).toBe(true);
+  });
+  it("refuses alwaysOn, an id without a version, a version without an id and a multi-line summary", () => {
+    for (const bad of [
+      { ...ok, alwaysOn: true },
+      { ...ok, id },
+      { ...ok, expectedVersion: 1 },
+      { ...ok, summary: "a\nb" },
+    ])
+      expect(SaveMemoryInputSchema.safeParse(bad).success).toBe(false);
   });
 });

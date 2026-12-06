@@ -1188,6 +1188,9 @@ const ERASE_WIPES = [
     where user_id = ?1`,
   `delete from bus_device_codes where user_id = ?1`,
   `delete from reserved_artifacts where user_id = ?1`,
+  // #1218: the words they gave for forgetting a memory item (the users row
+  // stays, so the cascade never fires).
+  `delete from memory_forgets where user_id = ?1`,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
   `delete from follows where user_id = ?1`,
