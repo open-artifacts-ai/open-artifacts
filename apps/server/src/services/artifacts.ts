@@ -155,6 +155,7 @@ import {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
   isSlugUniqueConflict,
+  isSlugUrlsEnabled,
   MAX_SLUG_ATTEMPTS,
   pickRestoreSlug,
   withSlugMetadata,
@@ -809,8 +810,14 @@ export async function publish(
     throw notFound();
   }
   if (create) {
-    await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
-  } else if (input.title !== undefined && input.title !== prevTitle) {
+    if (await isSlugUrlsEnabled(env, asUser(user), ctx)) {
+      await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
+    }
+  } else if (
+    input.title !== undefined &&
+    input.title !== prevTitle &&
+    (prevSlug || (await isSlugUrlsEnabled(env, asUser(user), ctx)))
+  ) {
     await assignArtifactSlug(env, prevOwnerId, id, input.title, {
       recordRedirectFrom: prevSlug,
     });
@@ -2860,7 +2867,11 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
-    if (p.title !== undefined && p.title !== a.title) {
+    if (
+      p.title !== undefined &&
+      p.title !== a.title &&
+      (a.slug || (await isSlugUrlsEnabled(env, asUser(user), ctx)))
+    ) {
       await assignArtifactSlug(env, a.ownerId, id, p.title, {
         recordRedirectFrom: a.slug,
       });
@@ -3129,16 +3140,15 @@ export async function undelete(
     // #3997: set the restored slug and clear any matching stale redirect inside
     // the SAME atomic restore batch, retrying on UNIQUE conflict so a failed or
     // expired restore mutates nothing and concurrent publishes never 500.
+    // Skip slug assignment when the artifact had no slug and the flag is off.
+    const shouldRestoreSlug =
+      a.slug !== null || (await isSlugUrlsEnabled(env, asUser(user), ctx));
+    const maxAttempts = shouldRestoreSlug ? MAX_SLUG_ATTEMPTS : 1;
     let r: D1Result | undefined;
-    for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt++) {
-      const candidate = await pickRestoreSlug(
-        env,
-        a.ownerId,
-        id,
-        a.title,
-        a.slug,
-        attempt,
-      );
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const candidate = shouldRestoreSlug
+        ? await pickRestoreSlug(env, a.ownerId, id, a.title, a.slug, attempt)
+        : null;
       try {
         // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
         [r] = await env.DB.batch([
@@ -3161,14 +3171,15 @@ export async function undelete(
            where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
           ).bind(id),
           seedSearchStmt(env.DB, id),
-          clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id),
+          ...(candidate
+            ? [clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id)]
+            : []),
           ...scopeCapStatements(env.DB, id),
         ]);
         break;
       } catch (e) {
         if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
-        if (isSlugUniqueConflict(e) && attempt < MAX_SLUG_ATTEMPTS - 1)
-          continue;
+        if (isSlugUniqueConflict(e) && attempt < maxAttempts - 1) continue;
         throw e;
       }
     }

@@ -78,9 +78,10 @@ const createArtifact = (
   actor: Actor,
   title: string,
   visibility: "private" | "team" | "public" = "private",
+  testEnv: Env = ON,
 ) =>
   publish(
-    env,
+    testEnv,
     actor.user,
     {
       title,
@@ -136,7 +137,20 @@ describe("slugify & slug helpers (#3997 Slice 2)", () => {
 });
 
 describe("flag gating (artifacts.slug_urls off vs on)", () => {
-  it("returns 404 for /@:handle/:slug and /api/v1/resolve-slug when flag is off", async () => {
+  it("skips slug assignment when flag is off and returns 404 for /@:handle/:slug and /api/v1/resolve-slug", async () => {
+    const offPub = await createArtifact(
+      alice,
+      `No Slug When Off ${tag}`,
+      "public",
+      OFF,
+    );
+    const offRow = await env.DB.prepare(
+      "select slug from artifacts where id = ?",
+    )
+      .bind(offPub.id)
+      .first<{ slug: string | null }>();
+    expect(offRow?.slug).toBeNull();
+
     const pub = await createArtifact(alice, `Flag Off Page ${tag}`, "public");
     const slug = slugify(`Flag Off Page ${tag}`);
 
@@ -268,7 +282,7 @@ describe("rename redirects (308) and loop prevention", () => {
     const newSlug = slugify(newTitle);
 
     const doc = await createArtifact(alice, oldTitle, "public");
-    await patch(env, alice.user, doc.id, { title: newTitle });
+    await patch(ON, alice.user, doc.id, { title: newTitle });
 
     const rOld = await req(`/@${handleA}/${oldSlug}?tab=comments`, ON);
     expect(rOld.status).toBe(308);
@@ -281,7 +295,7 @@ describe("rename redirects (308) and loop prevention", () => {
     expect(rNew.status).toBe(200);
 
     // Rename back to original title: must not create a redirect loop!
-    await patch(env, alice.user, doc.id, { title: oldTitle });
+    await patch(ON, alice.user, doc.id, { title: oldTitle });
     const rBack = await req(`/@${handleA}/${oldSlug}`, ON);
     expect(rBack.status).toBe(200);
     const rSecondOld = await req(`/@${handleA}/${newSlug}`, ON);
@@ -295,7 +309,7 @@ describe("rename redirects (308) and loop prevention", () => {
     const doc = await createArtifact(alice, v1Title, "public");
 
     await publish(
-      env,
+      ON,
       alice.user,
       {
         id: doc.id,
@@ -324,7 +338,7 @@ describe("SECURITY: strict private-slug non-enumeration", () => {
     const newSlug = slugify(newSecret);
 
     const priv = await createArtifact(alice, oldSecret, "private");
-    await patch(env, alice.user, priv.id, { title: newSecret });
+    await patch(ON, alice.user, priv.id, { title: newSecret });
 
     // Authorized owner gets 308 -> new slug, and 200 on new slug.
     const rOwnerOld = await req(`/@${handleA}/${oldSlug}`, ON, alice.cookie);
@@ -412,7 +426,7 @@ describe("SECURITY: strict private-slug non-enumeration", () => {
     expect(((await rSecond.json()) as { id: string }).id).toBe(second.id);
 
     // Restoring the first succeeds without UNIQUE collision and gets slug-2.
-    await undelete(env, alice.user, first.id);
+    await undelete(ON, alice.user, first.id);
     const rFirst = await req(`/api/v1/resolve-slug/${handleA}/${slug}-2`, ON);
     expect(rFirst.status).toBe(200);
     expect(((await rFirst.json()) as { id: string }).id).toBe(first.id);
@@ -454,7 +468,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
     expect(rFourth.status).toBe(200);
     expect(((await rFourth.json()) as { id: string }).id).toBe(fourth.id);
 
-    await undelete(env, alice.user, first.id);
+    await undelete(ON, alice.user, first.id);
     const s4 = withSlugSuffix(base, "4");
     const rRestored = await req(`/api/v1/resolve-slug/${handleA}/${s4}`, ON);
     expect(rRestored.status).toBe(200);
@@ -479,7 +493,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
       .bind(alice.userId, `${slug}-2`, live.id, Date.now())
       .run();
 
-    await expect(undelete(env, alice.user, doc.id)).rejects.toThrow();
+    await expect(undelete(ON, alice.user, doc.id)).rejects.toThrow();
 
     const row = await env.DB.prepare(
       "select slug, deleted_at from artifacts where id = ?",
@@ -553,7 +567,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
     const depDoc = await createArtifact(departed, sharedTitle, "public");
     // Rename departed's doc so it has a redirect row (sharedTitle -> depDoc)
     // AND its live slug collides with bobDoc's slug!
-    await patch(env, departed.user, depDoc.id, { title: renamedTitle });
+    await patch(ON, departed.user, depDoc.id, { title: renamedTitle });
 
     const beforeRedir = await env.DB.prepare(
       "select count(*) as n from artifact_slug_redirects where owner_id = ? and artifact_id = ?",
@@ -600,7 +614,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
     const xferOld = `Xfer Old ${tag}`;
     const xferNew = `Xfer New ${tag}`;
     const xferDoc = await createArtifact(alice, xferOld, "public");
-    await patch(env, alice.user, xferDoc.id, { title: xferNew });
+    await patch(ON, alice.user, xferDoc.id, { title: xferNew });
     await transferArtifact(env, alice.user, xferDoc.id, bob.userId);
 
     const xferRedir = await env.DB.prepare(
@@ -614,7 +628,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
   it("copyArtifact assigns a unique slug to the duplicated artifact", async () => {
     const title = `Template Doc ${tag}`;
     const orig = await createArtifact(alice, title, "public");
-    const copy = await copyArtifact(env, alice.user, orig.id, { title }, null);
+    const copy = await copyArtifact(ON, alice.user, orig.id, { title }, null);
 
     const origSlug = slugify(title);
     const rCopy = await req(
