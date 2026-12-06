@@ -124,8 +124,11 @@ export function useMentionCandidates(
         signal,
       ),
   });
+  const tooLong = typed.length > MENTION_CANDIDATES_Q_MAX;
   return {
     items: ask && res.data ? res.data.items : [],
-    settled: ask && !res.isFetching && (res.isSuccess || res.isError),
+    settled:
+      (open && tooLong) ||
+      (ask && !res.isFetching && (res.isSuccess || res.isError)),
   };
 }
