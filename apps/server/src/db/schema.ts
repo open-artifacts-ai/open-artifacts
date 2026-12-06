@@ -1044,6 +1044,8 @@ export const tokens = sqliteTable("tokens", {
   versionsPublished: integer("versions_published").notNull().default(0),
   // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
   githubReads: integer("github_reads").notNull().default(0),
+  // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0075).
+  scope: text("scope").notNull().default("full"),
 });
 
 // #1291 the bus: one row per machine a member approved through the device

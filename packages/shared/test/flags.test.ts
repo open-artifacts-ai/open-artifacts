@@ -14,6 +14,7 @@ describe("runtime flag registry (#3947)", () => {
       "comments.page_chat",
       "comments.ask_cards_v2",
       "agents.consolidated_view",
+      "auth.readonly_tokens",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
