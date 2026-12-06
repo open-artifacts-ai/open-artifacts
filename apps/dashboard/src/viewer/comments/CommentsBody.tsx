@@ -1831,9 +1831,8 @@ function CommentRow({
   const askHead = !!c.ask && mode !== "edit";
   return (
     <li
-      className={`flex flex-col gap-1 transition-opacity${
-        isSending(c.id) ? " opacity-60" : ""
-      }${
+      // Pending text remains readable; aria-busy/data-sending carry its state.
+      className={`flex flex-col gap-1${
         mentionsMe
           ? " -mx-2 rounded-md bg-[var(--oa-highlight)] px-2 py-1.5 shadow-[inset_3px_0_0_var(--oa-highlight-bar)]"
           : ""

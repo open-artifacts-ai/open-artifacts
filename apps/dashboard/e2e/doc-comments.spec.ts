@@ -7,7 +7,13 @@
 // when set.
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { expect, type Page, type Request, test } from "@playwright/test";
+import {
+  expect,
+  type Page,
+  type Request,
+  type Response,
+  test,
+} from "@playwright/test";
 import { startRoom, stopRoom } from "./room";
 
 const LANDING = "Cd5fGhJkLm6nPqRs";
@@ -77,6 +83,63 @@ async function axe(page: Page) {
       );
   });
   expect(v).toEqual([]);
+}
+
+type PendingPresentation = { opacity: string; busy: string | null };
+type PendingWindow = Window & {
+  pendingCommentPresentation?: {
+    samples: PendingPresentation[];
+    observer: MutationObserver;
+  };
+};
+
+/** Observe the ordinary optimistic render without delaying its response. */
+async function watchPendingComments(page: Page) {
+  await page.evaluate(() => {
+    const samples: PendingPresentation[] = [];
+    const observer = new MutationObserver(() => {
+      for (const row of document.querySelectorAll(
+        "[data-comment][data-sending]",
+      )) {
+        samples.push({
+          opacity: getComputedStyle(row).opacity,
+          busy: row.getAttribute("aria-busy"),
+        });
+      }
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    (window as PendingWindow).pendingCommentPresentation = {
+      samples,
+      observer,
+    };
+  });
+}
+
+/** A sent request is not a committed card; wait for the server's real ID. */
+async function committedComment(page: Page, response: Response) {
+  expect(response.status()).toBe(201);
+  const thread = (await response.json()) as { comments: { id: string }[] };
+  const comment = thread.comments[0];
+  expect(comment).toBeDefined();
+  const row = page.locator(`[data-comment="${comment.id}"]`);
+  await expect(row).toBeVisible();
+  await expect(row).not.toHaveAttribute("data-sending");
+  await expect(row).not.toHaveAttribute("aria-busy", "true");
+  await expect(row).toHaveCSS("opacity", "1");
+  const samples = await page.evaluate(() => {
+    const observation = (window as PendingWindow).pendingCommentPresentation;
+    observation?.observer.disconnect();
+    return observation?.samples ?? [];
+  });
+  // Pending rows retain readable full-opacity text as well as busy semantics.
+  expect(samples.length).toBeGreaterThan(0);
+  expect(
+    samples.every((sample) => sample.opacity === "1" && sample.busy === "true"),
+  ).toBe(true);
 }
 
 const open = async (
@@ -159,6 +222,12 @@ test.describe(`${scheme} ${width}`, () => {
       await expect(box).toBeVisible();
       // A doc has no pins.
       await expect(page.getByRole("button", { name: /^Pin/ })).toHaveCount(0);
+      await watchPendingComments(page);
+      const committed = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith(`/api/v1/artifacts/${LANDING}/comments`),
+      );
       const posted = page.waitForRequest(
         (r: Request) =>
           r.method() === "POST" &&
@@ -175,6 +244,7 @@ test.describe(`${scheme} ${width}`, () => {
         mentions: [{ key: "agent:claude-code" }],
       });
       expect(body.body).toContain("@Claude Code");
+      await committedComment(page, await committed);
       await expect(page.getByText(/Please check this/).first()).toBeVisible();
       // An ask for me: pick B.
       const picked = page.waitForRequest(
@@ -208,6 +278,12 @@ test.describe(`${scheme} ${width}`, () => {
     await expect(box).toBeVisible();
     await box.fill("Is this the right name?");
     await shot(page, info, `doc-comment-quoted-${scheme}-${width}.png`);
+    await watchPendingComments(page);
+    const committed = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        r.url().endsWith(`/api/v1/artifacts/${LANDING}/comments`),
+    );
     const posted = page.waitForRequest(
       (r: Request) =>
         r.method() === "POST" &&
@@ -226,6 +302,7 @@ test.describe(`${scheme} ${width}`, () => {
       },
       body: "Is this the right name?",
     });
+    await committedComment(page, await committed);
     await axe(page);
   });
 });
