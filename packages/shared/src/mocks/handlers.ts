@@ -53,6 +53,7 @@ import {
 import type { RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import type { SignInMethod } from "../hosted/auth.js";
 import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
@@ -459,6 +460,26 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const { latencyMs = 0, quotaExceeded = false, plan = "free" } = opts;
   const f = structuredClone(fixtures);
   const me = f.me;
+  let signInMethods: SignInMethod[] = [
+    {
+      provider: "google",
+      linkedAt: "2026-10-01T12:00:00.000Z",
+      current: true,
+      usable: true,
+      removable: true,
+    },
+    ...(opts.emailEnabled === false
+      ? []
+      : [
+          {
+            provider: "email" as const,
+            linkedAt: null,
+            current: false,
+            usable: true,
+            removable: false,
+          },
+        ]),
+  ];
   if (opts.emailEnabled !== undefined)
     me.instance.emailEnabled = opts.emailEnabled;
   me.instance.plan = plan;
@@ -1148,6 +1169,32 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #3087 slice 7: the caller's own sign-in methods.
+    http.get(`*${R.meSignInMethods}`, () =>
+      HttpResponse.json({ methods: signInMethods }),
+    ),
+    http.delete("*/api/v1/me/sign-in-methods/:provider", ({ params }) => {
+      const provider = String(params.provider);
+      const target = signInMethods.find(
+        (m) => m.provider === provider && m.linkedAt !== null,
+      );
+      if (!target) return notFound();
+      if (!target.removable)
+        return err(
+          "conflict",
+          "Your organization manages this Google sign-in. Ask an admin to change it.",
+          { reason: "directory_managed" },
+        );
+      const remainingUsable = signInMethods.filter(
+        (m) => m.provider !== provider && m.usable,
+      );
+      if (remainingUsable.length === 0)
+        return err("conflict", "You cannot remove your only sign-in method", {
+          reason: "last_method",
+        });
+      signInMethods = signInMethods.filter((m) => m.provider !== provider);
+      return HttpResponse.json({ signedOut: true });
+    }),
     http.patch("*/api/v1/me", async ({ request }) => {
       const r = await body(request, MePatchSchema);
       if (r.error) return r.error;

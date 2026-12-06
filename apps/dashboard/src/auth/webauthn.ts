@@ -109,6 +109,7 @@ export function sameOriginUrl(url: unknown): string | null {
   if (typeof url !== "string" || !url || url.startsWith("//")) return null;
   try {
     const u = new URL(url, location.origin);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
     return u.origin === location.origin ? u.href : null;
   } catch {
     return null;
