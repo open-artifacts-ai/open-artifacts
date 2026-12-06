@@ -5,14 +5,17 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { connectDaemon } from "@oa/bus-ipc";
 import {
   ArtifactsMcpProxy,
   originOf,
   readMachineCredential,
   readSafeMachineToken,
+  resolveArtifactsLinkSession,
   SingleFlightTokenStore,
 } from "./artifacts-proxy.ts";
 import { busHome } from "./session.ts";
+import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 
 /**
  * Starts the per-machine local stdio MCP proxy for Open Artifacts (#3995).
@@ -52,9 +55,18 @@ export async function startArtifactsProxy(
       }),
     lockPath: join(home, "mcp-auth.lock"),
   });
+  const socket = daemonSocketPath(home);
   const proxy = new ArtifactsMcpProxy({
     instance: expectedOrigin,
     tokens,
+    connect: (hello) => {
+      // A short socket folder another user could reach is never dialed.
+      const problem = socketDirProblem(home);
+      return problem
+        ? Promise.reject(new Error(problem))
+        : connectDaemon({ path: socket, hello });
+    },
+    resolveSession: (meta) => resolveArtifactsLinkSession(meta, { home }),
   });
   const instructions = await proxy
     .hello(AbortSignal.timeout(3000))

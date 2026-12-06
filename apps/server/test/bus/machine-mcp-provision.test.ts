@@ -1,15 +1,37 @@
 import { env } from "cloudflare:test";
-import { BUS_ROUTES, isMachineToken } from "@oa/bus-protocol";
+import {
+  BUS_CAPS,
+  BUS_ROUTES,
+  type ClientFrame,
+  isMachineToken,
+  LINK_PROOF_HEADER,
+} from "@oa/bus-protocol";
 import { AgentViaSchema, MCP_PATH, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
-import { hubOf, machine, member, workerFetch } from "./helpers.js";
+import { sha256Hex } from "../../src/util/crypto.js";
+import {
+  daemon,
+  hello,
+  hubOf,
+  machine,
+  member,
+  ns,
+  up,
+  waitFor,
+  workerFetch,
+} from "./helpers.js";
 
 const APP = "http://app.localhost";
+
+let linkSeq = 0;
+const proofOf = () =>
+  `${"m".repeat(11)}${crypto.randomUUID().replaceAll("-", "")}`;
 
 async function mcpPost(
   token: string,
   method: string,
   params: Record<string, unknown> = {},
+  extraHeaders: Record<string, string> = {},
 ): Promise<Response> {
   return workerFetch(
     new Request(`${APP}${MCP_PATH}`, {
@@ -18,10 +40,42 @@ async function mcpPost(
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        ...extraHeaders,
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }),
   );
+}
+
+async function parseMcpResult(res: Response): Promise<{
+  isError?: boolean;
+  content?: Array<{ type: string; text?: string }>;
+  structuredContent?: Record<string, unknown>;
+}> {
+  const text = await res.text();
+  const sse = (res.headers.get("content-type") ?? "").includes(
+    "text/event-stream",
+  );
+  if (!sse) {
+    return (JSON.parse(text) as { result?: Record<string, unknown> })
+      .result as never;
+  }
+  for (const block of text.split(/\r?\n\r?\n/)) {
+    const data = block
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).replace(/^ /, ""))
+      .join("\n");
+    if (!data) continue;
+    try {
+      const msg = JSON.parse(data) as {
+        id?: unknown;
+        result?: Record<string, unknown>;
+      };
+      if (msg.id === 1 && msg.result !== undefined) return msg.result as never;
+    } catch {}
+  }
+  throw new Error(`No JSON-RPC result in response: ${text.slice(0, 200)}`);
 }
 
 function hiddenValue(html: string, name: string): string {
@@ -342,5 +396,244 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       200,
     );
     expect((await mcpPost(parent.token, "tools/list", {})).status).toBe(200);
+  });
+
+  it("links /mcp requests on oa_machine_... via X-OA-Agent-Proof-Token to distinct bus sessions, enforces must-link on forged/missing proofs, and rejects on revocation", async () => {
+    const user = await member("member");
+    const m = await machine("shared-workstation", user.userId);
+    const d = await daemon(m.token);
+    try {
+      d.send({
+        ...hello(`h-link-${++linkSeq}`),
+        caps: [BUS_CAPS.link],
+      } as ClientFrame);
+      await waitFor(d, "hello_ok");
+
+      const refAlpha = `sess-alpha-${++linkSeq}`;
+      const refBeta = `sess-beta-${++linkSeq}`;
+      const proofAlpha = proofOf();
+      const proofBeta = proofOf();
+      const forgedProof = proofOf();
+
+      d.send(up(`u-${++linkSeq}`, refAlpha, "AgentAlpha", ns("proxy-link")));
+      await waitFor(d, "agent_ok");
+      d.send(up(`u-${++linkSeq}`, refBeta, "AgentBeta", ns("proxy-link")));
+      await waitFor(d, "agent_ok");
+
+      d.send({
+        v: 1,
+        id: `b-${++linkSeq}`,
+        type: "link_bind",
+        agent_ref: refAlpha,
+        hash: await sha256Hex(proofAlpha),
+      } as never);
+      await waitFor(d, "link_bound");
+
+      d.send({
+        v: 1,
+        id: `b-${++linkSeq}`,
+        type: "link_bind",
+        agent_ref: refBeta,
+        hash: await sha256Hex(proofBeta),
+      } as never);
+      await waitFor(d, "link_bound");
+
+      // 1. Before any link on a separate never-linked machine, a forged proof
+      //    never impersonates AgentAlpha or AgentBeta (stays unlinked).
+      const unlinkedMachine = await machine("unlinked-box", user.userId);
+      const forgedOnNew = await mcpPost(
+        unlinkedMachine.token,
+        "tools/call",
+        {
+          name: "publish_artifact",
+          arguments: {
+            title: "Forged on never-linked",
+            format: "markdown",
+            content: "hello",
+          },
+        },
+        { [LINK_PROOF_HEADER]: forgedProof },
+      );
+      expect(forgedOnNew.status).toBe(200);
+      const forgedOnNewRes = await parseMcpResult(forgedOnNew);
+      expect(forgedOnNewRes.isError).toBeFalsy();
+      expect(forgedOnNewRes.structuredContent?.notLinked).toMatch(
+        /^not linked: /,
+      );
+      const forgedArtId = forgedOnNewRes.structuredContent?.id as string;
+      const forgedVer = await env.DB.prepare(
+        "select agent_name as agentName, agent_identity as agentIdentity from versions where artifact_id = ?1",
+      )
+        .bind(forgedArtId)
+        .first<{ agentName: string | null; agentIdentity: string | null }>();
+      expect(forgedVer?.agentIdentity).toBeNull();
+      expect(forgedVer?.agentName).not.toBe("AgentAlpha");
+      expect(forgedVer?.agentName).not.toBe("AgentBeta");
+
+      // 2. Two distinct bus sessions sharing the SAME oa_machine_... with their
+      //    own proofs resolve to their two distinct bus identities on publish + comment.
+      const [pubAlphaRes, pubBetaRes] = await Promise.all([
+        mcpPost(
+          m.token,
+          "tools/call",
+          {
+            name: "publish_artifact",
+            arguments: {
+              title: "Alpha Plan",
+              format: "markdown",
+              visibility: "team",
+              content: "# Plan from Alpha",
+            },
+          },
+          { [LINK_PROOF_HEADER]: proofAlpha },
+        ),
+        mcpPost(
+          m.token,
+          "tools/call",
+          {
+            name: "publish_artifact",
+            arguments: {
+              title: "Beta Plan",
+              format: "markdown",
+              visibility: "team",
+              content: "# Plan from Beta",
+            },
+          },
+          { [LINK_PROOF_HEADER]: proofBeta },
+        ),
+      ]);
+      expect(pubAlphaRes.status).toBe(200);
+      expect(pubBetaRes.status).toBe(200);
+      const alphaParsed = await parseMcpResult(pubAlphaRes);
+      const betaParsed = await parseMcpResult(pubBetaRes);
+      expect(alphaParsed.isError).toBeFalsy();
+      expect(betaParsed.isError).toBeFalsy();
+      expect(alphaParsed.structuredContent?.notLinked).toBeUndefined();
+      expect(betaParsed.structuredContent?.notLinked).toBeUndefined();
+
+      const alphaArtId = alphaParsed.structuredContent?.id as string;
+      const betaArtId = betaParsed.structuredContent?.id as string;
+      expect(alphaArtId).toBeTruthy();
+      expect(betaArtId).toBeTruthy();
+
+      // Verify versions rows carry the exact bus session identity (not just machine label)
+      const alphaVer = await env.DB.prepare(
+        "select agent_name as agentName, agent_identity as agentIdentity from versions where artifact_id = ?1",
+      )
+        .bind(alphaArtId)
+        .first<{ agentName: string | null; agentIdentity: string | null }>();
+      const betaVer = await env.DB.prepare(
+        "select agent_name as agentName, agent_identity as agentIdentity from versions where artifact_id = ?1",
+      )
+        .bind(betaArtId)
+        .first<{ agentName: string | null; agentIdentity: string | null }>();
+      const alphaId = JSON.parse(alphaVer?.agentIdentity ?? "null") as {
+        identityId: string;
+        name: string;
+        namespace: string;
+      } | null;
+      const betaId = JSON.parse(betaVer?.agentIdentity ?? "null") as {
+        identityId: string;
+        name: string;
+        namespace: string;
+      } | null;
+      expect(alphaId).toMatchObject({ name: "AgentAlpha" });
+      expect(betaId).toMatchObject({ name: "AgentBeta" });
+      expect(alphaId?.identityId).toBeTruthy();
+      expect(betaId?.identityId).toBeTruthy();
+      expect(alphaId?.identityId).not.toBe(betaId?.identityId);
+
+      // Comments from both sessions on Alpha's artifact are attributed distinctly
+      const cAlpha = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "add_comment",
+          arguments: { id: alphaArtId, body: "Note from Alpha" },
+        },
+        { [LINK_PROOF_HEADER]: proofAlpha },
+      );
+      const cBeta = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "add_comment",
+          arguments: { id: alphaArtId, body: "Note from Beta" },
+        },
+        { [LINK_PROOF_HEADER]: proofBeta },
+      );
+      expect((await parseMcpResult(cAlpha)).isError).toBeFalsy();
+      expect((await parseMcpResult(cBeta)).isError).toBeFalsy();
+
+      const listedComments = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "list_comments",
+          arguments: { id: alphaArtId },
+        },
+        { [LINK_PROOF_HEADER]: proofAlpha },
+      );
+      const listedParsed = await parseMcpResult(listedComments);
+      expect(listedParsed.isError).toBeFalsy();
+      const threadsJson = JSON.stringify(listedParsed.structuredContent);
+      expect(threadsJson).toContain("Note from Alpha");
+      expect(threadsJson).toContain("AgentAlpha");
+      expect(threadsJson).toContain("Note from Beta");
+      expect(threadsJson).toContain("AgentBeta");
+
+      // 3. Because machine:<id> is now must-link, a forged or missing proof on
+      //    a write is refused fail-closed (writes nothing), while reads still work.
+      const forgedWrite = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "publish_artifact",
+          arguments: {
+            title: "Should Be Refused",
+            format: "markdown",
+            content: "nope",
+          },
+        },
+        { [LINK_PROOF_HEADER]: forgedProof },
+      );
+      expect(forgedWrite.status).toBe(200);
+      const forgedWriteParsed = await parseMcpResult(forgedWrite);
+      expect(forgedWriteParsed.isError).toBe(true);
+      expect(forgedWriteParsed.content?.[0]?.text).toMatch(/^not_linked: /);
+
+      const readNoProof = await mcpPost(m.token, "tools/call", {
+        name: "list_artifacts",
+        arguments: {},
+      });
+      expect(readNoProof.status).toBe(200);
+      const readParsed = await parseMcpResult(readNoProof);
+      expect(readParsed.isError).toBeFalsy();
+      expect(JSON.stringify(readParsed.structuredContent)).not.toContain(
+        "Should Be Refused",
+      );
+
+      // 4. Revoking the machine rejects subsequent linked requests immediately with 401
+      const revokeRes = await workerFetch(
+        new Request(`${APP}${R.busMachine(m.id)}`, {
+          method: "DELETE",
+          headers: { cookie: user.cookie, origin: APP, "x-oa-request": "1" },
+        }),
+      );
+      expect(revokeRes.status).toBe(204);
+
+      const afterRevoke = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "list_artifacts",
+          arguments: {},
+        },
+        { [LINK_PROOF_HEADER]: proofAlpha },
+      );
+      expect(afterRevoke.status).toBe(401);
+    } finally {
+      d.close();
+    }
   });
 });
