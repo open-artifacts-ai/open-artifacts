@@ -5009,6 +5009,18 @@ it("queues a later captured cutoff instead of adopting it before an earlier dura
   ).toBeNull();
   expect((await step(rows[0].key)).outcome).toBe("closed");
   expect((await step(rows[1].key)).outcome).toBe("pending");
+  const finish = async (key: string) => {
+    for (let n = 0; n < 4; n++)
+      if ((await userDrain(f.e)).outcome === "writers-drained") break;
+    for (let n = 0; n < 8; n++)
+      if ((await userEffects(f.e)).outcome === "cleanup-complete") break;
+    for (let n = 0; n < 10; n++)
+      if ((await userTerminal(f.e)).outcome === "handoff-released") break;
+    expect(await step(key)).toMatchObject({ demandComplete: true });
+  };
+  await finish(rows[0].key);
+  expect((await step(rows[1].key)).outcome).toBe("closed");
+  await finish(rows[1].key);
 });
 
 it("refuses a new SDK producer at the real claim CAS while a restored user's captured demand remains", async () => {
@@ -5059,4 +5071,71 @@ it("refuses a new SDK producer at the real claim CAS while a restored user's cap
       .bind(`oauth:control:user:${f.user.id}`)
       .first<string>("producer"),
   ).toBeNull();
+});
+
+it("reuses a positive completion receipt for the same still-eligible guest cutoff without rebuilding cleanup", async () => {
+  const f = await consent();
+  const capture = () =>
+    postCutoffGrantDemandStatement(f.e, {
+      userId: f.user.id,
+      purpose: "role-guest",
+    });
+  await f.e.DB.batch([
+    f.e.DB.prepare(
+      "update users set role='guest',session_epoch=session_epoch+1 where id=?",
+    ).bind(f.user.id),
+    capture(),
+  ]);
+  const demand = await f.e.DB.prepare(
+    "select key,value from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=?",
+  )
+    .bind(f.user.id)
+    .first<{ key: string; value: string }>();
+  if (!demand) throw new Error("missing guest demand");
+  const step = async () => {
+    const budget = maintenanceBudget(f.e.DB, 35);
+    const out = await withMaintenanceBudget(budget, () =>
+      advanceOwnedUserGrantDemand(f.e, { demandKey: demand.key }),
+    );
+    expect(out.admitted).toBe(true);
+    if (!out.admitted) throw new Error("guest demand deferred");
+    expect(out.value.error).toBeUndefined();
+    expect(budget.census.statements).toBeLessThanOrEqual(35);
+    return out.value;
+  };
+  const admitted = await step();
+  expect(admitted.outcome).toBe("closed");
+  for (let n = 0; n < 4; n++)
+    if ((await userDrain(f.e)).outcome === "writers-drained") break;
+  for (let n = 0; n < 8; n++)
+    if ((await userEffects(f.e)).outcome === "cleanup-complete") break;
+  for (let n = 0; n < 10; n++)
+    if ((await userTerminal(f.e)).outcome === "handoff-released") break;
+  expect(await step()).toMatchObject({ demandComplete: true });
+  for (let n = 0; n < 8; n++)
+    if ((await userTerminal(f.e, true)).outcome === "root-collected") break;
+  const before = await f.e.DB.prepare(
+    "select session_epoch from users where id=?",
+  )
+    .bind(f.user.id)
+    .first();
+  // This is the actual companion again on the unchanged eligible row, not
+  // a forged historical tuple or new authority. It fences until receipt readback.
+  expect((await capture().run()).meta.changes).toBe(1);
+  expect(await step()).toMatchObject({ demandComplete: true });
+  expect(
+    await f.e.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:user-retirement:${admitted.owner}`)
+      .first(),
+  ).toBeNull();
+  expect(
+    await f.e.DB.prepare("select value from settings where key=?")
+      .bind(demand.key)
+      .first(),
+  ).toBeNull();
+  expect(
+    await f.e.DB.prepare("select session_epoch from users where id=?")
+      .bind(f.user.id)
+      .first(),
+  ).toEqual(before);
 });

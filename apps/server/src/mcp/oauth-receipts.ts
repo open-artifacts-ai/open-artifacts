@@ -7644,6 +7644,8 @@ async function admitUserGrantRetirement(
   // Demand adoption replaces cutoff3 with demand/receipt3 and adds ref1:29.
   // Completion: cold9 + demand3 + init1/control3/root3 + authority3 + batch3
   // + positive receipt readback3 =28. Hold35 covers each WHOLE chosen stage.
+  // Recaptured completed tuple: cold9 + demand/receipt3 + fresh authority3
+  // + exact consumption1 + positive readback3 =19, no new root/effects.
   // Ref/predicate checks add no physical statements. No parent-budget claim.
   // Reserve the readback/error suffix before closing admission or writing refs.
   return maintenanceUnit(env, fromDemand ? 35 : 29, async (reserved) => {
@@ -10807,7 +10809,7 @@ export function postCutoffGrantDemandStatement(
     select json_object('v',1,'purpose',?2,'cutoff',json_object('id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed)) payload
     from users u where u.id=?1 and ${policy}
   ) insert into settings(key,value)
-    select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured where not exists(select 1 from settings where key='oauth:cutoff-complete:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)) and json_valid(value) and json_extract(value,'$.demand')=payload and json_extract(value,'$.v')=1 and json_extract(value,'$.kind')='user-cutoff-complete')
+    select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured where 1
     on conflict(key) do nothing`).bind(input.userId, input.purpose);
 }
 
@@ -10887,9 +10889,28 @@ async function readCommittedUserDemand(
       cp.purpose !== d.purpose ||
       cp.cutoffDigest !== (await digestText(JSON.stringify(d.cutoff))) ||
       cp.epoch !== d.cutoff.epoch ||
-      row.demand !== null
+      (row.demand !== null && row.demand !== receipt.demand)
     )
       throw unavailable();
+    if (row.demand !== null) {
+      // A real repeated owner batch may recapture the same tuple. Do not
+      // decide completion from partial SQL JSON shape: decode the positive
+      // receipt/current authority first, then consume only this exact retry.
+      if ((await oauthStoreAuthority(e)).authority !== authority)
+        throw unavailable();
+      await e.DB.prepare(
+        "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+      )
+        .bind(key, row.demand, demandCompletionKey(key), row.receipt)
+        .run();
+      const proof =
+        await e.DB.prepare(`select (select value from settings where key=?) demand,
+        (select value from settings where key=?) receipt`)
+          .bind(key, demandCompletionKey(key))
+          .first<{ demand: string | null; receipt: string | null }>();
+      if (!proof || proof.demand !== null || proof.receipt !== row.receipt)
+        throw unavailable();
+    }
     return { ...d, complete: true };
   }
   if (row.demand === null) throw unavailable(); // absence is never completion
