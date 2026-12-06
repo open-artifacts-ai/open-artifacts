@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, readlinkSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
   claudeSessionsDir,
+  isAgy,
   notASession,
   procStartOf,
   readSessionFile,
@@ -291,13 +292,14 @@ function attestClaude(hello: Hello, deps: AttestDeps): Attest {
 }
 
 /**
- * The agy CLI is one native binary named `agy` (agy 1.5.13 runs as
- * `~/.local/bin/agy`), so the pid must run it, and its start time must match.
+ * Antigravity runs as either the `agy` CLI binary (`~/.local/bin/agy`) or the
+ * Antigravity Desktop app's `language_server`, so the pid must run one of
+ * those, and its start time must match.
  */
 function attestAntigravity(hello: Hello, deps: AttestDeps): Attest {
   if (!hello.attest.proc_start)
     return { ok: false, reason: "antigravity hello has no proc_start" };
-  if (basename((deps.comm ?? commOf)(hello.pid) ?? "") !== "agy")
+  if (!isAgy((deps.comm ?? agyCommOf)(hello.pid) ?? ""))
     return { ok: false, reason: "antigravity pid does not run agy" };
   const start = (deps.procStart ?? procStartOf)(hello.pid);
   if (!start)
@@ -325,7 +327,7 @@ function attestAgyWatcher(hello: Hello, deps: AttestDeps): Attest {
   // The chain starts at the watcher; agy is one of its parents.
   const agy = chain
     .slice(1, 13)
-    .find((pid) => basename((deps.comm ?? commOf)(pid) ?? "") === "agy");
+    .find((pid) => isAgy((deps.comm ?? agyCommOf)(pid) ?? ""));
   if (agy === undefined)
     return { ok: false, reason: "agy watcher does not run under agy" };
   const start = (deps.procStart ?? procStartOf)(agy);
@@ -407,6 +409,21 @@ export function commOf(pid: number): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Executable path or comm for Antigravity attestation. On macOS `ps -o comm=`
+ * already returns the full path; on Linux it returns only the 15-char comm,
+ * so `/proc/<pid>/exe` is read to identify Desktop `language_server`.
+ */
+export function agyCommOf(pid: number): string | null {
+  const comm = commOf(pid);
+  if (process.platform !== "linux") return comm;
+  try {
+    const exe = readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "");
+    if (isAgy(exe) || !isAgy(comm ?? "")) return exe;
+  } catch {}
+  return comm;
 }
 
 function defaultOpenSessions(

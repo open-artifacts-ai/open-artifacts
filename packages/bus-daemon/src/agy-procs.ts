@@ -32,7 +32,11 @@ export function agyPids(): Promise<AgyProc[] | null> {
   });
 }
 
-/** `ps -axo pid=,ppid=,comm=` lines to the processes whose binary is `agy`. */
+/**
+ * `ps -axo pid=,ppid=,comm=` lines to the processes whose binary is `agy`.
+ * Intentionally CLI-only: Antigravity Desktop's `language_server` runs once
+ * for the whole app with cwd `/` and joins per conversation via hooks.
+ */
 export function parseAgyPids(out: string): AgyProc[] {
   const procs: AgyProc[] = [];
   for (const line of out.split("\n")) {
