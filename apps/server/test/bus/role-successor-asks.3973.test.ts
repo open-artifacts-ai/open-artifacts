@@ -760,6 +760,7 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     const vacAgent = (await vacHub.snapshot()).agents.find(
       (a) => a.id === sA.agentId,
     );
+    expect(vacAgent).toBeDefined();
     expect(vacAgent?.handedOver).toBeUndefined();
 
     // Outgoing holder A immediately loses authority over Ops asks.

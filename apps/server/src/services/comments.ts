@@ -4432,6 +4432,11 @@ async function askAskerAuth(
 
   const origAgent = target.author.agent;
   const callerAgent = who.agent ?? null;
+  // Same-page replacement (`!allowPersonForAgent`) matches the store's `same()`
+  // rule: two unattributed asks by the same user share `agentKey === null`.
+  if (!origAgent && !callerAgent && !allowPersonForAgent) {
+    return { ok: true, byRole: false };
+  }
   if (!origAgent || !callerAgent) return { ok: false };
 
   const origId = origAgent.identity?.identityId;
