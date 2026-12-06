@@ -25,8 +25,8 @@ export async function revokeGrantsResult(
 ): Promise<TargetResult> {
   try {
     const { revokeAllGrants } = await import("../mcp/oauth-api.js");
-    await revokeAllGrants(env, userId);
-    return { id: userId, ok: true };
+    const { complete } = await revokeAllGrants(env, userId);
+    return { id: userId, ok: complete };
   } catch (e) {
     logError("revoke_grants_failed", e);
     return { id: userId, ok: false };

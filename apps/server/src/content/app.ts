@@ -94,6 +94,7 @@ async function readManifest(
 ): Promise<Record<string, ViteEntry> | null> {
   const r = await env.ASSETS.fetch(new Request(new URL(path, ASSET_ORIGIN)));
   if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
     if (r.status === 404) return null;
     throw new Error(`ASSETS ${path}: ${r.status}`);
   }
@@ -134,35 +135,32 @@ function entryOf(m: Record<string, ViteEntry> | null) {
 }
 
 /** Per-isolate (per ASSETS binding) cache; assets are fixed per deploy. */
-const oaCache = new WeakMap<object, Promise<Oa>>();
-function loadOa(env: Env): Promise<Oa> {
-  if (!env.ASSETS)
-    return Promise.resolve({
+const oaCache = new WeakMap<object, Oa>();
+async function loadOa(env: Env): Promise<Oa> {
+  const assets = env.ASSETS;
+  if (!assets)
+    return {
       render: null,
       runtimeTag: null,
       files: new Set(),
-    });
-  let p = oaCache.get(env.ASSETS);
-  if (!p) {
-    p = (async () => {
-      const [render, runtime] = await Promise.all([
-        readManifest(env, "/_oa/manifest.json"),
-        readManifest(env, "/_oa/runtime.manifest.json"),
-      ]);
-      const files = new Set<string>();
-      collect(render, files);
-      collect(runtime, files);
-      const rt = entryOf(runtime);
-      return {
-        render: entryOf(render),
-        runtimeTag: rt ? `<script src="/_oa/${esc(rt.js)}"></script>` : null,
-        files,
-      };
-    })();
-    p.catch(() => oaCache.delete(env.ASSETS));
-    oaCache.set(env.ASSETS, p);
-  }
-  return p;
+    };
+  const hit = oaCache.get(assets);
+  if (hit) return hit;
+  const [render, runtime] = await Promise.all([
+    readManifest(env, "/_oa/manifest.json"),
+    readManifest(env, "/_oa/runtime.manifest.json"),
+  ]);
+  const files = new Set<string>();
+  collect(render, files);
+  collect(runtime, files);
+  const rt = entryOf(runtime);
+  const oa: Oa = {
+    render: entryOf(render),
+    runtimeTag: rt ? `<script src="/_oa/${esc(rt.js)}"></script>` : null,
+    files,
+  };
+  oaCache.set(assets, oa);
+  return oa;
 }
 
 // ---------------------------------------------------------------- manifests
@@ -407,7 +405,13 @@ async function serveFile(
     // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
-    const { runtimeTag } = await loadOa(c.env);
+    let runtimeTag: string | null;
+    try {
+      ({ runtimeTag } = await loadOa(c.env));
+    } catch (err) {
+      await obj.body?.cancel().catch(() => {});
+      throw err;
+    }
     return injectRuntime(new Response(obj.body, { headers }), runtimeTag);
   }
   headers.set("Accept-Ranges", "bytes");

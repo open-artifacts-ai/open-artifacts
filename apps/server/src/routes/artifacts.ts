@@ -12,6 +12,7 @@ import {
   isId,
   LIMITS,
   ListQuerySchema,
+  MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
   type PublishInput,
   PublishInputSchema,
@@ -20,8 +21,15 @@ import {
   TrashQuerySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { authorize, caller, callerOf, requireUser } from "../auth/authz.js";
+import {
+  authorize,
+  caller,
+  callerOf,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
+import { mw } from "../auth/route-policy.js";
 import {
   contentViewer,
   publicPrefix,
@@ -52,11 +60,14 @@ import {
   createDesign,
   inspectDesign,
 } from "../services/design.js";
+import { requireDesignEnabled } from "../services/design-enabled.js";
 import {
   editDoc,
   restoreDocVersion,
   saveDocVersion,
 } from "../services/doc-edit.js";
+import { listFolderChildren } from "../services/folder-read.js";
+import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { putExtractedText } from "../services/search.js";
 import {
@@ -173,6 +184,19 @@ const rfc5987 = (s: string) =>
   );
 
 export function mountArtifacts(app: AppType): void {
+  // Gate before parsing a new Design payload, including invalid input while off.
+  for (const path of [
+    DESIGN_CREATE_PATH,
+    `${ARTIFACT}/design`,
+    `${ARTIFACT}/design/undo`,
+  ])
+    app.use(
+      path,
+      mw(async (c, next) => {
+        await requireDesignEnabled(c.env, requestCaller(c), execCtx(c));
+        await next();
+      }),
+    );
   app.post(DESIGN_CREATE_PATH, async (c) =>
     c.json(
       await createDesign(
@@ -228,6 +252,20 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
+    // #1499: a folder's direct children, folders then pages. Off (the
+    // runtime flag) it is the same 404 as a folder the caller cannot open.
+    if (q.data.folderId !== undefined) {
+      if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+        throw notFound();
+      return c.json(
+        await listFolderChildren(
+          c.env,
+          callerOf(user),
+          q.data.folderId,
+          q.data,
+        ),
+      );
+    }
     return c.json(await list(c.env, callerOf(user), q.data));
   });
 
@@ -237,7 +275,7 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data));
+    return c.json(await listTrash(c.env, callerOf(user), q.data, execCtx(c)));
   });
 
   app.get(ARTIFACT, async (c) => {
@@ -278,6 +316,25 @@ export function mountArtifacts(app: AppType): void {
     const id = idParam(c);
     const { spaceId } = await jsonBody(c, MoveArtifactInputSchema);
     return c.json(await moveArtifact(c.env, user, id, spaceId, execCtx(c)));
+  });
+
+  // #1499: same-space page move into/out of a folder (no spaces/plan gate in My Artifacts).
+  app.post(`${ARTIFACT}/folder`, async (c) => {
+    const user = requireUser(c);
+    if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
+      throw new ApiError("not_found", "Not found");
+    const id = idParam(c);
+    const body = await jsonBody(c, MoveArtifactFolderInputSchema);
+    return c.json(
+      await moveArtifactFolder(
+        c.env,
+        user,
+        id,
+        body,
+        { interactive: interactiveSession(c) },
+        execCtx(c),
+      ),
+    );
   });
 
   app.post(`${ARTIFACT}/transfer`, async (c) => {

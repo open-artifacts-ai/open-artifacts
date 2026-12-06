@@ -7,6 +7,7 @@ import {
   type RuntimeFlagKey,
   type RuntimeFlags,
 } from "@oa/shared";
+import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
@@ -71,6 +72,16 @@ function remember(digest: string, entry: MemoryEntry): void {
 
 /** The user shape evaluation needs (never more; no secrets leave the isolate). */
 export type FlagUser = Pick<Member, "id" | "role" | "email">;
+
+/**
+ * The FlagUser for a request caller: the member's id/role/email, or a guest
+ * stub for an anonymous caller. Shared by every runtime-flag gate (page chat
+ * #3947, folders #1499) so they all evaluate against the same user shape.
+ */
+export const flagUserOf = (caller: Caller): FlagUser =>
+  caller.kind === "user"
+    ? { id: caller.user.id, role: caller.user.role, email: caller.user.email }
+    : { id: "anon", role: "guest", email: "" };
 
 /** The cache surface this module uses, independent of the Node vs Workers
  * `CacheStorage` type clash (undici's has no `default`). */

@@ -338,12 +338,18 @@ importers:
       '@oa/broker-core':
         specifier: workspace:*
         version: link:../../packages/broker-core
+      '@oa/bundle':
+        specifier: workspace:*
+        version: link:../../packages/bundle
       '@oa/bus-daemon':
         specifier: workspace:*
         version: link:../../packages/bus-daemon
       '@oa/dashboard':
         specifier: workspace:*
         version: link:../dashboard
+      '@oa/demo-ops':
+        specifier: workspace:*
+        version: link:../demo-ops
       '@oa/directory-broker':
         specifier: workspace:*
         version: link:../directory-broker

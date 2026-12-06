@@ -2,7 +2,7 @@ import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_POSITION_LIMIT,
-  DesignSnapshotSchema,
+  DesignSnapshotResponseSchema,
   designElementField,
   designElementStyles,
   designFreeSizingIssue,
@@ -389,7 +389,7 @@ export function DesignProperties({
     lock.current = true;
     setState((s) => ({ ...s, busy: true }));
     try {
-      const latest = await api.get(path, DesignSnapshotSchema);
+      const latest = await api.get(path, DesignSnapshotResponseSchema);
       if (
         Object.keys(state.draft).some(
           (field) => fieldOf(latest, field as EditableField)?.value == null,

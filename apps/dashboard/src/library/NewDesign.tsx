@@ -15,8 +15,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { api } from "../api/client";
+import { useFlag } from "../api/useFlag";
 
 export function NewDesign({ spaceId }: { spaceId?: string }) {
+  const enabled = useFlag("design.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -32,7 +34,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
     template: "blank" | "sample";
   }>(undefined);
   const create = async () => {
-    if (pending.current || !title.trim()) return;
+    if (!enabled || pending.current || !title.trim()) return;
     pending.current = true;
     setBusy(true);
     setError(undefined);
@@ -69,6 +71,7 @@ export function NewDesign({ spaceId }: { spaceId?: string }) {
       setBusy(false);
     }
   };
+  if (!enabled) return null;
   return (
     <Dialog
       open={open}

@@ -38,7 +38,7 @@ const notFound = (): Response =>
 /** The artifact's live state and current version, or null when it may not serve. */
 async function liveVersion(env: Env, id: string): Promise<Version | null> {
   const row = await env.DB.prepare(
-    `select a.format, v.entry, v.manifest
+    `select a.format, a.native_design nativeDesign, v.entry, v.manifest
      from artifacts a join versions v
        on v.version = a.current_version and v.artifact_id = a.id
      where a.id = ?1 and ${publicServableRaw("a")}`,
@@ -46,12 +46,14 @@ async function liveVersion(env: Env, id: string): Promise<Version | null> {
     .bind(id)
     .first<{
       format: string;
+      nativeDesign: number;
       entry: string | null;
       manifest: string | null;
     }>();
   if (
     !row ||
     row.format !== "html" ||
+    row.nativeDesign === 1 ||
     row.entry === null ||
     row.manifest === null
   )

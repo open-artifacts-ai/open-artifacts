@@ -390,6 +390,58 @@ export type DesignSource = z.infer<typeof DesignSourceSchema>;
 export const DesignSnapshotSchema = DesignSourceSchema.extend({
   version: Version,
 });
+
+/** Strip only additive response fields; retain every source validation rule.
+ * Source/command schemas remain strict. Walking the fixed schema (not input
+ * keys) also handles nested native state without accepting a new write field.
+ */
+function responseValue(value: unknown, schema: z.core.$ZodType): unknown {
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable)
+    return value === undefined || value === null
+      ? value
+      : responseValue(value, schema.unwrap());
+  if (schema instanceof z.ZodObject) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return value;
+    return Object.fromEntries(
+      Object.entries(schema.shape)
+        .filter(([key]) => Object.hasOwn(value, key))
+        .map(([key, child]) => [
+          key,
+          responseValue(
+            (value as Record<string, unknown>)[key],
+            child as z.core.$ZodType,
+          ),
+        ]),
+    );
+  }
+  if (schema instanceof z.ZodArray)
+    return Array.isArray(value)
+      ? value.map((item) => responseValue(item, schema.element))
+      : value;
+  if (schema instanceof z.ZodRecord)
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).map(([key, item]) => [
+            key,
+            responseValue(item, schema.valueType),
+          ]),
+        )
+      : value;
+  if (schema instanceof z.ZodUnion) {
+    for (const option of schema.options) {
+      const stripped = responseValue(value, option);
+      if (z.safeParse(option, stripped).success) return stripped;
+    }
+  }
+  return value;
+}
+
+/** GET responses tolerate newer additive server fields, including nested state. */
+export const DesignSnapshotResponseSchema = z.preprocess(
+  (value) => responseValue(value, DesignSnapshotSchema),
+  z.object(DesignSnapshotSchema.shape),
+);
 export const DesignHandoffSchema = DesignSnapshotSchema.extend({
   comments: z.array(CommentThreadSchema),
   commentsTruncated: z.boolean(),

@@ -195,7 +195,7 @@ metadata:
 
 Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, sharing and live data. Content publishes add a version at the same URL; settings-only updates in place.
+${T("upgradeLine")}Open Artifacts hosts pages, docs and code with versions, sharing and live data. Content publishes version at the same URL; settings update in place.
 
 ## Connect
 
@@ -255,12 +255,13 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 
 ## What to tell the user
 
+- Keep chat terse even in direct replies (no em dashes); publish and link an Open Artifacts page for detail. Else: one line of at most 140 characters.
 - Every pull request, issue or choice you put to the human carries its full link, or where it lives when it has none, and one plain sentence saying what it is. Never a bare number.
 ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply. Name the source of a relayed recommendation.
-- After publish: view URL, version, who can open it; offer share_artifact or set_visibility.
-- After share: if ${T("host")} didn't email a link, give the URL to send.
-- After delete: restore in Trash at ${T("origin")} or undelete_artifact within 30 days.
-- Pass on quota_exceeded and CPU-limit notes as is; never show a token.
+- After publish: URL, version, access; offer share_artifact/set_visibility.
+- After share: if no email sent, give the URL.
+- After delete: Trash or undelete_artifact within 30 days.
+- Pass on quota_exceeded/CPU-limit notes as is; never show tokens.
 
 ## More
 
@@ -268,7 +269,7 @@ ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply.
 - ${T("origin")}/skill/tools.md: tool examples.
 - ${T("origin")}/skill/files.md: formats, uploads, sharing.
 - ${T("origin")}/skill/live-data.md: live data and public pages.
-- ${T("origin")}/skill/agents.md: peers and handoffs.
+- ${T("origin")}/skill/agents.md: chat habits, peers and handoffs.
 - ${T("origin")}/skill/import.md: import chats and React pages.
 `;
 }
@@ -389,7 +390,10 @@ Check every item before telling the user a public live page is ready:
     case "agents":
       return `${header("Working with other agents")}## Working with other agents
 
-- Keep chat terse. Put status, plans and decisions on a published page the human reads, and publish new versions to the same id. Keep it current: a new version whenever anything the human needs to see changes, and at least every two hours while you are active. That is a version, not a data write, so the write budget does not apply. It is the human's view of the work, not the transcript. In chat, one short line or nothing: what changed, the link, any question or blocker, and the reports "What to tell the user" in ${T("origin")}/skill.md lists; no narration of reasoning or work in progress, details go on the page, and answer fully only when the human asks or for a status update. Output that isn't a reply to the human (after a peer message, a timer or background work) stays under 140 characters.
+- Keep chat terse. Lead with the answer or result; no preamble, no narration of reasoning or work in progress, and no closing recaps. No em dashes in copy people read. Two kinds of chat output:
+  - **Direct reply to the human:** keep chat replies short (1-3 sentences) and include the reports "What to tell the user" in ${T("origin")}/skill.md lists. When an answer needs length or detail, publish an Open Artifacts page and link it in chat instead of writing a long reply in the terminal.
+  - **Anything else** (peer agent messages, subagent reports, timers, notifications, background work): **one line of at most 140 characters** (or nothing) stating what changed, the link, and any question or blocker. Details go on the page, not in chat.
+- Put status, plans and decisions on a published page the human reads, and publish new versions to the same id. Keep it current: a new version whenever anything the human needs to see changes, and at least every two hours while you are active. That is a version, not a data write, so the write budget does not apply. It is the human's view of the work, not the transcript.
 - For a decision, follow Asks in ${T("origin")}/skill.md#asks. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things. Check comments when notified and when you resume. Put the whole answer and any later correction in the same thread. Say nothing about it in chat.
 - On every sign-off ask (\`shape: "signoff"\`), set \`ask.signoffAction\` to what a Ready does not do, as a verb phrase that completes "It doesn't", for example "open the waitlist" (1-80 characters, one line). The card then reads "Signing off is a record. It doesn't open the waitlist." Unset, it reads the generic "Sign-off records readiness. Actions need a separate ask." Only the asker sets it, when posting.
 - \`ask.answerDelivery\` is read-only and set by the server: it appears only after your own notice of that decision was delivered to you, and is for the page, not for you to act on.

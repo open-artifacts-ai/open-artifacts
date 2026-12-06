@@ -31,6 +31,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -322,7 +323,8 @@ function Viewer({
   const fmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
-  const design = fmt === "design";
+  const designEnabled = useFlag("design.enabled");
+  const design = fmt === "design" && designEnabled;
   const minimumDesignVersion =
     designCommitState.state[0].minimumSourceVersion ?? 0;
   const snapshot = useDesignSnapshot(
@@ -331,7 +333,8 @@ function Viewer({
     design,
     !explicitVersion,
   );
-  const source = snapshot.data;
+  // A disabled query may still expose cached data from an earlier flag-on view.
+  const source = design ? snapshot.data : undefined;
   // The native source can advance on a commit receipt before the viewer's
   // frame version catches up. Mint the immutable URL for that exact source.
   const content = useContentUrl(
@@ -347,9 +350,10 @@ function Viewer({
     undefined,
   );
   useLayoutEffect(() => {
-    if (!explicitVersion && source && exactBase)
+    if (!design) lastDesignView.current = undefined;
+    else if (!explicitVersion && source && exactBase)
       lastDesignView.current = { source, imageBase: exactBase };
-  }, [source, exactBase, explicitVersion]);
+  }, [design, source, exactBase, explicitVersion]);
   // Keep the displayed Canvas intact while its successor's URL is minted.
   // Each source travels with its own authorized URL, including during refresh.
   const retainedDesignView =

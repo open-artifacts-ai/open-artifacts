@@ -78,6 +78,13 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
   place_ask: { targets: ["id", "homeArtifactId"] },
   remove_ask_slot: { targets: ["id"] },
+  // Folder tools target the folder id (`isMemoryFolder`): a sealed Memory
+  // folder is never renamed, trashed or restored, and nothing is made in it.
+  // A new folder targets the parent it goes in.
+  create_folder: { targets: ["parentId"] },
+  rename_folder: { targets: ["id"] },
+  trash_folder: { targets: ["id"] },
+  restore_folder: { targets: ["id"] },
   bus_role_propose: {
     exempt: "proposes a bus role for the caller's own hub; names no artifact",
   },
@@ -114,9 +121,12 @@ export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
  */
 export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // Create mode only: an existing id is refused as not_reserved, so today it
-  // cannot name a memory item. Revisit when it takes a folder target.
+  // cannot name a memory item. `folderId` can name a sealed Memory folder, and
+  // the service refuses it (sealed_folder, folderTarget): only the sealed-folder
+  // writer files a page there.
   "POST /api/v1/artifacts": {
-    exempt: "create mode; an existing id is refused (not_reserved)",
+    exempt:
+      "create mode; an existing id is refused (not_reserved), and a sealed folderId is refused (sealed_folder)",
   },
   "POST /api/v1/design": {
     exempt:
@@ -132,6 +142,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // Move: also refused by the sealed-folder rule for every caller; this table
   // is the memory layer on top.
   "POST /api/v1/artifacts/:id/move": { targets: ID },
+  "POST /api/v1/artifacts/:id/folder": { targets: ID },
   "POST /api/v1/artifacts/:id/transfer": { targets: ID },
   // The source is the named artifact; a copy out of memory is a write of it.
   "POST /api/v1/artifacts/:id/copy": { targets: ID },

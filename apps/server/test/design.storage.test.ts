@@ -14,11 +14,67 @@ import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { allocateVersion } from "../src/page-reads/version-writes.js";
+import { upsertSite } from "../src/services/sites.js";
+import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { connect, E, tool } from "./mcp-helpers.js";
 
 const app = createApp();
 const page = PageSchema(ArtifactSummarySchema);
+
+it("refuses a public native Design as a single-page or Hub site despite its rollback HTML discriminator", async () => {
+  const owner = await login(`design-site-${crypto.randomUUID()}@x.com`);
+  const created = await api(app, DESIGN_CREATE_PATH, owner.cookie, {
+    method: "POST",
+    body: { title: "Native site refusal", requestId: crypto.randomUUID() },
+  });
+  expect(created.status).toBe(201);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  expect(
+    (
+      await api(app, R.artifact(id), owner.cookie, {
+        method: "PATCH",
+        body: { visibility: "public" },
+      })
+    ).status,
+  ).toBe(200);
+  const actor = await getUser(env, owner.userId);
+  if (!actor) throw new Error("Missing owner");
+  expect(
+    await env.DB.prepare(
+      "select format,native_design from artifacts where id=?",
+    )
+      .bind(id)
+      .first(),
+  ).toMatchObject({ format: "html", native_design: 1 });
+  for (const mode of ["single", "hub"] as const) {
+    await expect(
+      upsertSite(
+        env,
+        actor,
+        "design.example.com",
+        { artifactId: id, mode },
+        Date.now(),
+      ),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+      message: "A site must serve an HTML artifact",
+    });
+  }
+  expect(
+    await env.DB.prepare("select host from sites where host=?")
+      .bind("design.example.com")
+      .first(),
+  ).toBeNull();
+  expect(
+    (
+      await api(app, R.artifact(id), owner.cookie, {
+        method: "PATCH",
+        body: { visibility: "private" },
+      })
+    ).status,
+  ).toBe(200);
+});
 
 it("rejects old and wrong-kind writers without changing pinned bytes or accounting", async () => {
   const owner = await login(`design-downgrade-${crypto.randomUUID()}@x.com`);

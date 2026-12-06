@@ -10,7 +10,7 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   checkDesignImageSize,
-  validateDesignImage,
+  validateDesignR2Image,
 } from "../services/design-image.js";
 import type { ManifestEntry, Plan } from "../services/manifest.js";
 import { utf8Encoder } from "../util/text.js";
@@ -176,58 +176,79 @@ export async function materializeNative(
             await object.body.cancel().catch(() => {});
             throw bad(path, "upload_incomplete");
           }
-          let reader: ReadableStreamDefaultReader<Uint8Array>;
-          try {
-            reader = object.body.getReader();
-          } catch (error) {
-            await object.body.cancel().catch(() => {});
-            throw error;
-          }
-          let capture: Uint8Array<ArrayBuffer> | null = null;
-          try {
-            // Both row and advertised size were bounded before allocation.
-            capture = new Uint8Array(row.size);
-            let read = 0;
-            for (;;) {
-              const item = await reader.read();
-              if (item.done) break;
-              const next = read + item.value.byteLength;
-              if (
-                next > row.size ||
-                next > object.size ||
-                next > LIMITS.fileBytes
-              )
-                throw bad(path, "upload_incomplete");
-              capture.set(item.value, read);
-              read = next;
+          const key = `files/${artifactId}/${newId()}`;
+          written.push(key);
+          // One-shot stream into an exclusively owned key. R2 verifies the
+          // digest; FixedLengthStream bounds the byte count without a whole
+          // image allocation. Both started branches settle before cleanup.
+          const stream = new FixedLengthStream(row.size);
+          const abort = new AbortController();
+          const checksum = Uint8Array.from(row.digest!.match(/../g)!, (hex) =>
+            Number.parseInt(hex, 16),
+          );
+          const copying = object.body.pipeTo(stream.writable, {
+            signal: abort.signal,
+          });
+          const putting = Promise.resolve()
+            .then(() =>
+              env.FILES.put(key, stream.readable, {
+                sha256: checksum.buffer,
+                httpMetadata: { contentType: row.content_type },
+              }),
+            )
+            .catch((error: unknown) => {
+              abort.abort(error);
+              throw error;
+            });
+          const [put, copy] = await Promise.allSettled([putting, copying]);
+          const failures = [put, copy].flatMap((result) =>
+            result.status === "rejected" ? [result.reason] : [],
+          );
+          if (failures.length) {
+            const digestFailure = failures.find(
+              (error) =>
+                error instanceof Error && /\(10037\)$/.test(error.message),
+            );
+            if (digestFailure) {
+              const error = bad(path, "invalid_upload");
+              error.cause = digestFailure;
+              throw error;
             }
-            if (read !== row.size || read !== object.size)
-              throw bad(path, "upload_incomplete");
-            const digest = await digestOf({ bytes: capture });
-            if (digest !== row.digest || digest !== row.expected_sha256)
-              throw bad(path, "invalid_upload");
-            await validateDesignImage(capture, read, row.content_type, path);
-            const key = `files/${artifactId}/${newId()}`;
-            written.push(key);
-            // Exclusive fresh-key ownership is required by putIdempotent's
-            // same-bytes retry/size-only recovery contract. No signed URL names it.
-            await putIdempotent(env.FILES, key, capture, {
-              httpMetadata: { contentType: row.content_type },
-            });
-            manifest.push({
-              path,
-              key,
-              size: read,
-              contentType: row.content_type,
-              digest,
-            });
-          } catch (error) {
-            await reader.cancel().catch(() => {});
-            throw error;
-          } finally {
-            capture = null;
-            reader.releaseLock();
+            const unique = [...new Set(failures)];
+            throw unique.length === 1
+              ? unique[0]
+              : new AggregateError(unique, "design_image_capture_failed");
           }
+          if (put.status !== "fulfilled" || !put.value)
+            throw bad(path, "upload_incomplete");
+          const captured = put.value;
+          const digest = captured.checksums.sha256;
+          if (
+            captured.size !== row.size ||
+            !digest ||
+            Array.from(new Uint8Array(digest), (byte) =>
+              byte.toString(16).padStart(2, "0"),
+            ).join("") !== row.digest
+          )
+            throw bad(path, "invalid_upload");
+          // Validate the captured object, never re-read the mutable signed
+          // upload key. The fresh key has no external writer or signed URL.
+          const read = await env.FILES.get(key, {
+            onlyIf: { etagMatches: captured.etag },
+          });
+          if (!read || !("body" in read)) throw bad(path, "upload_incomplete");
+          if (read.size !== row.size) {
+            await read.body.cancel().catch(() => {});
+            throw bad(path, "upload_incomplete");
+          }
+          await validateDesignR2Image(read, row.content_type, path);
+          manifest.push({
+            path,
+            key,
+            size: row.size,
+            contentType: row.content_type,
+            digest: row.digest!,
+          });
           continue;
         }
         const key = `files/${artifactId}/${newId()}`;

@@ -108,6 +108,7 @@ import {
   SettingsPatchSchema,
 } from "../schemas.js";
 import { mockSetup } from "./fixtures.js";
+import { createFolderMock } from "./folders.js";
 
 /** The code the mock accepts (any address). */
 export const HOSTED_MOCK_CODE = "24681357";
@@ -1245,12 +1246,47 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
   const requests = new Map<string, number>();
   const fails = new Map<string, number>();
 
+  // ---- folders (#1499) ------------------------------------------------------
+  const fm = createFolderMock({
+    meId: () => me.user.id,
+    err,
+    body: c.body,
+    isAnon: c.isAnon,
+    cap,
+    spacesOn,
+    space: (id) => {
+      const s = findSpace(id);
+      return s ? { id: s.id, kind: s.kind, name: s.name } : undefined;
+    },
+    roleIn: (id) => {
+      const s = findSpace(id);
+      return s ? roleIn(s) : null;
+    },
+    artifacts,
+    hidden: (id) => hidden.has(id),
+  });
+
   // ---- publish hook (used by POST R.artifacts) -----------------------------
-  /** Checks spaceId; returns a refusal, or the space to place a new artifact in. */
+  /** Checks spaceId and folderId; returns a refusal, or the space (and folder) to place a new artifact in. */
   const checkPublish = (
     input: PublishInput & { spaceId?: string },
     existing: ArtifactSummary | undefined,
-  ): Response | { space: SpaceRow | null } => {
+  ): Response | { space: SpaceRow | null; folderId?: string } => {
+    if (input.folderId !== undefined) {
+      if (existing && input.spaceId !== undefined)
+        return err("use_move", "spaceId is only valid when creating; use move");
+      if (existing)
+        return err(
+          "use_move",
+          "folderId is only valid when creating; use move",
+        );
+      // A capped caller's create is refused before any folder is read.
+      if (cap())
+        return err("space_forbidden", "Read-only accounts can't publish");
+      const t = fm.target(input.folderId, input.spaceId);
+      if (t instanceof Response) return t;
+      return { space: findSpace(t.spaceId) as SpaceRow, folderId: t.folderId };
+    }
     if (input.spaceId === undefined)
       return {
         space: existing
@@ -1965,6 +2001,8 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         return HttpResponse.json(a);
       }),
     ),
+    // -- folders (#1499)
+    ...fm.handlers,
     // -- spaces
     http.get(
       "*/api/v1/spaces",
@@ -3092,6 +3130,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     shareViewOnly,
     signInMethods,
     checkPublish,
+    folders: fm,
     placeNew,
     refuseCappedCreate,
     refusePublic,

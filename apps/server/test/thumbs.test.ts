@@ -31,8 +31,10 @@ import {
   restoreVersion,
 } from "../src/services/artifacts.js";
 import { createDesign } from "../src/services/design.js";
+import { putShare } from "../src/services/shares.js";
 import {
   captureContinue,
+  captureDesignBoard,
   captureThumbnail,
   THUMB,
   type ThumbResult,
@@ -421,8 +423,209 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await env.DB.prepare(
-    "delete from counters where key in ('browser_stop', 'browser_slot')",
+    "delete from counters where key in ('browser_stop', 'browser_slot', 'design_preview_stop', 'design_preview_slot', 'design_preview_total') or key like 'design_preview:%'",
   ).run();
+});
+
+describe("Design preview admission", () => {
+  const geometry = {
+    x: 16,
+    y: 16,
+    width: 390,
+    height: 600,
+    scrollWidth: 390,
+    scrollHeight: 600,
+    overflow: [],
+  };
+  const makeDesign = async () => {
+    const boardId = crypto.randomUUID();
+    const design = await createDesign(
+      env,
+      mintTestCaller(memberCaller(owner)),
+      {
+        requestId: crypto.randomUUID(),
+        title: "Preview limits",
+        pages: [
+          {
+            id: crypto.randomUUID(),
+            name: "Page",
+            boards: [
+              {
+                id: boardId,
+                name: "Board",
+                device: "mobile",
+                elements: [],
+              },
+            ],
+          },
+        ],
+      },
+      null,
+    );
+    return { id: design.id, boardId };
+  };
+
+  it("allows shared read inspection while refusing read-only preview before browser allocation", async () => {
+    const { id, boardId } = await makeDesign();
+    const reader = await login(`preview-reader-${crypto.randomUUID()}@x.com`);
+    const member = await getUser(env, reader.userId);
+    if (!member) throw new Error("Reader missing");
+    await putShare(env, owner, id, { email: member.email, role: "viewer" });
+    const browser = fake({ geometry });
+    const credential = await createPat(env, member.id, "Read-only preview");
+    const client = await connect(credential.token, { env: on(browser) });
+    try {
+      expect(
+        (await tool(client, "design_inspect", { id, boardId })).isError,
+      ).not.toBe(true);
+      expect(
+        (await tool(client, "design_inspect", { id, boardId, preview: true }))
+          .isError,
+      ).toBe(true);
+      expect(browser.launched).toBe(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("bounds viewport before allocation and charges at most five previews per user independently of thumbnails", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry });
+    const caller = memberCaller(owner);
+    await expect(
+      captureDesignBoard(
+        on(browser),
+        id,
+        1,
+        boardId,
+        { width: 1025, height: 600 },
+        caller,
+        null,
+      ),
+    ).rejects.toMatchObject({ code: "too_large" });
+    expect(browser.launched).toBe(0);
+    const clock = vi.spyOn(Date, "now");
+    const start = Date.now();
+    try {
+      for (let i = 0; i < 5; i++) {
+        clock.mockReturnValue(start + i * THUMB.launchGapMs);
+        await captureDesignBoard(
+          on(browser),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          caller,
+          null,
+        );
+      }
+      clock.mockReturnValue(start + 5 * THUMB.launchGapMs);
+      await expect(
+        captureDesignBoard(
+          on(browser),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          caller,
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "rate_limited" });
+      expect(browser.launched).toBe(5);
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from counters where key in ('browser_stop','browser_slot')",
+        ).first("n"),
+      ).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("returns a bounded reference instead of an oversized MCP preview image", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry, sizes: [16_000] });
+    const credential = await createPat(env, owner.id, "Bounded preview");
+    const client = await connect(credential.token, { env: on(browser) });
+    try {
+      const result = await tool(client, "design_inspect", {
+        id,
+        boardId,
+        preview: true,
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        id,
+        previewOmitted: true,
+        truncated: true,
+      });
+      expect(result.content.some((block) => block.type === "image")).toBe(
+        false,
+      );
+      expect(
+        new TextEncoder().encode(JSON.stringify(result)).byteLength,
+      ).toBeLessThan(10 * 1024);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("caps instance-wide preview attempts separately from background thumbnail counters", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry });
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into counters(key,n,day) values('design_preview_total',19,?)",
+      ).bind(day),
+      env.DB.prepare(
+        "insert into counters(key,n,day) values('browser_stop',1,?)",
+      ).bind(day),
+    ]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await captureDesignBoard(
+        on(browser),
+        id,
+        1,
+        boardId,
+        { width: 390, height: 600 },
+        memberCaller(owner),
+        null,
+      );
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='design_preview_total'",
+        ).first("n"),
+      ).toBe(20);
+      clock.mockReturnValue(now + THUMB.launchGapMs);
+      await expect(
+        captureDesignBoard(
+          on(browser),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          memberCaller(owner),
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "rate_limited" });
+      expect(browser.launched).toBe(1);
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='browser_stop'",
+        ).first("n"),
+      ).toBe(1);
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='browser_slot'",
+        ).first("n"),
+      ).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe("captureThumbnail", () => {
@@ -876,7 +1079,10 @@ describe("captureThumbnail", () => {
       scrollHeight: 650,
       overflow: [elementId],
     };
-    const browser = fake({ geometry: { x: 16, y: 16, ...geometry } });
+    const browser = fake({
+      geometry: { x: 16, y: 16, ...geometry },
+      sizes: [1_000],
+    });
     const credential = await createPat(env, owner.id, "Preview agent");
     const client = await connect(credential.token, { env: on(browser) });
     const outsider = await login(
@@ -948,15 +1154,15 @@ describe("captureThumbnail", () => {
       expect(browser.closed).toBe(1);
       const busy = await tool(client, "design_inspect", input);
       expect(busy.isError).toBe(true);
-      expect(textOf(busy)).toMatch(/Retry in (?:[1-9]|1[0-9]|20) seconds/);
+      expect(textOf(busy)).toContain("Design preview limit");
       await env.DB.prepare(
-        "insert into counters (key, n, day) values ('browser_stop', 1, ?)",
+        "insert into counters (key, n, day) values ('design_preview_stop', 1, ?)",
       )
         .bind(new Date().toISOString().slice(0, 10))
         .run();
       const exhausted = await tool(client, "design_inspect", input);
       expect(exhausted.isError).toBe(true);
-      expect(textOf(exhausted)).toContain("exhausted for today (UTC)");
+      expect(textOf(exhausted)).toContain("Design preview limit");
       expect(browser.launched).toBe(1);
     } finally {
       await client.close();

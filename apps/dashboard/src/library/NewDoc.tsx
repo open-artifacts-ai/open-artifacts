@@ -76,12 +76,14 @@ const PlusIcon = () => (
 export function NewDocButton({
   docs,
   spaceId,
+  folderId,
   onGate,
   size,
   variant,
 }: {
   docs: "on" | "needs_paid";
   spaceId?: string;
+  folderId?: string;
   onGate: () => void;
   size?: "sm";
   variant?: "outline";
@@ -108,10 +110,12 @@ export function NewDocButton({
           title: "Untitled",
           content: "",
           ...(spaceId ? { spaceId } : {}),
+          ...(folderId ? { folderId } : {}),
         },
         PublishResultSchema,
       );
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      if (folderId) void qc.invalidateQueries({ queryKey: ["folders"] });
       markFresh(made.id);
       await navigate({ to: `/a/${made.id}` } as never);
       toast({

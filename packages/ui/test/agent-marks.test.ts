@@ -20,6 +20,7 @@ describe("agent marks", () => {
       "Hermes",
       "OpenClaw",
       "Antigravity",
+      "FreeHand",
     ]) {
       expect(hasOwnMark(p), p).toBe(true);
       expect(agentMark(p)).toBe(AGENT_MARKS[p as keyof typeof AGENT_MARKS]);
@@ -71,6 +72,7 @@ describe("agent marks", () => {
         "Antigravity",
         "Codex",
         "Cursor",
+        "FreeHand",
         "OpenCode",
         "oh-my-pi",
       ].sort(),

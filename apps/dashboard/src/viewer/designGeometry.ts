@@ -271,8 +271,7 @@ export function layerDelta(
     look[`${axis}Mode`] = "fixed";
     resizedAxes.push(axis);
   }
-  if (resizedAxes.length)
-    return { id, look, ...(layer.componentsRevision && { resizedAxes }) };
+  if (resizedAxes.length) return { id, look, resizedAxes };
 }
 
 export function isLayerDrag(

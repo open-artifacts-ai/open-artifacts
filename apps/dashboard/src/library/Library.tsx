@@ -14,11 +14,16 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { Folder as FolderIcon, FolderPlus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
+import { useTopFolders } from "../api/folders";
 import { qk, useOAuthClients, useTokens } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useFrozen, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
+import { FolderNameDialog } from "../folders/FolderNameDialog";
+import { TeamFoldersBanner } from "../folders/TeamFoldersBanner";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import {
   AgentSetupBody,
@@ -148,7 +153,7 @@ function useConnectionName(via: string | undefined): string | undefined {
 export function Library({ scope }: { scope: Scope }) {
   const me = useMe();
   const { space } = useCurrentSpace();
-  const { spaces } = useHosted();
+  const { spaces, cap } = useHosted();
   const personal = space?.kind === "personal";
   const spaceName = space
     ? personal
@@ -175,6 +180,8 @@ export function Library({ scope }: { scope: Scope }) {
     view?: View;
     filter?: string;
   };
+  const designEnabled = useFlag("design.enabled");
+  const format = s.format === "design" && !designEnabled ? undefined : s.format;
   // The root route passes unvalidated params through: a stale filter value is none.
   const filter = s.filter === "needs_answer" ? s.filter : undefined;
   const audienceParsed = AudienceFilterSchema.safeParse(s.audience);
@@ -194,7 +201,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   const q = useLibraryQuery({
     scope,
-    format: s.format,
+    format,
     agent,
     agentVia,
     space: space?.id,
@@ -253,10 +260,31 @@ export function Library({ scope }: { scope: Scope }) {
   // stays readable in the empty text.
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
+  const foldersEnabled = useFlag("folders.enabled");
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
 
-  const filtered = Boolean(s.format || agent || agentVia || filter || audience);
+  const filtered = Boolean(format || agent || agentVia || filter || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
+  // Personal-root folder creation is permitted for the personal owner even under a plan cap
+  // (apps/server/src/page-reads/folders-lifecycle.ts:326); shared spaces keep uncapped publish rules.
+  const canCreateFolder =
+    foldersEnabled &&
+    me.status === "authed" &&
+    !guest &&
+    (!space || personal
+      ? cap === null || cap === "plan"
+      : canCreate && canPublishHere);
+  const showTopFolders =
+    foldersEnabled &&
+    !guest &&
+    !filtered &&
+    !showRevoked &&
+    (scope === "all" || scope === "mine");
+  const topFoldersQ = useTopFolders(space?.id, { enabled: showTopFolders });
+  const topFolders = showTopFolders
+    ? (topFoldersQ.data?.pages.flatMap((p) => p.items) ?? [])
+    : [];
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =
@@ -341,7 +369,7 @@ export function Library({ scope }: { scope: Scope }) {
       )}
       <Filters
         outsider={guest}
-        format={s.format}
+        format={format}
         agent={agent}
         agents={agents}
         waiting={filter}
@@ -397,7 +425,7 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {q.isSuccess && items.length === 0 && (
+      {q.isSuccess && items.length === 0 && topFolders.length === 0 && (
         <Empty
           icon={<LibraryIcon />}
           title={
@@ -424,6 +452,42 @@ export function Library({ scope }: { scope: Scope }) {
           }
           action={filtered ? undefined : emptyAction}
         />
+      )}
+      {topFolders.length > 0 && (
+        <div className="grid gap-[var(--oa-space-2)]" data-library-folders="">
+          <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
+            Folders
+          </h2>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)]">
+            {topFolders.map((f) => (
+              <AppLink
+                key={f.id}
+                href={`/f/${encodeURIComponent(f.id)}`}
+                className="flex min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-card-foreground no-underline shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)]"
+              >
+                <FolderIcon
+                  className="size-4 flex-none text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{f.name}</span>
+              </AppLink>
+            ))}
+          </div>
+          {topFoldersQ.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="justify-self-start"
+              disabled={topFoldersQ.isFetchingNextPage}
+              onClick={() => void topFoldersQ.fetchNextPage()}
+            >
+              {topFoldersQ.isFetchingNextPage
+                ? "Loading…"
+                : "Load more folders"}
+            </Button>
+          )}
+        </div>
       )}
       {items.length > 0 && (
         <LibraryItems
@@ -470,6 +534,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   return (
     <section className={PAGE}>
+      {foldersEnabled && <TeamFoldersBanner />}
       <div className={BAR}>
         <div className="min-w-0">
           {/* #2590: a guest's home is what was shared with them. */}
@@ -485,6 +550,16 @@ export function Library({ scope }: { scope: Scope }) {
         <span className="flex-1" />
         {canCreate && !frozen && (!space || canPublishHere) && (
           <NewDesign spaceId={uploadSpace} />
+        )}
+        {canCreateFolder && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setNewFolderOpen(true)}
+          >
+            <FolderPlus className="size-4" aria-hidden="true" />
+            New folder
+          </Button>
         )}
         {/* No Upload inside a space you can only view (Design D4). */}
         {docs && canCreate && (!space || canPublishHere) && (
@@ -537,6 +612,13 @@ export function Library({ scope }: { scope: Scope }) {
           {showRevoked ? revokedPanel : results}
         </TabsContent>
       </Tabs>
+      {foldersEnabled && newFolderOpen && (
+        <FolderNameDialog
+          mode="create"
+          spaceId={space?.id}
+          onClose={() => setNewFolderOpen(false)}
+        />
+      )}
     </section>
   );
 }

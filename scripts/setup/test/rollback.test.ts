@@ -242,6 +242,23 @@ describe("--rollback", () => {
     expect(w.state()).toEqual(before);
   });
 
+  it("scrubs both raw and trimmed QUONFIG_SDK_KEY and ANALYTICS_TOKEN with trailing newlines", async () => {
+    const qf = "qf_short_key";
+    const an = "an_tok_val";
+    const w = await twice({
+      env: {
+        QUONFIG_SDK_KEY: `${qf}\n`,
+        ANALYTICS_TOKEN: `  ${an}\n`,
+      },
+      rollbackFails: `err trimmed=${qf} raw=${qf}\n analytics=${an}`,
+    });
+    expect(await run(ROLLBACK, w.deps, ROOT)).toBe(1);
+    const out = w.lines.join("\n");
+    expect(out).not.toContain(qf);
+    expect(out).not.toContain(an);
+    expect(out).toContain("[redacted]");
+  });
+
   it.each(["--upgrade", "--check", "--ci"])(
     "combined with %s is a usage error",
     async (flag) => {

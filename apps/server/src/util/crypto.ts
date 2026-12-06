@@ -1,19 +1,17 @@
 const enc = new TextEncoder();
-const keys = new Map<string, Promise<CryptoKey>>();
+const keys = new Map<string, CryptoKey>();
 
-function getKey(secret: string): Promise<CryptoKey> {
-  let k = keys.get(secret);
-  if (!k) {
-    k = crypto.subtle.importKey(
-      "raw",
-      enc.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign", "verify"],
-    );
-    k.catch(() => keys.delete(secret));
-    keys.set(secret, k);
-  }
+async function getKey(secret: string): Promise<CryptoKey> {
+  const hit = keys.get(secret);
+  if (hit) return hit;
+  const k = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+  keys.set(secret, k);
   return k;
 }
 

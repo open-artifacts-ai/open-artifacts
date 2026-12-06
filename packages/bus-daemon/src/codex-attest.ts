@@ -1488,8 +1488,44 @@ export const lockEveryFor = (platform: NodeJS.Platform): number =>
   platform === "linux" ? 1 : 15;
 
 /**
- * Which (pid, file) pairs hold: one `lsof -F pn` over every file (macOS), or
- * one /proc/locks read (Linux). lsof names files by their real path.
+ * Parses `lsof -F pfnl` output into a map from file path to the set of PIDs
+ * holding an advisory lock on that file. Open fds without a lock (`l` field
+ * absent or blank) are ignored so open-without-lock never masquerades as a
+ * lock holder.
+ */
+export function parseLsofLockedHolders(out: string): Map<string, Set<number>> {
+  const holders = new Map<string, Set<number>>();
+  let pid = 0;
+  let fdName = "";
+  let fdLocked = false;
+  const flushFd = () => {
+    if (pid > 0 && fdLocked && fdName) {
+      const set = holders.get(fdName) ?? new Set<number>();
+      set.add(pid);
+      holders.set(fdName, set);
+    }
+    fdName = "";
+    fdLocked = false;
+  };
+  for (const l of out.split("\n")) {
+    if (l.startsWith("p")) {
+      flushFd();
+      pid = Number(l.slice(1));
+    } else if (l.startsWith("f")) {
+      flushFd();
+    } else if (l.startsWith("l")) {
+      if (l.slice(1).trim().length > 0) fdLocked = true;
+    } else if (l.startsWith("n")) {
+      fdName = l.slice(1);
+    }
+  }
+  flushFd();
+  return holders;
+}
+
+/**
+ * Which (pid, file) pairs hold a lock: one `lsof -F pfnl` over every file
+ * (macOS), or one /proc/locks read (Linux). lsof names files by their real path.
  */
 export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
   if (!pairs.length) return [];
@@ -1504,7 +1540,7 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
   const files = [...new Set(pairs.map((p) => p.file))];
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), ["-F", "pn", ...files], {
+    out = execFileSync(systemTool("lsof"), ["-F", "pfnl", ...files], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       // It blocks the daemon, and the adapter waits 5 s for its hello.
@@ -1516,16 +1552,7 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
     if (!exitedOne(e)) return undefined;
     out = String((e as { stdout?: unknown }).stdout ?? "");
   }
-  const holders = new Map<string, Set<number>>();
-  let pid = 0;
-  for (const l of out.split("\n")) {
-    if (l.startsWith("p")) pid = Number(l.slice(1));
-    else if (l.startsWith("n") && pid > 0) {
-      const set = holders.get(l.slice(1)) ?? new Set<number>();
-      set.add(pid);
-      holders.set(l.slice(1), set);
-    }
-  }
+  const holders = parseLsofLockedHolders(out);
   return pairs.map(({ pid, file }) => {
     const r = real(file);
     return r !== undefined && (holders.get(r)?.has(pid) ?? false);
@@ -1631,52 +1658,62 @@ export function devParts(dev: bigint): { major: bigint; minor: bigint } {
 }
 
 /**
- * Linux: /proc/locks has a lock on the file (`MAJ:MIN:INODE`, major and minor
- * in hex) and one of P's fds is that file. /proc/locks' pid is the locker,
- * which may be a forked child, so the fd decides who holds it. One read of
- * /proc/locks, and of each pid's fds, for all pairs.
+ * Linux: /proc/locks has a real lock (`FLOCK`, `POSIX`, `OFDLCK`) on the file
+ * (`MAJ:MIN:INODE`, major and minor in hex), AND either column 5 (lock-holder
+ * PID) matches `pid` while `pid` has that file open, OR one of `pid`'s open fds
+ * for that file carries the lock in `/proc/<pid>/fdinfo/<fd>` (inherited flock
+ * or OFD lock where column 5 may be a forked locker or `-1`). Merely having a
+ * file open while another process locks it returns false.
  */
 export function holdingLinux(pairs: Hold[], procRoot = "/proc"): boolean[] {
-  let locks: Set<string>;
+  const locks = new Map<string, Set<number>>();
   try {
-    locks = new Set(
-      readFileSync(join(procRoot, "locks"), "utf8")
-        .split("\n")
-        .flatMap((l) => {
-          // `1: FLOCK  ADVISORY  WRITE 1234 08:01:131074 0 EOF`
-          const [maj, min, ino] = (l.trim().split(/\s+/)[5] ?? "").split(":");
-          if (!maj || !min || !ino) return [];
-          if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) return [];
-          return [`${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}`];
-        }),
-    );
+    for (const l of readFileSync(join(procRoot, "locks"), "utf8").split("\n")) {
+      // `1: FLOCK  ADVISORY  WRITE 1234 08:01:131074 0 EOF`
+      const f = l.trim().split(/\s+/);
+      if (!REAL_LOCKS.has(f[1] ?? "")) continue;
+      const ownerPid = Number(f[4]);
+      if (!Number.isInteger(ownerPid)) continue;
+      const [maj, min, ino] = (f[5] ?? "").split(":");
+      if (!maj || !min || !ino) continue;
+      if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) continue;
+      const key = `${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}`;
+      const set = locks.get(key) ?? new Set<number>();
+      set.add(ownerPid);
+      locks.set(key, set);
+    }
   } catch {
     return pairs.map(() => false);
   }
-  const fdsOf = new Map<number, Set<string>>();
+  const fdsOf = new Map<number, Map<string, string[]>>();
   const openBy = (pid: number) => {
-    let set = fdsOf.get(pid);
-    if (set) return set;
-    set = new Set();
+    let map = fdsOf.get(pid);
+    if (map) return map;
+    map = new Map();
     const dir = join(procRoot, String(pid), "fd");
     try {
       for (const fd of readdirSync(dir))
         try {
           const f = statSync(join(dir, fd), { bigint: true });
-          set.add(`${f.dev}:${f.ino}`);
+          const k = `${f.dev}:${f.ino}`;
+          const list = map.get(k) ?? [];
+          list.push(fd);
+          map.set(k, list);
         } catch {}
     } catch {}
-    fdsOf.set(pid, set);
-    return set;
+    fdsOf.set(pid, map);
+    return map;
   };
   return pairs.map(({ pid, file }) => {
     try {
       const st = statSync(file, { bigint: true });
       const { major, minor } = devParts(st.dev);
-      return (
-        locks.has(`${major}:${minor}:${st.ino}`) &&
-        openBy(pid).has(`${st.dev}:${st.ino}`)
-      );
+      const owners = locks.get(`${major}:${minor}:${st.ino}`);
+      if (!owners) return false;
+      const fds = openBy(pid).get(`${st.dev}:${st.ino}`);
+      if (!fds || fds.length === 0) return false;
+      if (owners.has(pid)) return true;
+      return fds.some((fd) => fdHoldsLock(procRoot, pid, fd, st));
     } catch {
       return false;
     }

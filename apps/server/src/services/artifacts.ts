@@ -46,6 +46,7 @@ import {
   sharingCaller,
   suspendedMember,
 } from "../auth/authz.js";
+import type { FolderAccess } from "../auth/folders.js";
 import {
   commenterPathSql,
   distinctGranteeCountSql,
@@ -108,6 +109,7 @@ import {
   resolveChatBinding,
 } from "./chat.js";
 import { apiFormat, refuseDocSettings } from "./doc-format.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import type { ManifestEntry } from "./manifest.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
@@ -1159,7 +1161,14 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
     eq(artifacts.archived, q.archived ? 1 : 0),
-    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.format),
+    listFilterSql(
+      caller,
+      q.scope,
+      q.includeDeleted,
+      q.spaceId,
+      q.folderId,
+      q.format,
+    ),
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
   conds.push(...artifactFilterConditions(caller, q));
@@ -1238,12 +1247,25 @@ const AGENT_SCAN_BATCH_MAX = 200;
 export async function list(
   env: Env,
   caller: Caller,
-  q: ListQuery,
-  opts?: { maxBytes?: number },
+  qIn: ListQuery,
+  /** `folder`: the folder as already opened for this request (listFolderChildren). */
+  opts?: { maxBytes?: number; folder?: FolderAccess },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  if (q.spaceId !== undefined) {
+  let q = qIn;
+  if (q.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The HTTP route and MCP tool gate earlier; this is the last line.
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, caller)))
+      throw new ApiError("not_found", "Not found");
+    // #1499: the folder level decides (rule 9), not the space list check; a
+    // folder the caller cannot open is a 404. The folder fixes the space.
+    const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));
+    await checkFolderSpace(env, caller, access, q.spaceId);
+    q = { ...q, scope: "all", spaceId: access.folder.spaceId };
+  } else if (q.spaceId !== undefined) {
     await checkListSpace(env, caller, q.spaceId);
     // mine is the caller's personal space: inside a shared one it can only
     // be empty, so say so (the dashboard's "Mine" tab sends owner=me).

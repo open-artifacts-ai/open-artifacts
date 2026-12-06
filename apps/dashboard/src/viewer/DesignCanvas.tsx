@@ -13,7 +13,7 @@ import {
   DesignLayoutSchema,
   type DesignMeasuredEdit,
   type DesignOrdinaryLayer,
-  DesignSnapshotSchema,
+  DesignSnapshotResponseSchema,
   type DesignSource,
   designAppearanceField,
   designBoardPath,
@@ -149,7 +149,7 @@ export function useDesignSnapshot(
     queryFn: ({ signal }) =>
       api.get(
         `${designPath(id)}?version=${version}`,
-        DesignSnapshotSchema,
+        DesignSnapshotResponseSchema,
         signal,
       ),
     enabled,
@@ -1775,18 +1775,19 @@ export function DesignCanvas({
     const removed = new Set(copiedLayers.map(({ id }) => id));
     const changes: DesignFieldApply["changes"] = [];
     for (const id of removed) {
-      changes.push(
-        {
+      const label = native.elements[id];
+      if (label)
+        changes.push({
           field: designElementField(id),
-          revision: native.elements[id].revision,
+          revision: label.revision,
           value: null,
-        },
-        {
+        });
+      if (native.appearance?.[id]?.value)
+        changes.push({
           field: designAppearanceField(id),
-          revision: native.appearance?.[id]?.revision ?? null,
+          revision: native.appearance[id].revision,
           value: null,
-        },
-      );
+        });
     }
     if (
       await saveElements(
@@ -2287,7 +2288,15 @@ export function DesignCanvas({
     rect: ArtboardRect,
     resize = false,
   ) => {
-    if (!canEdit || event.nativeEvent.isComposing || event.keyCode === 229)
+    if (
+      !canEdit ||
+      event.repeat ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229
+    )
       return;
     const step = event.shiftKey ? 32 : 8;
     const offset = {

@@ -82,22 +82,20 @@ const EVENT_NAME_RE = /^[a-z_]{1,40}$/;
 const ZERO_SHA = "0".repeat(40);
 const TARGET_ID_RE = /^(?:ghpr|ghrel)_[0-9a-f]{32}$/;
 
-const webhookKeys = new Map<string, Promise<CryptoKey>>();
+const webhookKeys = new Map<string, CryptoKey>();
 const enc = new TextEncoder();
 
-function getWebhookHmacKey(secret: string): Promise<CryptoKey> {
-  let k = webhookKeys.get(secret);
-  if (!k) {
-    k = crypto.subtle.importKey(
-      "raw",
-      enc.encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["verify"],
-    );
-    k.catch(() => webhookKeys.delete(secret));
-    webhookKeys.set(secret, k);
-  }
+async function getWebhookHmacKey(secret: string): Promise<CryptoKey> {
+  const hit = webhookKeys.get(secret);
+  if (hit) return hit;
+  const k = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  webhookKeys.set(secret, k);
   return k;
 }
 

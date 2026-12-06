@@ -121,6 +121,12 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   // The purge of trashed folders removes their share rows and closure; it
   // captures the row grantees first and drains.
   "page-reads/folders-lifecycle.ts:purgeFolderIds": "outbox",
+  // #1499 PR 4: folder sharing and same-space moves write revoke_outbox before
+  // mutating share_rows, folders.parent_id, folder_paths or artifacts.folder_id.
+  "page-reads/folder-shares.ts:putFolderShare": "outbox",
+  "page-reads/folder-shares.ts:deleteFolderShare": "outbox",
+  "page-reads/folder-move.ts:moveFolder": "outbox",
+  "page-reads/folder-move.ts:moveArtifactFolder": "outbox",
 };
 
 /**
@@ -155,6 +161,18 @@ const WIDENS: Readonly<Record<string, string>> = {
   "page-reads/sealed.ts:purgeSealed": "sealed folders hold no share rows",
   // P3 T10: the transfer successor predicate reads restricted_* (no write).
   "services/spaces.ts:SUCCESSOR": "a read: the successor predicate",
+  // #1499 PR 4: read-only SQL fragments that inspect user status/restrictions
+  // in WHERE/SELECT clauses (never write users).
+  "page-reads/confirm-effect.ts:folderShareEffectSql":
+    "a read: computes preview/commit effect in SELECT",
+  "page-reads/folder-move.ts:moveRightFrag":
+    "a read: in-SQL move authority predicate",
+  "page-reads/folder-shares.ts:shareRightFrag":
+    "a read: in-SQL share authority predicate",
+  "page-reads/confirm-effect.ts:SPACE_RANK_EXPR":
+    "a read: in-SQL effective space role rank for effect computation",
+  "page-reads/confirm-effect.ts:SENDER_CAN_EDIT_EXPR":
+    "a read: in-SQL sender edit capability for delivery effect computation",
   // #1291: an agent's self-reported bus status (working, idle...), a column
   // of the BusHub's own agents table, never a member's status.
   "bus/status.ts:set": "a bus agent's self-reported status, not access",

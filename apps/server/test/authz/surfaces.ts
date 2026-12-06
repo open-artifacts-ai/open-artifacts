@@ -449,6 +449,36 @@ const toolList =
       };
     }, id);
 
+/**
+ * A folder write as the caller: make a folder in their own My Artifacts, then
+ * run `name` on it (restore after a trash). A caller who cannot make one is
+ * refused, as the write is.
+ */
+const folderTool =
+  (name: "rename_folder" | "trash_folder" | "restore_folder") =>
+  async (base: string, cred: Cred, _id: string, io?: ProbeIO) => {
+    if (!cred.token) return "deny" as const;
+    const made = await callTool(io, base, cred, "create_folder", {
+      name: uniqFolderName(),
+    });
+    if (DENY_MCP.has(made.http)) return "deny" as const;
+    const fid = (made.structured as { id?: string } | undefined)?.id;
+    if (made.isError || !fid) {
+      if (made.http === 200 && /^(not_found|space_forbidden)\b/.test(made.text))
+        return "deny" as const;
+      throw new Unexpected(`${name}: ${made.http} ${made.text.slice(0, 200)}`);
+    }
+    if (name === "restore_folder")
+      await callTool(io, base, cred, "trash_folder", { id: fid });
+    const o = await callTool(io, base, cred, name, {
+      id: fid,
+      ...(name === "rename_folder" ? { name: uniqFolderName() } : {}),
+    });
+    if (DENY_MCP.has(o.http)) return "deny" as const;
+    if (o.http === 200 && !o.isError) return "allow" as const;
+    throw new Unexpected(`${name}: ${o.http} ${o.text.slice(0, 200)}`);
+  };
+
 const data = (name: string, extra: Record<string, unknown> = {}) =>
   tool(`artifact_data_${name}`, (id) => ({ id, collection: "c", ...extra }));
 
@@ -594,6 +624,9 @@ const DESIGN_UNDO = { requestId: DESIGN_REQUEST, version: 1 };
 const notDesignTool = (o: ToolOut) =>
   o.isError && /This artifact has no Design properties/.test(o.text);
 const SOME_ID = "AAAAAAAAAAAAAAAA";
+/** A folder name no sibling holds (names are unique among siblings). */
+const uniqFolderName = () =>
+  `probe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 /** A minimal body that passes the server's WebP check (RIFF....WEBP). */
 const WEBP = "RIFF\u0004\u0000\u0000\u0000WEBP";
 
@@ -1464,6 +1497,28 @@ export const SURFACES: readonly Surface[] = [
     "list",
     toolList("search_artifacts", (id) => ({ q: id })),
   ),
+  // #1499: folders. Reads of a folder nobody holds are not_found for every
+  // caller past the gate (reach); the writes make a folder in the caller's
+  // own My Artifacts first and act on it, so the documented owner rights
+  // decide (share-row.md, "Who can do what with folders").
+  mcp(
+    "get_folder",
+    "reach",
+    tool(
+      "get_folder",
+      () => ({ id: SOME_ID }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "create_folder",
+    "folder.write",
+    tool("create_folder", () => ({ name: uniqFolderName() })),
+    "data",
+  ),
+  mcp("rename_folder", "folder.write", folderTool("rename_folder"), "data"),
+  mcp("trash_folder", "folder.write", folderTool("trash_folder"), "data"),
+  mcp("restore_folder", "folder.write", folderTool("restore_folder"), "data"),
   mcp(
     "list_versions",
     "versions",
@@ -1889,6 +1944,14 @@ export type OrgReal = {
   successorId: string;
   /** #3313: a public html artifact a site may be pointed at. */
   publicArtifactId: string;
+  /** #1499: a live folder in the caller's My Artifacts (a placeholder if they cannot make one). */
+  folderId: string;
+  /** #1499: a trashed folder in the caller's My Artifacts. */
+  trashedFolderId: string;
+  /** #1499: a live folder in the caller's My Artifacts with a share row for probe-share@example.com. */
+  sharedFolderId: string;
+  /** #1499: a live page in the caller's My Artifacts (a placeholder if they cannot publish one). */
+  ownArtifactId: string;
 };
 
 /**
@@ -2810,6 +2873,86 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // #1499: folders. Refusal sends an invalid body (400 after the gate); the
+  // real legs act on the caller's own My Artifacts folder (the matrix's
+  // folderId and trashedFolderId), so the documented owner rights decide:
+  // make, rename, trash and restore are the owner's (share-row.md, "Who can
+  // do what with folders"). A caller who can make none holds a placeholder
+  // id and is refused with the same 404.
+  "POST /api/v1/folders": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { name: uniqFolderName() } }),
+      allow: ok(201),
+    },
+  },
+  "PATCH /api/v1/folders/:id": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}`,
+        body: { name: uniqFolderName() },
+      }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/trash": {
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({ path: `/api/v1/folders/${r.folderId}/trash` }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/restore": {
+    real: {
+      needs: ["trashedFolderId"],
+      req: (r) => ({ path: `/api/v1/folders/${r.trashedFolderId}/restore` }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/move": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/move`,
+        body: { parentId: null },
+      }),
+      allow: ok(200),
+    },
+  },
+  "PUT /api/v1/folders/:id/shares": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/shares`,
+        body: { email: "preview-check@example.com", role: "viewer" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/folders/:id/shares/:email": {
+    real: {
+      needs: ["sharedFolderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.sharedFolderId}/shares/probe-share%40example.com`,
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/artifacts/:id/folder": {
+    refuse: invalid(),
+    real: {
+      needs: ["ownArtifactId"],
+      req: (r) => ({
+        path: `/api/v1/artifacts/${r.ownArtifactId}/folder`,
+        body: { folderId: null },
+      }),
+      allow: ok(200),
+    },
+  },
   // #2552: the owner names the version machines run. Refusal mode sends an
   // invalid body (400 after the owner check); real mode clears it (204).
   // #3313: a site write. Refusal sends an invalid body (400 after the org
@@ -2907,6 +3050,33 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "DELETE /api/v1/bus/roles/:id": {
     real: {
       req: () => ({ path: "/api/v1/bus/roles/probe-role" }),
+      allow: ok(204),
+    },
+  },
+  // #3933: the roles the migration cleared from session names. Acknowledge
+  // validates its body; dismiss is idempotent (an unknown id answers 204 too).
+  "POST /api/v1/bus/roles/cleared/acknowledge": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { acknowledged: false } }),
+      allow: ok(204),
+    },
+  },
+  // #3933: an allowed caller gets 400 for a bad id before any restore lookup
+  // (a capped caller's 404 is the cap's, so a 404 could not tell them apart).
+  "POST /api/v1/bus/roles/cleared/:id": {
+    refuse: {
+      req: async () => ({ path: "/api/v1/bus/roles/cleared/probe.invalid" }),
+      allow: code("bad_request"),
+    },
+    real: {
+      req: () => ({ path: "/api/v1/bus/roles/cleared/probe.invalid" }),
+      allow: code("bad_request"),
+    },
+  },
+  "DELETE /api/v1/bus/roles/cleared/:id": {
+    real: {
+      req: () => ({ path: "/api/v1/bus/roles/cleared/probe-role" }),
       allow: ok(204),
     },
   },
@@ -3066,6 +3236,22 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/onboarding", org("onboarding.own")],
   ["GET /api/v1/me/teammates", org("teammates.read"), [200]],
   ["POST /api/v1/me/onboarding/listens-asked", org("onboarding.own"), [200]],
+  // #1499: the gate admits any signed-in caller; the folder services decide
+  // with the folder level. A read of a folder nobody holds is 404 for every
+  // caller past the gate, so 404 is the allowed answer there (a caller with
+  // no session is refused 401).
+  ["GET /api/v1/folders", U, [200]],
+  ["POST /api/v1/folders", U],
+  ["GET /api/v1/folders/:id", U, [404]],
+  ["PATCH /api/v1/folders/:id", U],
+  ["GET /api/v1/folders/:id/children", U, [404]],
+  ["POST /api/v1/folders/:id/trash", U],
+  ["POST /api/v1/folders/:id/restore", U],
+  ["POST /api/v1/folders/:id/move", U],
+  ["GET /api/v1/folders/:id/shares", U, [404]],
+  ["PUT /api/v1/folders/:id/shares", U],
+  ["DELETE /api/v1/folders/:id/shares/:email", U],
+  ["POST /api/v1/artifacts/:id/folder", U],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],
@@ -3236,6 +3422,12 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/bus/roles", org("mcp.connect")],
   ["DELETE /api/v1/bus/roles/:id", org("mcp.connect")],
   ["POST /api/v1/bus/roles/proposals/:id", org("mcp.connect")],
+  // #3933: the roles the migration cleared from session names; writes also
+  // need a cookie session (the handler's roleWriter gate).
+  ["GET /api/v1/bus/roles/cleared", org("mcp.connect"), [200]],
+  ["POST /api/v1/bus/roles/cleared/acknowledge", org("mcp.connect")],
+  ["POST /api/v1/bus/roles/cleared/:id", org("mcp.connect")],
+  ["DELETE /api/v1/bus/roles/cleared/:id", org("mcp.connect")],
   // #3313: custom-domain sites. Owner or admin; writes also need a cookie
   // session (the handler), so a PAT gets 404 while the org rule allows.
   ["GET /api/v1/sites", org("sites.manage"), [200]],

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { R } from "@oa/shared";
+import { jpeg as jpg, webp } from "./design-image-fixtures";
 import { expect, test } from "./fixtures";
 
 function signal() {
@@ -17,15 +16,10 @@ for (const scenario of [
   "older finishes first",
   "same-layer stale failure",
 ] as const) {
-  test(`latest image selection wins: ${scenario}`, async ({
+  test(`latest image selection wins: ${scenario}`, { tag: "@smoke" }, async ({
     page,
     member: _member,
   }) => {
-    const dir = process.env.OA_DESIGN_REVIEW_IMAGES;
-    test.skip(!dir, "Requires the Design image fixtures");
-    if (!dir) return;
-    const jpg = readFileSync(join(dir, "review-banner.jpg"));
-    const webp = readFileSync(join(dir, "review-lossless.webp"));
     const imagePath = `design/assets/${createHash("sha256").update(webp).digest("hex")}.webp`;
     await page.goto("/");
     await page.getByRole("button", { name: "New Design" }).click();

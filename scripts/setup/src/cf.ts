@@ -218,13 +218,14 @@ export function realDeps(): Deps {
   };
 }
 
-/** Parent env minus what children must never see: the Access and analytics tokens, wrangler log knobs. */
+/** Parent env minus what children must never see: the Access, analytics and Quonfig tokens, wrangler log knobs. */
 export const childEnv = (env: NodeJS.ProcessEnv) =>
   Object.fromEntries(
     Object.entries(env).filter(
       ([k]) =>
         k !== "OA_ACCESS_TOKEN" &&
         k !== "ANALYTICS_TOKEN" &&
+        k !== "QUONFIG_SDK_KEY" &&
         !k.startsWith("WRANGLER_LOG"),
     ),
   );

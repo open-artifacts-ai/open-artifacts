@@ -119,6 +119,10 @@ export async function copyPage(
   requestCallerOf(who);
   if (who.kind !== "user") throw notFound();
   const user = who.user;
+  if (input.folderId !== undefined) {
+    const { isFoldersEnabled } = await import("../services/folders.js");
+    if (!(await isFoldersEnabled(env, who, ctx))) throw notFound();
+  }
   refuseViewOnly(planOfMember(user));
   const access = await accessLevel(env, who, id);
   if (!access) throw notFound();
@@ -126,6 +130,12 @@ export async function copyPage(
   const origCtx = accessCtx(who, access);
   if (!can(access.level, "copy", origCtx)) {
     throw planRefusal(who, access.level, "copy", origCtx) ?? notFound();
+  }
+  if (orig.nativeDesign === 1) {
+    const { requireDesignEnabled } = await import(
+      "../services/design-enabled.js"
+    );
+    await requireDesignEnabled(env, who, ctx);
   }
   const copyProof = await authorizePage(env, who, id, "copy");
   const wantShares = input.copyShares === true;
@@ -159,7 +169,19 @@ export async function copyPage(
   // Resolve target space (default: caller's personal space).
   let spaceId = user.id;
   let targetPublicLinks = true;
-  if (input.spaceId !== undefined && input.spaceId !== user.id) {
+  let folderIn: string | null = null;
+  if (input.folderId !== undefined) {
+    const { folderTarget } = await import("../services/folders.js");
+    const folder = await folderTarget(env, user, input.folderId, input.spaceId);
+    folderIn = folder.id;
+    spaceId = folder.spaceId;
+    if (spaceId !== user.id) {
+      requireSpaces(env);
+      requireTeamPlan(planOfMember(user));
+      targetPublicLinks = (await publishTarget(env, who, spaceId, "create"))
+        .publicLinks;
+    }
+  } else if (input.spaceId !== undefined && input.spaceId !== user.id) {
     requireSpaces(env);
     requireTeamPlan(planOfMember(user));
     const target = await publishTarget(env, who, input.spaceId, "create");
@@ -346,10 +368,10 @@ export async function copyPage(
       env.DB.prepare(
         `insert into artifacts (id, owner_id, space_id, title, description, copied_from_id, format, visibility,
            current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, native_design,
-           has_thumbnail, thumbnail_version, created_at, updated_at)
-         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+           has_thumbnail, thumbnail_version, created_at, updated_at, folder_id)
+         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
            role.sql ? ` and ${role.sql} >= 2` : ""
-         }`,
+         }${folderIn ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'normal')" : ""}`,
       ).bind(
         newArtifactId,
         user.id,
@@ -371,8 +393,10 @@ export async function copyPage(
         copiedThumb ? 1 : null,
         now,
         now,
+        folderIn,
         ...(links ? [spaceId] : []),
         ...role.params,
+        ...(folderIn ? [folderIn, spaceId] : []),
       ),
     ];
 

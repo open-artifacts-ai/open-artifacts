@@ -27,7 +27,11 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
-import { seedPageSearch, syncPageTitle } from "../page-reads/index.js";
+import {
+  folderSubtreeSql,
+  seedPageSearch,
+  syncPageTitle,
+} from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -43,6 +47,7 @@ import {
   toSummary,
 } from "./artifacts.js";
 import { isPageChatEnabled } from "./chat.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 
 /**
  * The FTS5 table (migration 0000; kept out of schema.ts so drizzle-kit leaves
@@ -494,7 +499,13 @@ export function searchQuery(
   limit: number,
   spaceId?: string,
   agentVia?: string,
-  filters: Partial<SearchQuery> = {},
+  /**
+   * `folderSpaceId`: the space of `folderId`, set with it. The space check
+   * goes inside the subtree set, not the outer filter, so the set drives the
+   * query (a space equality outside makes the planner read every live page of
+   * the space instead).
+   */
+  filters: Partial<SearchQuery> & { folderSpaceId?: string } = {},
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -546,8 +557,13 @@ export function searchQuery(
           filters.scope ?? "all",
           false,
           spaceId,
+          undefined,
           filters.format,
         ),
+        // #1499: the whole subtree, by the closure table (one uncorrelated set).
+        filters.folderId === undefined
+          ? undefined
+          : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
         ...artifactFilterConditions(caller, { ...filters, agentVia }),
       ),
     )
@@ -577,7 +593,7 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: Partial<SearchQuery> & { maxBytes?: number },
+  opts?: Partial<SearchQuery> & { maxBytes?: number; folderSpaceId?: string },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -585,7 +601,21 @@ export async function search(
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
-  if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  if (opts?.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The search route and MCP tool gate earlier; this is the last line.
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (!(await isFoldersEnabled(env, caller)))
+      throw new ApiError("not_found", "Not found");
+    // #1499: the folder level decides (rule 9); 404 for a folder the caller
+    // cannot open. The folder fixes the space, and the search covers its subtree.
+    const access = await openFolder(env, caller, opts.folderId);
+    await checkFolderSpace(env, caller, access, spaceId);
+    // The folder's space is checked inside the subtree set (searchQuery), not
+    // as a space filter on every page of the space.
+    spaceId = undefined;
+    opts = { ...opts, scope: "all", folderSpaceId: access.folder.spaceId };
+  } else if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
   if (opts?.scope === "space" && !spaceId)
     throw bad("space scope requires spaceId", "spaceId");
   if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)

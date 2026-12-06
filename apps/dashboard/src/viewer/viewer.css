@@ -133,7 +133,7 @@
   animation: oa-live-in 200ms cubic-bezier(0.2, 0, 0, 1);
 }
 .oa-lchip-done {
-  padding-left: 10px;
+  padding: 0 10px;
 }
 .oa-ldot {
   flex: none;
@@ -378,6 +378,9 @@ a.oa-lpill-gone {
   .oa-lchip {
     gap: 4px;
     padding-left: 8px;
+  }
+  .oa-lchip-done {
+    padding: 0 8px;
   }
 }
 

@@ -124,6 +124,7 @@ export function listFilterSql(
   scope: ListQuery["scope"],
   includeDeleted = false,
   spaceId?: string,
+  folderId?: string,
   format?: ListQuery["format"],
 ): SQL {
   if (c.kind !== "user") return sql`0`;
@@ -192,5 +193,9 @@ export function listFilterSql(
               eq(artifacts.nativeDesign, 0),
             )
           : undefined;
-  return and(scoped, kind) as SQL;
+  const inFolder =
+    folderId === undefined
+      ? scoped
+      : and(eq(artifacts.folderId, folderId), scoped);
+  return and(inFolder, kind) as SQL;
 }

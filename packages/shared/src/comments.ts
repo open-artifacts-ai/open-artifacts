@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  anchorSchema,
+  anchorResponseSchema,
   noteAnchorSchema,
   pinAnchorSchema,
   textAnchorSchema,
@@ -107,7 +107,8 @@ export const ASK_ACTIONS = [
 export const AskActionSchema = z.enum(ASK_ACTIONS);
 export type AskAction = z.infer<typeof AskActionSchema>;
 
-const optionPicture = z.strictObject({ pictureId: IdSchema });
+const optionPicture = z.object({ pictureId: IdSchema });
+const optionPictureInput = z.strictObject({ pictureId: IdSchema });
 
 export const AskOptionSchema = z.object({
   id: key,
@@ -139,6 +140,7 @@ const askOptions = optionRules(AskOptionSchema);
 /** An option as a client sends it: the label is trimmed and must not be blank. */
 const AskInputOptionSchema = AskOptionSchema.extend({
   label: z.string().trim().min(1).max(ASK_LABEL_MAX),
+  picture: optionPictureInput.optional(),
 });
 const askRecommended = z
   .object({ optionId: key, why: z.string().max(ASK_WHY_MAX) })
@@ -197,7 +199,11 @@ export const CommentAskSchema = z
     /** #2381: set when the asker named someone other than its own user as decider: the asker, as an author. */
     chosenBy: CommentAuthorSchema.optional(),
     /** #3801: why the asker named this decider (plain text, one line). Present only with `chosenBy`, never after a handoff; absent on asks from before it. */
-    chosenReason: z.string().optional(),
+    chosenReason: z
+      .string()
+      .nullable()
+      .transform((v) => v ?? undefined)
+      .optional(),
     /** #2381: the viewer's part: they decide, weigh in, or neither (absent). */
     role: z.enum(["decide", "weigh"]).optional(),
     /** #2512: when the viewer's own agent began waiting on this open ask (ISO). Only on an open ask the viewer's own agent posted, while it is blocked; absent for everyone else. */
@@ -466,7 +472,7 @@ export type ThreadAgent = z.infer<typeof ThreadAgentSchema>;
 
 export const CommentThreadSchema = z.object({
   id: z.string(),
-  anchor: anchorSchema,
+  anchor: anchorResponseSchema,
   version: z.number().int().min(1),
   status: z.enum(["open", "resolved"]),
   resolvedBy: CommentAuthorSchema.nullable(),
@@ -733,6 +739,8 @@ export const ArtifactAgentSchema = z.object({
   name: z.string(),
   /** #3132: with a role as `name`, the session's own bus name, for the small print. */
   session: z.string().optional(),
+  /** #3933: for a role entry, true when the role has no holder (vacant) and false when held (even if away or omitted from a capped agent list). */
+  vacant: z.boolean().optional(),
   /** `state === "online"`; kept for readers that predate `state`. */
   online: z.boolean(),
   /** The session itself: online (live now) or away (listed on the bus, not live). Ended sessions are not listed. */

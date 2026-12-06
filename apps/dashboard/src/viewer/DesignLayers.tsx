@@ -238,8 +238,7 @@ export function DesignLayers({
               onClick={async () => {
                 setRemoving(true);
                 try {
-                  await remove?.();
-                  setConfirm(false);
+                  if (await remove?.()) setConfirm(false);
                 } finally {
                   setRemoving(false);
                 }

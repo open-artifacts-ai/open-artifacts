@@ -1,0 +1,21 @@
+import type { Caller } from "../auth/authz.js";
+import type { Env } from "../env.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
+import { ApiError } from "../http/errors.js";
+
+/** One rollout decision for every Design entry point; authorization stays separate. */
+export const isDesignEnabled = async (
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> =>
+  (await runtimeFlags(env, flagUserOf(caller), ctx))["design.enabled"];
+
+export async function requireDesignEnabled(
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<void> {
+  if (!(await isDesignEnabled(env, caller, ctx)))
+    throw new ApiError("not_found", "Design is not enabled on this instance.");
+}

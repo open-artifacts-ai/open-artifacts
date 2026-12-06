@@ -389,6 +389,15 @@ export async function publishNative(
     if (!current || current.kind !== "user")
       throw new ApiError("not_found", "Not found");
     user = current.user;
+    const { requireDesignEnabled } = await import(
+      "../services/design-enabled.js"
+    );
+    await requireDesignEnabled(env, request, ctx);
+  }
+  if (input.folderId !== undefined) {
+    const { isFoldersEnabled } = await import("../services/folders.js");
+    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+      throw new ApiError("not_found", "Not found");
   }
   if (input.format === "design" && !design)
     throw new ApiError(
@@ -454,7 +463,9 @@ export async function publishNative(
     id = input.id;
     // spaceId with an existing artifact's id is 400 use_move, in any mode.
     const exists =
-      mode === "create" && input.spaceId === undefined
+      mode === "create" &&
+      input.spaceId === undefined &&
+      input.folderId === undefined
         ? null
         : await db
             .prepare("select 1 from artifacts where id = ?")
@@ -462,7 +473,19 @@ export async function publishNative(
             .first();
     if (exists) {
       const who = callerOf(user);
-      const access = await authorize(env, who, id, action);
+      const access = await authorize(env, who, id, action).catch((error) => {
+        if (
+          mode === "create" &&
+          error instanceof ApiError &&
+          error.code === "not_found"
+        )
+          throw new ApiError(
+            "bad_request",
+            "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
+            { path: "id", reason: "not_reserved" },
+          );
+        throw error;
+      });
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
@@ -471,6 +494,12 @@ export async function publishNative(
           "use_move",
           "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
           { path: "spaceId", reason: "use_move" },
+        );
+      if (input.folderId !== undefined)
+        throw new ApiError(
+          "use_move",
+          "folderId is only for a new page. Leave folderId out to publish a new version.",
+          { path: "folderId", reason: "use_move" },
         );
       create = false;
       // #1100: a doc changes through edit_doc; other artifacts never become docs.
@@ -617,16 +646,23 @@ export async function publishNative(
         reason: "missing",
       },
     );
-  // A shared space (or the caller's own personal one, by id): 404 when not
-  // theirs to see, 403 space_forbidden when seen but not allowed.
-  if (create && input.spaceId !== undefined && input.spaceId !== user.id) {
-    // Another space needs the spaces feature (404 without it).
+  let inFolder: string | null = null;
+  if (create && input.folderId !== undefined && !opts.sealedFolderId) {
+    const { folderTarget } = await import("../services/folders.js");
+    const folder = await folderTarget(env, user, input.folderId, input.spaceId);
+    inFolder = folder.id;
+    spaceId = folder.spaceId;
+  } else if (
+    create &&
+    input.spaceId !== undefined &&
+    input.spaceId !== user.id
+  ) {
+    spaceId = input.spaceId;
+  }
+  if (create && spaceId !== user.id) {
     requireSpaces(env);
-    // Hosted billing: a shared space is a team feature.
     requireTeamPlan(planOfMember(user));
-    spaceId = (
-      await publishTarget(env, callerOf(user), input.spaceId, "create")
-    ).id;
+    spaceId = (await publishTarget(env, callerOf(user), spaceId, "create")).id;
     await refusePublicLinksOff(
       env,
       { spaceId, visibility: "" },
@@ -701,6 +737,7 @@ export async function publishNative(
   const storage = encodeFormat(plan.format);
   const stmts: D1PreparedStatement[] = [];
   if (create) {
+    const folderIn = opts.sealedFolderId ?? inFolder;
     // A public create into a shared space re-checks the space's public-links
     // toggle in the insert itself, so a racing toggle-off writes nothing.
     const reservationGuard =
@@ -724,7 +761,7 @@ export async function publishNative(
              current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, created_at, updated_at, folder_id)
            select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
-           }${opts.sealedFolderId ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${sealedKindRaw("f")})` : ""}${guard}${reservationGuard}`,
+           }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${guard}${reservationGuard}`,
         )
         .bind(
           id,
@@ -749,10 +786,10 @@ export async function publishNative(
           storage.nativeDesign,
           now,
           now,
-          opts.sealedFolderId ?? null,
+          folderIn,
           ...(links ? [spaceId] : []),
           ...role.params,
-          ...(opts.sealedFolderId ? [opts.sealedFolderId, spaceId] : []),
+          ...(folderIn ? [folderIn, spaceId] : []),
           ...guardArgs,
           ...(reservationGuard ? [id, user.id] : []),
         ),

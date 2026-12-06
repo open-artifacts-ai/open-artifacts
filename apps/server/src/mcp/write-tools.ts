@@ -10,6 +10,10 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "design_apply",
   "design_undo",
   "create_upload",
+  "create_folder",
+  "rename_folder",
+  "trash_folder",
+  "restore_folder",
   "restore_version",
   "edit_doc",
   "share_artifact",
@@ -34,6 +38,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_artifact",
   "design_inspect",
+  "get_folder",
   "list_artifacts",
   "search_artifacts",
   "list_versions",

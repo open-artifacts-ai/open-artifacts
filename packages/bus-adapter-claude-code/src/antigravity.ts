@@ -8,12 +8,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, posix } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
@@ -47,17 +48,57 @@ const AgentRefSchema = Hello.shape.agent_ref;
 /** A process's parent and executable name; null when it cannot be read. */
 export type Proc = (pid: number) => { ppid: number; name: string } | null;
 
-/** agy is one native binary named `agy` (`~/.local/bin/agy`). */
-export const isAgy = (name: string): boolean => basename(name) === "agy";
+/**
+ * Whether `name` is an Antigravity host process: the `agy` CLI binary, or
+ * the Antigravity Desktop app's `language_server` (which spawns its hooks,
+ * MCP servers and shell commands, and implements `agentapi`). A bare
+ * `language_server` without an Antigravity directory segment is refused so
+ * unrelated language servers never match.
+ */
+export function isAgy(name: string): boolean {
+  if (!name || /[\\/]$/.test(name)) return false;
+  const normalized = posix.normalize(name.replaceAll("\\", "/"));
+  const parts = normalized.split("/");
+  if (parts.includes("..")) return false;
+  const base = parts[parts.length - 1] ?? "";
+  if (base === "agy") return true;
+  if (
+    base !== "language_server" &&
+    !/^language_server_(?:macos|linux|darwin)_[a-z0-9_]+$/.test(base)
+  )
+    return false;
+  const dirs = parts.slice(0, -1);
+  return dirs.some((s) => /^antigravity(?:\.app|[ _-].*\.app)?$/i.test(s));
+}
+
+/** Reads Linux `/proc/<pid>` stat, comm and exe (stripping trailing ` (deleted)`). */
+export function readLinuxProc(
+  pid: number,
+  deps: {
+    readFile?: (path: string, encoding: "utf8") => string;
+    readlink?: (path: string) => string;
+  } = {},
+): { ppid: number; name: string } | null {
+  const readFile = deps.readFile ?? readFileSync;
+  const readlink = deps.readlink ?? readlinkSync;
+  try {
+    const stat = readFile(`/proc/${pid}/stat`, "utf8");
+    const ppid = Number(stat.slice(stat.lastIndexOf(")") + 1).split(/\s+/)[2]);
+    let name = readFile(`/proc/${pid}/comm`, "utf8").trim();
+    try {
+      const exe = readlink(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "");
+      if (isAgy(exe) || !isAgy(name)) name = exe;
+    } catch {}
+    return { ppid, name };
+  } catch {
+    return null;
+  }
+}
 
 /** `/proc` on Linux; `ps -o ppid=,comm=` elsewhere. */
 export const readProc: Proc = (pid) => {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const ppid = Number(stat.slice(stat.lastIndexOf(")") + 1).split(/\s+/)[2]);
-    const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-    return { ppid, name };
-  } catch {}
+  const linux = readLinuxProc(pid);
+  if (linux) return linux;
   try {
     const out = execFileSync(
       systemTool("ps"),

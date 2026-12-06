@@ -50,6 +50,14 @@ export {
   UPSTREAM_MS,
   within,
 } from "./forward.ts";
+export {
+  discoverFreeHandSession,
+  type FreeHandMcpSession,
+  type FreeHandServerDeps,
+  freehandHello,
+  freehandServer,
+  resolveFreehandHome,
+} from "./freehand.ts";
 export { frameOf, type InjectArgs, InjectError, inject } from "./inject.ts";
 export {
   ancestorChain,

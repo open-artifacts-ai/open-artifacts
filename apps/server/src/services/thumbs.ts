@@ -8,6 +8,7 @@ import {
   LIMITS,
   SNIFF_BYTES,
 } from "@oa/shared";
+import { authorize, type Caller } from "../auth/authz.js";
 import {
   CAPTURE_HEADER,
   type ContentViewer,
@@ -332,14 +333,78 @@ type BoardGeometry = {
   scrollHeight: number;
 };
 
+export const DESIGN_PREVIEW_LIMITS = {
+  maxDimension: 1024,
+  perUserPerDay: 5,
+  perInstancePerDay: 20,
+  totalMs: 5_000,
+  navigationMs: 3_000,
+} as const;
+const PREVIEW_STOP = "design_preview_stop";
+const PREVIEW_SLOT = "design_preview_slot";
+const PREVIEW_TOTAL = "design_preview_total";
+
+async function reserveDesignPreview(env: Env, userId: string, now: number) {
+  const day = utcDay(now);
+  const out = await env.DB.batch([
+    env.DB.prepare(
+      `insert into counters(key,n,day)
+       select ?1,1,?2 where
+         not exists(select 1 from counters where key=?3 and day=?2)
+         and coalesce((select case when day=?2 then n else 0 end from counters where key=?4),0)<?5
+         and coalesce((select n from counters where key=?6),0)<=?7
+       on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 else 1 end,day=excluded.day
+       where counters.day<>excluded.day or counters.n<?8`,
+    ).bind(
+      `design_preview:${userId}`,
+      day,
+      PREVIEW_STOP,
+      PREVIEW_TOTAL,
+      DESIGN_PREVIEW_LIMITS.perInstancePerDay,
+      PREVIEW_SLOT,
+      now - THUMB.launchGapMs,
+      DESIGN_PREVIEW_LIMITS.perUserPerDay,
+    ),
+    env.DB.prepare(
+      `insert into counters(key,n,day) select ?,1,? where changes()=1
+       on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 else 1 end,day=excluded.day`,
+    ).bind(PREVIEW_TOTAL, day),
+    env.DB.prepare(
+      `insert into counters(key,n,day) select ?,?,? where changes()=1
+       on conflict(key) do update set n=excluded.n,day=excluded.day`,
+    ).bind(PREVIEW_SLOT, now, day),
+  ]);
+  if (!out.every((row) => row.meta.changes === 1))
+    throw new ApiError(
+      "rate_limited",
+      "The Design preview limit has been reached. Wait before trying again.",
+    );
+}
+
 export async function captureDesignBoard(
   env: Env,
   id: string,
   version: number,
   boardId: string,
   viewport: { width: number; height: number },
+  caller: Caller,
   viewer: ContentViewer | null,
 ) {
+  if (caller.kind !== "user") throw new ApiError("not_found", "Not found");
+  // A read-only Design snapshot never authorizes a Browser Run allocation.
+  await authorize(env, caller, id, "publish");
+  if (
+    !Number.isSafeInteger(viewport.width) ||
+    !Number.isSafeInteger(viewport.height) ||
+    viewport.width < 1 ||
+    viewport.height < 1 ||
+    viewport.width > DESIGN_PREVIEW_LIMITS.maxDimension ||
+    viewport.height > DESIGN_PREVIEW_LIMITS.maxDimension
+  )
+    throw new ApiError(
+      "too_large",
+      "Design previews are limited to 1024px per side.",
+    );
   const binding = env.BROWSER;
   if (!binding || !serverThumbnails(env))
     throw new ApiError(
@@ -347,18 +412,7 @@ export async function captureDesignBoard(
       "This instance does not offer server-rendered Design previews.",
     );
   const now = Date.now();
-  const slot = await reserveBrowser(env, now);
-  if (slot.status === "stopped")
-    throw new ApiError(
-      "rate_limited",
-      "The browser rendering budget is exhausted for today (UTC).",
-    );
-  if (slot.status === "deferred")
-    throw new ApiError(
-      "rate_limited",
-      `The preview browser is busy. Retry in ${slot.retryAfter} seconds.`,
-      { retryAfter: slot.retryAfter },
-    );
+  await reserveDesignPreview(env, caller.user.id, now);
   const { prefix } = await signContent(
     env,
     id,
@@ -372,8 +426,8 @@ export async function captureDesignBoard(
     const result = await shoot(
       binding,
       `${contentOrigin(env)}${prefix}${designBoardPath(boardId)}`,
-      THUMB.totalMs,
-      THUMB.navigationMs,
+      DESIGN_PREVIEW_LIMITS.totalMs,
+      DESIGN_PREVIEW_LIMITS.navigationMs,
       null,
       await signCapture(env, id, version, now, THUMB.urlTtlSec),
       viewport,
@@ -382,7 +436,11 @@ export async function captureDesignBoard(
       return { bytes: result.bytes, geometry: result.geometry };
   } catch (e) {
     if (isBudgetError(e)) {
-      await stopBrowserForToday(env, now);
+      await env.DB.prepare(
+        "insert into counters(key,n,day) values(?,1,?) on conflict(key) do update set n=1,day=excluded.day",
+      )
+        .bind(PREVIEW_STOP, utcDay(now))
+        .run();
       throw new ApiError(
         "rate_limited",
         "The browser rendering budget is exhausted for today (UTC).",

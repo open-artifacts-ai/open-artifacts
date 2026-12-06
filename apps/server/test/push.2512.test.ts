@@ -375,6 +375,27 @@ describe("the encrypted payload (RFC 8291) and the VAPID header (RFC 8292)", () 
     ).not.toBe(first);
   });
 
+  it("evicts the least-recently-used VAPID audience when the 64-entry cache fills", async () => {
+    const { E } = await world();
+    const isolated = { ...E, SESSION_SECRET: `lru-vapid-secret-${tag}` };
+    const ep = (i: number) => `https://push-${i}.example/device`;
+
+    const first0 = await vapidHeader(isolated, ep(0), T0);
+    const first1 = await vapidHeader(isolated, ep(1), T0);
+    for (let i = 2; i < 64; i++) {
+      await vapidHeader(isolated, ep(i), T0);
+    }
+
+    // Touch audience 0 so it becomes most-recently-used and audience 1 becomes LRU.
+    expect(await vapidHeader(isolated, ep(0), T0 + 1000)).toBe(first0);
+
+    // Insert a 65th audience: must evict audience 1, not audience 0.
+    await vapidHeader(isolated, ep(64), T0 + 2000);
+
+    expect(await vapidHeader(isolated, ep(0), T0 + 3000)).toBe(first0);
+    expect(await vapidHeader(isolated, ep(1), T0 + 3000)).not.toBe(first1);
+  });
+
   it.each(["https://web.push.apple.com", "https://fcm.googleapis.com"])(
     "the VAPID JWT is ES256 for %s, under a day, signed by the instance key",
     async (audience) => {

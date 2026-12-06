@@ -24,6 +24,13 @@ export const artboardField = (
 export const isArtboardField = (field: string): field is ArtboardField =>
   field.startsWith("artboard.");
 
+const numberField = (value: string | undefined, fallback: number): number => {
+  if (value === undefined) return fallback;
+  if (!value.trim() || !Number.isFinite(Number(value)))
+    throw new Error("Enter a number for the Artboard field.");
+  return Number(value);
+};
+
 export const partsOf = (field: ArtboardField) => {
   const [, id, property] = field.split(".");
   return { id, property: property as ArtboardProperty };
@@ -71,16 +78,16 @@ export function applyArtboardDraft(
           ...(patch.x !== undefined || patch.y !== undefined
             ? {
                 position: {
-                  x: Number(patch.x ?? rect.x),
-                  y: Number(patch.y ?? rect.y),
+                  x: numberField(patch.x, rect.x),
+                  y: numberField(patch.y, rect.y),
                 },
               }
             : {}),
           ...(patch.width !== undefined || patch.height !== undefined
             ? {
                 size: {
-                  width: Number(patch.width ?? rect.width),
-                  height: Number(patch.height ?? rect.height),
+                  width: numberField(patch.width, rect.width),
+                  height: numberField(patch.height, rect.height),
                 },
               }
             : {}),

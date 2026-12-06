@@ -1,0 +1,701 @@
+import { type Folder, PublishResultSchema, R } from "@oa/shared";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Skeleton,
+  useSidebar,
+} from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  ChevronRight,
+  FilePlus2,
+  Folder as FolderIcon,
+  FolderPlus,
+  MoreHorizontal,
+  Plus,
+  Upload,
+} from "lucide-react";
+import { useRef, useState } from "react";
+import { ApiClientError, api } from "../api/client";
+import { useFolder, useFolderChildren, useTrashFolder } from "../api/folders";
+import { useFlag } from "../api/useFlag";
+import { useHosted } from "../auth/permissions";
+import { useMe } from "../auth/useMe";
+import { LoadError } from "../layout/LoadError";
+import { Modal } from "../layout/Modal";
+import { toast } from "../layout/toast";
+import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { AppLink } from "../library/AppLink";
+import { LibraryItems } from "../library/LibraryItems";
+import { BAR, Empty, H1, PAGE } from "../library/ui";
+import { ConfirmDialog } from "../settings/ConfirmDialog";
+import { sharedSpaceName } from "../spaces/label";
+import { DropZone } from "../upload/DropZone";
+import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
+import { FolderMoveDialog } from "./FolderMoveDialog";
+import { FolderNameDialog } from "./FolderNameDialog";
+import { FolderShareDialog } from "./FolderShareDialog";
+
+type ActiveDialog =
+  | { kind: "new" }
+  | { kind: "rename"; folder: Pick<Folder, "id" | "name"> }
+  | {
+      kind: "move";
+      folder: Pick<Folder, "id" | "name" | "parentId" | "spaceId">;
+    }
+  | { kind: "share"; folder: Pick<Folder, "id" | "name"> }
+  | { kind: "trash"; folder: Pick<Folder, "id" | "name" | "parentId"> };
+
+export function FolderView({ folderId }: { folderId: string }) {
+  const me = useMe();
+  const { spaces, personalSpaceId, soloPaused } = useHosted();
+  const foldersEnabled = useFlag("folders.enabled");
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { isMobile } = useSidebar();
+  const filePickerRef = useRef<HTMLInputElement>(null);
+
+  const folderQ = useFolder(folderId);
+  const childrenQ = useFolderChildren(folderId, {
+    enabled: folderQ.isSuccess,
+  });
+  const trashFolder = useTrashFolder();
+
+  const [dialog, setDialog] = useState<ActiveDialog | null>(null);
+  const [mobileNewOpen, setMobileNewOpen] = useState(false);
+  const [creatingDoc, setCreatingDoc] = useState(false);
+
+  const folder = folderQ.data;
+  useDocumentTitle(folder?.name ?? "Folder");
+
+  const meId = me.status === "authed" ? me.me.user.id : undefined;
+  const docs = me.status === "authed" ? me.me.instance.docs : undefined;
+
+  const isDirectShare = Boolean(folder) && !folder?.spaceId;
+  const isPersonal =
+    Boolean(folder?.spaceId) &&
+    (folder?.spaceId === personalSpaceId || folder?.spaceId === meId);
+  const spaceObj = folder?.spaceId
+    ? spaces.find((s) => s.id === folder.spaceId)
+    : undefined;
+  const spaceLabel = isDirectShare
+    ? "Shared with me"
+    : isPersonal
+      ? "My Artifacts"
+      : spaceObj
+        ? sharedSpaceName(spaceObj.name)
+        : "Space";
+  const spaceRootHref = isDirectShare
+    ? "/shared"
+    : folder?.spaceId && !isPersonal
+      ? `/?space=${encodeURIComponent(folder.spaceId)}`
+      : "/";
+
+  // Strictly gate every folder action on server-computed `folder.can.*` (fail closed when absent).
+  const can = folder?.can;
+  const canRename = foldersEnabled && Boolean(can?.rename);
+  const canMove = foldersEnabled && Boolean(can?.move);
+  const canShare = foldersEnabled && Boolean(can?.share);
+  const canTrash = foldersEnabled && Boolean(can?.trash);
+  const canCreateFolder = foldersEnabled && Boolean(can?.createFolder);
+  const canCreatePage =
+    foldersEnabled && !soloPaused && Boolean(can?.createPage);
+  const hasFolderMenu = canRename || canMove || canShare || canTrash;
+  const hasNewMenu = canCreateFolder || canCreatePage;
+
+  const createNewPage = async () => {
+    if (!folder || creatingDoc) return;
+    setMobileNewOpen(false);
+    if (docs !== "on") {
+      filePickerRef.current?.click();
+      return;
+    }
+    setCreatingDoc(true);
+    try {
+      const made = await api.send(
+        "POST",
+        R.artifacts,
+        {
+          format: "doc",
+          title: "Untitled",
+          content: "",
+          folderId: folder.id,
+          ...(folder.spaceId && !isPersonal ? { spaceId: folder.spaceId } : {}),
+        },
+        PublishResultSchema,
+      );
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      void qc.invalidateQueries({ queryKey: ["folders"] });
+      markFresh(made.id);
+      await navigate({ to: `/a/${made.id}` as string });
+      toast({
+        title: "Type a title, then press Enter to start writing.",
+        tone: "neutral",
+        id: NEW_DOC_TOAST,
+      });
+    } catch (e) {
+      toast({
+        title: "Couldn't create the page.",
+        description: e instanceof Error ? e.message : undefined,
+        tone: "danger",
+      });
+    } finally {
+      setCreatingDoc(false);
+    }
+  };
+
+  const triggerUpload = () => {
+    setMobileNewOpen(false);
+    filePickerRef.current?.click();
+  };
+
+  const confirmTrash = async (
+    target: Pick<Folder, "id" | "name" | "parentId">,
+  ) => {
+    try {
+      await trashFolder.mutateAsync(target.id);
+      toast({ title: `Moved "${target.name}" to Trash.`, tone: "success" });
+      setDialog(null);
+      if (target.id === folderId) {
+        if (target.parentId) {
+          void navigate({ to: `/f/${target.parentId}` as string });
+        } else {
+          void navigate({ to: spaceRootHref as string });
+        }
+      }
+    } catch (err) {
+      toast({
+        title:
+          err instanceof ApiClientError
+            ? err.message
+            : `Couldn't move "${target.name}" to Trash.`,
+        tone: "danger",
+      });
+    }
+  };
+
+  if (folderQ.isPending) {
+    return (
+      <section className={PAGE} aria-busy="true" aria-label="Loading folder">
+        <Skeleton className="h-5 w-48" />
+        <Skeleton className="h-9 w-64" />
+        <div className="grid gap-2">
+          <Skeleton className="h-12" />
+          <Skeleton className="h-12" />
+        </div>
+      </section>
+    );
+  }
+
+  if (folderQ.isError || !folder) {
+    const notFound =
+      folderQ.error instanceof ApiClientError && folderQ.error.status === 404;
+    return (
+      <section className={PAGE}>
+        {notFound ? (
+          <Empty
+            icon={<FolderIcon className="size-6" aria-hidden="true" />}
+            title="Folder not found"
+            description="This folder may have been moved to Trash, or you may not have access to it."
+            action={
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void navigate({ to: "/" as string })}
+              >
+                Back to Library
+              </Button>
+            }
+          />
+        ) : (
+          <LoadError
+            title="Couldn't load this folder."
+            error={folderQ.error}
+            onRetry={() => void folderQ.refetch()}
+          />
+        )}
+      </section>
+    );
+  }
+
+  const subfolders = (() => {
+    const seen = new Set<string>();
+    const out: Folder[] = [];
+    for (const p of childrenQ.data?.pages ?? []) {
+      for (const f of p.folders) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        out.push(f);
+      }
+    }
+    return out;
+  })();
+  const pages = (() => {
+    const seen = new Set<string>();
+    const out = [];
+    for (const p of childrenQ.data?.pages ?? []) {
+      for (const a of p.items) {
+        if (seen.has(a.id)) continue;
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    return out;
+  })();
+  const isEmpty =
+    childrenQ.isSuccess && subfolders.length === 0 && pages.length === 0;
+
+  return (
+    <section className={PAGE} data-folder-view={folder.id}>
+      {/* Breadcrumb trail */}
+      <nav
+        aria-label="Breadcrumb"
+        className="flex flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)] text-muted-foreground"
+      >
+        <AppLink
+          href={spaceRootHref}
+          className="rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+        >
+          {spaceLabel}
+        </AppLink>
+        {folder.breadcrumb.map((crumb, idx) => {
+          const isLast = idx === folder.breadcrumb.length - 1;
+          return (
+            <span
+              key={crumb.id}
+              className="inline-flex min-w-0 items-center gap-1"
+            >
+              <ChevronRight className="size-3.5 flex-none" aria-hidden="true" />
+              {isLast ? (
+                <span
+                  aria-current="page"
+                  className="truncate font-medium text-foreground"
+                >
+                  {crumb.name}
+                </span>
+              ) : (
+                <AppLink
+                  href={`/f/${encodeURIComponent(crumb.id)}`}
+                  className="truncate rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+                >
+                  {crumb.name}
+                </AppLink>
+              )}
+            </span>
+          );
+        })}
+      </nav>
+
+      {/* Header bar: Folder name + overflow menu (Gap 1 as-drawn) + New menu (Gap 1 menu) */}
+      <div className={BAR}>
+        <div className="flex min-w-0 items-center gap-2">
+          <FolderIcon
+            className="size-5 flex-none text-muted-foreground"
+            aria-hidden="true"
+          />
+          <h1 className={`${H1} truncate`}>{folder.name}</h1>
+          {hasFolderMenu && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 flex-none"
+                  aria-label="Folder menu"
+                >
+                  <MoreHorizontal className="size-4" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {canRename && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "rename", folder })}
+                  >
+                    Rename
+                  </DropdownMenuItem>
+                )}
+                {canMove && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "move", folder })}
+                  >
+                    Move…
+                  </DropdownMenuItem>
+                )}
+                {canShare && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "share", folder })}
+                  >
+                    Share…
+                  </DropdownMenuItem>
+                )}
+                {canTrash && (
+                  <>
+                    {(canRename || canMove || canShare) && (
+                      <DropdownMenuSeparator />
+                    )}
+                    <DropdownMenuItem
+                      onSelect={() => setDialog({ kind: "trash", folder })}
+                    >
+                      Move to trash
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
+        <span className="flex-1" />
+        {hasNewMenu &&
+          (isMobile ? (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setMobileNewOpen(true)}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              New
+            </Button>
+          ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" size="sm" disabled={creatingDoc}>
+                  <Plus className="size-4" aria-hidden="true" />
+                  New
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {canCreateFolder && (
+                  <DropdownMenuItem onSelect={() => setDialog({ kind: "new" })}>
+                    <FolderPlus className="mr-2 size-4" aria-hidden="true" />
+                    New folder
+                  </DropdownMenuItem>
+                )}
+                {canCreatePage && (
+                  <>
+                    <DropdownMenuItem onSelect={() => void createNewPage()}>
+                      <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
+                      New page
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={triggerUpload}>
+                      <Upload className="mr-2 size-4" aria-hidden="true" />
+                      Upload a file
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ))}
+      </div>
+
+      {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
+      {canCreatePage && (
+        <DropZone
+          allowed={canCreatePage}
+          spaceId={folder.spaceId}
+          folderId={folder.id}
+          folderName={folder.name}
+          filePickerRef={filePickerRef}
+        />
+      )}
+
+      {/* Children loading / error / empty / lists */}
+      {childrenQ.isError && (
+        <LoadError
+          title="Couldn't load folder contents."
+          error={childrenQ.error}
+          onRetry={() =>
+            void (childrenQ.isFetchNextPageError
+              ? childrenQ.fetchNextPage()
+              : childrenQ.refetch())
+          }
+        />
+      )}
+
+      {childrenQ.isPending && (
+        <div
+          className="grid gap-2"
+          role="status"
+          aria-busy="true"
+          aria-label="Loading folder contents"
+        >
+          <Skeleton className="h-11" />
+          <Skeleton className="h-11" />
+          <Skeleton className="h-11" />
+        </div>
+      )}
+
+      {isEmpty && (
+        <Empty
+          icon={<FolderIcon className="size-6" aria-hidden="true" />}
+          title="This folder is empty"
+          description={
+            hasNewMenu
+              ? "Create a subfolder, start a new page, or upload a file here."
+              : "Pages and subfolders added here will appear in this folder."
+          }
+          action={
+            hasNewMenu ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                {canCreateFolder && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDialog({ kind: "new" })}
+                  >
+                    <FolderPlus className="size-4" aria-hidden="true" />
+                    New folder
+                  </Button>
+                )}
+                {canCreatePage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={triggerUpload}
+                  >
+                    <Upload className="size-4" aria-hidden="true" />
+                    Upload a file
+                  </Button>
+                )}
+              </div>
+            ) : undefined
+          }
+        />
+      )}
+
+      {subfolders.length > 0 && (
+        <div className="grid gap-[var(--oa-space-2)]">
+          <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
+            Folders
+          </h2>
+          <ul
+            aria-label="Subfolders"
+            className="m-0 list-none divide-y divide-[var(--oa-divider)] overflow-hidden rounded-md bg-card p-0 text-card-foreground shadow-[var(--oa-shadow-1)]"
+          >
+            {subfolders.map((sub) => (
+              <li
+                key={sub.id}
+                data-folder-row={sub.id}
+                className="flex items-center gap-[var(--oa-space-3)] px-[var(--oa-space-3)] py-[10px] hover:bg-[var(--oa-surface-2)]"
+              >
+                <AppLink
+                  href={`/f/${encodeURIComponent(sub.id)}`}
+                  className="flex min-w-0 flex-1 items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-foreground no-underline"
+                >
+                  <FolderIcon
+                    className="size-4 flex-none text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{sub.name}</span>
+                </AppLink>
+                {sub.kind === "normal" && hasFolderMenu && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 flex-none"
+                        aria-label={`Actions for ${sub.name}`}
+                      >
+                        <MoreHorizontal className="size-4" aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {canRename && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "rename", folder: sub })
+                          }
+                        >
+                          Rename
+                        </DropdownMenuItem>
+                      )}
+                      {canMove && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "move", folder: sub })
+                          }
+                        >
+                          Move…
+                        </DropdownMenuItem>
+                      )}
+                      {canShare && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "share", folder: sub })
+                          }
+                        >
+                          Share…
+                        </DropdownMenuItem>
+                      )}
+                      {canTrash && (
+                        <>
+                          {(canRename || canMove || canShare) && (
+                            <DropdownMenuSeparator />
+                          )}
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              setDialog({ kind: "trash", folder: sub })
+                            }
+                          >
+                            Move to trash
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {pages.length > 0 && (
+        <div className="flex flex-col gap-[var(--oa-space-2)]">
+          {subfolders.length > 0 && (
+            <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
+              Pages
+            </h2>
+          )}
+          <LibraryItems
+            items={pages}
+            view="list"
+            meId={meId}
+            showSpace={false}
+            currentFolderId={folder.id}
+            folderSealed={folder.kind === "sealed"}
+          />
+        </div>
+      )}
+
+      {childrenQ.hasNextPage && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="justify-self-start"
+          disabled={childrenQ.isFetchingNextPage}
+          onClick={() => void childrenQ.fetchNextPage()}
+        >
+          {childrenQ.isFetchingNextPage ? "Loading…" : "Load more"}
+        </Button>
+      )}
+
+      {/* Mobile bottom sheet for the New menu (Gap 1) */}
+      {foldersEnabled && mobileNewOpen && hasNewMenu && (
+        <Modal
+          onClose={() => setMobileNewOpen(false)}
+          title="New"
+          sheetOnPhone
+          footer={
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setMobileNewOpen(false)}
+            >
+              Cancel
+            </Button>
+          }
+        >
+          <div className="grid gap-1">
+            {canCreateFolder && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="justify-start gap-2"
+                onClick={() => {
+                  setMobileNewOpen(false);
+                  setDialog({ kind: "new" });
+                }}
+              >
+                <FolderPlus className="size-4" aria-hidden="true" />
+                New folder
+              </Button>
+            )}
+            {canCreatePage && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="justify-start gap-2"
+                  disabled={creatingDoc}
+                  onClick={() => void createNewPage()}
+                >
+                  <FilePlus2 className="size-4" aria-hidden="true" />
+                  New page
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="justify-start gap-2"
+                  onClick={triggerUpload}
+                >
+                  <Upload className="size-4" aria-hidden="true" />
+                  Upload a file
+                </Button>
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* Dialogs */}
+      {foldersEnabled && dialog?.kind === "new" && (
+        <FolderNameDialog
+          mode="create"
+          parentId={folder.id}
+          spaceId={folder.spaceId}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {foldersEnabled && dialog?.kind === "rename" && (
+        <FolderNameDialog
+          mode="rename"
+          folder={dialog.folder}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {foldersEnabled && dialog?.kind === "move" && (
+        <FolderMoveDialog
+          target={{
+            kind: "folder",
+            id: dialog.folder.id,
+            name: dialog.folder.name,
+            spaceId: dialog.folder.spaceId ?? folder.spaceId,
+            spaceLabel,
+            currentParentId: dialog.folder.parentId,
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {foldersEnabled && dialog?.kind === "share" && (
+        <FolderShareDialog
+          folder={dialog.folder}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {foldersEnabled && dialog?.kind === "trash" && (
+        <ConfirmDialog
+          open
+          onClose={() => setDialog(null)}
+          title={`Move "${dialog.folder.name}" to Trash?`}
+          body="This folder and everything inside it will be moved to Trash. You can restore them together for 30 days."
+          confirm="Move to trash"
+          pending="Moving…"
+          danger
+          busy={trashFolder.isPending}
+          onConfirm={() => void confirmTrash(dialog.folder)}
+        />
+      )}
+    </section>
+  );
+}

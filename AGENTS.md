@@ -89,3 +89,17 @@ A builder's PR for UI names the design of record for what it changes and lists e
   open-artifacts-ai/open-artifacts-cloud --body-file <file>`. Run it as one
   plain command, with no `cd`, so the allow rule matches it (#3283, Leo's pick
   of 2026-11-26).
+- **Gate major features behind a Quonfig feature flag.** Ship new user-facing
+  features, major UI redesigns, and new API/MCP surfaces behind a Quonfig
+  feature flag (default `false` in production) using `runtimeFlags()` on the
+  server and `useFlag()` in the dashboard (#3947, #3948). Fail closed when off
+  (404 on routes, clean disabled error on MCP tools, existing UI path), and
+  ship tests covering both flag-off and flag-on behavior. Staging/dev flag
+  toggles are autonomous; production flag flips require Leo's explicit pick on
+  an ask card (Leo's directive of 2026-12-05).
+- **Clean up git worktrees when done.** Every agent that creates a git worktree
+  (feature, review, proof, or overlay) must remove it as soon as the work is
+  finished: right after the PR merges or closes, or the review/proof/overlay is
+  no longer needed (`git worktree remove <path>`, `git branch -D <branch>` for
+  merged/closed branches, and `git worktree prune`). Put this in every worker
+  brief and check `git worktree list` before wrapping up.

@@ -1,4 +1,9 @@
-import type { BusLink, BusRole, BusRoleProposal } from "../bus-notices.js";
+import type {
+  BusClearedRole,
+  BusLink,
+  BusRole,
+  BusRoleProposal,
+} from "../bus-notices.js";
 import { DEFAULT_RUNTIME_FLAGS } from "../flags.js";
 import type {
   ArtifactSummary,
@@ -178,6 +183,8 @@ export const fixtures: {
   busLinks: BusLink[];
   /** #1293: one pending role proposal (served with `bus: true`). */
   busRoleProposals: BusRoleProposal[];
+  /** #3933: roles the migration cleared from session names (served with `bus: true`). */
+  busClearedRoles: BusClearedRole[];
 } = {
   me: {
     user: members[0] as Member,
@@ -472,6 +479,8 @@ export const fixtures: {
       agentId: "BaA1nPqRsTu4vWxY",
       holderName: "oa-manager",
       vacant: false,
+      lastHolderName: null,
+      freedAt: null,
       setAt: "2026-01-02T10:00:00.000Z",
     },
     {
@@ -481,6 +490,8 @@ export const fixtures: {
       agentId: null,
       holderName: null,
       vacant: true,
+      lastHolderName: "oa-review",
+      freedAt: "2025-12-30T10:00:00.000Z",
       setAt: "2026-01-01T10:00:00.000Z",
     },
   ],
@@ -503,12 +514,25 @@ export const fixtures: {
       agentName: "oa-design",
       priorAgentId: "BaA1nPqRsTu4vWxY",
       priorHolderName: "oa-manager",
+      freedRole: null,
       status: "pending",
       reason: null,
       createdAt: "2026-01-03T09:56:00.000Z",
       // #3132: the card stays open a day (BUS_ROLE_PROPOSAL_CARD_TTL_MS); the link, 15 minutes.
       expiresAt: "2026-01-04T09:56:00.000Z",
       decidedAt: null,
+    },
+  ],
+  busClearedRoles: [
+    {
+      id: "BcA1nPqRsTu4vWxY",
+      namespace: "github.com/open-artifacts-ai/open-artifacts",
+      name: "old-name",
+      holderId: "BaA1nPqRsTu4vWxY",
+      holderName: "oa-manager",
+      clearedAt: "2026-01-03T09:00:00.000Z",
+      restoredAt: null,
+      dismissedAt: null,
     },
   ],
 };

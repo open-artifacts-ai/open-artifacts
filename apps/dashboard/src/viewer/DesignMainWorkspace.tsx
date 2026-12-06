@@ -4,7 +4,7 @@ import {
   type DesignDefinitionNode,
   DesignDefinitionNodeSchema,
   type DesignLayout,
-  DesignSnapshotSchema,
+  DesignSnapshotResponseSchema,
   type DesignSource,
   designAppearanceField,
   designElementField,
@@ -302,7 +302,7 @@ export function DesignMainWorkspace({
     try {
       const latest = await api.get(
         designPath(artifactId),
-        DesignSnapshotSchema,
+        DesignSnapshotResponseSchema,
       );
       confirmedVersion.current = latest.version;
       const current =

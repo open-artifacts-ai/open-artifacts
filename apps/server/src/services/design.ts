@@ -34,11 +34,11 @@ import {
   type RequestCaller,
 } from "../page-reads/index.js";
 import type { AgentAttr } from "./agent-usage.js";
-
 import {
   compileDesignComponent,
   componentDependencies,
 } from "./design-components.js";
+import { requireDesignEnabled } from "./design-enabled.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 type Apply = z.infer<typeof DesignApplySchema>;
@@ -62,6 +62,7 @@ export async function createDesign(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ) {
+  await requireDesignEnabled(env, who, ctx);
   const { template, pages, styles } = input;
   const state = await nativeCreateState(env, who, agent, input);
   if (state.receipt) return state.receipt;
@@ -140,6 +141,7 @@ export async function inspectDesign(
   id: string,
   version?: number,
 ) {
+  await requireDesignEnabled(env, who);
   return nativeSnapshot(
     env,
     await authorizePage(env, who, id, "version.file"),
@@ -479,6 +481,7 @@ export async function commitDesign(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ) {
+  await requireDesignEnabled(env, who, ctx);
   const applying = "baseVersion" in command;
   const op = "componentOp" in command ? command.componentOp : undefined;
   if ("changes" in command)

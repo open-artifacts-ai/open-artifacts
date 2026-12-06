@@ -17,10 +17,13 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
+import { useFlag } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
+import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
+import { FolderView } from "./folders/FolderView";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
@@ -150,6 +153,14 @@ function DiffRoute() {
   return <Diff key={`${id}:${a}:${b}`} id={id} from={a} to={b} />;
 }
 
+/** #1499: folder view, strictly gated behind Quonfig `folders.enabled` (fail closed when off). */
+function FolderRoute() {
+  const on = useFlag("folders.enabled");
+  const { folderId } = useParams({ strict: false }) as { folderId: string };
+  if (!on) return <NotFound />;
+  return <FolderView key={folderId} folderId={folderId} />;
+}
+
 const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
 const inbox = createRoute({
   getParentRoute: () => root,
@@ -215,12 +226,20 @@ function BusRoute({ children }: { children: React.ReactNode }) {
 
 /**
  * #3533 slice 1: the Agents page's Namespaces and Roles and access tabs moved
- * to Settings › Agents. Their old links keep the destination they had: they
- * land on that section, keep `?ns=` (a namespace's page), and a role's
- * `?proposal=` (the link a handover push sends). Anyone the bus pages are
- * closed to still gets Not found, and no bus call.
+ * to Settings › Agents. #3933 PR 2 moves them back into the consolidated
+ * Agents view when `agents.consolidated_view` is on: `/agents/roles` and
+ * `/agents/projects` become real sub-tabs, and the old `/agents/namespaces`
+ * link lands on Projects. With the flag off (the default), every one of them
+ * keeps its old destination in Settings › Agents, keeping `?ns=` and
+ * `?proposal=` exactly as they were. Anyone the bus pages are closed to still
+ * gets Not found, and no bus call.
  */
-const movedTab = (path: string, hash: "projects" | "roles") =>
+const agentsSubTab = (
+  path: string,
+  tab: AgentsTab,
+  /** The Settings › Agents section the old link landed on (flag off). */
+  hash: "projects" | "roles",
+) =>
   createRoute({
     getParentRoute: () => root,
     path,
@@ -228,32 +247,41 @@ const movedTab = (path: string, hash: "projects" | "roles") =>
       ...(str(s.ns) && { ns: str(s.ns) }),
       ...(str(s.proposal) && { proposal: str(s.proposal) }),
     }),
-    component: function MovedTabRoute() {
+    component: function AgentsSubTabRoute() {
       const ok = useCanUseBus();
+      const on = useFlag("agents.consolidated_view");
       const q = useSearch({ strict: false }) as {
         ns?: string;
         proposal?: string;
       };
       if (ok === null) return null;
       if (!ok) return <NotFound />;
+      if (!on)
+        return (
+          <Navigate
+            to="/settings/agents"
+            search={{
+              ...(q.ns && { ns: q.ns }),
+              ...(q.proposal && { proposal: q.proposal }),
+            }}
+            hash={hash}
+            replace
+          />
+        );
       return (
-        <Navigate
-          to="/settings/agents"
-          search={{
-            ...(q.ns && { ns: q.ns }),
-            ...(q.proposal && { proposal: q.proposal }),
-          }}
-          hash={hash}
-          replace
+        <AgentsTabs
+          tab={tab}
+          ns={q.ns}
+          proposal={tab === "roles" ? q.proposal : undefined}
         />
       );
     },
   });
 
 /**
- * #3533 slice 2: the Agents page, one list with its details panel. `?in=`
- * still scopes the list to a project: Settings › Agents › Projects links here
- * with "See its agents".
+ * #3533 slice 2: the Agents page, one list with its details panel. #3933 PR 2
+ * turns it into the consolidated view's Sessions tab when the flag is on.
+ * `?in=` still scopes the list to a project.
  */
 const agents = createRoute({
   getParentRoute: () => root,
@@ -262,21 +290,65 @@ const agents = createRoute({
     ...(str(s.in) && { in: str(s.in) }),
   }),
   component: function AgentsRoute() {
+    const on = useFlag("agents.consolidated_view");
     const q = useSearch({ strict: false }) as { in?: string };
     return (
       <BusRoute>
-        <AgentsPage scope={q.in} />
+        {on ? (
+          <AgentsTabs tab="sessions" scope={q.in} />
+        ) : (
+          <AgentsPage scope={q.in} />
+        )}
       </BusRoute>
     );
   },
 });
 
-/** Settings › Agents (#3533): empty for anyone the bus pages are closed to. */
+/** `/agents/sessions`: the consolidated view's default tab (flag on), else the existing page. */
+const sessions = createRoute({
+  getParentRoute: () => root,
+  path: "/agents/sessions",
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...(str(s.in) && { in: str(s.in) }),
+  }),
+  component: function AgentsSessionsRoute() {
+    const on = useFlag("agents.consolidated_view");
+    const q = useSearch({ strict: false }) as { in?: string };
+    return (
+      <BusRoute>
+        {on ? (
+          <AgentsTabs tab="sessions" scope={q.in} />
+        ) : (
+          <AgentsPage scope={q.in} />
+        )}
+      </BusRoute>
+    );
+  },
+});
+
+/**
+ * Settings › Agents (#3533): empty for anyone the bus pages are closed to.
+ * #3933 PR 2: with the consolidated view on, this page is gone and redirects
+ * to Agents › Roles, keeping `?ns=` and `?proposal=` (so a handover link
+ * still lands on its card).
+ */
 function AgentsSettingsRoute() {
-  const q = useSearch({ strict: false }) as { ns?: string };
+  const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
+  const on = useFlag("agents.consolidated_view");
   return (
     <BusRoute>
-      <AgentsSettings ns={q.ns} />
+      {on ? (
+        <Navigate
+          to="/agents/roles"
+          search={{
+            ...(q.ns && { ns: q.ns }),
+            ...(q.proposal && { proposal: q.proposal }),
+          }}
+          replace
+        />
+      ) : (
+        <AgentsSettings ns={q.ns} />
+      )}
     </BusRoute>
   );
 }
@@ -432,8 +504,10 @@ const routeTree = root.addChildren([
   archived,
   trash,
   agents,
-  movedTab("/agents/namespaces", "projects"),
-  movedTab("/agents/roles", "roles"),
+  sessions,
+  agentsSubTab("/agents/namespaces", "projects", "projects"),
+  agentsSubTab("/agents/roles", "roles", "roles"),
+  agentsSubTab("/agents/projects", "projects", "projects"),
   // #3293: Share notices are gone; old links land on Agents.
   createRoute({
     getParentRoute: () => root,
@@ -446,6 +520,7 @@ const routeTree = root.addChildren([
   route("/a/$id/v/$v", ViewerRoute),
   route("/a/$id/full", FullRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
+  route("/f/$folderId", FolderRoute),
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
