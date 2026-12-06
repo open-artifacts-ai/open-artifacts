@@ -12,6 +12,8 @@ import {
   advanceCutoffUserGrantRetirement,
   advanceOwnedUserGrantDemand,
   advanceUserGrantTerminal,
+  beginCutoffUserGrantRetirement,
+  collectTerminalUserGrantRetirement,
 } from "../src/mcp/oauth-receipts.js";
 import { resetOAuthStoreMarkers } from "../src/mcp/oauth-store.js";
 import {
@@ -98,6 +100,7 @@ it("commits the real status/audit/PAT cutoff, reports pending, then accepts a fr
   )
     .bind(id)
     .first();
+  if (!row) throw new Error("missing committed status row");
   expect(row).toMatchObject({ status: "suspended", epoch: 1 });
   expect(
     await e.DB.prepare("select revoked_at from tokens where id=?")
@@ -222,3 +225,94 @@ it("keeps already-erased retries pending while still completing their original l
   await waitOnExecutionContext(done);
   expect(await demandFor(id, "erase")).toBeNull();
 });
+
+for (const collected of [false, true])
+  it(`consumes an exact legacy positive checkpoint with root ${collected ? "already collected" : "still retained"} without inferring success from missing refs`, async () => {
+    const actor = await admin(),
+      id = await seedUser(`cutoff-legacy-${newId()}@example.test`, "member", {
+        status: "suspended",
+      });
+    await e.DB.prepare(
+      "update users set status_changed_at=1,session_epoch=1 where id=?",
+    )
+      .bind(id)
+      .run();
+    const old = await withMaintenanceBudget(maintenanceBudget(e.DB, 29), () =>
+      beginCutoffUserGrantRetirement(e, { userId: id, purpose: "status" }),
+    );
+    expect(old).toMatchObject({ admitted: true, value: { outcome: "closed" } });
+    if (!old.admitted || !old.value.owner)
+      throw new Error("missing legacy root");
+    for (let n = 0; n < 8; n++) {
+      const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
+        advanceCutoffUserGrantRetirement(e),
+      );
+      expect(out).toMatchObject({
+        admitted: true,
+        value: { operationFailed: false },
+      });
+      if (out.admitted && out.value.outcome === "writers-drained") break;
+    }
+    for (let n = 0; n < 12; n++) {
+      const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
+        advanceCutoffUserGrantEffects(e),
+      );
+      expect(out).toMatchObject({
+        admitted: true,
+        value: { operationFailed: false },
+      });
+      if (out.admitted && out.value.outcome === "cleanup-complete") break;
+    }
+    for (let n = 0; n < 16; n++) {
+      const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
+        advanceUserGrantTerminal(e),
+      );
+      expect(out).toMatchObject({
+        admitted: true,
+        value: { operationFailed: false },
+      });
+      if (out.admitted && out.value.outcome === "handoff-released") break;
+    }
+    const rootKey = `oauth:user-retirement:${old.value.owner}`;
+    if (collected) {
+      for (let n = 0; n < 12; n++) {
+        const out = await withMaintenanceBudget(
+          maintenanceBudget(e.DB, 30),
+          () => collectTerminalUserGrantRetirement(e),
+        );
+        expect(out).toMatchObject({
+          admitted: true,
+          value: { operationFailed: false },
+        });
+        if (
+          (await e.DB.prepare("select key from settings where key=?")
+            .bind(rootKey)
+            .first()) === null
+        )
+          break;
+      }
+      expect(
+        await e.DB.prepare("select key from settings where key=?")
+          .bind(rootKey)
+          .first(),
+      ).toBeNull();
+    }
+    const ctx = createExecutionContext();
+    await expect(
+      setUserStatus(e, id, "suspended", "admin_suspend", actor, ctx),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+    await waitOnExecutionContext(ctx);
+    const demand = await demandFor(id, "status");
+    if (!demand) throw new Error("missing legacy pending demand");
+    const done = await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+      advanceOwnedUserGrantDemand(e, { demandKey: demand.key }),
+    );
+    expect(done).toMatchObject({
+      admitted: true,
+      value: { demandComplete: true },
+    });
+    const retry = createExecutionContext();
+    await setUserStatus(e, id, "suspended", "admin_suspend", actor, retry);
+    await waitOnExecutionContext(retry);
+    expect(await demandFor(id, "status")).toBeNull();
+  });
