@@ -1535,4 +1535,150 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     expect(bWithdraw.isError, toolText(bWithdraw)).toBeFalsy();
     expect(await askIndexCount(doc.id, askDuringTenure.commentId)).toBe(0);
   });
+
+  it("repeated tenure (A -> C -> A -> vacate -> B): undated forward/mention for A does NOT fall back to earlier handover to C and reach B, while B still inherits A's asks", async () => {
+    const owner = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(
+      e,
+      owner.userId,
+      "repeated-tenure-3973",
+    );
+    const space = ns("repeatedtenure3973");
+    const doc = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Repeated Tenure Doc",
+        format: "html",
+        content: "<p>Doc</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const sA = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "RepBoxA",
+      "repA",
+      "Rep A",
+      space,
+      clients,
+    );
+    const sC = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "RepBoxC",
+      "repC",
+      "Rep C",
+      space,
+      clients,
+    );
+    const sB = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "RepBoxB",
+      "repB",
+      "Rep B",
+      space,
+      clients,
+    );
+
+    // 1. A holds R ("Ops") and posts an ask during A's first tenure.
+    await assignRole(owner.cookie, space, "Ops", sA.agentId);
+    await waitFor(sA.d, "renamed");
+    const askTenure1 = (await postAsk(sA.mcp, doc.id, "First tenure ask?"))
+      .structuredContent as { threadId: string; commentId: string };
+
+    // 2. A hands R to C.
+    await assignRole(owner.cookie, space, "Ops", sC.agentId);
+    await waitFor(sA.d, "renamed");
+    await waitFor(sC.d, "renamed");
+
+    // 3. C hands R back to A, and A posts an ask during A's second tenure.
+    await assignRole(owner.cookie, space, "Ops", sA.agentId);
+    await waitFor(sC.d, "renamed");
+    await waitFor(sA.d, "renamed");
+    const askTenure2 = (await postAsk(sA.mcp, doc.id, "Second tenure ask?"))
+      .structuredContent as { threadId: string; commentId: string };
+
+    // 4. A vacates R, then B takes R.
+    await assignRole(owner.cookie, space, "Ops", null);
+    await waitFor(sA.d, "renamed");
+    await assignRole(owner.cookie, space, "Ops", sB.agentId);
+    await waitFor(sB.d, "renamed");
+
+    const hub = await hubOf(owner.userId);
+    const aRow = (await hub.snapshot()).agents.find((a) => a.id === sA.agentId);
+    expect(aRow).toBeDefined();
+    if (!aRow) throw new Error("expected agent A in hub snapshot");
+
+    // Undated roleForward must see A's latest move (vacancy) and return null
+    // rather than falling back to A's earlier handover to C.
+    const fwdByIdentity = await runInDurableObject(hub, (_, st) =>
+      roleForward(st.storage.sql, "owner", space, "ops", sA.identityId, null),
+    );
+    expect(fwdByIdentity).toBeNull();
+
+    const fwdByName = await runInDurableObject(hub, (_, st) =>
+      roleForward(st.storage.sql, "owner", space, "ops", null, null),
+    );
+    expect(fwdByName).toBeNull();
+
+    // Real hub undated mention for A's identity at old role name must NOT reach B.
+    const docUrl = `https://app.test/a/${doc.id}`;
+    const mentionOldName = await hub.deliverNotice({
+      id: id("rep-mention-old"),
+      to: { namespace: space, name: "Ops" },
+      toIdentity: sA.identityId,
+      kind: "comment",
+      text: "personal mention for A after repeated tenure",
+      artifactId: doc.id,
+      version: 1,
+      url: docUrl,
+      coalesceKey: `${doc.id}:rep-old`,
+      from: NOTICE_SENDER,
+    });
+    expect(mentionOldName).toBe("dropped");
+
+    // Mention to A's current name still reaches A.
+    const mentionCurrentName = await hub.deliverNotice({
+      id: id("rep-mention-cur"),
+      to: { namespace: space, name: aRow.name },
+      toIdentity: sA.identityId,
+      kind: "comment",
+      text: "personal mention for A (current name, repeated tenure)",
+      artifactId: doc.id,
+      version: 1,
+      url: docUrl,
+      coalesceKey: `${doc.id}:rep-cur`,
+      from: NOTICE_SENDER,
+    });
+    expect(mentionCurrentName).toBe("delivered");
+    const deliveredToA = await waitFor(sA.d, "deliver");
+    expect(deliveredToA.to_ref).toBe("repA");
+    expect(deliveredToA.body).toContain(
+      "personal mention for A (current name, repeated tenure)",
+    );
+
+    // B still inherits and can withdraw asks posted during both of A's tenures.
+    const bWithdraw1 = await tool(sB.mcp, "withdraw_ask", {
+      id: doc.id,
+      threadId: askTenure1.threadId,
+      commentId: askTenure1.commentId,
+    });
+    expect(bWithdraw1.isError, toolText(bWithdraw1)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askTenure1.commentId)).toBe(0);
+
+    const bWithdraw2 = await tool(sB.mcp, "withdraw_ask", {
+      id: doc.id,
+      threadId: askTenure2.threadId,
+      commentId: askTenure2.commentId,
+    });
+    expect(bWithdraw2.isError, toolText(bWithdraw2)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askTenure2.commentId)).toBe(0);
+  });
 });

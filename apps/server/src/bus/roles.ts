@@ -1637,20 +1637,20 @@ export function roleForward(
 ): AgentRow | null {
   const scope =
     originAt === null
-      ? "m.to_agent_id <> '' and not exists (select 1 from roles h where h.org_id = m.org_id and h.agent_id = m.from_agent_id)"
+      ? "not exists (select 1 from roles h where h.org_id = m.org_id and h.agent_id = m.from_agent_id)"
       : "m.held_from <= ? and ? < m.at";
   const times = originAt === null ? [] : [originAt, originAt];
   const order =
     originAt === null
       ? "order by m.at desc, m.rowid desc"
       : "order by m.held_from desc, m.rowid desc";
-  const move = one<{ roleId: string; fromId: string }>(
+  const move = one<{ roleId: string; fromId: string; toId: string }>(
     sql,
     identity !== null
-      ? `select m.role_id as roleId, m.from_agent_id as fromId from role_moves m indexed by role_moves_identity
+      ? `select m.role_id as roleId, m.from_agent_id as fromId, m.to_agent_id as toId from role_moves m indexed by role_moves_identity
            where m.org_id = ? and m.from_identity = ? and ${scope}
            ${order} limit 1`
-      : `select m.role_id as roleId, m.from_agent_id as fromId from role_moves m indexed by role_moves_from
+      : `select m.role_id as roleId, m.from_agent_id as fromId, m.to_agent_id as toId from role_moves m indexed by role_moves_from
            where m.org_id = ? and m.from_ns = ? and m.from_lname = ? and ${scope}
              ${originAt === null ? "and m.retired_from_name = 0" : ""}
              and not exists (select 1 from agents a where a.org_id = m.org_id
@@ -1661,7 +1661,11 @@ export function roleForward(
       ? [orgId, identity, ...times]
       : [orgId, ns, lname, ...times]),
   );
-  if (move === null) return null;
+  // #3973: select the latest move first (including vacancy rows where
+  // to_agent_id = '') and stop undated forwarding if that latest tenure ended
+  // in vacancy, so an earlier handover on the same or another role is never
+  // revived as a fallback.
+  if (move === null || (originAt === null && move.toId === "")) return null;
   return one<AgentRow>(
     sql,
     `select ${AGENT_COLS} from agents where id =
