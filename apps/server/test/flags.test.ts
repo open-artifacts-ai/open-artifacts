@@ -116,6 +116,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "comments.page_chat": true,
       "comments.ask_cards_v2": true,
       "agents.consolidated_view": false,
+      "auth.readonly_tokens": false,
       "asks.phase2": false,
     });
   });
@@ -549,6 +550,7 @@ describe("GET /api/v1/me flags payload", () => {
       "comments.page_chat": true,
       "comments.ask_cards_v2": false,
       "agents.consolidated_view": false,
+      "auth.readonly_tokens": false,
       "asks.phase2": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

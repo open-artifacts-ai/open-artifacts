@@ -474,9 +474,9 @@ export const HELP = `Usage: pnpm oa:setup [options]
   --google-client-id <id>  --turnstile-site-key <key>  --email-code-domain on
   --code-emails-per-day <n>
                 Direct sign-in (docs/self-hosting/direct-sign-in.md): the Worker vars
-                AUTH_PROVIDERS (access, google, email), AUTH_DOMAINS, AUTH_DOMAIN_JOIN,
-                GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY, EMAIL_CODE_DOMAIN and
-                CODE_EMAILS_PER_DAY (1-10000). Without a flag a deploy keeps
+                AUTH_PROVIDERS (access, google, microsoft, github, apple, email),
+                AUTH_DOMAINS, AUTH_DOMAIN_JOIN, GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY,
+                EMAIL_CODE_DOMAIN and CODE_EMAILS_PER_DAY (1-10000). Without a flag a deploy keeps
                 the live Worker's value (an --upgrade in CI included); a flag replaces
                 it, and an empty value (--auth-domains "") clears it, so the server
                 default applies. --auth-providers access switches back to Access only.
