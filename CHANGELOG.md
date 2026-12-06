@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.362.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.0...v0.362.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **chat:** open at latest message and stick to bottom on send/reply ([#4032](https://github.com/open-artifacts-ai/open-artifacts/issues/4032)) ([17bc712](https://github.com/open-artifacts-ai/open-artifacts/commit/17bc712aba296ef5a8801ae3fd6112a90c968896))
+
 ## [0.362.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.361.0...v0.362.0) (2026-12-06)
 
 
