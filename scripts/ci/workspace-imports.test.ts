@@ -232,6 +232,12 @@ describe("test-affected.sh", () => {
     expect(pkg.scripts.test).toBe(
       "pnpm run test:prep && vitest run && pnpm -r --if-present test",
     );
+    const serverPkg = JSON.parse(
+      readFileSync(join(root, "apps/server/package.json"), "utf8"),
+    );
+    expect(serverPkg.scripts.test).toBe(
+      'pnpm run gen && pnpm --filter @oa/provisioning-contract build && vitest run --exclude "test/smoke/**" --passWithNoTests && vitest run -c vitest.node.config.ts && vitest run -c vitest.xt.config.ts',
+    );
   });
   it("a pull request with no base, or a scope error, runs the whole shard", () => {
     for (const [TEST_SHARD, cmds] of Object.entries(WHOLE)) {
