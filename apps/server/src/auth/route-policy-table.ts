@@ -120,6 +120,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
+  // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
+  "GET /api/v1/me/decisions": { user: "the caller" },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
   "POST /api/v1/me/inbox/read-all": { user: "the caller" },
   // #2762: put one of the caller's own Needs-you items off (browser sessions only, handler).

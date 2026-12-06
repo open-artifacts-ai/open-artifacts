@@ -375,6 +375,7 @@ describe("fix round 3", () => {
         "comments.page_chat": false,
         "comments.ask_cards_v2": false,
         "agents.consolidated_view": false,
+        "asks.phase2": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);

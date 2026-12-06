@@ -108,7 +108,11 @@ function entry(env: Env, hit: Hit, agent: AgentAttr | null) {
   };
 }
 
-function wordScope(caller: Caller, i: ListUserDecisionsInput) {
+type ListUserDecisionsOptions = ListUserDecisionsInput & {
+  kinds?: readonly Word["kind"][];
+};
+
+function wordScope(caller: Caller, i: ListUserDecisionsOptions) {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Sign in first.");
   const guest = isGuestRole(caller.user.role);
@@ -116,6 +120,14 @@ function wordScope(caller: Caller, i: ListUserDecisionsInput) {
     sql`w.user_id = ${caller.user.id}`,
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
+    ...(i.kinds?.length
+      ? [
+          sql`w.kind in (${sql.join(
+            i.kinds.map((k) => sql`${k}`),
+            sql`, `,
+          )})`,
+        ]
+      : []),
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {
@@ -152,7 +164,7 @@ const NEWEST = sql`w.at desc,w.artifact_id desc,w.comment_id desc,w.kind desc`;
 async function recentKeywordHits(
   env: Env,
   caller: Caller,
-  i: ListUserDecisionsInput,
+  i: ListUserDecisionsOptions,
 ) {
   const scope = wordScope(caller, i);
   const limit = i.limit ?? 25;
@@ -285,7 +297,7 @@ async function meaningHits(
 async function rankedHits(
   env: Env,
   caller: Caller,
-  i: ListUserDecisionsInput & { q: string },
+  i: ListUserDecisionsOptions & { q: string },
 ) {
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
@@ -337,7 +349,7 @@ export async function listUserDecisions(
   env: Env,
   caller: Caller,
   agent: AgentAttr | null,
-  input: ListUserDecisionsInput,
+  input: ListUserDecisionsOptions,
 ) {
   if (input.q) {
     const { hits, nextCursor, mode } = await rankedHits(env, caller, {
