@@ -127,6 +127,10 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "page-reads/folder-shares.ts:deleteFolderShare": "outbox",
   "page-reads/folder-move.ts:moveFolder": "outbox",
   "page-reads/folder-move.ts:moveArtifactFolder": "outbox",
+  // #1499 PR 5: folder merge and undo-merge write revoke_outbox before
+  // mutating share_rows, folders.parent_id/deleted_at, folder_paths or artifacts.folder_id.
+  "page-reads/folder-merge.ts:mergeFolder": "outbox",
+  "page-reads/folder-merge.ts:undoMergeFolder": "outbox",
 };
 
 /**
@@ -226,6 +230,14 @@ const WIDENS: Readonly<Record<string, string>> = {
   // is lost. (Only a restore and the publish of a new page may be listed here.)
   "page-reads/folders-lifecycle.ts:restoreFolder":
     "a restore brings access back",
+  // #1499 PR 5: read-only SQL fragment that inspects actor status/restrictions
+  // in WHERE/SELECT clauses (never writes users).
+  "page-reads/folder-merge.ts:mergeRightFrag":
+    "a read: in-SQL merge authority predicate",
+  // #1499 PR 5: pure statement builder (never executes); its callers
+  // (trashFolder, mergeFolder) run its statements (LAPSE_CAPTURE first) inside withRevokeDrain.
+  "page-reads/folders-lifecycle.ts:guestLapseStmts":
+    "statement builder only; callers trashFolder and mergeFolder execute it inside withRevokeDrain",
 };
 
 /** Exempt from the scan: the primitives themselves. */

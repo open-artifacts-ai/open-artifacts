@@ -47,6 +47,7 @@ export {
   renameFolder,
   resolveFolderPath,
   restoreFolder,
+  sealedRoot,
   subtreePages,
   suggestFolders,
   trashFolder,

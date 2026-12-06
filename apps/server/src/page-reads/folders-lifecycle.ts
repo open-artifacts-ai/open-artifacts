@@ -42,6 +42,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
+import type { AgentAttr } from "../services/agent-usage.js";
 import {
   decodeCursor,
   encodeCursor,
@@ -1092,6 +1093,20 @@ export async function createSealedFolder(
   return (await readFolder(env, id)) as FolderRow;
 }
 
+/** The live sealed root (the one top-level Memory folder of their space), or null. */
+export function sealedRoot(
+  env: Env,
+  spaceId: string,
+): Promise<FolderRow | null> {
+  // page-read-ok: not-page-data one folder row of the owner's own space (the Memory root); names nothing of a page
+  return env.DB.prepare(
+    `select ${COLS} from folders where space_id = ? and ${sealedKindRaw("folders")}
+       and parent_id is null and deleted_at is null`,
+  )
+    .bind(spaceId)
+    .first<FolderRow>();
+}
+
 function findSibling(
   env: Env,
   spaceId: string,
@@ -1118,6 +1133,8 @@ export async function createSealedPage(
   folderId: string,
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
+  /** The agent that makes the page (save_memory), so the version carries it. */
+  opts?: { agent?: AgentAttr | null },
 ): Promise<PublishResult> {
   // A guest has no Memory: the same 404 any non-member gets.
   if (isGuestRole(owner.role)) throw notFound();
@@ -1130,7 +1147,7 @@ export async function createSealedPage(
     env,
     owner,
     { ...input, visibility: "private" } as PublishInput,
-    null,
+    opts?.agent ?? null,
     ctx,
     "create",
     { noCreator: true, sealedFolderId: folderId },
