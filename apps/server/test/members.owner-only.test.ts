@@ -13,6 +13,7 @@ import type { Env } from "../src/env.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import { patchMember } from "../src/services/members.js";
 import {
+  completeCutoffRequestFixture,
   completeRemovedCutoffFixture as removeMember,
   completeStatusCutoffFixture as setUserStatus,
 } from "./auth-helpers.js";
@@ -306,7 +307,11 @@ describe("routes (#475)", () => {
     });
     expect(ok.status).toBe(200);
     expect(
-      (await call(R.member(t.userId), admin.cookie, "DELETE")).status,
+      (
+        await completeCutoffRequestFixture(SPACES, t.userId, "status", () =>
+          call(R.member(t.userId), admin.cookie, "DELETE"),
+        )
+      ).status,
     ).toBe(204);
   });
 
