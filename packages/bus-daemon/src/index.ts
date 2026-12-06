@@ -581,7 +581,7 @@ export type DaemonDeps = {
     recheckMs?: readonly number[];
     /** How long a read start time is reused; default PROC_START_TTL_MS. */
     procStartTtlMs?: number;
-    /** The binary a pid runs, checked again on restore; default commOf. */
+    /** The binary a pid runs, checked again on restore; default agyCommOf. */
     comm?: (pid: number) => string | null;
     /** Live conversations kept across a restart; default ~/.oa-bus/antigravity-agents.json. */
     agentsFile?: string;

@@ -29,6 +29,7 @@ import {
   type Proc,
   parseSessionStart,
   readAgyConversation,
+  readLinuxProc,
   writeAgyConversation,
 } from "../src/antigravity.ts";
 import { TOOLS } from "../src/tools.ts";
@@ -99,6 +100,15 @@ describe("findAgy", () => {
       "/Applications/Antigravity.app/Contents/Resources/bin/agy-desktop-helper",
       "/tmp/my-antigravity-dir/language_server",
       "agy-helper",
+      // Trailing separators are rejected.
+      "/Users/u/.local/bin/agy/",
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server/",
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server\\",
+      // `..` traversal paths are normalized/rejected before matching.
+      "/Applications/Antigravity.app/../../usr/local/bin/language_server",
+      "/Antigravity.app/../evil/language_server",
+      "../Antigravity.app/Contents/Resources/bin/language_server",
+      "../agy",
     ])
       expect(isAgy(bad), bad).toBe(false);
 
@@ -118,6 +128,63 @@ describe("findAgy", () => {
     expect(findAgy(30, p)).toBe(20);
     expect(findAgy(40, p)).toBe(20);
     expect(findAgy(10, p)).toBeUndefined();
+  });
+
+  it("readLinuxProc resolves /proc/<pid>/exe and strips trailing (deleted)", () => {
+    const fakeProc = (comm: string, exe?: string) =>
+      readLinuxProc(42, {
+        readFile: (path) => {
+          if (path === "/proc/42/stat")
+            return "42 (language_server) S 10 42 42";
+          if (path === "/proc/42/comm") return `${comm}\n`;
+          throw new Error("ENOENT");
+        },
+        readlink: () => {
+          if (exe === undefined) throw new Error("EACCES");
+          return exe;
+        },
+      });
+
+    // Truncated 15-char comm resolves to full Desktop binary path.
+    const desktop = fakeProc(
+      "language_server",
+      "/opt/Antigravity/resources/bin/language_server_linux_x64",
+    );
+    expect(desktop).toEqual({
+      ppid: 10,
+      name: "/opt/Antigravity/resources/bin/language_server_linux_x64",
+    });
+    expect(isAgy(desktop?.name ?? "")).toBe(true);
+
+    // Trailing ` (deleted)` from upgraded/unlinked binary is stripped.
+    const deleted = fakeProc(
+      "language_server",
+      "/opt/Antigravity/resources/bin/language_server_linux_x64 (deleted)",
+    );
+    expect(deleted).toEqual({
+      ppid: 10,
+      name: "/opt/Antigravity/resources/bin/language_server_linux_x64",
+    });
+    expect(isAgy(deleted?.name ?? "")).toBe(true);
+
+    // Symlinked CLI `agy` keeps `comm` when `exe` is not an Antigravity binary.
+    const symlinkCli = fakeProc("agy", "/usr/bin/node (deleted)");
+    expect(symlinkCli).toEqual({ ppid: 10, name: "agy" });
+    expect(isAgy(symlinkCli?.name ?? "")).toBe(true);
+
+    // Unrelated language_server with ` (deleted)` still refuses isAgy.
+    const unrelated = fakeProc(
+      "language_server",
+      "/usr/local/bin/language_server (deleted)",
+    );
+    expect(unrelated).toEqual({
+      ppid: 10,
+      name: "/usr/local/bin/language_server",
+    });
+    expect(isAgy(unrelated?.name ?? "")).toBe(false);
+
+    // Unreadable /proc/<pid>/exe falls back to comm.
+    expect(fakeProc("agy", undefined)).toEqual({ ppid: 10, name: "agy" });
   });
 });
 

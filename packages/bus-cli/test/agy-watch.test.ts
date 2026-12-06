@@ -986,6 +986,60 @@ describe("oa-bus agy-watch (agy S3)", () => {
     expect(await run).toBe(0);
   });
 
+  it.each([
+    ["relative path", "Antigravity.app/Contents/Resources/bin/language_server"],
+    ["non-Antigravity binary", "/bin/sh"],
+    ["non-Antigravity language_server", "/usr/local/bin/language_server"],
+    [
+      "trailing slash path",
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server/",
+    ],
+    [
+      "dot-dot traversal path",
+      "/Applications/Antigravity.app/../../usr/local/bin/language_server",
+    ],
+  ])(
+    "rejects unsafe ANTIGRAVITY_AGENTAPI_EXE (%s) and falls back to agy",
+    async (_label, badExe) => {
+      const localTable: Record<number, { ppid: number; name: string }> = {
+        ...table,
+        [AGY]: { ppid: 1, name: "agy" },
+      };
+      const { ctx, h, send, acked, up, calls, agyTakes } = await setup("agy");
+      let tick = () => {};
+      const run = agyWatch(ctx, {
+        proc: (p) => localTable[p] ?? null,
+        procStart: (p) => starts.get(p) ?? null,
+        ppid: SHELL,
+        pid: W1,
+        env: { ...ENV, ANTIGRAVITY_AGENTAPI_EXE: badExe },
+        send: async (bin, conversation, text): Promise<SendResult> => {
+          agyTakes(bin, conversation, text);
+          return { ok: true };
+        },
+        mailbox: () => "absent",
+        now: () => 1_000_000,
+        connect: (hello) => connectDaemon({ path: h.socketPath, hello }),
+        rejoin: async (hello) => {
+          (await connectDaemon({ path: h.socketPath, hello })).close();
+        },
+        every: (_ms, fn) => {
+          tick = fn;
+          return () => {};
+        },
+        log: () => {},
+        onStop: () => {},
+      });
+      await up();
+      const id = send("reject bad exe");
+      await vi.waitFor(() => expect(acked(id)).toBe(1));
+      expect(calls[0]?.bin).toBe("agy");
+      starts.delete(AGY);
+      tick();
+      expect(await run).toBe(0);
+    },
+  );
+
   it("#3583: survives transient ProcStartUnknownError on liveness ticks, keeps delivering, and still exits on genuine exit or PID reuse", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
