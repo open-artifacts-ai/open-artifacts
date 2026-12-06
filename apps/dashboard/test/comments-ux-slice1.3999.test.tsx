@@ -864,6 +864,146 @@ describe("#3999 Slice 1 UI flows", () => {
     );
   });
 
+  it("flipping shown false -> true never calls onText('') or deletes sessionStorage draft transiently and restores caret to restore.length", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const thread = makeThread({ id: "t-caret-1" });
+    const setDraftText = vi.fn();
+    const draftText = { current: "" };
+    const draftAnchor = {
+      anchor: {
+        kind: "text" as const,
+        version: 1,
+        exact: "Launch hero copy",
+        prefix: "",
+        suffix: "",
+      },
+    };
+    const makeApi = (shown: boolean): CommentsApi => ({
+      enabled: true,
+      shown,
+      viewerId: "user-caret",
+      viewerName: "Alex",
+      canComment: true,
+      canMention: false,
+      canShare: false,
+      capped: false,
+      guest: false,
+      outsider: false,
+      artifactId: "art-caret",
+      version: 2,
+      pinFormat: null,
+      contentHash: null,
+      mode: "select",
+      pinChosen: false,
+      setMode: () => {},
+      older: false,
+      open: 1,
+      listedOpen: 1,
+      loading: false,
+      error: null,
+      refetch: () => {},
+      threads: [thread],
+      live: {
+        kept: new Set(),
+        tint: new Set(),
+        arrived: [],
+        announce: { text: "", n: 0 },
+      },
+      ordered: [thread],
+      orphans: [],
+      positions: new Map(),
+      active: "t-caret-1",
+      select: () => {},
+      reveal: () => {},
+      revealed: { id: null, tick: 0 },
+      revealDone: { current: 0 },
+      draft: draftAnchor,
+      pinBeside: null,
+      cancelDraft: () => {},
+      draftSeed: null,
+      reopenDraft: () => {},
+      setDraftDirty: () => {},
+      draftText,
+      setDraftText,
+      showResolved: false,
+      setShowResolved: () => {},
+      view: "comments",
+      setView: () => {},
+      chatText: "",
+      setChatText: () => {},
+      chatDraftId: 1,
+      clearChatDraft: () => {},
+      chatSending: false,
+      markChatSending: () => {},
+      decisions: [],
+      openDecision: null,
+      setOpenDecision: () => {},
+      guestName: "",
+      setGuestName: () => {},
+      onSelect: () => {},
+      onPositions: () => {},
+      onOpen: () => {},
+      onPin: () => {},
+      onEscape: () => {},
+      hasSelection: false,
+      onSelection: () => {},
+      commentOnSelection: () => {},
+      dropDraft: () => {},
+      onAway: () => {},
+      resync: () => {},
+    });
+
+    // Mount hidden preload layer while drafts are empty
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider value={makeApi(false)}>
+          <CommentsBody />
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+
+    // While hidden, v1 populates both the inline draft ref and sessionStorage drafts
+    const restoredDraft = "Restored inline draft!";
+    const restoredReply = "Restored reply draft!";
+    const restoredNote = "Restored note draft!";
+    draftText.current = restoredDraft;
+    saveCommentDraft("art-caret", "t-caret-1", restoredReply, "user-caret");
+    saveCommentDraft("art-caret", null, restoredNote, "user-caret");
+
+    const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem");
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+
+    // Flip shown: false -> true
+    view.rerender(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider value={makeApi(true)}>
+          <CommentsBody />
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+
+    // Effect 2 must NEVER fire with stale "" and clobber onText / sessionStorage even transiently
+    expect(setDraftText).not.toHaveBeenCalledWith("");
+    expect(removeItemSpy).not.toHaveBeenCalled();
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(loadCommentDraft("art-caret", "t-caret-1", "user-caret")).toBe(
+      restoredReply,
+    );
+    expect(loadCommentDraft("art-caret", null, "user-caret")).toBe(
+      restoredNote,
+    );
+
+    // Auto-focused draft composer restores text AND places caret at restore.length after commit
+    const draftBox = view.getByRole("textbox", {
+      name: "Add a comment",
+    }) as HTMLTextAreaElement;
+    expect(draftBox).toHaveValue(restoredDraft);
+    expect(draftBox.selectionStart).toBe(restoredDraft.length);
+    expect(draftBox.selectionEnd).toBe(restoredDraft.length);
+  });
+
   it("resolving an active thread immediately clears its inline highlight and active state", async () => {
     let isResolved = false;
     const thread = makeThread({ id: "t-res-1" });

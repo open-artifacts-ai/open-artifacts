@@ -1116,6 +1116,8 @@ function CommentComposer({
   const prevTextRef = useRef(text);
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
+  const shownRef = useRef(api.shown);
+  shownRef.current = api.shown;
   const wasShownRef = useRef(api.shown);
   useEffect(() => {
     const wasShown = wasShownRef.current;
@@ -1127,19 +1129,15 @@ function CommentComposer({
       selRef.current = { start: at, end: at };
       setCaret(at);
       if (autoFocus || focusKey > 0) {
-        const el = ref.current;
-        if (el) {
-          focusField(el);
-          el.setSelectionRange(at, at);
-        }
+        setCaretTo(at);
       }
     }
   }, [api.shown, restore, autoFocus, focusKey]);
   useEffect(() => {
     if (text === prevTextRef.current) return;
     prevTextRef.current = text;
-    if (api.shown !== false) onTextRef.current?.(text);
-  }, [text, api.shown]);
+    if (shownRef.current !== false) onTextRef.current?.(text);
+  }, [text]);
   useEffect(() => {
     onDirty?.(body !== "");
     return () => onDirty?.(false, true);
