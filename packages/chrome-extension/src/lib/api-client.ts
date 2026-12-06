@@ -414,7 +414,7 @@ export class OaApiClient {
    * - PAT mode: calls `GET /api/v1/folders` (returns `[]` on 404 when folders are off).
    * - OAuth mode: OA's MCP server has no top-level `list_folders` tool; `list_artifacts`
    *   only returns `{ folders, items }` when a specific `folderId` is passed
-   *   (`apps/server/src/mcp/tools/artifacts.ts`). Passing `folderId` lists its child
+   *   (`the server MCP artifacts tool`). Passing `folderId` lists its child
    *   folders via `list_artifacts`; omitting `folderId` returns `[]` gracefully.
    */
   async listFolders(folderId?: string): Promise<FolderItem[]> {
