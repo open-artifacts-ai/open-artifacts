@@ -1,6 +1,6 @@
 /**
  * Stateful MSW mock for Legal E-Signing (#4005) matching Slice 1's exact API
- * contract (`apps/server/src/esigning/routes.ts` & `service.ts`).
+ * contract (`server e-signing API` & `service.ts`).
  */
 import { type HttpHandler, HttpResponse, http } from "msw";
 import { z } from "zod";
