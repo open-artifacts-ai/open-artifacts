@@ -68,7 +68,7 @@ it("finishes the owned day only after every fair inline obligation and all exact
       ).first<string>("value")) ?? "{}",
     ).state,
   ).toBe("done");
-  task.meta.invocationCensus = frames;
+  Object.assign(task.meta, { invocationCensus: frames });
 });
 
 it("keeps a real cutoff pending without day-done while its owned stage is only admitted", async ({
@@ -113,13 +113,15 @@ it("keeps a real cutoff pending without day-done while its owned stage is only a
   ).toBe(1);
   expect(budget.census.rejected).toBe(0);
   expect(budget.census.statements).toBeLessThanOrEqual(50);
-  task.meta.pendingParent = {
-    parent: budget.census,
-    children: result.children.map((r) => ({
-      job: r.boundary,
-      invocation: r.invocation,
-      census: r.census,
-      complete: r.complete,
-    })),
-  };
+  Object.assign(task.meta, {
+    pendingParent: {
+      parent: budget.census,
+      children: result.children.map((r) => ({
+        job: r.boundary,
+        invocation: r.invocation,
+        census: r.census,
+        complete: r.complete,
+      })),
+    },
+  });
 });

@@ -46,7 +46,7 @@ import {
 import { pinMiddayUtc } from "./midday.js";
 
 // Exercise the real request-lifetime adapter as well as the Hono route policy.
-const app = worker;
+const app = worker as Parameters<typeof api>[0];
 
 const tag = newId().slice(0, 6).toLowerCase();
 

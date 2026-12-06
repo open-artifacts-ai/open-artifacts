@@ -112,7 +112,7 @@ it("journals every selected member, keeps the contact owner, and retains the mar
       .bind(JSON.stringify([owner, ...people]))
       .first("n"),
   ).toBe(0);
-  task.meta.directoryFrameStatements = census;
+  Object.assign(task.meta, { directoryFrameStatements: census });
 });
 
 it("does not turn an old capped journal plus an empty bound page into completion", async () => {
