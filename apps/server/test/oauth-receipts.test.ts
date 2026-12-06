@@ -6,6 +6,10 @@ import { env } from "cloudflare:workers";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
+import {
+  grantCleanupCutoffAllowed,
+  type PostCutoffGrantCleanupPurpose,
+} from "../src/auth/agents.js";
 import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
 import { oauthProvider } from "../src/mcp/oauth.js";
@@ -4821,6 +4825,13 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     );
     if (r.phase === "drained") break;
   }
+  expect(
+    JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    ).phase,
+  ).toBe("drained");
   for (let n = 0; n < 8; n++) {
     await userEffects(f.e);
     const r = JSON.parse(
@@ -4830,6 +4841,13 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     );
     if (r.phase === "cleanup-complete") break;
   }
+  expect(
+    JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    ).phase,
+  ).toBe("cleanup-complete");
   for (let n = 0; n < 10; n++) {
     await userTerminal(f.e);
     const r = JSON.parse(
@@ -4839,6 +4857,13 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     );
     if (r.parentHandoff.state === "released") break;
   }
+  expect(
+    JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    ).parentHandoff.state,
+  ).toBe("released");
   // The demand ref protects this terminal root until receipt+deletion+release.
   expect((await userTerminal(f.e, true)).outcome).toBe("retained");
   expect(await advance()).toMatchObject({
@@ -4865,4 +4890,163 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     outcome: "cleanup-complete",
     demandComplete: true,
   });
+});
+
+it("matches canonical post-cutoff SQL eligibility and retains a repeated guest tuple without an unsupported guest PATCH", async () => {
+  const f = await consent();
+  const purposes: PostCutoffGrantCleanupPurpose[] = [
+    "status",
+    "role-guest",
+    "erase",
+    "guest-lapse",
+    "directory",
+    "outbox",
+  ];
+  for (const state of [
+    {
+      status: "active",
+      role: "member",
+      changed: null,
+      erased: null,
+      guestLapsed: 0,
+    },
+    {
+      status: "suspended",
+      role: "member",
+      changed: 20,
+      erased: null,
+      guestLapsed: 0,
+    },
+    {
+      status: "removed",
+      role: "guest",
+      changed: 21,
+      erased: null,
+      guestLapsed: 1,
+    },
+  ] as const) {
+    await f.e.DB.prepare(
+      "update users set status=?,role=?,status_changed_at=?,erased_at=?,guest_lapsed=? where id=?",
+    )
+      .bind(
+        state.status,
+        state.role,
+        state.changed,
+        state.erased,
+        state.guestLapsed,
+        f.user.id,
+      )
+      .run();
+    for (const purpose of purposes) {
+      const result = await postCutoffGrantDemandStatement(f.e, {
+        userId: f.user.id,
+        purpose,
+      }).run();
+      expect(result.meta.changes).toBe(
+        grantCleanupCutoffAllowed(state, purpose) ? 1 : 0,
+      );
+      if (grantCleanupCutoffAllowed(state, purpose))
+        expect(
+          (
+            await postCutoffGrantDemandStatement(f.e, {
+              userId: f.user.id,
+              purpose,
+            }).run()
+          ).meta.changes,
+        ).toBe(0);
+    }
+  }
+});
+
+it("queues a later captured cutoff instead of adopting it before an earlier durable user demand", async () => {
+  const f = await consent();
+  for (const [epoch, status] of [
+    [2, "suspended"],
+    [3, "removed"],
+  ] as const) {
+    await f.e.DB.batch([
+      f.e.DB.prepare(
+        "update users set status=?,session_epoch=?,status_changed_at=? where id=?",
+      ).bind(status, epoch, epoch, f.user.id),
+      postCutoffGrantDemandStatement(f.e, {
+        userId: f.user.id,
+        purpose: "status",
+      }),
+    ]);
+  }
+  const rows = (
+    await f.e.DB.prepare(
+      "select key,value from settings where key like 'oauth:cutoff-demand:%' order by json_extract(value,'$.cutoff.epoch')",
+    ).all<{ key: string; value: string }>()
+  ).results;
+  expect(rows).toHaveLength(2);
+  const step = async (key: string) => {
+    const budget = maintenanceBudget(f.e.DB, 35);
+    const out = await withMaintenanceBudget(budget, () =>
+      advanceOwnedUserGrantDemand(f.e, { demandKey: key }),
+    );
+    expect(out.admitted).toBe(true);
+    if (!out.admitted) throw new Error("demand deferred");
+    expect(out.value.error).toBeUndefined();
+    expect(budget.census.statements).toBeLessThanOrEqual(35);
+    return out.value;
+  };
+  expect((await step(rows[1].key)).outcome).toBe("pending");
+  expect(
+    await f.e.DB.prepare(
+      "select key from settings where key like 'oauth:user-retirement:%'",
+    ).first(),
+  ).toBeNull();
+  expect((await step(rows[0].key)).outcome).toBe("closed");
+  expect((await step(rows[1].key)).outcome).toBe("pending");
+});
+
+it("refuses a new SDK producer at the real claim CAS while a restored user's captured demand remains", async () => {
+  const f = await consent();
+  const issued = await oauthApi(f.e).completeAuthorization({
+    request: f.approved.request,
+    userId: f.user.id,
+    scope: f.approved.request.scope,
+    props: { userId: f.user.id },
+    metadata: {},
+    revokeExistingGrants: false,
+  });
+  const grantId = (
+    new URL(issued.redirectTo).searchParams.get("code") as string
+  ).split(":")[1];
+  const original = await oauthEnv(f.e).OAUTH_KV.get(
+    `grant:${f.user.id}:${grantId}`,
+  );
+  expect(original).not.toBeNull();
+  await f.e.DB.batch([
+    f.e.DB.prepare(
+      "update users set status='suspended',status_changed_at=21,session_epoch=session_epoch+1 where id=?",
+    ).bind(f.user.id),
+    postCutoffGrantDemandStatement(f.e, {
+      userId: f.user.id,
+      purpose: "status",
+    }),
+  ]);
+  await f.e.DB.prepare(
+    "update users set status='active',status_changed_at=22,session_epoch=session_epoch+1 where id=?",
+  )
+    .bind(f.user.id)
+    .run();
+  const live = prepareOAuthWriterEnv(f.e);
+  await expect(
+    oauthApi(live).revokeGrant(grantId, f.user.id),
+  ).rejects.toThrow();
+  expect(await finishOAuthWriterRequest(live)).toMatchObject({
+    complete: false,
+  });
+  expect(
+    await oauthEnv(f.e).OAUTH_KV.get(`grant:${f.user.id}:${grantId}`),
+  ).toBe(original);
+  expect(
+    await f.e.DB.prepare(
+      "select json_extract(value,'$.producer') producer from settings where key=?",
+    )
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("producer"),
+  ).toBeNull();
 });

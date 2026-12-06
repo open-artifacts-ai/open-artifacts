@@ -7604,7 +7604,7 @@ const userRetirementReference = (r: UserGrantRetirementRoot) => {
  * user admission target and captures its exact incoming producer atomically.
  * It does not certify drainage, deletion, reopening, parent ACK or HTTP success.
  */
-export async function beginCutoffUserGrantRetirement(
+export function beginCutoffUserGrantRetirement(
   env: Env,
   input: { userId: string; purpose: UserGrantRetirementPurpose },
 ) {
@@ -7847,7 +7847,11 @@ async function admitUserGrantRetirement(
     // The current canonical cutoff is compared again inside the closing
     // transaction. A restored user/changed epoch cannot lend stale authority.
     const unchanged = demand
-      ? "exists(select 1 from settings where key=? and value=?)"
+      ? `exists(select 1 from settings where key=? and value=?)
+        and not exists(select 1 from settings q where
+          q.key>='oauth:cutoff-demand:'||hex(cast(json_extract(?2,'$.userId') as blob))||':'
+          and q.key<'oauth:cutoff-demand:'||hex(cast(json_extract(?2,'$.userId') as blob))||';'
+          and case when json_valid(q.value) then coalesce(json_type(q.value,'$.cutoff.epoch')<>'integer' or json_extract(q.value,'$.cutoff.epoch')<json_extract(?2,'$.cutoff.epoch'),1) else 1 end)`
       : `exists(select 1 from users where id=? and session_epoch=? and status=?
       and status_changed_at is ? and role=? and erased_at is ? and guest_lapsed=?)`;
     let batchFailed = false;
@@ -8800,13 +8804,14 @@ function userRetireGuard(
   f: UserRetireFrame,
   stage: "owned" | "bootstrap" = "owned",
 ) {
-  const ref = userRetireManifestRef(f.root.owner);
+  const ref = userRetireManifestRef(f.root.owner),
+    demandRef = userDemandReference(f.root);
   return {
     sql: `exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='drained')
       and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='closing' and json_extract(value,'$.closingPurpose')='user-retirement' and json_extract(value,'$.closer')=? and json_type(value,'$.producer') is null and json_type(value,'$.producerKind') is null)
       ${stage === "bootstrap" ? "and not exists(select 1 from settings where key=?)" : "and exists(select 1 from settings where key=? and value=?)"}
       ${f.producer ? "and exists(select 1 from settings where key=? and value=?)" : ""}
-      ${f.reference ? "and exists(select 1 from settings where key=? and value=?)" : ""} and ${f.proofSQL}`,
+      ${f.reference ? "and exists(select 1 from settings where key=? and value=?)" : ""} ${demandRef ? "and exists(select 1 from settings where key=? and value=?)" : ""} and ${f.proofSQL}`,
     args: [
       f.row.key,
       f.row.value,
@@ -8818,6 +8823,7 @@ function userRetireGuard(
       ...(stage === "owned" ? [ref.value] : []),
       ...(f.producer ? [f.producer.key, f.producer.value] : []),
       ...(f.reference ? [f.reference.key, f.reference.value] : []),
+      ...(demandRef ? [demandRef.key, demandRef.value] : []),
       ...f.proofArgs,
     ],
   };
@@ -9050,7 +9056,7 @@ export async function advanceCutoffUserGrantEffects(env: Env) {
           await userRetireAuthority(frame);
           const out = await e.DB.batch([
             e.DB.prepare(
-              `insert into settings(key,value) select ?,? where ${guard.sql} and not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key>=? and key<?)`,
+              `insert into settings(key,value) select ?,? where ${guard.sql} and not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key>=? and key<?) and not exists(select 1 from settings where key>=? and key<? and not(key is ? and value is ?)) and not exists(select 1 from settings where key>=? and key<?)`,
             ).bind(
               userRetireHeaderKey(root.owner),
               value,
@@ -9061,6 +9067,8 @@ export async function advanceCutoffUserGrantEffects(env: Env) {
               `oauth:user-retire-proof:${root.owner};`,
               `oauth:user-retire-ref:${root.owner}:`,
               `oauth:user-retire-ref:${root.owner};`,
+              userDemandReference(root)?.key ?? null,
+              userDemandReference(root)?.value ?? null,
               `oauth:effect:${root.owner}:`,
               `oauth:effect:${root.owner};`,
             ),
@@ -10902,7 +10910,7 @@ function parseUserDemand(key: string, value: string) {
 }
 
 /** One fixed adoption/completion step. It never runs the global effect loop. */
-export async function advanceOwnedUserGrantDemand(
+export function advanceOwnedUserGrantDemand(
   env: Env,
   input: { demandKey: string },
 ) {
