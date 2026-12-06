@@ -53,6 +53,13 @@ export const BUS_ROUTES = {
    * 50). 404 while the bus is off.
    */
   linkReport: "/api/v1/bus/link-report",
+  /**
+   * `POST`, `Authorization: Bearer oa_machine_...` (#3995): provisions a new
+   * revocable machine key for a remote host (used by `oa-bus install --ssh`).
+   * Body `MachineProvisionRequestSchema`; returns 201 `MachineProvisionResponseSchema`
+   * with `Cache-Control: no-store`.
+   */
+  provision: "/api/v1/bus/machines/provision",
 } as const;
 
 /** Most namespaces one reach proposal names; equals BUS_REACH_PER_ROLE in @oa/shared (a server test pins the two). */
@@ -167,6 +174,23 @@ export const ApprovalBodySchema = z.strictObject({
   decision: z.enum(["approve", "deny"]),
   label: MachineLabelSchema.optional(),
 });
+
+/** `POST /api/v1/bus/machines/provision` (#3995): mint a new revocable machine key for a remote host. */
+export const MachineProvisionRequestSchema = z.strictObject({
+  machine_label: MachineLabelSchema,
+});
+export type MachineProvisionRequest = z.infer<
+  typeof MachineProvisionRequestSchema
+>;
+
+export const MachineProvisionResponseSchema = z.strictObject({
+  machine_id: z.string().min(1).max(64),
+  label: MachineLabelSchema,
+  machine_token: MachineTokenSchema,
+});
+export type MachineProvisionResponse = z.infer<
+  typeof MachineProvisionResponseSchema
+>;
 
 const BAD_LABEL_CHARS = new RegExp(BAD_NS_CHARS.source, "gu");
 const MAX_LABEL_UNITS = 2 * LIMITS.maxLabelChars;

@@ -10,6 +10,8 @@ import {
   formatUserCode,
   isMachineToken,
   LIMITS,
+  MachineProvisionRequestSchema,
+  type MachineProvisionResponse,
   newDeviceSecret,
   newId,
   newMachineLabel,
@@ -818,6 +820,78 @@ export function mountBus(app: AppType): void {
       });
     return c.json(result);
   });
+  // #3995: `oa-bus install --ssh` provisions a new revocable machine key for a
+  // remote host using an already-approved machine's token (never a session, a
+  // PAT or an OAuth grant). Each provisioned host gets its own `bus_machines`
+  // row, revocable in one click from Settings > Machines.
+  app.post(R.busMachinesProvision, async (c) => {
+    if (!busOn(c.env)) throw notFound();
+    const token = BEARER.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
+    if (!isMachineToken(token)) return unauthorized();
+    const m = await stmt(c.env.DB, MACHINE_BY_HASH)
+      .bind(await sha256Hex(token))
+      .first<{ id: string; userId: string; revokedAt: number | null }>();
+    if (!m || m.revokedAt !== null) return unauthorized();
+    const user = await getUser(c.env, m.userId);
+    if (!user || !canConnect(user)) return unauthorized();
+    busConfigCap(user);
+    const rl = await limited(c.env, RL_KEYS.write + user.id);
+    if (rl) return rl;
+    const { machine_label } = await jsonBody(c, MachineProvisionRequestSchema);
+    const label = newMachineLabel(machine_label);
+    const newToken = newMachineToken();
+    const machineId = newId();
+    const now = Date.now();
+    const [made] = await c.env.DB.batch([
+      stmt(
+        c.env.DB,
+        `insert into bus_machines (id, user_id, label, token_hash, created_at)
+         select ?1, ?2, ?3, ?4, ?5
+         where exists (select 1 from users u where u.id = ?2 and u.status = 'active')
+           and (select count(*) from bus_machines m
+             where m.user_id = ?2 and m.revoked_at is null) < ?6`,
+      ).bind(
+        machineId,
+        user.id,
+        label,
+        await sha256Hex(newToken),
+        now,
+        MAX_ACTIVE_MACHINES,
+      ),
+      audit(
+        c.env,
+        "machine.approve",
+        { type: "bus_machine", id: machineId },
+        { kind: "user", id: user.id, cred: { kind: "machine", id: m.id } },
+        {
+          when: { sql: "changes() > 0", args: [] },
+          detail: { label: auditText(label), provisionedBy: m.id },
+        },
+      ),
+    ]);
+    if (!made?.meta.changes) {
+      const countRow = await stmt(
+        c.env.DB,
+        "select count(*) as n from bus_machines where user_id = ?1 and revoked_at is null",
+      )
+        .bind(user.id)
+        .first<{ n: number }>();
+      if ((countRow?.n ?? 0) >= MAX_ACTIVE_MACHINES)
+        throw new ApiError(
+          "conflict",
+          "Machine limit reached; revoke a machine, then try again",
+        );
+      return unauthorized();
+    }
+    logInfo("bus_machine_provisioned", { machineId, provisionedBy: m.id });
+    const out: MachineProvisionResponse = {
+      machine_id: machineId,
+      label,
+      machine_token: newToken,
+    };
+    return c.json(out, 201, NO_STORE);
+  });
+
   // In CAPPED_ALLOWED: cutting off a credential never sits behind a cap.
   app.delete(`${R.busMachines}/:id`, async (c) => {
     const user = requireUser(c);

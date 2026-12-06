@@ -5,6 +5,7 @@ import { withBrokerProps } from "./auth/broker-transport.js";
 import { withCred } from "./auth/cred.js";
 import { verifyPat } from "./auth/pat.js";
 import { withPlanScope } from "./billing/features.js";
+import { verifyMachineToken } from "./bus/machine-auth.js";
 import { RELEASE_LAG_HUB, releaseOf } from "./bus/updates.js";
 import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
@@ -92,6 +93,7 @@ export function isSiteHost(env: Env, hostname: string): boolean {
 }
 
 const PAT_BEARER = /^\s*Bearer\s+(oa_pat_\S*)\s*$/i;
+const MACHINE_BEARER = /^\s*Bearer\s+(oa_machine_\S*)\s*$/i;
 
 /** /mcp with `Authorization: Bearer oa_pat_…`: the token's user, attributed to its label. */
 function mcpWithPat(
@@ -139,6 +141,58 @@ async function mcpWithPatUnguarded(
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.
       authInfo: { token: "", clientId: `pat:${pat.tokenId}`, scopes: [] },
+    }),
+  );
+}
+
+/**
+ * /mcp with `Authorization: Bearer oa_machine_…` (#3995): the machine's user,
+ * attributed to its machine label. Revoking the machine in Settings > Machines
+ * immediately invalidates this token on the very next request.
+ */
+function mcpWithMachine(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  token: string,
+): Promise<Response> {
+  return guardMcpEntry(req, () =>
+    mcpWithMachineUnguarded(req, env, ctx, token),
+  );
+}
+
+async function mcpWithMachineUnguarded(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  token: string,
+): Promise<Response> {
+  if (!busOn(env)) return mcpUnauthorized(env);
+  const machine = await verifyMachineToken(env, token, ctx);
+  const row = machine ? await getUserWithEpoch(env, machine.userId) : null;
+  if (!machine || !row) return mcpUnauthorized(env);
+  const { user, sessionEpoch } = row;
+  if (!canConnect(user))
+    return mcpUnauthorized(env, "Only members can connect agents");
+  const capped = await capMcpBody(req, env);
+  if (capped instanceof Response) return capped;
+  const link = await linkOrUnlinked(env, user.id, capped, ctx);
+  const verdict = await reportLink(env, user.id, `machine:${machine.id}`, link);
+  const agent: AgentAttr = {
+    name: machine.label,
+    version: null,
+    via: { kind: "machine", id: machine.id },
+    ...(link.late ? { [lateVersion]: link.late } : {}),
+    ...(link.identity ? { identity: link.identity } : {}),
+    ...(!link.identity && link.why ? { unlinked: link.why } : {}),
+    ...(verdict === "must" ? { mustLink: true } : {}),
+    ...(verdict === "unknown" ? { linkUnknown: true } : {}),
+  };
+  return withCred({ kind: "machine", id: machine.id }, () =>
+    mcpHandler(env, () =>
+      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+    ).fetch(link.req, {
+      authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
   );
 }
@@ -208,14 +262,16 @@ async function serve(
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
   observeRunningRelease(env, ctx);
-  const pat =
-    url.pathname === MCP_PATH
-      ? PAT_BEARER.exec(req.headers.get("authorization") ?? "")
-      : null;
-  // PATs at /mcp; everything else through the OAuth provider: OAuth bearer
-  // at /mcp, its token/register/metadata endpoints, then the app.
+  const authHeader = req.headers.get("authorization") ?? "";
+  const pat = url.pathname === MCP_PATH ? PAT_BEARER.exec(authHeader) : null;
+  const machine =
+    !pat && url.pathname === MCP_PATH ? MACHINE_BEARER.exec(authHeader) : null;
+  // PATs and machine tokens at /mcp; everything else through the OAuth provider:
+  // OAuth bearer at /mcp, its token/register/metadata endpoints, then the app.
   const res = pat?.[1]
     ? await mcpWithPat(req, env, ctx, pat[1])
-    : await serveAppHost(req, env, ctx, app);
+    : machine?.[1]
+      ? await mcpWithMachine(req, env, ctx, machine[1])
+      : await serveAppHost(req, env, ctx, app);
   return withSecurityHeaders(res, appHostOpts(env, req.method, url.pathname));
 }

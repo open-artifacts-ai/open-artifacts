@@ -227,6 +227,12 @@ export const R = {
   /** PUT SitePutSchema { artifactId, mode } -> Site; DELETE -> 204, idempotent. */
   site: (host: string) => `/api/v1/sites/${seg(host)}`,
   busMachines: "/api/v1/bus/machines",
+  /**
+   * POST { machine_label } -> 201 { machine_id, label, machine_token } (#3995):
+   * provisions a new revocable machine key for a remote host over SSH.
+   * Authenticated by an existing live `oa_machine_...` bearer token only.
+   */
+  busMachinesProvision: "/api/v1/bus/machines/provision",
   busPing: "/api/v1/bus/ping",
   /**
    * PUT { version: "x.y.z" | null } -> 204 (#2552): the version the instance
