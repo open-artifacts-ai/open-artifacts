@@ -15,8 +15,8 @@ import {
   LINK_PROOF_HEADER,
   MAILBOX_RETAIN_MS,
 } from "@oa/bus-protocol";
-import { type CommentList, type Member, R } from "@oa/shared";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type CommentList, type Member, R, STATUS_FOR } from "@oa/shared";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/app.js";
 import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
@@ -744,6 +744,24 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     await assignRole(owner.cookie, space, "Ops", null);
     await waitFor(sA.d, "renamed");
 
+    // Vacancy records a role_moves row with to_agent_id = '', which handedOver must exclude.
+    const vacHub = await hubOf(owner.userId);
+    const vacMoveCount = await runInDurableObject(
+      vacHub,
+      (_, s) =>
+        s.storage.sql
+          .exec<{ n: number }>(
+            "select count(*) as n from role_moves where from_agent_id = ? and to_agent_id = ''",
+            sA.agentId,
+          )
+          .one().n,
+    );
+    expect(vacMoveCount).toBeGreaterThan(0);
+    const vacAgent = (await vacHub.snapshot()).agents.find(
+      (a) => a.id === sA.agentId,
+    );
+    expect(vacAgent?.handedOver).toBeUndefined();
+
     // Outgoing holder A immediately loses authority over Ops asks.
     expect(
       (
@@ -929,24 +947,49 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
 
     // Simulate a hub failure (roleAskOwner throws) on BUS_HUB.
     const realBus = e.BUS_HUB as unknown as DurableObjectNamespace;
-    const brokenEnv = E({
-      BUS_HUB: {
-        idFromName: (n: string) => realBus.idFromName(n),
-        get: (doId: DurableObjectId) => {
-          const stub = realBus.get(doId);
-          return new Proxy(stub, {
-            get(target, prop) {
-              if (prop === "roleAskOwner") {
-                return async () => {
-                  throw new Error("hub temporarily down");
-                };
-              }
-              const v = Reflect.get(target, prop, target);
-              return typeof v === "function" ? v.bind(target) : v;
-            },
-          });
+    const proxyBus = (
+      roleAskOwner: (
+        target: DurableObjectStub & {
+          roleAskOwner: (
+            identityId: string,
+            originAt: number,
+          ) => Promise<unknown>;
         },
-      } as unknown as Env["BUS_HUB"],
+        identityId: string,
+        originAt: number,
+      ) => Promise<unknown>,
+    ) =>
+      E({
+        BUS_HUB: {
+          idFromName: (n: string) => realBus.idFromName(n),
+          get: (doId: DurableObjectId) => {
+            const stub = realBus.get(doId) as DurableObjectStub & {
+              roleAskOwner: (
+                identityId: string,
+                originAt: number,
+              ) => Promise<unknown>;
+            };
+            return new Proxy(stub, {
+              get(target, prop) {
+                if (prop === "roleAskOwner") {
+                  return (identityId: string, originAt: number) =>
+                    roleAskOwner(target, identityId, originAt);
+                }
+                if (prop === "then") return undefined;
+                const v = Reflect.get(target, prop, target);
+                if (typeof v === "function") {
+                  return (...args: unknown[]) =>
+                    (v as (...a: unknown[]) => unknown)(...args);
+                }
+                return v;
+              },
+            });
+          },
+        } as unknown as Env["BUS_HUB"],
+      });
+
+    const brokenEnv = proxyBus(async () => {
+      throw new Error("hub temporarily down");
     });
 
     // Former holder A MUST fail closed (storage_unavailable), NOT regain authority.
@@ -996,6 +1039,135 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
 
     // Ask remains open and untouched in the index.
     expect(await askIndexCount(doc.id, ask.commentId)).toBeGreaterThan(0);
+
+    // Cross-page supersede during hub outage fails BEFORE posting the new card
+    // (clean 503 storage_unavailable; neither card duplicated).
+    const doc2 = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Fail-closed cross target",
+        format: "html",
+        content: "<p>Cross target</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const crossCount = async (artifactId: string) =>
+      (
+        await e.DB.prepare(
+          "select count(*) as n from artifact_asks where artifact_id = ?",
+        )
+          .bind(artifactId)
+          .first<{ n: number }>()
+      )?.n;
+
+    await expect(
+      addThread(
+        brokenEnv,
+        { id: doc2.id, format: "html", currentVersion: 1 } as never,
+        whoB,
+        viewerFor(whoB),
+        {
+          anchor: { kind: "note" },
+          body: "Cross-page replace during hub outage",
+          ask: {
+            question: "Cross replace while hub down?",
+            options: OPTS,
+            to: [{ key: "me" }],
+            replaces: {
+              artifactId: doc.id,
+              threadId: ask.threadId,
+              commentId: ask.commentId,
+            },
+          },
+        } as never,
+        { moderator: true },
+      ),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+    expect(STATUS_FOR.storage_unavailable).toBe(503);
+    expect(await askIndexCount(doc.id, ask.commentId)).toBeGreaterThan(0);
+    expect(await crossCount(doc2.id)).toBe(0);
+
+    // Hub timeout path (with fake timers, zero real sleeps) maps to 503 storage_unavailable.
+    let resolveHang!: () => void;
+    let markEntered!: () => void;
+    const entered = new Promise<void>((r) => {
+      markEntered = r;
+    });
+    const hangPromise = new Promise<never>((_res, rej) => {
+      resolveHang = () => rej(new Error("cleanup"));
+    });
+    hangPromise.catch(() => {});
+    const hangingEnv = proxyBus(() => {
+      markEntered();
+      return hangPromise;
+    });
+
+    lookupBounds.link = LINK_LOOKUP_MS;
+    vi.useFakeTimers();
+    try {
+      const pending = expect(
+        withdrawAsk(
+          hangingEnv,
+          doc.id,
+          ask.threadId,
+          ask.commentId,
+          whoB,
+          viewerFor(whoB),
+        ),
+      ).rejects.toMatchObject({ code: "storage_unavailable" });
+      await entered;
+      await vi.advanceTimersByTimeAsync(LINK_LOOKUP_MS);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+      lookupBounds.link = null;
+      resolveHang();
+    }
+    expect(await askIndexCount(doc.id, ask.commentId)).toBeGreaterThan(0);
+
+    // If the hub fails AFTER pre-check succeeds (while finishCrossReplace runs),
+    // cross-page supersede still withdraws the old card cleanly without leaving
+    // both cards open or returning a retry notice.
+    let roleOwnerCalls = 0;
+    const failAfterFirstEnv = proxyBus(async (target, identityId, originAt) => {
+      roleOwnerCalls += 1;
+      if (roleOwnerCalls > 1) {
+        throw new Error("hub failed after new card posted");
+      }
+      return await target.roleAskOwner(identityId, originAt);
+    });
+
+    const replaced = await addThread(
+      failAfterFirstEnv,
+      { id: doc2.id, format: "html", currentVersion: 1 } as never,
+      whoB,
+      viewerFor(whoB),
+      {
+        anchor: { kind: "note" },
+        body: "Cross-page replace when hub fails mid-flight",
+        ask: {
+          question: "Cross replace atomic?",
+          options: OPTS,
+          to: [{ key: "me" }],
+          replaces: {
+            artifactId: doc.id,
+            threadId: ask.threadId,
+            commentId: ask.commentId,
+          },
+        },
+      } as never,
+      { moderator: true },
+    );
+    expect(replaced.comments[0]?.notice).toBeUndefined();
+    expect(roleOwnerCalls).toBe(1);
+    expect(await askIndexCount(doc.id, ask.commentId)).toBe(0);
+    expect(
+      await askIndexCount(doc2.id, replaced.comments[0]?.id ?? ""),
+    ).toBeGreaterThan(0);
   });
 
   it("purging a closed agent holding a role preserves tenure so a later successor inherits open asks", async () => {
@@ -1082,6 +1254,34 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
         BusHub.setTestClock(i, null),
       );
     }
+
+    // Between agent purge and vacancy: roles.agent_id still references purged A,
+    // so the left-joined agents row has live === null and roleAskOwner reports moved.
+    const roleJoin = await runInDurableObject(hub, (_, s) =>
+      s.storage.sql
+        .exec<{ agentId: string | null; live: number | null }>(
+          `select r.agent_id as agentId, a.live as live
+               from roles r
+               left join agents a on a.id = r.agent_id
+              where r.namespace = ? and r.name = ?`,
+          space,
+          "Lead",
+        )
+        .one(),
+    );
+    expect(roleJoin.agentId).toBe(sA.agentId);
+    expect(roleJoin.live).toBeNull();
+    const askListRes = await api(app, R.comments(doc.id), owner.cookie);
+    const askList = (await askListRes.json()) as CommentList;
+    const askOriginAt = Date.parse(
+      askList.threads
+        .flatMap((t) => t.comments)
+        .find((c) => c.id === askWithdraw.commentId)?.createdAt ?? "",
+    );
+    expect(await hub.roleAskOwner(sA.identityId, askOriginAt)).toEqual({
+      moved: true,
+      holderIdentityId: null,
+    });
 
     // Vacate Lead (A's agents row is already gone), then assign Lead to B.
     await assignRole(owner.cookie, space, "Lead", null);

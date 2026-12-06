@@ -725,6 +725,48 @@ describe("Axe's checks (#2623)", () => {
     expect(await rows(a, old.c)).toBe(0);
   });
 
+  it("withdraw_ask with replacedBy rejects a plainly withdrawn replacement card", async () => {
+    const a = await page();
+    const b = await page();
+    const bot = asAgent(owner, "Bot");
+    const old = await ask(a, bot);
+    const dead = await ask(b, bot);
+    // Plainly withdraw the candidate replacement card so it is dead.
+    await withdrawAsk(E, b, dead.t.id, dead.c, bot, view(bot, owner));
+    await expect(
+      withdrawAsk(E, a, old.t.id, old.c, bot, view(bot, owner), {
+        artifactId: b,
+        threadId: dead.t.id,
+        commentId: dead.c,
+      }),
+    ).rejects.toMatchObject({ code: "withdrawn" });
+    // The original open ask must remain open in the index.
+    expect(await rows(a, old.c)).toBeGreaterThan(0);
+
+    // By contrast, a replacement card that was itself replaced (not plainly withdrawn)
+    // is still accepted in lenient mode.
+    const c = await page();
+    const mid = await ask(b, bot);
+    await ask(c, bot, {
+      replaces: { artifactId: b, threadId: mid.t.id, commentId: mid.c },
+    });
+    const done = await withdrawAsk(
+      E,
+      a,
+      old.t.id,
+      old.c,
+      bot,
+      view(bot, owner),
+      {
+        artifactId: b,
+        threadId: mid.t.id,
+        commentId: mid.c,
+      },
+    );
+    expect(done.ask?.withdrawn?.replacedBy?.commentId).toBe(mid.c);
+    expect(await rows(a, old.c)).toBe(0);
+  });
+
   it("a capped caller who can open the page but can't edit it can't replace across pages", async () => {
     const a = await page("A");
     const b = await page("B");

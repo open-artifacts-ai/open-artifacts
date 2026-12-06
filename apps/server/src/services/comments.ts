@@ -4536,8 +4536,15 @@ async function checkCrossReplace(
       throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
     throw refuse();
   }
-  if (!cross || lenient) return auth.byRole;
+  if (!cross) return auth.byRole;
   const c = target as StoredComment;
+  if (lenient) {
+    // A pick on the replacement card (or another card replacing it) is fine,
+    // but a plainly withdrawn card is dead and cannot serve as `replacedBy`.
+    if (c.ask?.withdrawn && !c.ask.withdrawn.replacedBy && !c.ask.replacedBy)
+      throw new ApiError("withdrawn", "That ask was withdrawn");
+    return auth.byRole;
+  }
   if (c.ask?.answer || c.ask?.history?.some((p) => p.decision))
     throw new ApiError(
       "already_answered",
@@ -4549,6 +4556,8 @@ async function checkCrossReplace(
     throw new ApiError("withdrawn", "That ask was withdrawn");
   return auth.byRole;
 }
+
+const CROSS_REPLACE_PREAUTH = Symbol("cross-replace-preauth");
 
 /**
  * Withdraws the ask on `commentId`: its asker only (the asking agent, or the
@@ -4565,21 +4574,26 @@ export async function withdrawAsk(
   who: CommentWho,
   viewer: CommentViewer,
   replacedBy?: ReplacesRef,
+  preAuth?: typeof CROSS_REPLACE_PREAUTH,
 ): Promise<Comment> {
-  if (who.kind !== "user" || (await isGuestMember(env, who.id)))
-    throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
-  const c = await askComment(env, artifactId, threadId, commentId);
-  const auth = await askAskerAuth(env, c, who, true);
-  if (!auth.ok) {
-    if (auth.unavailable)
-      throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
-    throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+  if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+  if (preAuth !== CROSS_REPLACE_PREAUTH) {
+    if (await isGuestMember(env, who.id))
+      throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+    const c = await askComment(env, artifactId, threadId, commentId);
+    const auth = await askAskerAuth(env, c, who, true);
+    if (!auth.ok) {
+      if (auth.unavailable)
+        throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
+      throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+    }
+    // The card it was replaced by must be one the same asker posted, on a page
+    // the caller can edit. Not the full replace check: a pick on the new card
+    // (or another card replacing it) does not keep the old one standing, while
+    // a plainly withdrawn card is dead and rejected.
+    if (replacedBy)
+      await checkCrossReplace(env, who, replacedBy, viewer.caller, true);
   }
-  // The card it was replaced by must be one the same asker posted, on a page
-  // the caller can edit. Not the full replace check: a pick on the new card
-  // (or another card replacing it) does not keep the old one standing.
-  if (replacedBy)
-    await checkCrossReplace(env, who, replacedBy, viewer.caller, true);
   const out = await call(() =>
     stub(env, artifactId).commentsWithdraw({
       threadId,
@@ -4618,7 +4632,10 @@ export async function withdrawAsk(
 
 /**
  * After the new ask is posted: withdraws the old one on the other artifact.
- * Never throws; a failure is the notice for the response, and withdraw_ask
+ * `checkCrossReplace` already verified authorization on `old` before writing
+ * `fresh` (and `fresh` was just posted by `who`), so this skips redundant hub
+ * authorization checks (#3973).
+ * Never throws; a DO failure is the notice for the response, and withdraw_ask
  * with `replacedBy` completes it (a retry is idempotent).
  */
 async function finishCrossReplace(
@@ -4637,6 +4654,7 @@ async function finishCrossReplace(
       who,
       viewer,
       fresh,
+      CROSS_REPLACE_PREAUTH,
     );
     return undefined;
   } catch (e) {
