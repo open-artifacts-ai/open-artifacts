@@ -316,7 +316,7 @@ beforeAll(async () => {
 });
 
 describe("auto-injected clean print CSS (#3996)", () => {
-  it("injects clean print CSS into served HTML artifacts with zero author config", async () => {
+  it("injects clean print CSS into served HTML artifacts when artifacts.pdf_export is on", async () => {
     const pub = await publish(
       env as Env,
       owner,
@@ -333,7 +333,7 @@ describe("auto-injected clean print CSS (#3996)", () => {
       new Request(`http://content.localhost${prefix}__view`, {
         headers: { "Sec-Fetch-Dest": "iframe" },
       }),
-      env as Env,
+      envFlagOn(),
     );
     expect(r.status).toBe(200);
     const html = await r.text();
@@ -346,7 +346,31 @@ describe("auto-injected clean print CSS (#3996)", () => {
     );
   });
 
-  it("does not inject print CSS into raw file downloads (?dl=1)", async () => {
+  it("does not inject print CSS when artifacts.pdf_export is off", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Flag Off Report",
+        format: "html",
+        content:
+          "<!doctype html><html><head><title>Off</title></head><body><h1>Hi</h1></body></html>",
+      },
+      null,
+    );
+    const prefix = await signContentPrefix(env as Env, pub.id, 1);
+    const r = await contentApp.fetch(
+      new Request(`http://content.localhost${prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      env as Env,
+    );
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(html).not.toContain("data-oa-print");
+  });
+
+  it("does not inject print CSS into raw file downloads (?dl=1) even when flag is on", async () => {
     const pub = await publish(
       env as Env,
       owner,
@@ -362,7 +386,7 @@ describe("auto-injected clean print CSS (#3996)", () => {
       new Request(`http://content.localhost${path}`, {
         headers: { "Sec-Fetch-Dest": "document" },
       }),
-      env as Env,
+      envFlagOn(),
     );
     expect(r.status).toBe(200);
     const body = await r.text();
