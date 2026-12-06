@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.353.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.5...v0.353.0) (2026-12-06)
+
+
+### Features
+
+* **ci:** wire optional QUONFIG_SDK_KEY secret into staging, prod deploy, and oa:setup ([#3989](https://github.com/open-artifacts-ai/open-artifacts/issues/3989)) ([8b30e67](https://github.com/open-artifacts-ai/open-artifacts/commit/8b30e675989820e9c7fe4c052011a6e88cafe0c0))
+
 ## [0.352.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.4...v0.352.5) (2026-12-06)
 
 
