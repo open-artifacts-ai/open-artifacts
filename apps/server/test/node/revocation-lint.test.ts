@@ -226,6 +226,15 @@ const WIDENS: Readonly<Record<string, string>> = {
   // is lost. (Only a restore and the publish of a new page may be listed here.)
   "page-reads/folders-lifecycle.ts:restoreFolder":
     "a restore brings access back",
+  // #4005: e-signing request/party workflow status columns, never user/artifact access.
+  "esigning/service.ts:createSignatureRequest":
+    "updates superseded signature request status, not access",
+  "esigning/service.ts:signSignatureRequest":
+    "updates signature party/request status on sign, not access",
+  "esigning/service.ts:declineSignatureRequest":
+    "updates signature party/request status on decline, not access",
+  "esigning/service.ts:withdrawSignatureRequest":
+    "updates signature request status on withdraw, not access",
 };
 
 /** Exempt from the scan: the primitives themselves. */

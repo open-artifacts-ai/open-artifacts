@@ -169,6 +169,11 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     exempt: SIGNED_PUT,
   },
   "POST /api/v1/artifacts/:id/chat": { targets: ID },
+  // #4005: Legal E-Signing on Open Artifacts.
+  "POST /api/v1/artifacts/:id/signatures": { targets: ID },
+  "POST /api/v1/artifacts/:id/signatures/:requestId/sign": { targets: ID },
+  "POST /api/v1/artifacts/:id/signatures/:requestId/decline": { targets: ID },
+  "POST /api/v1/artifacts/:id/signatures/:requestId/withdraw": { targets: ID },
   "PATCH /api/v1/artifacts/:id/comments/:threadId": { targets: ID },
   "POST /api/v1/artifacts/:id/comments/:threadId/replies": { targets: ID },
   "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {

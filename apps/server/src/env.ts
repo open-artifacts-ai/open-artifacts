@@ -307,6 +307,8 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /** Ed25519 private key, PKCS#8 DER base64url (broker transport). */
   BROKER_SIGNING_KEY?: string;
+  /** Versioned Ed25519 signing keyset JSON for legal e-signing (#4005). Never logged or returned. */
+  SIGNING_KEYS_JSON?: string;
   /**
    * P3 directory sync (directory/transport.ts). The AES-GCM key sealing the
    * Google refresh token at rest (32+ chars; HKDF "oa:directory-token").
