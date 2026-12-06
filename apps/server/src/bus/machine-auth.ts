@@ -15,6 +15,12 @@ const FIRST_TOUCH = `update bus_machines set last_used_at = ?2
       and u.status = 'active' and u.role in ('owner', 'admin', 'member')
       and u.restricted_manual = 0 and u.restricted_sync = 0)`;
 
+const FIRST_TOUCH_RECHECK = `select 1 as ok from bus_machines
+  where id = ?1 and revoked_at is null and last_used_at is not null
+    and exists (select 1 from users u where u.id = bus_machines.user_id
+      and u.status = 'active' and u.role in ('owner', 'admin', 'member')
+      and u.restricted_manual = 0 and u.restricted_sync = 0)`;
+
 const TOUCH_MACHINE = `update bus_machines set last_used_at = ?2
   where id = ?1 and revoked_at is null and (last_used_at is null or last_used_at <= ?3)`;
 
@@ -68,7 +74,12 @@ export async function touchMachine(
   const now = Date.now();
   if (machine.lastUsedAt === null) {
     const first = await stmt(env.DB, FIRST_TOUCH).bind(machine.id, now).run();
-    if (first.meta.changes !== 1) return false;
+    if (first.meta.changes !== 1) {
+      const stillValid = await stmt(env.DB, FIRST_TOUCH_RECHECK)
+        .bind(machine.id)
+        .first<{ ok: number }>();
+      return stillValid !== null;
+    }
     await noteMemberFirst(env, machine.userId, "agent_connected", ctx);
     return true;
   }

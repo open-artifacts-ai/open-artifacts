@@ -161,6 +161,39 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
     expect(afterRevoke.status).toBe(401);
   });
 
+  it("handles concurrent first /mcp calls on a brand-new machine without spurious 401s", async () => {
+    const user = await member("member");
+    const m = await machine("concurrent-first-box", user.userId);
+
+    // Confirm brand-new machine starts with last_used_at IS NULL
+    const before = await env.DB.prepare(
+      "select last_used_at as lastUsedAt from bus_machines where id = ?1",
+    )
+      .bind(m.id)
+      .first<{ lastUsedAt: number | null }>();
+    expect(before?.lastUsedAt).toBeNull();
+
+    // Fire concurrent /mcp requests against the brand-new machine so they race on FIRST_TOUCH
+    const responses = await Promise.all([
+      mcpPost(m.token, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "oa-bus-artifacts-proxy", version: "0.1.0" },
+      }),
+      mcpPost(m.token, "tools/list", {}),
+      mcpPost(m.token, "tools/list", {}),
+      mcpPost(m.token, "tools/list", {}),
+    ]);
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+
+    const after = await env.DB.prepare(
+      "select last_used_at as lastUsedAt from bus_machines where id = ?1",
+    )
+      .bind(m.id)
+      .first<{ lastUsedAt: number | null }>();
+    expect(after?.lastUsedAt).not.toBeNull();
+  });
+
   it("rejects guest machine tokens at /mcp without touching last_used_at", async () => {
     const guest = await member("guest");
     const m = await machine("guest-box", guest.userId);
