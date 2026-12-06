@@ -382,6 +382,16 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/data`]: art("data.reset"),
   [`GET ${ARTS}/data-subscribe`]: art("subscribe"),
   [`GET ${ARTS}/events`]: art("events"),
+  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
+  [`GET ${ARTS}/streams/:name`]: art("subscribe"),
+  // Floor is read access; handler strictly enforces editor/owner only (403 for viewer & anon).
+  [`POST ${ARTS}/streams/:name/action`]: art("view"),
+  "GET /api/v1/streams/:name/producer": {
+    user: "stream producer for the caller's own named stream (#3998)",
+  },
+  "GET /api/v1/streams/:name/health": {
+    user: "stream health for the caller's own named stream (#3998)",
+  },
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
   // #1100: edit_doc over REST; the service checks "publish" (plan lock, caps).
@@ -784,4 +794,8 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   github_list_releases: { org: "github.read" },
   github_get_file: { org: "github.read" },
   github_get_diff: { org: "github.read" },
+  // #3998: live telemetry stream health for the caller's own named stream.
+  stream_health: {
+    user: "stream health for the caller's own named stream (#3998)",
+  },
 };

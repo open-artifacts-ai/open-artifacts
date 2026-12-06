@@ -22,6 +22,12 @@ import {
   StorageKeySchema,
   ThemeSchema,
 } from "./schemas.js";
+import {
+  StreamActionIdSchema,
+  StreamActionResultSchema,
+  StreamFrameSchema,
+  StreamNameSchema,
+} from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 
 /**
@@ -155,6 +161,9 @@ export const RUNTIME_METHODS = [
   "storage.set",
   "storage.delete",
   "storage.list",
+  "stream.subscribe",
+  "stream.unsubscribe",
+  "stream.action",
 ] as const;
 export type RuntimeMethod = (typeof RUNTIME_METHODS)[number];
 
@@ -573,6 +582,22 @@ export const ShellToArtifactSchema = z.union([
     type: z.literal("comments.focus"),
     id: CommentIdSchema,
   }),
+  /** Live telemetry stream frame delivered by the shell (#3998). */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("stream.frame"),
+    name: StreamNameSchema,
+    frame: StreamFrameSchema,
+  }),
+  /** Live telemetry stream connection status change (#3998). */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("stream.status"),
+    name: StreamNameSchema,
+    status: z.enum(["connected", "offline"]),
+  }),
 ]);
 export type ShellToArtifact = z.infer<typeof ShellToArtifactSchema>;
 
@@ -593,6 +618,9 @@ export const METHOD_CAPABILITY: Record<RuntimeMethod, keyof Capabilities> = {
   "storage.set": "storage",
   "storage.delete": "storage",
   "storage.list": "storage",
+  "stream.subscribe": "streams",
+  "stream.unsubscribe": "streams",
+  "stream.action": "streams",
 };
 
 /** Posts to the parent shell, adding this load's nonce when there is one. */
@@ -711,6 +739,12 @@ export const RUNTIME_PARAMS = {
     cursor: z.string().optional(),
     limit: z.number().int().min(1).max(500).optional(),
   }),
+  "stream.subscribe": z.strictObject({ name: StreamNameSchema }),
+  "stream.unsubscribe": z.strictObject({ name: StreamNameSchema }),
+  "stream.action": z.strictObject({
+    name: StreamNameSchema,
+    action: StreamActionIdSchema,
+  }),
 } satisfies Record<RuntimeMethod, z.ZodType>;
 
 export type RuntimeParams<M extends RuntimeMethod> = z.input<
@@ -736,6 +770,9 @@ export const RUNTIME_RESULTS = {
   "storage.set": z.null(),
   "storage.delete": z.null(),
   "storage.list": PageSchema(StorageKeySchema),
+  "stream.subscribe": z.null(),
+  "stream.unsubscribe": z.null(),
+  "stream.action": StreamActionResultSchema,
 } satisfies Record<RuntimeMethod, z.ZodType>;
 
 export type RuntimeResult<M extends RuntimeMethod> = z.output<

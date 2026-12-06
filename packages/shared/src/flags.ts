@@ -14,15 +14,20 @@ import { z } from "zod";
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `artifacts.streams`: live telemetry streams (M4, #3998).
  */
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
+  "artifacts.streams",
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
+
+/** Live telemetry streams runtime flag key (#3998). */
+export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
 
 /** The full evaluated flag set, one boolean per runtime flag. */
 export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
@@ -33,6 +38,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
+  "artifacts.streams": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -41,6 +47,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
+  "artifacts.streams": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

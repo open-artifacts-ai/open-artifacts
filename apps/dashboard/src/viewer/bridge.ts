@@ -32,6 +32,8 @@ import {
   StorageEntrySchema,
   StorageKeySchema,
   type StorageSetBody,
+  StreamActionResultSchema,
+  StreamViewerWireSchema,
   setupSteps,
 } from "@oa/shared";
 import type { z } from "zod";
@@ -235,6 +237,7 @@ export function createBridge(opts: BridgeOptions) {
   /** The first token-less call that mints (writes, anon-id); others wait so one id is minted. */
   let minting: Promise<void> | null = null;
   const subs = new Map<string, Sub>();
+  const streamSubs = new Map<string, Sub>();
   let disposed = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
@@ -367,6 +370,110 @@ export function createBridge(opts: BridgeOptions) {
     if (--s.refs === 0) {
       stop(s);
       subs.delete(col);
+    }
+  };
+
+  const connectStream = (name: string, s: Sub) => {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const path = R.artifactStream(id, name);
+    const hint = isEmbed() ? `${path.includes("?") ? "&" : "?"}embed=1` : "";
+    const ws = new WebSocket(`${proto}//${location.host}${path}${hint}`);
+    s.ws = ws;
+    const hung = setTimeout(() => {
+      if (ws.readyState === WebSocket.CONNECTING) ws.close();
+    }, CONNECT_TIMEOUT_MS);
+    ws.onopen = () => {
+      clearTimeout(hung);
+      s.attempt = 0;
+      s.connected = true;
+      s.offline = false;
+      s.downSince = undefined;
+      lostFired = false;
+    };
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      const msg = StreamViewerWireSchema.safeParse(raw);
+      if (!msg.success) return;
+      if (msg.data.type === "frame") {
+        reply({
+          oa: 1,
+          type: "event",
+          event: "stream.frame",
+          name,
+          frame: {
+            seq: msg.data.seq,
+            ts: msg.data.ts,
+            data: msg.data.data,
+          },
+        });
+      } else {
+        reply({
+          oa: 1,
+          type: "event",
+          event: "stream.status",
+          name,
+          status: msg.data.producerConnected ? "connected" : "offline",
+        });
+      }
+    };
+    ws.onclose = (e) => {
+      clearTimeout(hung);
+      if (disposed || s.ws !== ws || s.refs <= 0) return;
+      s.ws = null;
+      if (e?.code === 4403 && !lostFired) {
+        lostFired = true;
+        onAccessLost?.();
+      }
+      s.downSince ??= Date.now();
+      if (
+        !s.offline &&
+        (!s.connected ||
+          s.attempt >= OFFLINE_AFTER_TRIES ||
+          Date.now() - s.downSince >= OFFLINE_AFTER_MS)
+      ) {
+        s.offline = true;
+        reply({
+          oa: 1,
+          type: "event",
+          event: "stream.status",
+          name,
+          status: "offline",
+        });
+      }
+      const hold =
+        e?.code === 4403 ? clampRetryHint(retryAfterFromClose(e.reason)) : 0;
+      const delay = Math.max(
+        hold,
+        Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** s.attempt++),
+      );
+      s.timer = setTimeout(() => {
+        if (!disposed && s.refs > 0) connectStream(name, s);
+      }, delay);
+    };
+  };
+
+  const subscribeStream = (name: string): boolean => {
+    let s = streamSubs.get(name);
+    if (!s) {
+      if (streamSubs.size >= MAX_SUBSCRIPTIONS) return false;
+      s = { ws: null, refs: 0, attempt: 0, connected: false, offline: false };
+      streamSubs.set(name, s);
+    }
+    if (s.refs++ === 0) connectStream(name, s);
+    return true;
+  };
+  const unsubscribeStream = (name: string) => {
+    const s = streamSubs.get(name);
+    if (!s || s.refs === 0) return;
+    if (--s.refs === 0) {
+      stop(s);
+      streamSubs.delete(name);
     }
   };
 
@@ -546,6 +653,38 @@ export function createBridge(opts: BridgeOptions) {
         return null;
       case "storage.list":
         return http.get(R.storage(id) + qs(p), KeyPage);
+      case "stream.subscribe":
+        if (!artifact.capabilities.streams?.includes(p.name))
+          throw new ApiClientError(
+            "capability_denied",
+            `Capability not declared for stream "${p.name}"`,
+            403,
+          );
+        if (!subscribeStream(p.name))
+          throw new ApiClientError(
+            "rate_limited",
+            "Too many subscriptions",
+            429,
+          );
+        return null;
+      case "stream.unsubscribe":
+        unsubscribeStream(p.name);
+        return null;
+      case "stream.action":
+        if (!artifact.capabilities.streams?.includes(p.name))
+          throw new ApiClientError(
+            "capability_denied",
+            `Capability not declared for stream "${p.name}"`,
+            403,
+          );
+        // Host-mediated POST inheriting viewer session cookies (never exposing credentials to artifact JS).
+        return api.send(
+          "POST",
+          R.artifactStreamAction(id, p.name),
+          { action: p.action },
+          StreamActionResultSchema,
+          abort.signal,
+        );
     }
   }
 
@@ -694,6 +833,8 @@ export function createBridge(opts: BridgeOptions) {
     iframe.removeEventListener("load", onLoad);
     for (const s of subs.values()) stop(s);
     subs.clear();
+    for (const s of streamSubs.values()) stop(s);
+    streamSubs.clear();
   };
   const onLoad = () => {
     if (disposed) return;
