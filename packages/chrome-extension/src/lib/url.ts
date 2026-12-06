@@ -117,3 +117,41 @@ export function isSameOrigin(
     return false;
   }
 }
+
+/**
+ * Validates that a target URL (e.g., signed upload URL or published artifact URL)
+ * uses https: (or http://localhost / http://127.0.0.1 for local dev) and is
+ * strictly same-origin with the configured Open Artifacts instance.
+ */
+export function assertInstanceTargetUrl(
+  instanceOrigin: string,
+  targetUrl: string,
+  label = "URL",
+): string {
+  const safeOrigin = validateInstanceUrl(instanceOrigin);
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    throw new Error(`Invalid ${label}: must be an absolute URL.`);
+  }
+
+  const isHttps = parsed.protocol === "https:";
+  const isLocalHttp =
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+
+  if (!isHttps && !isLocalHttp) {
+    throw new Error(
+      `Refusing ${label} with unsafe protocol "${parsed.protocol}".`,
+    );
+  }
+
+  if (parsed.origin !== safeOrigin) {
+    throw new Error(
+      `Refusing ${label} outside configured instance origin (${safeOrigin}).`,
+    );
+  }
+
+  return parsed.toString();
+}

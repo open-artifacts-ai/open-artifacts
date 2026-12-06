@@ -8,6 +8,31 @@ const FORBIDDEN_TAGS = new Set([
   "frame",
   "frameset",
   "base",
+  "math",
+  "set",
+  "animate",
+  "animatetransform",
+  "animatemotion",
+  "foreignobject",
+  "use",
+]);
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "frame",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
 ]);
 
 const URL_ATTRIBUTES = new Set([
@@ -25,27 +50,43 @@ const URL_ATTRIBUTES = new Set([
 
 const STRIPPED_ATTRIBUTES = new Set(["srcdoc"]);
 
+function safeFromCodePoint(cp: number): string {
+  if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) {
+    return "\uFFFD";
+  }
+  return String.fromCodePoint(cp);
+}
+
 /**
  * Decodes basic HTML numeric/named entities so obfuscated schemes like
  * `&#106;avascript:alert(1)` or `java&#x09;script:` are caught.
+ * Guards code points outside `0..0x10FFFF` to prevent `RangeError`.
  */
 function decodeBasicEntities(value: string): string {
   return value
-    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) =>
-      String.fromCodePoint(Number.parseInt(hex, 16)),
-    )
-    .replace(/&#(\d+);?/g, (_, dec: string) =>
-      String.fromCodePoint(Number.parseInt(dec, 10)),
-    )
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      // Limit hex length to avoid overflow before parseInt
+      if (hex.length > 8) return "\uFFFD";
+      return safeFromCodePoint(Number.parseInt(hex, 16));
+    })
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      if (dec.length > 9) return "\uFFFD";
+      return safeFromCodePoint(Number.parseInt(dec, 10));
+    })
     .replace(/&colon;/gi, ":")
     .replace(/&tab;/gi, "\t")
-    .replace(/&newline;/gi, "\n");
+    .replace(/&newline;/gi, "\n")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&amp;/gi, "&");
 }
 
 /**
  * Returns true if the URL uses a dangerous executable scheme:
  * `javascript:`, `vbscript:`, `data:text/html`, `data:application/xhtml+xml`,
- * `data:image/svg+xml`, or `data:text/javascript`.
+ * `data:image/svg+xml`, `data:text/javascript`, or `data:application/javascript`.
  */
 export function isDangerousUrl(raw: string): boolean {
   const decoded = decodeBasicEntities(raw);
@@ -85,34 +126,221 @@ function sanitizeSrcset(raw: string): string | null {
 }
 
 /**
- * Sanitizes inline CSS text (`<style>` contents or `style="..."` attribute)
- * to strip legacy `expression(...)`, `javascript:` / `vbscript:` `url(...)`,
- * and `-moz-binding` / `behavior:`.
+ * Decodes CSS backslash escapes (`\6a `, `\6a`, `\g`) so obfuscated keywords
+ * and URLs like `url(\6a avascript:alert(1))` or `\65 xpression(...)` are exposed.
+ */
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_, hex: string) =>
+      safeFromCodePoint(Number.parseInt(hex, 16)),
+    )
+    .replace(/\\([^\n\r\f0-9a-fA-F])/g, "$1");
+}
+
+/**
+ * Strips all CSS comments `/* ... *\/` (including unclosed trailing comments).
+ */
+function stripCssComments(css: string): string {
+  let out = css;
+  let prev: string;
+  do {
+    prev = out;
+    out = out.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
+  } while (out !== prev);
+  return out;
+}
+
+/**
+ * Removes balanced `expression(...)` calls (including nested parentheses).
+ */
+function stripCssExpressions(css: string): string {
+  let out = "";
+  let i = 0;
+  const lower = css.toLowerCase();
+
+  while (i < css.length) {
+    const idx = lower.indexOf("expression", i);
+    if (idx < 0) {
+      out += css.slice(i);
+      break;
+    }
+    // Check word boundary before "expression"
+    const prevChar = idx > 0 ? lower[idx - 1] : " ";
+    if (/[a-z0-9_-]/.test(prevChar)) {
+      out += css.slice(i, idx + 10);
+      i = idx + 10;
+      continue;
+    }
+    // Look ahead for optional whitespace + "("
+    let j = idx + 10;
+    while (j < css.length && /\s/.test(css[j])) j++;
+    if (css[j] !== "(") {
+      out += css.slice(i, idx + 10);
+      i = idx + 10;
+      continue;
+    }
+    out += css.slice(i, idx);
+    // Skip balanced parentheses
+    let depth = 0;
+    let inQuote: string | null = null;
+    while (j < css.length) {
+      const ch = css[j];
+      if (inQuote) {
+        if (ch === "\\" && j + 1 < css.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === inQuote) inQuote = null;
+      } else if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          j += 1;
+          break;
+        }
+      }
+      j += 1;
+    }
+    i = j;
+  }
+
+  return out;
+}
+
+/**
+ * Sanitizes `url(...)` calls in CSS by inspecting the inner URL (with quotes
+ * stripped) against `isDangerousUrl`.
+ */
+function sanitizeCssUrls(css: string): string {
+  let out = "";
+  let i = 0;
+  const lower = css.toLowerCase();
+
+  while (i < css.length) {
+    const idx = lower.indexOf("url", i);
+    if (idx < 0) {
+      out += css.slice(i);
+      break;
+    }
+    const prevChar = idx > 0 ? lower[idx - 1] : " ";
+    if (/[a-z0-9_-]/.test(prevChar)) {
+      out += css.slice(i, idx + 3);
+      i = idx + 3;
+      continue;
+    }
+    let j = idx + 3;
+    while (j < css.length && /\s/.test(css[j])) j++;
+    if (css[j] !== "(") {
+      out += css.slice(i, idx + 3);
+      i = idx + 3;
+      continue;
+    }
+
+    const openParen = j;
+    j += 1;
+    let depth = 1;
+    let inQuote: string | null = null;
+    while (j < css.length && depth > 0) {
+      const ch = css[j];
+      if (inQuote) {
+        if (ch === "\\" && j + 1 < css.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === inQuote) inQuote = null;
+      } else if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+      j += 1;
+    }
+
+    const rawInner = css.slice(openParen + 1, j).trim();
+    const unquoted =
+      (rawInner.startsWith('"') && rawInner.endsWith('"')) ||
+      (rawInner.startsWith("'") && rawInner.endsWith("'"))
+        ? rawInner.slice(1, -1)
+        : rawInner;
+
+    const endPos = j < css.length && css[j] === ")" ? j + 1 : j;
+    out += css.slice(i, idx);
+    if (isDangerousUrl(unquoted)) {
+      out += "url()";
+    } else {
+      out += css.slice(idx, endPos);
+    }
+    i = endPos;
+  }
+
+  return out;
+}
+
+/**
+ * Strips `@import ...;` rules from CSS.
+ */
+function stripCssImports(css: string): string {
+  return css.replace(/@import\b(?:[^;"'}]|"[^"]*"|'[^']*')*(?:;|$)/gi, "");
+}
+
+/**
+ * Escapes `<` (including any `</style` sequence, case-insensitive) inside
+ * `<style>` text as CSS hex escape `\3c ` so inlined CSS can never break out
+ * of a `<style>` element on HTML serialization.
+ */
+export function escapeStyleTagBreakout(css: string): string {
+  return css
+    .replace(/<\s*\/\s*style/gi, "\\3c /style")
+    .replaceAll("<", "\\3c ");
+}
+
+/**
+ * Sanitizes inline CSS text (`<style>` contents or `style="..."` attribute):
+ * - Strips CSS comments `/* ... *\/`
+ * - Decodes CSS backslash escapes so obfuscated payloads cannot hide
+ * - Strips `@import` rules
+ * - Strips `expression(...)` (including nested parentheses)
+ * - Strips `behavior:` and `-moz-binding:` declarations
+ * - Neutralizes `url(...)` referencing `javascript:`, `vbscript:`,
+ *   `data:text/html`, `data:image/svg+xml`, etc.
+ * - Escapes `</style` breakout sequences
  */
 export function sanitizeCss(css: string): string {
-  return css
-    .replace(/expression\s*\([^)]*\)/gi, "")
-    .replace(/behavior\s*:\s*[^;}\n]+/gi, "")
-    .replace(/-moz-binding\s*:\s*[^;}\n]+/gi, "")
-    .replace(
-      /url\s*\(\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*'|(?:javascript|vbscript|data\s*:\s*text\/html)[^)]*)\s*\)/gi,
-      "url()",
-    );
+  let cleaned = stripCssComments(css);
+  cleaned = decodeCssEscapes(cleaned);
+  cleaned = stripCssComments(cleaned);
+  cleaned = stripCssImports(cleaned);
+  cleaned = stripCssExpressions(cleaned);
+  cleaned = cleaned.replace(/behavior\s*:\s*[^;}\n]+/gi, "");
+  cleaned = cleaned.replace(/-moz-binding\s*:\s*[^;}\n]+/gi, "");
+  cleaned = sanitizeCssUrls(cleaned);
+  cleaned = escapeStyleTagBreakout(cleaned);
+  return cleaned;
 }
 
 /**
  * Strictly sanitizes a live DOM Document (or clone) in place.
  * Strips:
- * - ALL `<script>`, `<noscript>`, `<iframe>`, `<object>`, `<embed>`, `<applet>`, `<frame>`, `<frameset>`, `<base>`
+ * - ALL forbidden elements (`<script>`, `<noscript>`, `<iframe>`, `<object>`,
+ *   `<embed>`, `<applet>`, `<frame>`, `<frameset>`, `<base>`, `<math>`,
+ *   SVG `<set>`, `<animate>`, `<animateTransform>`, `<animateMotion>`,
+ *   `<foreignObject>`, `<use>`)
  * - `<meta http-equiv="refresh">` (case-insensitive)
- * - ALL `on*` event handler attributes
- * - `srcdoc` attributes
+ * - `<link rel="modulepreload">` and `<link as="script">`
+ * - ALL `on*` event handler attributes and `srcdoc`
  * - `javascript:`, `vbscript:`, and dangerous `data:` URLs on URL-bearing attributes
- * - Dangerous CSS expressions/URLs in `<style>` and `style` attributes
+ * - Dangerous CSS constructs and `</style` breakouts in `<style>` and `style` attributes
  */
 export function sanitizeDocument(doc: Document): void {
   const elements = Array.from(doc.querySelectorAll("*"));
   for (const el of elements) {
+    if (!el.parentNode && el !== doc.documentElement) continue;
     const tag = el.tagName.toLowerCase();
 
     if (FORBIDDEN_TAGS.has(tag)) {
@@ -178,85 +406,323 @@ export function sanitizeDocument(doc: Document): void {
   }
 }
 
+interface ParsedAttr {
+  name: string;
+  value: string;
+  hasValue: boolean;
+}
+
+function escapeAttrValue(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function isAsciiAlpha(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === "-" ||
+    ch === ":" ||
+    ch === "_"
+  );
+}
+
+function isWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
 /**
- * Pure string-based sanitizer fallback for environments without DOMParser
- * (such as MV3 service workers). Removes forbidden elements, meta refresh,
- * `on*` attributes, `srcdoc`, and dangerous URLs.
+ * State-machine HTML tokenizer and sanitizer for environments without `DOMParser`
+ * (such as MV3 service workers). Properly handles:
+ * - Quoted `>` inside attributes (`<img title=">" onerror=...>`)
+ * - `/` as attribute separator (`<svg/onload=...>`, `<a/href="javascript:...">`)
+ * - Double-quoted, single-quoted, backtick-quoted, and unquoted attribute values
+ * - HTML comments (`<!-- ... -->`) and CDATA sections (`<![CDATA[ ... ]]>`)
+ * - Forbidden tags and their nested/rawtext bodies (`<script>`, `<math>`,
+ *   `<svg>` animation/use/foreignObject elements, `<iframe>`, etc.)
+ * - `<style>` rawtext body sanitization + `</style` breakout escaping
  */
 export function sanitizeHtmlString(html: string): string {
-  let out = html;
+  const len = html.length;
+  let i = 0;
+  let out = "";
+  const forbiddenStack: string[] = [];
 
-  // Strip forbidden paired tags and their bodies (iterate to defeat nesting tricks like <scr<script>ipt>)
-  const pairedPattern =
-    /<(script|noscript|iframe|object|embed|applet|frame|frameset)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-  let prev: string;
-  do {
-    prev = out;
-    out = out.replace(pairedPattern, "");
-  } while (out !== prev);
+  while (i < len) {
+    const ch = html[i];
 
-  // Strip self-closing or unclosed forbidden tags and <base>
-  out = out.replace(
-    /<\/?(script|noscript|iframe|object|embed|applet|frame|frameset|base)\b[^>]*>/gi,
-    "",
-  );
+    if (ch !== "<") {
+      if (forbiddenStack.length === 0) {
+        out += ch;
+      }
+      i += 1;
+      continue;
+    }
 
-  // Strip <meta http-equiv="refresh" ...>
-  out = out.replace(
-    /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)[^>]*>/gi,
-    "",
-  );
+    // HTML comment: <!-- ... -->
+    if (html.startsWith("<!--", i)) {
+      const end = html.indexOf("-->", i + 4);
+      i = end >= 0 ? end + 3 : len;
+      continue;
+    }
 
-  // Sanitize <style> blocks
-  out = out.replace(
-    /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
-    (_m, open: string, body: string, close: string) =>
-      `${open}${sanitizeCss(body)}${close}`,
-  );
+    // CDATA section: <![CDATA[ ... ]]>
+    if (html.slice(i, i + 9).toLowerCase() === "<![cdata[") {
+      const end = html.indexOf("]]>", i + 9);
+      i = end >= 0 ? end + 3 : len;
+      continue;
+    }
 
-  // Strip on* handlers and srcdoc attributes on remaining tags
-  out = out.replace(/<([a-z][a-z0-9:-]*)(\s[^>]*)?>/gi, (full, tag, attrs) => {
-    if (!attrs) return full;
-    let cleaned = String(attrs);
-    // Remove on* and srcdoc attributes (double-quoted, single-quoted, or unquoted)
-    cleaned = cleaned.replace(
-      /\s+(?:on[a-z0-9_-]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-      "",
-    );
-    // Remove bare boolean on* attributes
-    cleaned = cleaned.replace(/\s+on[a-z0-9_-]+(?=\s|$)/gi, "");
-    // Sanitize URL attributes
-    cleaned = cleaned.replace(
-      /\s+(href|src|xlink:href|action|formaction|poster|data|background|cite)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
-      (
-        match: string,
-        _attr: string,
-        dq: string | undefined,
-        sq: string | undefined,
-        uq: string | undefined,
-      ) => {
-        const val = dq ?? sq ?? uq ?? "";
-        return isDangerousUrl(val) ? "" : match;
-      },
-    );
-    // Sanitize inline style attributes
-    cleaned = cleaned.replace(
-      /\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
-      (_match: string, dq: string | undefined, sq: string | undefined) => {
-        const quote = dq !== undefined ? '"' : "'";
-        const val = sanitizeCss(dq ?? sq ?? "");
-        return ` style=${quote}${val}${quote}`;
-      },
-    );
-    return `<${tag}${cleaned}>`;
-  });
+    // DOCTYPE declaration: <!DOCTYPE ...>
+    if (html.slice(i, i + 9).toLowerCase() === "<!doctype") {
+      const end = html.indexOf(">", i + 9);
+      if (end >= 0) {
+        if (forbiddenStack.length === 0) {
+          out += html.slice(i, end + 1);
+        }
+        i = end + 1;
+      } else {
+        i = len;
+      }
+      continue;
+    }
+
+    // Other bogus declarations / processing instructions (<!..., <?...)
+    if (html[i + 1] === "!" || html[i + 1] === "?") {
+      const end = html.indexOf(">", i + 2);
+      i = end >= 0 ? end + 1 : len;
+      continue;
+    }
+
+    // End tag: </tagName ...>
+    if (html[i + 1] === "/") {
+      let j = i + 2;
+      while (j < len && isWhitespace(html[j])) j += 1;
+      const nameStart = j;
+      while (j < len && isTagNameChar(html[j])) j += 1;
+      const endTagName = html.slice(nameStart, j).toLowerCase();
+      while (j < len && html[j] !== ">") j += 1;
+      const nextPos = j < len ? j + 1 : len;
+
+      if (endTagName && FORBIDDEN_TAGS.has(endTagName)) {
+        const stackIdx = forbiddenStack.lastIndexOf(endTagName);
+        if (stackIdx >= 0) {
+          forbiddenStack.splice(stackIdx);
+        }
+        i = nextPos;
+        continue;
+      }
+
+      if (forbiddenStack.length === 0 && endTagName) {
+        out += `</${endTagName}>`;
+      }
+      i = nextPos;
+      continue;
+    }
+
+    // Start tag: must begin with ASCII alpha after `<`
+    if (i + 1 >= len || !isAsciiAlpha(html[i + 1])) {
+      if (forbiddenStack.length === 0) {
+        out += "&lt;";
+      }
+      i += 1;
+      continue;
+    }
+
+    let j = i + 1;
+    const tagStart = j;
+    while (j < len && isTagNameChar(html[j])) j += 1;
+    const tagName = html.slice(tagStart, j).toLowerCase();
+
+    // Parse attributes with a proper state machine
+    const attrs: ParsedAttr[] = [];
+    let selfClosing = false;
+
+    while (j < len) {
+      // Skip whitespace and `/` separators (HTML5 treats `/` between attrs as separator)
+      while (j < len && (isWhitespace(html[j]) || html[j] === "/")) {
+        if (html[j] === "/" && html[j + 1] === ">") {
+          selfClosing = true;
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (j >= len) break;
+      if (html[j] === ">") {
+        j += 1;
+        break;
+      }
+
+      // Parse attribute name
+      const attrNameStart = j;
+      while (
+        j < len &&
+        !isWhitespace(html[j]) &&
+        html[j] !== "=" &&
+        html[j] !== ">" &&
+        html[j] !== "/"
+      ) {
+        j += 1;
+      }
+      const attrName = html.slice(attrNameStart, j);
+      if (!attrName) {
+        j += 1;
+        continue;
+      }
+
+      while (j < len && isWhitespace(html[j])) j += 1;
+
+      let hasValue = false;
+      let attrValue = "";
+
+      if (j < len && html[j] === "=") {
+        hasValue = true;
+        j += 1;
+        while (j < len && isWhitespace(html[j])) j += 1;
+        if (j < len) {
+          const quote = html[j];
+          if (quote === '"' || quote === "'" || quote === "`") {
+            j += 1;
+            const valStart = j;
+            while (j < len && html[j] !== quote) j += 1;
+            attrValue = html.slice(valStart, j);
+            if (j < len && html[j] === quote) j += 1;
+          } else {
+            const valStart = j;
+            while (j < len && !isWhitespace(html[j]) && html[j] !== ">") {
+              j += 1;
+            }
+            attrValue = html.slice(valStart, j);
+          }
+        }
+      }
+
+      attrs.push({ name: attrName, value: attrValue, hasValue });
+    }
+
+    i = j;
+
+    // Handle forbidden tags
+    if (FORBIDDEN_TAGS.has(tagName)) {
+      if (!selfClosing && !VOID_TAGS.has(tagName)) {
+        // For rawtext forbidden tags like <script> / <noscript> / <iframe>,
+        // scan directly to their matching closing tag so quoted tags inside JS don't confuse nesting.
+        if (
+          tagName === "script" ||
+          tagName === "noscript" ||
+          tagName === "iframe"
+        ) {
+          const closeRe = new RegExp(`<\\/\\s*${tagName}\\b[^>]*>`, "i");
+          const rest = html.slice(i);
+          const match = closeRe.exec(rest);
+          i = match ? i + match.index + match[0].length : len;
+        } else {
+          forbiddenStack.push(tagName);
+        }
+      }
+      continue;
+    }
+
+    // If currently inside a forbidden element's subtree, discard everything
+    if (forbiddenStack.length > 0) {
+      continue;
+    }
+
+    // Drop <meta http-equiv="refresh">
+    if (tagName === "meta") {
+      const httpEquiv = attrs.find(
+        (a) => a.name.toLowerCase() === "http-equiv",
+      );
+      if (httpEquiv && httpEquiv.value.trim().toLowerCase() === "refresh") {
+        continue;
+      }
+    }
+
+    // Drop <link rel="modulepreload"> and <link as="script">
+    if (tagName === "link") {
+      const rel =
+        attrs
+          .find((a) => a.name.toLowerCase() === "rel")
+          ?.value.toLowerCase() ?? "";
+      const asAttr =
+        attrs.find((a) => a.name.toLowerCase() === "as")?.value.toLowerCase() ??
+        "";
+      if (rel.includes("modulepreload") || asAttr === "script") {
+        continue;
+      }
+    }
+
+    // Sanitize attributes on allowed tags
+    const cleanAttrs: string[] = [];
+    for (const attr of attrs) {
+      const lowerName = attr.name.toLowerCase();
+      if (lowerName.startsWith("on") || STRIPPED_ATTRIBUTES.has(lowerName)) {
+        continue;
+      }
+
+      if (lowerName === "style") {
+        const cleaned = sanitizeCss(attr.value);
+        if (cleaned.trim()) {
+          cleanAttrs.push(`style="${escapeAttrValue(cleaned)}"`);
+        }
+        continue;
+      }
+
+      if (URL_ATTRIBUTES.has(lowerName)) {
+        if (lowerName === "srcset") {
+          const cleaned = sanitizeSrcset(attr.value);
+          if (cleaned !== null) {
+            cleanAttrs.push(`srcset="${escapeAttrValue(cleaned)}"`);
+          }
+        } else if (!isDangerousUrl(attr.value)) {
+          cleanAttrs.push(`${lowerName}="${escapeAttrValue(attr.value)}"`);
+        }
+        continue;
+      }
+
+      if (attr.hasValue) {
+        cleanAttrs.push(`${lowerName}="${escapeAttrValue(attr.value)}"`);
+      } else {
+        cleanAttrs.push(lowerName);
+      }
+    }
+
+    const attrStr = cleanAttrs.length > 0 ? ` ${cleanAttrs.join(" ")}` : "";
+    const closingSlash = selfClosing && !VOID_TAGS.has(tagName) ? " /" : "";
+
+    // Handle <style> rawtext body
+    if (tagName === "style" && !selfClosing) {
+      const closeRe = /<\/\s*style\b[^>]*>/i;
+      const rest = html.slice(i);
+      const match = closeRe.exec(rest);
+      const rawCss = match ? rest.slice(0, match.index) : rest;
+      const safeCss = sanitizeCss(rawCss);
+      out += `<style${attrStr}>${safeCss}</style>`;
+      i = match ? i + match.index + match[0].length : len;
+      continue;
+    }
+
+    out += `<${tagName}${attrStr}${closingSlash}>`;
+  }
 
   return out;
 }
 
 /**
- * Sanitizes an HTML document string using DOMParser when available (browser/happy-dom)
- * and falls back to `sanitizeHtmlString` in DOM-less environments (service workers).
+ * Sanitizes an HTML document string using `DOMParser` + `sanitizeDocument` when
+ * available (browser/tab/happy-dom) and falls back to the state-machine
+ * `sanitizeHtmlString` in DOM-less environments (service workers).
  */
 export function sanitizeHtmlDocument(html: string): string {
   if (typeof DOMParser !== "undefined") {

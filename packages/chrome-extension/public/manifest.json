@@ -3,7 +3,18 @@
   "name": "Open Artifacts",
   "version": "0.1.0",
   "description": "Capture web pages, selections, files, and local folders directly to Open Artifacts as private artifacts.",
-  "permissions": ["activeTab", "contextMenus", "storage", "identity"],
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "storage",
+    "identity",
+    "scripting"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
   "action": {
     "default_title": "Publish to Open Artifacts",
     "default_popup": "popup.html",

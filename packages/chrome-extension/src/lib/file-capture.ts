@@ -1,4 +1,12 @@
-import { MAX_FILE_BYTES } from "./constants.ts";
+import { MAX_FILE_BYTES, MAX_FILENAME_CHARS } from "./constants.ts";
+
+const RESERVED_FILENAMES = new Set([
+  ".",
+  "..",
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 export type ArtifactFormat = "html" | "markdown" | "code" | "pdf" | "image";
 
@@ -78,21 +86,98 @@ export function detectRawFileType(
 
 /**
  * Infers a safe filename from a URL and detected file type.
+ * Rejects reserved names (`__proto__`, `constructor`, `prototype`, `.`, `..`)
+ * and caps length at 128 characters while preserving the extension.
  */
 export function deriveFilename(url: string, fallbackExt: string): string {
+  const safeFallbackExt =
+    fallbackExt.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16) || "bin";
   try {
     const pathname = new URL(url).pathname;
     const raw = decodeURIComponent(
       pathname.slice(pathname.lastIndexOf("/") + 1),
     ).trim();
-    const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, "_");
-    if (cleaned && cleaned !== "." && cleaned !== "..") {
-      return cleaned;
+    let cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // Strip leading dots/underscores-only or dot-only names
+    if (cleaned && !/^\.+$/.test(cleaned)) {
+      if (cleaned.length > MAX_FILENAME_CHARS) {
+        const dot = cleaned.lastIndexOf(".");
+        if (dot > 0 && cleaned.length - dot <= 16) {
+          const ext = cleaned.slice(dot);
+          const stem = cleaned.slice(0, MAX_FILENAME_CHARS - ext.length);
+          cleaned = `${stem || "capture"}${ext}`;
+        } else {
+          cleaned = cleaned.slice(0, MAX_FILENAME_CHARS);
+        }
+      }
+      if (!RESERVED_FILENAMES.has(cleaned.toLowerCase())) {
+        return cleaned;
+      }
     }
   } catch {
     // Fallback below
   }
-  return `capture.${fallbackExt}`;
+  return `capture.${safeFallbackExt}`;
+}
+
+/**
+ * Reads a fetch Response body up to `maxBytes` (default 25 MB), checking
+ * `Content-Length` up front and streaming via `res.body.getReader()` so an
+ * oversized response is aborted immediately without buffering into memory.
+ */
+export async function readResponseBytesCapped(
+  res: Response,
+  maxBytes = MAX_FILE_BYTES,
+  label = "File",
+): Promise<Uint8Array> {
+  const clHeader = res.headers.get("content-length");
+  if (clHeader !== null) {
+    const declared = Number(clHeader.trim());
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      const mb = (maxBytes / (1024 * 1024)).toFixed(0);
+      throw new Error(
+        `${label} exceeds the ${mb} MB upload limit (${declared} bytes).`,
+      );
+    }
+  }
+
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    assertFileSizeWithinLimit(buf.byteLength, label, maxBytes);
+    return buf;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        const mb = (maxBytes / (1024 * 1024)).toFixed(0);
+        throw new Error(
+          `${label} exceeds the ${mb} MB upload limit (>${maxBytes} bytes).`,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  assertFileSizeWithinLimit(total, label, maxBytes);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { BackgroundResponse } from "./background.ts";
-import { OaApiClient } from "./lib/api-client.ts";
+import { getValidAuthClient } from "./lib/auth-client.ts";
+import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
   clearUrlArtifactMappings,
   getActiveInstanceId,
@@ -99,6 +100,12 @@ function renderInstanceCard(
         "info",
       );
       try {
+        const granted = await requestInstanceOriginPermission(inst.url);
+        if (!granted) {
+          throw new Error(
+            `Host permission for ${inst.url} is required to sign in.`,
+          );
+        }
         const res = await chrome.runtime.sendMessage<BackgroundResponse>({
           type: "START_OAUTH",
           instanceId: inst.id,
@@ -124,10 +131,13 @@ function renderInstanceCard(
     testBtn.addEventListener("click", () => {
       void (async () => {
         try {
-          const client = new OaApiClient({
-            instanceUrl: inst.url,
-            accessToken: inst.auth?.accessToken ?? "",
-          });
+          const granted = await requestInstanceOriginPermission(inst.url);
+          if (!granted) {
+            throw new Error(
+              `Host permission for ${inst.url} is required to verify connection.`,
+            );
+          }
+          const client = await getValidAuthClient(inst);
           const me = await client.getMe();
           showFeedback(
             `Connected to ${inst.label} as ${me.name ?? me.email ?? me.id}.`,
@@ -204,6 +214,8 @@ addForm.addEventListener("submit", (event) => {
       const label = labelInput.value.trim() || new URL(normalizedUrl).host;
       const pat = patInput.value.trim();
 
+      const granted = await requestInstanceOriginPermission(normalizedUrl);
+
       const saved = await upsertInstance({
         label,
         url: normalizedUrl,
@@ -214,8 +226,10 @@ addForm.addEventListener("submit", (event) => {
       urlInput.value = "";
       patInput.value = "";
       showFeedback(
-        `Saved instance "${saved.label}" (${saved.url}).`,
-        "success",
+        granted
+          ? `Saved instance "${saved.label}" (${saved.url}).`
+          : `Saved instance "${saved.label}" (${saved.url}). Note: host permission was not granted yet — click Sign in or Verify to grant access.`,
+        granted ? "success" : "info",
       );
       await renderInstances();
     } catch (err) {

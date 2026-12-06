@@ -15,18 +15,25 @@ describe("validateRelativePath", () => {
     );
   });
 
-  it("rejects path traversal, absolute paths, drive prefixes, and control chars", () => {
+  it("rejects path traversal, backslashes, absolute paths, drive prefixes, reserved segments, and control chars", () => {
     expect(() => validateRelativePath("../secret.txt")).toThrow(/traversal/i);
     expect(() => validateRelativePath("a/../../etc/passwd")).toThrow(
       /traversal/i,
     );
     expect(() => validateRelativePath("./index.html")).toThrow(/traversal/i);
     expect(() => validateRelativePath("/etc/passwd")).toThrow(/Absolute/i);
+    expect(() => validateRelativePath("assets\\main.css")).toThrow(
+      /Backslashes/i,
+    );
     expect(() => validateRelativePath("C:\\Windows\\win.ini")).toThrow(
       /Drive-prefixed/i,
     );
     expect(() => validateRelativePath("bad\0name.html")).toThrow(/control/i);
     expect(() => validateRelativePath("a//b.html")).toThrow(/empty segment/i);
+    expect(() => validateRelativePath("__proto__/x.html")).toThrow(/Reserved/i);
+    expect(() => validateRelativePath("a/constructor/b.js")).toThrow(
+      /Reserved/i,
+    );
   });
 });
 
@@ -51,6 +58,23 @@ describe("validateFolderFiles", () => {
     expect(bundle.format).toBe("html");
     expect(bundle.files).toHaveLength(2);
     expect(bundle.totalBytes).toBeGreaterThan(0);
+  });
+
+  it("rejects 0-byte files before upload", () => {
+    expect(() =>
+      validateFolderFiles([
+        {
+          path: "index.html",
+          bytes: enc.encode("<h1>Hello</h1>"),
+          contentType: "text/html",
+        },
+        {
+          path: "empty.txt",
+          bytes: new Uint8Array(0),
+          contentType: "text/plain",
+        },
+      ]),
+    ).toThrow(/empty \(0 bytes\)/i);
   });
 
   it("rejects folders without root index.html", () => {
@@ -132,20 +156,21 @@ describe("validateFolderFiles", () => {
 });
 
 describe("readDirectoryHandle", () => {
-  it("walks nested directories, skips .DS_Store, and validates paths", async () => {
-    const makeFile = (name: string, content: string): FileHandleLike => ({
-      kind: "file",
-      name,
-      async getFile() {
-        return new File([content], name);
-      },
-    });
+  const makeFile = (name: string, content: string): FileHandleLike => ({
+    kind: "file",
+    name,
+    async getFile() {
+      return new File([content], name);
+    },
+  });
 
+  it("walks nested directories, skips .DS_Store and 0-byte files cleanly, and validates paths", async () => {
     const subDir: DirectoryHandleLike = {
       kind: "directory",
       name: "js",
       async *entries() {
         yield ["app.js", makeFile("app.js", "console.log('ok');")];
+        yield ["empty.js", makeFile("empty.js", "")];
       },
     };
 
@@ -165,5 +190,52 @@ describe("readDirectoryHandle", () => {
       "index.html",
       "js/app.js",
     ]);
+    expect(bundle.skippedEmptyFiles).toEqual(["js/empty.js"]);
+  });
+
+  it("enforces max recursion depth and detects directory cycles", async () => {
+    const deepLeaf: DirectoryHandleLike = {
+      kind: "directory",
+      name: "d3",
+      async *entries() {
+        yield ["a.txt", makeFile("a.txt", "ok")];
+      },
+    };
+    const d2: DirectoryHandleLike = {
+      kind: "directory",
+      name: "d2",
+      async *entries() {
+        yield ["d3", deepLeaf];
+      },
+    };
+    const d1: DirectoryHandleLike = {
+      kind: "directory",
+      name: "d1",
+      async *entries() {
+        yield ["d2", d2];
+      },
+    };
+    const rootDeep: DirectoryHandleLike = {
+      kind: "directory",
+      name: "root",
+      async *entries() {
+        yield ["index.html", makeFile("index.html", "<h1>hi</h1>")];
+        yield ["d1", d1];
+      },
+    };
+
+    await expect(
+      readDirectoryHandle(rootDeep, { maxDepth: 2 }),
+    ).rejects.toThrow(/maximum depth/i);
+
+    // Self-referential cycle
+    const cyclic: DirectoryHandleLike = {
+      kind: "directory",
+      name: "loop",
+      async *entries() {
+        yield ["again", cyclic];
+      },
+    };
+    await expect(readDirectoryHandle(cyclic)).rejects.toThrow(/cycle/i);
   });
 });

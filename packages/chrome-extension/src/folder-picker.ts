@@ -1,6 +1,9 @@
-import { OaApiClient } from "./lib/api-client.ts";
+import { sanitizeCommitMessage } from "./lib/api-client.ts";
+import { getValidAuthClient } from "./lib/auth-client.ts";
 import { readDirectoryHandle } from "./lib/folder-upload.ts";
+import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import { getActiveInstance, getLastFolderId } from "./lib/storage.ts";
+import { assertInstanceTargetUrl } from "./lib/url.ts";
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -49,6 +52,11 @@ pickBtn.addEventListener("click", () => {
         throw new Error("Sign in to an Open Artifacts instance first.");
       }
 
+      const granted = await requestInstanceOriginPermission(instance.url);
+      if (!granted) {
+        throw new Error(`Permission to connect to ${instance.url} was denied.`);
+      }
+
       const dirHandle = await window.showDirectoryPicker({ mode: "read" });
       pickBtn.disabled = true;
       setStatus("Validating folder contents…", "info");
@@ -57,27 +65,38 @@ pickBtn.addEventListener("click", () => {
       const title =
         titleInput.value.trim() || dirHandle.name || "Local Folder Artifact";
       const folderId = await getLastFolderId(instance.url);
+      const skippedNote =
+        bundle.skippedEmptyFiles && bundle.skippedEmptyFiles.length > 0
+          ? ` (skipped ${bundle.skippedEmptyFiles.length} empty file${bundle.skippedEmptyFiles.length === 1 ? "" : "s"})`
+          : "";
 
       setStatus(
-        `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)…`,
+        `Uploading ${bundle.files.length} files (${(bundle.totalBytes / 1024).toFixed(1)} KB)${skippedNote}…`,
         "info",
       );
 
-      const client = new OaApiClient({
-        instanceUrl: instance.url,
-        accessToken: instance.auth.accessToken,
-      });
+      const client = await getValidAuthClient(instance);
       const result = await client.publishFiles({
         title,
         format: bundle.format,
         entry: bundle.entry,
         files: bundle.files,
         folderId,
-        message: `Published local folder "${dirHandle.name}"`,
+        message: sanitizeCommitMessage(
+          `Published local folder "${dirHandle.name}"`,
+        ),
       });
 
-      setStatus(`Published privately! Opening ${result.url}…`, "success");
-      await chrome.tabs.create({ url: result.url, active: true });
+      const safeResultUrl = assertInstanceTargetUrl(
+        instance.url,
+        result.url,
+        "artifact URL",
+      );
+      setStatus(
+        `Published privately${skippedNote}! Opening ${safeResultUrl}…`,
+        "success",
+      );
+      await chrome.tabs.create({ url: safeResultUrl, active: true });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setStatus("Folder selection cancelled.", "info");

@@ -30,6 +30,16 @@ describe("isDangerousUrl", () => {
     );
   });
 
+  it("handles out-of-range numeric entities like &#99999999; without throwing RangeError", () => {
+    expect(() =>
+      isDangerousUrl("&#99999999;javascript:alert(1)"),
+    ).not.toThrow();
+    expect(() =>
+      isDangerousUrl("&#x999999999999;https://example.com"),
+    ).not.toThrow();
+    expect(isDangerousUrl("https://example.com/&#99999999;")).toBe(false);
+  });
+
   it("allows safe https, mailto, relative, and raster data:image URLs", () => {
     expect(isDangerousUrl("https://example.com/path")).toBe(false);
     expect(isDangerousUrl("mailto:user@example.com")).toBe(false);
@@ -38,8 +48,56 @@ describe("isDangerousUrl", () => {
   });
 });
 
+describe("sanitizeCss", () => {
+  it("strips CSS comments, decodes backslash escapes, strips @import, nested expression(), behavior:, -moz-binding:, dangerous url(), and </style breakouts", () => {
+    // Nested parentheses in expression()
+    expect(
+      sanitizeCss("width: expression((1 + alert(1))); color: red;"),
+    ).not.toContain("expression");
+
+    // Backslash-escaped javascript: URL
+    const escapedJs = sanitizeCss("background: url(\\6a avascript:alert(1));");
+    expect(escapedJs.toLowerCase()).not.toContain("javascript:");
+    expect(escapedJs).toContain("url()");
+
+    // Comment-split javascript: URL and @import
+    expect(
+      sanitizeCss("background: url(/*x*/javascript:alert(1));").toLowerCase(),
+    ).not.toContain("javascript:");
+    expect(
+      sanitizeCss(
+        '@import url("https://evil.example/a.css"); body { color: red; }',
+      ),
+    ).not.toContain("@import");
+    expect(
+      sanitizeCss("@\\69 mport 'https://evil.example/a.css';"),
+    ).not.toContain("evil.example");
+
+    // data:image/svg+xml in url()
+    expect(
+      sanitizeCss(
+        'background: url("data:image/svg+xml,<svg onload=alert(1)>");',
+      ).toLowerCase(),
+    ).not.toContain("svg+xml");
+
+    // behavior and -moz-binding
+    expect(sanitizeCss("behavior: url(xss.htc); color: blue;")).not.toContain(
+      "behavior",
+    );
+    expect(
+      sanitizeCss("-moz-binding: url(http://evil/x.xml#xss); color: blue;"),
+    ).not.toContain("-moz-binding");
+
+    // </style breakout (case-insensitive)
+    const breakout = sanitizeCss(
+      "body { color: red; } </StYlE><script>alert(1)</script>",
+    );
+    expect(breakout.toLowerCase()).not.toContain("</style");
+  });
+});
+
 describe("sanitizeDocument (DOM)", () => {
-  it("strips scripts, noscript, iframe, object, embed, base, and meta refresh", () => {
+  it("strips scripts, noscript, iframe, object, embed, base, math, SVG animation/use/foreignObject, and meta refresh", () => {
     const doc = parseDom(`<!DOCTYPE html>
       <html>
         <head>
@@ -58,6 +116,17 @@ describe("sanitizeDocument (DOM)", () => {
           <iframe src="https://evil.example" srcdoc="<script>alert(1)</script>"></iframe>
           <object data="https://evil.example/x.swf"></object>
           <embed src="https://evil.example/x.swf">
+          <math><mtext><img src="x" onerror="alert(1)"></mtext></math>
+          <svg>
+            <a href="https://safe.example">
+              <animate attributeName="href" to="javascript:alert(1)"></animate>
+              <set attributeName="onmouseover" to="alert(1)"></set>
+              <animateTransform attributeName="transform"></animateTransform>
+              <animateMotion path="M0,0"></animateMotion>
+            </a>
+            <foreignObject><script>alert(1)</script></foreignObject>
+            <use href="data:image/svg+xml,<svg onload=alert(1)>"></use>
+          </svg>
         </body>
       </html>`);
 
@@ -69,6 +138,13 @@ describe("sanitizeDocument (DOM)", () => {
     expect(doc.querySelectorAll("object").length).toBe(0);
     expect(doc.querySelectorAll("embed").length).toBe(0);
     expect(doc.querySelectorAll("base").length).toBe(0);
+    expect(doc.querySelectorAll("math").length).toBe(0);
+    expect(doc.querySelectorAll("animate").length).toBe(0);
+    expect(doc.querySelectorAll("set").length).toBe(0);
+    expect(doc.querySelectorAll("animatetransform").length).toBe(0);
+    expect(doc.querySelectorAll("animatemotion").length).toBe(0);
+    expect(doc.querySelectorAll("foreignobject").length).toBe(0);
+    expect(doc.querySelectorAll("use").length).toBe(0);
     expect(doc.querySelectorAll('meta[http-equiv="refresh"]').length).toBe(0);
     expect(doc.querySelectorAll('meta[http-equiv="REFRESH"]').length).toBe(0);
     expect(doc.querySelectorAll('link[rel="modulepreload"]').length).toBe(0);
@@ -109,46 +185,51 @@ describe("sanitizeDocument (DOM)", () => {
       badForm?.querySelector("button")?.getAttribute("formaction"),
     ).toBeNull();
   });
-
-  it("sanitizes CSS expressions and javascript: URLs in style tags and attributes", () => {
-    expect(
-      sanitizeCss("width: expression(alert(1)); color: red;"),
-    ).not.toContain("expression");
-    expect(
-      sanitizeCss('background: url("javascript:alert(1)");'),
-    ).not.toContain("javascript:");
-  });
 });
 
-describe("sanitizeHtmlString (service worker fallback)", () => {
-  it("strips nested scripts, meta refresh, on* handlers, and javascript: URLs", () => {
+describe("sanitizeHtmlString (state-machine tokenizer)", () => {
+  it("defeats quoted '>' in attributes, '/' separators, </style> breakout, <math>, SVG <animate>, comments, CDATA, and out-of-range entities", () => {
     const dirty = `<!DOCTYPE html>
       <html>
         <head>
           <meta http-equiv="refresh" content="0;url=https://evil.example">
-          <scr<script>ipt>alert(1)</script>
           <script type="module">alert(2)</script>
+          <style>body { color: red; background: url(\\6a avascript:alert(1)); } @import "https://evil.example/x.css";</style>
         </head>
         <body onload="evil()">
-          <a href="javascript:alert(3)" onclick="x()">Click</a>
+          <!-- comment <script>alert(1)</script> -->
+          <![CDATA[<script>alert(1)</script>]]>
+          <img title=">" onerror="alert(1)" src="https://safe.example/a.png">
+          <svg/onload=alert(1)><animate attributeName="href" to="javascript:alert(1)"></animate></svg>
+          <a/href="javascript:alert(3)" onclick="x()">Bad</a>
+          <a href="&#99999999;">Entity</a>
           <a href="https://safe.example">Safe</a>
+          <math><mtext><img src=x onerror=alert(1)></mtext></math>
           <iframe src="https://evil.example"></iframe>
         </body>
       </html>`;
 
     const clean = sanitizeHtmlString(dirty);
-    expect(clean.toLowerCase()).not.toContain("<script");
-    expect(clean.toLowerCase()).not.toContain("<iframe");
-    expect(clean.toLowerCase()).not.toContain("http-equiv");
-    expect(clean.toLowerCase()).not.toContain("onload=");
-    expect(clean.toLowerCase()).not.toContain("onclick=");
-    expect(clean.toLowerCase()).not.toContain("javascript:");
+    const lower = clean.toLowerCase();
+    expect(lower).not.toContain("<script");
+    expect(lower).not.toContain("<iframe");
+    expect(lower).not.toContain("<math");
+    expect(lower).not.toContain("<animate");
+    expect(lower).not.toContain("http-equiv");
+    expect(lower).not.toContain("onload");
+    expect(lower).not.toContain("onerror");
+    expect(lower).not.toContain("onclick");
+    expect(lower).not.toContain("javascript:");
+    expect(lower).not.toContain("@import");
+    expect(lower).not.toContain("<!--");
+    expect(lower).not.toContain("<![cdata[");
     expect(clean).toContain('href="https://safe.example"');
+    expect(clean).toContain('src="https://safe.example/a.png"');
   });
 });
 
 describe("captureDomDocument", () => {
-  it("inlines stylesheets and raster images, resolves relative links, and strips scripts without mutating live DOM", async () => {
+  it("inlines stylesheets (escaping </style> breakouts) and raster images, resolves relative links, and strips scripts without mutating live DOM", async () => {
     const doc = parseDom(
       `<!DOCTYPE html>
       <html>
@@ -168,10 +249,13 @@ describe("captureDomDocument", () => {
     const fakeFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url === "https://blog.example.com/styles.css") {
-        return new Response("body { color: #222; }", {
-          status: 200,
-          headers: { "Content-Type": "text/css" },
-        });
+        return new Response(
+          "body { color: #222; } /* </style><script>alert(1)</script> */ </STYLE><script>alert(2)</script>",
+          {
+            status: 200,
+            headers: { "Content-Type": "text/css" },
+          },
+        );
       }
       if (url === "https://blog.example.com/logo.png") {
         return new Response(new Uint8Array([137, 80, 78, 71]), {
@@ -193,6 +277,8 @@ describe("captureDomDocument", () => {
     expect(captured.html).toContain('href="https://blog.example.com/next"');
     expect(captured.html).not.toContain("<script");
     expect(captured.html).not.toContain("onerror=");
+    // Only the real closing </style> tag should exist — no breakout inside CSS
+    expect(captured.html.toLowerCase().match(/<\/style>/g)?.length).toBe(1);
     // Original live document must remain untouched
     expect(doc.querySelectorAll("script").length).toBe(1);
   });

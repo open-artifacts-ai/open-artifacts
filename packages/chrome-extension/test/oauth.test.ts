@@ -85,6 +85,7 @@ describe("OAuth 2.1 + PKCE", () => {
       redirectUri: "https://ext.chromiumapp.org/oauth-callback",
       codeVerifier: "verifier_1",
       fetchFn: async (_url, init) => {
+        expect(init?.redirect).toBe("manual");
         const body = new URLSearchParams(String(init?.body));
         expect(body.get("grant_type")).toBe("authorization_code");
         expect(body.get("code_verifier")).toBe("verifier_1");
@@ -104,5 +105,22 @@ describe("OAuth 2.1 + PKCE", () => {
     expect(auth.accessToken).toBe("oa_tok_abc");
     expect(auth.refreshToken).toBe("oa_ref_xyz");
     expect(auth.scope).toBe("publish");
+
+    // Refuses 3xx redirects on token exchange
+    await expect(
+      exchangeCodeForToken({
+        instanceUrl: "https://oa.example.com",
+        tokenEndpoint: "https://oa.example.com/oauth/token",
+        clientId: "client_1",
+        code: "code_1",
+        redirectUri: "https://ext.chromiumapp.org/oauth-callback",
+        codeVerifier: "verifier_1",
+        fetchFn: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: "https://evil.example.com" },
+          }),
+      }),
+    ).rejects.toThrow(/redirect/i);
   });
 });

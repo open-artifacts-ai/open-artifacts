@@ -1,22 +1,25 @@
-import { OaApiClient, type PublishResult } from "./lib/api-client.ts";
-import { CONTEXT_MENU_IDS } from "./lib/constants.ts";
+import type { TabCapturePayload } from "./capture-content.ts";
+import { type PublishResult, sanitizeCommitMessage } from "./lib/api-client.ts";
+import { getValidAuthClient } from "./lib/auth-client.ts";
+import { CONTEXT_MENU_IDS, MAX_FILE_BYTES } from "./lib/constants.ts";
 import { sanitizeHtmlDocument } from "./lib/dom-sanitizer.ts";
 import {
   assertFileSizeWithinLimit,
   deriveFilename,
   detectRawFileType,
+  readResponseBytesCapped,
 } from "./lib/file-capture.ts";
-import { refreshAccessToken, signInWithOAuth } from "./lib/oauth.ts";
+import { signInWithOAuth } from "./lib/oauth.ts";
 import { renderSelectionHtml } from "./lib/selection-template.ts";
 import {
   getActiveInstance,
   getLastFolderId,
   getUrlArtifactMapping,
-  type InstanceConfig,
   listInstances,
   setUrlArtifactMapping,
   updateInstanceAuth,
 } from "./lib/storage.ts";
+import { assertInstanceTargetUrl } from "./lib/url.ts";
 
 export type BackgroundMessage =
   | {
@@ -35,35 +38,6 @@ export interface BackgroundResponse<T = unknown> {
   error?: string;
 }
 
-const TOKEN_REFRESH_MARGIN_MS = 60_000;
-
-async function getValidClient(instance: InstanceConfig): Promise<OaApiClient> {
-  if (!instance.auth?.accessToken) {
-    throw new Error(
-      "Not signed in to this instance. Open Extension Options to sign in.",
-    );
-  }
-
-  let auth = instance.auth;
-  if (
-    auth.kind === "oauth" &&
-    auth.refreshToken &&
-    typeof auth.expiresAt === "number" &&
-    Date.now() >= auth.expiresAt - TOKEN_REFRESH_MARGIN_MS
-  ) {
-    auth = await refreshAccessToken({
-      instanceUrl: instance.url,
-      refreshToken: auth.refreshToken,
-    });
-    await updateInstanceAuth(instance.id, auth);
-  }
-
-  return new OaApiClient({
-    instanceUrl: instance.url,
-    accessToken: auth.accessToken,
-  });
-}
-
 async function openInNextTab(
   url: string,
   sourceTab?: chrome.tabs.Tab,
@@ -79,11 +53,48 @@ async function openInNextTab(
 }
 
 /**
+ * Executes `capture-content.js` inside the active tab via `chrome.scripting.executeScript`
+ * (using the `activeTab` grant) so `captureDomDocument` runs against the live rendered DOM
+ * with a real `Document` and `DOMParser`. Returns `null` if script injection is unavailable
+ * (e.g., Chrome's built-in PDF viewer).
+ */
+async function captureLiveTabViaScripting(
+  tabId: number,
+): Promise<TabCapturePayload | null> {
+  if (typeof chrome === "undefined" || !chrome.scripting?.executeScript) {
+    return null;
+  }
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["capture-content.js"],
+    });
+    const results = await chrome.scripting.executeScript<
+      Promise<TabCapturePayload | null>
+    >({
+      target: { tabId },
+      func: () => {
+        const fn = (
+          globalThis as typeof globalThis & {
+            __oaCaptureTabPage?: () => Promise<TabCapturePayload>;
+          }
+        ).__oaCaptureTabPage;
+        return fn ? fn() : Promise.resolve(null);
+      },
+    });
+    return (await results[0]?.result) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Captures the active tab:
- * - If the tab is a PDF, image, Markdown, or CSV file, uploads raw bytes directly (up to 25 MB).
- * - Otherwise captures and strictly sanitizes the HTML document.
+ * - For web pages, runs `captureDomDocument` inside the live tab via `chrome.scripting.executeScript`
+ *   so the live rendered DOM is captured and DOM-sanitized without CORS issues.
+ * - For direct-file tabs (PDF, image, Markdown, CSV), stream-fetches with a strict 25 MB cap.
  * - Uses `normalizedUrl -> artifactId` to publish as v2+ by default unless `publishAsNew` is true.
- * - Opens the published private artifact in the next tab.
+ * - Validates `result.url` is same-origin + safe protocol before opening in the next tab.
  */
 async function captureTab(
   tab: chrome.tabs.Tab,
@@ -95,7 +106,7 @@ async function captureTab(
       "No Open Artifacts instance configured. Open Extension Options to add one.",
     );
   }
-  const client = await getValidClient(instance);
+  const client = await getValidAuthClient(instance);
 
   const tabUrl = tab.url;
   if (
@@ -114,45 +125,22 @@ async function captureTab(
       ? options.folderId
       : await getLastFolderId(instance.url);
 
-  // Fetch the tab resource to check content-type and capture bytes/HTML
-  const res = await fetch(tabUrl, { credentials: "include" });
-  if (!res.ok) {
-    throw new Error(`Could not fetch tab content (HTTP ${res.status}).`);
-  }
-  const contentTypeHeader = res.headers.get("content-type");
-  const detectedRaw = detectRawFileType(tabUrl, contentTypeHeader);
-
   let result: PublishResult;
-  const pageTitle = (tab.title ?? "").trim() || tabUrl;
+  let pageTitle = (tab.title ?? "").trim() || tabUrl;
+  const commitMessage = sanitizeCommitMessage(
+    existingArtifactId ? `Updated from ${tabUrl}` : `Captured from ${tabUrl}`,
+  );
 
-  if (detectedRaw) {
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    assertFileSizeWithinLimit(
-      bytes.byteLength,
-      deriveFilename(tabUrl, detectedRaw.extension),
-    );
-    const filename = deriveFilename(tabUrl, detectedRaw.extension);
-    result = await client.publishFiles({
-      title: pageTitle,
-      format: detectedRaw.format,
-      entry: filename,
-      files: [
-        {
-          path: filename,
-          bytes,
-          contentType: detectedRaw.contentType,
-        },
-      ],
-      existingArtifactId,
-      folderId: existingArtifactId ? undefined : folderId,
-      message: existingArtifactId
-        ? `Updated from ${tabUrl}`
-        : `Captured from ${tabUrl}`,
-    });
-  } else {
-    const rawHtml = await res.text();
-    const sanitizedHtml = sanitizeHtmlDocument(rawHtml);
-    const bytes = new TextEncoder().encode(sanitizedHtml);
+  // If the URL doesn't obviously point to a raw file, try capturing the live rendered DOM first
+  const urlRawHint = detectRawFileType(tabUrl);
+  let scriptedCapture: TabCapturePayload | null = null;
+  if (!urlRawHint && typeof tab.id === "number") {
+    scriptedCapture = await captureLiveTabViaScripting(tab.id);
+  }
+
+  if (scriptedCapture && scriptedCapture.kind === "html") {
+    pageTitle = scriptedCapture.title.trim() || pageTitle;
+    const bytes = new TextEncoder().encode(scriptedCapture.html);
     assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
     result = await client.publishFiles({
       title: pageTitle,
@@ -167,22 +155,85 @@ async function captureTab(
       ],
       existingArtifactId,
       folderId: existingArtifactId ? undefined : folderId,
-      message: existingArtifactId
-        ? `Updated from ${tabUrl}`
-        : `Captured from ${tabUrl}`,
+      message: commitMessage,
     });
+  } else {
+    // Direct raw-file tab (PDF/image/MD/CSV) or fallback when scripting is unavailable
+    const res = await fetch(tabUrl, { credentials: "include" });
+    if (!res.ok) {
+      throw new Error(`Could not fetch tab content (HTTP ${res.status}).`);
+    }
+    const contentTypeHeader =
+      res.headers.get("content-type") ??
+      (scriptedCapture?.kind === "raw" ? scriptedCapture.contentType : null);
+    const detectedRaw = detectRawFileType(tabUrl, contentTypeHeader);
+
+    if (detectedRaw) {
+      const filename = deriveFilename(tabUrl, detectedRaw.extension);
+      const bytes = await readResponseBytesCapped(
+        res,
+        MAX_FILE_BYTES,
+        filename,
+      );
+      result = await client.publishFiles({
+        title: pageTitle,
+        format: detectedRaw.format,
+        entry: filename,
+        files: [
+          {
+            path: filename,
+            bytes,
+            contentType: detectedRaw.contentType,
+          },
+        ],
+        existingArtifactId,
+        folderId: existingArtifactId ? undefined : folderId,
+        message: commitMessage,
+      });
+    } else {
+      const rawBytes = await readResponseBytesCapped(
+        res,
+        MAX_FILE_BYTES,
+        "Captured page",
+      );
+      const rawHtml = new TextDecoder().decode(rawBytes);
+      const sanitizedHtml = sanitizeHtmlDocument(rawHtml);
+      const bytes = new TextEncoder().encode(sanitizedHtml);
+      assertFileSizeWithinLimit(bytes.byteLength, "Captured page");
+      result = await client.publishFiles({
+        title: pageTitle,
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            bytes,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        existingArtifactId,
+        folderId: existingArtifactId ? undefined : folderId,
+        message: commitMessage,
+      });
+    }
   }
+
+  const safeResultUrl = assertInstanceTargetUrl(
+    instance.url,
+    result.url,
+    "artifact URL",
+  );
 
   await setUrlArtifactMapping(instance.url, tabUrl, {
     artifactId: result.id,
     lastVersion: result.version,
     title: result.title ?? pageTitle,
-    url: result.url,
+    url: safeResultUrl,
     updatedAt: new Date().toISOString(),
   });
 
-  await openInNextTab(result.url, tab);
-  return result;
+  await openInNextTab(safeResultUrl, tab);
+  return { ...result, url: safeResultUrl };
 }
 
 async function captureSelection(
@@ -196,7 +247,7 @@ async function captureSelection(
       "No Open Artifacts instance configured. Open Extension Options to add one.",
     );
   }
-  const client = await getValidClient(instance);
+  const client = await getValidAuthClient(instance);
   const folderId = await getLastFolderId(instance.url);
 
   const pageTitle = (tab?.title ?? "").trim() || "Captured Selection";
@@ -219,11 +270,18 @@ async function captureSelection(
       },
     ],
     folderId,
-    message: pageUrl ? `Selection from ${pageUrl}` : "Captured selection",
+    message: sanitizeCommitMessage(
+      pageUrl ? `Selection from ${pageUrl}` : "Captured selection",
+    ),
   });
 
-  await openInNextTab(result.url, tab);
-  return result;
+  const safeResultUrl = assertInstanceTargetUrl(
+    instance.url,
+    result.url,
+    "artifact URL",
+  );
+  await openInNextTab(safeResultUrl, tab);
+  return { ...result, url: safeResultUrl };
 }
 
 function registerContextMenus(): void {

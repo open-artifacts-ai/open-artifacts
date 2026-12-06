@@ -96,6 +96,15 @@ declare namespace chrome {
     }): Promise<string | undefined>;
   }
 
+  namespace permissions {
+    interface Permissions {
+      origins?: string[];
+      permissions?: string[];
+    }
+    function request(permissions: Permissions): Promise<boolean>;
+    function contains(permissions: Permissions): Promise<boolean>;
+  }
+
   namespace scripting {
     interface InjectionResult<T = unknown> {
       result?: T;
@@ -105,8 +114,9 @@ declare namespace chrome {
       A extends unknown[] = unknown[],
     >(injection: {
       target: { tabId: number };
-      func: (...args: A) => T;
+      func?: (...args: A) => T;
       args?: A;
+      files?: string[];
     }): Promise<InjectionResult<T>[]>;
   }
 }

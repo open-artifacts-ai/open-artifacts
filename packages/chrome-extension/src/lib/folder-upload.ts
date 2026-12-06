@@ -1,5 +1,6 @@
 import {
   MAX_FILE_BYTES,
+  MAX_FOLDER_DEPTH,
   MAX_FOLDER_FILES,
   MAX_PUBLISH_BYTES,
 } from "./constants.ts";
@@ -16,17 +17,19 @@ export interface ValidatedFolderBundle {
   format: "html" | "markdown" | "code";
   files: LocalFolderFile[];
   totalBytes: number;
+  skippedEmptyFiles?: string[];
 }
 
 const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db", ".git"]);
+const RESERVED_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
- * Validates and normalizes a relative file path inside a local folder upload.
+ * Validates a relative file path inside a local folder upload.
  * Strictly rejects:
  * - Empty paths or paths with null bytes / control characters
- * - Absolute paths (leading `/` or `\` or Windows drive letters like `C:`)
- * - Path traversal segments (`.` or `..`)
- * - Backslashes (normalized/rejected if traversal)
+ * - Absolute paths (leading `/` or Windows drive letters like `C:`)
+ * - Literal backslashes (`\`) — never silently normalized
+ * - Path traversal or reserved segments (`.`, `..`, `__proto__`, `constructor`, `prototype`)
  * - Paths exceeding 512 characters
  */
 export function validateRelativePath(raw: string): string {
@@ -37,19 +40,24 @@ export function validateRelativePath(raw: string): string {
   if (/[\u0000-\u001f\u007f]/.test(raw)) {
     throw new Error(`Invalid control character in path: ${raw}`);
   }
-  if (raw.startsWith("/") || raw.startsWith("\\")) {
-    throw new Error(`Absolute paths are not allowed: ${raw}`);
-  }
   if (/^[a-zA-Z]:/.test(raw)) {
     throw new Error(`Drive-prefixed paths are not allowed: ${raw}`);
   }
+  if (raw.includes("\\")) {
+    throw new Error(`Backslashes are not allowed in relative paths: ${raw}`);
+  }
+  if (raw.startsWith("/")) {
+    throw new Error(`Absolute paths are not allowed: ${raw}`);
+  }
 
-  const normalized = raw.replaceAll("\\", "/");
-  const segments = normalized.split("/");
+  const segments = raw.split("/");
 
   for (const seg of segments) {
     if (seg === "" || seg === "." || seg === "..") {
       throw new Error(`Path traversal or empty segment not allowed: ${raw}`);
+    }
+    if (RESERVED_SEGMENTS.has(seg.toLowerCase())) {
+      throw new Error(`Reserved path segment not allowed: ${raw}`);
     }
   }
 
@@ -63,7 +71,8 @@ export function validateRelativePath(raw: string): string {
 
 /**
  * Validates a collection of local folder files:
- * - Validates every path (no traversal, no case-insensitive collisions)
+ * - Validates every path (no traversal, no backslashes, no case-insensitive collisions)
+ * - Rejects 0-byte files BEFORE upload
  * - Enforces file-count cap (`MAX_FOLDER_FILES`)
  * - Enforces per-file size cap (`MAX_FILE_BYTES`, 25 MB)
  * - Enforces total publish size cap (`MAX_PUBLISH_BYTES`, 100 MB)
@@ -101,6 +110,12 @@ export function validateFolderFiles(
       throw new Error(`Duplicate or case-colliding file path: ${safePath}`);
     }
     seenLower.add(lower);
+
+    if (file.bytes.byteLength === 0) {
+      throw new Error(
+        `File "${safePath}" is empty (0 bytes) and cannot be uploaded.`,
+      );
+    }
 
     if (file.bytes.byteLength > maxFileBytes) {
       const mb = (maxFileBytes / (1024 * 1024)).toFixed(0);
@@ -152,7 +167,8 @@ export interface DirectoryHandleLike {
 
 /**
  * Recursively collects files from a `FileSystemDirectoryHandle` returned by
- * `window.showDirectoryPicker()`, enforcing file-count and size caps as it walks.
+ * `window.showDirectoryPicker()`, enforcing max recursion depth, cycle detection,
+ * 0-byte skipping, file-count, and size caps as it walks.
  */
 export async function readDirectoryHandle(
   rootHandle: DirectoryHandleLike,
@@ -160,16 +176,53 @@ export async function readDirectoryHandle(
     maxFiles?: number;
     maxFileBytes?: number;
     maxTotalBytes?: number;
+    maxDepth?: number;
   } = {},
 ): Promise<ValidatedFolderBundle> {
   const maxFiles = limits.maxFiles ?? MAX_FOLDER_FILES;
   const maxFileBytes = limits.maxFileBytes ?? MAX_FILE_BYTES;
   const maxTotalBytes = limits.maxTotalBytes ?? MAX_PUBLISH_BYTES;
+  const maxDepth = limits.maxDepth ?? MAX_FOLDER_DEPTH;
 
   const collected: LocalFolderFile[] = [];
+  const skippedEmptyFiles: string[] = [];
+  const visitedDirs: DirectoryHandleLike[] = [];
   let runningBytes = 0;
 
-  async function walk(dir: DirectoryHandleLike, prefix: string): Promise<void> {
+  async function isAlreadyVisited(dir: DirectoryHandleLike): Promise<boolean> {
+    const maybeSameEntry = (
+      dir as { isSameEntry?: (other: DirectoryHandleLike) => Promise<boolean> }
+    ).isSameEntry;
+    for (const prev of visitedDirs) {
+      if (prev === dir) return true;
+      if (typeof maybeSameEntry === "function") {
+        try {
+          if (await maybeSameEntry.call(dir, prev)) return true;
+        } catch {
+          // Ignore isSameEntry failures on synthetic handles
+        }
+      }
+    }
+    return false;
+  }
+
+  async function walk(
+    dir: DirectoryHandleLike,
+    prefix: string,
+    depth: number,
+  ): Promise<void> {
+    if (depth > maxDepth) {
+      throw new Error(
+        `Folder nesting exceeds maximum depth of ${maxDepth} levels.`,
+      );
+    }
+    if (await isAlreadyVisited(dir)) {
+      throw new Error(
+        `Detected directory cycle while reading folder at "${prefix || "/"}".`,
+      );
+    }
+    visitedDirs.push(dir);
+
     for await (const [name, handle] of dir.entries()) {
       if (IGNORED_NAMES.has(name)) continue;
       const relPath = prefix ? `${prefix}/${name}` : name;
@@ -177,12 +230,16 @@ export async function readDirectoryHandle(
       validateRelativePath(relPath);
 
       if (handle.kind === "directory") {
-        await walk(handle, relPath);
+        await walk(handle, relPath, depth + 1);
       } else {
         if (collected.length >= maxFiles) {
           throw new Error(`Folder exceeds the ${maxFiles}-file limit.`);
         }
         const file = await handle.getFile();
+        if (file.size === 0) {
+          skippedEmptyFiles.push(relPath);
+          continue;
+        }
         if (file.size > maxFileBytes) {
           const mb = (maxFileBytes / (1024 * 1024)).toFixed(0);
           throw new Error(
@@ -197,6 +254,10 @@ export async function readDirectoryHandle(
           );
         }
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.byteLength === 0) {
+          skippedEmptyFiles.push(relPath);
+          continue;
+        }
         collected.push({
           path: relPath,
           bytes,
@@ -206,6 +267,10 @@ export async function readDirectoryHandle(
     }
   }
 
-  await walk(rootHandle, "");
-  return validateFolderFiles(collected, limits);
+  await walk(rootHandle, "", 0);
+  const bundle = validateFolderFiles(collected, limits);
+  if (skippedEmptyFiles.length > 0) {
+    bundle.skippedEmptyFiles = skippedEmptyFiles;
+  }
+  return bundle;
 }

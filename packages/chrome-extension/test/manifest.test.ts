@@ -14,24 +14,28 @@ describe("manifest.json (MV3 minimal permissions)", () => {
     expect(manifest.manifest_version).toBe(3);
   });
 
-  it("declares ONLY activeTab, contextMenus, storage, and identity permissions", () => {
+  it("declares ONLY activeTab, contextMenus, storage, identity, and scripting permissions", () => {
     expect(manifest.permissions).toEqual([
       "activeTab",
       "contextMenus",
       "storage",
       "identity",
+      "scripting",
     ]);
   });
 
-  it("declares NO host_permissions, NO optional_host_permissions, and NO <all_urls>", () => {
+  it("declares optional_host_permissions for per-instance opt-in and NO host_permissions or <all_urls>", () => {
     expect(manifest.host_permissions).toBeUndefined();
-    expect(manifest.optional_host_permissions).toBeUndefined();
+    expect(manifest.optional_host_permissions).toEqual([
+      "https://*/*",
+      "http://localhost/*",
+      "http://127.0.0.1/*",
+    ]);
     expect(manifest.content_scripts).toBeUndefined();
     const raw = JSON.stringify(manifest);
     expect(raw).not.toContain("<all_urls>");
     expect(raw).not.toContain("*://*/*");
     expect(raw).not.toContain("http://*/*");
-    expect(raw).not.toContain("https://*/*");
   });
 
   it("configures popup, options page, and module service worker", () => {

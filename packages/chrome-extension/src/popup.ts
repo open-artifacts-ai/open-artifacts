@@ -1,9 +1,7 @@
 import type { BackgroundResponse } from "./background.ts";
-import {
-  type FolderItem,
-  OaApiClient,
-  type PublishResult,
-} from "./lib/api-client.ts";
+import type { FolderItem, PublishResult } from "./lib/api-client.ts";
+import { getValidAuthClient } from "./lib/auth-client.ts";
+import { requestInstanceOriginPermission } from "./lib/permissions.ts";
 import {
   getActiveInstance,
   getLastFolderId,
@@ -49,10 +47,7 @@ async function loadFoldersForInstance(instance: InstanceConfig): Promise<void> {
   if (!instance.auth?.accessToken) return;
 
   try {
-    const client = new OaApiClient({
-      instanceUrl: instance.url,
-      accessToken: instance.auth.accessToken,
-    });
+    const client = await getValidAuthClient(instance);
     const [folders, lastFolderId] = await Promise.all([
       client.listFolders(),
       getLastFolderId(instance.url),
@@ -189,6 +184,14 @@ captureBtn.addEventListener("click", () => {
     try {
       const folderId = folderSelect.value || null;
       if (currentInstance) {
+        const granted = await requestInstanceOriginPermission(
+          currentInstance.url,
+        );
+        if (!granted) {
+          throw new Error(
+            `Permission to connect to ${currentInstance.url} was denied.`,
+          );
+        }
         await setLastFolderId(currentInstance.url, folderId);
       }
       const res = await chrome.runtime.sendMessage<

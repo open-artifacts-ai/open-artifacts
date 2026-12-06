@@ -211,6 +211,18 @@ await build({
   logLevel: "warning",
 });
 
+// Classic IIFE bundle for chrome.scripting.executeScript({ files: ["capture-content.js"] })
+await build({
+  entryPoints: [at("src/capture-content.ts")],
+  outfile: join(extDir, "capture-content.js"),
+  bundle: true,
+  platform: "browser",
+  target: "chrome120",
+  format: "iife",
+  legalComments: "none",
+  logLevel: "warning",
+});
+
 for (const asset of [
   "manifest.json",
   "popup.html",

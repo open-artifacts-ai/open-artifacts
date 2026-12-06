@@ -72,8 +72,9 @@ export async function discoverOAuthMetadata(
   try {
     const res = await fetchFn(
       `${origin}/.well-known/oauth-authorization-server`,
+      { redirect: "manual" },
     );
-    if (!res.ok) return fallback;
+    if (!res.ok || res.type === "opaqueredirect") return fallback;
     const json = (await res.json()) as {
       authorization_endpoint?: string;
       token_endpoint?: string;
@@ -128,6 +129,7 @@ export async function ensureOAuthClient(params: {
 
   const res = await fetchFn(params.registrationEndpoint, {
     method: "POST",
+    redirect: "manual",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       client_name: OAUTH_CLIENT_NAME,
@@ -138,6 +140,12 @@ export async function ensureOAuthClient(params: {
       scope: OAUTH_SCOPE,
     }),
   });
+  if (
+    res.type === "opaqueredirect" ||
+    (res.status >= 300 && res.status < 400)
+  ) {
+    throw new Error("OAuth client registration refused unexpected redirect.");
+  }
   if (!res.ok) {
     throw new Error(`OAuth client registration failed (HTTP ${res.status}).`);
   }
@@ -208,9 +216,16 @@ export async function exchangeCodeForToken(params: {
 
   const res = await fetchFn(params.tokenEndpoint, {
     method: "POST",
+    redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
   });
+  if (
+    res.type === "opaqueredirect" ||
+    (res.status >= 300 && res.status < 400)
+  ) {
+    throw new Error("OAuth token exchange refused unexpected redirect.");
+  }
   if (!res.ok) {
     throw new Error(`OAuth token exchange failed (HTTP ${res.status}).`);
   }
@@ -258,9 +273,16 @@ export async function refreshAccessToken(params: {
 
   const res = await fetchFn(meta.tokenEndpoint, {
     method: "POST",
+    redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
   });
+  if (
+    res.type === "opaqueredirect" ||
+    (res.status >= 300 && res.status < 400)
+  ) {
+    throw new Error("OAuth token refresh refused unexpected redirect.");
+  }
   if (!res.ok) {
     throw new Error(`OAuth token refresh failed (HTTP ${res.status}).`);
   }
