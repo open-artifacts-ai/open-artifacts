@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { basename, isAbsolute } from "node:path";
+import { lstatSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
@@ -9,13 +10,20 @@ import {
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
 import { ADAPTER_CAPS, type Hello, systemTool } from "@oa/bus-ipc";
-import { type CodexAttestor, codexAttestor } from "./codex-attest.ts";
+import {
+  type CodexAttestor,
+  codexAttestor,
+  holdingFiles,
+} from "./codex-attest.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
   freehandProcStartOf,
+  freehandProcStartsMatch,
   freehandSessionAlive,
+  freehandSessionLockPath,
   freehandSessionsDir,
   readFreeHandSession,
+  readFreeHandWebJson,
 } from "./liveness/freehand.ts";
 import {
   type AttachDeps,
@@ -46,8 +54,15 @@ export type AttestDeps = {
   comm?: (pid: number) => string | null;
   /** The daemon's codex attestor: it pins state across hellos, so one per daemon. */
   codex?: CodexAttestor;
+  /** Override `$FREEHAND_HOME` for FreeHand attestation (`web.json` fallback). */
+  freehandHome?: string;
   /** Override `<FREEHAND_HOME>/sessions` for FreeHand attestation. */
   freehandSessionsDir?: string;
+  /** Seam for checking which ancestor pid holds `<sessionDir>/.state/session.lock`. */
+  freehandLockHolder?: (
+    sessionDir: string,
+    candidates: number[],
+  ) => number | null;
   /** Process liveness seam for tests; defaults to `isRunning`. */
   isRunning?: (pid: number) => boolean;
 };
@@ -104,10 +119,35 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
   }
 }
 
+function defaultFreehandLockHolder(
+  sessionDir: string,
+  candidates: number[],
+): number | null {
+  if (candidates.length === 0) return null;
+  const stateDir = join(sessionDir, ".state");
+  const lockPath = freehandSessionLockPath(sessionDir);
+  try {
+    const dirSt = lstatSync(stateDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return null;
+    const st = lstatSync(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const held = holdingFiles(candidates.map((pid) => ({ pid, file: lockPath })));
+  if (!held) return null;
+  const idx = held.findIndex(Boolean);
+  return idx === -1 ? null : (candidates[idx] ?? null);
+}
+
 /**
  * Verifies a FreeHand session against `<FREEHAND_HOME>/sessions/<id>/session.json`:
  * - Validates `agent_ref` is safely inside `FREEHAND_HOME/sessions` (no traversal or symlink escape).
- * - Checks `pid` + `proc_start` when present, with graceful fallback when `proc_start` or `pid` is absent on older builds.
+ * - When `pid` is recorded in `session.json`: checks `pid` + `proc_start` (with timezone-normalized
+ *   `lstart` matching on macOS) AND binds the caller (`hello.pid` or its ancestor chain) to `rec.pid`.
+ * - When `pid` is absent (older Web/Desktop builds): resolves the owning FreeHand host PID from the
+ *   caller's ancestor chain via `<sessionDir>/.state/session.lock` or a live `web.json` host PID so
+ *   both `on_session_start` hooks and MCP calls resolve to the same owner PID.
  */
 function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   const dir = deps.freehandSessionsDir ?? freehandSessionsDir();
@@ -121,6 +161,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   const { rec } = read;
   const running = deps.isRunning ?? isRunning;
   const procStart = deps.procStart ?? freehandProcStartOf;
+  const chain = (deps.ancestors ?? ancestorChain)(hello.pid);
 
   if (rec.pid !== undefined) {
     const alive = freehandSessionAlive(rec, { isRunning: running, procStart });
@@ -139,27 +180,44 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     if (
       hello.attest.proc_start &&
       rec.procStart !== null &&
-      hello.attest.proc_start.trim() !== rec.procStart.trim()
+      !freehandProcStartsMatch(hello.attest.proc_start, rec.procStart)
     ) {
       return { ok: false, reason: "FreeHand proc_start mismatch" };
+    }
+    if (!chain.includes(rec.pid)) {
+      return {
+        ok: false,
+        reason: "caller is not a descendant of the FreeHand session process",
+      };
     }
     return { ok: true, cwd: rec.cwd, pid: rec.pid };
   }
 
-  // Older FreeHand without `pid` in session.json: verify hello.pid is running.
-  if (!running(hello.pid)) {
+  // Older FreeHand without `pid` in session.json: resolve the shared FreeHand
+  // owner PID from the caller's ancestry via the session lock or live web.json.
+  const lockHolder = (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
+    rec.sessionDir,
+    chain,
+  );
+  let ownerPid: number | null = lockHolder;
+  if (ownerPid === null) {
+    const fhHome = deps.freehandHome ?? dirname(dir);
+    const web = readFreeHandWebJson(fhHome, { isRunning: running });
+    if (web && chain.includes(web.pid)) {
+      ownerPid = web.pid;
+    }
+  }
+  if (ownerPid === null) {
+    return {
+      ok: false,
+      reason:
+        "FreeHand session has no pid and caller does not hold session lock or run under live web.json",
+    };
+  }
+  if (!running(ownerPid)) {
     return { ok: false, reason: "FreeHand process is not running" };
   }
-  if (hello.attest.proc_start) {
-    const start = procStart(hello.pid);
-    if (!start) {
-      return { ok: false, reason: "FreeHand process start time unknown" };
-    }
-    if (hello.attest.proc_start.trim() !== start.trim()) {
-      return { ok: false, reason: "FreeHand process start time moved" };
-    }
-  }
-  return { ok: true, cwd: rec.cwd };
+  return { ok: true, cwd: rec.cwd, pid: ownerPid };
 }
 
 function attestClaude(hello: Hello, deps: AttestDeps): Attest {

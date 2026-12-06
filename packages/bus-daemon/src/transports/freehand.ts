@@ -39,9 +39,17 @@ export type FreeHandFetch = (
     method: "POST";
     headers: Record<string, string>;
     body: string;
+    redirect: "manual";
     signal?: AbortSignal;
   },
 ) => Promise<{ ok: boolean; status: number }>;
+
+export type FreeHandWriteSync = (
+  fd: number,
+  buffer: Buffer,
+  offset: number,
+  length: number,
+) => number;
 
 export type FreeHandTransportDeps = FreeHandLivenessDeps & {
   /** Override `$FREEHAND_HOME` (default `~/.freehand`). */
@@ -52,6 +60,8 @@ export type FreeHandTransportDeps = FreeHandLivenessDeps & {
   fetch?: FreeHandFetch;
   /** Timeout for `web.json` fallback HTTP POST (ms). */
   webTimeoutMs?: number;
+  /** `writeSync` seam for testing short writes on `inbox.jsonl`. */
+  writeSync?: FreeHandWriteSync;
   /** Clock seam for tests; defaults to `Date.now`. */
   now?: () => number;
   log?: (msg: string) => void;
@@ -112,27 +122,35 @@ function readJsonlIds(filePath: string): Set<string> {
 
 /**
  * Checks whether a message id already appears in the session's journal
- * (`journal.jsonl` or `messages.jsonl`) so a retry after an ambiguous
+ * (`<sessionDir>/log/journal.jsonl`) so a retry after an ambiguous
  * `web.json` timeout never double-delivers.
  */
 function journalContainsMsgId(sessionDir: string, msgId: string): boolean {
   const marker = `(msg_id ${msgId})`;
-  for (const name of ["journal.jsonl", "messages.jsonl"]) {
-    const p = join(sessionDir, name);
-    try {
-      const st = lstatSync(p);
-      if (st.isSymbolicLink() || !st.isFile()) continue;
-      if (readFileSync(p, "utf8").includes(marker)) return true;
-    } catch {}
+  const logDir = join(sessionDir, "log");
+  const p = join(logDir, "journal.jsonl");
+  try {
+    const dirSt = lstatSync(logDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return false;
+    const st = lstatSync(p);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    return readFileSync(p, "utf8").includes(marker);
+  } catch {
+    return false;
   }
-  return false;
 }
 
 /**
  * Lock-free `O_APPEND` write of a single `\n`-terminated JSON line to
  * `<sessionDir>/inbox.jsonl`, refusing symlinks via `O_NOFOLLOW`.
+ * Loops until the entire payload buffer is written and throws on a zero-byte
+ * or negative short write so a partial line is never acknowledged as success.
  */
-function appendInboxLine(inboxPath: string, line: string): void {
+export function appendInboxLine(
+  inboxPath: string,
+  line: string,
+  writeFn: FreeHandWriteSync = writeSync,
+): void {
   const flags =
     constants.O_WRONLY |
     constants.O_APPEND |
@@ -141,7 +159,16 @@ function appendInboxLine(inboxPath: string, line: string): void {
   const fd = openSync(inboxPath, flags, 0o600);
   try {
     const buf = Buffer.from(line, "utf8");
-    writeSync(fd, buf, 0, buf.length);
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = writeFn(fd, buf, offset, buf.length - offset);
+      if (written <= 0) {
+        throw new Error(
+          `short write to inbox.jsonl: wrote ${offset} of ${buf.length} bytes`,
+        );
+      }
+      offset += written;
+    }
   } finally {
     closeSync(fd);
   }
@@ -178,7 +205,7 @@ export function buildInboxLine(
 }
 
 const defaultFetch: FreeHandFetch = async (url, init) => {
-  const res = await fetch(url, init);
+  const res = await fetch(url, { ...init, redirect: "manual" });
   return { ok: res.ok, status: res.status };
 };
 
@@ -234,7 +261,7 @@ export function createFreeHandTransport(
         return { ok: false, reason: "closed", cause: "refused" };
       }
       try {
-        appendInboxLine(inboxPath, line);
+        appendInboxLine(inboxPath, line, deps.writeSync);
         return { ok: true };
       } catch (e) {
         deps.log?.(
@@ -273,8 +300,15 @@ export function createFreeHandTransport(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ text, mode: "queue" }),
+        redirect: "manual",
         signal: controller.signal,
       });
+      if (res.status >= 300 && res.status < 400) {
+        deps.log?.(
+          `freehand: refusing ${res.status} redirect from loopback web.json endpoint for ${agent.ref}`,
+        );
+        return { ok: false, reason: "queued" };
+      }
       if (res.ok) {
         webDelivered.add(mail.msg_id);
         return { ok: true };

@@ -206,6 +206,13 @@ import {
   liveClaudeSessions,
 } from "./liveness/claude.ts";
 import {
+  freehandHome,
+  freehandProcStartOf,
+  freehandSessionAlive,
+  freehandSessionsDir,
+  readFreeHandSession,
+} from "./liveness/freehand.ts";
+import {
   gitRecordRoot,
   type Namespace,
   resolveNamespace,
@@ -4643,9 +4650,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ancestors: oc.ancestors,
                 comm: oc.comm,
                 codex: codexCheck,
+                ...(deps.freehand?.freehandHome !== undefined
+                  ? { freehandHome: deps.freehand.freehandHome }
+                  : {}),
                 ...(deps.freehand?.sessionsDir !== undefined
                   ? { freehandSessionsDir: deps.freehand.sessionsDir }
-                  : {}),
+                  : deps.freehand?.freehandHome !== undefined
+                    ? {
+                        freehandSessionsDir: freehandSessionsDir(
+                          deps.freehand.freehandHome,
+                        ),
+                      }
+                    : {}),
                 ...(deps.freehand?.isRunning !== undefined
                   ? { isRunning: deps.freehand.isRunning }
                   : {}),
@@ -4741,6 +4757,27 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
         )
           prev.pid = pid;
+        // A FreeHand session resumed under a new PID may beat the next sync tick:
+        // attest already verified the new PID owns the session, so move the record
+        // once the old PID is gone or session.json has moved to the new PID.
+        if (
+          prev?.live &&
+          prev.kind === "freehand" &&
+          hello.kind === "freehand" &&
+          prev.pid !== pid
+        ) {
+          const fhRunning = deps.freehand?.isRunning ?? isRunning;
+          const fhSessionsDir =
+            deps.freehand?.sessionsDir ??
+            freehandSessionsDir(deps.freehand?.freehandHome ?? freehandHome());
+          const read = readFreeHandSession(fhSessionsDir, prev.ref);
+          const oldGone =
+            !fhRunning(prev.pid) ||
+            (read.state === "ok" &&
+              read.rec.pid !== undefined &&
+              read.rec.pid === pid);
+          if (oldGone) prev.pid = pid;
+        }
         if (prev?.live) {
           if (
             prev.kind !== hello.kind ||
@@ -6757,12 +6794,48 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     persistAgy();
   };
 
+  const syncFreeHand = () => {
+    const fhHome = deps.freehand?.freehandHome ?? freehandHome();
+    const fhSessionsDir =
+      deps.freehand?.sessionsDir ?? freehandSessionsDir(fhHome);
+    const fhRunning = deps.freehand?.isRunning ?? isRunning;
+    const fhProcStart = deps.freehand?.procStart ?? freehandProcStartOf;
+    let closed = false;
+    for (const a of agents.all()) {
+      if (a.kind !== "freehand" || !a.live) continue;
+      const read = readFreeHandSession(fhSessionsDir, a.ref);
+      let gone = false;
+      if (read.state === "none") {
+        gone = true;
+      } else if (read.state === "ok") {
+        const { rec } = read;
+        if (rec.pid !== undefined) {
+          gone =
+            rec.pid !== a.pid ||
+            freehandSessionAlive(rec, {
+              isRunning: fhRunning,
+              procStart: fhProcStart,
+            }) === "no";
+        } else {
+          gone = !fhRunning(a.pid);
+        }
+      }
+      if (!gone) continue;
+      a.live = false;
+      a.closedBy = "liveness";
+      closed = true;
+      ev("agent_leave", agentFields(a, "process_gone"));
+    }
+    if (closed) announceSessions();
+  };
+
   const sync = () => {
     for (const [what, fn] of [
       ["claude", syncClaude],
       ["opencode", syncOpenCode],
       ["codex", syncCodex],
       ["antigravity", syncAntigravity],
+      ["freehand", syncFreeHand],
     ] as const) {
       try {
         fn();

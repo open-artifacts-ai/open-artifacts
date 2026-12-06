@@ -210,6 +210,53 @@ export function readFreeHandSession(
 }
 
 /**
+ * Compares a `proc_start` recorded by FreeHand against a live `proc_start` read
+ * by `freehandProcStartOf` (`claudeProcStartOf`).
+ * - Linux `/proc/<pid>/stat` field 22 ticks (pure digits) require exact equality.
+ * - macOS/BSD `ps -o lstart=` is recorded by FreeHand in its local timezone,
+ *   while `procStartOf` forces `TZ=UTC LC_ALL=C`. Parse both into epoch ms
+ *   (interpreting `recorded` in local time or UTC, and `live` in UTC or local)
+ *   and allow <= 1000 ms for `ps` second rounding.
+ */
+export function freehandProcStartsMatch(
+  recorded: string,
+  live: string,
+  opts: { parseLocal?: (s: string) => number } = {},
+): boolean {
+  const a = recorded.trim();
+  const b = live.trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (/^\d+$/.test(a) || /^\d+$/.test(b)) return false;
+
+  const parseLocal = opts.parseLocal ?? ((s: string) => Date.parse(s));
+  const liveUtcMs = Date.parse(`${b} UTC`);
+  const recLocalMs = parseLocal(a);
+  const recUtcMs = Date.parse(`${a} UTC`);
+  if (!Number.isNaN(liveUtcMs)) {
+    if (!Number.isNaN(recLocalMs) && Math.abs(recLocalMs - liveUtcMs) <= 1000) {
+      return true;
+    }
+    if (!Number.isNaN(recUtcMs) && Math.abs(recUtcMs - liveUtcMs) <= 1000) {
+      return true;
+    }
+  }
+  const liveLocalMs = parseLocal(b);
+  if (
+    !Number.isNaN(recLocalMs) &&
+    !Number.isNaN(liveLocalMs) &&
+    Math.abs(recLocalMs - liveLocalMs) <= 1000
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** `<sessionDir>/.state/session.lock` (FreeHand's per-session flock file). */
+export const freehandSessionLockPath = (sessionDir: string): string =>
+  join(sessionDir, ".state", "session.lock");
+
+/**
  * Checks whether a FreeHand session's process is still live:
  * - If `pid` is absent (older FreeHand), returns `"unknown"`.
  * - If `pid` is not running, returns `"no"`.
@@ -226,7 +273,7 @@ export function freehandSessionAlive(
   if (rec.procStart !== null) {
     const start = (deps.procStart ?? freehandProcStartOf)(rec.pid);
     if (start === null) return "unknown";
-    return start.trim() === rec.procStart.trim() ? "yes" : "no";
+    return freehandProcStartsMatch(rec.procStart, start) ? "yes" : "no";
   }
   return "yes";
 }

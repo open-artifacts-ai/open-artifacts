@@ -395,8 +395,26 @@ export async function doctor(ctx: Ctx): Promise<number> {
         } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
+      // agy S3: the always-allow rule for exactly the watcher's line.
+      if (wiring[h] === "configured") {
+        const bin = ctx.service.argv?.();
+        // agy S2b: the watcher's line pins the home, default too, like the hook.
+        const rule = agyRuleState(
+          ctx.userHome,
+          ctx.home,
+          bin === undefined
+            ? undefined
+            : agyWatchCommand(bin, resolve(ctx.home)),
+        );
+        if (rule.missingTools.length)
+          warn(c.agyToolsMissing(rule.missingTools));
+        if (rule.state === "present") pass(c.agyRulePresent());
+        else if (rule.state === "missing") warn(c.agyRuleMissing());
+        else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
+      }
+      continue;
     } else if (h === "freehand") {
-      const fh = inspectFreehand({ home: ctx.userHome, env: ctx.env });
+      const fh = await inspectFreehand({ home: ctx.userHome, env: ctx.env });
       if (fh.config === "malformed") {
         fail([
           `FreeHand config ${tilde(ctx, fh.configFile)} is not valid JSON.`,
@@ -426,23 +444,6 @@ export async function doctor(ctx: Ctx): Promise<number> {
             "FreeHand has no active inbox: 1 session and no live web.json (inbound mail will be held until FreeHand runs).",
           ]);
         }
-      }
-      // agy S3: the always-allow rule for exactly the watcher's line.
-      if (wiring[h] === "configured") {
-        const bin = ctx.service.argv?.();
-        // agy S2b: the watcher's line pins the home, default too, like the hook.
-        const rule = agyRuleState(
-          ctx.userHome,
-          ctx.home,
-          bin === undefined
-            ? undefined
-            : agyWatchCommand(bin, resolve(ctx.home)),
-        );
-        if (rule.missingTools.length)
-          warn(c.agyToolsMissing(rule.missingTools));
-        if (rule.state === "present") pass(c.agyRulePresent());
-        else if (rule.state === "missing") warn(c.agyRuleMissing());
-        else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
       }
       continue;
     }

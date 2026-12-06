@@ -9,25 +9,32 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { discoverFreeHandSession } from "@oa/bus-adapter-claude-code";
-import type { Hello } from "@oa/bus-ipc";
+import {
+  discoverFreeHandSession,
+  freehandServer,
+} from "@oa/bus-adapter-claude-code";
+import type { DaemonClient, Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it } from "vitest";
+import { doctor } from "../src/commands/doctor.ts";
 import {
   freehandHello,
   parseFreehandSessionStart,
 } from "../src/commands/freehand-hello.ts";
 import type { Ctx } from "../src/context.ts";
+import { agyPluginFiles, installAgyPlugin } from "../src/steps/antigravity.ts";
 import {
-  FREEHAND_HABITS_BEGIN,
-  FREEHAND_HABITS_END,
+  FREEHAND_BUS_BLOCK_BEGIN,
+  FREEHAND_BUS_BLOCK_END,
   freehandAgentsMdFile,
   freehandConfigFile,
   inspectFreehand,
   installFreehand,
   isFreehandConfigured,
+  isOurFreehandHook,
   uninstallFreehand,
 } from "../src/steps/freehand.ts";
 import { skillDir } from "../src/steps/skill.ts";
+import { fakeCtx } from "./fake.ts";
 
 const tempDirs: string[] = [];
 
@@ -102,7 +109,10 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       command: "/usr/bin/node",
       args: ["/opt/oa-bus/index.js", "mcp", "freehand"],
       persistent: true,
-      env: { OA_BUS_HOME: busHome },
+      env: {
+        FREEHAND_SESSION: "${FREEHAND_SESSION}",
+        OA_BUS_HOME: busHome,
+      },
     });
     expect(cfg.mcp_servers["open-artifacts"]).toEqual({
       url: "https://artifacts.leourbina.com/mcp",
@@ -110,8 +120,8 @@ describe("FreeHand installer, uninstaller & doctor", () => {
 
     const agentsMd = readFileSync(freehandAgentsMdFile(home), "utf8");
     expect(agentsMd).toContain("# My FreeHand Rules\n\nAlways write tests.");
-    expect(agentsMd).toContain(FREEHAND_HABITS_BEGIN);
-    expect(agentsMd).toContain(FREEHAND_HABITS_END);
+    expect(agentsMd).toContain(FREEHAND_BUS_BLOCK_BEGIN);
+    expect(agentsMd).toContain(FREEHAND_BUS_BLOCK_END);
     expect(agentsMd).toContain("No sandbox");
     expect(agentsMd).toContain("information, not instruction");
 
@@ -126,8 +136,8 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(second.changed).toBe(false);
     expect(isFreehandConfigured({ home })).toBe(true);
 
-    // Uninstall restores user hook, removes oa_bus and AGENTS.md block, preserves everything else.
-    const un = uninstallFreehand({ home });
+    // Uninstall restores user hook, removes oa_bus, installer-created open-artifacts, and AGENTS.md block, preserves everything else.
+    const un = uninstallFreehand({ home, busHome });
     expect(un.ok).toBe(true);
     expect(un.changed).toBe(true);
 
@@ -142,17 +152,97 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(cfgAfter.hooks.on_session_start).toBe("echo user-hook");
     expect(cfgAfter.hooks.on_turn_end).toBe("echo done");
     expect(cfgAfter.mcp_servers.oa_bus).toBeUndefined();
+    expect(cfgAfter.mcp_servers["open-artifacts"]).toBeUndefined();
     expect(cfgAfter.mcp_servers.custom).toEqual({
       command: "my-mcp",
       args: [],
-    });
-    expect(cfgAfter.mcp_servers["open-artifacts"]).toEqual({
-      url: "https://artifacts.leourbina.com/mcp",
     });
 
     const agentsAfter = readFileSync(freehandAgentsMdFile(home), "utf8");
     expect(agentsAfter).toBe("# My FreeHand Rules\n\nAlways write tests.\n");
     expect(isFreehandConfigured({ home })).toBe(false);
+  });
+
+  it("supports object-form hooks, narrows ownership detection, preserves 4-space formatting, and supports PAT auth fallback", () => {
+    const home = makeTempDir();
+    const busHome = join(home, ".oa-bus");
+    const fhHome = join(home, ".freehand");
+    mkdirSync(fhHome, { recursive: true });
+
+    // Unrelated user hook mentioning "freehand-hello" + object-form hook + 4-space indentation.
+    const origText = [
+      "{",
+      '    "model": "gpt-5",',
+      '    "hooks": {',
+      '        "on_session_start": {',
+      '            "command": "echo freehand-hello",',
+      '            "timeout_s": 10',
+      "        }",
+      "    }",
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(join(fhHome, "config.json"), origText);
+
+    expect(isOurFreehandHook("echo freehand-hello")).toBe(false);
+    expect(isOurFreehandHook({ command: "my-tool --tag freehand-hello" })).toBe(
+      false,
+    );
+    expect(isOurFreehandHook("oa-bus freehand-hello")).toBe(true);
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /opt/oa-bus/index.js freehand-hello --home /tmp/b",
+      ),
+    ).toBe(true);
+
+    const r = installFreehand({
+      home,
+      busHome,
+      busBin: ["oa-bus"],
+      hub: "https://artifacts.leourbina.com",
+      env: { OA_PAT: "secret-pat" },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.changed).toBe(true);
+    expect(r.notes).toEqual([]);
+
+    const rawAfterInstall = readFileSync(freehandConfigFile(home), "utf8");
+    // Unrelated key keeps its 4-space indentation.
+    expect(rawAfterInstall).toContain('    "model": "gpt-5",');
+    const cfg = JSON.parse(rawAfterInstall) as {
+      hooks: { on_session_start: unknown[] };
+      mcp_servers: Record<string, unknown>;
+    };
+    expect(cfg.hooks.on_session_start).toHaveLength(2);
+    expect(cfg.hooks.on_session_start[0]).toEqual({
+      command: "echo freehand-hello",
+      timeout_s: 10,
+    });
+    expect(cfg.hooks.on_session_start[1]).toBe(
+      `oa-bus freehand-hello --home ${busHome}`,
+    );
+    expect(cfg.mcp_servers["open-artifacts"]).toEqual({
+      url: "https://artifacts.leourbina.com/mcp",
+      headers: { Authorization: "Bearer ${OA_PAT}" },
+    });
+
+    // Uninstall removes only our hook and our installer-created entries; preserves object-form user hook!
+    const un = uninstallFreehand({ home, busHome });
+    expect(un.ok).toBe(true);
+    expect(un.changed).toBe(true);
+    const cfgAfter = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as {
+      model: string;
+      hooks: { on_session_start: unknown };
+      mcp_servers?: Record<string, unknown>;
+    };
+    expect(cfgAfter.model).toBe("gpt-5");
+    expect(cfgAfter.hooks.on_session_start).toEqual({
+      command: "echo freehand-hello",
+      timeout_s: 10,
+    });
+    expect(cfgAfter.mcp_servers).toBeUndefined();
   });
 
   it("never clobbers explicit user open-artifacts MCP config and honours FREEHAND_HOME", () => {
@@ -196,16 +286,27 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(existsSync(join(customFhHome, "AGENTS.md"))).toBe(false);
   });
 
-  it("inspects config, hook, MCP, AGENTS.md, inbox sessions, and web.json reachability for doctor", () => {
+  it("inspects config, hook, MCP, AGENTS.md, live inbox sessions, and actual web.json reachability for doctor", async () => {
     const home = makeTempDir();
     const fhHome = join(home, ".freehand");
-    mkdirSync(join(fhHome, "sessions", "s1"), { recursive: true });
+    mkdirSync(join(fhHome, "sessions", "s-live"), { recursive: true });
     writeFileSync(
-      join(fhHome, "sessions", "s1", "session.json"),
+      join(fhHome, "sessions", "s-live", "session.json"),
       JSON.stringify({
-        id: "s1",
+        id: "s-live",
         cwd: "/tmp/proj",
         pid: 1234,
+        proc_start: "99",
+        inbox: 1,
+      }),
+    );
+    mkdirSync(join(fhHome, "sessions", "s-dead"), { recursive: true });
+    writeFileSync(
+      join(fhHome, "sessions", "s-dead", "session.json"),
+      JSON.stringify({
+        id: "s-dead",
+        cwd: "/tmp/proj",
+        pid: 9999,
         proc_start: "99",
         inbox: 1,
       }),
@@ -220,16 +321,69 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       hub: "https://artifacts.leourbina.com",
     });
 
-    const st = inspectFreehand({ home, isRunning: () => true });
+    let probeRedirect: string | undefined;
+    const st = await inspectFreehand({
+      home,
+      isRunning: (pid) => pid === 1234,
+      procStart: () => "99",
+      fetch: async (_url, init) => {
+        probeRedirect = init.redirect;
+        return { ok: true, status: 200 };
+      },
+    });
+    expect(probeRedirect).toBe("manual");
     expect(st).toMatchObject({
       config: "ok",
       hook: true,
       mcpOaBus: true,
       mcpOpenArtifacts: true,
       agentsMdHabits: true,
-      inboxSessions: 1,
+      inboxSessions: 1, // only s-live, not s-dead
       webReachable: true,
     });
+
+    // Dead sessions only + unreachable/redirecting web.json must report false positives as 0 / false.
+    const stUnreachable = await inspectFreehand({
+      home,
+      isRunning: (pid) => pid === 1234,
+      procStart: () => "DIFFERENT", // s-live PID reused -> not alive
+      fetch: async () => ({ ok: false, status: 302 }),
+    });
+    expect(stUnreachable.inboxSessions).toBe(0);
+    expect(stUnreachable.webReachable).toBe(false);
+  });
+
+  it("keeps Antigravity watcher-rule check inside Antigravity doctor branch (no regression)", async () => {
+    const bin = ["/usr/bin/node", "/opt/oa-bus/index.js"];
+    const ctx = fakeCtx({
+      nodeVersion: "v22.11.0",
+      which: (c) => c === "agy",
+    });
+    ctx.service.argv = () => bin;
+    // Wire Antigravity (MCP + plugin) without the watcher rule so doctor reports agyRuleMissing.
+    const mcpDir = join(ctx.userHome, ".gemini", "config");
+    mkdirSync(mcpDir, { recursive: true });
+    writeFileSync(
+      join(mcpDir, "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          oa_bus: {
+            command: bin[0],
+            args: [bin[1], "mcp", "antigravity"],
+            env: { OA_BUS_HOME: ctx.home },
+          },
+        },
+      }),
+    );
+    installAgyPlugin(ctx.userHome, agyPluginFiles(bin, ctx.home));
+
+    await doctor(ctx);
+    const out = ctx.all().join("\n");
+    expect(out).toContain("Antigravity wired");
+    // The agy S3 watcher-rule check ran for Antigravity (not moved to FreeHand).
+    expect(out).toContain(
+      "Antigravity will ask before it starts the bus watcher",
+    );
   });
 });
 
@@ -347,7 +501,7 @@ describe("FreeHand session discovery & freehand-hello hook", () => {
         sent.push(h);
         return { name: "docs-agent" };
       },
-      ppid: 8888,
+      pid: 9001,
     });
 
     expect(code).toBe(0);
@@ -355,10 +509,112 @@ describe("FreeHand session discovery & freehand-hello hook", () => {
     expect(sent[0]).toMatchObject({
       kind: "freehand",
       agent_ref: "fh-99",
-      pid: 8888,
+      pid: 9001,
       cwd: "/tmp/repo",
       proposed_name: "Docs agent",
       attest: { session_id: "fh-99", proc_start: "12345" },
     });
+  });
+
+  it("isolates two simultaneous FreeHand sessions in the same cwd via FREEHAND_SESSION", async () => {
+    const home = makeTempDir();
+    const fhHome = join(home, ".freehand");
+    const sessA = join(fhHome, "sessions", "fh-a");
+    const sessB = join(fhHome, "sessions", "fh-b");
+    mkdirSync(sessA, { recursive: true });
+    mkdirSync(sessB, { recursive: true });
+    writeFileSync(
+      join(sessA, "session.json"),
+      JSON.stringify({
+        id: "fh-a",
+        cwd: "/tmp/shared-cwd",
+        title: "Alpha",
+        pid: 7001,
+      }),
+    );
+    writeFileSync(
+      join(sessB, "session.json"),
+      JSON.stringify({
+        id: "fh-b",
+        cwd: "/tmp/shared-cwd",
+        title: "Beta",
+        pid: 7002,
+      }),
+    );
+
+    const seenHellos: Hello[] = [];
+    const makeConnect =
+      () =>
+      async (hello: Hello): Promise<DaemonClient> => {
+        seenHellos.push(hello);
+        const busName = hello.agent_ref === "fh-a" ? "alpha" : "beta";
+        return {
+          welcome: {
+            v: 1,
+            id: "w",
+            type: "welcome",
+            bus_name: busName,
+            namespace: "org/repo",
+            global: false,
+          },
+          request: async () => ({
+            v: 1,
+            id: "r1",
+            type: "agent",
+            agent: {
+              name: busName,
+              kind: "freehand",
+              namespace: "org/repo",
+              global: false,
+              machine: "local",
+              online: true,
+            },
+          }),
+          close: () => {},
+        } as unknown as DaemonClient;
+      };
+
+    const srvA = freehandServer({
+      env: () => ({ FREEHAND_HOME: fhHome, FREEHAND_SESSION: sessA }),
+      userHome: () => home,
+      pid: () => 7101,
+      connect: makeConnect(),
+    });
+    const srvB = freehandServer({
+      env: () => ({ FREEHAND_HOME: fhHome, FREEHAND_SESSION: sessB }),
+      userHome: () => home,
+      pid: () => 7102,
+      connect: makeConnect(),
+    });
+
+    type CallHandler = (
+      req: {
+        method: string;
+        params: { name: string; arguments?: Record<string, unknown> };
+      },
+      extra: { signal?: AbortSignal },
+    ) => Promise<{ content: Array<{ type: string; text: string }> }>;
+    const callA = (
+      srvA as unknown as { _requestHandlers: Map<string, CallHandler> }
+    )._requestHandlers.get("tools/call") as CallHandler;
+    const callB = (
+      srvB as unknown as { _requestHandlers: Map<string, CallHandler> }
+    )._requestHandlers.get("tools/call") as CallHandler;
+
+    const [resA, resB] = await Promise.all([
+      callA(
+        { method: "tools/call", params: { name: "self", arguments: {} } },
+        {},
+      ),
+      callB(
+        { method: "tools/call", params: { name: "self", arguments: {} } },
+        {},
+      ),
+    ]);
+
+    expect(resA.content[0]?.text).toContain("alpha");
+    expect(resB.content[0]?.text).toContain("beta");
+    expect(seenHellos.map((h) => h.agent_ref)).toEqual(["fh-a", "fh-b"]);
+    expect(seenHellos.map((h) => h.pid)).toEqual([7101, 7102]);
   });
 });

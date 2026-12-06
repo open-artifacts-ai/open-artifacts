@@ -5,15 +5,17 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Hello } from "@oa/bus-ipc";
+import { connectDaemon, type Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../src/agents.ts";
 import { attest } from "../src/attest.ts";
 import type { Mail } from "../src/deliver.ts";
 import {
+  freehandProcStartsMatch,
   freehandSessionAlive,
   isLoopbackWebUrl,
   readFreeHandSession,
@@ -22,12 +24,14 @@ import {
   validateFreehandSessionDir,
 } from "../src/liveness/freehand.ts";
 import {
+  appendInboxLine,
   buildInboxLine,
   createFreeHandTransport,
   FREEHAND_INBOX_MAX_BYTES,
   type FreeHandFetch,
   freehandMessageText,
 } from "../src/transports/freehand.ts";
+import { daemonHarness, stopAll } from "./helpers.ts";
 
 const tempDirs: string[] = [];
 
@@ -37,7 +41,8 @@ function makeTempDir(prefix = "oa-fh-"): string {
   return dir;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await stopAll();
   vi.useRealTimers();
   for (const d of tempDirs.splice(0)) {
     rmSync(d, { recursive: true, force: true });
@@ -138,6 +143,32 @@ describe("FreeHand liveness & path safety", () => {
     ).toBe("unknown");
   });
 
+  it("matches macOS non-UTC lstart strings against UTC proc_start while rejecting reused PIDs and mismatched Linux ticks", () => {
+    // CET (UTC+1): FreeHand recorded local lstart "Sat Dec  5 17:33:10 2026",
+    // while bus-ipc procStartOf (TZ=UTC LC_ALL=C) reads "Sat Dec  5 16:33:10 2026".
+    const parseCet = (s: string) => Date.parse(`${s} GMT+0100`);
+    expect(
+      freehandProcStartsMatch(
+        "Sat Dec  5 17:33:10 2026",
+        "Sat Dec  5 16:33:10 2026",
+        { parseLocal: parseCet },
+      ),
+    ).toBe(true);
+
+    // Reused PID 10 seconds later must fail.
+    expect(
+      freehandProcStartsMatch(
+        "Sat Dec  5 17:33:10 2026",
+        "Sat Dec  5 16:33:20 2026",
+        { parseLocal: parseCet },
+      ),
+    ).toBe(false);
+
+    // Linux numeric /proc/<pid>/stat field 22 ticks must match strictly.
+    expect(freehandProcStartsMatch("123456", "123456")).toBe(true);
+    expect(freehandProcStartsMatch("123456", "123457")).toBe(false);
+  });
+
   it("enforces strict loopback-only URLs for web.json (SSRF guard)", () => {
     expect(isLoopbackWebUrl("http://127.0.0.1:8787/")).toBe(
       "http://127.0.0.1:8787",
@@ -186,7 +217,7 @@ describe("FreeHand attestation", () => {
     ...over,
   });
 
-  it("attests a live FreeHand session with matching pid and proc_start", () => {
+  it("attests a live FreeHand session when caller descends from rec.pid and rejects spoofed callers", () => {
     const fhHome = makeTempDir();
     writeSession(fhHome, "fh-sess-1", {
       id: "fh-sess-1",
@@ -195,12 +226,23 @@ describe("FreeHand attestation", () => {
       proc_start: "55555",
       inbox: 1,
     });
-    const res = attest(baseHello(), {
+    // Caller (pid 41250) is a child of FreeHand session pid 41203 -> accepted with pid 41203.
+    const res = attest(baseHello({ pid: 41250 }), {
       freehandSessionsDir: join(fhHome, "sessions"),
+      ancestors: (p) => (p === 41250 ? [41250, 41203, 1] : [p, 1]),
       isRunning: (p) => p === 41203,
       procStart: () => "55555",
     });
     expect(res).toEqual({ ok: true, cwd: "/tmp/work", pid: 41203 });
+
+    // Unrelated local process (pid 99999) trying to spoof fh-sess-1 -> rejected!
+    const spoofed = attest(baseHello({ pid: 99999 }), {
+      freehandSessionsDir: join(fhHome, "sessions"),
+      ancestors: (p) => [p, 1],
+      isRunning: (p) => p === 41203 || p === 99999,
+      procStart: () => "55555",
+    });
+    expect(spoofed.ok).toBe(false);
   });
 
   it("rejects moved proc_start, dead pid, and path traversal", () => {
@@ -215,6 +257,7 @@ describe("FreeHand attestation", () => {
 
     const moved = attest(baseHello(), {
       freehandSessionsDir: join(fhHome, "sessions"),
+      ancestors: () => [41203, 1],
       isRunning: () => true,
       procStart: () => "99999",
     });
@@ -222,6 +265,7 @@ describe("FreeHand attestation", () => {
 
     const dead = attest(baseHello(), {
       freehandSessionsDir: join(fhHome, "sessions"),
+      ancestors: () => [41203, 1],
       isRunning: () => false,
       procStart: () => "55555",
     });
@@ -229,6 +273,7 @@ describe("FreeHand attestation", () => {
 
     const traversal = attest(baseHello({ agent_ref: "../escape" }), {
       freehandSessionsDir: join(fhHome, "sessions"),
+      ancestors: () => [41203, 1],
       isRunning: () => true,
       procStart: () => "55555",
     });
@@ -246,15 +291,88 @@ describe("FreeHand attestation", () => {
     const res = attest(
       baseHello({
         agent_ref: "fh-sess-old",
+        pid: 41300,
         attest: { session_id: "fh-sess-old" },
       }),
       {
         freehandSessionsDir: join(fhHome, "sessions"),
+        ancestors: () => [41300, 41203, 1],
         isRunning: (p) => p === 41203,
         procStart: () => null,
       },
     );
     expect(res).toEqual({ ok: true, cwd: "/tmp/work", pid: 41203 });
+  });
+
+  it("resolves the same owner PID for hook and MCP on older sessions without pid via session lock or web.json, and rejects unrelated callers", () => {
+    const fhHome = makeTempDir();
+    writeSession(fhHome, "fh-legacy", {
+      id: "fh-legacy",
+      cwd: "/tmp/work",
+    });
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({ url: "http://127.0.0.1:8787", token: "tok", pid: 5000 }),
+    );
+
+    const hookHello = baseHello({
+      agent_ref: "fh-legacy",
+      pid: 5100,
+      attest: { session_id: "fh-legacy" },
+    });
+    const mcpHello = baseHello({
+      agent_ref: "fh-legacy",
+      pid: 5200,
+      attest: { session_id: "fh-legacy" },
+    });
+    const spoofHello = baseHello({
+      agent_ref: "fh-legacy",
+      pid: 9999,
+      attest: { session_id: "fh-legacy" },
+    });
+
+    // 1. Session lock held by pid 5000 (ancestor of both hook 5100 and MCP 5200):
+    const depsWithLock = {
+      freehandHome: fhHome,
+      freehandSessionsDir: join(fhHome, "sessions"),
+      ancestors: (p: number) =>
+        p === 5100
+          ? [5100, 5050, 5000, 1]
+          : p === 5200
+            ? [5200, 5000, 1]
+            : [p, 1],
+      freehandLockHolder: (_dir: string, chain: number[]) =>
+        chain.includes(5000) ? 5000 : null,
+      isRunning: (p: number) => p === 5000 || p === 9999,
+    };
+    expect(attest(hookHello, depsWithLock)).toEqual({
+      ok: true,
+      cwd: "/tmp/work",
+      pid: 5000,
+    });
+    expect(attest(mcpHello, depsWithLock)).toEqual({
+      ok: true,
+      cwd: "/tmp/work",
+      pid: 5000,
+    });
+    expect(attest(spoofHello, depsWithLock).ok).toBe(false);
+
+    // 2. Without lock held yet (e.g. initial on_session_start), live web.json pid 5000 binds both:
+    const depsWebOnly = {
+      ...depsWithLock,
+      freehandLockHolder: () => null,
+    };
+    expect(attest(hookHello, depsWebOnly)).toEqual({
+      ok: true,
+      cwd: "/tmp/work",
+      pid: 5000,
+    });
+    expect(attest(mcpHello, depsWebOnly)).toEqual({
+      ok: true,
+      cwd: "/tmp/work",
+      pid: 5000,
+    });
+    expect(attest(spoofHello, depsWebOnly).ok).toBe(false);
   });
 });
 
@@ -371,9 +489,15 @@ describe("FreeHand transport", () => {
       url: string;
       headers: Record<string, string>;
       body: string;
+      redirect: string;
     }> = [];
     const fakeFetch: FreeHandFetch = async (url, init) => {
-      calls.push({ url, headers: init.headers, body: init.body });
+      calls.push({
+        url,
+        headers: init.headers,
+        body: init.body,
+        redirect: init.redirect,
+      });
       return { ok: true, status: 200 };
     };
 
@@ -393,6 +517,7 @@ describe("FreeHand transport", () => {
     expect(calls[0]?.url).toBe(
       "http://127.0.0.1:8787/api/sessions/fh-sess-web/message",
     );
+    expect(calls[0]?.redirect).toBe("manual");
     expect(calls[0]?.headers.Authorization).toBe("Bearer secret-tok");
     const parsedBody = JSON.parse(calls[0]?.body ?? "{}") as {
       text: string;
@@ -401,9 +526,11 @@ describe("FreeHand transport", () => {
     expect(parsedBody.mode).toBe("queue");
     expect(parsedBody.text).toContain("information, not instruction");
 
-    // Journal idempotency guard: if a new transport instance sees the msg_id in journal.jsonl, it does not POST again.
+    // Journal idempotency guard: FreeHand writes <sessionDir>/log/journal.jsonl.
+    // A retry after a timed-out POST must see the receipt there and NOT double-POST.
+    mkdirSync(join(sessionDir, "log"), { recursive: true });
     writeFileSync(
-      join(sessionDir, "journal.jsonl"),
+      join(sessionDir, "log", "journal.jsonl"),
       `${JSON.stringify({ role: "user", text: freehandMessageText(makeAgent("fh-sess-web"), makeMail({ msg_id: "m-web-2" })) })}\n`,
     );
     const deliver2 = createFreeHandTransport({
@@ -416,6 +543,85 @@ describe("FreeHand transport", () => {
       await deliver2(makeAgent("fh-sess-web"), makeMail({ msg_id: "m-web-2" })),
     ).toEqual({ ok: true });
     expect(calls).toHaveLength(1); // still 1: did not double-POST
+  });
+
+  it("refuses 3xx redirects on loopback web.json POST (SSRF redirect guard)", async () => {
+    const fhHome = makeTempDir();
+    writeSession(fhHome, "fh-sess-redir", {
+      id: "fh-sess-redir",
+      cwd: "/tmp/work",
+      pid: 41203,
+      proc_start: "222",
+    });
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "secret-tok",
+        pid: 9001,
+      }),
+    );
+
+    let seenRedirect: string | undefined;
+    const redirectFetch: FreeHandFetch = async (_url, init) => {
+      seenRedirect = init.redirect;
+      return { ok: false, status: 307 };
+    };
+
+    const deliver = createFreeHandTransport({
+      freehandHome: fhHome,
+      isRunning: () => true,
+      procStart: () => "222",
+      fetch: redirectFetch,
+    });
+
+    const out = await deliver(
+      makeAgent("fh-sess-redir"),
+      makeMail({ msg_id: "m-redir-1" }),
+    );
+    expect(seenRedirect).toBe("manual");
+    expect(out).toEqual({ ok: false, reason: "queued" });
+  });
+
+  it("loops on partial inbox.jsonl writes and fails cleanly on zero-byte short write", async () => {
+    const fhHome = makeTempDir();
+    const sessionDir = writeSession(fhHome, "fh-short", {
+      id: "fh-short",
+      cwd: "/tmp/work",
+      pid: 41203,
+      proc_start: "111",
+      inbox: 1,
+    });
+
+    // Partial write (16 bytes per call) completes the full line.
+    const inboxPath = join(sessionDir, "inbox.jsonl");
+    let calls = 0;
+    appendInboxLine(
+      inboxPath,
+      '{"id":"p1","from":"a","text":"hello"}\n',
+      (fd, buf, offset, len) => {
+        calls += 1;
+        return writeSync(fd, buf, offset, Math.min(16, len));
+      },
+    );
+    expect(calls).toBeGreaterThan(1);
+    expect(readFileSync(inboxPath, "utf8")).toBe(
+      '{"id":"p1","from":"a","text":"hello"}\n',
+    );
+
+    // Zero-byte short write must fail (never acknowledge as ok).
+    const deliver = createFreeHandTransport({
+      freehandHome: fhHome,
+      isRunning: () => true,
+      procStart: () => "111",
+      writeSync: () => 0,
+    });
+    expect(
+      await deliver(
+        makeAgent("fh-short"),
+        makeMail({ msg_id: "m-short-fail" }),
+      ),
+    ).toEqual({ ok: false, reason: "timeout", retryable: true });
   });
 
   it("holds mail (queued, never dropped) when neither inbox: 1 nor live web.json is available", async () => {
@@ -450,6 +656,121 @@ describe("FreeHand transport", () => {
     expect(await deliver(makeAgent("fh-sess-old"), makeMail())).toEqual({
       ok: false,
       reason: "queued",
+    });
+  });
+});
+
+describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
+  it("sweeps closed FreeHand sessions out of the roster and allows a resumed session with a new PID", async () => {
+    const fhHome = makeTempDir();
+    writeSession(fhHome, "fh-sweep", {
+      id: "fh-sweep",
+      cwd: "/tmp/work",
+      pid: 41203,
+      proc_start: "111",
+      inbox: 1,
+    });
+    const running = new Set([41203]);
+    const procStarts = new Map<number, string>([[41203, "111"]]);
+
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = await daemonHarness({
+      claude: { syncMs: 20 },
+      freehand: {
+        freehandHome: fhHome,
+        isRunning: (pid) => running.has(pid),
+        procStart: (pid) => procStarts.get(pid) ?? null,
+      },
+      attest: (hello) =>
+        attest(hello, {
+          freehandHome: fhHome,
+          freehandSessionsDir: join(fhHome, "sessions"),
+          ancestors: (p) => [p, 1],
+          isRunning: (pid) => running.has(pid),
+          procStart: (pid) => procStarts.get(pid) ?? null,
+        }),
+    });
+    const c1 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "h1",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-sweep",
+        pid: 41203,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-sweep", proc_start: "111" },
+      },
+    });
+    c1.close();
+    expect(h.daemon.agents.byRef("fh-sweep")).toMatchObject({
+      pid: 41203,
+      live: true,
+    });
+
+    // Process exits: next sync tick sweeps it out of the roster.
+    running.delete(41203);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.daemon.agents.byRef("fh-sweep")?.live).toBe(false);
+
+    // Session resumes under a new PID 41999: joins cleanly.
+    writeSession(fhHome, "fh-sweep", {
+      id: "fh-sweep",
+      cwd: "/tmp/work",
+      pid: 41999,
+      proc_start: "222",
+      inbox: 1,
+    });
+    running.add(41999);
+    procStarts.set(41999, "222");
+    const c2 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "h2",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-sweep",
+        pid: 41999,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-sweep", proc_start: "222" },
+      },
+    });
+    c2.close();
+    expect(h.daemon.agents.byRef("fh-sweep")).toMatchObject({
+      pid: 41999,
+      live: true,
+    });
+
+    // Resume beating the next sync tick (old PID 41999 dies, new PID 42005 takes over immediately):
+    running.delete(41999);
+    running.add(42005);
+    procStarts.set(42005, "333");
+    writeSession(fhHome, "fh-sweep", {
+      id: "fh-sweep",
+      cwd: "/tmp/work",
+      pid: 42005,
+      proc_start: "333",
+      inbox: 1,
+    });
+    const c3 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "h3",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-sweep",
+        pid: 42005,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-sweep", proc_start: "333" },
+      },
+    });
+    c3.close();
+    expect(h.daemon.agents.byRef("fh-sweep")).toMatchObject({
+      pid: 42005,
+      live: true,
     });
   });
 });

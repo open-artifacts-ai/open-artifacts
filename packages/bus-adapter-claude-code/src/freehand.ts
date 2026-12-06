@@ -130,10 +130,10 @@ export function discoverFreeHandSession(
   };
 }
 
-/** Builds the `hello` frame for a discovered FreeHand session. */
+/** Builds the `hello` frame for a discovered FreeHand session, carrying the caller's own PID for ancestor attestation. */
 export function freehandHello(
   session: FreeHandMcpSession,
-  fallbackPid: number = process.pid,
+  callerPid: number = process.pid,
 ): Hello {
   return Hello.parse({
     v: 1,
@@ -142,7 +142,7 @@ export function freehandHello(
     kind: "freehand",
     client_version: CLIENT_VERSION,
     agent_ref: session.id,
-    pid: session.pid ?? fallbackPid,
+    pid: callerPid,
     cwd: session.cwd,
     proposed_name: fitName(session.title ?? "freehand", 64) || "freehand",
     caps: [

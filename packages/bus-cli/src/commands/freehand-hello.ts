@@ -58,7 +58,7 @@ export function parseFreehandSessionStart(
 export type FreeHandHelloDeps = {
   stdin: () => Promise<string>;
   hello: (hello: Hello) => Promise<{ name: string }>;
-  ppid: number;
+  pid: number;
 };
 
 const defaults = (ctx: Ctx): FreeHandHelloDeps => ({
@@ -77,7 +77,7 @@ const defaults = (ctx: Ctx): FreeHandHelloDeps => ({
     client.close();
     return { name };
   },
-  ppid: process.ppid,
+  pid: process.pid,
 });
 
 /**
@@ -135,7 +135,7 @@ export async function freehandHello(
               sessionDir: join(sessionsDir, payload.session),
             };
 
-      const frame = freehandHelloFrame(session, deps.ppid);
+      const frame = freehandHelloFrame(session, deps.pid);
       fields.pid = frame.pid;
       try {
         const joined = await deps.hello(frame);

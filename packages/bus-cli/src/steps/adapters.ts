@@ -1542,6 +1542,7 @@ const uninstall: Record<Harness, Step> = {
   async freehand(deps, notes) {
     const r = uninstallFreehand({
       home: deps.home,
+      busHome: deps.busHome,
       env: deps.env,
     });
     notes.push(...r.notes);
