@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.359.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.358.0...v0.359.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** agents and tokens never list or search memory items ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4023](https://github.com/open-artifacts-ai/open-artifacts/issues/4023)) ([ecb5607](https://github.com/open-artifacts-ai/open-artifacts/commit/ecb5607fb1626d53058e077267d451d0ec04a389))
+
 ## [0.358.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.357.0...v0.358.0) (2026-12-06)
 
 
