@@ -149,6 +149,16 @@ const API = [
   "transferPersonalGate",
   "trashFolder",
   "unreadChatMessage",
+  "RECONCILE_PAGES",
+  "RECONCILE_PREFIX",
+  "RECONCILE_TARGETS",
+  "reconcileHeld",
+  "runMaintenance",
+  "runDailyMaintenance",
+  "runFixedMaintenanceChild",
+  "sweepExpiredUploads",
+  "sweepPendingPictures",
+  "validateMaintenance",
   "widenBounds",
 ].sort();
 

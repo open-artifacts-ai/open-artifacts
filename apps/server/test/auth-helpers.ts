@@ -122,3 +122,331 @@ export function mailer(fail = false) {
     },
   };
 }
+
+/**
+ * Metadata fixtures need the committed cutoff, not a claim that asynchronous
+ * grant cleanup finished. Accept only the real locally branded pending error
+ * AND its durable row. Other storage/auth/permission failures still reject.
+ */
+async function committedCutoffFixture(
+  error: unknown,
+  e: Env,
+  userId: string,
+  purpose: string,
+) {
+  const { isPendingPostCutoffGrantDemand } = await import(
+    "../src/mcp/oauth-receipts.js"
+  );
+  if (!isPendingPostCutoffGrantDemand(error)) throw error;
+  const demand = await e.DB.prepare(
+    "select value from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
+  )
+    .bind(userId, purpose)
+    .first<string>("value");
+  if (!demand)
+    throw new Error("expected_actual_committed_cutoff_demand", {
+      cause: error,
+    });
+}
+
+export async function establishStatusCutoff(
+  ...args: Parameters<typeof import("../src/services/members.js").setUserStatus>
+) {
+  const { setUserStatus } = await import("../src/services/members.js");
+  try {
+    await setUserStatus(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+  }
+}
+export async function establishRemovedCutoff(
+  ...args: Parameters<typeof import("../src/services/members.js").removeMember>
+) {
+  const { removeMember } = await import("../src/services/members.js");
+  try {
+    await removeMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+  }
+}
+export async function establishDeletedShareCutoff(
+  ...args: Parameters<typeof import("../src/services/shares.js").deleteShare>
+) {
+  const userId = await args[0].DB.prepare(
+    "select id from users where email=? and role='guest'",
+  )
+    .bind(args[3])
+    .first<string>("id");
+  const { deleteShare } = await import("../src/services/shares.js");
+  try {
+    await deleteShare(...args);
+  } catch (error) {
+    if (!userId) throw error;
+    await committedCutoffFixture(error, args[0], userId, "guest-lapse");
+  }
+}
+
+/** Real separate bounded normal stages for tests that require definitive deletion. */
+export async function settlePostCutoffDemand(
+  e: Env,
+  userId: string,
+  purpose:
+    | "status"
+    | "role-guest"
+    | "erase"
+    | "guest-lapse"
+    | "directory"
+    | "outbox"
+    | "identity-reset",
+) {
+  // A fresh invocation prepares the configured canonical mode before
+  // entering its owned stage; no rollback override or raw binding changes.
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(e, { fresh: true });
+  const api = await import("../src/mcp/oauth-receipts.js");
+  const { maintenanceBudget, withMaintenanceBudget } = await import(
+    "../src/services/maintenance-budget.js"
+  );
+  const key = await e.DB.prepare(
+    "select key from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
+  )
+    .bind(userId, purpose)
+    .first<string>("key");
+  if (!key) throw new Error("expected_pending_cutoff_before_real_stage_driver");
+  // The canonical stages have fair global selectors. A result for another
+  // user is not this target's completion: drive bounded frames until this
+  // exact demand has its own positive self-contained receipt.
+  const pendingCount = Number(
+    await e.DB.prepare(
+      "select count(*) n from settings where (key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;') or (key>='oauth:user-retirement:' and key<'oauth:user-retirement;')",
+    ).first("n"),
+  );
+  for (let frame = 0; frame < 32 + pendingCount * 16; frame++) {
+    const admitted = await withMaintenanceBudget(
+      maintenanceBudget(e.DB, 35),
+      () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
+    );
+    if (!admitted.admitted) throw new Error("cutoff_admission_failed");
+    if (admitted.value.error !== undefined) throw admitted.value.error;
+    if ("demandComplete" in admitted.value && admitted.value.demandComplete)
+      return;
+    for (const [bound, run] of [
+      [40, () => api.advanceCutoffUserGrantRetirement(e)],
+      [43, () => api.advanceCutoffUserGrantEffects(e)],
+      [33, () => api.advanceUserGrantTerminal(e)],
+    ] as const) {
+      const out = await withMaintenanceBudget(
+        maintenanceBudget(e.DB, bound),
+        run,
+      );
+      if (!out.admitted) throw new Error("cutoff_stage_not_admitted");
+      if (out.value.error !== undefined) throw out.value.error;
+    }
+  }
+  throw new Error("cutoff_never_reported_definitive_completion");
+}
+
+/** Explicit directory fixture workflow, never installed on the raw API helper.
+ * A sync page can commit its cutoff and return pending. Advance the actual
+ * captured demands through the canonical stages before retrying that page.
+ */
+export async function completeDirectoryApplyFixture<T>(
+  e: Env,
+  run: () => Promise<T>,
+  afterPending?: () => Promise<unknown>,
+): Promise<T> {
+  const { isPendingPostCutoffGrantDemand } = await import(
+    "../src/mcp/oauth-receipts.js"
+  );
+  for (let frame = 0; frame < 128; frame++) {
+    let value: T | undefined;
+    let error: unknown;
+    try {
+      value = await run();
+    } catch (e) {
+      error = e;
+    }
+    if (error !== undefined && !isPendingPostCutoffGrantDemand(error))
+      throw error;
+    const rows = (
+      await e.DB.prepare(
+        "select value from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' order by key",
+      ).all<{ value: string }>()
+    ).results;
+    if (!rows.length) {
+      if (error !== undefined) throw error;
+      return value as T;
+    }
+    for (const row of rows) {
+      const demand = JSON.parse(row.value);
+      await settlePostCutoffDemand(e, demand.cutoff.id, demand.purpose);
+    }
+    await afterPending?.();
+  }
+  throw new Error("directory_fixture_did_not_reach_positive_completion");
+}
+
+/** Explicit multi-invocation fixture workflow; raw api/fetch helpers never retry. */
+export async function completeCutoffRequestFixture(
+  e: Env,
+  userId: string,
+  purpose: Parameters<typeof settlePostCutoffDemand>[2],
+  request: () => Response | Promise<Response>,
+): Promise<Response> {
+  const first = await request();
+  if (first.status !== 503) return first;
+  const error = (await first.clone().json()) as {
+    error?: { code?: string };
+    code?: string;
+  };
+  if ((error.error?.code ?? error.code) !== "storage_unavailable") return first;
+  const demand = await e.DB.prepare(
+    "select 1 from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' and json_valid(value) and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')=? limit 1",
+  )
+    .bind(userId, purpose)
+    .first();
+  if (!demand) return first;
+  await settlePostCutoffDemand(e, userId, purpose);
+  return request(); // Fresh actor/target checks; never synthesize a success.
+}
+
+/** A completed status fixture uses actual cleanup; authorization errors stay errors. */
+export async function completeStatusCutoffFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").setUserStatus>
+) {
+  const { setUserStatus } = await import("../src/services/members.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
+  try {
+    await setUserStatus(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+    await settlePostCutoffDemand(args[0], args[1], "status");
+    await setUserStatus(...args);
+  }
+}
+
+/** Completed reset fixture; preserves failures and the real identity-owner batch. */
+export async function completeIdentityResetFixture(
+  ...args: Parameters<
+    typeof import("../src/services/identity.js").resetIdentity
+  >
+) {
+  const { resetIdentity } = await import("../src/services/identity.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
+  try {
+    await resetIdentity(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[2], "identity-reset");
+    await settlePostCutoffDemand(args[0], args[2], "identity-reset");
+    await resetIdentity(...args);
+  }
+}
+
+export async function completeErasedCutoffFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").eraseMember>
+) {
+  const { eraseMember } = await import("../src/services/members.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
+  try {
+    await eraseMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "erase");
+    await settlePostCutoffDemand(args[0], args[1], "erase");
+    await eraseMember(...args);
+  }
+}
+
+export async function completeDirectoryDeletionFixture(
+  ...args: Parameters<typeof import("../src/directory/apply.js").deleteUser>
+) {
+  const { deleteUser } = await import("../src/directory/apply.js");
+  try {
+    await deleteUser(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+    await settlePostCutoffDemand(args[0], args[1], "status");
+    await deleteUser(...args);
+  }
+}
+
+export async function completeRemovedCutoffFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").removeMember>
+) {
+  const { removeMember } = await import("../src/services/members.js");
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(args[0], { fresh: true });
+  try {
+    await removeMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+    await settlePostCutoffDemand(args[0], args[1], "status");
+    await removeMember(...args);
+  }
+}
+
+export async function completeGuestRoleFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").patchMember>
+) {
+  const { patchMember } = await import("../src/services/members.js");
+  try {
+    await patchMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "role-guest");
+    await settlePostCutoffDemand(args[0], args[1], "role-guest");
+    await patchMember(...args);
+  }
+}
+
+/** Explicit completed unshare workflow; never treats another failure as pending. */
+export async function completeGuestLapseFixture(
+  ...args: Parameters<
+    typeof import("../src/services/shares.js").removeGuestIfUnshared
+  >
+) {
+  const { removeGuestIfUnshared } = await import("../src/services/shares.js");
+  try {
+    return await removeGuestIfUnshared(...args);
+  } catch (error) {
+    const user = await args[0].DB.prepare("select id from users where email=?")
+      .bind(args[1])
+      .first<{ id: string }>();
+    if (!user) throw error;
+    await committedCutoffFixture(error, args[0], user.id, "guest-lapse");
+    await settlePostCutoffDemand(args[0], user.id, "guest-lapse");
+    return removeGuestIfUnshared(...args);
+  }
+}
+
+/** Explicit fresh scheduled invocations for a positive completed-disconnect fixture. */
+export async function completeDirectoryDisconnectFixture(
+  e: Env,
+  ctx: ExecutionContext,
+) {
+  const { scheduled, DIRECTORY_DISCONNECT_CRON } = await import(
+    "../src/cron.js"
+  );
+  const { DirectoryMaintenancePending } = await import(
+    "../src/directory/connect.js"
+  );
+  let limit = 2;
+  for (let frame = 0; frame < limit; frame++) {
+    try {
+      await scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, e, ctx);
+      return;
+    } catch (error) {
+      if (!(error instanceof DirectoryMaintenancePending)) throw error;
+      const raw = await e.DB.prepare(
+        "select value from directory_state where key='disconnect.notice'",
+      ).first<string>("value");
+      if (raw === null) throw error;
+      const root = JSON.parse(raw) as { count?: number };
+      if (!Number.isSafeInteger(root.count) || (root.count ?? -1) < 0)
+        throw error;
+      limit = Math.max(limit, (root.count ?? 0) + 3);
+    }
+  }
+  throw new Error("disconnect_fixture_has_unresolved_owned_work");
+}

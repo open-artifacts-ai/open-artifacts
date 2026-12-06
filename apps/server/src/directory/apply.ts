@@ -4,6 +4,7 @@ import { authConfig } from "../auth/config.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
+import { requireCompletedPostCutoffGrantDemand } from "../mcp/oauth-receipts.js";
 import { revokeUserLive, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { moveUserEmail } from "../services/email-move.js";
@@ -250,7 +251,7 @@ async function applyChunk(
  */
 const ROWS = `select json_extract(j.value, '$.id') as sub,
     u.id as uid, u.email, u.status,
-    h.id as hid, h.role = 'owner' as howner, h.status as hstatus,
+    h.id as hid, h.role = 'owner' as howner, h.status as hstatus, h.removed_by_sync as hsync,
     (select hi.subject from identities hi where hi.provider = 'google' and hi.user_id = h.id) as hsub,
     h.google_relink as hrelink,
     (h.status = 'active' and h.last_seen_at is null
@@ -320,6 +321,7 @@ type Row = {
   howner: number | null;
   hsub: string | null;
   hstatus: string | null;
+  hsync: number | null;
   hinvite: number | null;
   hrelink: number | null;
 };
@@ -399,7 +401,7 @@ export async function applyUsers(
       await deleteUser(env, r.hid, "directory_new_id", guard, o.ctx);
       // A removed person's address (an admin removal sync can't match by
       // id): the fresh row below is their re-admission, audited (#1146).
-      if (r.hstatus === "removed")
+      if (r.hstatus === "removed" && r.hsync === 0)
         readmit = { sub: u.id, previousUserId: r.hid };
     } else {
       // A new directory id behind an address an old Google-linked row holds:
@@ -439,6 +441,11 @@ async function applyLinked(
   if (u.deleted) {
     if (r.status !== "removed" || r.email !== placeholder(r.uid))
       await deleteUser(env, r.uid, "directory_delete", guard, o.ctx);
+    else
+      await requireCompletedPostCutoffGrantDemand(env, {
+        userId: r.uid,
+        purpose: "status",
+      });
     return;
   }
   // A removed row is never renamed. Only a row directory sync removed
@@ -495,6 +502,11 @@ async function applyLinked(
       o.ctx,
     );
   }
+  if (u.suspended && r.status === "suspended")
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId: r.uid,
+      purpose: "status",
+    });
   if (email && r.email && r.email !== email)
     await changeEmail(env, r.uid, r.email, email, guard);
 }

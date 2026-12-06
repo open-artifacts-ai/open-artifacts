@@ -34,7 +34,7 @@ import {
   shownLastAgent,
   softDelete,
 } from "../src/services/artifacts.js";
-import { removeMember, restoreMember } from "../src/services/members.js";
+import { restoreMember } from "../src/services/members.js";
 import { transferPersonal } from "../src/services/spaces.js";
 import { listTrash } from "../src/services/trash.js";
 import { getUser } from "../src/services/users.js";
@@ -571,3 +571,5 @@ describe("shapes (the byte snapshot publishes as a grant)", () => {
     expect(list).toContain('"masked":true');
   });
 });
+
+import { establishRemovedCutoff as removeMember } from "./auth-helpers.js";

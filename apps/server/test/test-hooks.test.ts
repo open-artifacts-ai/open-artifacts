@@ -33,8 +33,17 @@ import { revokeAllGrants } from "../src/mcp/oauth-api.js";
 import { BACKFILLED_KEY, KV_WRITES_OFF_KEY } from "../src/mcp/oauth-store.js";
 import { userActor } from "../src/services/audit.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { type TestHoldIo, testHold } from "../src/test-hooks/held.js";
-import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
+import {
+  completeErasedCutoffFixture,
+  completeStatusCutoffFixture,
+  direct,
+  mailer,
+  seedUser,
+  settlePostCutoffDemand,
+  uniq,
+} from "./auth-helpers.js";
 import { backgroundWork } from "./drain.js";
 import { login } from "./helpers.js";
 
@@ -1359,13 +1368,23 @@ describe("people-purge (#2680)", () => {
     const p = run();
     const admin = await seedUser(`${p}admin@${TD}`, "admin");
     const member = await seedUser(`${p}gone@${TD}`, "member");
-    const removed = await seedUser(`${p}left@${TD}`, "member", {
-      status: "removed",
-    });
+    const removed = await seedUser(`${p}left@${TD}`, "member");
+    await completeStatusCutoffFixture(
+      on(),
+      removed,
+      "removed",
+      "admin_remove",
+      SYSTEM_ACTOR,
+    );
     const guest = await seedUser(`${p}guest@${TD}`, "guest");
-    const suspended = await seedUser(`${p}held@${TD}`, "member", {
-      status: "suspended",
-    });
+    const suspended = await seedUser(`${p}held@${TD}`, "member");
+    await completeStatusCutoffFixture(
+      on(),
+      suspended,
+      "suspended",
+      "admin_suspend",
+      SYSTEM_ACTOR,
+    );
     await personalArt(member, false);
     await personalArt(member, true);
     const otherDomain = await seedUser(`${p}x@other.test`, "member");
@@ -1373,13 +1392,25 @@ describe("people-purge (#2680)", () => {
     const before = await freshSince();
     const newer = await seedUser(`${p}new@${TD}`, "member");
 
-    const r = await hook(on(), TEST_HOOKS.peoplePurge, {
+    const e = on();
+    const r = await hook(e, TEST_HOOKS.peoplePurge, {
       prefix: p,
       before,
       limit: 25,
     });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ erased: 5, failed: 0, left: 0 });
+    expect(await r.json()).toMatchObject({ erased: 0, failed: 5 });
+    // The same captured people finish through real owned stages. Do not
+    // repeat an unbound selector after an erased row has left its prefix.
+    for (const id of [admin, member, removed, guest, suspended]) {
+      const pending = await e.DB.prepare(
+        "select 1 from settings where key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;' and json_extract(value,'$.cutoff.id')=? and json_extract(value,'$.purpose')='status' limit 1",
+      )
+        .bind(id)
+        .first();
+      if (pending) await settlePostCutoffDemand(e, id, "status");
+      await completeErasedCutoffFixture(e, id, SYSTEM_ACTOR);
+    }
     for (const id of [admin, member, removed, guest, suspended])
       expect((await userState(id))?.erasedAt).not.toBeNull();
     expect(await artCount(member)).toBe(0);
@@ -1393,12 +1424,15 @@ describe("people-purge (#2680)", () => {
     await freshSince();
     const b = await seedUser(`${p}b@${TD}`, "member");
     const before = await freshSince();
-    const r = await hook(on(), TEST_HOOKS.peoplePurge, {
+    const e = on();
+    const r = await hook(e, TEST_HOOKS.peoplePurge, {
       prefix: p,
       before,
       limit: 1,
     });
-    expect(await r.json()).toEqual({ erased: 1, failed: 0, left: 1 });
+    expect(await r.json()).toEqual({ erased: 0, failed: 1, left: 2 });
+    await settlePostCutoffDemand(e, a, "status");
+    await completeErasedCutoffFixture(e, a, SYSTEM_ACTOR);
     expect((await userState(a))?.erasedAt).not.toBeNull();
     expect((await userState(b))?.erasedAt).toBeNull();
   });

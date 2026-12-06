@@ -11,9 +11,9 @@ import {
   TokenSchema,
 } from "@oa/shared";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
+import worker from "../src/index.js";
 import {
   clientVersionOf,
   redirectInfo,
@@ -21,11 +21,12 @@ import {
   touchGrant,
   uaFamily,
 } from "../src/services/agent-usage.js";
-import { removeMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
+import { establishRemovedCutoff as removeMember } from "./auth-helpers.js";
 import { api, errOf, login } from "./helpers.js";
 import { APP, callWorker, connect, nextIp, tool } from "./mcp-helpers.js";
 
-const app = createApp();
+const app = worker as Parameters<typeof api>[0];
 const tag = newId().slice(0, 6).toLowerCase();
 
 const CHROME_MAC =

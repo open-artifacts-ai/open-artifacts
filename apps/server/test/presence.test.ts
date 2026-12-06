@@ -22,13 +22,8 @@ import {
 } from "../src/runtime/presence.js";
 import { REVOKE_RETRIES, revokeUserLive } from "../src/runtime/revoke.js";
 import { patch, publish } from "../src/services/artifacts.js";
-import {
-  patchMember,
-  removeMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
-import { deleteShare, putShare } from "../src/services/shares.js";
+import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -569,3 +564,9 @@ describe("UserPresence", () => {
     expect(await b.closed).toBe(4403);
   });
 });
+
+import {
+  establishDeletedShareCutoff as deleteShare,
+  establishRemovedCutoff as removeMember,
+  completeStatusCutoffFixture as setUserStatus,
+} from "./auth-helpers.js";

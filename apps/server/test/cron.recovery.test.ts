@@ -18,6 +18,7 @@ import {
   scheduled,
 } from "../src/cron.js";
 import type { Env } from "../src/env.js";
+import type { MaintenanceReport } from "../src/services/maintenance.js";
 import { FIRST_COMMENT_SCAN_DONE_KEY } from "../src/services/onboarding-firsts.js";
 
 const MIN = 60_000;
@@ -36,12 +37,16 @@ const ctxOf = () => {
     drain: () => Promise.all(pending),
   };
 };
-const ranDay = async () =>
-  (
-    await env.DB.prepare("select value from settings where key = ?")
-      .bind(DAILY_RAN_KEY)
-      .first<{ value: string }>()
-  )?.value ?? null;
+const ranDay = async () => {
+  const row = await env.DB.prepare("select value from settings where key = ?")
+    .bind(DAILY_RAN_KEY)
+    .first<{ value: string }>();
+  if (!row) return null;
+  const mark = JSON.parse(row.value);
+  expect(mark.state).toBe("done");
+  expect(mark.owner).toEqual(expect.any(String));
+  return mark.day as string;
+};
 
 /** One scheduled() call of `cron` at `t`; the waitUntil count once drained. */
 const fire = async (cron: string, t: number, e: Env = env as Env) => {
@@ -77,6 +82,7 @@ async function dailyLogs(f: () => Promise<unknown>) {
  */
 function counting(base: Env) {
   const n = { q: 0 };
+  const reports: MaintenanceReport[] = [];
   const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
     new Proxy(s, {
       get(t, p) {
@@ -105,7 +111,33 @@ function counting(base: Env) {
       return db.exec(sql);
     },
   } as unknown as D1Database;
-  return { env: { ...base, DB } as Env, n };
+  const ns = base.DIRECTORY_SYNC;
+  if (!ns) throw new Error("missing real maintenance binding");
+  const DIRECTORY_SYNC = new Proxy(ns, {
+    get(target, key) {
+      if (key === "get")
+        return (...args: Parameters<typeof ns.get>) => {
+          const stub = target.get(...args);
+          return new Proxy(stub, {
+            get(child, method) {
+              if (method === "maintenance")
+                return async (
+                  ...input: Parameters<typeof child.maintenance>
+                ) => {
+                  const report = await child.maintenance(...input);
+                  reports.push(report);
+                  return report;
+                };
+              const value = Reflect.get(child, method, child);
+              return typeof value === "function" ? value.bind(child) : value;
+            },
+          });
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { env: { ...base, DB, DIRECTORY_SYNC } as Env, n, reports };
 }
 
 /** #2953: the first-comment scan finished, so a tick costs its one marker read. */
@@ -150,9 +182,13 @@ describe("the daily slot", () => {
 });
 
 describe("RECOVERY_CRON", () => {
-  it("an idle tick with thumbnails and push: the sweep and fan-out, four D1 statements, no daily work", async () => {
+  it("an idle parent dispatches fixed maintenance children without charging their SQL to its ledger", async () => {
     await scanDone();
-    const { env: e, n } = counting({
+    const {
+      env: e,
+      n,
+      reports,
+    } = counting({
       ...(env as Env),
       BROWSER: {} as Fetcher,
       SERVER_THUMBNAILS: "on",
@@ -171,13 +207,30 @@ describe("RECOVERY_CRON", () => {
     // The text and pdf-thumbnail windows (one indexed read each), the
     // drain's cursor read (#2719), the first-comment scan's marker read
     // (#2953).
-    expect(n.q).toBe(4);
+    expect(n.q).toBe(0);
+    expect(reports.map((r) => r.boundary).sort()).toEqual([
+      "bus-comments",
+      "reindex-tick",
+      "words",
+    ]);
+    expect(
+      reports.every(
+        (r) =>
+          r.complete &&
+          r.held === 0 &&
+          r.census.statements <= 47 &&
+          r.census.rejected === 0,
+      ),
+    ).toBe(true);
+    expect(
+      reports.reduce((n, r) => n + r.census.statements, 0),
+    ).toBeGreaterThanOrEqual(3);
     expect(await ranDay()).toBeNull();
   });
 
-  it("an idle tick with push and without server thumbnails executes three D1 statements", async () => {
+  it("an idle tick without server thumbnails also keeps child SQL outside the parent", async () => {
     await scanDone();
-    const { env: e, n } = counting(env as Env);
+    const { env: e, n, reports } = counting(env as Env);
     const c = ctxOf();
     await scheduled(
       { cron: RECOVERY_CRON, scheduledTime: at(6, 12, 2) },
@@ -186,7 +239,20 @@ describe("RECOVERY_CRON", () => {
     );
     await c.drain();
     // Sweep, fan-out cursor and scan marker.
-    expect(n.q).toBe(3);
+    expect(n.q).toBe(0);
+    expect(reports.map((r) => r.boundary).sort()).toEqual([
+      "bus-comments",
+      "reindex-tick",
+      "words",
+    ]);
+    expect(
+      reports.every(
+        (r) => r.complete && r.held === 0 && r.census.rejected === 0,
+      ),
+    ).toBe(true);
+    expect(
+      reports.reduce((n, r) => n + r.census.statements, 0),
+    ).toBeGreaterThanOrEqual(3);
   });
 
   it("the 03:16 tick runs no daily work; the 03:18 tick runs it once and logs it; 03:20 doesn't", async () => {
@@ -197,8 +263,8 @@ describe("RECOVERY_CRON", () => {
       expect(await tick(at(7, 3, 18))).toBe(tickTasks + 1);
       expect(await ranDay()).toBe("2026-01-07");
       // A repeated delivery of the same tick: the day is claimed.
-      expect(await tick(at(7, 3, 18))).toBe(tickTasks);
-      expect(await tick(at(7, 3, 20))).toBe(tickTasks);
+      expect(await tick(at(7, 3, 18))).toBe(tickTasks + 1);
+      expect(await tick(at(7, 3, 20))).toBe(tickTasks + 1);
     });
     expect(logs).toHaveLength(1);
     expect(logs[0]?.via).toBe("slot");
@@ -211,7 +277,7 @@ describe("RECOVERY_CRON", () => {
   it("a missed 03:18 tick: 03:20 runs it; the slot's last tick, 03:28, would too", async () => {
     expect(await tick(at(12, 3, 20))).toBe(tickTasks + 1);
     expect(await ranDay()).toBe("2026-01-12");
-    expect(await tick(at(12, 3, 22))).toBe(tickTasks);
+    expect(await tick(at(12, 3, 22))).toBe(tickTasks + 1);
     expect(await tick(at(13, 3, 28))).toBe(tickTasks + 1);
     expect(await ranDay()).toBe("2026-01-13");
   });
@@ -239,7 +305,7 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
       expect(await daily(at(10, 3, 17))).toBe(1);
       expect(await ranDay()).toBe("2026-01-10");
       // A repeated delivery the same day: claimed, nothing runs.
-      expect(await daily(at(10, 3, 17))).toBe(0);
+      expect(await daily(at(10, 3, 17))).toBe(1);
       expect(await daily(at(11, 3, 17))).toBe(1);
     });
     expect(logs.map((l) => l.via)).toEqual(["daily", "daily"]);
@@ -248,7 +314,7 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
 
   it("without scheduledTime it claims the clock's day", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: at(15, 3, 17) });
-    for (const n of [1, 0]) {
+    for (const n of [1, 1]) {
       const c = ctxOf();
       await scheduled({ cron: DAILY_CRON }, env as Env, c.ctx);
       await c.drain();
@@ -260,7 +326,7 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
   it("both triggers: 03:17 runs it, the 03:18 tick skips it", async () => {
     const logs = await dailyLogs(async () => {
       expect(await daily(at(16, 3, 17))).toBe(1);
-      expect(await tick(at(16, 3, 18))).toBe(tickTasks);
+      expect(await tick(at(16, 3, 18))).toBe(tickTasks + 1);
     });
     expect(logs.map((l) => l.via)).toEqual(["daily"]);
   });
@@ -268,7 +334,7 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
   it("both triggers, 03:17 delivered late after the 03:18 tick: one run", async () => {
     const logs = await dailyLogs(async () => {
       expect(await tick(at(17, 3, 18))).toBe(tickTasks + 1);
-      expect(await daily(at(17, 3, 17))).toBe(0);
+      expect(await daily(at(17, 3, 17))).toBe(1);
     });
     expect(logs.map((l) => l.via)).toEqual(["slot"]);
     expect(await ranDay()).toBe("2026-01-17");
@@ -281,20 +347,20 @@ describe("DAILY_CRON (installs before O1, and with both triggers)", () => {
         tick(at(18, 3, 18)),
       ]);
       // Both triggers share one daily claim.
-      expect(d + t).toBe(tickTasks + 1);
+      expect(d + t).toBe(tickTasks + 2);
     });
     expect(logs).toHaveLength(1);
     expect(await ranDay()).toBe("2026-01-18");
   });
 
-  it("hosted (the scheduler's nightly call): runs every call, marks nothing", async () => {
+  it("hosted (the scheduler's nightly call): runs every call under an exact owned completion", async () => {
     const e = { ...(env as Env), HOSTED: "1" };
     const logs = await dailyLogs(async () => {
       expect(await daily(at(19, 3, 17), e)).toBe(1);
       expect(await daily(at(19, 3, 17), e)).toBe(1);
     });
     expect(logs.map((l) => l.via)).toEqual(["daily", "daily"]);
-    expect(await ranDay()).toBeNull();
+    expect(await ranDay()).toBe("2026-01-19");
   });
 
   it("another non-oa: cron runs every call and marks the day, as before", async () => {

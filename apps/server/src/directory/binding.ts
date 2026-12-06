@@ -1,25 +1,14 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { newId } from "@oa/shared";
 import { authConfig } from "../auth/config.js";
-import {
-  canOffboardOwnerSql,
-  configuredOwnerEmail,
-} from "../billing/contact.js";
-import { billingOn } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
-import { revokeAllGrants } from "../mcp/oauth-api.js";
-import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { audit } from "../services/audit.js";
-import {
-  auditDirectoryOwnerDemotion,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../services/members.js";
-import { alertOwners } from "./alert.js";
+import { SYSTEM_ACTOR, setUserStatus } from "../services/members.js";
 import { type GoogleUser, listUsers } from "./google.js";
-import { K, putInitial, readInitial } from "./store.js";
+import { putInitial, readInitial } from "./store.js";
 
 // The initial binding (P3 T12): once the owner confirms the connect (R.directoryConfirm), a full users.list links
 // every directory user to an install user through identities('google', id)
@@ -45,6 +34,7 @@ import { K, putInitial, readInitial } from "./store.js";
 export const INITIAL_PAGES = 4;
 /** Suspended linked users read per statement; bindPage loops until none are left. */
 export const SUSPEND_BATCH = 25;
+const SYNC_ACTOR = { kind: "sync", id: null } as const;
 
 const ID = "json_extract(j.value, '$.id')";
 const EMAIL = "json_extract(j.value, '$.email')";
@@ -217,7 +207,7 @@ export async function bindPage(
     const { results } = await stmt(env.DB, SUSPENDED_LINKED)
       .bind(ids)
       .all<{ id: string }>();
-    if (results.length === 0) return;
+    if (results.length === 0) break;
     for (const r of results) {
       guard();
       await setUserStatus(
@@ -230,6 +220,20 @@ export async function bindPage(
       );
     }
   }
+  // A previous attempt may already have applied the status cutoff before
+  // returning pending. Do not advance this Google page past its durable work.
+  const pending = await env.DB.prepare(`select 1 from settings s
+    join users u on case when json_valid(s.value) then json_extract(s.value,'$.cutoff.id') else null end=u.id
+    join identities i on i.user_id=u.id and i.provider='google'
+    where s.key>='oauth:cutoff-demand:' and s.key<'oauth:cutoff-demand;'
+      and i.subject in (select value from json_each(?)) limit 1`)
+    .bind(ids)
+    .first();
+  if (pending)
+    throw new ApiError(
+      "storage_unavailable",
+      "Directory cleanup is still pending. Try again.",
+    );
 }
 
 /**
@@ -270,150 +274,5 @@ export async function initialBinding(
   return state;
 }
 
-// ------------------------------------------------- tenant change (P2.5)
-
-/** Old-tenant bound users retired per D1 batch. */
-export const RETIRE_BATCH = 50;
-
-/** The next directory-bound users (the previous Workspace's, at confirm). */
-const BOUND_PAGE = `select i.user_id as id,
-    u.status = 'active' as suspend from identities i
-  join users u on u.id = i.user_id
-  where i.provider = 'google' and i.directory_bound = 1
-  order by i.user_id limit ${RETIRE_BATCH}`;
-/**
- * Suspends one eligible user and ends their sessions
- * (session_epoch), and a grant issued before status_changed_at is refused
- * (mcp/oauth.ts).
- */
-const RETIRE_SUSPEND = `update users set status = 'suspended', guest_lapsed = 0,
-  role = case when role = 'owner' then 'member' else role end,
-  status_changed_at = ?2, session_epoch = session_epoch + 1
-  where id = ?1 and status = 'active' and (role <> 'owner' or ${canOffboardOwnerSql("?1", "?3", "?4")})`;
-const RETIRE_PATS = `update tokens set revoked_at = ?2
-  where revoked_at is null and user_id in (select value from json_each(?1))
-    and exists (select 1 from users u where u.id = tokens.user_id
-      and u.role <> 'owner' and u.status <> 'active')`;
-/** Last in each batch: unbound only together with the suspension. */
-const UNBIND = `update identities set directory_bound = 0
-  where provider = 'google' and directory_bound = 1
-    and user_id in (select value from json_each(?1))`;
-const SYNC_ACTOR = { kind: "sync", id: null } as const;
-/** Adds ?2 (JSON ids) to the tenant.retired list (?1), in the same batch. */
-/**
- * Kept to ?3 ids (revokeFanoutCap): the cleanup revokes no more than that
- * anyway, and an unbounded list would outgrow a D1 row on a large tenant
- * and leave the retire stuck.
- */
-const RECORD_RETIRED = `insert into directory_state (key, value)
-  values (?1, (select json_group_array(value) from
-    (select id as value from users where id in (select value from json_each(?2)) and status = 'suspended' and status_changed_at = ?4 limit ?3)))
-  on conflict (key) do update set value = (select json_group_array(v) from (
-    select j.value as v from json_each(directory_state.value) j
-    union select k.value from json_each(excluded.value) k
-    limit ?3))`;
-const RETIRED_IDS = "select value as ids from directory_state where key = ?";
-
-/**
- * A confirm swapped in a different Google Workspace (customer) than the one
- * bound before (HOSTED_CONTRACT pendingCustomerChange): every user bound to
- * the previous one is retired for good, before the new binding pass links
- * anyone. Each batch preserves the last active owner and the hosted billing contact,
- * suspends the other active users,
- * ends their sessions, revokes their PATs and unbinds their Google
- * identity, in one D1 batch, so the denial no longer rests on the
- * customer_mismatch sync.state the new binding clears. The new binding
- * never binds them again (another customer's directory ids), so only a
- * person restores them. Grants are refused from status_changed_at, then
- * revoked; live sockets close (both bounded by revokeFanoutCap). Resolves
- * to the users it suspended.
- */
-export async function retireTenant(
-  env: Env,
-  previousCustomerId: string,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<string[]> {
-  const suspended: string[] = [];
-  let unbound = 0;
-  // Each batch unbinds the rows it read, so the next read moves on; bounded
-  // anyway, so a row that fails to change can't loop forever.
-  for (let i = 0; i < 10_000; i++) {
-    const { results } = await stmt(env.DB, BOUND_PAGE).all<{
-      id: string;
-      suspend: number;
-    }>();
-    if (results.length === 0) break;
-    const now = Date.now();
-    const ids = JSON.stringify(results.map((r) => r.id));
-    const active = results.filter((r) => r.suspend === 1);
-    // Each guarded update sees the preceding departures in this transaction.
-    const writes = await env.DB.batch([
-      ...active.flatMap((r) => [
-        auditDirectoryOwnerDemotion(env, r.id, "directory_suspend"),
-        stmt(env.DB, RETIRE_SUSPEND).bind(
-          r.id,
-          now,
-          billingOn(env) ? 1 : 0,
-          configuredOwnerEmail(env),
-        ),
-        audit(env, "user.status", { type: "user", id: r.id }, SYNC_ACTOR, {
-          reason: "directory_suspend",
-          detail: { status: "suspended", previousCustomerId },
-          when: { sql: "changes() > 0", args: [] },
-        }),
-      ]),
-      stmt(env.DB, RETIRE_PATS).bind(ids, now),
-      stmt(env.DB, RECORD_RETIRED).bind(
-        K.retired,
-        JSON.stringify(active.map((r) => r.id)),
-        revokeFanoutCap(env),
-        now,
-      ),
-      stmt(env.DB, UNBIND).bind(ids),
-    ]);
-    unbound += results.length;
-    const changed = active.filter((_, i) => writes[i * 3 + 1]?.meta.changes);
-    suspended.push(...changed.map((r) => r.id));
-    if (active.some((_, i) => writes[i * 3]?.meta.changes)) {
-      await alertOwners(env, "owner_offboarded").catch((err) =>
-        logWarn("directory_owner_alert", err),
-      );
-    }
-  }
-  // Everyone this change suspended, an interrupted earlier attempt's too
-  // (they are unbound now, so the loop above no longer finds them).
-  const row = await stmt(env.DB, RETIRED_IDS)
-    .bind(K.retired)
-    .first<{ ids: string }>();
-  let recorded: string[] = [];
-  try {
-    recorded = row ? (JSON.parse(row.ids) as string[]) : [];
-  } catch {
-    recorded = [];
-  }
-  const all = [...new Set([...recorded, ...suspended])];
-  logInfo("directory_tenant_retired", {
-    unbound,
-    suspended: all.length,
-  });
-  // Already refused (status, epoch, status_changed_at): the stored grants
-  // and the sockets are cleanup, bounded like every fan-out.
-  const grants = (async () => {
-    for (const id of all.slice(0, revokeFanoutCap(env)))
-      await revokeAllGrants(env, id).catch((e) =>
-        logWarn("directory_tenant_grants", e),
-      );
-  })();
-  if (ctx) ctx.waitUntil(grants);
-  else await grants;
-  await revokeUsersLive(env, all, "directory tenant changed", ctx);
-  // Done: the sync.state tombstone may go (health.ts clearHealth).
-  await env.DB.batch([
-    stmt(
-      env.DB,
-      "delete from directory_state where key = ? and value = ?",
-    ).bind(K.retire, previousCustomerId),
-    stmt(env.DB, "delete from directory_state where key = ?").bind(K.retired),
-  ]);
-  return all;
-}
+// One bounded owned tenant-retirement frame; the existing alarm continues it.
+export { retireTenant } from "./retire.js";

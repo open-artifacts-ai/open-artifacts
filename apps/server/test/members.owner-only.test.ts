@@ -11,11 +11,12 @@ import { createPat } from "../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
+import { patchMember } from "../src/services/members.js";
 import {
-  patchMember,
-  removeMember,
-  setUserStatus,
-} from "../src/services/members.js";
+  completeCutoffRequestFixture,
+  completeRemovedCutoffFixture as removeMember,
+  completeStatusCutoffFixture as setUserStatus,
+} from "./auth-helpers.js";
 import { login } from "./helpers.js";
 
 const app = createApp();
@@ -306,7 +307,11 @@ describe("routes (#475)", () => {
     });
     expect(ok.status).toBe(200);
     expect(
-      (await call(R.member(t.userId), admin.cookie, "DELETE")).status,
+      (
+        await completeCutoffRequestFixture(SPACES, t.userId, "status", () =>
+          call(R.member(t.userId), admin.cookie, "DELETE"),
+        )
+      ).status,
     ).toBe(204);
   });
 

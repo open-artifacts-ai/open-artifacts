@@ -4,7 +4,7 @@ import { newId, R } from "@oa/shared";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
-import { removeMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { login } from "./helpers.js";
 import {
   APP,
@@ -740,3 +740,5 @@ describe("M2 whole-track adversarial", () => {
     });
   });
 });
+
+import { establishRemovedCutoff as removeMember } from "./auth-helpers.js";

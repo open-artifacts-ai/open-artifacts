@@ -126,6 +126,17 @@ export async function kickSync(
   else await run;
 }
 
+/** Owned scheduled obligation: preserve its actual RPC/feed error and outcome. */
+export async function kickSyncMaintenance(env: Env): Promise<boolean> {
+  const ns = env.DIRECTORY_SYNC;
+  if (!ns) return true;
+  await ns
+    .get(ns.idFromName(SYNC_DO_NAME))
+    .kick("cron", syncModeFor(env), syncPausedFor(env));
+  const outcome = await feedSync(env);
+  return !["no_props", "mint_failed", "stale_props"].includes(outcome);
+}
+
 /** What one feedSync did (logged by the scheduler tick, asserted by tests). */
 export type FeedOutcome =
   | "self"

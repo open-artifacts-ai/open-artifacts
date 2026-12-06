@@ -6,12 +6,14 @@ import { authConfig } from "../src/auth/config.js";
 import type { VerifiedIdentity } from "../src/auth/providers/types.js";
 import type { Env } from "../src/env.js";
 import { admit, codeEligibility } from "../src/services/identity.js";
+import { inviteMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import {
-  inviteMember,
-  removeMember,
-  SYSTEM_ACTOR,
-} from "../src/services/members.js";
-import { direct, seedShare, seedUser, uniq } from "./auth-helpers.js";
+  direct,
+  completeRemovedCutoffFixture as removeMember,
+  seedShare,
+  seedUser,
+  uniq,
+} from "./auth-helpers.js";
 
 // #2520 slice 1: invited people log in with their own Google account on strong
 // evidence, bound to the exact address, an existing active row only.

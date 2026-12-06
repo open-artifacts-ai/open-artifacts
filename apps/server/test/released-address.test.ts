@@ -13,11 +13,13 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app.js";
-import { deleteUser } from "../src/directory/apply.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryDeletionFixture as deleteUser,
+  uniq,
+} from "./auth-helpers.js";
 import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();

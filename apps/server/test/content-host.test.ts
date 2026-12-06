@@ -15,7 +15,7 @@ import {
 } from "../src/content/signing.js";
 import { appOrigin } from "../src/http/errors.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
-import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import {
   CHUNK_JS,
@@ -1040,3 +1040,5 @@ describe("oaCache cross-request resilience", () => {
     expect(calls).toHaveLength(4);
   });
 });
+
+import { establishStatusCutoff as setUserStatus } from "./auth-helpers.js";

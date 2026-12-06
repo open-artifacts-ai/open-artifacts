@@ -145,6 +145,23 @@ export {
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+
+export {
+  sweepExpiredUploads,
+  sweepPendingPictures,
+} from "./maintenance-storage.js";
+export {
+  reconcileHeld,
+  RECONCILE_PAGES,
+  RECONCILE_PREFIX,
+  RECONCILE_TARGETS,
+} from "./held-recovery.js";
+export {
+  type MaintenanceReport,
+  type MaintenanceRequest,
+  runMaintenance,
+  validateMaintenance,
+} from "./maintenance.js";
 export {
   CONFIRM_TOKEN_TTL_MS,
   isWideningShareChange,
@@ -159,3 +176,9 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+
+export {
+  type DailyMaintenanceResult,
+  runDailyMaintenance,
+  runFixedMaintenanceChild,
+} from "./maintenance-parent.js";

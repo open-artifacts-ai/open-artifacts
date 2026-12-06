@@ -7,8 +7,14 @@ import type { VerifiedIdentity } from "../src/auth/providers/types.js";
 import type { Env } from "../src/env.js";
 import { admit } from "../src/services/identity.js";
 import { shareReach } from "../src/services/reach.js";
-import { removeGuestIfUnshared } from "../src/services/shares.js";
-import { direct, seedShare, seedUser, trial, uniq } from "./auth-helpers.js";
+import {
+  direct,
+  completeGuestLapseFixture as removeGuestIfUnshared,
+  seedShare,
+  seedUser,
+  trial,
+  uniq,
+} from "./auth-helpers.js";
 
 const one = async <T>(sql: string, ...b: unknown[]) =>
   (await env.DB.prepare(sql)

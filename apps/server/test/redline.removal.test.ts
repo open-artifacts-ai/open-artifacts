@@ -23,7 +23,14 @@ import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
-import { direct, mailer, trial, uniq } from "./auth-helpers.js";
+import {
+  completeCutoffRequestFixture,
+  completeDirectoryApplyFixture,
+  direct,
+  mailer,
+  trial,
+  uniq,
+} from "./auth-helpers.js";
 import { accessSignIn } from "./fake-access.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
@@ -179,9 +186,10 @@ describe.each([
   (_, over) => {
     const E = { ...(env as object), ...over } as Env;
     const removeVia = async (email: string) => {
-      const r = await call(E, R.member(await idOf(email)), admin.cookie, {
-        method: "DELETE",
-      });
+      const uid = await idOf(email);
+      const r = await completeCutoffRequestFixture(E, uid, "status", () =>
+        call(E, R.member(uid), admin.cookie, { method: "DELETE" }),
+      );
       expect(r.status).toBe(204);
     };
 
@@ -273,9 +281,11 @@ describe("red-line: a restored member's old credentials stay refused", () => {
     });
     expect(
       (
-        await call(env as Env, R.member(m.userId), admin.cookie, {
-          method: "DELETE",
-        })
+        await completeCutoffRequestFixture(env, m.userId, "status", () =>
+          call(env as Env, R.member(m.userId), admin.cookie, {
+            method: "DELETE",
+          }),
+        )
       ).status,
     ).toBe(204);
     expect((await listTools(accessToken)).status).toBe(401);
@@ -337,8 +347,11 @@ describe("red-line: transfer all moves only that person's personal artifacts (sp
       ).status,
     ).toBe(409);
     expect(
-      (await call(OFF, R.member(x.userId), admin.cookie, { method: "DELETE" }))
-        .status,
+      (
+        await completeCutoffRequestFixture(OFF, x.userId, "status", () =>
+          call(OFF, R.member(x.userId), admin.cookie, { method: "DELETE" }),
+        )
+      ).status,
     ).toBe(204);
     // Removal moved nothing: they wait for the transfer.
     const placed = async (id: string) =>
@@ -403,8 +416,12 @@ describe("red-line: directory sync revive (parity 1 round 2)", () => {
   });
   const list = async (u: GoogleUser) => {
     if (!u.deleted)
-      await bindPage(D, [u], { tenant: "a.com", allowEmail: false });
-    await applyUsers(D, [u], { tenant: "a.com" });
+      await completeDirectoryApplyFixture(D, () =>
+        bindPage(D, [u], { tenant: "a.com", allowEmail: false }),
+      );
+    await completeDirectoryApplyFixture(D, () =>
+      applyUsers(D, [u], { tenant: "a.com" }),
+    );
   };
   const link = (sub: string, uid: string) =>
     env.DB.prepare(

@@ -10,13 +10,16 @@ import type { VerifiedIdentity } from "../src/auth/providers/types.js";
 import type { Env } from "../src/env.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import type { UserPresence } from "../src/runtime/presence.js";
-import {
-  admit,
-  codeEligibility,
-  resetIdentity,
-} from "../src/services/identity.js";
+import { admit, codeEligibility } from "../src/services/identity.js";
 import { identityLinkStmts } from "../src/services/users.js";
-import { direct, seedShare, seedUser, trial, uniq } from "./auth-helpers.js";
+import {
+  direct,
+  completeIdentityResetFixture as resetIdentity,
+  seedShare,
+  seedUser,
+  trial,
+  uniq,
+} from "./auth-helpers.js";
 
 // P2 Task 5: admission, linking and code eligibility.
 const one = async <T>(sql: string, ...b: unknown[]) =>
@@ -682,6 +685,21 @@ describe("codeEligibility", () => {
 });
 
 describe("resetIdentity", () => {
+  // Reset rechecks the actual current administrator, not an invented Member id.
+  beforeEach(async () => {
+    for (const role of ["owner", "admin"] as const)
+      await env.DB.prepare(
+        "insert or ignore into users(id,email,name,role,created_at) values(?,?,?,?,?)",
+      )
+        .bind(
+          `actor-${role}`,
+          `reset-actor-${role}@example.test`,
+          role,
+          role,
+          Date.now(),
+        )
+        .run();
+  });
   const pats = (uid: string) =>
     count("tokens where user_id = ? and revoked_at is null", uid);
   const grants = async (uid: string) =>

@@ -61,7 +61,10 @@ import {
 import { DIRECTORY_SYNC_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { billingRetry } from "../src/routes/billing.js";
-import { TEST_BROKER_KEY } from "./auth-helpers.js";
+import {
+  completeCutoffRequestFixture,
+  TEST_BROKER_KEY,
+} from "./auth-helpers.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 import { connect, oauthToken, textOf, tool } from "./mcp-helpers.js";
 import { pinMiddayUtc } from "./midday.js";
@@ -1100,8 +1103,11 @@ describe("plan enforcement", () => {
     // Removals pass: dropping a teammate is how a team goes back to free.
     const gone = await login(`gone-${tag}@a.com`, "member");
     expect(
-      (await send(R.member(gone.userId), owner.cookie, { method: "DELETE" }))
-        .status,
+      (
+        await completeCutoffRequestFixture(env, gone.userId, "status", () =>
+          send(R.member(gone.userId), owner.cookie, { method: "DELETE" }),
+        )
+      ).status,
     ).toBe(204);
   });
 

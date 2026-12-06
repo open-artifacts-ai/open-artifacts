@@ -7,13 +7,10 @@ import { artifacts, folders, shareRows, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
 import { publish, softDelete, undelete } from "../src/services/artifacts.js";
-import {
-  eraseMember,
-  listMembers,
-  SYSTEM_ACTOR,
-} from "../src/services/members.js";
+import { listMembers, SYSTEM_ACTOR } from "../src/services/members.js";
 import { transferPersonal, transferSummary } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
+import { completeErasedCutoffFixture as eraseMember } from "./auth-helpers.js";
 import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 

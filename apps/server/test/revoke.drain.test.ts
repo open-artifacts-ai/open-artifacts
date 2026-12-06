@@ -35,6 +35,10 @@ import {
   withRevokeDrain,
 } from "../src/runtime/revoke-outbox.js";
 import { makeFolder, trashFolder } from "../src/services/folders.js";
+import {
+  type MaintenanceRequest,
+  runMaintenance,
+} from "../src/services/maintenance.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
 
@@ -102,6 +106,37 @@ async function addEntries(
       .run();
 }
 const clearOutbox = () => env.DB.prepare("delete from revoke_outbox").run();
+// Unit binding overrides do not cross a real DO RPC. Delegate the fixed child
+// body using this fixture's bindings; real RPC/ledger tests remain separate.
+function fixedChildWithBindings(e: Env): Env {
+  const real = e.DIRECTORY_SYNC;
+  if (!real) throw new Error("missing_fixed_maintenance_binding");
+  let tail: Promise<unknown> = Promise.resolve();
+  e.DIRECTORY_SYNC = new Proxy(real, {
+    get(target, key) {
+      if (key === "get")
+        return (...args: Parameters<typeof real.get>) => {
+          const stub = target.get(...args);
+          return new Proxy(stub, {
+            get(child, method) {
+              if (method === "maintenance")
+                return (request: MaintenanceRequest) => {
+                  const work = tail.then(() => runMaintenance(e, request));
+                  tail = work.catch(() => {});
+                  return work;
+                };
+              const value = Reflect.get(child, method, child);
+              return typeof value === "function" ? value.bind(child) : value;
+            },
+          });
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return e;
+}
+
 const closedAt = (id: string) =>
   runInDurableObject(
     runtimeStub(env, id) as unknown as DurableObjectStub<ArtifactRuntime>,
@@ -453,7 +488,7 @@ describe("the outbox and its drain", () => {
       ...(env as object),
       USER_PRESENCE: undefined,
     } as unknown as Env;
-    const r = await drainRevokeOutbox(noPresence);
+    const r = await drainRevokeOutbox(fixedChildWithBindings(noPresence));
     expect(r).toMatchObject({ closed: 1, failed: 1, remaining: true });
     const rows = await env.DB.prepare(
       "select kind, target_id as t, attempts from revoke_outbox",
@@ -480,7 +515,12 @@ describe("the outbox and its drain", () => {
       USER_PRESENCE: undefined,
     } as unknown as Env;
     // The user entry cannot be closed: the page one drains, the user one is stale.
-    expect(await revokeOutboxBackstop(noPresence, Date.now())).toBe(1);
+    expect(
+      await revokeOutboxBackstop(
+        fixedChildWithBindings(noPresence),
+        Date.now(),
+      ),
+    ).toBe(1);
     const alert = warn.mock.calls
       .map((c) => String(c[0]))
       .find((c) => c.includes("revoke_outbox_stale"));
