@@ -530,11 +530,22 @@ export const dismissNudge = (now = Date.now()) => {
   }
 };
 
-/** Extract the artifact id from a same-origin viewer path (`/a/<id>...`). */
+/**
+ * Extract the artifact id from a same-origin viewer path that renders the
+ * comments UI (`/a/<id>` or `/a/<id>/v/<n>`, never `/full` or `/diff/...`).
+ * Requires a leading `/` and matches `sw.js` strictly.
+ */
 export function artifactIdFromPath(path: string): string | null {
+  if (typeof path !== "string" || path.length > 2048) return null;
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\"))
+    return null;
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f) return null;
+  }
   const clean = safePath(path);
   if (!clean) return null;
-  const m = /^\/a\/([^/?#]+)/.exec(clean);
+  const m = /^\/a\/([^/?#]+)(?:\/v\/\d+)?\/?(?:[?#]|$)/.exec(clean);
   return m ? m[1] : null;
 }
 

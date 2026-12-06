@@ -957,19 +957,20 @@ function CommentComposer({
       ...agentMatches.filter((a) => isRoleKey(a.key)),
       ...agentMatches.filter((a) => !isRoleKey(a.key)),
     ];
-    // #3999: float top-3 recently mentioned people/agents to the top.
-    const list = rankMentionsWithRecency(baseList, recentKeys);
-    if (list.length > 0) return list;
+    // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
+    const ranked = rankMentionsWithRecency(baseList, recentKeys);
+    if (ranked.items.length > 0) return ranked;
     // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
     if (
       query.trim() !== "" &&
       !waitingForFreshAgents &&
       (!peopleOn || candidatesSettled)
     )
-      return list;
-    return pickerAgents.length ? list : null;
+      return ranked;
+    return pickerAgents.length ? ranked : null;
   })();
-  const matches = found ?? [];
+  const matches = found?.items ?? [];
+  const recentCount = found?.recentCount ?? 0;
   const menuOpen = matches.length > 0;
   // #3143: count the viewer's own live unnamed sessions (hidden from @) so the
   // menu footer offers "N agents not named yet · Name them".
@@ -1059,8 +1060,9 @@ function CommentComposer({
     ref.current?.setSelectionRange(at, at);
   });
   useEffect(() => {
-    if (autoFocus || focusKey > 0) focusField(ref.current);
-  }, [autoFocus, focusKey]);
+    if (api.shown !== false && (autoFocus || focusKey > 0))
+      focusField(ref.current);
+  }, [api.shown, autoFocus, focusKey]);
   // Width changes (panel resize, rotation, a restored hidden draft)
   // change how many lines the text takes.
   useEffect(() => {
@@ -1109,9 +1111,35 @@ function CommentComposer({
     : body !== "";
   // Words in the box, or an edit in progress: a live swap must not drop them.
   const composing = body !== "" || initial !== "";
+  // #3999: persist drafts only on actual text changes while this layer is shown
+  // (never from a hidden v2 preload layer), and re-hydrate when shown flips false -> true.
+  const prevTextRef = useRef(text);
+  const onTextRef = useRef(onText);
+  onTextRef.current = onText;
+  const wasShownRef = useRef(api.shown);
   useEffect(() => {
-    onText?.(text);
-  }, [text, onText]);
+    const wasShown = wasShownRef.current;
+    wasShownRef.current = api.shown;
+    if (wasShown === false && api.shown !== false && restore !== undefined) {
+      prevTextRef.current = restore;
+      setText(restore);
+      const at = restore.length;
+      selRef.current = { start: at, end: at };
+      setCaret(at);
+      if (autoFocus || focusKey > 0) {
+        const el = ref.current;
+        if (el) {
+          focusField(el);
+          el.setSelectionRange(at, at);
+        }
+      }
+    }
+  }, [api.shown, restore, autoFocus, focusKey]);
+  useEffect(() => {
+    if (text === prevTextRef.current) return;
+    prevTextRef.current = text;
+    if (api.shown !== false) onTextRef.current?.(text);
+  }, [text, api.shown]);
   useEffect(() => {
     onDirty?.(body !== "");
     return () => onDirty?.(false, true);
@@ -1476,6 +1504,7 @@ function CommentComposer({
           id={menuId}
           matches={matches}
           all={pickerAgents}
+          recentCount={recentCount}
           active={activeIdx}
           query={query ?? ""}
           onPick={pick}
@@ -2460,11 +2489,14 @@ function ThreadCard({
               instant
               seed={lostReply.lost}
               onLost={lostReply.onLost}
-              restore={loadCommentDraft(api.artifactId, t.id)}
-              onText={(text) => saveCommentDraft(api.artifactId, t.id, text)}
+              restore={loadCommentDraft(api.artifactId, t.id, api.viewerId)}
+              onText={(text) => {
+                if (api.shown !== false)
+                  saveCommentDraft(api.artifactId, t.id, text, api.viewerId);
+              }}
               onSubmit={(body, x) => {
                 lostReply.clear();
-                clearCommentDraft(api.artifactId, t.id);
+                clearCommentDraft(api.artifactId, t.id, api.viewerId);
                 return reply.mutateAsync({
                   thread: t.id,
                   body,
@@ -2741,11 +2773,14 @@ function NoteComposer({ api }: { api: CommentsApi }) {
         collapse={compact}
         seed={quoteSeed ?? lost.lost}
         onLost={lost.onLost}
-        restore={loadCommentDraft(api.artifactId, null)}
-        onText={(text) => saveCommentDraft(api.artifactId, null, text)}
+        restore={loadCommentDraft(api.artifactId, null, api.viewerId)}
+        onText={(text) => {
+          if (api.shown !== false)
+            saveCommentDraft(api.artifactId, null, text, api.viewerId);
+        }}
         onSubmit={(body, x) => {
           lost.clear();
-          clearCommentDraft(api.artifactId, null);
+          clearCommentDraft(api.artifactId, null, api.viewerId);
           const optOut = notify.bodyFor(x);
           const pageAgent = notify.pendingFor(body, x);
           // The next thread starts with the chip again.
@@ -2831,7 +2866,11 @@ export function CommentsBody({
     [api.threads],
   );
   const threadBusAgents = useBusAgents(
-    api.enabled && !api.guest && !api.outsider && hasOpenMentionedThreads,
+    api.enabled &&
+      !api.guest &&
+      !api.outsider &&
+      !api.capped &&
+      hasOpenMentionedThreads,
   );
   const liveBusAgents = threadBusAgents.data?.agents ?? [];
   const none = api.threads.length === 0;

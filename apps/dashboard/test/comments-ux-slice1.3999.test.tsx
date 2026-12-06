@@ -9,12 +9,14 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   configure,
   fireEvent,
   getConfig,
+  render,
   screen,
   waitFor,
   within,
@@ -34,7 +36,10 @@ import {
   artifactIdFromPath,
   isViewingArtifactInFocusedTab,
 } from "../src/foryou/push";
+import { MentionMenu } from "../src/viewer/comments/asks";
+import { CommentsBody } from "../src/viewer/comments/CommentsBody";
 import {
+  clearAllCommentDrafts,
   clearCommentDraft,
   loadCommentDraft,
   saveCommentDraft,
@@ -45,6 +50,10 @@ import {
   recordRecentMentions,
 } from "../src/viewer/comments/mentionRecency";
 import { workingAgentsInThread } from "../src/viewer/comments/threadActivity";
+import {
+  type CommentsApi,
+  CommentsProvider,
+} from "../src/viewer/comments/useComments";
 import { installHarness, lastClient, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -224,10 +233,131 @@ describe("#3999 Slice 1 unit helpers", () => {
         "Alex",
       ),
     ).toEqual([]);
+
+    // Fail-closed: session agent with missing ownerFor (no canMute, no machine) -> never matched
+    const unownedThread = makeThread({
+      comments: [
+        {
+          id: "c-u1",
+          author: { kind: "user", name: "Alex", me: true },
+          body: "@claude-1 check this",
+          createdAt: "2026-12-06T12:00:00Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+          mentions: [
+            {
+              key: "agent:cccccccccccccccccccccccccccccccc",
+              name: "claude-1",
+            },
+          ],
+        },
+      ],
+      agents: [
+        {
+          key: "agent:cccccccccccccccccccccccccccccccc",
+          name: "claude-1",
+          canRemove: false,
+        },
+      ],
+    });
+    expect(
+      workingAgentsInThread(
+        unownedThread,
+        [makeBusAgent({ role: undefined, roleId: undefined })],
+        "Alex",
+      ),
+    ).toEqual([]);
+
+    // Fail-closed: matching display name in `for` alone without server-authoritative canMute/machine -> never matched
+    const collidingNameThread = makeThread({
+      comments: [
+        {
+          id: "c-u2",
+          author: { kind: "user", name: "Alex", me: false },
+          body: "@claude-1 check this",
+          createdAt: "2026-12-06T12:00:00Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: false, delete: false },
+          mentions: [
+            {
+              key: "agent:dddddddddddddddddddddddddddddddd",
+              name: "claude-1",
+              for: "Alex",
+            },
+          ],
+        },
+      ],
+      agents: [
+        {
+          key: "agent:dddddddddddddddddddddddddddddddd",
+          name: "claude-1",
+          for: "Alex",
+          canRemove: false,
+        },
+      ],
+    });
+    expect(
+      workingAgentsInThread(
+        collidingNameThread,
+        [makeBusAgent({ role: undefined, roleId: undefined })],
+        "Alex",
+      ),
+    ).toEqual([]);
+
+    // Server-authoritative ownership (`canMute: true` or `machine` present) -> matched
+    const ownSessionThread = makeThread({
+      comments: [
+        {
+          id: "c-u3",
+          author: { kind: "user", name: "Alex", me: true },
+          body: "@claude-1 check this",
+          createdAt: "2026-12-06T12:00:00Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+          mentions: [
+            {
+              key: "agent:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              name: "claude-1",
+            },
+          ],
+        },
+      ],
+      agents: [
+        {
+          key: "agent:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          name: "claude-1",
+          canMute: true,
+          canRemove: true,
+        },
+      ],
+    });
+    expect(
+      workingAgentsInThread(
+        ownSessionThread,
+        [makeBusAgent({ role: undefined, roleId: undefined })],
+        "Alex",
+      ),
+    ).toEqual([
+      {
+        key: "agent:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        name: "claude-1",
+        label: "Updating v3...",
+      },
+    ]);
   });
 
   it("isViewingArtifactInFocusedTab checks visibilityState, hasFocus, and matching artifact path", () => {
     expect(artifactIdFromPath("/a/AbCd1234/v/2?thread=t1")).toBe("AbCd1234");
+    expect(artifactIdFromPath("/a/AbCd1234/")).toBe("AbCd1234");
+    expect(artifactIdFromPath("/a/AbCd1234#comment-1")).toBe("AbCd1234");
+    expect(artifactIdFromPath("/a/AbCd1234/v/2/")).toBe("AbCd1234");
+    expect(artifactIdFromPath("/a/AbCd1234/full")).toBeNull();
+    expect(artifactIdFromPath("/a/AbCd1234/diff/1/2")).toBeNull();
+    expect(artifactIdFromPath("a/AbCd1234")).toBeNull();
+    expect(artifactIdFromPath("//evil.example/a/AbCd1234")).toBeNull();
     expect(artifactIdFromPath("/settings/notifications")).toBeNull();
 
     const focusedDoc = {
@@ -287,7 +417,8 @@ describe("#3999 Slice 1 unit helpers", () => {
     const keys = recentMentionKeys("art-1", "u-me", []);
     const ranked = rankMentionsWithRecency(entries, keys);
     // Top 3 in recency order (r3, person:u2, r2); 4th recent (r4) stays in remaining order
-    expect(ranked.map((e) => e.key)).toEqual([
+    expect(ranked.recentCount).toBe(3);
+    expect(ranked.items.map((e) => e.key)).toEqual([
       "role:r3",
       "person:u2",
       "role:r2",
@@ -297,16 +428,105 @@ describe("#3999 Slice 1 unit helpers", () => {
     ]);
   });
 
-  it("draftStorage persists per (artifactId, threadId) and clears cleanly", () => {
-    saveCommentDraft("art-1", "t-1", "unsent reply");
-    saveCommentDraft("art-1", null, "unsent note");
-    expect(loadCommentDraft("art-1", "t-1")).toBe("unsent reply");
-    expect(loadCommentDraft("art-1", null)).toBe("unsent note");
-    expect(loadCommentDraft("art-1", "t-2")).toBe("");
+  it("MentionMenu renders a dedicated Recent section while keeping remaining People, Roles, and Sessions groups intact", () => {
+    const base: ArtifactAgent[] = [
+      { key: "person:u1", name: "alice", online: false },
+      { key: "person:u2", name: "bob", online: false },
+      { key: "role:r1", name: "Alpha", online: true, state: "online" },
+      { key: "role:r2", name: "Beta", online: true, state: "online" },
+      { key: "agent:s1", name: "claude-1", online: true, state: "online" },
+      { key: "agent:s2", name: "codex-2", online: true, state: "online" },
+    ];
+    // Promote a session, a person, and a role into Recent (mixed kinds)
+    const { items, recentCount } = rankMentionsWithRecency(base, [
+      "agent:s2",
+      "person:u2",
+      "role:r2",
+    ]);
+    expect(recentCount).toBe(3);
 
-    clearCommentDraft("art-1", "t-1");
-    expect(loadCommentDraft("art-1", "t-1")).toBe("");
-    expect(loadCommentDraft("art-1", null)).toBe("unsent note");
+    const view = render(
+      <MentionMenu
+        id="m-test"
+        matches={items}
+        recentCount={recentCount}
+        active={0}
+        onPick={() => {}}
+      />,
+    );
+    const groups = Array.from(view.container.querySelectorAll("fieldset")).map(
+      (fs) => ({
+        label: fs.querySelector("legend")?.textContent,
+        options: Array.from(fs.querySelectorAll('[role="option"]')).map(
+          (o) => ({
+            id: o.id,
+            text: o.textContent,
+          }),
+        ),
+      }),
+    );
+
+    expect(groups.map((g) => g.label)).toEqual([
+      "Recent",
+      "People",
+      "Roles",
+      "Sessions",
+    ]);
+    expect(groups[0]?.options.map((o) => o.id)).toEqual([
+      "m-test-0",
+      "m-test-1",
+      "m-test-2",
+    ]);
+    expect(groups[0]?.options.map((o) => o.text)).toEqual([
+      expect.stringContaining("@codex-2"),
+      expect.stringContaining("@bob"),
+      expect.stringContaining("@Beta"),
+    ]);
+    expect(groups[1]?.options).toEqual([
+      expect.objectContaining({
+        id: "m-test-3",
+        text: expect.stringContaining("@alice"),
+      }),
+    ]);
+    expect(groups[2]?.options).toEqual([
+      expect.objectContaining({
+        id: "m-test-4",
+        text: expect.stringContaining("@Alpha"),
+      }),
+    ]);
+    expect(groups[3]?.options).toEqual([
+      expect.objectContaining({
+        id: "m-test-5",
+        text: expect.stringContaining("@claude-1"),
+      }),
+    ]);
+    cleanup();
+  });
+
+  it("draftStorage isolates drafts by viewerId and clearAllCommentDrafts wipes all draft keys on sign-out", () => {
+    window.sessionStorage.setItem("oa:unrelated", "keep-me");
+    saveCommentDraft("art-1", "t-1", "user A reply", "user-a");
+    saveCommentDraft("art-1", null, "user A note", "user-a");
+    saveCommentDraft("art-1", "t-1", "guest reply", null);
+
+    // Cross-user isolation
+    expect(loadCommentDraft("art-1", "t-1", "user-a")).toBe("user A reply");
+    expect(loadCommentDraft("art-1", null, "user-a")).toBe("user A note");
+    expect(loadCommentDraft("art-1", "t-1", "user-b")).toBe("");
+    expect(loadCommentDraft("art-1", null, "user-b")).toBe("");
+    expect(loadCommentDraft("art-1", "t-1", null)).toBe("guest reply");
+    expect(loadCommentDraft("art-1", "t-2", "user-a")).toBe("");
+
+    clearCommentDraft("art-1", "t-1", "user-a");
+    expect(loadCommentDraft("art-1", "t-1", "user-a")).toBe("");
+    expect(loadCommentDraft("art-1", null, "user-a")).toBe("user A note");
+
+    // Sign-out clears all oa:comment-draft:* keys without touching unrelated storage
+    clearAllCommentDrafts();
+    expect(loadCommentDraft("art-1", null, "user-a")).toBe("");
+    expect(loadCommentDraft("art-1", "t-1", null)).toBe("");
+    expect(window.sessionStorage.getItem("oa:unrelated")).toBe("keep-me");
+    window.sessionStorage.removeItem("oa:unrelated");
   });
 });
 
@@ -462,7 +682,9 @@ describe("#3999 Slice 1 UI flows", () => {
     fireEvent.click(await within(col1).findByRole("button", { name: "Reply" }));
     const reply1 = await within(col1).findByRole("textbox", { name: "Reply" });
     fireEvent.change(reply1, { target: { value: "Draft surviving v1->v2" } });
-    expect(loadCommentDraft(OWNED, "t-draft-1")).toBe("Draft surviving v1->v2");
+    expect(loadCommentDraft(OWNED, "t-draft-1", fixtures.me.user.id)).toBe(
+      "Draft surviving v1->v2",
+    );
 
     // Simulate a live version swap (v1 -> v2) remounting the viewer cleanly
     cleanup();
@@ -474,7 +696,172 @@ describe("#3999 Slice 1 UI flows", () => {
 
     // Submitting clears the persisted draft
     fireEvent.click(within(col2).getByRole("button", { name: "Reply" }));
-    await waitFor(() => expect(loadCommentDraft(OWNED, "t-draft-1")).toBe(""));
+    await waitFor(() =>
+      expect(loadCommentDraft(OWNED, "t-draft-1", fixtures.me.user.id)).toBe(
+        "",
+      ),
+    );
+  });
+
+  it("hidden preload layer (shown=false) never clobbers v1 draft and hydrates cleanly when shown flips false -> true", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const thread = makeThread({ id: "t-preload-1" });
+    const makeApi = (shown: boolean): CommentsApi => ({
+      enabled: true,
+      shown,
+      viewerId: "user-preload",
+      viewerName: "Alex",
+      canComment: true,
+      canMention: false,
+      canShare: false,
+      capped: false,
+      guest: false,
+      outsider: false,
+      artifactId: "art-preload",
+      version: shown ? 1 : 2,
+      pinFormat: null,
+      contentHash: null,
+      mode: "select",
+      pinChosen: false,
+      setMode: () => {},
+      older: false,
+      open: 1,
+      listedOpen: 1,
+      loading: false,
+      error: null,
+      refetch: () => {},
+      threads: [thread],
+      live: {
+        kept: new Set(),
+        tint: new Set(),
+        arrived: [],
+        announce: { text: "", n: 0 },
+      },
+      ordered: [thread],
+      orphans: [],
+      positions: new Map(),
+      active: "t-preload-1",
+      select: () => {},
+      reveal: () => {},
+      revealed: { id: null, tick: 0 },
+      revealDone: { current: 0 },
+      draft: null,
+      pinBeside: null,
+      cancelDraft: () => {},
+      draftSeed: null,
+      reopenDraft: () => {},
+      setDraftDirty: () => {},
+      draftText: { current: "" },
+      setDraftText: () => {},
+      showResolved: false,
+      setShowResolved: () => {},
+      view: "comments",
+      setView: () => {},
+      chatText: "",
+      setChatText: () => {},
+      chatDraftId: 1,
+      clearChatDraft: () => {},
+      chatSending: false,
+      markChatSending: () => {},
+      decisions: [],
+      openDecision: null,
+      setOpenDecision: () => {},
+      guestName: "",
+      setGuestName: () => {},
+      onSelect: () => {},
+      onPositions: () => {},
+      onOpen: () => {},
+      onPin: () => {},
+      onEscape: () => {},
+      hasSelection: false,
+      onSelection: () => {},
+      commentOnSelection: () => {},
+      dropDraft: () => {},
+      onAway: () => {},
+      resync: () => {},
+    });
+
+    // Mount v1 (shown=true) and v2 preload (shown=false) simultaneously
+    const v1Api = makeApi(true);
+    const v2HiddenApi = makeApi(false);
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <div data-testid="layer-v1">
+          <CommentsProvider value={v1Api}>
+            <CommentsBody />
+          </CommentsProvider>
+        </div>
+        <div data-testid="layer-v2">
+          <CommentsProvider value={v2HiddenApi}>
+            <CommentsBody />
+          </CommentsProvider>
+        </div>
+      </QueryClientProvider>,
+    );
+
+    const v1Box = within(view.getByTestId("layer-v1")).getByRole("textbox", {
+      name: "Reply",
+    }) as HTMLTextAreaElement;
+    const v1Note = within(view.getByTestId("layer-v1")).getByRole("textbox", {
+      name: "Comment on the whole page",
+    }) as HTMLTextAreaElement;
+
+    // User types in v1 while v2 preload is mounted with shown=false
+    fireEvent.change(v1Box, { target: { value: "live reply in v1" } });
+    fireEvent.change(v1Note, { target: { value: "live note in v1" } });
+    expect(loadCommentDraft("art-preload", "t-preload-1", "user-preload")).toBe(
+      "live reply in v1",
+    );
+    expect(loadCommentDraft("art-preload", null, "user-preload")).toBe(
+      "live note in v1",
+    );
+
+    // Re-render v2 while still hidden (shown=false): MUST NOT clobber v1's drafts!
+    view.rerender(
+      <QueryClientProvider client={qc}>
+        <div data-testid="layer-v1">
+          <CommentsProvider value={makeApi(true)}>
+            <CommentsBody />
+          </CommentsProvider>
+        </div>
+        <div data-testid="layer-v2">
+          <CommentsProvider value={makeApi(false)}>
+            <CommentsBody />
+          </CommentsProvider>
+        </div>
+      </QueryClientProvider>,
+    );
+    expect(loadCommentDraft("art-preload", "t-preload-1", "user-preload")).toBe(
+      "live reply in v1",
+    );
+    expect(loadCommentDraft("art-preload", null, "user-preload")).toBe(
+      "live note in v1",
+    );
+
+    // Live swap completes: v1 unmounts and v2 flips shown: false -> true
+    view.rerender(
+      <QueryClientProvider client={qc}>
+        <div data-testid="layer-v2">
+          <CommentsProvider value={makeApi(true)}>
+            <CommentsBody />
+          </CommentsProvider>
+        </div>
+      </QueryClientProvider>,
+    );
+
+    const v2Box = within(view.getByTestId("layer-v2")).getByRole("textbox", {
+      name: "Reply",
+    }) as HTMLTextAreaElement;
+    const v2Note = within(view.getByTestId("layer-v2")).getByRole("textbox", {
+      name: "Comment on the whole page",
+    }) as HTMLTextAreaElement;
+    expect(v2Box).toHaveValue("live reply in v1");
+    expect(v2Note).toHaveValue("live note in v1");
+    expect(loadCommentDraft("art-preload", "t-preload-1", "user-preload")).toBe(
+      "live reply in v1",
+    );
   });
 
   it("resolving an active thread immediately clears its inline highlight and active state", async () => {

@@ -1,7 +1,9 @@
 // #3999: persist unsent comment & reply drafts in sessionStorage keyed by
-// (artifactId, threadId) so live version swaps (v1 -> v2) never drop typed words.
+// (viewerId, artifactId, threadId) so live version swaps (v1 -> v2) never drop
+// typed words and drafts never leak across signed-in users or guests.
 
-const DRAFT_PREFIX = "oa:comment-draft:v1:";
+const DRAFT_PREFIX_BASE = "oa:comment-draft:";
+const DRAFT_PREFIX = `${DRAFT_PREFIX_BASE}v1:`;
 
 /**
  * Storage key for an unsent draft. `threadId` is the thread's id for replies,
@@ -10,17 +12,21 @@ const DRAFT_PREFIX = "oa:comment-draft:v1:";
 export function commentDraftKey(
   artifactId: string,
   threadId: string | null,
+  viewerId?: string | null,
 ): string {
-  return `${DRAFT_PREFIX}${artifactId}:${threadId ?? "__note__"}`;
+  return `${DRAFT_PREFIX}${viewerId || "anon"}:${artifactId}:${threadId ?? "__note__"}`;
 }
 
 export function loadCommentDraft(
   artifactId: string,
   threadId: string | null,
+  viewerId?: string | null,
 ): string {
   try {
     return (
-      window.sessionStorage.getItem(commentDraftKey(artifactId, threadId)) ?? ""
+      window.sessionStorage.getItem(
+        commentDraftKey(artifactId, threadId, viewerId),
+      ) ?? ""
     );
   } catch {
     return "";
@@ -31,9 +37,10 @@ export function saveCommentDraft(
   artifactId: string,
   threadId: string | null,
   text: string,
+  viewerId?: string | null,
 ): void {
   try {
-    const key = commentDraftKey(artifactId, threadId);
+    const key = commentDraftKey(artifactId, threadId, viewerId);
     if (text === "") window.sessionStorage.removeItem(key);
     else window.sessionStorage.setItem(key, text);
   } catch {
@@ -44,9 +51,25 @@ export function saveCommentDraft(
 export function clearCommentDraft(
   artifactId: string,
   threadId: string | null,
+  viewerId?: string | null,
 ): void {
   try {
-    window.sessionStorage.removeItem(commentDraftKey(artifactId, threadId));
+    window.sessionStorage.removeItem(
+      commentDraftKey(artifactId, threadId, viewerId),
+    );
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+/** Removes every persisted comment draft from sessionStorage (called on sign-out). */
+export function clearAllCommentDrafts(): void {
+  try {
+    for (const k of Object.keys(window.sessionStorage)) {
+      if (k.startsWith(DRAFT_PREFIX_BASE)) {
+        window.sessionStorage.removeItem(k);
+      }
+    }
   } catch {
     // Ignore storage errors.
   }

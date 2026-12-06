@@ -23,11 +23,14 @@ function samePath(href) {
   }
 }
 
-/** Extract the artifact id from a same-origin viewer path (`/a/<id>...`). */
+/**
+ * Extract the artifact id from a same-origin viewer path that renders the
+ * comments UI (`/a/<id>` or `/a/<id>/v/<n>`, never `/full` or `/diff/...`).
+ */
 function artifactIdFromPath(href) {
   const path = samePath(href);
   if (!path) return null;
-  const m = /^\/a\/([^/?#]+)/.exec(path);
+  const m = /^\/a\/([^/?#]+)(?:\/v\/\d+)?\/?(?:[?#]|$)/.exec(path);
   return m ? m[1] : null;
 }
 
@@ -59,29 +62,33 @@ self.addEventListener("push", (event) => {
       // #3999: suppress duplicate push pings when the user is already viewing
       // this artifact in a visible, focused tab.
       if (targetArtifact) {
-        const wins = await self.clients.matchAll({
-          type: "window",
-          includeUncontrolled: true,
-        });
-        const viewing = wins.find((w) => {
-          if (w.visibilityState !== "visible" || !w.focused) return false;
-          try {
-            const u = new URL(w.url);
-            return (
-              u.origin === self.location.origin &&
-              artifactIdFromPath(u.pathname) === targetArtifact
-            );
-          } catch {
-            return false;
-          }
-        });
-        if (viewing) {
-          viewing.postMessage({
-            oa: "push-suppressed",
-            artifactId: targetArtifact,
-            href,
+        try {
+          const wins = await self.clients.matchAll({
+            type: "window",
+            includeUncontrolled: true,
           });
-          return;
+          const viewing = wins.find((w) => {
+            if (w.visibilityState !== "visible" || !w.focused) return false;
+            try {
+              const u = new URL(w.url);
+              return (
+                u.origin === self.location.origin &&
+                artifactIdFromPath(u.pathname) === targetArtifact
+              );
+            } catch {
+              return false;
+            }
+          });
+          if (viewing) {
+            viewing.postMessage({
+              oa: "push-suppressed",
+              artifactId: targetArtifact,
+              href,
+            });
+            return;
+          }
+        } catch {
+          // Fall through cleanly to showNotification on any client error.
         }
       }
       await self.registration.showNotification(title, options);

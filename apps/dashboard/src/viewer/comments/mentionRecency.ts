@@ -108,10 +108,15 @@ export function recentMentionKeys(
   return merged;
 }
 
+export type RankedMentions<T> = {
+  items: T[];
+  recentCount: number;
+};
+
 /**
  * #3999: floats up to `limit` (default 3) most recently mentioned people/agents
- * to the top of the `@`-mention autocomplete list before remaining entries,
- * preserving the relative order of all remaining entries.
+ * into a leading `Recent` slice (`recentCount`) before remaining entries,
+ * preserving the contiguous People / Roles / Sessions order of all remaining entries.
  */
 export function rankMentionsWithRecency<
   T extends ArtifactAgent & { canRead?: boolean },
@@ -119,9 +124,9 @@ export function rankMentionsWithRecency<
   list: readonly T[],
   recentKeys: readonly string[],
   limit = TOP_RECENT_MENTIONS,
-): T[] {
+): RankedMentions<T> {
   if (list.length <= 1 || recentKeys.length === 0 || limit <= 0) {
-    return [...list];
+    return { items: [...list], recentCount: 0 };
   }
   const byKey = new Map<string, T>();
   for (const item of list) {
@@ -137,7 +142,7 @@ export function rankMentionsWithRecency<
     promoted.add(key);
     top.push(item);
   }
-  if (top.length === 0) return [...list];
+  if (top.length === 0) return { items: [...list], recentCount: 0 };
   const rest = list.filter((item) => !promoted.has(item.key));
-  return [...top, ...rest];
+  return { items: [...top, ...rest], recentCount: top.length };
 }

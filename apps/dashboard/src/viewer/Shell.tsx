@@ -204,6 +204,7 @@ function Viewer({
   org = "",
   chromeless,
   colState,
+  activeState,
   viewState,
   chatTextState,
   slot,
@@ -223,6 +224,8 @@ function Viewer({
   chromeless: boolean;
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
+  /** #3999: active thread id, kept by the shell across version swaps so open reply composers survive v1 -> v2. */
+  activeState?: Held<string | null>;
   /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
   viewState: Held<PanelView>;
   chatTextState: HeldChatDraft;
@@ -334,6 +337,8 @@ function Viewer({
     viewerName: viewer?.name ?? viewer?.email ?? null,
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
+    shown,
+    activeState,
     viewState,
     chatTextState,
   });
@@ -1257,6 +1262,7 @@ function ArtifactShell({
   // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
   // unsent words; without this a new version reopened on Comments.
   const viewState = useState<PanelView>("comments");
+  const activeState = useState<string | null>(null);
   const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
@@ -1387,6 +1393,7 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              activeState={activeState}
               viewState={viewState}
               chatTextState={chatTextState}
               authed={authed}

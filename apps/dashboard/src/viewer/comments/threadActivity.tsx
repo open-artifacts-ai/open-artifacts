@@ -23,7 +23,7 @@ export type ThreadAgentActivity = {
 export function workingAgentsInThread(
   thread: CommentThread,
   busAgents: readonly BusAgent[],
-  viewerName?: string | null,
+  _viewerName?: string | null,
 ): ThreadAgentActivity[] {
   if (thread.status !== "open" || busAgents.length === 0) return [];
   const working = busAgents.filter(
@@ -38,7 +38,6 @@ export function workingAgentsInThread(
       index: number;
       key: string;
       name: string;
-      ownerFor?: string;
     }
   >();
 
@@ -50,14 +49,12 @@ export function workingAgentsInThread(
         index,
         key: m.key,
         name: m.name,
-        ownerFor: m.for ?? ta?.for,
       });
     }
   });
 
   if (lastMention.size === 0) return [];
 
-  const normViewer = viewerName?.trim().toLowerCase() ?? null;
   const out: ThreadAgentActivity[] = [];
 
   for (const mention of lastMention.values()) {
@@ -68,13 +65,9 @@ export function workingAgentsInThread(
     if (roleId) {
       bus = working.find((a) => a.roleId === roleId);
     } else {
-      const confirmedOwn =
-        ta?.canMute === true ||
-        ta?.machine !== undefined ||
-        (mention.ownerFor
-          ? normViewer !== null &&
-            mention.ownerFor.trim().toLowerCase() === normViewer
-          : true);
+      // Fail closed: only confirm session-agent ownership via server-authoritative
+      // fields (`canMute` or `machine`), never on missing `ownerFor` or display-name matching.
+      const confirmedOwn = ta?.canMute === true || ta?.machine !== undefined;
       if (!confirmedOwn) continue;
       const targetName = mention.name.trim().toLowerCase();
       const targetSession = ta?.session?.trim().toLowerCase();

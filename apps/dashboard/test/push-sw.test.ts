@@ -182,4 +182,87 @@ describe("sw.js", () => {
       expect(w.shown).toHaveLength(1);
     }
   });
+
+  it("#3999: does not suppress push on /full, /diff, or cross-origin tabs, and suppresses on trailing slash or hash", async () => {
+    const nonSuppressing = [
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/full`,
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/diff/1/2`,
+      "https://evil.example/a/Cd5fGhJkLm6nPqRs",
+    ];
+    for (const url of nonSuppressing) {
+      const w = worker([{ url, visibilityState: "visible", focused: true }]);
+      await w.run(
+        "push",
+        push({
+          v: 1,
+          title: "OA Product replied",
+          body: "Updated v3",
+          href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+          tag: "comment:c1",
+        }),
+      );
+      expect(w.shown).toHaveLength(1);
+      expect(w.posted).toHaveLength(0);
+    }
+
+    const suppressing = [
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/`,
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs#comment-1`,
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/v/2/`,
+    ];
+    for (const url of suppressing) {
+      const w = worker([{ url, visibilityState: "visible", focused: true }]);
+      await w.run(
+        "push",
+        push({
+          v: 1,
+          title: "OA Product replied",
+          body: "Updated v3",
+          href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+          tag: "comment:c1",
+        }),
+      );
+      expect(w.shown).toHaveLength(0);
+      expect(w.posted).toHaveLength(1);
+    }
+  });
+
+  it("#3999: falls through cleanly to showNotification if clients.matchAll or postMessage throws", async () => {
+    const on: Record<string, (e: unknown) => void> = {};
+    const shown: { title: string; options: Record<string, unknown> }[] = [];
+    const self = {
+      location: { origin: ORIGIN },
+      addEventListener: (t: string, f: (e: unknown) => void) => {
+        on[t] = f;
+      },
+      skipWaiting: () => {},
+      registration: {
+        showNotification: async (
+          title: string,
+          options: Record<string, unknown>,
+        ) => void shown.push({ title, options }),
+      },
+      clients: {
+        claim: async () => {},
+        matchAll: async () => {
+          throw new Error("clients unavailable");
+        },
+        openWindow: async () => {},
+      },
+    };
+    new Function("self", SRC)(self);
+    let p: Promise<unknown> = Promise.resolve();
+    on.push?.({
+      ...push({
+        v: 1,
+        title: "OA Product replied",
+        body: "Updated v3",
+        href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+        tag: "comment:c1",
+      }),
+      waitUntil: (x: Promise<unknown>) => (p = x),
+    });
+    await p;
+    expect(shown).toHaveLength(1);
+  });
 });
