@@ -79,12 +79,14 @@ it("severs a preview on an unexpected load, without disclosing or accepting its 
   );
   const fresh = frameLoad(p.frame)?.nonce;
   expect(fresh).not.toBe(p.nonce);
+  // jsdom replaces contentWindow on src assignment; spy on the new document.
+  const freshPost = vi.spyOn(p.frame.contentWindow as Window, "postMessage");
   fireEvent.load(p.frame);
-  p.post.mockClear();
+  freshPost.mockClear();
   p.state(0, p.nonce);
-  expect(p.post).not.toHaveBeenCalled();
+  expect(freshPost).not.toHaveBeenCalled();
   p.state(0, fresh);
-  expect(p.post).toHaveBeenCalledExactlyOnceWith(
+  expect(freshPost).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ type: "slides.goto", index: 2, nonce: fresh }),
     "*",
   );
