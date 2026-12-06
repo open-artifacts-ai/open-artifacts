@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.354.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.1...v0.354.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **bus:** recognize Antigravity Desktop language_server host process ([#3992](https://github.com/open-artifacts-ai/open-artifacts/issues/3992)) ([e570529](https://github.com/open-artifacts-ai/open-artifacts/commit/e57052946f7ce7b18c2fb9633ede549da160d4b2))
+
 ## [0.354.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.0...v0.354.1) (2026-12-06)
 
 
