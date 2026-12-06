@@ -7,16 +7,20 @@
 // other users, and already-answered/withdrawn asks remain strictly rejected.
 // Real hub, real daemon sockets, real /mcp link proofs, real REST routes;
 // zero sleeps.
+
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import {
   BUS_CAPS,
   type ClientFrame,
   LINK_PROOF_HEADER,
+  MAILBOX_RETAIN_MS,
 } from "@oa/bus-protocol";
 import { type CommentList, type Member, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
+import { BusHub } from "../../src/bus/hub.js";
 import type { Env } from "../../src/env.js";
 import { publish } from "../../src/services/artifacts.js";
 import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
@@ -34,6 +38,7 @@ import { close, connect, E, tool } from "../mcp-helpers.js";
 import {
   daemon,
   e,
+  fence,
   hello,
   hubOf,
   machine,
@@ -106,10 +111,16 @@ async function assignRole(
   namespace: string,
   name: string,
   agentId: string | null,
+  opts?: { replace?: boolean },
 ) {
   const res = await api(app, R.busRoles, cookie, {
     method: "PUT",
-    body: { namespace, name, agentId },
+    body: {
+      namespace,
+      name,
+      agentId,
+      ...(opts?.replace ? { replace: true } : {}),
+    },
   });
   expect(res.status, await res.clone().text()).toBe(200);
 }
@@ -985,5 +996,216 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
 
     // Ask remains open and untouched in the index.
     expect(await askIndexCount(doc.id, ask.commentId)).toBeGreaterThan(0);
+  });
+
+  it("purging a closed agent holding a role preserves tenure so a later successor inherits open asks", async () => {
+    const owner = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(e, owner.userId, "purge-3973");
+    const space = ns("purge3973");
+
+    const doc = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Purge plan",
+        format: "html",
+        content: "<p>Purge continuity</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const sA = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "PurgeBoxA",
+      "purgeA",
+      "Purge A",
+      space,
+      clients,
+    );
+    const sB = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "PurgeBoxB",
+      "purgeB",
+      "Purge B",
+      space,
+      clients,
+    );
+
+    await assignRole(owner.cookie, space, "Lead", sA.agentId);
+    await waitFor(sA.d, "renamed");
+
+    const askWithdraw = (
+      await postAsk(sA.mcp, doc.id, "Purged-holder ask to withdraw?")
+    ).structuredContent as { threadId: string; commentId: string };
+    const askReplace = (
+      await postAsk(sA.mcp, doc.id, "Purged-holder ask to replace?")
+    ).structuredContent as { threadId: string; commentId: string };
+
+    // Close A while it still holds Lead, then advance the hub clock past
+    // MAILBOX_RETAIN_MS and run alarms so #purgeClosedAgents deletes A's row.
+    sA.d.send({
+      v: 1,
+      id: id("down"),
+      type: "agent_down",
+      agent_ref: sA.ref,
+    });
+    await fence(sA.d);
+
+    const hub = await hubOf(owner.userId);
+    try {
+      const futureMs = Date.now() + MAILBOX_RETAIN_MS + 60_000;
+      await runInDurableObject(hub, (i: BusHub) =>
+        BusHub.setTestClock(i, futureMs),
+      );
+      for (let k = 0; k < 5; k++) {
+        if (!(await runDurableObjectAlarm(hub))) break;
+      }
+      const remaining = await runInDurableObject(
+        hub,
+        (_, s) =>
+          s.storage.sql
+            .exec<{ n: number }>(
+              "select count(*) as n from agents where id = ?",
+              sA.agentId,
+            )
+            .one().n,
+      );
+      expect(remaining).toBe(0);
+    } finally {
+      await runInDurableObject(hub, (i: BusHub) =>
+        BusHub.setTestClock(i, null),
+      );
+    }
+
+    // Vacate Lead (A's agents row is already gone), then assign Lead to B.
+    await assignRole(owner.cookie, space, "Lead", null);
+    await assignRole(owner.cookie, space, "Lead", sB.agentId);
+    await waitFor(sB.d, "renamed");
+
+    // Successor B inherits A's open asks and can withdraw & supersede them.
+    const bWithdraw = await tool(sB.mcp, "withdraw_ask", {
+      id: doc.id,
+      threadId: askWithdraw.threadId,
+      commentId: askWithdraw.commentId,
+    });
+    expect(bWithdraw.isError, toolText(bWithdraw)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askWithdraw.commentId)).toBe(0);
+
+    const bReplace = await postAsk(sB.mcp, doc.id, "Superseding purged A ask", {
+      threadId: askReplace.threadId,
+      replaces: askReplace.commentId,
+    });
+    expect(bReplace.isError, toolText(bReplace)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askReplace.commentId)).toBe(0);
+  });
+
+  it("implicit otherHeld vacancy when A moves from R1 to R2 revokes A on R1 asks and transfers them to B taking R1", async () => {
+    const owner = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(
+      e,
+      owner.userId,
+      "otherheld-3973",
+    );
+    const space = ns("otherheld3973");
+
+    const doc = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "OtherHeld plan",
+        format: "html",
+        content: "<p>Implicit vacancy</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const sA = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "MoveBoxA",
+      "moveA",
+      "Move A",
+      space,
+      clients,
+    );
+    const sB = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "MoveBoxB",
+      "moveB",
+      "Move B",
+      space,
+      clients,
+    );
+
+    // A holds R1 ("Dispatch") and posts two open asks.
+    await assignRole(owner.cookie, space, "Dispatch", sA.agentId);
+    await waitFor(sA.d, "renamed");
+
+    const askWithdraw = (await postAsk(sA.mcp, doc.id, "R1 ask to withdraw?"))
+      .structuredContent as { threadId: string; commentId: string };
+    const askReplace = (await postAsk(sA.mcp, doc.id, "R1 ask to replace?"))
+      .structuredContent as { threadId: string; commentId: string };
+
+    // Move A from R1 ("Dispatch") to R2 ("Triage") with replace: true,
+    // implicitly vacating R1 via otherHeld.
+    await assignRole(owner.cookie, space, "Triage", sA.agentId, {
+      replace: true,
+    });
+    await waitFor(sA.d, "renamed");
+
+    // A immediately loses authority over R1's asks (both withdraw and replace).
+    expect(
+      (
+        await tool(sA.mcp, "withdraw_ask", {
+          id: doc.id,
+          threadId: askWithdraw.threadId,
+          commentId: askWithdraw.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await postAsk(sA.mcp, doc.id, "A replace after moving off R1", {
+          threadId: askReplace.threadId,
+          replaces: askReplace.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+    expect(await askIndexCount(doc.id, askWithdraw.commentId)).toBeGreaterThan(
+      0,
+    );
+    expect(await askIndexCount(doc.id, askReplace.commentId)).toBeGreaterThan(
+      0,
+    );
+
+    // B takes vacant R1 ("Dispatch") and inherits R1's open asks.
+    await assignRole(owner.cookie, space, "Dispatch", sB.agentId);
+    await waitFor(sB.d, "renamed");
+
+    const bWithdraw = await tool(sB.mcp, "withdraw_ask", {
+      id: doc.id,
+      threadId: askWithdraw.threadId,
+      commentId: askWithdraw.commentId,
+    });
+    expect(bWithdraw.isError, toolText(bWithdraw)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askWithdraw.commentId)).toBe(0);
+
+    const bReplace = await postAsk(sB.mcp, doc.id, "B supersedes R1 ask", {
+      threadId: askReplace.threadId,
+      replaces: askReplace.commentId,
+    });
+    expect(bReplace.isError, toolText(bReplace)).toBeFalsy();
+    expect(await askIndexCount(doc.id, askReplace.commentId)).toBe(0);
   });
 });

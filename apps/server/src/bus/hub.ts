@@ -192,6 +192,7 @@ import {
   type RoleAskOwner,
   type RoleFaceRow,
   type RoleMove,
+  recordPurgedAgentTenures,
   resolveRoleAnywhere,
   resolveRoleIn,
   restoreClearedRole,
@@ -10477,9 +10478,9 @@ export class BusHub extends DurableObject<Env> {
         CLOSED_AGENTS_PER_MACHINE,
       )?.n ?? 0;
     if (closed < CLOSED_AGENTS_PER_MACHINE) return true;
-    const victim = one<{ rid: number }>(
+    const victim = one<{ rid: number; id: string }>(
       sql,
-      `select a.rid from (select rowid as rid, id from agents indexed by agents_machine_closed
+      `select a.rid, a.id from (select rowid as rid, id from agents indexed by agents_machine_closed
           where machine_id = ? and live = 0 order by updated_at, rowid limit ?) a
         where ${IDLE_AGENT_SQL} limit 1`,
       machineId,
@@ -10488,6 +10489,7 @@ export class BusHub extends DurableObject<Env> {
       this.#now(),
     );
     if (victim) {
+      recordPurgedAgentTenures(sql, [victim.id], this.#now(), newId);
       sql.exec("delete from agents where rowid = ? and live = 0", victim.rid);
       return true;
     }
@@ -10529,6 +10531,7 @@ export class BusHub extends DurableObject<Env> {
     }
     sql.exec("delete from mail where to_agent = ?", away.id);
     sql.exec("delete from former_names where agent_id = ?", away.id);
+    recordPurgedAgentTenures(sql, [away.id], this.#now(), newId);
     sql.exec("delete from agents where rowid = ? and live = 0", away.rid);
     logEvent("away_evicted", { machineId });
     return true;
@@ -10575,7 +10578,9 @@ export class BusHub extends DurableObject<Env> {
     const gone = goneRows.map((x) => x.rid);
     if (gone.length > 0) {
       // #2318: its rename-limit rows go with it; minted names stay (OpenBus #446).
-      const ids = JSON.stringify(goneRows.map((x) => x.id));
+      const goneIds = goneRows.map((x) => x.id);
+      recordPurgedAgentTenures(sql, goneIds, now, newId);
+      const ids = JSON.stringify(goneIds);
       sql.exec(
         "delete from rename_rl where agent_id in (select value from json_each(?))",
         ids,
@@ -10679,7 +10684,9 @@ export class BusHub extends DurableObject<Env> {
         isDefaultAgentName(x.name, x.kind, x.minted === 1),
     );
     if (gone.length > 0) {
-      const ids = JSON.stringify(gone.map((x) => x.id));
+      const goneIds = gone.map((x) => x.id);
+      recordPurgedAgentTenures(sql, goneIds, now, newId);
+      const ids = JSON.stringify(goneIds);
       sql.exec(
         "delete from former_names where kind = 'away' and agent_id in (select value from json_each(?))",
         ids,

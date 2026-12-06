@@ -1484,6 +1484,40 @@ function recordTenureEnd(
   return id;
 }
 
+/**
+ * #3973: records closing tenure intervals `[held_from, now)` in `role_moves`
+ * for any closed agent rows about to be deleted/purged while still holding a
+ * role. Without this, deleting the `agents` row first would cause a later
+ * vacate/handover/delete to find no `agents` row and skip recording the tenure,
+ * preventing a successor from inheriting open asks posted during that tenure.
+ */
+export function recordPurgedAgentTenures(
+  sql: SqlStorage,
+  agentIds: readonly string[],
+  now: number,
+  newId: () => string,
+): void {
+  if (agentIds.length === 0) return;
+  const held = all<{
+    orgId: string;
+    roleId: string;
+    agentId: string;
+    heldFrom: number;
+  }>(
+    sql,
+    `select r.org_id as orgId, r.id as roleId, r.agent_id as agentId,
+            coalesce(r.held_since, r.set_at) as heldFrom
+       from roles r
+       join agents a on a.org_id = r.org_id and a.id = r.agent_id
+      where a.live = 0
+        and r.agent_id in (select value from json_each(?))`,
+    JSON.stringify(agentIds),
+  );
+  for (const h of held) {
+    recordTenureEnd(sql, h.orgId, h.roleId, h.agentId, h.heldFrom, now, newId);
+  }
+}
+
 /** Holding intervals use the same half-open bounds as roleForward. */
 export type RoleInterval = {
   roleId: string;
@@ -1691,7 +1725,8 @@ export function roleAskOwner(
     orgId,
     move.roleId,
   );
-  if (role && role.agentId === move.fromId) return { moved: false };
+  if (role && role.agentId === move.fromId && role.live !== null)
+    return { moved: false };
   const holderIdentityId =
     role &&
     role.agentId !== null &&
