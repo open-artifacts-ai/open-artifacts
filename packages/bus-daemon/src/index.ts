@@ -261,6 +261,10 @@ import {
   resolveCodexBin,
 } from "./transports/codex.ts";
 import { CodexControlWatch } from "./transports/codex-control-watch.ts";
+import {
+  createFreeHandTransport,
+  type FreeHandTransportDeps,
+} from "./transports/freehand.ts";
 import { HeldStore } from "./transports/held.ts";
 import {
   execSpawn,
@@ -304,6 +308,7 @@ export * from "./hub.ts";
 export * from "./instances.ts";
 export * from "./leads/templates.ts";
 export * from "./liveness/claude.ts";
+export * from "./liveness/freehand.ts";
 export * from "./namespace.ts";
 export * from "./namespaces.ts";
 export * from "./outbox.ts";
@@ -319,6 +324,7 @@ export * from "./status.ts";
 export * from "./transports/antigravity.ts";
 export * from "./transports/claude.ts";
 export * from "./transports/codex.ts";
+export * from "./transports/freehand.ts";
 export * from "./transports/opencode.ts";
 export * from "./transports/pi.ts";
 export { ReleaseError, type ReleaseErrorCode } from "./update/errors.ts";
@@ -566,6 +572,7 @@ export type DaemonDeps = {
     /** Prompts that timed out below the prompt-id floor; default ~/.oa-bus/opencode-uncertain.json. */
     uncertainFile?: string;
   };
+  freehand?: FreeHandTransportDeps;
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
    * a connection (its hook says hello once, its MCP server per tool call).
@@ -1512,6 +1519,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     jitter: 0,
   });
   const ag = deps.antigravity ?? {};
+  const freehandT = createFreeHandTransport({
+    ...(deps.freehand ?? {}),
+    log,
+  });
   const agRunning = ag.isRunning ?? isRunning;
   // agy's attest reads lstart (procStartOf); cached so a tick never runs ps per record.
   const agStart = cachedProcStart(
@@ -3428,6 +3439,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         agent.starting
           ? Promise.resolve({ ok: false as const, reason: "queued" as const })
           : agyT.deliver(agent, mail),
+      freehand: (agent, mail) => freehandT(agent, mail),
       ...deps.transports,
     },
     onClosed: (a, closedBy) => {
@@ -4631,6 +4643,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ancestors: oc.ancestors,
                 comm: oc.comm,
                 codex: codexCheck,
+                ...(deps.freehand?.sessionsDir !== undefined
+                  ? { freehandSessionsDir: deps.freehand.sessionsDir }
+                  : {}),
+                ...(deps.freehand?.isRunning !== undefined
+                  ? { isRunning: deps.freehand.isRunning }
+                  : {}),
+                ...(deps.freehand?.procStart !== undefined
+                  ? { procStart: deps.freehand.procStart }
+                  : {}),
               }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.

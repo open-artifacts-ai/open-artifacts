@@ -1,7 +1,13 @@
 import { parseArgs } from "node:util";
 import { BUS_CMD } from "@oa/bus-protocol";
 
-export type Harness = "claude" | "opencode" | "codex" | "pi" | "antigravity";
+export type Harness =
+  | "claude"
+  | "opencode"
+  | "codex"
+  | "pi"
+  | "antigravity"
+  | "freehand";
 export type Command = (
   | {
       cmd: "install";
@@ -31,6 +37,7 @@ export type Command = (
   | { cmd: "mcp-proof"; tokenFile?: string; instance?: string }
   | { cmd: "agy-call" }
   | { cmd: "agy-hello" }
+  | { cmd: "freehand-hello" }
   | { cmd: "agy-watch" }
   | { cmd: "waiting-hook" }
   | {
@@ -100,6 +107,7 @@ const COMMANDS = new Set([
   "mcp-proof",
   "agy-call",
   "agy-hello",
+  "freehand-hello",
   "agy-watch",
   "waiting-hook",
   "mcp-proxy",
@@ -120,7 +128,14 @@ const COMMANDS = new Set([
   "menubar",
   "version",
 ]);
-const HARNESSES = ["claude", "opencode", "codex", "pi", "antigravity"];
+const HARNESSES = [
+  "claude",
+  "opencode",
+  "codex",
+  "pi",
+  "antigravity",
+  "freehand",
+];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
 const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> <dir>, or link list`;
 const LEADS_USAGE = `usage: ${BUS_CMD} leads check [name]`;
@@ -227,7 +242,7 @@ export function parse(argv: string[]): Command {
         : 0;
   if (cmd === "mcp" && rest.length === 0)
     throw new Error(
-      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity>`,
+      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand>`,
     );
   if (cmd === "add" && rest.length === 0)
     throw new Error(`usage: ${BUS_CMD} add <address> [--name <name>]`);
@@ -419,6 +434,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
       return { cmd, hub: values.instance };
     case "agy-call":
     case "agy-hello":
+    case "freehand-hello":
     case "agy-watch":
     case "waiting-hook":
       return { cmd };
@@ -426,7 +442,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
       const harness = positionals[0] ?? "";
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand>`,
         );
       return { cmd, harness: harness as Harness };
     }

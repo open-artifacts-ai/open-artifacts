@@ -12,6 +12,12 @@ import { ADAPTER_CAPS, type Hello, systemTool } from "@oa/bus-ipc";
 import { type CodexAttestor, codexAttestor } from "./codex-attest.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  freehandProcStartOf,
+  freehandSessionAlive,
+  freehandSessionsDir,
+  readFreeHandSession,
+} from "./liveness/freehand.ts";
+import {
   type AttachDeps,
   attachedTo,
   defaultAttachDeps,
@@ -40,6 +46,10 @@ export type AttestDeps = {
   comm?: (pid: number) => string | null;
   /** The daemon's codex attestor: it pins state across hellos, so one per daemon. */
   codex?: CodexAttestor;
+  /** Override `<FREEHAND_HOME>/sessions` for FreeHand attestation. */
+  freehandSessionsDir?: string;
+  /** Process liveness seam for tests; defaults to `isRunning`. */
+  isRunning?: (pid: number) => boolean;
 };
 
 /**
@@ -89,7 +99,67 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
       if (deps.codex) return deps.codex.attestNow(hello);
       defaultCodex ??= codexAttestor();
       return defaultCodex.attestNow(hello);
+    case "freehand":
+      return attestFreeHand(hello, deps);
   }
+}
+
+/**
+ * Verifies a FreeHand session against `<FREEHAND_HOME>/sessions/<id>/session.json`:
+ * - Validates `agent_ref` is safely inside `FREEHAND_HOME/sessions` (no traversal or symlink escape).
+ * - Checks `pid` + `proc_start` when present, with graceful fallback when `proc_start` or `pid` is absent on older builds.
+ */
+function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
+  const dir = deps.freehandSessionsDir ?? freehandSessionsDir();
+  const read = readFreeHandSession(dir, hello.agent_ref);
+  if (read.state === "none") {
+    return { ok: false, reason: "no FreeHand session for agent_ref" };
+  }
+  if (read.state === "unreadable") {
+    return { ok: false, reason: "FreeHand session file unreadable" };
+  }
+  const { rec } = read;
+  const running = deps.isRunning ?? isRunning;
+  const procStart = deps.procStart ?? freehandProcStartOf;
+
+  if (rec.pid !== undefined) {
+    const alive = freehandSessionAlive(rec, { isRunning: running, procStart });
+    if (alive === "no") {
+      return {
+        ok: false,
+        reason: "FreeHand session process is not running or start time moved",
+      };
+    }
+    if (alive === "unknown") {
+      return {
+        ok: false,
+        reason: "FreeHand session process start time unknown",
+      };
+    }
+    if (
+      hello.attest.proc_start &&
+      rec.procStart !== null &&
+      hello.attest.proc_start.trim() !== rec.procStart.trim()
+    ) {
+      return { ok: false, reason: "FreeHand proc_start mismatch" };
+    }
+    return { ok: true, cwd: rec.cwd, pid: rec.pid };
+  }
+
+  // Older FreeHand without `pid` in session.json: verify hello.pid is running.
+  if (!running(hello.pid)) {
+    return { ok: false, reason: "FreeHand process is not running" };
+  }
+  if (hello.attest.proc_start) {
+    const start = procStart(hello.pid);
+    if (!start) {
+      return { ok: false, reason: "FreeHand process start time unknown" };
+    }
+    if (hello.attest.proc_start.trim() !== start.trim()) {
+      return { ok: false, reason: "FreeHand process start time moved" };
+    }
+  }
+  return { ok: true, cwd: rec.cwd };
 }
 
 function attestClaude(hello: Hello, deps: AttestDeps): Attest {
