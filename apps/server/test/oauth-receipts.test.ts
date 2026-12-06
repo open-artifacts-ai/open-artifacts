@@ -4635,3 +4635,102 @@ it("hands off an incoming CIMD receipt through its exact encoded client control"
     spy.mockRestore();
   }
 });
+
+it("collects an older terminal root without dropping a later same-generation user cutoff", async (context) => {
+  const f = await consent(),
+    aid = await seedUser(`successor-admin-${newId()}@example.test`, "admin"),
+    admin = await getUser(f.e, aid);
+  if (!admin) throw new Error("missing admin");
+  const cutoff = async (status: "suspended" | "removed") => {
+    const ctx = createExecutionContext();
+    await setUserStatus(
+      f.e,
+      f.user.id,
+      status,
+      status === "suspended" ? "admin_suspend" : "admin_remove",
+      admin,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return cutoffAdmission(f.e, f.user.id, "status");
+  };
+  const finish = async () => {
+    expect((await userDrain(f.e)).outcome).toBe("producer-drained");
+    expect((await userDrain(f.e)).outcome).toBe("writers-drained");
+    let done = false;
+    for (let n = 0; n < 16; n++)
+      if ((await userEffects(f.e)).outcome === "cleanup-complete") {
+        done = true;
+        break;
+      }
+    expect(done).toBe(true);
+    done = false;
+    for (let n = 0; n < 32; n++)
+      if ((await userTerminal(f.e)).outcome === "handoff-released") {
+        done = true;
+        break;
+      }
+    expect(done).toBe(true);
+  };
+  const first = await cutoff("suspended");
+  await finish();
+  const oldKey = `oauth:user-retirement:${first.owner}`;
+  const second = await cutoff("removed");
+  expect(second.owner).not.toBe(first.owner);
+  const nextKey = `oauth:user-retirement:${second.owner}`,
+    foreign = await env.DB.prepare("select value from settings where key=?")
+      .bind(nextKey)
+      .first<string>("value"),
+    control = await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value");
+  expect((await userTerminal(f.e, true)).outcome).toBe(
+    "collection-checkpointed",
+  );
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(nextKey)
+      .first<string>("value"),
+  ).toBe(foreign);
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value"),
+  ).toBe(control);
+  await finish();
+  const latestControl = await env.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(`oauth:control:user:${f.user.id}`)
+    .first<string>("value");
+  const histogram: Record<string, number[]> = {};
+  let gone = false;
+  for (let n = 0; n < 64; n++) {
+    const out = await userTerminal(f.e, true);
+    if (!out.census) throw new Error("missing lineage census");
+    histogram[out.outcome] ??= [];
+    histogram[out.outcome].push(out.census.statements);
+    const old = await env.DB.prepare("select value from settings where key=?")
+        .bind(oldKey)
+        .first<string>("value"),
+      next = await env.DB.prepare("select value from settings where key=?")
+        .bind(nextKey)
+        .first<string>("value");
+    if (old === null && next === null) {
+      gone = true;
+      break;
+    }
+  }
+  expect(gone).toBe(true);
+  expect(
+    await env.DB.prepare("select value from settings where key=?")
+      .bind(`oauth:control:user:${f.user.id}`)
+      .first<string>("value"),
+  ).toBe(latestControl);
+  expect(JSON.parse(latestControl as string)).toMatchObject({
+    phase: "retired",
+    legacyAllowed: false,
+    userCleanup: { owner: second.owner },
+  });
+  Object.assign(context.task.meta, { userTerminalCensus: histogram });
+});

@@ -10296,13 +10296,27 @@ async function userTerminalCollection(
   )
     return none;
   if (control.generation === r.generation) {
+    // A later cutoff may own this still-closed generation. Its control keeps
+    // a self-contained positive checkpoint, not a live reference to our root.
+    // Keep the foreign closer byte-identical and require positive lineage.
+    const successor = parseUserCleanupCheckpoint(
+      control.userCleanup,
+      r.userId,
+      r.authority,
+    );
     if (
-      control.phase !== "retired" ||
+      !(
+        control.phase === "retired" ||
+        (control.phase === "closing" &&
+          control.closingPurpose === "user-retirement" &&
+          control.closer !== r.owner)
+      ) ||
       control.producer !== undefined ||
       control.producerKind !== undefined ||
-      control.closer !== undefined ||
-      control.closingPurpose !== undefined ||
-      JSON.stringify(control.userCleanup) !== JSON.stringify(cp)
+      successor.generation !== r.generation ||
+      successor.epoch < r.cutoff.epoch ||
+      (successor.owner === r.owner &&
+        JSON.stringify(successor) !== JSON.stringify(cp))
     )
       return none;
   } else if (
