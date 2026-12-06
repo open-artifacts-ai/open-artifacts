@@ -1,4 +1,4 @@
-import { type Me, MeSchema, R } from "@oa/shared";
+import { type Me, R } from "@oa/shared";
 import {
   QueryClient,
   QueryClientContext,
@@ -9,6 +9,7 @@ import {
 import { useContext } from "react";
 import { z } from "zod";
 import { api, requestInit } from "./client";
+import { DashboardMeSchema } from "./contract";
 import { qk } from "./queries";
 import { useSingleFlight } from "./useSingleFlight";
 
@@ -26,13 +27,15 @@ export function useEsigningFlag(): boolean {
   const q = useQuery<Me>(
     {
       queryKey: qk.me,
-      queryFn: ({ signal }) => api.get(R.me, MeSchema, signal),
+      queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
       enabled: false,
     },
     client,
   );
-  return Boolean(
-    (q.data?.flags as Record<string, boolean> | undefined)?.[ESIGNING_FLAG_KEY],
+  return (
+    (q.data?.flags as Record<string, unknown> | undefined)?.[
+      ESIGNING_FLAG_KEY
+    ] === true
   );
 }
 

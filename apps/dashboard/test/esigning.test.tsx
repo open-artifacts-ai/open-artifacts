@@ -14,6 +14,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { DashboardMeSchema } from "../src/api/contract";
 import { CertificateDialog } from "../src/viewer/esigning/CertificateDialog";
 import { parseSignBlocks } from "../src/viewer/esigning/parseSignBlocks";
 import { RequestSignaturesDialog } from "../src/viewer/esigning/RequestSignaturesDialog";
@@ -165,6 +166,37 @@ describe("parseSignBlocks", () => {
       },
     ]);
   });
+
+  it("caps HTML size and inspected [data-oa-sign] nodes for pathological inputs", () => {
+    // 105 invalid nodes followed by a valid node -> capped at 100 nodes inspected.
+    const manyNodes = `${'<div data-oa-sign data-sign-email="bad"></div>'.repeat(105)}<div data-oa-sign data-sign-name="Late Signer" data-sign-email="late@example.com"></div>`;
+    expect(parseSignBlocks(manyNodes)).toEqual([]);
+
+    // Valid node placed beyond 512 KiB HTML cap is ignored.
+    const oversized = `${" ".repeat(512 * 1024)}<div data-oa-sign data-sign-name="Beyond Cap" data-sign-email="cap@example.com"></div>`;
+    expect(parseSignBlocks(oversized)).toEqual([]);
+  });
+});
+
+describe("DashboardMeSchema strict boolean flags", () => {
+  it("preserves boolean forward-compatible flags and rejects non-boolean flag values", () => {
+    const ok = DashboardMeSchema.safeParse({
+      ...ME,
+      flags: { ...ME.flags, "artifacts.esigning": true },
+    });
+    expect(ok.success).toBe(true);
+    if (ok.success) {
+      expect(
+        (ok.data.flags as Record<string, unknown>)["artifacts.esigning"],
+      ).toBe(true);
+    }
+
+    const bad = DashboardMeSchema.safeParse({
+      ...ME,
+      flags: { ...ME.flags, "artifacts.esigning": "true" },
+    });
+    expect(bad.success).toBe(false);
+  });
 });
 
 describe("E-Signing flag gating", () => {
@@ -296,6 +328,106 @@ describe("RequestSignaturesDialog", () => {
       "alice@example.com",
       "bob@example.com",
     ]);
+  });
+
+  it("does not clobber user input or note when initialParties resolves asynchronously", () => {
+    const qc = makeQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <RequestSignaturesDialog
+          open={true}
+          onClose={() => {}}
+          artifactId={LANDING.id}
+          artifactTitle={LANDING.title}
+          version={LANDING.currentVersion}
+          initialParties={[]}
+        />
+      </QueryClientProvider>,
+    );
+
+    // User starts typing before async data-oa-sign fetch resolves.
+    fireEvent.change(screen.getByLabelText("Full name"), {
+      target: { value: "Manual Signer" },
+    });
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "manual@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Note to signers (optional)"), {
+      target: { value: "Urgent NDA review" },
+    });
+
+    // Async initialParties arrives while the dialog is open.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <RequestSignaturesDialog
+          open={true}
+          onClose={() => {}}
+          artifactId={LANDING.id}
+          artifactTitle={LANDING.title}
+          version={LANDING.currentVersion}
+          initialParties={[
+            {
+              name: "Parsed Signer",
+              email: "parsed@example.com",
+              role: "counsel",
+              org: "Parsed Corp",
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByLabelText("Full name")).toHaveValue("Manual Signer");
+    expect(screen.getByLabelText("Email")).toHaveValue("manual@example.com");
+    expect(screen.getByLabelText("Note to signers (optional)")).toHaveValue(
+      "Urgent NDA review",
+    );
+  });
+
+  it("hydrates untouched rows when initialParties arrives asynchronously without clearing note", () => {
+    const qc = makeQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <RequestSignaturesDialog
+          open={true}
+          onClose={() => {}}
+          artifactId={LANDING.id}
+          artifactTitle={LANDING.title}
+          version={LANDING.currentVersion}
+          initialParties={[]}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText("Note to signers (optional)"), {
+      target: { value: "Keep this note" },
+    });
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <RequestSignaturesDialog
+          open={true}
+          onClose={() => {}}
+          artifactId={LANDING.id}
+          artifactTitle={LANDING.title}
+          version={LANDING.currentVersion}
+          initialParties={[
+            {
+              name: "Async Signer",
+              email: "async@example.com",
+              role: "counsel",
+              org: "Async LLC",
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByLabelText("Full name")).toHaveValue("Async Signer");
+    expect(screen.getByLabelText("Email")).toHaveValue("async@example.com");
+    expect(screen.getByLabelText("Note to signers (optional)")).toHaveValue(
+      "Keep this note",
+    );
   });
 });
 

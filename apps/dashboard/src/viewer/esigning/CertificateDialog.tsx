@@ -103,7 +103,7 @@ export function CertificateDialog({
     a.href = url;
     a.download = `certificate-${cert.artifactId}-v${cert.version}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handlePrint = () => {
@@ -124,7 +124,7 @@ export function CertificateDialog({
       sheetOnPhone
       stickyFooter
       footer={
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+        <div className="oa-esign-print-hide flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"

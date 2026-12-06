@@ -14,6 +14,8 @@ export interface ParsedSignParty {
   org: string | null;
 }
 
+const MAX_HTML_LENGTH = 512 * 1024;
+const MAX_NODES = 100;
 const MAX_PARTIES = 25;
 const MAX_NAME = 200;
 const MAX_EMAIL = 320;
@@ -50,7 +52,9 @@ const EMAIL_RE = /^[^\s@<>"'`,;:\\]+@[^\s@<>"'`,;:\\]+\.[^\s@<>"'`,;:\\]{2,}$/;
 
 function sanitizeText(raw: string | null, maxLen: number): string | null {
   if (raw == null) return null;
-  const cleaned = stripUnsafeChars(raw).replace(/\s+/g, " ").trim();
+  const cleaned = stripUnsafeChars(raw.slice(0, maxLen * 4))
+    .replace(/\s+/g, " ")
+    .trim();
   if (!cleaned) return null;
   if (DANGEROUS_CONTENT_RE.test(cleaned)) return null;
   return cleaned.slice(0, maxLen);
@@ -58,7 +62,9 @@ function sanitizeText(raw: string | null, maxLen: number): string | null {
 
 function sanitizeEmail(raw: string | null): string | null {
   if (raw == null) return null;
-  const cleaned = stripUnsafeChars(raw).trim().toLowerCase();
+  const cleaned = stripUnsafeChars(raw.slice(0, MAX_EMAIL * 4))
+    .trim()
+    .toLowerCase();
   if (!cleaned || cleaned.length > MAX_EMAIL) return null;
   if (DANGEROUS_CONTENT_RE.test(cleaned)) return null;
   if (!EMAIL_RE.test(cleaned)) return null;
@@ -73,15 +79,20 @@ export function parseSignBlocks(html: string): ParsedSignParty[] {
   if (!html || typeof html !== "string") return [];
   if (typeof DOMParser === "undefined") return [];
 
-  const doc = new DOMParser().parseFromString(html, "text/html");
+  const boundedHtml =
+    html.length > MAX_HTML_LENGTH ? html.slice(0, MAX_HTML_LENGTH) : html;
+  const doc = new DOMParser().parseFromString(boundedHtml, "text/html");
   const nodes = doc.querySelectorAll("[data-oa-sign]");
   if (nodes.length === 0) return [];
 
   const parties: ParsedSignParty[] = [];
   const seenEmails = new Set<string>();
+  const limit = Math.min(nodes.length, MAX_NODES);
 
-  for (const el of Array.from(nodes)) {
+  for (let i = 0; i < limit; i++) {
     if (parties.length >= MAX_PARTIES) break;
+    const el = nodes[i];
+    if (!el) continue;
 
     const email = sanitizeEmail(el.getAttribute("data-sign-email"));
     if (!email || seenEmails.has(email)) continue;

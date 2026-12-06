@@ -1301,4 +1301,43 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-doc-page :is(.oa-doc-selcomment, .oa-doc-caret) {
     display: none;
   }
+
+  /* When the Certificate of Completion dialog is open, print ONLY the
+     certificate in normal flow so multi-signer records are never clipped. */
+  html:has([data-esign-certificate]),
+  body:has([data-esign-certificate]) {
+    height: auto;
+    overflow: visible;
+  }
+  body:has([data-esign-certificate])
+    :is(
+      .oa-bare .oa-vlayer > .oa-viewer,
+      .oa-viewer,
+      .oa-viewer[data-print-doc] > .oa-print-hint,
+      .oa-print-hint,
+      [data-slot="dialog-overlay"],
+      [data-slot="dialog-close"],
+      [data-slot="dialog-footer"],
+      .oa-esign-print-hide
+    ),
+  body:has([data-esign-certificate])
+    > #root:not(:has([data-esign-certificate])) {
+    display: none;
+  }
+  body:has([data-esign-certificate])
+    [data-slot="dialog-content"]:has([data-esign-certificate]),
+  body:has([data-esign-certificate])
+    [data-slot="modal-body"]:has([data-esign-certificate]),
+  body:has([data-esign-certificate]) [data-esign-certificate] {
+    position: static;
+    inset: auto;
+    transform: none;
+    max-width: none;
+    width: 100%;
+    max-height: none;
+    height: auto;
+    overflow: visible;
+    box-shadow: none;
+    border: 0;
+  }
 }

@@ -96,7 +96,10 @@ function EsigningChromeActive({
   // Lazily parse `data-oa-sign` party hints from the HTML entry file ONLY when
   // an owner/editor opens the Request Signatures dialog.
   useEffect(() => {
-    if (!requestOpen || !canEdit || !entryPath) return;
+    if (!requestOpen || !canEdit || !entryPath) {
+      setParsedParties([]);
+      return;
+    }
     if (!/\.html?$/i.test(entryPath)) {
       setParsedParties([]);
       return;
@@ -195,7 +198,7 @@ function EsigningChromeActive({
               className="size-4 shrink-0 text-[var(--oa-accent)]"
               aria-hidden="true"
             />
-            <span className="min-w-0">
+            <span className="min-w-0 break-words line-clamp-3">
               <strong>Signature requested</strong> on <b>v{version}</b>
               {pendingCurrent.message ? ` — ${pendingCurrent.message}` : ""}
             </span>

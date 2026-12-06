@@ -83,11 +83,11 @@ export function CompletedSignaturesPanel({
               <div
                 key={p.id}
                 data-esign-party-card=""
-                className="flex flex-col gap-1 rounded-md border border-border bg-[var(--oa-surface-2)] p-3 text-[length:var(--oa-text-xs)]"
+                className="flex min-w-0 flex-col gap-1 rounded-md border border-border bg-[var(--oa-surface-2)] p-3 text-[length:var(--oa-text-xs)]"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center justify-between gap-2">
                   <span
-                    className="font-serif text-base italic text-foreground"
+                    className="min-w-0 break-words line-clamp-3 font-serif text-base italic text-foreground"
                     style={{
                       fontFamily:
                         'Georgia, "Times New Roman", "Palatino Linotype", serif',

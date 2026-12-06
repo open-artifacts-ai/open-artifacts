@@ -1,21 +1,14 @@
-import {
-  DEFAULT_RUNTIME_FLAGS,
-  type Me,
-  MeSchema,
-  R,
-  RuntimeFlagsSchema,
-} from "@oa/shared";
+import { type Me, R } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { ApiClientError, api } from "../api/client";
-import { BreakGlassRequiredDetailsSchema } from "../api/contract";
+import {
+  BreakGlassRequiredDetailsSchema,
+  DashboardMeSchema,
+} from "../api/contract";
 import { qk } from "../api/queries";
 import { isEmbed } from "../embed";
 
-// Preserve forward-compatible Quonfig flag keys (e.g. `artifacts.esigning`)
-// sent by newer servers before `@oa/shared`'s `RuntimeFlagsSchema` lists them.
-const DashboardMeSchema = MeSchema.extend({
-  flags: RuntimeFlagsSchema.passthrough().default(DEFAULT_RUNTIME_FLAGS),
-});
+export { DashboardMeSchema };
 
 export type MeState =
   | { status: "loading" }

@@ -1040,11 +1040,7 @@ function Viewer({
               entryPath={versionInfo?.entry}
               viewer={viewer}
               canEdit={authed && can.edit && !readOnly}
-              canDelete={
-                authed &&
-                !readOnly &&
-                (artifact.can?.delete ?? artifact.access === "owner")
-              }
+              canDelete={authed && can.delete && !readOnly}
               enabled={esigningOn && shown && gone === null}
               requestOpen={requestSignOpen}
               onRequestOpenChange={setRequestSignOpen}

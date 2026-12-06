@@ -1,6 +1,6 @@
 import { Button, Input, Label } from "@oa/ui/shadcn";
 import { Lock, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, useEffect, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import {
   esigningErrorMessage,
   type SignatureRequestDto,
@@ -70,12 +70,26 @@ export function RequestSignaturesDialog({
 
   const formId = useId();
   const noteId = useId();
+  const dirtyRef = useRef(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    setRows(toRows(initialParties));
-    setNote("");
-    setError(null);
+    if (!open) {
+      wasOpenRef.current = false;
+      dirtyRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      dirtyRef.current = false;
+      setRows(toRows(initialParties));
+      setNote("");
+      setError(null);
+      return;
+    }
+    if (!dirtyRef.current && initialParties && initialParties.length > 0) {
+      setRows(toRows(initialParties));
+    }
   }, [open, initialParties]);
 
   const updateRow = (
@@ -83,6 +97,7 @@ export function RequestSignaturesDialog({
     field: keyof Omit<PartyRow, "key">,
     value: string,
   ) => {
+    dirtyRef.current = true;
     setRows((prev) =>
       prev.map((r) => (r.key === key ? { ...r, [field]: value } : r)),
     );
@@ -90,6 +105,7 @@ export function RequestSignaturesDialog({
 
   const addRow = () => {
     if (rows.length >= 25) return;
+    dirtyRef.current = true;
     setRows((prev) => [
       ...prev,
       { key: nextRowKey(), name: "", email: "", role: "signer", org: "" },
@@ -97,6 +113,7 @@ export function RequestSignaturesDialog({
   };
 
   const removeRow = (key: string) => {
+    dirtyRef.current = true;
     setRows((prev) =>
       prev.length > 1 ? prev.filter((r) => r.key !== key) : prev,
     );
@@ -146,7 +163,7 @@ export function RequestSignaturesDialog({
     create.submit(
       {
         version,
-        title: artifactTitle,
+        title: artifactTitle?.trim().slice(0, 300) || undefined,
         message: note.trim() ? note.trim() : null,
         ...(supersedesRequestId ? { supersedesRequestId } : {}),
         parties,
