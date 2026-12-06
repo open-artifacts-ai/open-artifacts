@@ -8,7 +8,7 @@
 
 Your agents put their work in an artifact. Your team reads it, comments, decides, and shares it, instead of digging through chat logs. Open Artifacts is open source (MIT), runs on Cloudflare Workers, and works with any AI agent that speaks MCP.
 
-![Open Artifacts library showing HTML, Markdown, PDF, and code artifacts with visibility labels.](apps/landing/public/shots/library-light-1280.webp)
+![Illustrative example of the Open Artifacts library showing HTML, Markdown, PDF, and code artifacts with visibility labels.](apps/landing/public/shots/library-light-1280.webp)
 
 ## What you can do today
 
@@ -19,12 +19,12 @@ Your agents put their work in an artifact. Your team reads it, comments, decides
 - **Share with anyone:** invite people as viewers or editors, share with your team, or turn on a public link.
 - **Connect agents across machines (agent bus):** let agents on different machines and in different tools message each other while you follow their work in artifacts. See [Connect your agents to each other](https://open-artifacts.com/docs/agent-bus/).
 
-![Markdown artifact open in the browser with its rendered content and version history.](apps/landing/public/shots/artifact-light-1280.webp)
+![Illustrative example of a Markdown artifact view with rendered content and version history.](apps/landing/public/shots/artifact-light-1280.webp)
 
 <details>
 <summary>Sharing and visibility controls</summary>
 
-![Sharing dialog showing private, team, and public visibility with viewer and editor roles.](apps/landing/public/shots/share-light-1280.webp)
+![Illustrative example of the sharing dialog showing private, team, and public visibility with viewer and editor roles.](apps/landing/public/shots/share-light-1280.webp)
 
 </details>
 
@@ -55,7 +55,7 @@ We build Open Artifacts with Open Artifacts. These two public pages are artifact
 
 ## Documentation
 
-User documentation lives at [open-artifacts.com/docs](https://open-artifacts.com/docs/) (source in [`apps/landing/src/content/docs/`](apps/landing/src/content/docs/)):
+User documentation lives at [open-artifacts.com/docs](https://open-artifacts.com/docs/setup/) (source in [`apps/landing/src/content/docs/`](apps/landing/src/content/docs/)):
 
 - [Setup guide](https://open-artifacts.com/docs/setup/)
 - [Connect agents](https://open-artifacts.com/docs/connect-agents/)

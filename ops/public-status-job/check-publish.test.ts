@@ -4,16 +4,19 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   checkPublish,
   contentHash,
   normalizeForHash,
+  parseBlocklist,
   scanForLeaks,
   validateUtcTimestamp,
 } from "./check-publish.mjs";
@@ -30,7 +33,7 @@ const CLEAN_HTML = `<!doctype html>
   <p>Updated 2026-12-06 08:00 UTC</p>
   <p>Release v0.354.2 from <a href="https://github.com/open-artifacts-ai/open-artifacts">open-artifacts</a>.</p>
   <p>See <a href="https://artifacts.leourbina.com/a/tDY13CesmimwWyyf">Status</a> and <a href="https://artifacts.leourbina.com/a/3BXTbgBYex262cSq">Shipped</a>.</p>
-  <p>Fixed url-parser and curl-helper edge cases on open-artifacts.com.</p>
+  <p>Fixed URL parsing and HTTP helper edge cases on open-artifacts.com.</p>
 </body>
 </html>`;
 
@@ -60,12 +63,12 @@ describe("scanForLeaks", () => {
     expect(findings.map((f) => f.rule)).toContain("private-repo");
   });
 
-  it("detects customer and staging install hostnames and prefixes", () => {
+  it("detects staging, hosted customer subdomains, and internal install prefixes", () => {
     const cases: Array<[string, string]> = [
       ["staging-host", "https://acme.open-artifacts-staging.app/a/abc"],
       ["staging-host", "https://open-artifacts-staging.app"],
-      ["customer-mit-ai", "Deployed to mit-ai cluster"],
-      ["install-rl-prefix", "Checked rl-nightly-01"],
+      ["hosted-subdomain", "https://acme.open-artifacts.app/a/abc"],
+      ["hosted-subdomain", "https://team-demo.open-artifacts.app"],
       ["install-oa-s-prefix", "Instance oa-s-canary"],
       ["install-oa-p-prefix", "Instance oa-p-customer1"],
     ];
@@ -79,14 +82,42 @@ describe("scanForLeaks", () => {
     }
   });
 
+  it("catches HTML entity obfuscation (decimal, hex, named)", () => {
+    const decimal = scanForLeaks("<p>open&#45;artifacts&#45;cloud</p>");
+    expect(decimal.map((f) => f.rule)).toContain("private-repo");
+
+    const hex = scanForLeaks("<p>open&#x2d;artifacts&#x2d;cloud</p>");
+    expect(hex.map((f) => f.rule)).toContain("private-repo");
+
+    const named = scanForLeaks("<p>open&hyphen;artifacts&dash;cloud</p>");
+    expect(named.map((f) => f.rule)).toContain("private-repo");
+  });
+
+  it("catches tag-split and comment-split obfuscation", () => {
+    const tagSplit = scanForLeaks("<p>open-artifacts-<span>cloud</span></p>");
+    expect(tagSplit.map((f) => f.rule)).toContain("private-repo");
+
+    const commentSplit = scanForLeaks(
+      "<p>open-artifacts-<!-- split -->cloud</p>",
+    );
+    expect(commentSplit.map((f) => f.rule)).toContain("private-repo");
+
+    const combo = scanForLeaks("<p>acme&#46;open-artifacts<b>.app</b></p>");
+    expect(combo.map((f) => f.rule)).toContain("hosted-subdomain");
+  });
+
   it("detects secret/token patterns and redacts raw secret values", () => {
     const cases: Array<[string, string, string]> = [
       ["secret-oa-pat", "oa_pat_secret12345", "oa_pat_[REDACTED]"],
       ["secret-oa-machine", "oa_machine_tok987", "oa_machine_[REDACTED]"],
       ["secret-ghp", "ghp_abcdef123456", "ghp_[REDACTED]"],
       ["secret-gho", "gho_abcdef123456", "gho_[REDACTED]"],
+      ["secret-ghs", "ghs_installToken999", "ghs_[REDACTED]"],
+      ["secret-ghu", "ghu_userToken888", "ghu_[REDACTED]"],
       ["secret-github-pat", "github_pat_xyz789", "github_pat_[REDACTED]"],
       ["secret-sk-live", "sk_live_51abc", "sk_live_[REDACTED]"],
+      ["secret-sk-ant", "sk-ant-api03-secretvalue", "sk-ant-[REDACTED]"],
+      ["secret-sk-proj", "sk-proj-secretvalue123", "sk-proj-[REDACTED]"],
       ["secret-qf", "qf_prod_key_999", "qf_[REDACTED]"],
     ];
 
@@ -98,10 +129,35 @@ describe("scanForLeaks", () => {
       expect(findings[0]?.sample).not.toContain(token);
     }
   });
+
+  it("runs in linear time on 50k adversarial characters (< 50ms)", () => {
+    const adversarial = `<p>${"a-".repeat(25_000)}</p>`;
+    const start = performance.now();
+    const findings = scanForLeaks(adversarial);
+    const elapsedMs = performance.now() - start;
+    expect(findings).toEqual([]);
+    expect(elapsedMs).toBeLessThan(50);
+  });
+
+  it("supports external blocklist literals and regexes while ignoring comments", () => {
+    const blocklistRules = parseBlocklist(`
+      # Operator-private customer names (never committed to git)
+      acme-corp-private
+
+      /\\bglobex-[0-9]+\\b/
+    `);
+    expect(
+      scanForLeaks("<p>Deployed for ACME-CORP-PRIVATE</p>", { blocklistRules }),
+    ).toHaveLength(1);
+    expect(
+      scanForLeaks("<p>Cluster globex-42</p>", { blocklistRules }),
+    ).toHaveLength(1);
+    expect(scanForLeaks(CLEAN_HTML, { blocklistRules })).toEqual([]);
+  });
 });
 
 describe("validateUtcTimestamp", () => {
-  it("accepts real YYYY-MM-DD HH:MM UTC timestamps", () => {
+  it("accepts real YYYY-MM-DD HH:MM UTC timestamps in 2024..2099", () => {
     const res = validateUtcTimestamp("<p>Updated 2026-12-06 08:05 UTC</p>");
     expect(res.ok).toBe(true);
     expect(res.timestamps).toEqual(["2026-12-06 08:05 UTC"]);
@@ -113,7 +169,15 @@ describe("validateUtcTimestamp", () => {
     expect(res.reason).toContain("Missing");
   });
 
-  it("rejects impossible calendar dates or clock times", () => {
+  it("rejects out-of-range years, malformed ISO T separator, and impossible dates/times", () => {
+    expect(validateUtcTimestamp("<p>2023-12-31 08:00 UTC</p>").ok).toBe(false);
+    expect(validateUtcTimestamp("<p>2100-01-01 08:00 UTC</p>").ok).toBe(false);
+    expect(validateUtcTimestamp("<p>2026-12-06T08:00 UTC</p>").ok).toBe(false);
+    expect(
+      validateUtcTimestamp(
+        "<p>2026-12-06 08:00 UTC and 2026-12-06T08:00 UTC</p>",
+      ).ok,
+    ).toBe(false);
     expect(validateUtcTimestamp("<p>2026-02-30 08:00 UTC</p>").ok).toBe(false);
     expect(validateUtcTimestamp("<p>2026-13-01 08:00 UTC</p>").ok).toBe(false);
     expect(validateUtcTimestamp("<p>2026-12-06 24:00 UTC</p>").ok).toBe(false);
@@ -240,27 +304,65 @@ describe("check-publish.mjs CLI", () => {
     expect(run.stderr).not.toContain(secret);
     expect(existsSync(hashFile)).toBe(false);
   });
+
+  it("enforces --blocklist and OA_STATUS_JOB_BLOCKLIST_FILE", () => {
+    const dir = makeTempDir();
+    const blocklist = join(dir, "blocklist.txt");
+    const next = join(dir, "next.html");
+    writeFileSync(blocklist, "# Private names\nacme-corp-private\n", "utf8");
+    writeFileSync(
+      next,
+      `${CLEAN_HTML}<p>Internal note for acme-corp-private</p>`,
+      "utf8",
+    );
+
+    const viaFlag = spawnSync(
+      process.execPath,
+      [CHECK_SCRIPT, "--file", next, "--blocklist", blocklist],
+      { encoding: "utf8" },
+    );
+    expect(viaFlag.status).toBe(1);
+    expect(viaFlag.stderr).toContain("acme-corp-private");
+
+    const viaEnv = spawnSync(process.execPath, [CHECK_SCRIPT, "--file", next], {
+      encoding: "utf8",
+      env: { ...process.env, OA_STATUS_JOB_BLOCKLIST_FILE: blocklist },
+    });
+    expect(viaEnv.status).toBe(1);
+    expect(viaEnv.stderr).toContain("acme-corp-private");
+  });
+
+  it("fails closed when invoked through a symlink on a leak", () => {
+    const dir = makeTempDir();
+    const linkPath = join(dir, "check-publish-link.mjs");
+    const next = join(dir, "next.html");
+    symlinkSync(CHECK_SCRIPT, linkPath);
+    writeFileSync(
+      next,
+      `${CLEAN_HTML}<p>https://tenant.open-artifacts.app/a/123</p>`,
+      "utf8",
+    );
+
+    const run = spawnSync(process.execPath, [linkPath, "--file", next], {
+      encoding: "utf8",
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("ABORT:");
+    expect(run.stderr).toContain("hosted-subdomain");
+  });
 });
 
 describe("settings.template.json", () => {
-  it("scopes gh to open-artifacts-ai/open-artifacts and denies cloud repo and share/delete tools", () => {
+  it("grants zero tools to the LLM and denies shell, file, and MCP tools", () => {
     const raw = readFileSync(SETTINGS_TEMPLATE, "utf8");
     const parsed = JSON.parse(raw) as {
       permissions: { allow: string[]; deny: string[] };
     };
-    const ghAllows = parsed.permissions.allow.filter((r) =>
-      r.startsWith("Bash(gh "),
-    );
-    expect(ghAllows.length).toBeGreaterThan(0);
-    for (const rule of ghAllows) {
-      expect(rule).toContain("-R open-artifacts-ai/open-artifacts");
-    }
-    expect(parsed.permissions.deny).toContain("Bash(*open-artifacts-cloud*)");
-    expect(parsed.permissions.deny).toContain(
-      "mcp__open-artifacts__set_visibility",
-    );
-    expect(parsed.permissions.deny).toContain(
-      "mcp__open-artifacts__delete_artifact",
-    );
+    expect(parsed.permissions.allow).toEqual([]);
+    expect(parsed.permissions.deny).toContain("Bash");
+    expect(parsed.permissions.deny).toContain("Write");
+    expect(parsed.permissions.deny).toContain("Edit");
+    expect(parsed.permissions.deny).toContain("Read");
+    expect(parsed.permissions.deny).toContain("mcp__*");
   });
 });
