@@ -4,6 +4,7 @@ import { normalizeEmail } from "@oa/auth-core";
 import type { InviteReach, LoginSettings, Role } from "@oa/shared";
 import { loginEditableProp, loginGate } from "../auth/broker-transport.js";
 import { authConfig } from "../auth/config.js";
+import { providerGenerations } from "../auth/provider-sessions.js";
 import type { EffectivePlan } from "../billing/plan.js";
 import { memberCount } from "../billing/seats.js";
 import { stmt } from "../db/stmt.js";
@@ -94,7 +95,7 @@ export async function loginSettings(
   // Solo: no login domains, no joining; the owner can't change that.
   const solo = soloPlan(plan);
   const domains = solo ? [] : [...cfg.domains];
-  const [seen, joined, seatLimit, members] = await Promise.all([
+  const [seen, joined, seatLimit, members, gens] = await Promise.all([
     stmt(env.DB, "select 1 as x from settings where key = ?1")
       .bind(seenKey(userId))
       .first(),
@@ -109,6 +110,7 @@ export async function loginSettings(
           .first<{ n: number }>(),
     readSeatLimit(env),
     memberCount(env),
+    providerGenerations(env),
   ]);
   return {
     domains,
@@ -126,6 +128,20 @@ export async function loginSettings(
     firstInviteSeen: seen !== null,
     seatLimit,
     members,
+    providers: {
+      microsoft: {
+        configured: cfg.microsoft !== null,
+        enabled: Boolean(gens.microsoft),
+      },
+      github: {
+        configured: cfg.github !== null,
+        enabled: Boolean(gens.github),
+      },
+      apple: {
+        configured: cfg.apple !== null,
+        enabled: Boolean(gens.apple),
+      },
+    },
   };
 }
 

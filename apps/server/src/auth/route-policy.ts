@@ -19,6 +19,7 @@ import { orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
   type Policy,
+  READONLY_TOKEN_ROUTES,
   ROUTE_POLICY,
   TEAM_ROUTES,
 } from "./route-policy-table.js";
@@ -27,6 +28,7 @@ export {
   CONTENT_POLICY,
   OAUTH_PROVIDER_ROUTES,
   type Policy,
+  READONLY_TOKEN_ROUTES,
   ROUTE_POLICY,
   TOOL_POLICY,
 } from "./route-policy-table.js";
@@ -230,11 +232,25 @@ export const enforcePolicy = (
     const t = targetRoute(c);
     // No answering route: the app's notFound handler answers 404.
     if (!t) return next();
-    const p = table[`${t.method} ${t.path}`];
+    const route = `${t.method} ${t.path}`;
+    const p = table[route];
     if (!p) throw notFound();
     // Registered first, so it reads the session itself when a rule needs a
     // caller (session() later is then a no-op).
     if (!("public" in p || "signed" in p)) await resolveSession(c);
+    // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.
+    // Enforced unconditionally (even when auth.readonly_tokens is off) so an
+    // existing read-only token never escalates to full access.
+    if (
+      !("public" in p || "signed" in p) &&
+      c.var.tokenScope === "read" &&
+      !READONLY_TOKEN_ROUTES.has(route)
+    ) {
+      throw new ApiError(
+        "insufficient_scope",
+        "This API key is read-only and does not allow this operation",
+      );
+    }
     // Hosted billing: this invocation's plan before any features check (a
     // no-op once the user load above seeded it). The SPA and its assets
     // never read it.
