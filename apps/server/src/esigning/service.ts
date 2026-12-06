@@ -12,7 +12,11 @@ import {
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { listVersions, readVersionFile } from "../services/artifacts.js";
-import { signCanonicalPayload } from "./keys.js";
+import {
+  canonicalJson,
+  loadSigningKeyset,
+  signCanonicalPayloadWithKeyset,
+} from "./keys.js";
 
 export const DEFAULT_CONSENT_TEXT_VERSION = "2026-12-06-v1";
 export const CERTIFICATE_SCHEMA_VERSION = "oa-esign-cert-v1";
@@ -118,17 +122,28 @@ async function sha256StringOrNull(
   return sha256Hex(enc.encode(trimmed));
 }
 
+export interface ManifestFileEntry {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
 /**
- * Compute the exact SHA-256 hex digest of an artifact version's R2 bytes.
- * Single-file versions hash the raw R2 bytes directly (matches `sha256sum`).
- * Multi-file versions hash a deterministic framing of all files sorted by path.
+ * Compute the exact SHA-256 hex digest and per-file manifest of an artifact version's R2 bytes.
+ * Each file is hashed individually (avoiding concatenating multi-file bundles into one buffer).
+ * - Single-file versions: contentHash is the exact SHA-256 of the raw R2 bytes (matches `sha256sum`).
+ * - Multi-file versions: contentHash is SHA-256(canonicalJson({ format: "oa-manifest-v1", files })).
  */
 async function computeVersionContentHash(
   env: Env,
   caller: Caller,
   artifactId: string,
   requestedVersion?: number,
-): Promise<{ version: number; contentHash: string }> {
+): Promise<{
+  version: number;
+  contentHash: string;
+  files: ManifestFileEntry[];
+}> {
   const versions = await listVersions(
     env,
     caller,
@@ -143,31 +158,15 @@ async function computeVersionContentHash(
     throw new ApiError("not_found", "Artifact version not found");
   }
 
-  const files = [...target.files].sort((a, b) =>
+  const sortedFiles = [...target.files].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
-  if (files.length === 0) {
+  if (sortedFiles.length === 0) {
     throw new ApiError("bad_request", "Artifact version has no files to sign");
   }
 
-  if (files.length === 1) {
-    const only = files[0];
-    if (!only) throw new ApiError("not_found", "Artifact version file missing");
-    const { body } = await readVersionFile(
-      env,
-      caller,
-      artifactId,
-      target.version,
-      only.path,
-    );
-    const bytes = new Uint8Array(await body.arrayBuffer());
-    return { version: target.version, contentHash: await sha256Hex(bytes) };
-  }
-
-  // Multi-file bundle: deterministic framing over sorted file paths and raw bytes.
-  const chunks: Uint8Array[] = [];
-  let totalLen = 0;
-  for (const file of files) {
+  const manifestFiles: ManifestFileEntry[] = [];
+  for (const file of sortedFiles) {
     const { body } = await readVersionFile(
       env,
       caller,
@@ -176,17 +175,65 @@ async function computeVersionContentHash(
       file.path,
     );
     const bytes = new Uint8Array(await body.arrayBuffer());
-    const header = enc.encode(`${file.path}\0${bytes.byteLength}\0`);
-    chunks.push(header, bytes);
-    totalLen += header.byteLength + bytes.byteLength;
+    manifestFiles.push({
+      path: file.path,
+      sha256: await sha256Hex(bytes),
+      bytes: bytes.byteLength,
+    });
   }
-  const combined = new Uint8Array(totalLen);
-  let offset = 0;
-  for (const c of chunks) {
-    combined.set(c, offset);
-    offset += c.byteLength;
+
+  if (manifestFiles.length === 1) {
+    const only = manifestFiles[0];
+    if (!only) throw new ApiError("not_found", "Artifact version file missing");
+    return {
+      version: target.version,
+      contentHash: only.sha256,
+      files: manifestFiles,
+    };
   }
-  return { version: target.version, contentHash: await sha256Hex(combined) };
+
+  const manifestJson = canonicalJson({
+    format: "oa-manifest-v1",
+    files: manifestFiles,
+  });
+  return {
+    version: target.version,
+    contentHash: await sha256Hex(enc.encode(manifestJson)),
+    files: manifestFiles,
+  };
+}
+
+function extractManifestFilesFromEvents(
+  events: (typeof signatureEvents.$inferSelect)[],
+): ManifestFileEntry[] | null {
+  const created = events.find((e) => e.eventType === "request.created");
+  if (!created?.metadataJson) return null;
+  try {
+    const parsed = JSON.parse(created.metadataJson) as {
+      files?: unknown;
+    };
+    if (!Array.isArray(parsed.files)) return null;
+    const files: ManifestFileEntry[] = [];
+    for (const item of parsed.files) {
+      if (
+        !item ||
+        typeof item !== "object" ||
+        typeof (item as ManifestFileEntry).path !== "string" ||
+        typeof (item as ManifestFileEntry).sha256 !== "string" ||
+        typeof (item as ManifestFileEntry).bytes !== "number"
+      ) {
+        return null;
+      }
+      files.push({
+        path: (item as ManifestFileEntry).path,
+        sha256: (item as ManifestFileEntry).sha256,
+        bytes: (item as ManifestFileEntry).bytes,
+      });
+    }
+    return files.length > 0 ? files : null;
+  } catch {
+    return null;
+  }
 }
 
 function toPartyDto(
@@ -293,7 +340,7 @@ export async function createSignatureRequest(
     };
   });
 
-  const { version, contentHash } = await computeVersionContentHash(
+  const { version, contentHash, files } = await computeVersionContentHash(
     env,
     who,
     artifactId,
@@ -350,47 +397,87 @@ export async function createSignatureRequest(
   if (supersedesId) {
     stmts.push(
       env.DB.prepare(
-        "UPDATE signature_requests SET status = 'superseded', updated_at = ?1 WHERE id = ?2 AND status IN ('pending', 'declined', 'withdrawn')",
-      ).bind(now, supersedesId),
+        `UPDATE signature_requests
+         SET status = 'superseded', updated_at = ?1
+         WHERE id = ?2
+           AND artifact_id = ?3
+           AND status IN ('pending', 'declined', 'withdrawn')`,
+      ).bind(now, supersedesId, artifactId),
       env.DB.prepare(
-        "INSERT INTO signature_events (id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at) VALUES (?1, ?2, NULL, 'request.superseded', ?3, 'user', ?4, ?5)",
+        `INSERT INTO signature_requests (
+          id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
+          title, message, consent_text_version, certificate_json, certificate_sig,
+          certificate_kid, created_at, completed_at, updated_at
+        )
+        SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10, NULL, ?10
+        WHERE EXISTS (
+          SELECT 1 FROM signature_requests
+          WHERE id = ?6 AND artifact_id = ?2 AND status = 'superseded'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM signature_requests WHERE supersedes_id = ?6
+        )`,
+      ).bind(
+        requestId,
+        artifactId,
+        user.id,
+        version,
+        contentHash,
+        supersedesId,
+        title,
+        message,
+        consentTextVersion,
+        now,
+      ),
+      env.DB.prepare(
+        `INSERT INTO signature_events (
+          id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
+        )
+        SELECT ?1, ?2, NULL, 'request.superseded', ?3, 'user', ?4, ?5
+        WHERE EXISTS (
+          SELECT 1 FROM signature_requests WHERE id = ?6
+        )`,
       ).bind(
         newId(),
         supersedesId,
         user.id,
         JSON.stringify({ supersededBy: requestId, newVersion: version }),
         now,
+        requestId,
+      ),
+    );
+  } else {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO signature_requests (
+          id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
+          title, message, consent_text_version, certificate_json, certificate_sig,
+          certificate_kid, created_at, completed_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, ?7, ?8, NULL, NULL, NULL, ?9, NULL, ?9)`,
+      ).bind(
+        requestId,
+        artifactId,
+        user.id,
+        version,
+        contentHash,
+        title,
+        message,
+        consentTextVersion,
+        now,
       ),
     );
   }
-
-  stmts.push(
-    env.DB.prepare(
-      `INSERT INTO signature_requests (
-        id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
-        title, message, consent_text_version, certificate_json, certificate_sig,
-        certificate_kid, created_at, completed_at, updated_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10, NULL, ?10)`,
-    ).bind(
-      requestId,
-      artifactId,
-      user.id,
-      version,
-      contentHash,
-      supersedesId,
-      title,
-      message,
-      consentTextVersion,
-      now,
-    ),
-  );
 
   for (const p of normalizedParties) {
     stmts.push(
       env.DB.prepare(
         `INSERT INTO signature_parties (
           id, request_id, name, email, role, org, status, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)`,
+        )
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7
+        WHERE EXISTS (
+          SELECT 1 FROM signature_requests WHERE id = ?2
+        )`,
       ).bind(p.id, requestId, p.name, p.email, p.role, p.org, now),
     );
   }
@@ -399,7 +486,11 @@ export async function createSignatureRequest(
     env.DB.prepare(
       `INSERT INTO signature_events (
         id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-      ) VALUES (?1, ?2, NULL, 'request.created', ?3, 'user', ?4, ?5)`,
+      )
+      SELECT ?1, ?2, NULL, 'request.created', ?3, 'user', ?4, ?5
+      WHERE EXISTS (
+        SELECT 1 FROM signature_requests WHERE id = ?2
+      )`,
     ).bind(
       newId(),
       requestId,
@@ -409,12 +500,40 @@ export async function createSignatureRequest(
         contentHash,
         supersedesId,
         partyCount: normalizedParties.length,
+        files,
       }),
       now,
     ),
   );
 
-  await env.DB.batch(stmts);
+  let batchResults: D1Result[];
+  try {
+    batchResults = await env.DB.batch(stmts);
+  } catch (err) {
+    if (
+      supersedesId &&
+      err instanceof Error &&
+      /UNIQUE constraint failed/i.test(err.message)
+    ) {
+      throw new ApiError(
+        "conflict",
+        "Prior signature request has already been superseded",
+      );
+    }
+    throw err;
+  }
+
+  if (supersedesId) {
+    const updateRes = batchResults[0];
+    const insertRes = batchResults[1];
+    if (!updateRes?.meta.changes || !insertRes?.meta.changes) {
+      throw new ApiError(
+        "conflict",
+        "Prior signature request can no longer be superseded",
+      );
+    }
+  }
+
   const loaded = await loadRequestWithParties(env, artifactId, requestId);
   return toRequestDto(loaded.request, loaded.parties);
 }
@@ -519,7 +638,17 @@ export async function signSignatureRequest(
       "Your email address is not an invited signer on this signature request",
     );
   }
-  if (party.status !== "pending") {
+
+  // Validate & load signing keyset BEFORE mutating DB so a missing/bad SIGNING_KEYS_JSON
+  // can never leave a request wedged with all parties signed and no certificate.
+  const keyset = await loadSigningKeyset(env);
+
+  // Support idempotent sealing recovery if all parties are already signed while status = 'pending'.
+  const allAlreadySigned =
+    parties.length > 0 && parties.every((p) => p.status === "signed");
+  const recoverUnsealed = party.status === "signed" && allAlreadySigned;
+
+  if (!recoverUnsealed && party.status !== "pending") {
     throw new ApiError(
       "conflict",
       `Your signer slot is already "${party.status}"`,
@@ -527,56 +656,76 @@ export async function signSignatureRequest(
   }
 
   const now = Date.now();
-  const [consentIpHash, userAgentHash] = await Promise.all([
-    sha256StringOrNull(clientMeta.ip),
-    sha256StringOrNull(clientMeta.userAgent),
-  ]);
+  if (!recoverUnsealed) {
+    const [consentIpHash, userAgentHash] = await Promise.all([
+      sha256StringOrNull(clientMeta.ip),
+      sha256StringOrNull(clientMeta.userAgent),
+    ]);
 
-  const updateRes = await env.DB.prepare(
-    `UPDATE signature_parties
-     SET status = 'signed',
-         signed_at = ?1,
-         signed_user_id = ?2,
-         auth_method = ?3,
-         typed_legal_name = ?4,
-         consent_accepted_at = ?1,
-         consent_ip_hash = ?5,
-         user_agent_hash = ?6
-     WHERE id = ?7 AND status = 'pending'`,
-  )
-    .bind(
-      now,
-      user.id,
-      authMethod,
-      input.typedLegalName,
-      consentIpHash,
-      userAgentHash,
-      party.id,
-    )
-    .run();
-
-  if (!updateRes.meta.changes) {
-    throw new ApiError("conflict", "Signer slot was already updated");
-  }
-
-  await env.DB.prepare(
-    `INSERT INTO signature_events (
-      id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-    ) VALUES (?1, ?2, ?3, 'party.signed', ?4, 'user', ?5, ?6)`,
-  )
-    .bind(
-      newId(),
-      requestId,
-      party.id,
-      user.id,
-      JSON.stringify({
+    const [updateRes] = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE signature_parties
+         SET status = 'signed',
+             signed_at = ?1,
+             signed_user_id = ?2,
+             auth_method = ?3,
+             typed_legal_name = ?4,
+             consent_accepted_at = ?1,
+             consent_ip_hash = ?5,
+             user_agent_hash = ?6
+         WHERE id = ?7
+           AND request_id = ?8
+           AND status = 'pending'
+           AND EXISTS (
+             SELECT 1 FROM signature_requests
+             WHERE id = ?8 AND status = 'pending'
+           )`,
+      ).bind(
+        now,
+        user.id,
         authMethod,
-        typedLegalName: input.typedLegalName,
-        consentTextVersion: request.consentTextVersion,
-      }),
-      now,
-    )
-    .run();
+        input.typedLegalName,
+        consentIpHash,
+        userAgentHash,
+        party.id,
+        requestId,
+      ),
+      env.DB.prepare(
+        `INSERT INTO signature_events (
+          id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
+        )
+        SELECT ?1, ?2, ?3, 'party.signed', ?4, 'user', ?5, ?6
+        FROM signature_parties
+        WHERE id = ?3
+          AND request_id = ?2
+          AND status = 'signed'
+          AND signed_user_id = ?4
+          AND signed_at = ?6
+          AND NOT EXISTS (
+            SELECT 1 FROM signature_events
+            WHERE request_id = ?2 AND party_id = ?3 AND event_type = 'party.signed'
+          )`,
+      ).bind(
+        newId(),
+        requestId,
+        party.id,
+        user.id,
+        JSON.stringify({
+          authMethod,
+          typedLegalName: input.typedLegalName,
+          consentTextVersion: request.consentTextVersion,
+        }),
+        now,
+      ),
+    ]);
+
+    if (!updateRes?.meta.changes) {
+      throw new ApiError(
+        "conflict",
+        "Signature request or signer slot is no longer pending",
+      );
+    }
+  }
 
   // Re-load parties to check if all parties have now signed.
   const refreshed = await loadRequestWithParties(env, artifactId, requestId);
@@ -593,6 +742,17 @@ export async function signSignatureRequest(
       .where(eq(signatureEvents.requestId, requestId))
       .orderBy(asc(signatureEvents.createdAt), asc(signatureEvents.id));
 
+    let manifestFiles = extractManifestFilesFromEvents(events);
+    if (!manifestFiles) {
+      const computed = await computeVersionContentHash(
+        env,
+        who,
+        artifactId,
+        refreshed.request.version,
+      );
+      manifestFiles = computed.files;
+    }
+
     const completedAt = Date.now();
     const certificatePayload = {
       schemaVersion: CERTIFICATE_SCHEMA_VERSION,
@@ -601,6 +761,8 @@ export async function signSignatureRequest(
       version: refreshed.request.version,
       contentHash: refreshed.request.contentHash,
       hashAlgorithm: "SHA-256",
+      hashFormat: manifestFiles.length > 1 ? "oa-manifest-v1" : "raw-file-v1",
+      files: manifestFiles,
       title: refreshed.request.title,
       consentTextVersion: refreshed.request.consentTextVersion,
       supersedesId: refreshed.request.supersedesId,
@@ -629,45 +791,57 @@ export async function signSignatureRequest(
       })),
     };
 
-    const sealed = await signCanonicalPayload(env, certificatePayload);
+    const sealed = await signCanonicalPayloadWithKeyset(
+      keyset,
+      certificatePayload,
+    );
 
-    const sealRes = await env.DB.prepare(
-      `UPDATE signature_requests
-       SET status = 'completed',
-           completed_at = ?1,
-           updated_at = ?1,
-           certificate_json = ?2,
-           certificate_sig = ?3,
-           certificate_kid = ?4
-       WHERE id = ?5 AND status = 'pending'`,
-    )
-      .bind(
+    const [sealRes] = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE signature_requests
+         SET status = 'completed',
+             completed_at = ?1,
+             updated_at = ?1,
+             certificate_json = ?2,
+             certificate_sig = ?3,
+             certificate_kid = ?4
+         WHERE id = ?5 AND status = 'pending'`,
+      ).bind(
         completedAt,
         sealed.canonicalPayload,
         sealed.signature,
         sealed.kid,
         requestId,
-      )
-      .run();
-
-    if (sealRes.meta.changes) {
-      completed = true;
-      await env.DB.prepare(
+      ),
+      env.DB.prepare(
         `INSERT INTO signature_events (
           id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-        ) VALUES (?1, ?2, NULL, 'request.completed', NULL, 'system', ?3, ?4)`,
-      )
-        .bind(
-          newId(),
-          requestId,
-          JSON.stringify({ kid: sealed.kid, alg: "EdDSA" }),
-          completedAt,
         )
-        .run();
+        SELECT ?1, ?2, NULL, 'request.completed', NULL, 'system', ?3, ?4
+        FROM signature_requests
+        WHERE id = ?2
+          AND status = 'completed'
+          AND completed_at = ?4
+          AND certificate_sig = ?5
+          AND NOT EXISTS (
+            SELECT 1 FROM signature_events
+            WHERE request_id = ?2 AND event_type = 'request.completed'
+          )`,
+      ).bind(
+        newId(),
+        requestId,
+        JSON.stringify({ kid: sealed.kid, alg: "EdDSA" }),
+        completedAt,
+        sealed.signature,
+      ),
+    ]);
+
+    if (sealRes?.meta.changes) {
+      completed = true;
     }
   } else {
     await env.DB.prepare(
-      "UPDATE signature_requests SET updated_at = ?1 WHERE id = ?2",
+      "UPDATE signature_requests SET updated_at = ?1 WHERE id = ?2 AND status = 'pending'",
     )
       .bind(now, requestId)
       .run();
@@ -719,24 +893,54 @@ export async function declineSignatureRequest(
   }
 
   const now = Date.now();
-  await env.DB.batch([
+  const [partyRes, reqRes] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE signature_parties
        SET status = 'declined',
            signed_at = ?1,
            signed_user_id = ?2,
            auth_method = ?3
-       WHERE id = ?4 AND status = 'pending'`,
-    ).bind(now, user.id, authMethod, party.id),
+       WHERE id = ?4
+         AND request_id = ?5
+         AND status = 'pending'
+         AND EXISTS (
+           SELECT 1 FROM signature_requests
+           WHERE id = ?5 AND status = 'pending'
+         )`,
+    ).bind(now, user.id, authMethod, party.id, requestId),
     env.DB.prepare(
       `UPDATE signature_requests
        SET status = 'declined', updated_at = ?1
-       WHERE id = ?2 AND status = 'pending'`,
-    ).bind(now, requestId),
+       WHERE id = ?2
+         AND status = 'pending'
+         AND EXISTS (
+           SELECT 1 FROM signature_parties
+           WHERE id = ?3
+             AND request_id = ?2
+             AND status = 'declined'
+             AND signed_at = ?1
+         )`,
+    ).bind(now, requestId, party.id),
     env.DB.prepare(
       `INSERT INTO signature_events (
         id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-      ) VALUES (?1, ?2, ?3, 'party.declined', ?4, 'user', ?5, ?6)`,
+      )
+      SELECT ?1, ?2, ?3, 'party.declined', ?4, 'user', ?5, ?6
+      FROM signature_requests
+      WHERE id = ?2
+        AND status = 'declined'
+        AND updated_at = ?6
+        AND EXISTS (
+          SELECT 1 FROM signature_parties
+          WHERE id = ?3
+            AND request_id = ?2
+            AND status = 'declined'
+            AND signed_at = ?6
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM signature_events
+          WHERE request_id = ?2 AND party_id = ?3 AND event_type = 'party.declined'
+        )`,
     ).bind(
       newId(),
       requestId,
@@ -746,6 +950,13 @@ export async function declineSignatureRequest(
       now,
     ),
   ]);
+
+  if (!partyRes?.meta.changes || !reqRes?.meta.changes) {
+    throw new ApiError(
+      "conflict",
+      "Signature request or signer slot is no longer pending",
+    );
+  }
 
   const final = await loadRequestWithParties(env, artifactId, requestId);
   return { request: toRequestDto(final.request, final.parties) };
@@ -770,7 +981,7 @@ export async function withdrawSignatureRequest(
   }
 
   const now = Date.now();
-  await env.DB.batch([
+  const [reqRes] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE signature_requests
        SET status = 'withdrawn', updated_at = ?1
@@ -779,9 +990,22 @@ export async function withdrawSignatureRequest(
     env.DB.prepare(
       `INSERT INTO signature_events (
         id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-      ) VALUES (?1, ?2, NULL, 'request.withdrawn', ?3, 'user', NULL, ?4)`,
+      )
+      SELECT ?1, ?2, NULL, 'request.withdrawn', ?3, 'user', NULL, ?4
+      FROM signature_requests
+      WHERE id = ?2
+        AND status = 'withdrawn'
+        AND updated_at = ?4
+        AND NOT EXISTS (
+          SELECT 1 FROM signature_events
+          WHERE request_id = ?2 AND event_type = 'request.withdrawn'
+        )`,
     ).bind(newId(), requestId, user.id, now),
   ]);
+
+  if (!reqRes?.meta.changes) {
+    throw new ApiError("conflict", "Signature request is no longer pending");
+  }
 
   const final = await loadRequestWithParties(env, artifactId, requestId);
   return { request: toRequestDto(final.request, final.parties) };

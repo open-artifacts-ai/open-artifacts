@@ -21,19 +21,20 @@ export interface PublicSigningJwk {
 }
 
 interface RawKeyEntry {
-  kid: string;
-  kty?: string;
-  crv?: string;
-  x?: string;
-  d?: string;
-  pkcs8?: string;
-  raw?: string;
-  seed?: string;
+  kid?: unknown;
+  kty?: unknown;
+  crv?: unknown;
+  alg?: unknown;
+  x?: unknown;
+  d?: unknown;
+  pkcs8?: unknown;
+  raw?: unknown;
+  seed?: unknown;
 }
 
 interface RawKeysetConfig {
-  activeKid?: string;
-  keys: RawKeyEntry[];
+  activeKid?: unknown;
+  keys?: unknown;
 }
 
 export interface LoadedSigningKeyset {
@@ -46,6 +47,76 @@ type SigningKeyEnv = Pick<
   Env,
   "SIGNING_KEYS_JSON" | "ENVIRONMENT" | "SESSION_SECRET"
 >;
+
+async function wrapCrypto<T>(
+  fn: () => Promise<T>,
+  message: string,
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("esigning_unavailable", message);
+  }
+}
+
+function optionalStringField(
+  entry: RawKeyEntry,
+  field: "x" | "d" | "pkcs8" | "raw" | "seed",
+  kid: string,
+): string {
+  const val = entry[field];
+  if (val === undefined) return "";
+  if (typeof val !== "string") {
+    throw new ApiError(
+      "esigning_unavailable",
+      `Signing key ${kid} field ${field} must be a string`,
+    );
+  }
+  return val.trim();
+}
+
+async function validatePublicX(x: string, kid: string): Promise<void> {
+  const decoded = b64urlDecode(x);
+  if (decoded?.byteLength !== 32) {
+    throw new ApiError(
+      "esigning_unavailable",
+      `Signing key ${kid} has invalid Ed25519 public coordinate x`,
+    );
+  }
+  await wrapCrypto(
+    () =>
+      crypto.subtle.importKey(
+        "jwk",
+        {
+          kty: "OKP",
+          crv: "Ed25519",
+          x,
+        },
+        { name: "Ed25519" },
+        true,
+        ["verify"],
+      ),
+    `Signing key ${kid} public coordinate x failed Ed25519 validation`,
+  );
+}
+
+async function derivePublicXFromPrivateKey(
+  privateKey: CryptoKey,
+  kid: string,
+): Promise<string> {
+  const exported = await wrapCrypto(
+    () => crypto.subtle.exportKey("jwk", privateKey) as Promise<JsonWebKey>,
+    `Signing key ${kid} failed to export public coordinate x`,
+  );
+  if (typeof exported.x !== "string" || !exported.x) {
+    throw new ApiError(
+      "esigning_unavailable",
+      `Signing key ${kid} failed to derive public coordinate x`,
+    );
+  }
+  return exported.x;
+}
 
 function decodeFlexibleBase64(input: string): Uint8Array<ArrayBuffer> {
   const cleaned = input
@@ -86,73 +157,94 @@ function wrapRawSeedAsPkcs8(seed: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 async function importPrivateAndPublic(
-  entry: RawKeyEntry,
+  rawEntry: unknown,
 ): Promise<{ privateKey?: CryptoKey; publicJwk: PublicSigningJwk }> {
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+    throw new ApiError(
+      "esigning_unavailable",
+      "Signing key entry must be an object",
+    );
+  }
+  const entry = rawEntry as RawKeyEntry;
+
   const kid = typeof entry.kid === "string" ? entry.kid.trim() : "";
   if (!kid) {
     throw new ApiError("esigning_unavailable", "Signing key entry missing kid");
   }
 
-  let privateKey: CryptoKey | undefined;
-  let publicX = typeof entry.x === "string" ? entry.x.trim() : "";
+  if (entry.kty !== undefined && entry.kty !== "OKP") {
+    throw new ApiError(
+      "esigning_unavailable",
+      `Signing key ${kid} has unsupported kty (expected OKP)`,
+    );
+  }
+  if (entry.crv !== undefined && entry.crv !== "Ed25519") {
+    throw new ApiError(
+      "esigning_unavailable",
+      `Signing key ${kid} has unsupported crv (expected Ed25519)`,
+    );
+  }
+  if (entry.alg !== undefined && entry.alg !== "EdDSA") {
+    throw new ApiError(
+      "esigning_unavailable",
+      `Signing key ${kid} has unsupported alg (expected EdDSA)`,
+    );
+  }
 
-  if (typeof entry.d === "string" && entry.d.trim()) {
-    if (!publicX) {
+  const providedX = optionalStringField(entry, "x", kid);
+  const dVal = optionalStringField(entry, "d", kid);
+  const pkcs8Val = optionalStringField(entry, "pkcs8", kid);
+  const rawVal = optionalStringField(entry, "raw", kid);
+  const seedVal = optionalStringField(entry, "seed", kid);
+
+  let privateKey: CryptoKey | undefined;
+  let derivedX: string | undefined;
+
+  if (dVal) {
+    const seedBytes = decodeFlexibleBase64(dVal);
+    const der = wrapRawSeedAsPkcs8(seedBytes);
+    privateKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", der, { name: "Ed25519" }, true, [
+          "sign",
+        ]),
+      `Signing key ${kid} failed to import JWK private key`,
+    );
+    derivedX = await derivePublicXFromPrivateKey(privateKey, kid);
+  } else if (pkcs8Val) {
+    const der = decodeFlexibleBase64(pkcs8Val);
+    privateKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", der, { name: "Ed25519" }, true, [
+          "sign",
+        ]),
+      `Signing key ${kid} failed to import PKCS#8 private key`,
+    );
+    derivedX = await derivePublicXFromPrivateKey(privateKey, kid);
+  } else if (rawVal || seedVal) {
+    const seedBytes = decodeFlexibleBase64(rawVal || seedVal);
+    const der = wrapRawSeedAsPkcs8(seedBytes);
+    privateKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", der, { name: "Ed25519" }, true, [
+          "sign",
+        ]),
+      `Signing key ${kid} failed to import raw Ed25519 seed`,
+    );
+    derivedX = await derivePublicXFromPrivateKey(privateKey, kid);
+  }
+
+  let publicX: string;
+  if (derivedX !== undefined) {
+    if (providedX && derivedX !== providedX) {
       throw new ApiError(
         "esigning_unavailable",
-        `Signing key ${kid} JWK requires public coordinate x`,
+        `Signing key ${kid} public coordinate x does not match private key`,
       );
     }
-    privateKey = await crypto.subtle.importKey(
-      "jwk",
-      {
-        kty: "OKP",
-        crv: "Ed25519",
-        x: publicX,
-        d: entry.d.trim(),
-      },
-      { name: "Ed25519" },
-      false,
-      ["sign"],
-    );
-  } else if (typeof entry.pkcs8 === "string" && entry.pkcs8.trim()) {
-    const der = decodeFlexibleBase64(entry.pkcs8);
-    privateKey = await crypto.subtle.importKey(
-      "pkcs8",
-      der,
-      { name: "Ed25519" },
-      true,
-      ["sign"],
-    );
-    if (!publicX) {
-      const exported = (await crypto.subtle.exportKey(
-        "jwk",
-        privateKey,
-      )) as JsonWebKey;
-      publicX = typeof exported.x === "string" ? exported.x : "";
-    }
-  } else if (
-    (typeof entry.raw === "string" && entry.raw.trim()) ||
-    (typeof entry.seed === "string" && entry.seed.trim())
-  ) {
-    const seedBytes = decodeFlexibleBase64(
-      (entry.raw ?? entry.seed ?? "").trim(),
-    );
-    const der = wrapRawSeedAsPkcs8(seedBytes);
-    privateKey = await crypto.subtle.importKey(
-      "pkcs8",
-      der,
-      { name: "Ed25519" },
-      true,
-      ["sign"],
-    );
-    if (!publicX) {
-      const exported = (await crypto.subtle.exportKey(
-        "jwk",
-        privateKey,
-      )) as JsonWebKey;
-      publicX = typeof exported.x === "string" ? exported.x : "";
-    }
+    publicX = derivedX;
+  } else {
+    publicX = providedX;
   }
 
   if (!publicX) {
@@ -161,6 +253,8 @@ async function importPrivateAndPublic(
       `Signing key ${kid} missing public coordinate x`,
     );
   }
+
+  await validatePublicX(publicX, kid);
 
   // Strictly construct public-only JWK (never copy private `d` or extra fields).
   const publicJwk: PublicSigningJwk = {
@@ -249,12 +343,20 @@ export async function loadSigningKeyset(
   if (
     !parsed ||
     typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
     !Array.isArray(parsed.keys) ||
     parsed.keys.length === 0
   ) {
     throw new ApiError(
       "esigning_unavailable",
       "SIGNING_KEYS_JSON must contain a non-empty keys array",
+    );
+  }
+
+  if (parsed.activeKid !== undefined && typeof parsed.activeKid !== "string") {
+    throw new ApiError(
+      "esigning_unavailable",
+      "SIGNING_KEYS_JSON activeKid must be a string",
     );
   }
 
@@ -328,23 +430,35 @@ export function canonicalJson(value: unknown): string {
   return `{${pairs.join(",")}}`;
 }
 
-/** Sign a certificate payload object with the active Ed25519 key. */
-export async function signCanonicalPayload(
-  env: SigningKeyEnv,
+/** Sign a certificate payload object with an already-loaded Ed25519 keyset. */
+export async function signCanonicalPayloadWithKeyset(
+  keyset: LoadedSigningKeyset,
   payload: unknown,
 ): Promise<{ canonicalPayload: string; signature: string; kid: string }> {
-  const keyset = await loadSigningKeyset(env);
   const canonicalPayload = canonicalJson(payload);
-  const sigBuf = await crypto.subtle.sign(
-    { name: "Ed25519" },
-    keyset.activePrivateKey,
-    enc.encode(canonicalPayload),
+  const sigBuf = await wrapCrypto(
+    () =>
+      crypto.subtle.sign(
+        { name: "Ed25519" },
+        keyset.activePrivateKey,
+        enc.encode(canonicalPayload),
+      ),
+    "Failed to sign e-signing certificate",
   );
   return {
     canonicalPayload,
     signature: b64urlEncode(new Uint8Array(sigBuf)),
     kid: keyset.activeKid,
   };
+}
+
+/** Sign a certificate payload object with the active Ed25519 key. */
+export async function signCanonicalPayload(
+  env: SigningKeyEnv,
+  payload: unknown,
+): Promise<{ canonicalPayload: string; signature: string; kid: string }> {
+  const keyset = await loadSigningKeyset(env);
+  return signCanonicalPayloadWithKeyset(keyset, payload);
 }
 
 /** Offline verification of a canonical JSON payload + base64url Ed25519 signature against a public JWK. */

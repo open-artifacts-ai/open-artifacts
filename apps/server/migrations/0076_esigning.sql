@@ -25,7 +25,7 @@ CREATE INDEX signature_requests_artifact_version_idx ON signature_requests (arti
 --> statement-breakpoint
 CREATE INDEX signature_requests_owner_idx ON signature_requests (owner_id, created_at DESC);
 --> statement-breakpoint
-CREATE INDEX signature_requests_supersedes_idx ON signature_requests (supersedes_id) WHERE supersedes_id IS NOT NULL;
+CREATE UNIQUE INDEX signature_requests_supersedes_idx ON signature_requests (supersedes_id) WHERE supersedes_id IS NOT NULL;
 --> statement-breakpoint
 CREATE TABLE signature_parties (
   id TEXT PRIMARY KEY NOT NULL,

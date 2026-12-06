@@ -92,10 +92,7 @@ export function mountEsigning(app: AppType): void {
     const artifactId = idParam(c, "id");
     const requestId = requestIdParam(c);
     const body = await jsonBody(c, SignRequestSchema);
-    const ip =
-      c.req.header("cf-connecting-ip") ??
-      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ??
-      null;
+    const ip = c.req.header("cf-connecting-ip") ?? null;
     const userAgent = c.req.header("user-agent") ?? null;
     return c.json(
       await signSignatureRequest(

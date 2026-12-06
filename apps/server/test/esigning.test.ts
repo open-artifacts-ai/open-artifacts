@@ -5,6 +5,7 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
+  canonicalJson,
   type PublicSigningJwk,
   verifyCanonicalPayload,
 } from "../src/esigning/keys.js";
@@ -670,5 +671,463 @@ describe("legal e-signing (#4005 slice 1)", () => {
       owner.cookie,
     );
     expect(defaultOff.status).toBe(404);
+  });
+
+  it("rejects malformed SIGNING_KEYS_JSON, mismatched entry.x, invalid public x, and non-Ed25519 keys with 503 (never 500)", async () => {
+    const kp1 = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const kp2 = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const jwk1 = (await crypto.subtle.exportKey(
+      "jwk",
+      kp1.privateKey,
+    )) as JsonWebKey;
+    const jwk2 = (await crypto.subtle.exportKey(
+      "jwk",
+      kp2.privateKey,
+    )) as JsonWebKey;
+    const pkcs8Bytes = new Uint8Array(
+      await crypto.subtle.exportKey("pkcs8", kp1.privateKey),
+    );
+    const pkcs8B64 = btoa(String.fromCharCode(...pkcs8Bytes));
+
+    const badConfigs: Array<[string, string]> = [
+      ["invalid json", "{not-json"],
+      ["null element in keys", JSON.stringify({ keys: [null] })],
+      ["primitive element in keys", JSON.stringify({ keys: ["bad"] })],
+      ["array element in keys", JSON.stringify({ keys: [[]] })],
+      [
+        "wrong kty",
+        JSON.stringify({
+          keys: [
+            { kid: "k1", kty: "RSA", crv: "Ed25519", x: jwk1.x, d: jwk1.d },
+          ],
+        }),
+      ],
+      [
+        "wrong crv",
+        JSON.stringify({
+          keys: [{ kid: "k1", kty: "OKP", crv: "P-256", x: jwk1.x, d: jwk1.d }],
+        }),
+      ],
+      [
+        "wrong alg",
+        JSON.stringify({
+          keys: [
+            {
+              kid: "k1",
+              kty: "OKP",
+              crv: "Ed25519",
+              alg: "RS256",
+              x: jwk1.x,
+              d: jwk1.d,
+            },
+          ],
+        }),
+      ],
+      [
+        "mismatched x with d",
+        JSON.stringify({
+          keys: [{ kid: "k1", x: jwk2.x, d: jwk1.d }],
+        }),
+      ],
+      [
+        "mismatched x with pkcs8",
+        JSON.stringify({
+          keys: [{ kid: "k1", x: jwk2.x, pkcs8: pkcs8B64 }],
+        }),
+      ],
+      [
+        "mismatched x with seed",
+        JSON.stringify({
+          keys: [{ kid: "k1", x: jwk2.x, seed: jwk1.d }],
+        }),
+      ],
+      [
+        "corrupt pkcs8 der",
+        JSON.stringify({
+          keys: [{ kid: "k1", pkcs8: "AAAA" }],
+        }),
+      ],
+      [
+        "invalid public-only x length",
+        JSON.stringify({
+          activeKid: "k1",
+          keys: [
+            { kid: "k1", x: jwk1.x, d: jwk1.d },
+            { kid: "old", x: "AAAA" },
+          ],
+        }),
+      ],
+    ];
+
+    for (const [label, cfg] of badConfigs) {
+      const badEnv: Env = {
+        ...ON_ENV,
+        ENVIRONMENT: "production",
+        SIGNING_KEYS_JSON: cfg,
+      };
+      const res = await reqWithEnv(badEnv, "/.well-known/oa-signing.json");
+      expect(res.status, label).toBe(503);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code, label).toBe("esigning_unavailable");
+    }
+  });
+
+  it("validates signing keyset BEFORE mutating on /sign and supports idempotent sealing recovery", async () => {
+    const createRes = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Alice", email: signerA.email }],
+        },
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const reqId = ((await createRes.json()) as { request: { id: string } })
+      .request.id;
+
+    // Attempting to sign when SIGNING_KEYS_JSON is invalid fails with 503 BEFORE mutating DB.
+    const badKeysEnv: Env = {
+      ...ON_ENV,
+      SIGNING_KEYS_JSON: "{bad-json",
+    };
+    const failedSign = await reqWithEnv(
+      badKeysEnv,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqId}/sign`,
+      signerA.cookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Alice" },
+      },
+    );
+    expect(failedSign.status).toBe(503);
+    expect(
+      ((await failedSign.json()) as { error: { code: string } }).error.code,
+    ).toBe("esigning_unavailable");
+
+    // Party is still pending and zero party.signed events exist.
+    const partyRow = await env.DB.prepare(
+      "SELECT status FROM signature_parties WHERE request_id = ?1",
+    )
+      .bind(reqId)
+      .first<{ status: string }>();
+    expect(partyRow?.status).toBe("pending");
+    const signedEventsBefore = await env.DB.prepare(
+      "SELECT COUNT(*) as n FROM signature_events WHERE request_id = ?1 AND event_type = 'party.signed'",
+    )
+      .bind(reqId)
+      .first<{ n: number }>();
+    expect(signedEventsBefore?.n).toBe(0);
+
+    // Simulate a wedged state (party already signed while request still pending) and verify idempotent sealing recovery.
+    const now = Date.now();
+    await env.DB.prepare(
+      `UPDATE signature_parties
+       SET status = 'signed', signed_at = ?1, signed_user_id = ?2,
+           auth_method = 'access', typed_legal_name = 'Alice', consent_accepted_at = ?1
+       WHERE request_id = ?3`,
+    )
+      .bind(now, signerA.userId, reqId)
+      .run();
+
+    const recoverRes = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqId}/sign`,
+      signerA.cookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Alice" },
+      },
+    );
+    expect(recoverRes.status).toBe(200);
+    const recoverBody = (await recoverRes.json()) as {
+      completed: boolean;
+      request: { status: string; hasCertificate: boolean };
+    };
+    expect(recoverBody.completed).toBe(true);
+    expect(recoverBody.request.status).toBe("completed");
+    expect(recoverBody.request.hasCertificate).toBe(true);
+  });
+
+  it("handles concurrent 2-party signing atomically with both party.signed events in the sealed certificate", async () => {
+    const createRes = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [
+            { name: "Alice", email: signerA.email },
+            { name: "Bob", email: signerB.email },
+          ],
+        },
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const reqId = ((await createRes.json()) as { request: { id: string } })
+      .request.id;
+
+    const [resA, resB] = await Promise.all([
+      reqWithEnv(
+        ON_ENV,
+        `/api/v1/artifacts/${artifactId}/signatures/${reqId}/sign`,
+        signerA.cookie,
+        {
+          method: "POST",
+          body: { consentAccepted: true, typedLegalName: "Alice Concurrent" },
+        },
+      ),
+      reqWithEnv(
+        ON_ENV,
+        `/api/v1/artifacts/${artifactId}/signatures/${reqId}/sign`,
+        signerB.cookie,
+        {
+          method: "POST",
+          body: { consentAccepted: true, typedLegalName: "Bob Concurrent" },
+        },
+      ),
+    ]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+
+    const certRes = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqId}/certificate`,
+      owner.cookie,
+    );
+    expect(certRes.status).toBe(200);
+    const cert = (await certRes.json()) as {
+      canonicalPayload: string;
+      signature: string;
+      kid: string;
+      certificate: {
+        hashFormat: string;
+        files: Array<{ path: string; sha256: string; bytes: number }>;
+        events: Array<{ eventType: string; partyId: string | null }>;
+      };
+    };
+
+    // Both party.signed events MUST appear in the sealed certificate!
+    const partySignedInCert = cert.certificate.events.filter(
+      (e) => e.eventType === "party.signed",
+    );
+    expect(partySignedInCert).toHaveLength(2);
+    expect(new Set(partySignedInCert.map((e) => e.partyId)).size).toBe(2);
+    expect(cert.certificate.hashFormat).toBe("raw-file-v1");
+    expect(cert.certificate.files).toHaveLength(1);
+
+    // Exactly one request.completed event in DB.
+    const completedEvents = await env.DB.prepare(
+      "SELECT COUNT(*) as n FROM signature_events WHERE request_id = ?1 AND event_type = 'request.completed'",
+    )
+      .bind(reqId)
+      .first<{ n: number }>();
+    expect(completedEvents?.n).toBe(1);
+  });
+
+  it("rejects signing against a withdrawn request with 409 and zero spurious events, and rejects concurrent double-supersede with 409", async () => {
+    // 1. Withdraw then sign -> 409, zero party.signed events.
+    const createW = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Alice", email: signerA.email }],
+        },
+      },
+    );
+    expect(createW.status).toBe(201);
+    const reqWId = ((await createW.json()) as { request: { id: string } })
+      .request.id;
+
+    const withdrawRes = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqWId}/withdraw`,
+      owner.cookie,
+      { method: "POST" },
+    );
+    expect(withdrawRes.status).toBe(200);
+
+    const signAfterWithdraw = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqWId}/sign`,
+      signerA.cookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Alice Late" },
+      },
+    );
+    expect(signAfterWithdraw.status).toBe(409);
+
+    const spuriousSigned = await env.DB.prepare(
+      "SELECT COUNT(*) as n FROM signature_events WHERE request_id = ?1 AND event_type = 'party.signed'",
+    )
+      .bind(reqWId)
+      .first<{ n: number }>();
+    expect(spuriousSigned?.n).toBe(0);
+
+    // 2. Concurrent double-supersede -> one 201, one 409, single request.superseded event.
+    const createPrior = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Alice", email: signerA.email }],
+        },
+      },
+    );
+    expect(createPrior.status).toBe(201);
+    const priorId = ((await createPrior.json()) as { request: { id: string } })
+      .request.id;
+
+    const [sup1, sup2] = await Promise.all([
+      reqWithEnv(
+        ON_ENV,
+        `/api/v1/artifacts/${artifactId}/signatures`,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            version: 4,
+            supersedesRequestId: priorId,
+            parties: [{ name: "Alice", email: signerA.email }],
+          },
+        },
+      ),
+      reqWithEnv(
+        ON_ENV,
+        `/api/v1/artifacts/${artifactId}/signatures`,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            version: 4,
+            supersedesRequestId: priorId,
+            parties: [{ name: "Bob", email: signerB.email }],
+          },
+        },
+      ),
+    ]);
+    const statuses = [sup1.status, sup2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 409]);
+
+    const supersededEvents = await env.DB.prepare(
+      "SELECT COUNT(*) as n FROM signature_events WHERE request_id = ?1 AND event_type = 'request.superseded'",
+    )
+      .bind(priorId)
+      .first<{ n: number }>();
+    expect(supersededEvents?.n).toBe(1);
+
+    const supersedingRows = await env.DB.prepare(
+      "SELECT COUNT(*) as n FROM signature_requests WHERE supersedes_id = ?1",
+    )
+      .bind(priorId)
+      .first<{ n: number }>();
+    expect(supersedingRows?.n).toBe(1);
+  });
+
+  it("hashes multi-file artifacts via oa-manifest-v1 per-file canonical manifest and includes files in the certificate", async () => {
+    const uOwner = await getUser(env, owner.userId);
+    if (!uOwner) throw new Error("missing owner");
+    const htmlContent = "<h1>Multi-file Agreement</h1>";
+    const termsContent = "Exhibit A: Standard Terms";
+
+    const multi = await publish(
+      env,
+      uOwner,
+      {
+        title: `Multi-file MSA ${tag}`,
+        entry: "index.html",
+        files: {
+          "terms.txt": termsContent,
+          "index.html": htmlContent,
+        },
+      },
+      null,
+    );
+    await putShare(env, uOwner, multi.id, {
+      email: signerA.email,
+      role: "viewer",
+    });
+
+    const expectedFiles = [
+      {
+        path: "index.html",
+        sha256: await sha256Hex(htmlContent),
+        bytes: enc.encode(htmlContent).byteLength,
+      },
+      {
+        path: "terms.txt",
+        sha256: await sha256Hex(termsContent),
+        bytes: enc.encode(termsContent).byteLength,
+      },
+    ];
+    const expectedManifestHash = await sha256Hex(
+      canonicalJson({ format: "oa-manifest-v1", files: expectedFiles }),
+    );
+
+    const createMulti = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${multi.id}/signatures`,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          parties: [{ name: "Alice", email: signerA.email }],
+        },
+      },
+    );
+    expect(createMulti.status).toBe(201);
+    const reqMulti = (
+      (await createMulti.json()) as {
+        request: { id: string; contentHash: string };
+      }
+    ).request;
+    expect(reqMulti.contentHash).toBe(expectedManifestHash);
+
+    const signMulti = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${multi.id}/signatures/${reqMulti.id}/sign`,
+      signerA.cookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Alice Multi" },
+      },
+    );
+    expect(signMulti.status).toBe(200);
+
+    const certRes = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${multi.id}/signatures/${reqMulti.id}/certificate`,
+      owner.cookie,
+    );
+    expect(certRes.status).toBe(200);
+    const cert = (await certRes.json()) as {
+      contentHash: string;
+      certificate: {
+        hashFormat: string;
+        files: Array<{ path: string; sha256: string; bytes: number }>;
+      };
+    };
+    expect(cert.contentHash).toBe(expectedManifestHash);
+    expect(cert.certificate.hashFormat).toBe("oa-manifest-v1");
+    expect(cert.certificate.files).toEqual(expectedFiles);
   });
 });
