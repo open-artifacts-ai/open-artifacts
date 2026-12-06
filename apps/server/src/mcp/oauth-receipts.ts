@@ -652,10 +652,13 @@ function receiptDatabase(
 async function prepareCurrentUserAuthorizationGeneration(
   env: Env,
   userId: string,
+  captured?: string,
 ) {
-  const value = await env.DB.prepare("select value from settings where key=?")
-    .bind(controlKey("user", userId))
-    .first<string>("value");
+  const value =
+    captured ??
+    (await env.DB.prepare("select value from settings where key=?")
+      .bind(controlKey("user", userId))
+      .first<string>("value"));
   if (value === null) return;
   const control = JSON.parse(value);
   assertKnownUserControl(control, userId);
@@ -689,7 +692,6 @@ export async function beginAuthorizationReceipt(
   assertRawAuthorizationBindings(env);
   const clientId = approved.request.clientId;
   if (!user.id || !clientId) throw unavailable();
-  await prepareCurrentUserAuthorizationGeneration(env, user.id);
   // Only this private receipt store uses the routed DB. Ordinary oauthEnv
   // and its per-binding cache policy are unchanged. Neither the router nor
   // a raw reservation is exposed by the provider's closed effect method.
@@ -704,36 +706,57 @@ export async function beginAuthorizationReceipt(
   const initial = () =>
     JSON.stringify({ v: 1, generation: newId(), phase: "open" });
   const auditId = newId();
+  const requestDigest = await digestText(JSON.stringify(approved.request));
   // One D1 batch: close cannot interleave between target checks and permit
   // insertion. No provider effect is started if admission has no result.
-  const result = await e.DB.batch([
-    e.DB.prepare(INIT_CONTROL).bind(userKey, initial()),
-    e.DB.prepare(INIT_CONTROL).bind(clientKey, initial()),
-    e.DB.prepare(ADMIT).bind(
-      key,
-      owner,
-      user.id,
-      clientId,
-      authority,
-      auditId,
-      userKey,
-      clientKey,
-      await digestText(JSON.stringify(approved.request)),
-    ),
-    e.DB.prepare(
-      `insert into settings(key,value) select json_extract(j.value,'$.key'),json_extract(j.value,'$.value') from json_each(?) j where exists
+  const admit = () =>
+    e.DB.batch([
+      // Return the existing control in this already-required statement. No
+      // normal-open admission read is added to the physical effect budget.
+      e.DB.prepare(
+        "insert into settings(key,value) values (?,?) on conflict(key) do update set value=settings.value returning value",
+      ).bind(userKey, initial()),
+      e.DB.prepare(INIT_CONTROL).bind(clientKey, initial()),
+      e.DB.prepare(ADMIT).bind(
+        key,
+        owner,
+        user.id,
+        clientId,
+        authority,
+        auditId,
+        userKey,
+        clientKey,
+        requestDigest,
+      ),
+      e.DB.prepare(
+        `insert into settings(key,value) select json_extract(j.value,'$.key'),json_extract(j.value,'$.value') from json_each(?) j where exists
        (select 1 from settings where key=? and json_extract(value,'$.owner')=?)`,
-    ).bind(
-      JSON.stringify([
-        handoffReference(owner),
-        ...proofReferences({ owner, clientId, auditId }),
-      ]),
-      key,
-      owner,
-    ),
-  ]);
-  const value = (result[2]?.results[0] as { value?: string } | undefined)
-    ?.value;
+      ).bind(
+        JSON.stringify([
+          handoffReference(owner),
+          ...proofReferences({ owner, clientId, auditId }),
+        ]),
+        key,
+        owner,
+      ),
+    ]);
+  let result = await admit();
+  let value = (result[2]?.results[0] as { value?: string } | undefined)?.value;
+  if (!value) {
+    const captured = (result[0]?.results[0] as { value?: string } | undefined)
+      ?.value;
+    if (!captured) throw unavailable();
+    const control = JSON.parse(captured);
+    assertKnownUserControl(control, user.id);
+    if (control.phase !== "retired") throw unavailable();
+    // Only a definitively nonadmitted batch may take this path. Reuse the
+    // same receipt/owner/audit/request identities; exceptions never retry.
+    await prepareCurrentUserAuthorizationGeneration(env, user.id, captured);
+    if ((await oauthStoreAuthority(e)).authority !== authority)
+      throw unavailable();
+    result = await admit();
+    value = (result[2]?.results[0] as { value?: string } | undefined)?.value;
+  }
   if (!value) throw unavailable();
   const cap = Object.freeze({ [receiptBrand]: true as const });
   receipts.set(cap, {

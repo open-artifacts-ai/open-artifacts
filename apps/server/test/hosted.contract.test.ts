@@ -242,7 +242,11 @@ async function call(method: string, path: string, body?: unknown) {
       ? await completeCutoffRequestFixture(
           E,
           member[1] as string,
-          member[2] ? "identity-reset" : "status",
+          member[2]
+            ? "identity-reset"
+            : b?.role === "guest"
+              ? "role-guest"
+              : "status",
           request,
         )
       : await request();

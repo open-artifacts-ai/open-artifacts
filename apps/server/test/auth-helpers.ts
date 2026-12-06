@@ -199,6 +199,10 @@ export async function settlePostCutoffDemand(
     | "outbox"
     | "identity-reset",
 ) {
+  // A fresh invocation prepares the configured canonical mode before
+  // entering its owned stage; no rollback override or raw binding changes.
+  const { syncStoreMarkers } = await import("../src/mcp/oauth-store.js");
+  await syncStoreMarkers(e, { fresh: true });
   const api = await import("../src/mcp/oauth-receipts.js");
   const { maintenanceBudget, withMaintenanceBudget } = await import(
     "../src/services/maintenance-budget.js"
