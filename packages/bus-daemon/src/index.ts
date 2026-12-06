@@ -1,12 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
-  type FSWatcher,
   lstatSync,
   readdirSync,
   realpathSync,
   unlinkSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -190,6 +188,12 @@ import {
   folderKey,
   unmappedFolderNote,
 } from "./folders.ts";
+import {
+  WatchFallbackTracker,
+  type WatchFn,
+  type WatchHandle,
+  watchWithFallback,
+} from "./fs-watch.ts";
 import { HubConnection, type HubOptions } from "./hub.ts";
 import { BoundedMap, Lane, Lanes, ResendSet, refOf } from "./hubs.ts";
 import {
@@ -314,6 +318,7 @@ export * from "./dedupe.ts";
 export * from "./deliver.ts";
 export * from "./event-log.ts";
 export * from "./folders.ts";
+export * from "./fs-watch.ts";
 export * from "./global.ts";
 export * from "./hub.ts";
 export * from "./instances.ts";
@@ -431,6 +436,10 @@ export type DaemonDeps = {
   habitsOff?: () => boolean;
   version?: string;
   log?: (msg: string) => void;
+  /** #3880: injectable fs.watch implementation (tests). */
+  fsWatch?: WatchFn;
+  /** #3880: poll interval (ms) when fs.watch falls back to polling. */
+  watchPollMs?: number;
   /**
    * The always-on event log (#2029): joins, refusals, liveness, hub link.
    * Fields are ids and keys, never a body or a token. Default: none.
@@ -727,6 +736,13 @@ const agentFields = (a: AgentRecord, reason?: string): EventFields => ({
 export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cfg = deps.config ?? readConfig();
   const log = deps.log ?? ((msg: string) => console.error(`oa-bus: ${msg}`));
+  const watchFallback = new WatchFallbackTracker(log);
+  const daemonWatchOpts = {
+    ...(deps.fsWatch ? { watchImpl: deps.fsWatch } : {}),
+    ...(deps.watchPollMs !== undefined ? { pollMs: deps.watchPollMs } : {}),
+    onFallback: (info: { code: "EMFILE" | "ENOSPC"; path: string }) =>
+      watchFallback.record(info),
+  };
   const skillRefresh = deps.skillRefresh;
   const debug = deps.debug ?? process.env.OA_BUS_DEBUG === "1";
   // #2793: one link per instance, each built from its own credentials only.
@@ -2662,7 +2678,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         TRANSCRIPT_WAIT_MS > 0 &&
         transcriptWatches.size < TRANSCRIPT_WATCHES_MAX
       ) {
-        const w = watchUsedToolOf(file, prefixes, TRANSCRIPT_WAIT_MS);
+        const w = watchUsedToolOf(
+          file,
+          prefixes,
+          TRANSCRIPT_WAIT_MS,
+          daemonWatchOpts,
+        );
         transcriptWatches.add(w.cancel);
         try {
           used = await w.promise;
@@ -3177,8 +3198,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const pendingRetryDelays = cl.pendingRetryDelaysMs ?? PENDING_RETRY_DELAYS_MS;
   let pendingStop: (() => void) | undefined;
   let pendingAttempt = 0;
-  let pendingWatcher: FSWatcher | undefined;
-  let pendingParentWatcher: FSWatcher | undefined;
+  let pendingWatcher: WatchHandle | undefined;
+  let pendingParentWatcher: WatchHandle | undefined;
   let pendingStopped = false;
   /** #3289: when this daemon first observed each spool file (acceptance clock starts when the daemon answers). */
   const pendingFirstSeen = new Map<string, number>();
@@ -3223,17 +3244,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     try {
       const st = lstatSync(pendingDir);
       if (st.isDirectory() && !st.isSymbolicLink()) {
-        const w = watch(pendingDir, () => {
-          if (pendingStopped) return;
-          drainPendingProofs({ resetBackoff: true });
-        });
-        w.on("error", () => {
-          try {
-            w.close();
-          } catch {}
-          if (pendingWatcher === w) pendingWatcher = undefined;
-        });
-        if ("unref" in w && typeof w.unref === "function") w.unref();
+        const w = watchWithFallback(
+          pendingDir,
+          () => {
+            if (pendingStopped) return;
+            drainPendingProofs({ resetBackoff: true });
+          },
+          {
+            ...daemonWatchOpts,
+            onError: () => {
+              try {
+                w.close();
+              } catch {}
+              if (pendingWatcher === w) pendingWatcher = undefined;
+            },
+          },
+        );
+        w.unref();
         pendingWatcher = w;
         closePendingParentWatch();
         return;
@@ -3257,14 +3284,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ensurePendingWatch();
         drainPendingProofs({ resetBackoff: true });
       };
-      const pw = watch(parent, onParent);
-      pw.on("error", () => {
-        try {
-          pw.close();
-        } catch {}
-        if (pendingParentWatcher === pw) pendingParentWatcher = undefined;
+      const pw = watchWithFallback(parent, onParent, {
+        ...daemonWatchOpts,
+        onError: () => {
+          try {
+            pw.close();
+          } catch {}
+          if (pendingParentWatcher === pw) pendingParentWatcher = undefined;
+        },
       });
-      if ("unref" in pw && typeof pw.unref === "function") pw.unref();
+      pw.unref();
       pendingParentWatcher = pw;
       if (existsSync(pendingDir)) onParent();
     } catch {}
@@ -4552,6 +4581,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ...(main.version === undefined ? {} : { hub_version: main.version }),
         ...(awayUntil() === undefined ? {} : { owner_away_until: awayUntil() }),
         ...(only === undefined ? {} : { namespace: only }),
+        ...(watchFallback.state ? { watch_fallback: watchFallback.state } : {}),
         namespaces,
         // Read-only: status never marks a late delivery shown.
         late: sent
@@ -5944,8 +5974,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
   let codexDiscoverStarted = false;
-  let codexLockWatcher: FSWatcher | undefined;
-  let codexHomeWatcher: FSWatcher | undefined;
+  let codexLockWatcher: WatchHandle | undefined;
+  let codexHomeWatcher: WatchHandle | undefined;
   let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
   let codexStopped = false;
   const CODEX_CONTROL_RETRIES = 3;
@@ -6451,29 +6481,35 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     const locksDir = join(cxHome, "thread-writer-locks");
     try {
-      const w = watch(locksDir, (_event, filename) => {
-        if (typeof filename === "string" && filename.endsWith(".lock")) {
-          const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
-          if (parsed.success) {
-            const isNew = !isCodexLockSeen(filename);
-            rememberCodexEventLock(filename);
-            if (isNew && !agents.byRef(parsed.data)?.live) {
-              codexControlRetries.delete(parsed.data);
-              codexControlNewLocks.add(parsed.data);
+      const w = watchWithFallback(
+        locksDir,
+        (_event, filename) => {
+          if (typeof filename === "string" && filename.endsWith(".lock")) {
+            const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
+            if (parsed.success) {
+              const isNew = !isCodexLockSeen(filename);
+              rememberCodexEventLock(filename);
+              if (isNew && !agents.byRef(parsed.data)?.live) {
+                codexControlRetries.delete(parsed.data);
+                codexControlNewLocks.add(parsed.data);
+              }
+              scheduleCodexDiscover(parsed.data);
+              return;
             }
-            scheduleCodexDiscover(parsed.data);
-            return;
           }
-        }
-        scheduleCodexDiscover();
-      });
-      w.on("error", () => {
-        try {
-          w.close();
-        } catch {}
-        if (codexLockWatcher === w) codexLockWatcher = undefined;
-      });
-      if ("unref" in w && typeof w.unref === "function") w.unref();
+          scheduleCodexDiscover();
+        },
+        {
+          ...daemonWatchOpts,
+          onError: () => {
+            try {
+              w.close();
+            } catch {}
+            if (codexLockWatcher === w) codexLockWatcher = undefined;
+          },
+        },
+      );
+      w.unref();
       codexLockWatcher = w;
       closeCodexHomeWatch();
       return;
@@ -6489,14 +6525,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ensureCodexLockWatch();
         scheduleCodexDiscover(undefined, 0);
       };
-      const hw = watch(cxHome, onParent);
-      hw.on("error", () => {
-        try {
-          hw.close();
-        } catch {}
-        if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+      const hw = watchWithFallback(cxHome, onParent, {
+        ...daemonWatchOpts,
+        onError: () => {
+          try {
+            hw.close();
+          } catch {}
+          if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+        },
       });
-      if ("unref" in hw && typeof hw.unref === "function") hw.unref();
+      hw.unref();
       codexHomeWatcher = hw;
       if (existsSync(locksDir)) onParent();
     } catch {}
@@ -7051,6 +7089,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ...(upd.now ? { now: upd.now } : {}),
         ...(upd.fetch ? { fetch: upd.fetch } : {}),
         ...(upd.verify ? { verify: upd.verify } : {}),
+        ...(deps.fsWatch ? { fsWatch: deps.fsWatch } : {}),
+        ...(deps.watchPollMs !== undefined
+          ? { watchPollMs: deps.watchPollMs }
+          : {}),
+        onWatchFallback: (info) => watchFallback.record(info),
       })
     : undefined;
   updaterRef = updater;
