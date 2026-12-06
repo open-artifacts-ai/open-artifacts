@@ -20,6 +20,7 @@ describe("pat", () => {
       userId,
       tokenId: id,
       label: "ci",
+      scope: "full",
     });
   });
   it("updates last_used_at at most hourly", async () => {

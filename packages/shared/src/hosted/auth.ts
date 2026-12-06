@@ -15,6 +15,9 @@ export const AuthProviderSchema = z.discriminatedUnion("id", [
     /** Verified Workspace domains, for "Use your @acme.com account" copy. */
     domains: z.array(z.string()),
   }),
+  z.object({ id: z.literal("microsoft"), start: z.string() }),
+  z.object({ id: z.literal("github"), start: z.string() }),
+  z.object({ id: z.literal("apple"), start: z.string() }),
   z.object({
     id: z.literal("email"),
     /** Domain members may sign in with codes (trial, or no Google). */
@@ -69,7 +72,13 @@ export type SignInError = z.infer<typeof SignInErrorSchema>;
  * Google callback). Present on every no_access redirect, absent otherwise.
  * Params: `error` (SignInError), `next` (a safe same-origin path), `via`.
  */
-export const SignInViaSchema = z.enum(["access", "google"]);
+export const SignInViaSchema = z.enum([
+  "access",
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+]);
 export type SignInVia = z.infer<typeof SignInViaSchema>;
 
 /** Code policy, as the server applies it and the UI shows it. */
@@ -101,10 +110,16 @@ export const CodeRequestSchema = z.union([
     ...CodeRequestCommon,
   }),
   /**
-   * The code that finishes a Google login (AUTH.codeLink): the address is the
-   * one sealed in this browser's own cookie, never a field here (#2590 G2).
+   * The code that finishes a provider link (AUTH.codeLink): the address is the
+   * one sealed in this browser's own cookie (#2590 G2), except for an Apple
+   * "Hide my email" relay link where the user supplies their real address to
+   * confirm (#3087).
    */
-  z.strictObject({ link: z.literal(true), ...CodeRequestCommon }),
+  z.strictObject({
+    link: z.literal(true),
+    email: z.string().trim().pipe(z.email()).optional(),
+    ...CodeRequestCommon,
+  }),
 ]);
 export type CodeRequest = z.infer<typeof CodeRequestSchema>;
 
