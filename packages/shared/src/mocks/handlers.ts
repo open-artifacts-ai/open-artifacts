@@ -468,13 +468,17 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       usable: true,
       removable: true,
     },
-    {
-      provider: "email",
-      linkedAt: null,
-      current: false,
-      usable: true,
-      removable: false,
-    },
+    ...(opts.emailEnabled === false
+      ? []
+      : [
+          {
+            provider: "email" as const,
+            linkedAt: null,
+            current: false,
+            usable: true,
+            removable: false,
+          },
+        ]),
   ];
   if (opts.emailEnabled !== undefined)
     me.instance.emailEnabled = opts.emailEnabled;

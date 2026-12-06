@@ -7,6 +7,7 @@ import {
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -199,6 +200,9 @@ describe("Settings → Profile → Sign-in methods", () => {
     const confirmDialog = await screen.findByRole("alertdialog", {
       name: "Remove GitHub sign-in?",
     });
+    expect(
+      within(confirmDialog).getByText(/redirected to sign in again/i),
+    ).toBeInTheDocument();
     fireEvent.click(
       within(confirmDialog).getByRole("button", { name: "Remove" }),
     );
@@ -463,23 +467,83 @@ describe("Settings → Profile → Sign-in methods", () => {
     ).toBeInTheDocument();
   });
 
-  it("hides Remove controls in a read-only session", async () => {
+  it("sends only one DELETE on a same-tick double click of Remove", async () => {
+    serveMethods([
+      {
+        provider: "google",
+        linkedAt: "2026-10-01T12:00:00.000Z",
+        current: true,
+        usable: true,
+        removable: true,
+      },
+      {
+        provider: "github",
+        linkedAt: "2026-10-10T15:45:00.000Z",
+        current: false,
+        usable: true,
+        removable: true,
+      },
+    ]);
+    server.use(
+      http.delete(`*${R.meSignInMethod("github")}`, () =>
+        HttpResponse.json({ signedOut: false }),
+      ),
+    );
+    const deletes = calls("DELETE");
+    mount("/settings/profile");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove GitHub" }),
+    );
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Remove GitHub sign-in?",
+    });
+    const confirm = within(dialog).getByRole("button", { name: "Remove" });
+    act(() => {
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+    });
+
+    await findVisibleToast("GitHub sign-in removed");
+    expect(
+      deletes.filter((d) => d.path === R.meSignInMethod("github")),
+    ).toHaveLength(1);
+  });
+
+  it("allows a plan-capped (frozen) user to remove a non-last method", async () => {
     serveMe({
       auth: {
         method: "google",
         readOnly: true,
-        cap: "restricted",
+        cap: "plan",
         expiresAt: null,
       },
     });
     serveMethods(ALL_METHODS);
+    server.use(
+      http.delete(`*${R.meSignInMethod("github")}`, () =>
+        HttpResponse.json({ signedOut: true }),
+      ),
+    );
+    const deletes = calls("DELETE");
     mount("/settings/profile");
 
-    await screen.findByRole("list", { name: "Linked sign-in methods" });
-    expect(
-      screen.getByText("Sign-in methods are read-only in this session."),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Remove/i })).toBeNull();
+    const removeGithub = await screen.findByRole("button", {
+      name: "Remove GitHub",
+    });
+    expect(removeGithub).toBeEnabled();
+    fireEvent.click(removeGithub);
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Remove GitHub sign-in?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(deletes.map((d) => d.path)).toEqual([R.meSignInMethod("github")]),
+    );
+    await waitFor(() =>
+      expect(lastRedirect).toHaveBeenCalledWith(SIGN_IN_PAGE),
+    );
   });
 
   it("renders nothing and makes no API request for a guest user", () => {

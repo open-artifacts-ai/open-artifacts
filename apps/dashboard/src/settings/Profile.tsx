@@ -32,7 +32,7 @@ export function Profile() {
   return (
     <div className={`${STACK} max-w-[560px]`}>
       <ProfileForm key={state.me.user.id} me={state.me} />
-      <SignInMethodsCard me={state.me} />
+      <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
     </div>
   );
 }

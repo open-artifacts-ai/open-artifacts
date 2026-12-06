@@ -14,7 +14,7 @@ import {
   useRemoveSignInMethod,
   useSignInMethods,
 } from "../api/signInMethods";
-import { useFrozen } from "../auth/permissions";
+import { useSingleFlight } from "../api/useSingleFlight";
 import { useRedirect } from "../auth/redirect";
 import { clearDisplayNameSkips } from "../auth/signOut";
 import { Notice } from "../layout/Notice";
@@ -135,10 +135,9 @@ function methodDetail(method: SignInMethod, email: string): string {
  */
 export function SignInMethodsCard({ me }: { me: Me }) {
   const isGuest = me.user.role === "guest";
-  const frozen = useFrozen();
-  const readOnly = me.auth?.readOnly === true || frozen;
   const query = useSignInMethods(!isGuest);
   const remove = useRemoveSignInMethod();
+  const once = useSingleFlight();
   const qc = useQueryClient();
   const redirect = useRedirect();
 
@@ -157,49 +156,54 @@ export function SignInMethodsCard({ me }: { me: Me }) {
     if (!confirming || remove.isPending) return;
     const target = confirming;
     const label = PROVIDER_LABEL[target.provider];
-    setActionError(null);
-    setReauth(null);
-    remove.mutate(target.provider, {
-      onSuccess: (res) => {
-        setConfirming(null);
-        if (res.signedOut) {
-          toast({
-            title: `${label} sign-in removed`,
-            description: "Sign in again to continue.",
-            tone: "success",
-          });
-          clearDisplayNameSkips();
-          redirect(SIGN_IN_PAGE);
-          return;
-        }
-        toast({ title: `${label} sign-in removed`, tone: "success" });
-      },
-      onError: (err) => {
-        setConfirming(null);
-        const failure = removeMethodFailure(err);
-        if (failure.why === "reauth") {
-          setReauth({ provider: target.provider, url: failure.url });
-          return;
-        }
-        if (failure.why === "last_method") {
-          setActionError("You cannot remove your only active sign-in method.");
-          void qc.invalidateQueries({ queryKey: qkSignInMethods });
-          return;
-        }
-        if (failure.why === "directory_managed") {
-          setActionError(
-            "Your organization manages this Google sign-in. Ask an admin to change it.",
-          );
-          void qc.invalidateQueries({ queryKey: qkSignInMethods });
-          return;
-        }
-        if (failure.why === "not_found") {
-          setActionError("That sign-in method is no longer linked.");
-          void qc.invalidateQueries({ queryKey: qkSignInMethods });
-          return;
-        }
-        setActionError(failure.message);
-      },
+    once((done) => {
+      setActionError(null);
+      setReauth(null);
+      remove.mutate(target.provider, {
+        onSuccess: (res) => {
+          setConfirming(null);
+          if (res.signedOut) {
+            toast({
+              title: `${label} sign-in removed`,
+              description: "Sign in again to continue.",
+              tone: "success",
+            });
+            clearDisplayNameSkips();
+            redirect(SIGN_IN_PAGE);
+            return;
+          }
+          toast({ title: `${label} sign-in removed`, tone: "success" });
+        },
+        onError: (err) => {
+          setConfirming(null);
+          const failure = removeMethodFailure(err);
+          if (failure.why === "reauth") {
+            setReauth({ provider: target.provider, url: failure.url });
+            return;
+          }
+          if (failure.why === "last_method") {
+            setActionError(
+              "You cannot remove your only active sign-in method.",
+            );
+            void qc.invalidateQueries({ queryKey: qkSignInMethods });
+            return;
+          }
+          if (failure.why === "directory_managed") {
+            setActionError(
+              "Your organization manages this Google sign-in. Ask an admin to change it.",
+            );
+            void qc.invalidateQueries({ queryKey: qkSignInMethods });
+            return;
+          }
+          if (failure.why === "not_found") {
+            setActionError("That sign-in method is no longer linked.");
+            void qc.invalidateQueries({ queryKey: qkSignInMethods });
+            return;
+          }
+          setActionError(failure.message);
+        },
+        onSettled: done,
+      });
     });
   };
 
@@ -237,12 +241,6 @@ export function SignInMethodsCard({ me }: { me: Me }) {
           >
             {actionError}
           </Notice>
-        )}
-
-        {readOnly && (
-          <p role="status" className={`m-0 ${muted}`}>
-            Sign-in methods are read-only in this session.
-          </p>
         )}
 
         {query.isPending ? (
@@ -302,7 +300,7 @@ export function SignInMethodsCard({ me }: { me: Me }) {
                       <span className={`${muted} [overflow-wrap:anywhere]`}>
                         {methodDetail(method, me.user.email)}
                       </span>
-                      {isLastUsable && !readOnly && (
+                      {isLastUsable && (
                         <span id={lastNoteId} className={muted}>
                           Your only active sign-in method. Add another way in
                           before removing it.
@@ -310,7 +308,7 @@ export function SignInMethodsCard({ me }: { me: Me }) {
                       )}
                     </div>
                   </div>
-                  {!readOnly && method.removable && (
+                  {method.removable && (
                     <div className="flex flex-none items-center max-[420px]:justify-end">
                       <Button
                         type="button"
@@ -348,19 +346,12 @@ export function SignInMethodsCard({ me }: { me: Me }) {
         }
         body={
           confirming ? (
-            <>
-              <p className="m-0">
-                You will no longer be able to sign in with{" "}
-                {PROVIDER_LABEL[confirming.provider]}. Removing a sign-in method
-                signs you out of all browser sessions.
-              </p>
-              {confirming.current && (
-                <p className="m-0 text-muted-foreground">
-                  Because you signed in with this method, you will be redirected
-                  to sign in again.
-                </p>
-              )}
-            </>
+            <p className="m-0">
+              You will no longer be able to sign in with{" "}
+              {PROVIDER_LABEL[confirming.provider]}. Removing a sign-in method
+              signs you out of all browser sessions, and you will be redirected
+              to sign in again.
+            </p>
           ) : null
         }
         confirm="Remove"
