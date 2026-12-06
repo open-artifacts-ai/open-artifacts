@@ -9,6 +9,7 @@ import {
   type ShellToArtifact,
   type TextAnchor,
 } from "@oa/shared";
+import { closestBlockId, stampBlockIds } from "./block-ids.js";
 import type { Bridge } from "./bridge.js";
 import {
   indexText,
@@ -48,13 +49,15 @@ type Registry = {
 type Slot = {
   thread: Thread;
   state: Pos["state"];
-  /** The highlight range (exact/partial), or the char beside a collapsed spot. */
+  /** The highlight range (exact/partial/block), or the char beside a collapsed spot. */
   range: Range | null;
+  /** Matched `[data-oa-id]` element when resolved via block fallback (`state === "block"`). */
+  element?: Element | null;
 };
 type Mode = "off" | "view" | "select" | "pin";
 type Pos = {
   id: string;
-  state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
+  state: "exact" | "partial" | "collapsed" | "block" | "orphan" | "pin";
   top: number | null;
   x?: number;
   y?: number;
@@ -75,6 +78,10 @@ const OVERLAY_CSS = `
 .dark .btn{--ink:#e9ebee;color:#1c1f23;box-shadow:0 10px 32px rgba(0,0,0,.55),0 0 0 1px #3b414a}
 .mark{position:absolute;width:6px;height:16px;border-radius:2px;background:#e0a000;pointer-events:auto;cursor:pointer}
 .mark.on{background:#1f5fbf}
+.block-bar{position:absolute;width:4px;border-radius:2px;background:#e0a000;pointer-events:auto;cursor:pointer;opacity:.85}
+.block-bar.on{background:#1f5fbf;opacity:1}
+.block-bar.ask{background:#e0a000;opacity:1}
+.dark .block-bar.ask{background:#f2b51d}
 /* A pin is a 30px speech bubble whose bottom-left corner is the anchor: left/top
    are the stored point and the margin lifts the bubble above it, so the tail
    is exactly on x,y. It holds the pin's number (the frame never carries names).
@@ -125,7 +132,7 @@ button.pin{border:0;padding:0}
 .dark .pin.ask.face.dashed{box-shadow:0 0 0 2px #17181a,0 0 0 4px #f2b51d,0 3px 8px rgba(0,0,0,.5)}
 `;
 const PAGE_CSS =
-  "::highlight(oa-comment){background:rgba(255,200,0,.35)}::highlight(oa-comment-active){background:rgba(255,160,0,.6)}::highlight(oa-comment-ask){background:rgba(245,158,11,.45);text-decoration:underline;text-decoration-color:#b45309;text-decoration-thickness:2px}";
+  "::highlight(oa-comment){background:rgba(255,200,0,.35)}::highlight(oa-comment-block){background:rgba(255,200,0,.18)}::highlight(oa-comment-active){background:rgba(255,160,0,.6)}::highlight(oa-comment-ask){background:rgba(245,158,11,.45);text-decoration:underline;text-decoration-color:#b45309;text-decoration-thickness:2px}";
 
 /** The runtime's current theme and a way to hear it change. */
 export interface ThemeSource {
@@ -244,6 +251,8 @@ function fillBadge(el: HTMLElement, badge: PinBadge): void {
 
 /** #2408: the first shell protocol that announces itself (shared PROTOCOL_SHELL_ANNOUNCES; not imported to keep this chunk small). */
 export const SHELL_ANNOUNCES = 6;
+/** #3999: the first shell protocol that accepts `blockId` on text anchors and `state: "block"` on `comment.positions` (shared PROTOCOL_BLOCK_ANCHORS). */
+export const SHELL_BLOCK_ANCHORS = 12;
 export function createComments(
   bridge: Pick<Bridge, "on" | "send"> & Partial<Pick<Bridge, "shellProtocol">>,
   signal?: AbortSignal,
@@ -275,6 +284,9 @@ export function createComments(
   let index: TextIndex | null = null;
   let indexVer = -1;
   let indexBody: HTMLElement | null = null;
+  let stampedVer = -1;
+  let stampedBody: HTMLElement | null = null;
+  let blockMap: Map<string, Element> = new Map();
   /** Bumped by every DOM mutation outside the overlay. */
   let textVer = 0;
   /** Resolved threads for the current text and thread set; null = stale. */
@@ -359,6 +371,16 @@ export function createComments(
     return index;
   };
 
+  const ensureBlockIds = (): Map<string, Element> => {
+    const body = document.body;
+    if (!body) return new Map();
+    if (stampedVer === textVer && stampedBody === body) return blockMap;
+    blockMap = stampBlockIds(body);
+    stampedVer = textVer;
+    stampedBody = body;
+    return blockMap;
+  };
+
   /** Pin bubbles are this tall and wide; one near an edge flips so it is never clipped. */
   const BUBBLE_PX = 30;
   /** The classes that keep the bubble's sharp corner on x,y near the top or right edge. */
@@ -393,6 +415,7 @@ export function createComments(
   /** Resolve every thread once per text version and thread set. */
   function ensureSlots(): Slot[] {
     if (slots) return slots;
+    const blocks = ensureBlockIds();
     const idx = getIndex();
     const resolve = createTextResolver(idx.text);
     slots = threads.map((thread): Slot => {
@@ -400,8 +423,16 @@ export function createComments(
         return { thread, state: "pin", range: null };
       }
       const res: Resolution = resolve(thread.anchor as TextAnchor);
-      if (res.state === "orphan")
+      if (res.state === "orphan") {
+        const blockId = (thread.anchor as TextAnchor).blockId;
+        const el = blockId ? (blocks.get(blockId) ?? null) : null;
+        if (el?.isConnected) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return { thread, state: "block", range, element: el };
+        }
         return { thread, state: "orphan", range: null };
+      }
       if (res.state === "collapsed") {
         const range =
           rangeFromIndex(idx, res.at, res.at + 1) ??
@@ -436,6 +467,7 @@ export function createComments(
     painted = [];
     const reg = highlights();
     reg?.delete("oa-comment");
+    reg?.delete("oa-comment-block");
     reg?.delete("oa-comment-active");
     reg?.delete("oa-comment-ask");
     layer?.replaceChildren(...(btn?.isConnected ? [btn] : []));
@@ -444,6 +476,7 @@ export function createComments(
   /** Highlights for the cached ranges (no resolving, no measuring). */
   function paint() {
     const normal: Range[] = [];
+    const block: Range[] = [];
     const active: Range[] = [];
     const ask: Range[] = [];
     painted = [];
@@ -451,11 +484,18 @@ export function createComments(
       if (
         !s.range ||
         s.thread.resolved ||
-        (s.state !== "exact" && s.state !== "partial")
+        (s.state !== "exact" && s.state !== "partial" && s.state !== "block")
       )
         continue;
       const isActive = !!s.thread.active || s.thread.id === flashId;
-      (isActive ? active : s.thread.ask ? ask : normal).push(s.range);
+      (isActive
+        ? active
+        : s.thread.ask
+          ? ask
+          : s.state === "block"
+            ? block
+            : normal
+      ).push(s.range);
       painted.push({ id: s.thread.id, range: s.range });
     }
     const reg = highlights();
@@ -464,6 +504,7 @@ export function createComments(
       // so choosing Comment highlights it and posting changes nothing.
       const draft = draftRange();
       reg.set("oa-comment", new Highlight(...normal));
+      reg.set("oa-comment-block", new Highlight(...block));
       reg.set("oa-comment-ask", new Highlight(...ask));
       reg.set(
         "oa-comment-active",
@@ -581,7 +622,12 @@ export function createComments(
         out.push({ id: th.id, state: "orphan", top: null });
         continue;
       }
-      const rect = rectOf(s.range);
+      const elRect =
+        s.state === "block" ? s.element?.getBoundingClientRect() : null;
+      const rect =
+        elRect && (elRect.width > 0 || elRect.height > 0)
+          ? elRect
+          : rectOf(s.range);
       out.push({
         id: th.id,
         state: s.state,
@@ -601,6 +647,34 @@ export function createComments(
           ask,
         );
         d.addEventListener("click", () => open(th.id));
+      } else if (s.state === "block" && rect && !th.resolved) {
+        const ask = !!th.ask;
+        const d = mark(
+          ["block-bar", ask ? "ask" : "", isActive ? "on" : ""]
+            .filter(Boolean)
+            .join(" "),
+          Math.max(0, rect.left + scrollX - 8),
+          docTop(rect),
+          undefined,
+          undefined,
+          th.id,
+          false,
+        );
+        d.style.height = `${Math.max(16, rect.height)}px`;
+        d.title = "Anchored to updated block";
+        d.addEventListener("click", () => open(th.id));
+        if (ask) {
+          const chip = mark(
+            "askchip",
+            rect.left + scrollX,
+            docTop(rect),
+            "Ask",
+            undefined,
+            th.id,
+            true,
+          );
+          chip.addEventListener("click", () => open(th.id));
+        }
       } else if (
         th.ask &&
         !th.resolved &&
@@ -685,17 +759,26 @@ export function createComments(
     // #2386: the new-pin flag's place, so the shell's box follows a scroll.
     // #2408: only for a shell that said it knows the field; an older one
     // refuses the whole message.
+    const shellProto = bridge.shellProtocol?.() ?? 0;
+    const wirePositions =
+      shellProto >= SHELL_BLOCK_ANCHORS
+        ? positions
+        : positions.map((p) =>
+            p.state === "block"
+              ? { ...p, state: "orphan" as const, top: null }
+              : p,
+          );
     const at =
-      (bridge.shellProtocol?.() ?? 0) >= SHELL_ANNOUNCES
+      shellProto >= SHELL_ANNOUNCES
         ? (ghostAt as { x: number; y: number } | null)
         : null;
-    const key = JSON.stringify([positions, at]);
+    const key = JSON.stringify([wirePositions, at]);
     if (!force && key === lastReport) return;
     lastReport = key;
     bridge.send({
       oa: 1,
       type: "comment.positions",
-      positions,
+      positions: wirePositions,
       ...(at ? { ghost: at } : {}),
     });
   }
@@ -871,16 +954,18 @@ export function createComments(
         ? { start: kept.start, end: kept.end }
         : null);
     if (!s) return hideButton();
+    ensureBlockIds();
+    const idx = getIndex();
     const block: BlockHint = {};
     if (format === "pdf") {
       const pg = Number(
-        blockOf(nodeAtIndex(getIndex(), s.start))
+        blockOf(nodeAtIndex(idx, s.start))
           ?.closest(".page")
           ?.getAttribute("data-page-number"),
       );
       if (pg >= 1) block.page = pg;
     } else if (format === "code") {
-      const t = getIndex().text;
+      const t = idx.text;
       let line = 1;
       for (
         let i = t.indexOf("\n");
@@ -890,12 +975,17 @@ export function createComments(
         line++;
       block.line = line;
     }
+    const blockId =
+      (bridge.shellProtocol?.() ?? 0) >= SHELL_BLOCK_ANCHORS
+        ? closestBlockId(nodeAtIndex(idx, s.start))
+        : undefined;
     const { version: _v, ...anchor } = createTextAnchor(
-      getIndex().text,
+      idx.text,
       s.start,
       s.end,
       1,
       block,
+      blockId,
     );
     bridge.send({ oa: 1, type: "comment.select", anchor });
     getSelection()?.removeAllRanges();
@@ -1092,6 +1182,12 @@ export function createComments(
     );
   };
   const onMutation = (records: MutationRecord[]) => {
+    if (
+      records.every(
+        (r) => r.type === "attributes" && r.attributeName === "data-oa-id",
+      )
+    )
+      return;
     // A page that rewrote `adoptedStyleSheets` may not repaint anything: the
     // observer is the first thing to notice (#1473 review).
     adoptSheet();
@@ -1157,7 +1253,9 @@ export function createComments(
     ended = true;
     const reg = highlights();
     reg?.delete("oa-comment");
+    reg?.delete("oa-comment-block");
     reg?.delete("oa-comment-active");
+    reg?.delete("oa-comment-ask");
     if (sheet)
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
         (s) => s !== sheet,

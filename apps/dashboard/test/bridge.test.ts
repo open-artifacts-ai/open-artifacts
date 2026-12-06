@@ -2,6 +2,7 @@ import {
   ANON_ID_HEADER,
   type ArtifactSummary,
   LIMITS,
+  PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_VERSION,
   R,
   ShellToArtifactSchema,
@@ -645,6 +646,62 @@ describe("comments (#682)", () => {
       }),
       "*",
     );
+  });
+
+  it("strips `blockId` from thread anchors and draft for runtimes older than PROTOCOL_BLOCK_ANCHORS (#3999)", () => {
+    const b = mk();
+    const anchorWithBlockId = {
+      kind: "text" as const,
+      version: 1,
+      exact: "a",
+      prefix: "",
+      suffix: "",
+      blockId: "oa-b-pricing-p-1",
+    };
+    const draftWithBlockId = {
+      kind: "text" as const,
+      exact: "draft",
+      prefix: "",
+      suffix: "",
+      blockId: "oa-b-pricing-p-1",
+    };
+    const threads = [{ id: "t1", anchor: anchorWithBlockId }];
+
+    // Before hello: frameProtocol is 0 -> strip blockId (and omit draft since < 3).
+    b.setComments(threads, undefined, draftWithBlockId);
+    const beforeHello = post.mock.calls.at(-1)?.[0];
+    expect(beforeHello.threads[0].anchor).not.toHaveProperty("blockId");
+    expect(beforeHello).not.toHaveProperty("draft");
+
+    // Older runtime (protocol 11): keeps draft, strips blockId from both thread anchor and draft.
+    send({
+      oa: 1,
+      type: "hello",
+      protocol: PROTOCOL_BLOCK_ANCHORS - 1,
+      kind: "html",
+    });
+    b.setComments(threads, undefined, draftWithBlockId);
+    const oldRuntime = post.mock.calls.at(-1)?.[0];
+    expect(oldRuntime.threads[0].anchor).not.toHaveProperty("blockId");
+    expect(oldRuntime.draft).toEqual({
+      kind: "text",
+      exact: "draft",
+      prefix: "",
+      suffix: "",
+    });
+    expect(oldRuntime.draft).not.toHaveProperty("blockId");
+
+    // Current runtime (PROTOCOL_BLOCK_ANCHORS): preserves blockId on both.
+    send({
+      oa: 1,
+      type: "hello",
+      protocol: PROTOCOL_BLOCK_ANCHORS,
+      kind: "html",
+    });
+    b.setComments(threads, undefined, draftWithBlockId);
+    const newRuntime = post.mock.calls.at(-1)?.[0];
+    expect(newRuntime.threads[0].anchor.blockId).toBe("oa-b-pricing-p-1");
+    expect(newRuntime.draft.blockId).toBe("oa-b-pricing-p-1");
   });
 
   it("hands a mark click to the shell, dropping the old rect key (#3048)", () => {
