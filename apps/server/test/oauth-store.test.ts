@@ -1295,31 +1295,42 @@ describe("leaving d1 is refused", () => {
       releaseStamp = r;
     });
 
+    const stampStatements = new WeakSet<D1PreparedStatement>();
     const db = new Proxy(env.DB, {
       get(t, p) {
+        if (p === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            if (
+              statements.some((statement) => stampStatements.has(statement))
+            ) {
+              notifyBeforeStamp();
+              await stampGate;
+            }
+            return t.batch(statements);
+          };
         if (p === "prepare")
           return (sql: string) => {
             const prepared = t.prepare(sql);
             const isMarkerRead = /^select key, value from settings/.test(sql);
-            const isStampWrite = /^insert into settings/.test(sql);
+            const isStampWrite =
+              sql.startsWith("with observed(ok)") &&
+              sql.includes("entries(key,value)");
             if (!isMarkerRead && !isStampWrite) return prepared;
             return new Proxy(prepared, {
               get(st, sp) {
                 if (sp === "bind")
                   return (...args: unknown[]) => {
                     const bound = st.bind(...args);
+                    if (isStampWrite) {
+                      stampStatements.add(bound);
+                      return bound;
+                    }
                     return new Proxy(bound, {
                       get(bt, bp) {
                         if (isMarkerRead && bp === "all")
                           return async () => {
                             markerReads++;
                             return bt.all();
-                          };
-                        if (isStampWrite && bp === "run")
-                          return async () => {
-                            notifyBeforeStamp();
-                            await stampGate;
-                            return bt.run();
                           };
                         const v = Reflect.get(bt, bp);
                         return typeof v === "function" ? v.bind(bt) : v;
@@ -2032,6 +2043,7 @@ describe("syncStoreMarkers cross-request resilience", () => {
     const dual2Snapshotted = gate();
     const releaseDual2 = gate();
 
+    const stampStatements = new WeakSet<D1PreparedStatement>();
     const wrapStmt = (
       st: D1PreparedStatement,
       sql: string,
@@ -2039,7 +2051,15 @@ describe("syncStoreMarkers cross-request resilience", () => {
       new Proxy(st, {
         get(t, p) {
           if (p === "bind")
-            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+            return (...a: unknown[]) => {
+              const bound = wrapStmt(t.bind(...a), sql);
+              if (
+                sql.startsWith("with observed(ok)") &&
+                sql.includes("entries(key,value)")
+              )
+                stampStatements.add(bound);
+              return bound;
+            };
           if (p === "all" && sql.includes("from settings"))
             return async (...a: unknown[]) => {
               reads++;
@@ -2056,20 +2076,22 @@ describe("syncStoreMarkers cross-request resilience", () => {
               }
               return result;
             };
-          if (p === "run" && sql.includes("insert into settings"))
-            return async (...a: unknown[]) => {
-              d1BeforeStamp.open();
-              await releaseD1Stamp.done;
-              return (
-                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
-              ).apply(t, a);
-            };
           const v = Reflect.get(t, p);
           return typeof v === "function" ? v.bind(t) : v;
         },
       });
     const db = new Proxy(env.DB, {
       get(t, p) {
+        if (p === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            if (
+              statements.some((statement) => stampStatements.has(statement))
+            ) {
+              d1BeforeStamp.open();
+              await releaseD1Stamp.done;
+            }
+            return t.batch(statements);
+          };
         if (p === "prepare")
           return (sql: string) => wrapStmt(t.prepare(sql), sql);
         const v = Reflect.get(t, p);

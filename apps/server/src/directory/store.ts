@@ -417,7 +417,8 @@ export async function revokeAtGoogle(
  * the initial pass, health and sync.state), returning what it deleted. Two
  * exceptions: sync.state = customer_mismatch stays as a tombstone, so synced
  * users stay denied after a disconnect (health.ts MISMATCH_TOMBSTONE), and
- * an unfinished tenant.retire stays until the old users are retired.
+ * unfinished tenant retirement and disconnect-notice journals stay until
+ * their exact bounded consumers finish; wiping their children loses work.
  */
 export const wipeState = (env: Env, guard?: SqlGuard) =>
   stmt(
@@ -425,7 +426,9 @@ export const wipeState = (env: Env, guard?: SqlGuard) =>
     `delete from directory_state
       where not (
         (key = 'sync.state' and value = 'customer_mismatch')
-        or key in ('${K.retire}', '${K.retired}')
+        or key in ('${K.retire}', '${K.retired}', 'tenant.retire-journal', 'disconnect.notice')
+        or (key>='tenant.retire-member:' and key<'tenant.retire-member;')
+        or (key>='disconnect.notice.member:' and key<'disconnect.notice.member;')
         or (key = ?1 and ${TOMBSTONED}))${guard ? ` and ${guard.sql}` : ""}
       returning key, value`,
   ).bind(K.prior, ...(guard?.args ?? []));

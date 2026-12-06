@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it } from "vitest";
 import { bindPage } from "../src/directory/binding.js";
+import { disconnectDirectoryMaintenance } from "../src/directory/connect.js";
+import { advanceDisconnectNotice } from "../src/directory/disconnect-notices.js";
 import {
   retireTenant,
   startTenantRetirement,
@@ -11,14 +13,15 @@ import type { Env } from "../src/env.js";
 import { resetOAuthStoreMarkers } from "../src/mcp/oauth-store.js";
 import {
   maintenanceBudget,
+  maintenanceUnit,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
-import { seedUser, settlePostCutoffDemand } from "./auth-helpers.js";
+import { mailer, seedUser, settlePostCutoffDemand } from "./auth-helpers.js";
 
 beforeEach(async () => {
   resetOAuthStoreMarkers();
   await env.DB.prepare(
-    "delete from directory_state where key like 'tenant.retire%' or key='binding'",
+    "delete from directory_state where key like 'tenant.retire%' or key='binding' or key='disconnect.notice' or key like 'disconnect.notice.member:%'",
   ).run();
 });
 
@@ -177,4 +180,80 @@ it("retains the initial directory page while an already-applied suspension still
   await expect(bind()).rejects.toMatchObject({ code: "storage_unavailable" });
   await settlePostCutoffDemand(e, userId, "status");
   await expect(bind()).resolves.toBeUndefined();
+});
+
+it("disconnect preserves unfinished tenant work and journals all owner notices before bounded delivery", async ({
+  task,
+}) => {
+  const mail = mailer();
+  const e: Env = { ...env, ...mail.env, HOSTED: "1" };
+  const recipients = [
+    `disconnect-a-${newId()}@example.test`,
+    `disconnect-b-${newId()}@example.test`,
+  ];
+  for (const email of recipients) await seedUser(email, "owner");
+  const binding = JSON.stringify({
+    provider: "google",
+    customerId: "C-new",
+    domain: "example.test",
+    connectedBy: newId(),
+    connectedAt: Date.now(),
+  });
+  await e.DB.batch([
+    e.DB.prepare("insert into directory_state(key,value) values(?,?)").bind(
+      K.binding,
+      binding,
+    ),
+    e.DB.prepare("insert into directory_state(key,value) values(?,?)").bind(
+      K.retire,
+      "C-old",
+    ),
+    startTenantRetirement(e, "C-old", binding),
+  ]);
+  const retained = await e.DB.prepare(
+    "select value from directory_state where key='tenant.retire-journal'",
+  ).first<string>("value");
+  const budget = maintenanceBudget(e.DB, 47);
+  const first = await withMaintenanceBudget(budget, () =>
+    maintenanceUnit(e, 35, disconnectDirectoryMaintenance),
+  );
+  expect(first.admitted && first.value.complete).toBe(false);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.census.statements).toBeLessThanOrEqual(35);
+  expect(
+    await e.DB.prepare(
+      "select value from directory_state where key='tenant.retire-journal'",
+    ).first("value"),
+  ).toBe(retained);
+  expect(
+    await e.DB.prepare("select value from directory_state where key=?")
+      .bind(K.retire)
+      .first("value"),
+  ).toBe("C-old");
+  const root = JSON.parse(
+    (await e.DB.prepare(
+      "select value from directory_state where key='disconnect.notice'",
+    ).first<string>("value")) ?? "{}",
+  );
+  expect(root.count).toBeGreaterThanOrEqual(2);
+  const frames: number[] = [];
+  let done = false;
+  for (let n = 0; n <= root.count + 1 && !done; n++) {
+    const b = maintenanceBudget(e.DB, 47);
+    done = (await withMaintenanceBudget(b, () => advanceDisconnectNotice(e)))
+      .done;
+    frames.push(b.census.statements);
+    expect(b.census.rejected).toBe(0);
+    expect(b.held).toBe(0);
+    expect(b.census.statements).toBeLessThanOrEqual(20);
+  }
+  expect(done).toBe(true);
+  expect(mail.sent).toHaveLength(root.count);
+  for (const email of recipients)
+    expect(mail.sent.map((m) => m.to)).toContain(email);
+  expect(await disconnectDirectoryMaintenance(e)).toEqual({ complete: true });
+  Object.assign(task.meta, {
+    disconnectParent: budget.census,
+    noticeFrames: frames,
+  });
 });

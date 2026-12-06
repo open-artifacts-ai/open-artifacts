@@ -6,6 +6,7 @@ import type {
   Member,
   SyncStatus,
 } from "@oa/shared";
+import { newId } from "@oa/shared";
 import { authConfig } from "../auth/config.js";
 import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
@@ -27,6 +28,7 @@ import { alertOwners, ownerEmails } from "./alert.js";
 import { initialBinding, planPage, retireTenant } from "./binding.js";
 import { directoryClient } from "./client.js";
 import { seal } from "./crypto.js";
+import { disconnectNoticeStatements } from "./disconnect-notices.js";
 import {
   GoogleApiError,
   getUser,
@@ -547,6 +549,13 @@ export async function cancelConnect(env: Env, user: Member): Promise<void> {
 }
 
 /** The system job's disconnect kept the state: a revoke failed (retry). */
+export class DirectoryMaintenancePending extends Error {
+  constructor() {
+    super("directory disconnect: owned cleanup or notification is pending");
+    this.name = "DirectoryMaintenancePending";
+  }
+}
+
 export class DisconnectRetry extends Error {
   constructor() {
     super("directory disconnect: revoke failed, state kept");
@@ -618,7 +627,43 @@ export async function disconnectDirectory(
   actor: AuditActor,
   o: { showProblem: boolean; retry?: boolean },
 ): Promise<SyncStatus> {
-  const [live, pend, sub, p, connected] = await Promise.all([
+  await disconnectDirectoryCore(env, actor, { retry: o.retry, notices: false });
+  return directoryStatus(env, o);
+}
+
+/** Fixed platform result; never runs the UI status reader after remote effects. */
+export async function disconnectDirectoryMaintenance(
+  env: Env,
+): Promise<{ complete: boolean }> {
+  return disconnectDirectoryCore(
+    env,
+    { kind: "system", id: null },
+    { retry: true, notices: true },
+  );
+}
+
+/** All fixed reads settle before an owned reservation is released. */
+async function settledDirectoryReads<T extends readonly unknown[]>(
+  reads: { [K in keyof T]: Promise<T[K]> },
+): Promise<T> {
+  const results = await Promise.allSettled(reads);
+  const errors = results
+    .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+    .map((r) => r.reason);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "directory_snapshot_failed");
+  return results.map(
+    (r) => (r as PromiseFulfilledResult<unknown>).value,
+  ) as unknown as T;
+}
+
+async function disconnectDirectoryCore(
+  env: Env,
+  actor: AuditActor,
+  o: { retry?: boolean; notices: boolean },
+): Promise<{ complete: boolean }> {
+  const [live, pend, sub, p, connected] = await settledDirectoryReads([
     readBinding(env, "live"),
     readBinding(env, "pending"),
     liveSub(env),
@@ -628,7 +673,7 @@ export async function disconnectDirectory(
       .first<{ c: number }>(),
   ]);
   // Any connection row, parsed or not: a corrupt binding with no token is wiped too.
-  if (!connected?.c) return directoryStatus(env, o);
+  if (!connected?.c) return { complete: true };
   const revoked = await revokeOutcome(env, live.sealed, "live");
   // The same Google account as the live token: one grant, revoked above.
   const samePending = !!live.sealed && !!p?.s && p.s === sub;
@@ -649,8 +694,8 @@ export async function disconnectDirectory(
     logInfo("directory_disconnect", { revoke: revoked, pending, kept: true });
     throw new DisconnectRetry();
   }
-  const [owners, tomb] = await Promise.all([
-    ownerEmails(env),
+  const [owners, tomb] = await settledDirectoryReads([
+    o.notices ? Promise.resolve([] as string[]) : ownerEmails(env),
     readSyncState(env),
   ]);
   // The system job: a token row other than the ones read above (a consent
@@ -658,11 +703,21 @@ export async function disconnectDirectory(
   // blocks the whole batch (one transaction), so the job never resolves
   // with a grant it did not revoke. The interactive path revokes it late.
   const guard = o.retry ? unseenTokens([live.sealed, pend.sealed]) : undefined;
+  const disconnectAuditId = newId();
   const [blocked, ...out] = await env.DB.batch([
     env.DB.prepare(`select ${guard ? `not ${guard.sql}` : "0"} as late`).bind(
       ...(guard?.args ?? []),
     ),
     audit(env, "directory.disconnect", AUDIT_TARGET, actor, {
+      ...(o.notices
+        ? {
+            id: disconnectAuditId,
+            detailSql: {
+              sql: "json_object('notified',(select count(*) from users where role='owner' and status='active'))",
+              args: [],
+            },
+          }
+        : {}),
       detail: {
         outcome: "disconnected",
         revoke: revoked,
@@ -678,6 +733,7 @@ export async function disconnectDirectory(
     // During customer_mismatch: the old Workspace is remembered first.
     keepPrior(env, guard),
     wipeState(env, guard),
+    ...(o.notices ? disconnectNoticeStatements(env, disconnectAuditId) : []),
   ]);
   if ((blocked?.results?.[0] as { late?: number } | undefined)?.late) {
     await audit(env, "directory.disconnect", AUDIT_TARGET, actor, {
@@ -712,11 +768,11 @@ export async function disconnectDirectory(
   }
   logInfo("directory_disconnect", { revoke: revoked, pending, won });
   await resetSync(env);
-  if (won)
+  if (won && !o.notices)
     await alertOwners(env, "disconnected", owners).catch((e) =>
       logWarn("directory_disconnect_alert", e),
     );
-  return directoryStatus(env, o);
+  return { complete: !o.notices };
 }
 
 /**

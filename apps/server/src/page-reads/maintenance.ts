@@ -1,5 +1,6 @@
 import { sweepLoginCodes } from "../auth/codes.js";
 import { withReadBudget, withRetries } from "../db/retry.js";
+import { advanceDisconnectNotice } from "../directory/disconnect-notices.js";
 import { retireTenant } from "../directory/retire.js";
 import { readRetire } from "../directory/store.js";
 import { sweepEmailCounters } from "../email/send.js";
@@ -65,6 +66,7 @@ export type MaintenanceRequest =
         | "outbox"
         | "reindex"
         | "directory-retire"
+        | "directory-disconnect-notice"
         | "words"
         | "bus-comments"
         | "reindex-tick";
@@ -110,6 +112,7 @@ export function validateMaintenance(
     "outbox",
     "reindex",
     "directory-retire",
+    "directory-disconnect-notice",
     "oauth-demand",
     "oauth-stage",
     "oauth-reopen",
@@ -276,6 +279,11 @@ export async function runMaintenance(
             );
             unfinished = !out.admitted;
             return out.admitted ? out.value : 0;
+          }
+          case "directory-disconnect-notice": {
+            const result = await advanceDisconnectNotice(env);
+            unfinished = !result.done;
+            return result.done ? 1 : 0;
           }
           case "directory-retire": {
             const customer = await readRetire(env);

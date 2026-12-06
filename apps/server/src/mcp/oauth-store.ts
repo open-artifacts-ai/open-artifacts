@@ -494,10 +494,12 @@ export async function oauthStoreAuthority(env: Env) {
     markers = snapshot.markers;
   validateMarkers(env, mode, rollbackOn(env), markers);
   const state = parseAuthorityState(snapshot.authority);
-  if (state.mode !== mode || state.rollback !== rollbackOn(env))
+  if (state.mode !== mode || state.rollback !== rollbackOn(env)) {
+    synced.delete(env.DB);
     throw new OAuthStoreMarkersError(
       "OAuth store authority changed. Retry the owned work.",
     );
+  }
   return {
     mode,
     authority: JSON.stringify(
@@ -1578,15 +1580,22 @@ async function syncMarkers(
     COPY_GEN_KEY,
     snapshot.raw[2],
   ];
-  // Materialize the snapshot guard before either row changes. The authority
-  // and the minimum off stamp are one real SQL statement, preserving the
-  // original cold d1 query cost rather than spending the effect suffix.
+  // Materialize the authority CAS before either row changes. Its authority
+  // row is never written from a stale snapshot. The monotonic d1 off stamp
+  // must still land after a concurrent non-rollback mode check (#3978), so
+  // an already-settled dual cache cannot hide a later d1 transition. A newer
+  // explicit rollback authority blocks this stamp. Both remain ONE physical
+  // statement; all receipt effects still validate fresh exact authority.
   const writes = [
     stamp
       ? db
           .prepare(`with observed(ok) as materialized(select ${observed}),
       entries(key,value) as(values(?,?),(?,?))
-      insert into settings(key,value) select key,value from entries,observed where ok
+      insert into settings(key,value) select key,value from entries,observed
+      where ok or (key=? and exists(select 1 from settings a where a.key=?
+        and case when json_valid(a.value) then json_extract(a.value,'$.v')=1
+          and json_extract(a.value,'$.mode') in ('kv','dual','d1')
+          and json_extract(a.value,'$.rollback')=0 else 0 end))
       on conflict(key) do update set value=excluded.value where
       (excluded.key=? and settings.value is ?) or
       (excluded.key=? and cast(excluded.value as integer)<cast(settings.value as integer))`)
@@ -1596,6 +1605,8 @@ async function syncMarkers(
             value,
             KV_WRITES_OFF_KEY,
             String(Date.now()),
+            KV_WRITES_OFF_KEY,
+            AUTHORITY_STATE_KEY,
             AUTHORITY_STATE_KEY,
             snapshot.authority,
             KV_WRITES_OFF_KEY,

@@ -5,7 +5,10 @@ import { billingActive } from "./billing/plan.js";
 import { reportSeats } from "./billing/seats.js";
 import { billingTick } from "./billing/store.js";
 import { withReadBudget, withRetries } from "./db/retry.js";
-import { disconnectDirectory } from "./directory/connect.js";
+import {
+  DirectoryMaintenancePending,
+  disconnectDirectoryMaintenance,
+} from "./directory/connect.js";
 import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
 import {
@@ -283,12 +286,25 @@ async function run(
       logWarn("system_job_unknown", new Error("unknown system job"));
       throw new Error("unknown system job");
     }
-    const s = await disconnectDirectory(
-      env,
-      { kind: "system", id: null },
-      { showProblem: false, retry: true },
+    const notices = await runFixedMaintenanceChild(env, {
+      job: "directory-disconnect-notice",
+      at,
+    });
+    frame.children.push(notices);
+    if (notices.errors?.length)
+      throw new AggregateError(
+        notices.errors,
+        "directory_disconnect_notices_failed",
+      );
+    if (!notices.complete) throw new DirectoryMaintenancePending();
+    // Five cold reads15 + tomb3 + original batch4 + notice companions3 =25.
+    // Reserve the full retry/error suffix before Google sees any revoke.
+    const result = await maintenanceUnit(env, 35, (e) =>
+      disconnectDirectoryMaintenance(e),
     );
-    logInfo("system_job", { job: "directory-disconnect", state: s.state });
+    if (!result.admitted || !result.value.complete)
+      throw new DirectoryMaintenancePending();
+    logInfo("system_job", { job: "directory-disconnect", state: "complete" });
     return;
   }
   if (event.cron === RECOVERY_CRON) {
