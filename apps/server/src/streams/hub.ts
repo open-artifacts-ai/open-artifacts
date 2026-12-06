@@ -30,7 +30,12 @@ import {
   SOCKET_TTL_MS,
   SOCKET_TTL_SLACK_MS,
 } from "../runtime/do.js";
-import { presenceStub, STREAM_PRESENCE_PREFIX } from "../runtime/presence.js";
+import {
+  INDEX_REPORT_MS,
+  presenceStub,
+  STREAM_PRESENCE_PREFIX,
+  socketIndexStub,
+} from "../runtime/presence.js";
 
 /** Trusted internal headers from stream routes (never client-supplied). */
 export const STREAM_ROLE_HEADER = "X-OA-Stream-Role";
@@ -95,6 +100,8 @@ export class StreamHub extends DurableObject<Env> {
   private producerGen = 0;
   /** Last producer generation for which an offline status was broadcast. */
   private lastOfflineGen = 0;
+  /** When this instance last reported to the install socket index (ms; memory only). */
+  private indexedAt = Number.NEGATIVE_INFINITY;
 
   /** Overridable in tests for deterministic rate-cap & TTL verification. */
   protected now(): number {
@@ -108,16 +115,40 @@ export class StreamHub extends DurableObject<Env> {
     }
   }
 
+  private streamPresenceKey(): string | null {
+    const id = this.ctx.id.name;
+    return id ? `${STREAM_PRESENCE_PREFIX}${id}` : null;
+  }
+
+  /**
+   * Tells the install's socket index (presence.ts INSTALL_INDEX) that this
+   * StreamHub holds a live socket, at most once per INDEX_REPORT_MS per
+   * instance. Fails open: the index is for suspend cleanup, never access control.
+   */
+  private async reportToIndex(): Promise<void> {
+    const now = this.now();
+    if (now - this.indexedAt < INDEX_REPORT_MS) return;
+    const idx = socketIndexStub(this.env);
+    const key = this.streamPresenceKey();
+    if (!idx || !key) return;
+    try {
+      await idx.seen(key);
+      this.indexedAt = now;
+    } catch (e) {
+      logError("socket_index_failed", e);
+    }
+  }
+
   private async touchPresence(
     actor: string,
     authzAt: number,
   ): Promise<boolean> {
-    const id = this.ctx.id.name;
+    const key = this.streamPresenceKey();
     const userId = actor.startsWith("u:") ? actor.slice(2) : "";
     const p = userId ? presenceStub(this.env, userId) : null;
-    if (!p || !id) return true;
+    if (!p || !key) return true;
     try {
-      return (await p.touch(`${STREAM_PRESENCE_PREFIX}${id}`, authzAt)).ok;
+      return (await p.touch(key, authzAt)).ok;
     } catch (e) {
       logError("stream_presence_touch_failed", e);
       return false;
@@ -137,6 +168,19 @@ export class StreamHub extends DurableObject<Env> {
     const name = this.ctx.id.name ?? "";
     const sep = name.indexOf(":");
     return sep >= 0 ? name.slice(sep + 1) : name;
+  }
+
+  /**
+   * Loads the persisted producer generation from DO storage when this isolate
+   * has not yet initialized `producerGen` (e.g. after hibernation).
+   */
+  private async loadProducerGen(): Promise<number> {
+    if (this.producerGen > 0) return this.producerGen;
+    const stored = (await this.ctx.storage.get<number>("producerGen")) ?? 0;
+    const fromSockets = this.currentProducerGen();
+    const max = Math.max(stored, fromSockets);
+    if (max > this.producerGen) this.producerGen = max;
+    return this.producerGen;
   }
 
   /**
@@ -163,7 +207,7 @@ export class StreamHub extends DurableObject<Env> {
   /** Returns the active producer socket matching the current generation, or null. */
   private producerSocket(): WebSocket | null {
     const gen = this.currentProducerGen();
-    if (gen === 0) return null;
+    if (gen === 0 || gen === this.lastOfflineGen) return null;
     for (const ws of this.ctx.getWebSockets("role:producer")) {
       const att = ws.deserializeAttachment() as SocketAttachment | null;
       if (att?.kind === "producer" && att.gen === gen) {
@@ -196,17 +240,33 @@ export class StreamHub extends DurableObject<Env> {
     } catch {
       return;
     }
-    if (
-      att?.kind === "producer" &&
-      typeof att.gen === "number" &&
-      att.gen === this.currentProducerGen() &&
-      this.lastOfflineGen !== att.gen
-    ) {
-      this.lastOfflineGen = att.gen;
-      this.broadcastViewers(
-        JSON.stringify({ type: "status", producerConnected: false }),
-      );
+    if (att?.kind !== "producer" || typeof att.gen !== "number") return;
+    if (this.lastOfflineGen === att.gen) return;
+    // Superseded by a newer generation already recorded in memory.
+    if (this.producerGen > att.gen) return;
+    // Superseded by another live producer socket (even after hibernation when
+    // `ws` may already be detached from `getWebSockets("role:producer")`).
+    for (const other of this.ctx.getWebSockets("role:producer")) {
+      if (other === ws) continue;
+      try {
+        const otherAtt =
+          other.deserializeAttachment() as SocketAttachment | null;
+        if (
+          otherAtt?.kind === "producer" &&
+          typeof otherAtt.gen === "number" &&
+          otherAtt.gen > att.gen
+        ) {
+          return;
+        }
+      } catch {
+        // closing
+      }
     }
+    if (this.producerGen < att.gen) this.producerGen = att.gen;
+    this.lastOfflineGen = att.gen;
+    this.broadcastViewers(
+      JSON.stringify({ type: "status", producerConnected: false }),
+    );
   }
 
   override async fetch(req: Request): Promise<Response> {
@@ -225,8 +285,10 @@ export class StreamHub extends DurableObject<Env> {
     const rawAt = req.headers.get(AUTHZ_AT_HEADER);
     const authzAt = rawAt !== null ? Number(rawAt) : Number.NaN;
     const validAt = Number.isSafeInteger(authzAt) && authzAt >= 1;
-    if (rawAt !== null && !validAt) {
-      return new Response("Invalid authorization time", { status: 400 });
+    if ((actor.startsWith("u:") && !validAt) || (rawAt !== null && !validAt)) {
+      return new Response("Missing or invalid authorization time", {
+        status: 400,
+      });
     }
 
     this.streamName = stream;
@@ -267,7 +329,6 @@ export class StreamHub extends DurableObject<Env> {
       await this.armAlarm(t + SOCKET_TTL_MS);
 
       if (
-        validAt &&
         actor.startsWith("u:") &&
         !(await this.touchPresence(actor, authzAt))
       ) {
@@ -278,6 +339,7 @@ export class StreamHub extends DurableObject<Env> {
         }
         return new Response(null, { status: 101, webSocket: pair[0] });
       }
+      await this.reportToIndex();
 
       // Immediately inform the viewer of producer liveness and replay the ring buffer.
       try {
@@ -303,8 +365,22 @@ export class StreamHub extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
-    // Producer connection: bump monotonic generation and replace any prior producer cleanly.
-    const nextGen = this.currentProducerGen() + 1;
+    // Producer connection: verify presence BEFORE bumping generation or evicting
+    // an existing healthy producer, so a revoked/stale reconnect never kills it.
+    if (actor.startsWith("u:") && !(await this.touchPresence(actor, authzAt))) {
+      const pair = new WebSocketPair();
+      const server = pair[1];
+      this.ctx.acceptWebSocket(server);
+      try {
+        server.close(4403, "access_removed");
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+
+    const storedGen = await this.loadProducerGen();
+    const nextGen = Math.max(storedGen, this.currentProducerGen()) + 1;
     this.producerGen = nextGen;
     for (const prev of this.ctx.getWebSockets("role:producer")) {
       try {
@@ -329,31 +405,27 @@ export class StreamHub extends DurableObject<Env> {
       gen: nextGen,
       allowedActions,
     } satisfies SocketAttachment);
+    await this.ctx.storage.put("producerGen", this.producerGen);
     await this.armAlarm(t + SOCKET_TTL_MS);
+    await this.reportToIndex();
 
-    if (
-      validAt &&
-      actor.startsWith("u:") &&
-      !(await this.touchPresence(actor, authzAt))
-    ) {
-      try {
-        server.close(4403, "access_removed");
-      } catch {
-        // already closed
-      }
-      return new Response(null, { status: 101, webSocket: pair[0] });
+    if (this.producerGen === nextGen && this.lastOfflineGen !== nextGen) {
+      this.broadcastViewers(
+        JSON.stringify({ type: "status", producerConnected: true }),
+      );
     }
-
-    this.broadcastViewers(
-      JSON.stringify({ type: "status", producerConnected: true }),
-    );
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   override webSocketMessage(ws: WebSocket, data: ArrayBuffer | string): void {
     const att = ws.deserializeAttachment() as SocketAttachment | null;
-    if (att?.kind !== "producer" || att.gen !== this.currentProducerGen()) {
-      // Viewers are strictly read-only over WebSocket; superseded producers are ignored.
+    const activeGen = this.currentProducerGen();
+    if (
+      att?.kind !== "producer" ||
+      att.gen !== activeGen ||
+      activeGen === this.lastOfflineGen
+    ) {
+      // Viewers are strictly read-only over WebSocket; superseded/errored producers are ignored.
       return;
     }
 
@@ -468,6 +540,11 @@ export class StreamHub extends DurableObject<Env> {
 
   override webSocketError(ws: WebSocket, _error: unknown): void {
     this.handleProducerDisconnect(ws);
+    try {
+      ws.close(1011, "error");
+    } catch {
+      // already closed
+    }
   }
 
   /**

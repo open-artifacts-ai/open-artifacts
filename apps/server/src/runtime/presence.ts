@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { LIMITS } from "@oa/shared";
+import { LIMITS, STREAM_NAME_RE } from "@oa/shared";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
@@ -78,6 +78,23 @@ export const BUS_INDEX_PREFIX = "bus:";
 export const DOC_PRESENCE_PREFIX = "doc:";
 /** #3998: a live stream hub's presence key is this prefix plus "{ownerId}:{streamName}". */
 export const STREAM_PRESENCE_PREFIX = "stream:";
+const STREAM_PRESENCE_MAX_LEN = 96;
+const STREAM_OWNER_RE = /^[A-Za-z0-9_-]{1,24}$/;
+
+function isValidPresenceKey(artifactId: unknown): artifactId is string {
+  if (typeof artifactId !== "string" || !artifactId) return false;
+  if (artifactId.startsWith(STREAM_PRESENCE_PREFIX)) {
+    if (artifactId.length > STREAM_PRESENCE_MAX_LEN) return false;
+    const rest = artifactId.slice(STREAM_PRESENCE_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0 || sep === rest.length - 1) return false;
+    return (
+      STREAM_OWNER_RE.test(rest.slice(0, sep)) &&
+      STREAM_NAME_RE.test(rest.slice(sep + 1))
+    );
+  }
+  return artifactId.length <= 64;
+}
 /**
  * #1299: a bus hub's daemon sockets are long-lived and hibernate, so its row
  * must outlive INDEX_WINDOW_MS (the hub reports on accept, not on a timer).
@@ -338,8 +355,7 @@ export class UserPresence extends DurableObject<Env> {
    */
   touch(artifactId: string, authzAt: number): { ok: boolean } {
     void this.actor;
-    if (typeof artifactId !== "string" || !artifactId || artifactId.length > 64)
-      throw new Error("invalid artifact id");
+    if (!isValidPresenceKey(artifactId)) throw new Error("invalid artifact id");
     if (!Number.isSafeInteger(authzAt)) throw new Error("invalid authzAt");
     const revoked = this.revokedAt();
     if (revoked !== null && authzAt <= revoked + SKEW_MS) return { ok: false };
@@ -423,8 +439,7 @@ export class UserPresence extends DurableObject<Env> {
    */
   seen(artifactId: string): void {
     this.indexOnly();
-    if (typeof artifactId !== "string" || !artifactId || artifactId.length > 64)
-      throw new Error("invalid artifact id");
+    if (!isValidPresenceKey(artifactId)) throw new Error("invalid artifact id");
     const now = this.now();
     this.sql.exec(
       `insert into seen (artifact_id, seen_at) values (?, ?)

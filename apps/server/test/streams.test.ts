@@ -10,7 +10,8 @@ import {
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/app.js";
-import { SOCKET_TTL_MS } from "../src/runtime/do.js";
+import { AUTHZ_AT_HEADER, SOCKET_TTL_MS } from "../src/runtime/do.js";
+import { presenceStub, socketIndexStub } from "../src/runtime/presence.js";
 import {
   STREAM_ACTIONS_HEADER,
   STREAM_ACTOR_HEADER,
@@ -91,13 +92,21 @@ async function openHubSocket(
     stream: string;
     actor: string;
     actions?: string[];
+    authzAt?: number | null;
   },
 ): Promise<{ status: number; client?: WsClient }> {
+  const authzAt =
+    opts.authzAt === undefined
+      ? opts.actor.startsWith("u:")
+        ? Date.now()
+        : undefined
+      : opts.authzAt;
   const headers: Record<string, string> = {
     Upgrade: "websocket",
     [STREAM_ROLE_HEADER]: opts.role,
     [STREAM_NAME_HEADER]: opts.stream,
     [STREAM_ACTOR_HEADER]: opts.actor,
+    ...(authzAt != null ? { [AUTHZ_AT_HEADER]: String(authzAt) } : {}),
     ...(opts.actions?.length
       ? { [STREAM_ACTIONS_HEADER]: opts.actions.join(",") }
       : {}),
@@ -446,8 +455,152 @@ describe("StreamHub Durable Object (#3998)", () => {
       ),
     );
 
+    // Health and action dispatch must immediately reflect producer offline after error.
+    const afterErr = await stub.health("reconnect");
+    expect(afterErr.producerConnected).toBe(false);
+    expect(await stub.dispatchAction("new_action", "u:owner-1")).toEqual({
+      ok: false,
+      code: "producer_offline",
+    });
+
     prod2.client!.close();
     view.client!.close();
+  });
+
+  it("supports 64-char stream names in UserPresence and closes sockets on revocation", async () => {
+    const stream64 = `s${"a".repeat(63)}`;
+    expect(stream64).toHaveLength(64);
+    const ownerId = "owner64char12345";
+    const viewerId = "viewer64char1234";
+    const stub = hubStub(`${ownerId}:${stream64}`);
+
+    const prod = await openHubSocket(stub, {
+      role: "producer",
+      stream: stream64,
+      actor: `u:${ownerId}`,
+      authzAt: Date.now(),
+    });
+    expect(prod.status).toBe(101);
+    const view = await openHubSocket(stub, {
+      role: "viewer",
+      stream: stream64,
+      actor: `u:${viewerId}`,
+      authzAt: Date.now(),
+    });
+    expect(view.status).toBe(101);
+
+    prod.client!.ws.send(JSON.stringify({ ok: 64 }));
+    await view.client!.until(() =>
+      view.client!.messages.some((m) => m.type === "frame"),
+    );
+
+    const prodClosed = new Promise<number>((resolve) => {
+      prod.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+    const viewClosed = new Promise<number>((resolve) => {
+      view.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+
+    await presenceStub(env, ownerId)!.closeAll("revoked");
+    expect(await prodClosed).toBe(4403);
+
+    await presenceStub(env, viewerId)!.closeAll("revoked");
+    expect(await viewClosed).toBe(4403);
+  });
+
+  it("requires X-OA-Authz-At for signed-in sockets and reports to INSTALL_INDEX for closeInstall", async () => {
+    const stub = hubStub("idxowner12345678:install-index-test");
+
+    // Signed-in connections without X-OA-Authz-At fail closed with 400.
+    const missingProd = await openHubSocket(stub, {
+      role: "producer",
+      stream: "install-index-test",
+      actor: "u:idxowner12345678",
+      authzAt: null,
+    });
+    expect(missingProd.status).toBe(400);
+
+    const missingViewer = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "install-index-test",
+      actor: "u:idxviewer1234567",
+      authzAt: null,
+    });
+    expect(missingViewer.status).toBe(400);
+
+    // Connect both a signed-in producer and an anonymous viewer.
+    const prod = await openHubSocket(stub, {
+      role: "producer",
+      stream: "install-index-test",
+      actor: "u:idxowner12345678",
+      authzAt: Date.now(),
+    });
+    expect(prod.status).toBe(101);
+    const anonView = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "install-index-test",
+      actor: "ip:203.0.113.42",
+    });
+    expect(anonView.status).toBe(101);
+
+    const prodClosed = new Promise<number>((resolve) => {
+      prod.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+    const anonClosed = new Promise<number>((resolve) => {
+      anonView.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+
+    // Install suspend closes both signed-in and anonymous StreamHub sockets.
+    await socketIndexStub(env)!.closeInstall("install_suspended");
+    expect(await prodClosed).toBe(4403);
+    expect(await anonClosed).toBe(4403);
+  });
+
+  it("does not evict an active healthy producer when a revoked/stale reconnect arrives", async () => {
+    const ownerId = "healthyowner1234";
+    const stub = hubStub(`${ownerId}:revoked-reconnect`);
+
+    // Healthy producer connects with a fresh authorization timestamp.
+    const now = Date.now();
+    const healthy = await openHubSocket(stub, {
+      role: "producer",
+      stream: "revoked-reconnect",
+      actor: `u:${ownerId}`,
+      actions: ["ping"],
+      authzAt: now + 60_000,
+    });
+    expect(healthy.status).toBe(101);
+
+    let healthyClosed = false;
+    healthy.client!.ws.addEventListener("close", () => {
+      healthyClosed = true;
+    });
+
+    // Mark user revoked at `now`, then attempt a stale reconnect with older authzAt.
+    await presenceStub(env, ownerId)!.markRevoked();
+    const stale = await openHubSocket(stub, {
+      role: "producer",
+      stream: "revoked-reconnect",
+      actor: `u:${ownerId}`,
+      actions: ["other"],
+      authzAt: now - 60_000,
+    });
+    expect(stale.status).toBe(101);
+    const staleCloseCode = await new Promise<number>((resolve) => {
+      stale.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+    expect(staleCloseCode).toBe(4403);
+
+    // Healthy producer must remain connected and still accept actions.
+    expect(healthyClosed).toBe(false);
+    const h = await stub.health("revoked-reconnect");
+    expect(h.producerConnected).toBe(true);
+    expect(h.allowedActions).toEqual(["ping"]);
+    expect(await stub.dispatchAction("ping", `u:${ownerId}`)).toEqual({
+      ok: true,
+    });
+
+    healthy.client!.close();
   });
 
   it("rate-limits allowlist control frames uniformly with data frames", async () => {
@@ -931,5 +1084,41 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
       capabilities: { streams?: string[] };
     };
     expect(after.capabilities.streams).toBeUndefined();
+  });
+
+  it("strips capabilities.streams when copying a shared/public artifact", async () => {
+    const e = streamsEnv();
+    const author = await login("streams-copy-author@example.com", "owner");
+    const copier = await login("streams-copy-copier@example.com", "member");
+
+    const origId = await createStreamArtifact(author.cookie, {
+      streams: ["author-metrics"],
+      visibility: "public",
+    });
+
+    const copyRes = await api(
+      app,
+      `${R.artifact(origId)}/copy`,
+      copier.cookie,
+      { method: "POST", body: {} },
+      e,
+    );
+    expect(copyRes.status).toBe(201);
+    const copied = (await copyRes.json()) as {
+      id: string;
+      capabilities: { streams?: string[] };
+    };
+    expect(copied.capabilities.streams).toBeUndefined();
+
+    // Copied artifact cannot connect to the copier's StreamHub under the stripped stream name.
+    const viewerWs = await fetchAndWait(
+      app,
+      new Request(
+        `https://app.localhost${R.artifactStream(copied.id, "author-metrics")}`,
+        { headers: { Upgrade: "websocket", Cookie: copier.cookie } },
+      ),
+      e,
+    );
+    expect(viewerWs.status).toBe(403);
   });
 });
