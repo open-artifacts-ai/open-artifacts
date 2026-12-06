@@ -221,6 +221,26 @@ describe("prod-setup.sh", () => {
     });
     expect(wsOnly.code).toBe(0);
   });
+  it("falls back to raw scan when a candidate JSON value has trailing text", () => {
+    const line = '{"x":"\\u0073ecret"} trailing text';
+    const r = install([line], 0, "install", { QUONFIG_SDK_KEY: "secret" });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(line);
+  });
+  it("aborts when a numeric JSON value leaks ANALYTICS_TOKEN or QUONFIG_SDK_KEY", () => {
+    const envs: Record<string, string>[] = [
+      { ANALYTICS_TOKEN: "123456" },
+      { QUONFIG_SDK_KEY: "123456" },
+    ];
+    for (const env of envs) {
+      const r = install(['{"value":123456}'], 0, "install", env);
+      expect(r.code, JSON.stringify(env)).not.toBe(0);
+      expect(r.out + r.err).toContain(
+        "token pattern found in output; aborting",
+      );
+      expect(r.out + r.err + r.sum).not.toContain("123456");
+    }
+  });
   it("fails when setup exits non-zero", () => {
     expect(install([ok("a")], 1).code).not.toBe(0);
   });

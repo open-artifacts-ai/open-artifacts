@@ -86,8 +86,8 @@ qf_trim="${qf_raw#"${qf_raw%%[![:space:]]*}"}"
 qf_trim="${qf_trim%"${qf_trim##*[![:space:]]}"}"
 # Scan the full output buffer for oa_pat_, ANALYTICS_TOKEN and QUONFIG_SDK_KEY.
 # Valid RFC-8259 JSON values (compact or pretty-printed, including all values of
-# duplicate keys and decoded escapes) have every string value checked while
-# skipping object property keys; non-JSON text spans are raw-scanned.
+# duplicate keys and decoded escapes) have every string and numeric value checked
+# while skipping object property keys; non-JSON text spans are raw-scanned.
 # Exits 0 when clean, 3 on leak, or another non-zero code on scanner error.
 leaks() {
   OA_AN_RAW="${an_trim:+$an_raw}" OA_AN_TRIM="$an_trim" \
@@ -146,8 +146,9 @@ leaks() {
         }
         return null;
       };
-      const parseObject = () => {
+      const parseObject = (vals) => {
         const saved = pos;
+        const startLen = vals.length;
         pos++;
         skipWs();
         if (pos < n && buf.charCodeAt(pos) === 0x7d) {
@@ -155,25 +156,28 @@ leaks() {
           return true;
         }
         while (pos < n) {
-          if (parseString() === null) { pos = saved; return false; }
+          if (parseString() === null) { pos = saved; vals.length = startLen; return false; }
           skipWs();
-          if (pos >= n || buf.charCodeAt(pos) !== 0x3a) { pos = saved; return false; }
+          if (pos >= n || buf.charCodeAt(pos) !== 0x3a) { pos = saved; vals.length = startLen; return false; }
           pos++;
           skipWs();
-          if (!parseValue()) { pos = saved; return false; }
+          if (!parseValue(vals)) { pos = saved; vals.length = startLen; return false; }
           skipWs();
-          if (pos >= n) { pos = saved; return false; }
+          if (pos >= n) { pos = saved; vals.length = startLen; return false; }
           const sep = buf.charCodeAt(pos);
           if (sep === 0x2c) { pos++; skipWs(); continue; }
           if (sep === 0x7d) { pos++; return true; }
           pos = saved;
+          vals.length = startLen;
           return false;
         }
         pos = saved;
+        vals.length = startLen;
         return false;
       };
-      const parseArray = () => {
+      const parseArray = (vals) => {
         const saved = pos;
+        const startLen = vals.length;
         pos++;
         skipWs();
         if (pos < n && buf.charCodeAt(pos) === 0x5d) {
@@ -181,34 +185,37 @@ leaks() {
           return true;
         }
         while (pos < n) {
-          if (!parseValue()) { pos = saved; return false; }
+          if (!parseValue(vals)) { pos = saved; vals.length = startLen; return false; }
           skipWs();
-          if (pos >= n) { pos = saved; return false; }
+          if (pos >= n) { pos = saved; vals.length = startLen; return false; }
           const sep = buf.charCodeAt(pos);
           if (sep === 0x2c) { pos++; skipWs(); continue; }
           if (sep === 0x5d) { pos++; return true; }
           pos = saved;
+          vals.length = startLen;
           return false;
         }
         pos = saved;
+        vals.length = startLen;
         return false;
       };
-      const parseValue = () => {
+      const parseValue = (vals) => {
         if (pos >= n) return false;
         const c = buf.charCodeAt(pos);
-        if (c === 0x7b) return parseObject();
-        if (c === 0x5b) return parseArray();
+        if (c === 0x7b) return parseObject(vals);
+        if (c === 0x5b) return parseArray(vals);
         if (c === 0x22) {
           const s = parseString();
           if (s === null) return false;
-          if (hasLeak(s)) leaked = true;
+          vals.push(s);
           return true;
         }
         if (buf.startsWith("true", pos)) { pos += 4; return true; }
         if (buf.startsWith("false", pos)) { pos += 5; return true; }
         if (buf.startsWith("null", pos)) { pos += 4; return true; }
         numRe.lastIndex = pos;
-        if (numRe.exec(buf)) { pos = numRe.lastIndex; return true; }
+        const num = numRe.exec(buf);
+        if (num) { pos = numRe.lastIndex; vals.push(num[0]); return true; }
         return false;
       };
       const isHws = (c) => c === 0x20 || c === 0x09;
@@ -225,7 +232,8 @@ leaks() {
         while (pos < n && isHws(buf.charCodeAt(pos))) pos++;
         const c = pos < n ? buf.charCodeAt(pos) : -1;
         if (c === 0x7b || c === 0x5b) {
-          if (parseValue()) {
+          const vals = [];
+          if (parseValue(vals)) {
             let end = pos;
             while (end < n && isHws(buf.charCodeAt(end))) end++;
             let after = -1;
@@ -242,6 +250,7 @@ leaks() {
             }
             if (after !== -1) {
               flushRaw(lineStart);
+              if (!leaked && vals.some(hasLeak)) leaked = true;
               pos = after;
               rawStart = after;
               continue;
