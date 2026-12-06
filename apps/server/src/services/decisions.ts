@@ -92,13 +92,20 @@ function answerTextOf(
 export async function listMyDecisions(
   env: Env,
   caller: MeCaller,
+  opts?: { excludeMemory?: boolean },
 ): Promise<DecisionsList> {
   const [words, inbox, profile] = await Promise.all([
-    listUserDecisions(env, caller, null, {
-      limit: 100,
-      kinds: DECISION_KINDS,
-    }),
-    inboxOf(env, caller),
+    listUserDecisions(
+      env,
+      caller,
+      null,
+      {
+        limit: 100,
+        kinds: DECISION_KINDS,
+      },
+      opts,
+    ),
+    inboxOf(env, caller, undefined, opts),
     getProfile(env, caller.user.id),
   ]);
 

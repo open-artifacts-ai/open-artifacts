@@ -3,6 +3,7 @@ import { type ListUserDecisionsInput, viewerPath } from "@oa/shared";
 import { and, type SQL, sql } from "drizzle-orm";
 import { type Caller, levelSql } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -111,8 +112,13 @@ function entry(env: Env, hit: Hit, agent: AgentAttr | null) {
 type ListUserDecisionsOptions = ListUserDecisionsInput & {
   kinds?: readonly Word["kind"][];
 };
+type ScopeOpts = { excludeMemory?: boolean };
 
-function wordScope(caller: Caller, i: ListUserDecisionsOptions) {
+function wordScope(
+  caller: Caller,
+  i: ListUserDecisionsOptions,
+  opts?: ScopeOpts,
+) {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Sign in first.");
   const guest = isGuestRole(caller.user.role);
@@ -128,6 +134,7 @@ function wordScope(caller: Caller, i: ListUserDecisionsOptions) {
           )})`,
         ]
       : []),
+    ...(opts?.excludeMemory ? [sql.raw(notSealedRaw())] : []),
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {
@@ -165,8 +172,9 @@ async function recentKeywordHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsOptions,
+  opts?: ScopeOpts,
 ) {
-  const scope = wordScope(caller, i);
+  const scope = wordScope(caller, i, opts);
   const limit = i.limit ?? 25;
   const filters = scope.filters;
   if (i.cursor) {
@@ -298,10 +306,11 @@ async function rankedHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsOptions & { q: string },
+  opts?: ScopeOpts,
 ) {
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
-  const scope = wordScope(caller, i);
+  const scope = wordScope(caller, i, opts);
   const score = keywordScore(i.q, scope.guest);
   const keyword = await selectHits(env, scope, {
     where: sql`(${score}) > 0`,
@@ -350,18 +359,26 @@ export async function listUserDecisions(
   caller: Caller,
   agent: AgentAttr | null,
   input: ListUserDecisionsOptions,
+  opts?: ScopeOpts,
 ) {
   if (input.q) {
-    const { hits, nextCursor, mode } = await rankedHits(env, caller, {
-      ...input,
-      q: input.q,
-    });
+    const { hits, nextCursor, mode } = await rankedHits(
+      env,
+      caller,
+      { ...input, q: input.q },
+      opts,
+    );
     return {
       entries: hits.map((hit) => entry(env, hit, agent)),
       nextCursor,
       recall: mode,
     };
   }
-  const { hits, nextCursor } = await recentKeywordHits(env, caller, input);
+  const { hits, nextCursor } = await recentKeywordHits(
+    env,
+    caller,
+    input,
+    opts,
+  );
   return { entries: hits.map((hit) => entry(env, hit, agent)), nextCursor };
 }
