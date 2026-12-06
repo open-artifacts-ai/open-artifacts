@@ -21,7 +21,7 @@ import type { Env } from "../src/env.js";
 import { userActor } from "../src/services/audit.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
 import { directoryMode } from "../src/services/spaces.js";
-import { mailer, uniq } from "./auth-helpers.js";
+import { completeDirectoryApplyFixture, mailer, uniq } from "./auth-helpers.js";
 import {
   APP,
   app,
@@ -62,7 +62,7 @@ const engine = (s: DurableObjectState) => new SyncEngine(e, s.storage);
 async function drain(now: number) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await engine(s).alarm(now);
+      await completeDirectoryApplyFixture(e, () => engine(s).alarm(now));
       if (!engine(s).due(now)) return true;
     }
     return false;
@@ -673,7 +673,9 @@ function raced(
 /** Alarms at `now` until no lane may run, inside a DO call. */
 async function drainIn(s: DurableObjectState, now: number, en: Env = e) {
   for (let i = 0; i < 80; i++) {
-    await new SyncEngine(en, s.storage).alarm(now);
+    await completeDirectoryApplyFixture(en, () =>
+      new SyncEngine(en, s.storage).alarm(now),
+    );
     if (!new SyncEngine(en, s.storage).due(now)) return;
   }
   throw new Error("run never finished");

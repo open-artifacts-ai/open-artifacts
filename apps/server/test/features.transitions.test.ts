@@ -25,7 +25,12 @@ import type { Env } from "../src/env.js";
 import type { UserPresence } from "../src/runtime/presence.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
 import { getUser } from "../src/services/users.js";
-import { mailer, seedUser, uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryApplyFixture,
+  mailer,
+  seedUser,
+  uniq,
+} from "./auth-helpers.js";
 import {
   app,
   connect,
@@ -77,7 +82,9 @@ const tick = (now: number, en: Env) =>
 async function drain(now: number, en: Env) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await new SyncEngine(en, s.storage).alarm(now);
+      await completeDirectoryApplyFixture(en, () =>
+        new SyncEngine(en, s.storage).alarm(now),
+      );
       if (!new SyncEngine(en, s.storage).due(now)) return true;
     }
     return false;

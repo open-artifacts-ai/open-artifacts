@@ -287,7 +287,7 @@ export async function completeCutoffRequestFixture(
   e: Env,
   userId: string,
   purpose: Parameters<typeof settlePostCutoffDemand>[2],
-  request: () => Promise<Response>,
+  request: () => Response | Promise<Response>,
 ): Promise<Response> {
   const first = await request();
   if (first.status !== 503) return first;

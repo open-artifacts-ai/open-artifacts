@@ -39,6 +39,7 @@ import type { DirectorySync } from "../src/directory/sync-do.js";
 import type { Env } from "../src/env.js";
 import { feedSync, SYNC_DO_NAME } from "../src/services/directory.js";
 import {
+  completeDirectoryApplyFixture,
   completeDirectoryDisconnectFixture,
   mailer,
   uniq,
@@ -330,7 +331,7 @@ const cronTick = async (now: number, calls: GateCall[] = gateCalls) => {
 async function alarms(now: number): Promise<"done" | "starved"> {
   return inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await engine(s).alarm(now);
+      await completeDirectoryApplyFixture(e, () => engine(s).alarm(now));
       if (!engine(s).due(now)) return "done";
       if (!box.tok && !box.fault) return "starved";
     }
