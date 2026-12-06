@@ -1005,7 +1005,7 @@ export function allocateVersion(
         ...afterArgs,
         ...guardArgs,
       ),
-    ...(via ? [countVersionStmt(db, via, a.userId, a.id, a.now)] : []),
+    ...countVersionStmt(db, via, a.userId, a.id, a.now),
   ];
 }
 

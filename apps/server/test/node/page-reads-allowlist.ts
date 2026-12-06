@@ -544,7 +544,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "<imports>": 4,
       agentCandidateSql: 1,
       agentViaSql: 2,
-      allocateVersion: 55,
+      allocateVersion: 54,
       artifactFilterConditions: 24,
       changedNotices: 2,
       copiedFromDescription: 2,
