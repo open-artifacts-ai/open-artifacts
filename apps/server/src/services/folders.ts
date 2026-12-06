@@ -40,6 +40,7 @@ export {
   RESTORE_ENQUEUE_MAX,
   renameFolder,
   restoreFolder,
+  sealedRoot,
   subtreePages,
   trashFolder,
   WIDEN_MAX_FOLDERS,
