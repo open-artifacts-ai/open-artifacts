@@ -26,7 +26,15 @@ import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
 
 const e: Env = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
-beforeEach(() => resetOAuthStoreMarkers());
+beforeEach(async () => {
+  resetOAuthStoreMarkers();
+  // Each scenario drives install-wide fair selectors. Isolate this worker's
+  // previous protocol fixtures, like oauth-receipts.test.ts; do not count
+  // unrelated prior roots as steps of this scenario's exact GC proof.
+  await e.DB.prepare(
+    "delete from settings where key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%' or key like 'oauth:effect:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:control:%' or key like 'oauth:cutoff-demand:%' or key like 'oauth:cutoff-complete:%'",
+  ).run();
+});
 async function admin() {
   const id = await seedUser(`cutoff-actor-${newId()}@example.test`, "admin");
   const user = await getUser(e, id);
