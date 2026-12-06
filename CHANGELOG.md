@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.353.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.353.0...v0.353.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **asks:** allow role successor to supersede or withdraw prior holder open asks (Closes [#3973](https://github.com/open-artifacts-ai/open-artifacts/issues/3973)) ([#3987](https://github.com/open-artifacts-ai/open-artifacts/issues/3987)) ([a827442](https://github.com/open-artifacts-ai/open-artifacts/commit/a8274425893ee2dc6e5d493be57d780078157850))
+
 ## [0.353.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.5...v0.353.0) (2026-12-06)
 
 
