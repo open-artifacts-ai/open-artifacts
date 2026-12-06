@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.352.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.4...v0.352.5) (2026-12-06)
+
+
+### Bug Fixes
+
+* **comments:** keep Escape dismissal per @-token and render harness logos consistently on role rows ([#3985](https://github.com/open-artifacts-ai/open-artifacts/issues/3985)) ([612183a](https://github.com/open-artifacts-ai/open-artifacts/commit/612183aca9da1c7c11b6857bdbb8f1da91a6da1a))
+
 ## [0.352.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.3...v0.352.4) (2026-12-05)
 
 
