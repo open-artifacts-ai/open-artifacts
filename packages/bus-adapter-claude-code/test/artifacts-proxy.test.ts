@@ -1249,4 +1249,117 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     await vi.advanceTimersByTimeAsync(60);
     expect(await slowPending).toEqual({ proof: null, kind: null });
   });
+
+  it("ignores inherited PID-bearing FreeHand Desktop session when fh.pid is not an ancestor, while resolving PID-less Web and true Desktop descendants", async () => {
+    const dir = makeTmpDir();
+    const fhHome = join(dir, "fh-home");
+
+    // 1. PID-bearing FreeHand Desktop session (pid: 700)
+    const desktopDir = join(fhHome, "sessions", "fh-desktop");
+    mkdirSync(desktopDir, { recursive: true });
+    writeFileSync(
+      join(desktopDir, "session.json"),
+      JSON.stringify({
+        id: "fh-desktop",
+        cwd: "/tmp/fh-desktop",
+        pid: 700,
+        proc_start: "fh-start-700",
+      }),
+    );
+
+    // (a) Non-descendant process (e.g. detached tmux pane or script) inheriting FREEHAND_SESSION
+    // whose fh.pid (700) is NOT in its ancestor chain: must return undefined, NOT dial daemon,
+    // and NOT emit X-OA-Agent-Link-Kind: freehand.
+    const nonDescendantProc: Record<number, { ppid: number; name: string }> = {
+      900: { ppid: 800, name: "/bin/zsh" },
+      800: { ppid: 1, name: "/usr/bin/tmux" },
+    };
+    const nonDescendant = await resolveArtifactsLinkSession(undefined, {
+      pid: 901,
+      ppid: 900,
+      proc: (p) => nonDescendantProc[p] ?? null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+      userHome: dir,
+    });
+    expect(nonDescendant).toBeUndefined();
+
+    let connectCalls = 0;
+    const sentHeaders: Array<{ proof: string | null; kind: string | null }> =
+      [];
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_11111111111111111111111111111111",
+      }),
+      connect: async (h) => {
+        connectCalls += 1;
+        return fakeDaemonClient({
+          caps: [ADAPTER_CAPS.link],
+          onRequest: async () => ({
+            v: 1,
+            id: "1",
+            type: "link_proofed",
+            bound: false,
+          }),
+        })(h);
+      },
+      resolveSession: (meta) =>
+        resolveArtifactsLinkSession(meta, {
+          pid: 901,
+          ppid: 900,
+          proc: (p) => nonDescendantProc[p] ?? null,
+          env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+          userHome: dir,
+        }),
+      fetch: async (_input, init) => {
+        const h = new Headers(init?.headers);
+        sentHeaders.push({
+          proof: h.get(LINK_PROOF_HEADER),
+          kind: h.get(LINK_KIND_HEADER),
+        });
+        return jsonRpcResponse({ ok: true });
+      },
+    });
+    await proxy.call({ name: "publish_artifact" });
+    expect(connectCalls).toBe(0);
+    expect(sentHeaders).toEqual([{ proof: null, kind: null }]);
+
+    // (b1) True descendant of PID-bearing FreeHand Desktop session (fh.pid 700 in ancestor chain)
+    const descendantProc: Record<number, { ppid: number; name: string }> = {
+      750: { ppid: 700, name: "/bin/zsh" },
+      700: { ppid: 1, name: "/usr/local/bin/freehand" },
+    };
+    const desktopDescendant = await resolveArtifactsLinkSession(undefined, {
+      pid: 751,
+      ppid: 750,
+      proc: (p) => descendantProc[p] ?? null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+      userHome: dir,
+    });
+    expect(desktopDescendant?.key).toBe("freehand:fh-desktop");
+    expect(desktopDescendant?.hello.kind).toBe("freehand");
+    expect(desktopDescendant?.hello.caps).toContain(ADAPTER_CAPS.link);
+
+    // (b2) PID-less FreeHand Web session (fh.pid === undefined) still resolves to freehand
+    const webDir = join(fhHome, "sessions", "fh-web");
+    mkdirSync(webDir, { recursive: true });
+    writeFileSync(
+      join(webDir, "session.json"),
+      JSON.stringify({
+        id: "fh-web",
+        cwd: "/tmp/fh-web",
+        proc_start: "fh-start-web",
+      }),
+    );
+    const webSession = await resolveArtifactsLinkSession(undefined, {
+      pid: 901,
+      ppid: 900,
+      proc: (p) => nonDescendantProc[p] ?? null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: webDir },
+      userHome: dir,
+    });
+    expect(webSession?.key).toBe("freehand:fh-web");
+    expect(webSession?.hello.kind).toBe("freehand");
+    expect(webSession?.hello.caps).toContain(ADAPTER_CAPS.link);
+  });
 });

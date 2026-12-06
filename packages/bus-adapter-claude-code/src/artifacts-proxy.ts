@@ -656,7 +656,7 @@ export async function resolveArtifactsLinkSession(
   }
 
   // PID-less FreeHand session (e.g. FreeHand Web) when no closer ancestor harness matched.
-  if (fh) {
+  if (fh && fh.pid === undefined) {
     const hello = freehandHello(fh, pid, [ADAPTER_CAPS.link]);
     return { key: `freehand:${fh.id}`, hello };
   }
