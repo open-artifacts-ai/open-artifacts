@@ -189,11 +189,13 @@ import {
   type PutRoleResult,
   pendingMoveAudits,
   putRole,
+  type RoleAskOwner,
   type RoleFaceRow,
   type RoleMove,
   resolveRoleAnywhere,
   resolveRoleIn,
   restoreClearedRole,
+  roleAskOwner,
   roleFaces,
   roleForward,
   roleHasReach,
@@ -6692,6 +6694,25 @@ export class BusHub extends DurableObject<Env> {
       name: h.name,
       ...(identity ? { identityId: identity } : {}),
     };
+  }
+
+  /**
+   * #3973: whether an ask posted by `identityId` at `originAt` moved with a
+   * role handover, and the current live holder's identity id if any. Worker only.
+   */
+  async roleAskOwner(
+    identityId: string,
+    originAt: number,
+  ): Promise<RoleAskOwner> {
+    if (typeof identityId !== "string" || identityId === "")
+      return { moved: false };
+    if (!Number.isFinite(originAt)) return { moved: false };
+    return roleAskOwner(
+      this.ctx.storage.sql,
+      OWNER_ORG_ID,
+      identityId,
+      originAt,
+    );
   }
 
   /**

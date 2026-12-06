@@ -1557,6 +1557,68 @@ export function roleForward(
   );
 }
 
+/** #3973: whether an ask moved with a role handover, and its current live holder's identity id. */
+export type RoleAskOwner =
+  | { moved: false }
+  | { moved: true; holderIdentityId: string | null };
+
+/**
+ * #3973: whether an ask posted by `identity` at `originAt` belonged to a role
+ * that has since moved on (same half-open holding interval `[held_from, at)` as
+ * `roleForward`), and if so, the current live holder's identity id (or null
+ * when the role is vacant, deleted, or its holder is offline).
+ *
+ * When the role was handed back to the original session (`r.agent_id = fromId`),
+ * returns `{ moved: false }`.
+ */
+export function roleAskOwner(
+  sql: SqlStorage,
+  orgId: string,
+  identity: string,
+  originAt: number,
+): RoleAskOwner {
+  const move = one<{ roleId: string; fromId: string }>(
+    sql,
+    `select m.role_id as roleId, m.from_agent_id as fromId
+       from role_moves m indexed by role_moves_identity
+      where m.org_id = ? and m.from_identity = ?
+        and m.held_from <= ? and ? < m.at
+      order by m.held_from desc, m.rowid desc
+      limit 1`,
+    orgId,
+    identity,
+    originAt,
+    originAt,
+  );
+  if (move === null) return { moved: false };
+  const role = one<{
+    agentId: string | null;
+    identityId: string | null;
+    live: number | null;
+    agentNs: string | null;
+    agentGlobal: number | null;
+    roleNs: string;
+  }>(
+    sql,
+    `select r.agent_id as agentId, a.identity_id as identityId, a.live as live,
+            a.namespace as agentNs, a.global as agentGlobal, r.namespace as roleNs
+       from roles r
+       left join agents a on a.id = r.agent_id
+      where r.org_id = ? and r.id = ?`,
+    orgId,
+    move.roleId,
+  );
+  if (role && role.agentId === move.fromId) return { moved: false };
+  const holderIdentityId =
+    role &&
+    role.agentId !== null &&
+    role.live === 1 &&
+    (role.agentNs === role.roleNs || role.agentGlobal === 1)
+      ? (role.identityId ?? null)
+      : null;
+  return { moved: true, holderIdentityId };
+}
+
 /** Removes role `id`; false when there was none. The name is free at once. */
 export function deleteRole(
   sql: SqlStorage,
