@@ -4743,7 +4743,8 @@ it("collects an older terminal root without dropping a later same-generation use
   Object.assign(context.task.meta, { userTerminalCensus: histogram });
 });
 
-it("captures an immutable post-cutoff demand in the owner batch and keeps restored admission fenced until positive completion", async () => {
+it("captures an immutable post-cutoff demand in the owner batch and keeps restored admission fenced until positive completion", async (context) => {
+  const census: Record<string, number[]> = {};
   const f = await consent();
   const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
   const write = () =>
@@ -4758,8 +4759,10 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     write(),
   ]);
   const demand = await f.e.DB.prepare(
-    "select key,value from settings where key like 'oauth:cutoff-demand:%'",
-  ).first<{ key: string; value: string }>();
+    "select key,value from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=?",
+  )
+    .bind(f.user.id)
+    .first<{ key: string; value: string }>();
   if (!demand) throw new Error("missing demand");
   const payload = JSON.parse(demand.value);
   expect(payload).toMatchObject({
@@ -4770,8 +4773,10 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
   await write().run();
   expect(
     await f.e.DB.prepare(
-      "select count(*) n from settings where key like 'oauth:cutoff-demand:%'",
-    ).first<number>("n"),
+      "select count(*) n from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=?",
+    )
+      .bind(f.user.id)
+      .first<number>("n"),
   ).toBe(1);
   // Ordinary restore is not permission to ignore the already committed cutoff.
   await f.e.DB.prepare(
@@ -4797,6 +4802,8 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     expect(step.value.operationFailed).toBe(false);
     expect(budget.census.statements).toBeLessThanOrEqual(35);
     expect(budget.census.rejected).toBe(0);
+    (census[step.value.outcome] ??= []).push(budget.census.statements);
+    Object.assign(context.task.meta, { demandCensus: census });
     return step.value;
   };
   const admitted = await advance();
@@ -4976,8 +4983,10 @@ it("queues a later captured cutoff instead of adopting it before an earlier dura
   }
   const rows = (
     await f.e.DB.prepare(
-      "select key,value from settings where key like 'oauth:cutoff-demand:%' order by json_extract(value,'$.cutoff.epoch')",
-    ).all<{ key: string; value: string }>()
+      "select key,value from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=? order by json_extract(value,'$.cutoff.epoch')",
+    )
+      .bind(f.user.id)
+      .all<{ key: string; value: string }>()
   ).results;
   expect(rows).toHaveLength(2);
   const step = async (key: string) => {

@@ -7641,6 +7641,10 @@ async function admitUserGrantRetirement(
   if (!maintenanceCensus()) throw unavailable();
   // Cold authority9 + canonical cutoff3 + control init1/read3 + root3 +
   // fresh authority3 + three atomic members3 + positive readback3 =28.
+  // Demand adoption replaces cutoff3 with demand/receipt3 and adds ref1:29.
+  // Completion: cold9 + demand3 + init1/control3/root3 + authority3 + batch3
+  // + positive receipt readback3 =28. Hold35 covers each WHOLE chosen stage.
+  // Ref/predicate checks add no physical statements. No parent-budget claim.
   // Reserve the readback/error suffix before closing admission or writing refs.
   return maintenanceUnit(env, fromDemand ? 35 : 29, async (reserved) => {
     const before = maintenanceCensus(),
