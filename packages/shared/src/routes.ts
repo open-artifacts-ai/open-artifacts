@@ -58,6 +58,10 @@ export const R = {
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
   /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
   folders: "/api/v1/folders",
+  /** POST SuggestFolderInput -> SuggestFolderResult: smart non-sealed folder suggestions and contextual new-folder name (#1499 Slice 2A). */
+  suggestFolder: "/api/v1/folders/suggest",
+  /** POST UndoMergeFolderInput -> UndoMergeFolderResult: undo a recent folder merge using its bounded signed undoToken (#1499 Slice 2A). */
+  undoMergeFolder: "/api/v1/folders/merge/undo",
   /** GET -> FolderDetail (the folder, the caller's level, the visible breadcrumb); PATCH RenameFolderInput -> Folder. 404 when the caller has no level on it. */
   folder: (id: string) => `/api/v1/folders/${seg(id)}`,
   /** GET (FolderChildrenQuery) -> FolderChildren: direct children, folders then pages. */
@@ -68,6 +72,8 @@ export const R = {
   restoreFolder: (id: string) => `/api/v1/folders/${seg(id)}/restore`,
   /** POST MoveFolderInput -> AccessChangePreview (without confirmToken) or Folder (with confirmToken, browser session only). Same-space folder move (#1499). */
   moveFolder: (id: string) => `/api/v1/folders/${seg(id)}/move`,
+  /** POST MergeFolderInput -> AccessChangePreview (without confirmToken) or MergeFolderResult (with confirmToken, browser session only). Same-space normal-folder merge with bounded undo token (#1499 Slice 2A). */
+  mergeFolder: (id: string) => `/api/v1/folders/${seg(id)}/merge`,
   /** GET -> Share[] (direct shares on the folder; ?inherited=1 -> InheritedShares); PUT FolderShareInput -> AccessChangePreview (widening without token) or Share (committed). (#1499) */
   folderShares: (id: string) => `/api/v1/folders/${seg(id)}/shares`,
   /** DELETE -> 204: removes a direct folder share row (narrowing; no token or size bound). (#1499) */

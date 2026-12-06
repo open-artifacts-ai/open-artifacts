@@ -152,6 +152,14 @@ export {
   WIDEN_MAX_PAGES,
   widenBounds,
 } from "./confirm-effect.js";
+export {
+  MERGE_UNDO_MAX_ITEMS,
+  MERGE_UNDO_TTL_MS,
+  type MergeFolderServiceResult,
+  mergeFolder,
+  type UndoMergeServiceResult,
+  undoMergeFolder,
+} from "./folder-merge.js";
 export { moveArtifactFolder, moveFolder } from "./folder-move.js";
 export {
   deleteFolderShare,
@@ -159,3 +167,9 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+export {
+  AUTO_FILE_MIN_SCORE,
+  deriveSuggestedFolderName,
+  resolveFolderPath,
+  suggestFolders,
+} from "./folder-suggest.js";

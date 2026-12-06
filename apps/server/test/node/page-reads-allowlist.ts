@@ -59,8 +59,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [813a6f06a6e1] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
-      "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
+      "ROUTE_POLICY [5e5dde2acacc] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "TOOL_POLICY [54f721f2da94] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
     },
   },
   "billing/caps.ts": {
@@ -326,8 +326,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [11f4ee1d86fc] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [8333b937b518] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [574033217b4b] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [366b71a64d6e] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [942397285c54] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [768e9129c6aa] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -390,7 +390,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [ece68ebd2690] d = d.replace(r.from, r.to);": 4,
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       "NO_SPACES_TEXT [d7c8428c8d92] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
-      'TOOL_DEFS [86687a24e411] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
+      'TOOL_DEFS [ecaba47aa589] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,

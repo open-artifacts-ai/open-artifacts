@@ -58,6 +58,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "folder.make": "pages",
   "folder.rename": "pages",
   "folder.move": "pages",
+  "folder.merge": "pages",
+  "folder.merge_undo": "pages",
   "folder.share": "sharing",
   "folder.unshare": "sharing",
   "folder.trash": "pages",
@@ -524,6 +526,8 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "folder.make": () => "Made a folder",
   "folder.rename": () => "Renamed a folder",
   "folder.move": () => "Moved a folder",
+  "folder.merge": () => "Merged a folder",
+  "folder.merge_undo": () => "Undid a folder merge",
   "folder.share": (e) => {
     const role = str(e.detail?.role);
     return role ? `Shared a folder as ${role}` : "Shared a folder";

@@ -115,6 +115,13 @@ export type ConfirmOp =
       destinationId: string;
     }
   | {
+      action: "folder.merge";
+      actorId: string;
+      itemId: string;
+      sourceId: string;
+      destinationId: string;
+    }
+  | {
       action: "artifact.move_folder";
       actorId: string;
       itemId: string;
@@ -912,6 +919,189 @@ export function folderMoveEffectSql(args: {
     join spaces sp on sp.id = cfg.space_id
     join folder_paths fp on fp.ancestor_id = cfg.folder_id
     join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id
+    join agent_listens al on al.removed_at is null and al.until > cfg.now_ms
+      and (al.scope = 'all' or al.artifact_id = a.id or (al.scope = 'space' and al.space_id = a.space_id))
+    join users su on su.id = al.member_id
+    left join notification_prefs np on np.user_id = al.owner_id
+    group by al.owner_id, al.member_id, a.id
+  ) dl where dl.before <> dl.after`;
+
+  return [
+    { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
+    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "delivery", frag: deliveryFrag },
+  ];
+}
+
+/**
+ * Per-kind SQL queries producing `(principal, resource_kind, resource_id,
+ * before, after)` for merging normal folder `sourceId` into normal folder
+ * `targetId` within `spaceId`.
+ *
+ * Unlike `folderMoveEffectSql`, `sourceId` itself is soft-trashed (so direct
+ * `share_rows` on `sourceId` stop granting access to `sourceId`, to moved live
+ * artifacts, and to moved live subfolders), while only live direct artifacts
+ * and live direct subfolders (and their descendants) move under `targetId`.
+ * Already-trashed subfolders directly under `sourceId` remain under `sourceId`.
+ */
+export function folderMergeEffectSql(args: {
+  env: Env;
+  sourceId: string;
+  targetId: string;
+  spaceId: string;
+  now?: number;
+  plan?: EffectivePlan | null;
+}): EffectParts {
+  const { env, sourceId, targetId, spaceId } = args;
+  const now = args.now ?? Date.now();
+  const cfg = authConfig(env);
+  const planCtx = planSqlCtxOf(env, args.plan);
+  const guestsRo = cfg.guestsReadOnly ? 1 : 0;
+  const domainsJson = JSON.stringify(cfg.domains);
+
+  const afLiveOrTrashed = (includeTrashedCond?: string) =>
+    includeTrashedCond
+      ? `(af.deleted_at is null or ${includeTrashedCond})`
+      : "af.deleted_at is null";
+
+  const subRankExclSource = (
+    targetCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.source_id and sub.distance > 0 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${targetCol}), 0)`;
+
+  const subCommExclSource = (
+    targetCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `exists (select 1 from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.source_id and sub.distance > 0 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${targetCol})`;
+
+  const ancRank = (folderCol: string, emailCol: string) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${folderCol}), 0)`;
+
+  const ancComm = (folderCol: string, emailCol: string) =>
+    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${folderCol})`;
+
+  const directRank = (artIdCol: string, emailCol: string) =>
+    `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol}), 0)`;
+
+  const directComm = (artIdCol: string, emailCol: string) =>
+    `exists (select 1 from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol} and (${DIRECT_SHARE_ROLE}) = 'commenter')`;
+
+  const pCte = q`with cfg as (
+    select ${sourceId} as source_id, ${targetId} as target_id, ${spaceId} as space_id, ${planCtx.ownerEmail} as owner_email
+  ),
+  moved_folders as materialized (
+    select fp.folder_id
+    from cfg
+    join folders r on r.space_id = cfg.space_id and r.parent_id = cfg.source_id
+      and r.deleted_at is null and r.kind = 'normal'
+    join folder_paths fp on fp.ancestor_id = r.id
+  ),
+  p_emails as (
+    select distinct sr.grantee_id as email from cfg
+    join folder_paths fp on fp.folder_id = cfg.source_id or fp.folder_id = cfg.target_id
+    join folders af on af.id = fp.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id
+    join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email'
+  ),
+  p as (
+    select pe.email,
+      case when u.id is not null then 'u:' || u.id else 'e:' || pe.email end as principal,
+      ${raw(USER_STATE_EXPR("u"))} as user_state,
+      ${raw(CAP_EXPR("u", guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} as cap,
+      case when u.role in ('owner','admin','member') then 1 else 0 end as is_team,
+      case when sp.kind <> 'shared' and sp.id = u.id then 1 else 0 end as own_personal,
+      case when sp.kind <> 'shared' then 1 else 0 end as personal,
+      ${raw(SPACE_RANK_EXPR("u", "sp"))} as space_rank,
+      coalesce(sp.public_links, 0) as public_links
+    from cfg join spaces sp on sp.id = cfg.space_id join p_emails pe left join users u on u.email = pe.email
+  )`;
+
+  const folderInner = `select p.principal, f.id as rid,
+    0 as d,
+    p.own_personal as own, p.space_rank as sr,
+    ${ancRank("cfg.source_id", "p.email")} as r_b,
+    case when ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    0 as r_a,
+    0 as c_a,
+    p.cap, case when f.kind = 'sealed' then 1 else 0 end as sl, p.public_links as pl, p.user_state as u
+    from cfg cross join p
+    join folders f on f.id = cfg.source_id and f.space_id = cfg.space_id
+    union all
+    select p.principal, f.id as rid,
+    case when f.deleted_at is not null then 1 else 0 end as d,
+    p.own_personal as own, p.space_rank as sr,
+    max(${subRankExclSource("f.id", "p.email", "f.deleted_at is not null")}, ${ancRank("cfg.source_id", "p.email")}) as r_b,
+    case when ${subCommExclSource("f.id", "p.email", "f.deleted_at is not null")} or ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    max(${subRankExclSource("f.id", "p.email", "f.deleted_at is not null")}, ${ancRank("cfg.target_id", "p.email")}) as r_a,
+    case when ${subCommExclSource("f.id", "p.email", "f.deleted_at is not null")} or ${ancComm("cfg.target_id", "p.email")} then 1 else 0 end as c_a,
+    p.cap, case when f.kind = 'sealed' then 1 else 0 end as sl, p.public_links as pl, p.user_state as u
+    from cfg cross join p
+    join moved_folders mf on 1 = 1
+    join folders f on f.id = mf.folder_id and f.space_id = cfg.space_id`;
+
+  const pageInner = `select p.principal, a.id as rid,
+    0 as d,
+    p.own_personal as own, p.personal as ps, p.space_rank as sr,
+    max(${directRank("a.id", "p.email")}, ${ancRank("cfg.source_id", "p.email")}) as r_b,
+    case when ${directComm("a.id", "p.email")} or ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    max(${directRank("a.id", "p.email")}, ${ancRank("cfg.target_id", "p.email")}) as r_a,
+    case when ${directComm("a.id", "p.email")} or ${ancComm("cfg.target_id", "p.email")} then 1 else 0 end as c_a,
+    a.visibility as v,
+    case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
+    p.is_team as tm, p.cap, 0 as sl, p.user_state as u
+    from cfg cross join p
+    join artifacts a on a.folder_id = cfg.source_id and a.space_id = cfg.space_id and a.deleted_at is null
+    union all
+    select p.principal, a.id as rid,
+    case when a.deleted_at is not null then 1 else 0 end as d,
+    p.own_personal as own, p.personal as ps, p.space_rank as sr,
+    max(${directRank("a.id", "p.email")}, max(${subRankExclSource("a.folder_id", "p.email", "a.deleted_at is not null")}, ${ancRank("cfg.source_id", "p.email")})) as r_b,
+    case when ${directComm("a.id", "p.email")} or ${subCommExclSource("a.folder_id", "p.email", "a.deleted_at is not null")} or ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    max(${directRank("a.id", "p.email")}, max(${subRankExclSource("a.folder_id", "p.email", "a.deleted_at is not null")}, ${ancRank("cfg.target_id", "p.email")})) as r_a,
+    case when ${directComm("a.id", "p.email")} or ${subCommExclSource("a.folder_id", "p.email", "a.deleted_at is not null")} or ${ancComm("cfg.target_id", "p.email")} then 1 else 0 end as c_a,
+    a.visibility as v,
+    case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
+    p.is_team as tm, p.cap, case when pf.kind = 'sealed' then 1 else 0 end as sl, p.user_state as u
+    from cfg cross join p
+    join moved_folders mf on 1 = 1
+    join folders pf on pf.id = mf.folder_id and pf.space_id = cfg.space_id
+    join artifacts a on a.folder_id = mf.folder_id and a.space_id = cfg.space_id`;
+
+  const guestInAnc = (folderCol: string) =>
+    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = a.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' join users gu on gu.email = sr.grantee_id and gu.role = 'guest' where fp2.folder_id = ${folderCol})`;
+  const pageOpenFixed = `(a.visibility = 'public'
+    or exists (select 1 from space_members sm join users gu on gu.id = sm.user_id where sm.space_id = a.space_id and gu.role = 'guest')
+    or exists (select 1 from shares s join users gu on gu.email = s.email where s.artifact_id = a.id and gu.role = 'guest')
+    or exists (select 1 from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.source_id and sub.distance > 0 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = a.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' join users gu on gu.email = sr.grantee_id and gu.role = 'guest' where fp2.folder_id = a.folder_id))`;
+
+  const deliveryFrag = q`with cfg as (
+    select ${sourceId} as source_id, ${targetId} as target_id, ${spaceId} as space_id,
+      ${now} as now_ms, ${domainsJson} as domains_json, ${planCtx.ownerEmail} as owner_email
+  ),
+  moved_folders as materialized (
+    select fp.folder_id
+    from cfg
+    join folders r on r.space_id = cfg.space_id and r.parent_id = cfg.source_id
+      and r.deleted_at is null and r.kind = 'normal'
+    join folder_paths fp on fp.ancestor_id = r.id
+  )
+  select principal, 'delivery' as resource_kind, resource_id, before, after from (
+    select
+      'u:' || al.owner_id as principal, al.member_id || '/' || a.id as resource_id,
+      case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRankExclSource("a.folder_id", "su.email")}, ${ancRank("cfg.source_id", "su.email")}))`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInAnc("cfg.source_id"))}) then 'deliver'
+        else 'hold' end as before,
+      case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRankExclSource("a.folder_id", "su.email")}, ${ancRank("cfg.target_id", "su.email")}))`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInAnc("cfg.target_id"))}) then 'deliver'
+        else 'hold' end as after
+    from cfg
+    join spaces sp on sp.id = cfg.space_id
+    join artifacts a on a.space_id = cfg.space_id
+      and ((a.folder_id = cfg.source_id and a.deleted_at is null)
+        or a.folder_id in (select folder_id from moved_folders))
     join agent_listens al on al.removed_at is null and al.until > cfg.now_ms
       and (al.scope = 'all' or al.artifact_id = a.id or (al.scope = 'space' and al.space_id = a.space_id))
     join users su on su.id = al.member_id
