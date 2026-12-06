@@ -142,6 +142,51 @@ describe("sanitizeCss", () => {
     expect(webkitImgSet.toLowerCase()).not.toContain("javascript:");
     expect(webkitImgSet).toContain("-webkit-image-set()");
   });
+
+  it("defeats EOF-unclosed @import, EOF-unclosed/trailing-modifier url()/image-set(), and 2048-backslash expression()@import reassembly", () => {
+    // 1. EOF-unclosed quoted @import
+    const unclosedImport = sanitizeCss('@import "https://evil.example/a.css');
+    expect(unclosedImport.toLowerCase()).not.toContain("@import");
+    expect(unclosedImport).not.toContain("evil.example");
+
+    const unclosedSingleImport = sanitizeCss(
+      "@import 'https://evil.example/a.css",
+    );
+    expect(unclosedSingleImport.toLowerCase()).not.toContain("@import");
+    expect(unclosedSingleImport).not.toContain("evil.example");
+
+    // 2. EOF-unclosed quoted url(), data:image/svg+xml url(), and trailing URL modifier
+    const unclosedJsUrl = sanitizeCss('background: url("javascript:alert(1)');
+    expect(unclosedJsUrl.toLowerCase()).not.toContain("javascript:");
+    expect(unclosedJsUrl).toContain("url()");
+
+    const unclosedSvgUrl = sanitizeCss(
+      'background: url("data:image/svg+xml;base64,PHN2Zz4=',
+    );
+    expect(unclosedSvgUrl.toLowerCase()).not.toContain("svg+xml");
+    expect(unclosedSvgUrl).toContain("url()");
+
+    const trailingModUrl = sanitizeCss(
+      'background: url("javascript:alert(1)" foo);',
+    );
+    expect(trailingModUrl.toLowerCase()).not.toContain("javascript:");
+    expect(trailingModUrl).toContain("url()");
+
+    // Unclosed quote in image-set()
+    const unclosedImgSet = sanitizeCss(
+      'background-image: image-set("javascript:alert(1)',
+    );
+    expect(unclosedImgSet.toLowerCase()).not.toContain("javascript:");
+    expect(unclosedImgSet).toContain("image-set()");
+
+    // 3. 2048-backslash expression() reassembly after backslash strip
+    const deepBackslashReassembly = sanitizeCss(
+      `@ex${"\\".repeat(2048)}pression()import "https://evil.example/a.css"; body { color: blue; }`,
+    );
+    expect(deepBackslashReassembly.toLowerCase()).not.toContain("@import");
+    expect(deepBackslashReassembly).not.toContain("evil.example");
+    expect(deepBackslashReassembly).toContain("color: blue");
+  });
 });
 
 describe("sanitizeDocument (DOM)", () => {
@@ -321,6 +366,14 @@ describe("sanitizeHtmlString (state-machine tokenizer)", () => {
     expect(lower).not.toContain("text/xml");
     expect(clean).toContain('src="data:image/png;base64,iVBORw0KGgo="');
   });
+
+  it("decodes HTML entities inside <svg><style> before CSS sanitization", () => {
+    const dirty = `<svg><style>@&#x69;mport "https://evil.example/a.css"; body { color: green; }</style></svg>`;
+    const clean = sanitizeHtmlString(dirty);
+    expect(clean.toLowerCase()).not.toContain("@import");
+    expect(clean).not.toContain("evil.example");
+    expect(clean).toContain("color: green");
+  });
 });
 
 describe("captureDomDocument", () => {
@@ -376,5 +429,55 @@ describe("captureDomDocument", () => {
     expect(captured.html.toLowerCase().match(/<\/style>/g)?.length).toBe(1);
     // Original live document must remain untouched
     expect(doc.querySelectorAll("script").length).toBe(1);
+  });
+
+  it("only inlines images matching SAFE_DATA_IMAGE_RE (skips image/svg+xml and image/x-icon)", async () => {
+    const doc = parseDom(
+      `<!DOCTYPE html>
+      <html>
+        <body>
+          <img id="png" src="/ok.png">
+          <img id="svg" src="/bad.svg">
+          <img id="ico" src="/favicon.ico">
+        </body>
+      </html>`,
+      "https://blog.example.com/",
+    );
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/ok.png")) {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      if (url.endsWith("/bad.svg")) {
+        return new Response("<svg onload=alert(1)/>", {
+          status: 200,
+          headers: { "Content-Type": "image/svg+xml" },
+        });
+      }
+      if (url.endsWith("/favicon.ico")) {
+        return new Response(new Uint8Array([0, 0, 1, 0]), {
+          status: 200,
+          headers: { "Content-Type": "image/x-icon" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const captured = await captureDomDocument(doc, {
+      baseUrl: "https://blog.example.com/",
+      fetchFn: fakeFetch,
+    });
+
+    expect(captured.html).toContain("data:image/png;base64,");
+    expect(captured.html).not.toContain("data:image/svg+xml");
+    expect(captured.html).not.toContain("data:image/x-icon");
+    expect(captured.html).toContain('src="https://blog.example.com/bad.svg"');
+    expect(captured.html).toContain(
+      'src="https://blog.example.com/favicon.ico"',
+    );
   });
 });

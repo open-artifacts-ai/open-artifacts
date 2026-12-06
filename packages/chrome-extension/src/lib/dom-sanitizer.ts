@@ -100,7 +100,8 @@ function decodeBasicEntities(value: string): string {
     .replace(/&amp;/gi, "&");
 }
 
-const SAFE_DATA_IMAGE_RE = /^image\/(png|jpeg|jpg|gif|webp|avif)(;base64)?,/;
+export const SAFE_DATA_IMAGE_RE =
+  /^image\/(png|jpeg|jpg|gif|webp|avif)(;base64)?,/;
 
 /**
  * Returns true if the URL uses a dangerous executable scheme:
@@ -274,11 +275,10 @@ function sanitizeCssUrls(css: string): string {
     }
 
     const rawInner = css.slice(openParen + 1, j).trim();
-    const unquoted =
-      (rawInner.startsWith('"') && rawInner.endsWith('"')) ||
-      (rawInner.startsWith("'") && rawInner.endsWith("'"))
-        ? rawInner.slice(1, -1)
-        : rawInner;
+    const quotedMatch = /^"([^"]*)|^'([^']*)/.exec(rawInner);
+    const unquoted = quotedMatch
+      ? (quotedMatch[1] ?? quotedMatch[2] ?? "")
+      : rawInner;
 
     const endPos = j < css.length && css[j] === ")" ? j + 1 : j;
     out += css.slice(i, idx);
@@ -366,7 +366,8 @@ function sanitizeCssImageSets(css: string): string {
 
     // Inspect every quoted string inside image-set(...)
     let hasDangerous = false;
-    const stringRe = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'/g;
+    const stringRe =
+      /"([^"\\]*(?:\\.[^"\\]*)*)(?:"|$)|'([^'\\]*(?:\\.[^'\\]*)*)(?:'|$)/g;
     for (const m of inner.matchAll(stringRe)) {
       const val = m[1] ?? m[2] ?? "";
       if (isDangerousUrl(val)) {
@@ -391,7 +392,10 @@ function sanitizeCssImageSets(css: string): string {
  * Strips `@import ...;` rules from CSS.
  */
 function stripCssImports(css: string): string {
-  return css.replace(/@import\b(?:[^;"'}]|"[^"]*"|'[^']*')*(?:;|$)/gi, "");
+  return css.replace(
+    /@import\b(?:[^;"'}]|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:;|$)/gi,
+    "",
+  );
 }
 
 /**
@@ -431,15 +435,20 @@ export function sanitizeCss(css: string): string {
   }
 
   // Strip any remaining literal backslashes so no escape sequence can survive
-  // or reassemble after the fixed-point loop, then run one final cleanup pass.
+  // or reassemble after the fixed-point loop, then run a bounded fixed-point
+  // cleanup loop until output stabilizes.
   if (cleaned.includes("\\")) {
     cleaned = cleaned.replaceAll("\\", "");
-    cleaned = stripCssComments(cleaned);
-    cleaned = stripCssImports(cleaned);
-    cleaned = stripCssExpressions(cleaned);
-    cleaned = stripCssBehaviors(cleaned);
-    cleaned = sanitizeCssUrls(cleaned);
-    cleaned = sanitizeCssImageSets(cleaned);
+    for (let pass = 0; pass < 10; pass++) {
+      const prev = cleaned;
+      cleaned = stripCssComments(cleaned);
+      cleaned = stripCssImports(cleaned);
+      cleaned = stripCssExpressions(cleaned);
+      cleaned = stripCssBehaviors(cleaned);
+      cleaned = sanitizeCssUrls(cleaned);
+      cleaned = sanitizeCssImageSets(cleaned);
+      if (cleaned === prev) break;
+    }
   }
 
   cleaned = escapeStyleTagBreakout(cleaned);
@@ -830,7 +839,7 @@ export function sanitizeHtmlString(html: string): string {
       const rest = html.slice(i);
       const match = closeRe.exec(rest);
       const rawCss = match ? rest.slice(0, match.index) : rest;
-      const safeCss = sanitizeCss(rawCss);
+      const safeCss = sanitizeCss(decodeBasicEntities(rawCss));
       out += `<style${attrStr}>${safeCss}</style>`;
       i = match ? i + match.index + match[0].length : len;
       continue;

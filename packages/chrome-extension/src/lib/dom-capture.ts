@@ -2,7 +2,11 @@ import {
   MAX_INLINED_IMAGE_BYTES,
   MAX_TOTAL_INLINED_BYTES,
 } from "./constants.ts";
-import { sanitizeCss, sanitizeDocument } from "./dom-sanitizer.ts";
+import {
+  SAFE_DATA_IMAGE_RE,
+  sanitizeCss,
+  sanitizeDocument,
+} from "./dom-sanitizer.ts";
 import { readResponseBytesCapped } from "./file-capture.ts";
 
 export interface CaptureOptions {
@@ -170,8 +174,9 @@ export async function captureDomDocument(
               .split(";")[0]
               .trim()
               .toLowerCase();
-            // Never inline SVG as data URI (SVG can embed scripts)
-            if (ct.startsWith("image/") && ct !== "image/svg+xml") {
+            // Only inline raster images allowed by SAFE_DATA_IMAGE_RE
+            // (never inline SVG or other active/unsupported image types)
+            if (SAFE_DATA_IMAGE_RE.test(`${ct};base64,`)) {
               const buf = await readResponseBytesCapped(
                 res,
                 remainingImgBudget,
