@@ -40,10 +40,16 @@ describe("Cross-Origin-Opener-Policy", () => {
   it("is absent on the login popup pages, and only those", async () => {
     expect([...COOP_EXEMPT].sort()).toEqual([
       "/auth/callback",
+      "/auth/callback/apple",
+      "/auth/callback/github",
       "/auth/callback/google",
+      "/auth/callback/microsoft",
       "/auth/dev-login",
       "/auth/login",
+      "/auth/login/apple",
+      "/auth/login/github",
       "/auth/login/google",
+      "/auth/login/microsoft",
       "/oauth/authorize",
       "/sign-in",
     ]);
