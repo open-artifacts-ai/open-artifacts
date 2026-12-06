@@ -253,8 +253,15 @@ export async function retireTenant(
         e.DB.prepare(
           "delete from directory_state where key=? and value=? and changes()=1",
         ).bind(ROOT, raw),
+        // A reset may already have run while the retire marker still held
+        // the mismatch tombstone. Complete that same canonical transition
+        // only after this exact journal's positive root-last deletion and a
+        // live confirmed binding to a different Workspace, in this batch.
+        e.DB.prepare(
+          "delete from directory_state where (key in ('sync.health','binding.prior') or (key='sync.state' and value='customer_mismatch')) and changes()=1 and not exists(select 1 from directory_state where key in ('tenant.retire','tenant.retire-journal')) and exists(select 1 from directory_state where key='binding' and case when json_valid(value) then json_type(value,'$.customerId')='text' and json_extract(value,'$.customerId')<>? else 0 end)",
+        ).bind(customer),
       ]);
-      if (out.every((x) => x.meta.changes === 0))
+      if (out.slice(0, 2).every((x) => x.meta.changes === 0))
         await e.DB.prepare(
           `update directory_state set value=? where key=? and value=? and exists(select 1 from identities where provider='google' and directory_bound=1) and exists(select 1 from directory_state where key=? and value=?)`,
         )
@@ -266,7 +273,10 @@ export async function retireTenant(
             customer,
           )
           .run();
-      return { done: out.every((x) => x.meta.changes === 1), suspended: [] };
+      return {
+        done: out.slice(0, 2).every((x) => x.meta.changes === 1),
+        suspended: [],
+      };
     }
     const member = memberValue(row.value, root.owner, row.key);
     const save = async (next: Member) => {

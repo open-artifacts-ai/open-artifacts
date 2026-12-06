@@ -607,9 +607,7 @@ describe("users by identity", () => {
     const t0 = Date.now();
     await connected(t0);
     const old = (await userByIdentity(oldSub))?.id as string;
-    await env.DB.prepare("update users set status = 'removed' where id = ?")
-      .bind(old)
-      .run();
+    await setUserStatus(e, old, "removed", "admin_remove", SYSTEM_ACTOR);
     await seedShare(x);
     Object.assign(g.users.get(oldSub) as object, { primaryEmail: x2 });
     const nsub = `g-rmx-new-${crypto.randomUUID()}`;
