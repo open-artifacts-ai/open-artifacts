@@ -161,8 +161,7 @@ export default {
     return withReadBudget(() => emailEventsConsumer(batch, e));
   },
   scheduled(event, env, ctx) {
-    const e = withRetries(env);
-    return withReadBudget(() => scheduled(event, e, ctx));
+    return scheduled(event, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
 

@@ -21,15 +21,17 @@ const CLAIM_DAY = `insert into settings(key,value) values (?1,?2)
  on conflict(key) do update set value=excluded.value where
  case when json_valid(settings.value) then
    json_extract(settings.value,'$.day') is not ?3 or
+   (?5=1 and json_extract(settings.value,'$.state')='done') or
    (json_extract(settings.value,'$.state') is not 'done' and
     coalesce(json_extract(settings.value,'$.started'),0) <= ?4)
- else settings.value <> ?3 end`;
+ else settings.value <> ?3 or ?5 = 1 end`;
 
 /** A failed claim never authorizes unowned work. Legacy done-day rows survive. */
 export async function claimMaintenanceDay(
   env: Env,
   at: number,
   now = Date.now(),
+  repeatCompleted = false,
 ): Promise<DailyClaim | null> {
   const claim: DailyClaim = {
     day: new Date(at).toISOString().slice(0, 10),
@@ -43,6 +45,7 @@ export async function claimMaintenanceDay(
       JSON.stringify(claim),
       claim.day,
       now - DAILY_CLAIM_STALE_MS,
+      repeatCompleted ? 1 : 0,
     )
     .run();
   return r.meta.changes === 1 ? claim : null;

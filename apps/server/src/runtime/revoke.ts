@@ -24,9 +24,25 @@ export async function revokeGrantsResult(
   userId: string,
 ): Promise<TargetResult> {
   try {
-    const { revokeAllGrants } = await import("../mcp/oauth-api.js");
-    await revokeAllGrants(env, userId);
-    return { id: userId, ok: true };
+    const {
+      postCutoffGrantDemandStatement,
+      requireCompletedPostCutoffGrantDemand,
+    } = await import("../mcp/oauth-receipts.js");
+    const { maintenanceUnit } = await import(
+      "../services/maintenance-budget.js"
+    );
+    const done = await maintenanceUnit(env, 25, async (e) => {
+      await postCutoffGrantDemandStatement(e, {
+        userId,
+        purpose: "outbox",
+      }).run();
+      await requireCompletedPostCutoffGrantDemand(e, {
+        userId,
+        purpose: "outbox",
+      });
+      return true;
+    });
+    return { id: userId, ok: done.admitted && done.value };
   } catch (e) {
     logError("revoke_grants_failed", e);
     return { id: userId, ok: false };

@@ -466,8 +466,12 @@ export async function serveAppHost(
     // OA services keep their original raw domain bindings; canonical OAuth
     // helpers JOIN the one request-private SDK store through this scope.
     const rawApp = {
-      fetch: (request: Request, _store: Env, context: ExecutionContext) =>
-        app.fetch(request, env, context),
+      fetch: (request: Request, _store: Env, context: ExecutionContext) => {
+        if (typeof app === "function")
+          return new app(context, env).fetch(request);
+        if (!app.fetch) throw new Error("oauth_app_handler_missing");
+        return app.fetch(request, env, context);
+      },
     };
     const rawApi = {
       fetch: (request: Request, _store: Env, context: ExecutionContext) =>

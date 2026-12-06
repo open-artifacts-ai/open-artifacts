@@ -212,7 +212,7 @@ export function maintenanceUnitLimit(cost: number, limit: number, setup = 0) {
   const budget = currentBudget.getStore();
   const active = currentUnit.getStore();
   const remaining =
-    active?.budget === budget
+    active && active.budget === budget
       ? active.reservation.remaining
       : budget?.remaining;
   return budget

@@ -183,7 +183,15 @@ export async function handleEmailEvent(
  * a gate that can't answer pulls or acknowledges nothing this tick. Resolves
  * to how many members were paused.
  */
-export async function pullEmailEvents(env: Env): Promise<number> {
+export async function pullEmailEvents(
+  env: Env,
+  maxEvents?: number,
+): Promise<number> {
+  if (
+    maxEvents !== undefined &&
+    (!Number.isSafeInteger(maxEvents) || maxEvents < 1)
+  )
+    throw new Error("invalid_email_event_limit");
   let events: EmailEvent[];
   try {
     const out = EmailEventsPullResponseSchema.safeParse(
@@ -199,7 +207,9 @@ export async function pullEmailEvents(env: Env): Promise<number> {
   }
   let paused = 0;
   const done: string[] = [];
-  for (const e of events) {
+  for (const e of maxEvents === undefined
+    ? events
+    : events.slice(0, maxEvents)) {
     try {
       const seen = await stmt(
         env.DB,

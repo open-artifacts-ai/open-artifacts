@@ -275,13 +275,14 @@ const DELETE_BATCH = 100;
 async function flushDeletes(
   env: Env,
   index: NonNullable<Env["RECALL_INDEX"]>,
+  limit = DELETE_BATCH,
 ): Promise<void> {
   try {
     await env.DB.prepare(
       "delete from user_word_vector_deletes where vector_id in (select vector_id from user_word_vectors)",
     ).run();
     const { results } = await env.DB.prepare(
-      `select vector_id from user_word_vector_deletes order by vector_id limit ${DELETE_BATCH}`,
+      `select vector_id from user_word_vector_deletes order by vector_id limit ${limit}`,
     ).all<{ vector_id: string }>();
     if (!results.length) return;
     const ids = results.map((r) => r.vector_id);
@@ -311,14 +312,18 @@ async function flushDeletes(
 export async function embedUserWords(
   env: Env,
   now = Date.now(),
+  boundedMaintenance = false,
 ): Promise<void> {
   if (!recallBound(env)) return;
   const index = env.RECALL_INDEX;
   if (!index) return;
+  const batch = boundedMaintenance ? 4 : BATCH;
+  const batches = boundedMaintenance ? 1 : BATCHES_PER_TICK;
+  const deletes = boundedMaintenance ? 4 : DELETE_BATCH;
   try {
     if ((await recallPausedUntil(env, now)) !== null) return;
-    await flushDeletes(env, index);
-    for (let n = 0; n < BATCHES_PER_TICK; n++) {
+    await flushDeletes(env, index, deletes);
+    for (let n = 0; n < batches; n++) {
       const { results } = await env.DB.prepare(
         `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at, ${revisionSql("w")} as rev,
           w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.rev as vrev, v.fa as vfa, v.ga as vga
@@ -326,7 +331,7 @@ export async function embedUserWords(
          left join user_words w on ${KEY_JOIN("w")}
          left join user_word_vectors v on ${KEY_JOIN("v")}
          order by q.attempts, q.artifact_id, q.comment_id, q.user_id, q.kind
-         limit ${BATCH}`,
+         limit ${batch}`,
       ).all<QueueRow>();
       if (!results.length) return;
       const gone = results.filter((r) => r.at === null && r.vector_id);
@@ -341,7 +346,7 @@ export async function embedUserWords(
             ).bind(r.vector_id),
           ]),
         );
-        await flushDeletes(env, index);
+        await flushDeletes(env, index, deletes);
       }
       // A vector is current when its version and both agent keys match.
       const keys = new Map<QueueRow, { fa: string; ga: string }>();
@@ -443,7 +448,7 @@ export async function embedUserWords(
               ).bind(ids[i]),
             ]),
           );
-          await flushDeletes(env, index);
+          await flushDeletes(env, index, deletes);
         }
       }
       const park = failed.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS);
@@ -474,7 +479,7 @@ export async function embedUserWords(
           ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind),
         ),
       ]);
-      if (results.length < BATCH) return;
+      if (results.length < batch) return;
     }
   } catch (e) {
     logWarn("user_words_embed_failed", e);

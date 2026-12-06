@@ -1,14 +1,32 @@
 import { sweepLoginCodes } from "../auth/codes.js";
 import { withReadBudget, withRetries } from "../db/retry.js";
+import { retireTenant } from "../directory/retire.js";
+import { readRetire } from "../directory/store.js";
 import { sweepEmailCounters } from "../email/send.js";
 import type { Env } from "../env.js";
+import {
+  type AuthorizationMaintenanceStage,
+  advanceOwnedUserGrantDemand,
+  reopenCompletedUserGrantRetirement,
+  runAuthorizationMaintenanceStage,
+} from "../mcp/oauth-receipts.js";
 import { sweepOAuthStore } from "../mcp/oauth-store.js";
+import { drainRevokeOutbox } from "../runtime/revoke-outbox.js";
 import { lapseHeld } from "../services/agent-requests.js";
-import { backfillActivation } from "../services/analytics.js";
-import { purgeDeleted } from "../services/artifacts.js";
+import {
+  backfillActivation,
+  backfillFirstComment,
+} from "../services/analytics.js";
+import {
+  purgeDeleted,
+  reindexStale,
+  sweepLostIndexJobs,
+} from "../services/artifacts.js";
 import { sweepAuditEvents } from "../services/audit.js";
+import { drainRunVersionFanout } from "../services/bus.js";
 import { sweepConfirmEffects } from "../services/confirm-effects.js";
 import { sweepEmailEvents } from "../services/email-events.js";
+import { scanFirstComments } from "../services/first-comment-scan.js";
 import { sweepGithubData } from "../services/github.js";
 import { refuseGithubInstallation } from "../services/github-app.js";
 import { sweepInboxLater } from "../services/inbox-later.js";
@@ -22,6 +40,8 @@ import {
   type ReminderProgress,
   sendSetupReminders,
 } from "../services/setup-reminder.js";
+import { embedUserWords } from "../services/user-word-recall.js";
+import { purgeFolders } from "./folders-lifecycle.js";
 import { reconcileHeld } from "./held-recovery.js";
 import {
   sweepPendingPictures as sweepPictures,
@@ -38,7 +58,21 @@ type SimpleJob =
   | "comment-pictures"
   | "chat-pictures";
 export type MaintenanceRequest =
-  | { job: SimpleJob; at: number }
+  | {
+      job:
+        | SimpleJob
+        | "folders"
+        | "outbox"
+        | "reindex"
+        | "directory-retire"
+        | "words"
+        | "bus-comments"
+        | "reindex-tick";
+      at: number;
+    }
+  | { job: "oauth-demand"; at: number; demandKey: string }
+  | { job: "oauth-stage"; at: number; stage: AuthorizationMaintenanceStage }
+  | { job: "oauth-reopen"; at: number; userId: string }
   | { job: "github-installation-refusal"; at: number; installationId: number };
 export interface MaintenanceReport {
   boundary: MaintenanceRequest["job"];
@@ -72,6 +106,16 @@ export function validateMaintenance(
     "comment-pictures",
     "chat-pictures",
     "github-installation-refusal",
+    "folders",
+    "outbox",
+    "reindex",
+    "directory-retire",
+    "oauth-demand",
+    "oauth-stage",
+    "oauth-reopen",
+    "words",
+    "bus-comments",
+    "reindex-tick",
   ];
   if (
     !Object.hasOwn(v, "job") ||
@@ -88,12 +132,43 @@ export function validateMaintenance(
           "at",
           ...(v.job === "github-installation-refusal"
             ? ["installationId"]
-            : []),
+            : v.job === "oauth-demand"
+              ? ["demandKey"]
+              : v.job === "oauth-stage"
+                ? ["stage"]
+                : v.job === "oauth-reopen"
+                  ? ["userId"]
+                  : []),
         ].includes(k),
     ) ||
     (v.job === "github-installation-refusal" &&
       (!Number.isSafeInteger(v.installationId) ||
-        (v.installationId as number) <= 0))
+        (v.installationId as number) <= 0)) ||
+    (v.job === "oauth-demand" &&
+      (typeof v.demandKey !== "string" ||
+        v.demandKey.length > 8192 ||
+        !/^oauth:cutoff-demand:[A-F0-9]+:[A-F0-9]+$/.test(v.demandKey))) ||
+    (v.job === "oauth-stage" &&
+      ![
+        "receipt",
+        "manifest",
+        "effects",
+        "receipt-close",
+        "client-admit",
+        "client-close",
+        "client-effects",
+        "writer-recovery",
+        "writer-gc",
+        "retirement-handoff",
+        "retirement-gc",
+        "user-close",
+        "user-effects",
+        "user-terminal",
+        "user-gc",
+      ].includes(v.stage as string)) ||
+    (v.job === "oauth-reopen" &&
+      (typeof v.userId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(v.userId)))
   )
     throw new Error("invalid_maintenance_request");
 }
@@ -150,10 +225,102 @@ export async function runMaintenance(
   const env = withRetries({ ...raw, DB: budget.DB, FILES, EMAIL });
   let progress = 0;
   let rejected = false;
+  let unfinished = false;
   try {
     progress = await withMaintenanceBudget(budget, () =>
       withReadBudget(async () => {
         switch (request.job) {
+          case "words": {
+            // Four rows, one pass, at most four deletion ACK members per flush.
+            // Cold/pause3 + queue3 + three flushes24 + mixed effects11 + ACK4 =45.
+            const out = await maintenanceUnit(env, 47, (e) =>
+              embedUserWords(e, request.at, true),
+            );
+            unfinished = !out.admitted;
+            return 0;
+          }
+          case "bus-comments": {
+            const out = await maintenanceUnit(env, 47, async (e) => {
+              await drainRunVersionFanout(e, 8);
+              await scanFirstComments(e, 1);
+              await backfillFirstComment(e, 1);
+            });
+            unfinished = !out.admitted;
+            return 0;
+          }
+          case "reindex-tick": {
+            const out = await maintenanceUnit(env, 8, (e) =>
+              sweepLostIndexJobs(e, request.at, "tick"),
+            );
+            unfinished = !out.admitted;
+            return out.admitted ? out.value.text + out.value.thumb : 0;
+          }
+          case "folders": {
+            const out = await maintenanceUnit(env, 24, (e) =>
+              purgeFolders(e, request.at, { queries: 14 }),
+            );
+            unfinished = !out.admitted;
+            return out.admitted ? out.value : 0;
+          }
+          case "outbox": {
+            // selectors9 + ACK2 + remaining3 + two room groups6 + grant25 =45.
+            const out = await maintenanceUnit(env, 45, (e) =>
+              drainRevokeOutbox(e, request.at, 1),
+            );
+            unfinished = !out.admitted || out.value.remaining;
+            return out.admitted ? out.value.closed : 0;
+          }
+          case "reindex": {
+            const out = await maintenanceUnit(env, 8, (e) =>
+              reindexStale(e, request.at),
+            );
+            unfinished = !out.admitted;
+            return out.admitted ? out.value : 0;
+          }
+          case "directory-retire": {
+            const customer = await readRetire(env);
+            if (!customer) return 0;
+            const out = await retireTenant(env, customer);
+            unfinished = !out.done;
+            return out.done ? 1 : 0;
+          }
+          case "oauth-demand": {
+            const out = await advanceOwnedUserGrantDemand(env, {
+              demandKey: request.demandKey,
+            });
+            unfinished =
+              !out.admitted ||
+              !(
+                "demandComplete" in out.value &&
+                out.value.demandComplete === true
+              );
+            if (out.admitted && out.value.operationFailed)
+              throw out.value.error ?? new Error("oauth_demand_failed");
+            return unfinished ? 0 : 1;
+          }
+          case "oauth-stage": {
+            const out = await runAuthorizationMaintenanceStage(
+              env,
+              request.stage,
+            );
+            unfinished = !out.admitted || !out.localEmpty;
+            if ("progress" in out && out.progress?.error !== undefined)
+              throw out.progress.error;
+            return unfinished ? 0 : 1;
+          }
+          case "oauth-reopen": {
+            const out = await reopenCompletedUserGrantRetirement(env, {
+              userId: request.userId,
+            });
+            unfinished =
+              !out.admitted ||
+              !["reopened", "already-reopened", "not-eligible"].includes(
+                out.value.outcome,
+              );
+            if (out.admitted && out.value.operationFailed)
+              throw out.value.error ?? new Error("oauth_reopen_failed");
+            return unfinished ? 0 : 1;
+          }
           case "uploads":
             return sweepUploads(env, request.at);
           case "purge":
@@ -224,6 +391,7 @@ export async function runMaintenance(
     invocation: crypto.randomUUID(),
     complete:
       !rejected &&
+      !unfinished &&
       budget.census.rejected === 0 &&
       budget.census.deferred === 0 &&
       budget.census.failedCalls === 0 &&

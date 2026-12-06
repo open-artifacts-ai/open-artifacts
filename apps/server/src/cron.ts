@@ -6,6 +6,7 @@ import { planNow, withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeats } from "./billing/seats.js";
 import { billingTick } from "./billing/store.js";
+import { withReadBudget, withRetries } from "./db/retry.js";
 import { stmt } from "./db/stmt.js";
 import { disconnectDirectory } from "./directory/connect.js";
 import { expirePending } from "./directory/store.js";
@@ -30,6 +31,11 @@ import { sweepAuditEvents } from "./services/audit.js";
 import { drainRunVersionFanout } from "./services/bus.js";
 import { sweepPictures } from "./services/comment-pictures.js";
 import { sweepConfirmEffects } from "./services/confirm-effects.js";
+import {
+  type DailyMaintenanceResult,
+  runDailyMaintenance,
+  runFixedMaintenanceChild,
+} from "./services/cron-maintenance.js";
 import { feedSync, kickSync, syncPausedFor } from "./services/directory.js";
 import { pullEmailEvents, sweepEmailEvents } from "./services/email-events.js";
 import { scanFirstComments } from "./services/first-comment-scan.js";
@@ -40,6 +46,16 @@ import {
   githubReadsConfigured,
 } from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
+import {
+  drainMaintenance,
+  finalizeMaintenanceDay,
+  type MaintenanceReport,
+} from "./services/maintenance.js";
+import {
+  maintenanceBudget,
+  maintenanceUnit,
+  withMaintenanceBudget,
+} from "./services/maintenance-budget.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
@@ -127,19 +143,77 @@ export const RESUME_CRON = "oa:resume";
  * Hosted DAILY_CRON (the scheduler's nightly call) runs it every call. Any
  * other non-`oa:` cron runs the daily work every call and marks the day, as
  * before. Each run logs cron_daily_ran { day, via }. */
-export function scheduled(
+export async function scheduled(
   event: ScheduledEvent,
-  env: Env,
+  raw: Env,
   ctx: ExecutionContext,
 ): Promise<void> {
-  // The scheduler's broker capabilities (ctx.props) for this invocation.
-  // Hosted: the billing plan, read once, for every features check.
-  return withBrokerProps(ctx, () =>
-    withPlanScope(env, () => run(event, env, ctx)),
+  // The real binding is metered BEFORE the one canonical retry wrapper.
+  const budget = maintenanceBudget(raw.DB, 47);
+  const env = withRetries({ ...raw, DB: budget.DB });
+  const pending: Promise<unknown>[] = [];
+  const captured = new Proxy(ctx, {
+    get(target, key) {
+      if (key === "waitUntil")
+        return (work: Promise<unknown>) => {
+          pending.push(work);
+          target.waitUntil(work);
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const frame: ScheduledFrame = { children: [], complete: true };
+  await withMaintenanceBudget(budget, () =>
+    withReadBudget(() =>
+      withBrokerProps(captured, () =>
+        withPlanScope(env, async () => {
+          const errors: unknown[] = [];
+          try {
+            await run(event, env, captured, frame);
+          } catch (error) {
+            errors.push(error);
+          }
+          const settled = await drainMaintenance(pending);
+          for (const item of settled)
+            if (item.status === "rejected") errors.push(item.reason);
+          if (frame.daily) {
+            const result = await frame.daily.catch(() => undefined);
+            if (result) {
+              errors.push(...result.errors);
+              if (result.claim) {
+                const final = await finalizeMaintenanceDay(
+                  budget,
+                  result.claim,
+                  result.successful &&
+                    frame.complete &&
+                    frame.children.every((r) => r.complete) &&
+                    errors.length === 0,
+                );
+                logInfo("cron_daily_ran", {
+                  day: result.claim.day,
+                  via: event.cron === RECOVERY_CRON ? "slot" : "daily",
+                  state: final.done ? "done" : "pending",
+                  statements: budget.census.statements,
+                });
+              }
+            }
+          }
+          if (errors.length === 1) throw errors[0];
+          if (errors.length)
+            throw new AggregateError(errors, "scheduled_work_and_drain_failed");
+        }),
+      ),
+    ),
   );
 }
 
 /** The controller's cron, and its scheduledTime when the caller passes one. */
+type ScheduledFrame = {
+  daily?: Promise<DailyMaintenanceResult>;
+  children: MaintenanceReport[];
+  complete: boolean;
+};
 type ScheduledEvent = Pick<ScheduledController, "cron"> &
   Partial<Pick<ScheduledController, "scheduledTime">>;
 
@@ -147,56 +221,58 @@ async function run(
   event: ScheduledEvent,
   env: Env,
   ctx: ExecutionContext,
+  frame: ScheduledFrame,
 ): Promise<void> {
+  const at = event.scheduledTime ?? Date.now();
   // Hosted: this tick's plan, read once (lazily scoped), before any
   // features check.
   await planNow(env);
   if (event.cron?.startsWith(SYSTEM_JOB_PREFIX)) {
     if (event.cron === DIRECTORY_SYNC_CRON) {
-      ctx.waitUntil(
-        sweepLostIndexJobs(env, Date.now(), "tick").catch((e) =>
-          logError("cron_task_failed", e),
-        ),
-      );
+      tickMaintenance(env, ctx, frame, "reindex-tick", at);
       // Recorded words not yet embedded (bounded; nothing without the bindings).
-      ctx.waitUntil(
-        embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
-      );
-      // Hosted billing: read the tier through this tick's BILLING gate, then
-      // the monthly creator report. Both never throw; nothing on a self-hosted
-      // install.
-      if (billingActive(env))
-        ctx.waitUntil(
-          (async () => {
-            const now = Date.now();
-            await billingTick(env, now);
-            await usageTick(env, now);
-            // Member count (#2580): sent when it moved (directory sync runs
-            // in a DO with no billing gate, so its changes land on this
-            // tick) and at least daily.
-            await reportSeats(env, now, true);
-          })().catch((e) => logError("cron_task_failed", e)),
+      tickMaintenance(env, ctx, frame, "words", at);
+      // Fixed auxiliary turns keep the broker in this original invocation.
+      // Each source-bound unit is admitted before its external work. Backlogs
+      // remain in their canonical stores; no catch-up loop is moved into RPC.
+      const turn = Math.floor(at / 120000) % 4;
+      if (billingActive(env)) {
+        if (turn === 0) {
+          const unit = await maintenanceUnit(env, 44, (e) =>
+            billingTick(e, at),
+          );
+          if (!unit.admitted) frame.complete = false;
+        } else if (turn === 1) {
+          const unit = await maintenanceUnit(env, 22, (e) =>
+            usageTick(e, at, 1),
+          );
+          if (!unit.admitted) frame.complete = false;
+        } else if (turn === 2) {
+          const unit = await maintenanceUnit(env, 14, (e) =>
+            reportSeats(e, at, true),
+          );
+          if (!unit.admitted) frame.complete = false;
+        }
+      }
+      if (
+        env.HOSTED === "1" &&
+        env.EMAIL_EVENTS_PULL === "on" &&
+        (!billingActive(env) || turn === 3)
+      ) {
+        const unit = await maintenanceUnit(env, 14, (e) =>
+          pullEmailEvents(e, 1),
         );
-      // Hosted billing: no directory sync while team features are locked
-      // (free, or read-only), nor on a tier that freezes it (Team:
-      // sync_frozen). feedSync hands DirectorySync that mode (syncModeFor:
-      // frozen), so its alarm stops too, and nothing is minted. Nothing is
-      // disconnected or deleted: the binding and the synced rows stay, and
-      // sync resumes with the tier.
-      // Hosted, once switched on: pull the bounce and complaint events the
-      // platform holds for this install (#2650). Never throws.
-      if (env.HOSTED === "1" && env.EMAIL_EVENTS_PULL === "on")
-        ctx.waitUntil(
-          pullEmailEvents(env).catch((e) => logError("cron_task_failed", e)),
-        );
+        if (!unit.admitted) frame.complete = false;
+      }
       // #2719: the members a run-version change has not reached yet.
       // #2953: then, in the same task, the first-comment scan (one read once finished).
-      ctx.waitUntil(
-        drainRunVersionFanout(env)
-          .catch((e) => logError("cron_task_failed", e))
-          .then(() => firstCommentTick(env)),
-      );
-      const fed = await feedSync(env);
+      tickMaintenance(env, ctx, frame, "bus-comments", at);
+      const feed = await maintenanceUnit(env, 20, (e) => feedSync(e));
+      if (!feed.admitted) {
+        frame.complete = false;
+        return;
+      }
+      const fed = feed.value;
       if (fed === "fed" || fed === "mint_failed")
         logInfo("system_job", { job: "directory-sync", state: fed });
       else if (syncPausedFor(env))
@@ -251,39 +327,28 @@ async function run(
     const at = event.scheduledTime ?? Date.now();
     // Every tick: the bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
-    ctx.waitUntil(
-      sweepLostIndexJobs(env, at, "tick").catch((e) =>
-        logError("cron_task_failed", e),
-      ),
-    );
+    tickMaintenance(env, ctx, frame, "reindex-tick", at);
     // Recorded words not yet embedded (bounded; nothing without the bindings).
-    ctx.waitUntil(
-      embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
-    );
+    tickMaintenance(env, ctx, frame, "words", at);
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).
     // #2953: then, in the same task, the first-comment scan (one read once finished).
-    ctx.waitUntil(
-      drainRunVersionFanout(env)
-        .catch((e) => logError("cron_task_failed", e))
-        .then(() => firstCommentTick(env)),
-    );
-    if (!inDailySlot(at) || !(await claimDaily(env, at))) return;
-    daily(env, ctx, Date.now(), false, "slot");
+    tickMaintenance(env, ctx, frame, "bus-comments", at);
+    if (!inDailySlot(at)) return;
+    daily(env, ctx, at, frame);
     return;
   }
   if (env.HOSTED === "1") {
-    daily(env, ctx, Date.now(), false, "daily");
+    daily(env, ctx, event.scheduledTime ?? Date.now(), frame);
     return;
   }
   if (event.cron === DAILY_CRON) {
     // Self-host: the slot tick may have claimed the day already (a late
     // 03:17 delivery), so DAILY_CRON claims it too; one run either way.
-    if (!(await claimDaily(env, event.scheduledTime ?? Date.now()))) return;
-    daily(env, ctx, Date.now(), false, "daily");
+    daily(env, ctx, event.scheduledTime ?? Date.now(), frame);
     return;
   }
-  daily(env, ctx, Date.now(), true, "daily");
+  daily(env, ctx, event.scheduledTime ?? Date.now(), frame);
 }
 
 /**
@@ -292,10 +357,20 @@ async function run(
  * first_comment events (their own marker). Both are one read once finished
  * (and the second nothing unless analytics is on). Never rejects.
  */
-function firstCommentTick(env: Env): Promise<void> {
-  return scanFirstComments(env)
-    .then(() => backfillFirstComment(env))
-    .catch((e) => logError("cron_task_failed", e));
+function tickMaintenance(
+  env: Env,
+  ctx: ExecutionContext,
+  frame: ScheduledFrame,
+  job: "words" | "reindex-tick" | "bus-comments",
+  at: number,
+): void {
+  ctx.waitUntil(
+    runFixedMaintenanceChild(env, { job, at }).then((report) => {
+      frame.children.push(report);
+      if (report.errors?.length)
+        throw new AggregateError(report.errors, "maintenance_tick_failed");
+    }),
+  );
 }
 
 /** Self-host's one cron trigger (O1): every 2 minutes. */
@@ -324,32 +399,6 @@ export const inDailySlot = (t: number): boolean => {
 /** settings row: the UTC day (YYYY-MM-DD) the daily work last ran. */
 export const DAILY_RAN_KEY = "cron_daily_ran";
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
-const MARK_DAY = `insert into settings (key, value) values (?1, ?2)
-  on conflict (key) do update set value = excluded.value`;
-const CLAIM_DAY = `insert into settings (key, value) values (?1, ?2)
-  on conflict (key) do update set value = excluded.value
-  where settings.value <> excluded.value`;
-
-/**
- * A daily slot tick or a self-host DAILY_CRON call claims its UTC day: false
- * when the daily work already ran that day (the other trigger, an earlier
- * slot tick, or a repeated delivery). The claim is one conditional upsert,
- * so two concurrent claims of a day can't both win. A D1
- * error claims it anyway: the daily jobs are idempotent and bounded, so a
- * second run is cheaper than a lost day.
- */
-async function claimDaily(env: Env, at: number): Promise<boolean> {
-  try {
-    const r = await stmt(env.DB, CLAIM_DAY)
-      .bind(DAILY_RAN_KEY, utcDay(at))
-      .run();
-    return (r.meta.changes ?? 0) > 0;
-  } catch (e) {
-    logWarn("cron_daily_claim", e);
-    return true;
-  }
-}
-
 /**
  * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
  * paid) among all its tasks, counted per statement (oauth-store.test.ts
@@ -369,71 +418,12 @@ export const NIGHTLY_OTHER_QUERIES = 34;
 export const NIGHTLY_FOLDER_QUERIES = { free: 14, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
-async function folderWork(env: Env, now: number): Promise<number> {
-  const slot = NIGHTLY_FOLDER_QUERIES[planOf(env.PLAN)];
-  const spent = { n: 0 };
-  let purged = 0;
-  try {
-    purged = await purgeFolders(env, now, { queries: slot, spent });
-  } finally {
-    // The backstop runs even when the purge failed, with what is left.
-    await revokeOutboxBackstop(env, now, slot - spent.n);
-  }
-  return purged;
-}
-
 function daily(
   env: Env,
   ctx: ExecutionContext,
-  now: number,
-  mark: boolean,
-  via: "slot" | "daily",
+  at: number,
+  frame: ScheduledFrame,
 ): void {
-  // One line per daily run: Platform checks exactly one per UTC day.
-  logInfo("cron_daily_ran", { day: utcDay(now), via });
-  ctx.waitUntil(
-    Promise.allSettled([
-      // Trashed folders go after their pages (#1499).
-      purgeDeleted(env, now).then(() => folderWork(env, now)),
-      sweepConfirmEffects(env, now),
-      sweepUploads(env, now),
-      sweepPictures(env, now),
-      sweepPictures(env, now, "chat_pictures"),
-      sweepInboxLater(env, now),
-      sweepEmailEvents(env, now),
-      sweepUngrantedClients(env, now),
-      // Expired OAuth store rows (reads already skip them) and old tombstones.
-      sweepOAuthStore(env, now),
-      reindexStale(env, now),
-      sweepEmailCounters(env, now),
-      sweepLoginCodes(env, now),
-      // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
-      env.HOSTED === "1" ? null : checkLatestRelease(env, now),
-      expirePending(env, now, { cron: true }),
-      sweepAuditEvents(env, now),
-      sweepGithubData(env, now),
-      githubReadsConfigured(env) ? checkGithubAppPermissions(env, now) : null,
-      // #2632: the one setup reminder, three days after a first login.
-      sendSetupReminders(env, now),
-      // #2879: once, the members' stored first times to PostHog (a no-op unless analytics is on).
-      backfillActivation(env),
-      // #2577: held requests past their 7 days lapse; old lapsed ones go.
-      lapseHeld(env, now),
-      // #2851: a held target whose D1 request row failed to write gets its row.
-      reconcileHeld(env, now),
-      // DirectorySync keeps its own 2 min alarm; the daily kick restarts a
-      // lost one.
-      directoryMode(env) === "off" ? null : kickSync(env, "cron"),
-      // Another self-host cron marks the day, so a slot tick doesn't run it
-      // again. A claim already marked it; hosted gets no RECOVERY_CRON (no
-      // per-install triggers): nothing to mark.
-      mark
-        ? stmt(env.DB, MARK_DAY).bind(DAILY_RAN_KEY, utcDay(now)).run()
-        : null,
-    ]).then((rs) => {
-      for (const r of rs)
-        if (r.status === "rejected") logError("cron_task_failed", r.reason);
-      return rs;
-    }),
-  );
+  frame.daily = runDailyMaintenance(env, at);
+  ctx.waitUntil(frame.daily.then(() => undefined));
 }

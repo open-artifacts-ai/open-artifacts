@@ -206,7 +206,17 @@ const USAGE_CATCH_UP_MAX = 24;
  * no earlier than the month billing first answered (LIVE_KEY).
  * Never throws.
  */
-export async function usageTick(env: Env, now: number): Promise<void> {
+export async function usageTick(
+  env: Env,
+  now: number,
+  maxMonths = USAGE_CATCH_UP_MAX,
+): Promise<void> {
+  if (
+    !Number.isSafeInteger(maxMonths) ||
+    maxMonths < 1 ||
+    maxMonths > USAGE_CATCH_UP_MAX
+  )
+    throw new Error("invalid_usage_tick_limit");
   if (!billingActive(env)) return;
   const prev = previousMonth(monthOf(now));
   try {
@@ -235,11 +245,7 @@ export async function usageTick(env: Env, now: number): Promise<void> {
       from = oldest?.m && oldest.m > live.value ? oldest.m : live.value;
     }
     const months: string[] = [];
-    for (
-      let m = from;
-      m <= prev && months.length < USAGE_CATCH_UP_MAX;
-      m = nextMonth(m)
-    )
+    for (let m = from; m <= prev && months.length < maxMonths; m = nextMonth(m))
       months.push(m);
     for (const month of months) {
       try {
