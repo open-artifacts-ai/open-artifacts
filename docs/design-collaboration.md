@@ -1,5 +1,7 @@
 # Design collaboration
 
+Design is available only when the instance's Quonfig runtime flag `design.enabled` is on. Its production default is off: Design API/MCP mutations and inspection are refused, and the dashboard hides Design creation and editing controls. Local development and test installs can opt in with `FLAG_OVERRIDES=design.enabled`.
+
 Choose **New Design** in the Library. The Welcome and Review boards start with one shared button component and one spacing token. In the sample, open **Properties** to edit a board title, an individual button label, the shared button corner radius, the spacing token, or the shared mark.
 
 ## Workspace
@@ -72,6 +74,8 @@ Replay the full flow with the Portal service directory on desktop and at phone w
 - `design_apply` takes `id`, `baseVersion`, `requestId` and exactly one of `changes` or `componentOp`. A field batch contains `{ field, revision, value }` entries. Use the base version and revisions from the same inspect response.
 - `design_undo` takes `id`, the version of your change and a new `requestId`. It checks all affected fields before publishing the inverse.
 - Reuse the same UUID when retrying the same mutation. The identifier belongs to the artifact, account and credential. A different mutation with that identifier returns a conflict.
+
+For `design_inspect` with `preview: true`, pass an Artboard ID and use an Artboard no larger than 1024px per side. Preview requires publish permission; ordinary read inspection remains available to read-only viewers. Rendering attempts have separate limits of five per user and twenty per instance per UTC day, while preview and background thumbnails respect the same physical launch gap. A preview that exceeds the MCP inline payload budget returns a bounded link instead of embedding the image.
 
 ### Linked components through MCP
 
