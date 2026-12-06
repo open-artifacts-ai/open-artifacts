@@ -603,6 +603,116 @@ describe("StreamHub Durable Object (#3998)", () => {
     healthy.client!.close();
   });
 
+  it("linearizes producer UserPresence revocation during pending touchPresence without bumping gen", async () => {
+    const ownerId = "linearizeowner12";
+    const stub = hubStub(`${ownerId}:linearize-test`);
+
+    const view = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "linearize-test",
+      actor: "u:viewer-lin",
+    });
+    expect(view.status).toBe(101);
+    await view.client!.until(() =>
+      view.client!.messages.some((m) => m.type === "status"),
+    );
+
+    // Intercept touchPresence so closeActor runs while the producer socket is pending (gen: 0).
+    let closedCount = -1;
+    await runInDurableObject(stub, (hub: StreamHub) => {
+      const target = hub as unknown as {
+        touchPresence: (actor: string, authzAt: number) => Promise<boolean>;
+      };
+      target.touchPresence = async (actor: string) => {
+        closedCount = hub.closeActor(actor, "revoked_mid_handshake");
+        return true;
+      };
+    });
+
+    const prod = await openHubSocket(stub, {
+      role: "producer",
+      stream: "linearize-test",
+      actor: `u:${ownerId}`,
+      authzAt: Date.now(),
+    });
+    expect(prod.status).toBe(101);
+    const closeCode = await new Promise<number>((resolve) => {
+      prod.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+    expect(closeCode).toBe(4403);
+    expect(closedCount).toBe(1);
+
+    // producerGen was never bumped and no producerConnected: true was broadcast.
+    const storedGen = await runInDurableObject(stub, async (_hub, state) =>
+      state.storage.get<number>("producerGen"),
+    );
+    expect(storedGen).toBeUndefined();
+    const h = await stub.health("linearize-test");
+    expect(h.producerConnected).toBe(false);
+    expect(
+      view.client!.messages.some(
+        (m) => m.type === "status" && m.producerConnected === true,
+      ),
+    ).toBe(false);
+
+    view.client!.close();
+  });
+
+  it("loads persisted producerGen from storage even after a delayed webSocketClose post-hibernation", async () => {
+    const stub = hubStub("hibowner12345678:hib-gen-test");
+
+    // Connect two producers so storage has producerGen = 2.
+    const p1 = await openHubSocket(stub, {
+      role: "producer",
+      stream: "hib-gen-test",
+      actor: "u:hibowner12345678",
+    });
+    expect(p1.status).toBe(101);
+    const p2 = await openHubSocket(stub, {
+      role: "producer",
+      stream: "hib-gen-test",
+      actor: "u:hibowner12345678",
+    });
+    expect(p2.status).toBe(101);
+    p1.client!.close();
+    p2.client!.close();
+
+    // Simulate hibernation reset + delayed webSocketClose for gen 1 setting producerGen = 1.
+    await runInDurableObject(stub, (hub: StreamHub) => {
+      const internal = hub as unknown as {
+        producerGen: number;
+        producerGenLoaded: boolean;
+        lastOfflineGen: number;
+      };
+      internal.producerGen = 0;
+      internal.producerGenLoaded = false;
+      internal.lastOfflineGen = 0;
+      hub.webSocketClose({
+        deserializeAttachment: () => ({
+          kind: "producer",
+          actor: "u:hibowner12345678",
+          stream: "hib-gen-test",
+          t: Date.now(),
+          gen: 1,
+        }),
+      } as unknown as WebSocket);
+      expect(internal.producerGen).toBe(1);
+    });
+
+    // Next producer must read storage (2) and receive gen 3, never reusing gen 2.
+    const p3 = await openHubSocket(stub, {
+      role: "producer",
+      stream: "hib-gen-test",
+      actor: "u:hibowner12345678",
+    });
+    expect(p3.status).toBe(101);
+    const storedGen = await runInDurableObject(stub, async (_hub, state) =>
+      state.storage.get<number>("producerGen"),
+    );
+    expect(storedGen).toBe(3);
+    p3.client!.close();
+  });
+
   it("rate-limits allowlist control frames uniformly with data frames", async () => {
     const stub = hubStub();
     await runInDurableObject(stub, (hub: StreamHub) => {

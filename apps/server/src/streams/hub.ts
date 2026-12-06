@@ -98,8 +98,12 @@ export class StreamHub extends DurableObject<Env> {
   private frameTimestamps: number[] = [];
   /** Monotonic generation of the active producer socket. */
   private producerGen = 0;
+  /** Whether producerGen has been loaded from DO storage in this isolate. */
+  private producerGenLoaded = false;
   /** Last producer generation for which an offline status was broadcast. */
   private lastOfflineGen = 0;
+  /** Sockets explicitly closed by closeActor/closeAllSockets/close/error. */
+  private closedSockets = new WeakSet<WebSocket>();
   /** When this instance last reported to the install socket index (ms; memory only). */
   private indexedAt = Number.NEGATIVE_INFINITY;
 
@@ -172,14 +176,15 @@ export class StreamHub extends DurableObject<Env> {
 
   /**
    * Loads the persisted producer generation from DO storage when this isolate
-   * has not yet initialized `producerGen` (e.g. after hibernation).
+   * has not yet loaded it (e.g. after hibernation).
    */
   private async loadProducerGen(): Promise<number> {
-    if (this.producerGen > 0) return this.producerGen;
+    if (this.producerGenLoaded) return this.producerGen;
     const stored = (await this.ctx.storage.get<number>("producerGen")) ?? 0;
     const fromSockets = this.currentProducerGen();
     const max = Math.max(stored, fromSockets);
     if (max > this.producerGen) this.producerGen = max;
+    this.producerGenLoaded = true;
     return this.producerGen;
   }
 
@@ -195,6 +200,7 @@ export class StreamHub extends DurableObject<Env> {
       if (
         att?.kind === "producer" &&
         typeof att.gen === "number" &&
+        att.gen > 0 &&
         att.gen > max
       ) {
         max = att.gen;
@@ -207,8 +213,9 @@ export class StreamHub extends DurableObject<Env> {
   /** Returns the active producer socket matching the current generation, or null. */
   private producerSocket(): WebSocket | null {
     const gen = this.currentProducerGen();
-    if (gen === 0 || gen === this.lastOfflineGen) return null;
+    if (gen <= 0 || gen === this.lastOfflineGen) return null;
     for (const ws of this.ctx.getWebSockets("role:producer")) {
+      if (this.closedSockets.has(ws)) continue;
       const att = ws.deserializeAttachment() as SocketAttachment | null;
       if (att?.kind === "producer" && att.gen === gen) {
         return ws;
@@ -240,7 +247,13 @@ export class StreamHub extends DurableObject<Env> {
     } catch {
       return;
     }
-    if (att?.kind !== "producer" || typeof att.gen !== "number") return;
+    if (
+      att?.kind !== "producer" ||
+      typeof att.gen !== "number" ||
+      att.gen <= 0
+    ) {
+      return;
+    }
     if (this.lastOfflineGen === att.gen) return;
     // Superseded by a newer generation already recorded in memory.
     if (this.producerGen > att.gen) return;
@@ -365,30 +378,10 @@ export class StreamHub extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
-    // Producer connection: verify presence BEFORE bumping generation or evicting
-    // an existing healthy producer, so a revoked/stale reconnect never kills it.
-    if (actor.startsWith("u:") && !(await this.touchPresence(actor, authzAt))) {
-      const pair = new WebSocketPair();
-      const server = pair[1];
-      this.ctx.acceptWebSocket(server);
-      try {
-        server.close(4403, "access_removed");
-      } catch {
-        // already closed
-      }
-      return new Response(null, { status: 101, webSocket: pair[0] });
-    }
-
-    const storedGen = await this.loadProducerGen();
-    const nextGen = Math.max(storedGen, this.currentProducerGen()) + 1;
-    this.producerGen = nextGen;
-    for (const prev of this.ctx.getWebSockets("role:producer")) {
-      try {
-        prev.close(4409, "replaced");
-      } catch {
-        // already closed
-      }
-    }
+    // Producer connection: accept the socket with pending gen: 0 BEFORE
+    // awaiting touchPresence/loadProducerGen so a concurrent UserPresence
+    // revocation (closeActor/closeAllSockets) always sees and closes it,
+    // without bumping producerGen or evicting an active healthy producer.
     const rawActions = req.headers.get(STREAM_ACTIONS_HEADER);
     const allowedActions = rawActions
       ? parseAllowlist(rawActions.split(","))
@@ -402,14 +395,74 @@ export class StreamHub extends DurableObject<Env> {
       actor,
       stream,
       t,
+      gen: 0,
+      allowedActions,
+    } satisfies SocketAttachment);
+
+    const ok =
+      !actor.startsWith("u:") || (await this.touchPresence(actor, authzAt));
+    const storedGen = ok ? await this.loadProducerGen() : 0;
+    if (!ok || this.closedSockets.has(server)) {
+      try {
+        server.close(4403, "access_removed");
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+
+    const nextGen = Math.max(storedGen, this.currentProducerGen()) + 1;
+    this.producerGen = nextGen;
+    await this.ctx.storage.put("producerGen", this.producerGen);
+    if (this.closedSockets.has(server)) {
+      try {
+        server.close(4403, "access_removed");
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    if (this.producerGen !== nextGen) {
+      try {
+        server.close(4409, "replaced");
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    server.serializeAttachment({
+      kind: "producer",
+      actor,
+      stream,
+      t,
       gen: nextGen,
       allowedActions,
     } satisfies SocketAttachment);
-    await this.ctx.storage.put("producerGen", this.producerGen);
+    for (const prev of this.ctx.getWebSockets("role:producer")) {
+      if (prev === server) continue;
+      try {
+        const prevAtt = prev.deserializeAttachment() as SocketAttachment | null;
+        if (
+          prevAtt?.kind !== "producer" ||
+          typeof prevAtt.gen !== "number" ||
+          prevAtt.gen <= 0 ||
+          prevAtt.gen >= nextGen
+        ) {
+          continue;
+        }
+        prev.close(4409, "replaced");
+      } catch {
+        // already closed
+      }
+    }
     await this.armAlarm(t + SOCKET_TTL_MS);
     await this.reportToIndex();
 
-    if (this.producerGen === nextGen && this.lastOfflineGen !== nextGen) {
+    if (
+      this.producerGen === nextGen &&
+      this.lastOfflineGen !== nextGen &&
+      !this.closedSockets.has(server)
+    ) {
       this.broadcastViewers(
         JSON.stringify({ type: "status", producerConnected: true }),
       );
@@ -422,10 +475,14 @@ export class StreamHub extends DurableObject<Env> {
     const activeGen = this.currentProducerGen();
     if (
       att?.kind !== "producer" ||
+      typeof att.gen !== "number" ||
+      att.gen <= 0 ||
+      activeGen <= 0 ||
       att.gen !== activeGen ||
-      activeGen === this.lastOfflineGen
+      activeGen === this.lastOfflineGen ||
+      this.closedSockets.has(ws)
     ) {
-      // Viewers are strictly read-only over WebSocket; superseded/errored producers are ignored.
+      // Viewers are strictly read-only over WebSocket; pending/superseded/errored producers are ignored.
       return;
     }
 
@@ -535,10 +592,12 @@ export class StreamHub extends DurableObject<Env> {
   }
 
   override webSocketClose(ws: WebSocket): void {
+    this.closedSockets.add(ws);
     this.handleProducerDisconnect(ws);
   }
 
   override webSocketError(ws: WebSocket, _error: unknown): void {
+    this.closedSockets.add(ws);
     this.handleProducerDisconnect(ws);
     try {
       ws.close(1011, "error");
@@ -629,6 +688,7 @@ export class StreamHub extends DurableObject<Env> {
     const socks = this.ctx.getWebSockets(`a:${actor}`);
     const msg = String(reason).slice(0, 120);
     for (const ws of socks) {
+      this.closedSockets.add(ws);
       this.handleProducerDisconnect(ws);
       try {
         ws.close(4403, msg);
@@ -644,6 +704,7 @@ export class StreamHub extends DurableObject<Env> {
     const socks = this.ctx.getWebSockets();
     const msg = String(reason).slice(0, 120);
     for (const ws of socks) {
+      this.closedSockets.add(ws);
       try {
         ws.close(4403, msg);
       } catch {

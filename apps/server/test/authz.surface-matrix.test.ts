@@ -1070,27 +1070,28 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
   afterAll(staleHealth);
   const SYNCED = ["orgOwner", "staleSynced"] as const;
 
-  describe.each(
-    SURFACES.filter((s) => !notOffered(s)).map((s) => ({ ...s })),
-  )("$name", (s) => {
-    it.concurrent.each([
-      ...SYNCED.map((c) => [c, "cookie and token"] as const),
-      ["staleSynced", "PAT"] as const,
-    ])(
-      "%s (%s)",
-      async (who, kind) => {
-        const cred =
-          kind === "PAT"
-            ? { ...w.creds[who], token: w.staleSyncedPat }
-            : w.creds[who];
-        const { got, exp } = await row(s, cred, (art) =>
-          expected("anonymous", art, s.action, s.via),
-        );
-        expect(got).toEqual(exp);
-      },
-      SLOW,
-    );
-  });
+  describe.each(SURFACES.filter((s) => !notOffered(s)).map((s) => ({ ...s })))(
+    "$name",
+    (s) => {
+      it.concurrent.each([
+        ...SYNCED.map((c) => [c, "cookie and token"] as const),
+        ["staleSynced", "PAT"] as const,
+      ])(
+        "%s (%s)",
+        async (who, kind) => {
+          const cred =
+            kind === "PAT"
+              ? { ...w.creds[who], token: w.staleSyncedPat }
+              : w.creds[who];
+          const { got, exp } = await row(s, cred, (art) =>
+            expected("anonymous", art, s.action, s.via),
+          );
+          expect(got).toEqual(exp);
+        },
+        SLOW,
+      );
+    },
+  );
 
   it("GET R.me: the org owner gets break_glass_required, a synced member a plain 401", async () => {
     const me = (cookie: string) =>
