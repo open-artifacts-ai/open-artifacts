@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.362.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.361.0...v0.362.0) (2026-12-06)
+
+
+### Features
+
+* **chrome-extension:** Open Artifacts Chrome Extension (MV3) ([#4012](https://github.com/open-artifacts-ai/open-artifacts/issues/4012)) ([72edd37](https://github.com/open-artifacts-ai/open-artifacts/commit/72edd37b7b28ffbc2a8bce1400b7fa2cf0c48ff8))
+
 ## [0.361.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.360.0...v0.361.0) (2026-12-06)
 
 
