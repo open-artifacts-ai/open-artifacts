@@ -53,6 +53,7 @@ const TOOLS = [
   "unshare_artifact",
   "set_visibility",
   "delete_artifact",
+  "download_pdf",
   "undelete_artifact",
   "artifact_data_get",
   "artifact_data_list",
