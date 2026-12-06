@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.360.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.359.0...v0.360.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Legal E-Signing host-chrome UI, sign-block parser & Certificate view (Slice 2) ([#4025](https://github.com/open-artifacts-ai/open-artifacts/issues/4025)) ([68b292e](https://github.com/open-artifacts-ai/open-artifacts/commit/68b292eed6f5e139f50552d94b69f4612e65599a))
+
 ## [0.359.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.358.0...v0.359.0) (2026-12-06)
 
 
