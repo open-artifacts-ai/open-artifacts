@@ -29,8 +29,10 @@ it("journals every selected member, keeps the contact owner, and retains the mar
   task,
 }) => {
   const ownerEmail = `journal-owner-${newId()}@example.test`;
+  const mail = mailer();
   const e: Env = {
     ...env,
+    ...mail.env,
     HOSTED: "1",
     OWNER_EMAIL: ownerEmail,
     OAUTH_STORE: "d1",
@@ -38,7 +40,7 @@ it("journals every selected member, keeps the contact owner, and retains the mar
   };
   const owner = await seedUser(ownerEmail, "owner", { googleSub: newId() });
   const people = [
-    await seedUser(`journal-a-${newId()}@example.test`, "member", {
+    await seedUser(`journal-a-${newId()}@example.test`, "owner", {
       googleSub: newId(),
     }),
     await seedUser(`journal-b-${newId()}@example.test`, "member", {
@@ -116,6 +118,9 @@ it("journals every selected member, keeps the contact owner, and retains the mar
       .bind(JSON.stringify([owner, ...people]))
       .first("n"),
   ).toBe(0);
+  // The former owner's retirement requires the surviving owner's definite
+  // ordinary alert acceptance before root-last completion.
+  expect(mail.sent.map((m) => m.to)).toEqual([ownerEmail]);
   Object.assign(task.meta, { directoryFrameStatements: census });
 });
 

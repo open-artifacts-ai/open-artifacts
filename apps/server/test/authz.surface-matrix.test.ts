@@ -32,6 +32,7 @@ import {
   docToolOff,
 } from "../src/services/doc-switch.js";
 import { getUser } from "../src/services/users.js";
+import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import {
   ARTIFACTS,
   type ArtifactName,
@@ -605,8 +606,39 @@ describe("instance routes", () => {
             const t = s.route.startsWith("GET ")
               ? target
               : { ...target, real: await w.orgReal(who, s.needs ?? []) };
+            // Only expected-allowed real throwaways model the completed
+            // cleanup workflow. Denied cells retain the original raw IO, so
+            // an unexpected pending write cannot be classified as refusal.
+            const cleanup =
+              exp[who] === "allow" && t.real
+                ? s.route === "DELETE /api/v1/members/:id" && t.real.memberId
+                  ? { id: t.real.memberId, purpose: "status" as const }
+                  : s.route === "POST /api/v1/members/:id/erase" &&
+                      t.real.erasableId
+                    ? { id: t.real.erasableId, purpose: "erase" as const }
+                    : s.route ===
+                          "DELETE /api/v1/members/:id/identities/:provider" &&
+                        t.real.linkedId
+                      ? {
+                          id: t.real.linkedId,
+                          purpose: "identity-reset" as const,
+                        }
+                      : undefined
+                : undefined;
+            const completedIO = cleanup
+              ? {
+                  ...io,
+                  fetch: (req: Request) =>
+                    completeCutoffRequestFixture(
+                      E,
+                      cleanup.id,
+                      cleanup.purpose,
+                      () => io.fetch(req.clone()),
+                    ),
+                }
+              : io;
             got[who] = await s
-              .probe(BASE, w.creds[who], t, io)
+              .probe(BASE, w.creds[who], t, completedIO)
               .catch((e: Error) => `error: ${e.message}`);
           }),
         );

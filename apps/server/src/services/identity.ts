@@ -2,6 +2,7 @@ import { googleEvidenceStrong, inDomains, normalizeEmail } from "@oa/auth-core";
 import {
   type AuthMethod,
   type Member,
+  newId,
   type Role,
   type SignInMethod,
   SignInMethodProviderSchema,
@@ -644,12 +645,15 @@ export async function resetIdentity(
   });
   // The cleanup receipt is not actor authority. Recheck the original target
   // predicate, current administrator and exact captured link in every member.
-  const resettable = `${RESETTABLE} and exists(select 1 from settings where key=?5 and value=?6)
+  const resetAuditId = newId();
+  const resettable = (
+    epoch: "?7" | "?7+1",
+  ) => `${RESETTABLE} and exists(select 1 from settings where key=?5 and value=?6)
     and exists(select 1 from identities i join users u on u.id=i.user_id
       join users a on a.id=?10 and a.role in ('owner','admin') and a.status='active'
         and a.erased_at is null and a.guest_lapsed=0
       where u.id=?1 and u.role<>'owner' and (u.role<>'admin' or a.role='owner')
-        and u.session_epoch in (?7,?7+1) and i.provider=?4 and i.subject=?8 and i.created_at=?9)`;
+        and u.session_epoch=${epoch} and i.provider=?4 and i.subject=?8 and i.created_at=?9)`;
   const proofArgs = [
     proof.key,
     proof.value,
@@ -658,10 +662,14 @@ export async function resetIdentity(
     proof.created,
     actor.id,
   ];
+  const preResettable = resettable("?7");
+  // Only this invocation's successful exact-E update may authorize the
+  // post-E+1 members. A stale E+1 at batch entry cannot borrow that phase.
+  const postResettable = `${resettable("?7+1")} and exists(select 1 from audit_events where id=?11 and action='identity.reset' and actor_id=?10 and target_type='user' and target_id=?1)`;
   const results = await env.DB.batch([
     stmt(
       env.DB,
-      `update tokens set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${resettable}`,
+      `update tokens set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${preResettable}`,
     ).bind(userId, Date.now(), owner, provider, ...proofArgs),
     stmt(
       env.DB,
@@ -674,7 +682,7 @@ export async function resetIdentity(
       `update users set session_epoch = session_epoch + 1,
         google_relink = case when ?4 <> 'google' then google_relink
                              when erased_at is null then 1 else 0 end
-        where id = ?1 and ${resettable}`,
+        where id = ?1 and ${preResettable}`,
     ).bind(userId, null, owner, provider, ...proofArgs),
     // Directly after the session_epoch update (gated on RESETTABLE): audited
     // only when that update changed the row, i.e. the reset happens.
@@ -684,6 +692,7 @@ export async function resetIdentity(
       { type: "user", id: userId },
       userActor(actor.id),
       {
+        id: resetAuditId,
         detail: { provider },
         when: { sql: "changes() > 0", args: [] },
       },
@@ -692,13 +701,13 @@ export async function resetIdentity(
     // RESETTABLE reads that link, so after it this would match nothing.
     stmt(
       env.DB,
-      `update bus_machines set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${resettable}`,
-    ).bind(userId, Date.now(), owner, provider, ...proofArgs),
+      `update bus_machines set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${postResettable}`,
+    ).bind(userId, Date.now(), owner, provider, ...proofArgs, resetAuditId),
     stmt(
       env.DB,
       `delete from identities where provider = ?4
-       and user_id = (select u.id from users u where u.id = ?1 and ${TARGET_OK}) and ${resettable} returning 1`,
-    ).bind(userId, null, owner, provider, ...proofArgs),
+       and user_id = (select u.id from users u where u.id = ?1 and ${TARGET_OK}) and ${postResettable} returning 1`,
+    ).bind(userId, null, owner, provider, ...proofArgs, resetAuditId),
   ]);
   // results[4]: the link delete's returning row.
   if (!results[4]?.results.length) await refuse();

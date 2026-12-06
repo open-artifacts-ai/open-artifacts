@@ -3,6 +3,7 @@ import { newId } from "@oa/shared";
 import { beforeEach, expect, it } from "vitest";
 import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
+import { oauthStoreAuthority } from "../src/mcp/oauth-store.js";
 import { runDailyMaintenance } from "../src/page-reads/index.js";
 import { finalizeMaintenanceDay } from "../src/services/maintenance.js";
 import {
@@ -83,8 +84,6 @@ it("keeps a real cutoff pending without day-done while its owned stage is only a
   const raw: Env = {
     ...env,
     HOSTED: "1",
-    OAUTH_STORE: "d1",
-    OAUTH_KV: undefined,
   };
   const actorId = await seedUser(
       `parent-actor-${newId()}@example.test`,
@@ -102,6 +101,42 @@ it("keeps a real cutoff pending without day-done while its owned stage is only a
     runDailyMaintenance(e, at),
   );
   expect(result.claim).not.toBeNull();
+  const demandChild = result.children.find(
+    (r) => r.boundary === "oauth-demand",
+  );
+  expect(demandChild).toBeDefined();
+  expect(demandChild?.errors ?? []).toEqual([]);
+  expect(demandChild?.census.failedCalls).toBe(0);
+  expect(demandChild?.census.rejected).toBe(0);
+  expect(demandChild?.census.deferred).toBe(0);
+  expect(demandChild?.census.statements).toBeGreaterThan(1);
+  const admitted = await env.DB.prepare(
+    "select value from settings where key>='oauth:user-retirement:' and key<'oauth:user-retirement;' and json_extract(value,'$.userId')=?",
+  )
+    .bind(userId)
+    .first<string>("value");
+  expect(admitted).not.toBeNull();
+  const root = JSON.parse(admitted ?? "{}");
+  expect(root).toMatchObject({
+    userId,
+    purpose: "status",
+    phase: "closing",
+    authority: (await oauthStoreAuthority(raw)).authority,
+  });
+  const demand = await env.DB.prepare("select value from settings where key=?")
+    .bind(root.demand.key)
+    .first<string>("value");
+  expect(demand).toBe(root.demand.value);
+  expect(JSON.parse(demand ?? "{}").cutoff).toEqual(root.cutoff);
+  const control = await env.DB.prepare("select value from settings where key=?")
+    .bind(`oauth:control:user:${userId}`)
+    .first<string>("value");
+  expect(JSON.parse(control ?? "{}")).toMatchObject({
+    phase: "closing",
+    generation: root.generation,
+    closer: root.owner,
+    closingPurpose: "user-retirement",
+  });
   expect(result.successful).toBe(false);
   if (!result.claim) throw new Error("missing owned parent");
   const final = await finalizeMaintenanceDay(

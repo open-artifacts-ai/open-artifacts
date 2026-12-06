@@ -303,6 +303,8 @@ export async function sendEmail(
       limited?: boolean;
       limitIndex?: number;
       acceptance?: "rejected" | "unknown";
+      /** Original local failure; closed lifecycle owners preserve it. */
+      error?: unknown;
       reason?: string;
       timedOut?: boolean;
       messageId?: string;
@@ -313,6 +315,16 @@ export async function sendEmail(
   },
 ): Promise<boolean> {
   const now = opts.now ?? Date.now();
+  const retainOutcomeError = (error: unknown) => {
+    if (!opts.outcome) return;
+    opts.outcome.error =
+      opts.outcome.error === undefined
+        ? error
+        : new AggregateError(
+            [opts.outcome.error, error],
+            "email_send_and_refund_failed",
+          );
+  };
   const { EMAIL, EMAIL_FROM } = env;
   if (!EMAIL || !EMAIL_FROM || !SINGLE_ADDRESS.test(to)) {
     if (opts.refundOnFailure && opts.outcome)
@@ -363,8 +375,9 @@ export async function sendEmail(
     try {
       content = await render();
     } catch (e) {
+      retainOutcomeError(e);
       // Nothing was sent: the slots go back.
-      await refundAll(env, caps).catch(() => {});
+      await refundAll(env, caps).catch(retainOutcomeError);
       chargedCaps = [];
       if (opts.refundOnFailure && opts.outcome)
         opts.outcome.acceptance = "rejected";
@@ -403,13 +416,14 @@ export async function sendEmail(
     );
     return true;
   } catch (e) {
+    retainOutcomeError(e);
     if (e instanceof EmailTimeout && opts.outcome) opts.outcome.timedOut = true;
     if (opts.refundOnFailure) {
       const definite = isUnsentEmailRejection(e);
       if (opts.outcome)
         opts.outcome.acceptance = definite ? "rejected" : "unknown";
       if (definite && chargedCaps.length)
-        await refundAll(env, chargedCaps).catch(() => {});
+        await refundAll(env, chargedCaps).catch(retainOutcomeError);
     }
     logFailed(opts.kind, failReason(e));
     return false;

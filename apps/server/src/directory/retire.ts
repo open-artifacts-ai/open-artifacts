@@ -13,7 +13,7 @@ import { revokeUsersLive } from "../runtime/revoke.js";
 import { audit } from "../services/audit.js";
 import { maintenanceUnit } from "../services/maintenance-budget.js";
 import { auditDirectoryOwnerDemotion } from "../services/members.js";
-import { alertOwners } from "./alert.js";
+import { sendOwnerOffboardAlert } from "./alert.js";
 import { K } from "./store.js";
 
 const ROOT = "tenant.retire-journal";
@@ -102,6 +102,9 @@ export async function retireTenant(
   customer: string,
   _ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<{ done: boolean; suspended: string[] }> {
+  // The alert frame's complete cold/read-retry/refund/checkpoint suffix is
+  // snapshot3 + member3 + owner3 + claim1 + settings3 + caps2 + refund2 +
+  // checkpoint1 =18. The existing whole-member reservation40 still covers it.
   const result = await maintenanceUnit(env, 40, async (e) => {
     const snapshot = await e.DB.prepare(
       `select (select value from directory_state where key=?) marker,(select value from directory_state where key=?) root,(select value from directory_state where key=?) legacy`,
@@ -310,12 +313,22 @@ export async function retireTenant(
       else {
         const sending = { ...member, sending: owner.id };
         await save(sending); // exact claim before email; unknown is not retried
-        await alertOwners(e, "owner_offboarded", [owner.email]);
+        const outcome = await sendOwnerOffboardAlert(e, owner.email);
+        if (!outcome.accepted && !outcome.retryable) {
+          // Preserve the exact sending owner/root and remaining count. A
+          // settled method or timeout is not definitive delivery evidence.
+          if (outcome.error !== undefined) throw outcome.error;
+          return { done: false, suspended: [] };
+        }
         const done = await e.DB.prepare(
           `update directory_state set value=? where key=? and value=? and ${owned}`,
         )
           .bind(
-            JSON.stringify({ ...member, after: owner.id, sending: null }),
+            JSON.stringify({
+              ...member,
+              after: outcome.accepted ? owner.id : member.after,
+              sending: null,
+            }),
             row.key,
             JSON.stringify(sending),
             raw,
@@ -323,6 +336,7 @@ export async function retireTenant(
           )
           .run();
         if (done.meta.changes !== 1) throw fail();
+        if (outcome.error !== undefined) throw outcome.error;
       }
     } else {
       if (root.remaining < 1) throw fail();
