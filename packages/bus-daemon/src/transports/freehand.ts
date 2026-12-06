@@ -1,9 +1,11 @@
 import {
   closeSync,
   constants,
+  fstatSync,
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -90,8 +92,10 @@ export function freehandMessageText(
 }
 
 /**
- * Reads JSONL `id` entries from a regular file (skipping malformed lines and
- * refusing symlinks). Used for `inbox.ack.jsonl` and `inbox.jsonl` dedupe.
+ * Reads JSONL `id` entries from complete `\n`-terminated lines in a regular
+ * file (skipping malformed lines, ignoring any trailing unterminated partial
+ * line to match FreeHand's inbox reader, and refusing symlinks).
+ * Used for `inbox.ack.jsonl` and `inbox.jsonl` dedupe.
  */
 function readJsonlIds(filePath: string): Set<string> {
   const ids = new Set<string>();
@@ -107,7 +111,9 @@ function readJsonlIds(filePath: string): Set<string> {
   } catch {
     return ids;
   }
-  for (const line of text.split("\n")) {
+  const lastNewline = text.lastIndexOf("\n");
+  if (lastNewline === -1) return ids;
+  for (const line of text.slice(0, lastNewline).split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
@@ -141,16 +147,46 @@ function journalContainsMsgId(sessionDir: string, msgId: string): boolean {
 }
 
 /**
+ * Returns true if `filePath` is an existing non-empty regular file whose final
+ * byte is not `\n` (indicating a truncated partial tail left by a prior failed
+ * write).
+ */
+function hasUnterminatedTail(filePath: string): boolean {
+  const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let rfd: number;
+  try {
+    rfd = openSync(filePath, readFlags);
+  } catch {
+    return false;
+  }
+  try {
+    const st = fstatSync(rfd);
+    if (!st.isFile() || st.size === 0) return false;
+    const tail = Buffer.allocUnsafe(1);
+    const n = readSync(rfd, tail, 0, 1, st.size - 1);
+    return n === 1 && tail[0] !== 0x0a;
+  } catch {
+    return false;
+  } finally {
+    closeSync(rfd);
+  }
+}
+
+/**
  * Lock-free `O_APPEND` write of a single `\n`-terminated JSON line to
  * `<sessionDir>/inbox.jsonl`, refusing symlinks via `O_NOFOLLOW`.
- * Loops until the entire payload buffer is written and throws on a zero-byte
- * or negative short write so a partial line is never acknowledged as success.
+ * If an earlier partial write left an unterminated tail, prepends `\n` so the
+ * new JSON record starts on its own complete line (FreeHand ignores the prior
+ * truncated line). Loops until the entire payload buffer is written and throws
+ * on a zero-byte or negative short write so a partial line is never
+ * acknowledged as success.
  */
 export function appendInboxLine(
   inboxPath: string,
   line: string,
   writeFn: FreeHandWriteSync = writeSync,
 ): void {
+  const payload = hasUnterminatedTail(inboxPath) ? `\n${line}` : line;
   const flags =
     constants.O_WRONLY |
     constants.O_APPEND |
@@ -158,7 +194,7 @@ export function appendInboxLine(
     (constants.O_NOFOLLOW ?? 0);
   const fd = openSync(inboxPath, flags, 0o600);
   try {
-    const buf = Buffer.from(line, "utf8");
+    const buf = Buffer.from(payload, "utf8");
     let offset = 0;
     while (offset < buf.length) {
       const written = writeFn(fd, buf, offset, buf.length - offset);

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
@@ -18,12 +18,10 @@ import {
 import { isRunning } from "./liveness/claude.ts";
 import {
   freehandProcStartOf,
-  freehandProcStartsMatch,
   freehandSessionAlive,
   freehandSessionLockPath,
   freehandSessionsDir,
   readFreeHandSession,
-  readFreeHandWebJson,
 } from "./liveness/freehand.ts";
 import {
   type AttachDeps,
@@ -119,37 +117,70 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
   }
 }
 
-function defaultFreehandLockHolder(
+export type FreeHandSessionLockState =
+  | { state: "held"; pid: number }
+  | { state: "not_held" }
+  | { state: "unknown" };
+
+/**
+ * Checks whether any candidate PID holds an advisory lock on
+ * `<sessionDir>/.state/session.lock` (matching FreeHand's `fcntl.flock` in
+ * `freehand/runtime/agent.py`). Returns `"unknown"` only if the OS lock probe
+ * (`lsof` on macOS) fails transiently, never when the lock file is missing or
+ * unheld.
+ */
+export function freehandSessionLockState(
   sessionDir: string,
   candidates: number[],
-): number | null {
-  if (candidates.length === 0) return null;
+): FreeHandSessionLockState {
+  if (candidates.length === 0) return { state: "not_held" };
   const stateDir = join(sessionDir, ".state");
   const lockPath = freehandSessionLockPath(sessionDir);
   try {
     const dirSt = lstatSync(stateDir);
-    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return null;
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+      return { state: "not_held" };
+    }
     const st = lstatSync(lockPath);
-    if (st.isSymbolicLink() || !st.isFile()) return null;
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { state: "not_held" };
+    }
   } catch {
-    return null;
+    return { state: "not_held" };
   }
   const held = holdingFiles(candidates.map((pid) => ({ pid, file: lockPath })));
-  if (!held) return null;
+  if (!held) return { state: "unknown" };
   const idx = held.findIndex(Boolean);
-  return idx === -1 ? null : (candidates[idx] ?? null);
+  if (idx === -1) return { state: "not_held" };
+  const pid = candidates[idx];
+  return pid !== undefined ? { state: "held", pid } : { state: "not_held" };
+}
+
+export function defaultFreehandLockHolder(
+  sessionDir: string,
+  candidates: number[],
+): number | null {
+  const res = freehandSessionLockState(sessionDir, candidates);
+  return res.state === "held" ? res.pid : null;
 }
 
 /**
- * Verifies a FreeHand session against `<FREEHAND_HOME>/sessions/<id>/session.json`:
- * - Validates `agent_ref` is safely inside `FREEHAND_HOME/sessions` (no traversal or symlink escape).
- * - When `pid` is recorded in `session.json`: checks `pid` + `proc_start` (with timezone-normalized
- *   `lstart` matching on macOS) AND binds the caller (`hello.pid` or its ancestor chain) to `rec.pid`.
- * - When `pid` is absent (older Web/Desktop builds): resolves the owning FreeHand host PID from the
- *   caller's ancestor chain via `<sessionDir>/.state/session.lock` or a live `web.json` host PID so
- *   both `on_session_start` hooks and MCP calls resolve to the same owner PID.
+ * Verifies a FreeHand session against `<FREEHAND_HOME>/sessions/<id>/session.json`
+ * within the daemon's same-uid local socket trust model (see `bus-daemon/README.md`,
+ * matching `attestClaude` and `attestOpenCode`):
+ * - Validates `hello.attest.session_id === hello.agent_ref` and that `agent_ref`
+ *   is safely inside `FREEHAND_HOME/sessions` (no traversal or symlink escape).
+ * - When `pid` is recorded in `session.json`: checks `pid` + `proc_start` (with
+ *   strict local-vs-UTC `lstart` matching on macOS) AND binds the caller's
+ *   ancestry to `rec.pid`.
+ * - When `pid` is absent (older Web/Desktop builds): strictly requires an
+ *   ancestor in `chain` to hold `<sessionDir>/.state/session.lock` (never falls
+ *   back to a shared `web.json` ancestor when the session lock is absent/unheld).
  */
 function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
+  if (hello.attest.session_id !== hello.agent_ref) {
+    return { ok: false, reason: "FreeHand hello session_id mismatch" };
+  }
   const dir = deps.freehandSessionsDir ?? freehandSessionsDir();
   const read = readFreeHandSession(dir, hello.agent_ref);
   if (read.state === "none") {
@@ -180,7 +211,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     if (
       hello.attest.proc_start &&
       rec.procStart !== null &&
-      !freehandProcStartsMatch(hello.attest.proc_start, rec.procStart)
+      hello.attest.proc_start.trim() !== rec.procStart.trim()
     ) {
       return { ok: false, reason: "FreeHand proc_start mismatch" };
     }
@@ -193,31 +224,24 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     return { ok: true, cwd: rec.cwd, pid: rec.pid };
   }
 
-  // Older FreeHand without `pid` in session.json: resolve the shared FreeHand
-  // owner PID from the caller's ancestry via the session lock or live web.json.
+  // Older FreeHand without `pid` in session.json: strictly require a live
+  // ancestor holding `<sessionDir>/.state/session.lock`. A shared `web.json`
+  // host PID never bypasses a missing or unheld session lock.
   const lockHolder = (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
     rec.sessionDir,
     chain,
   );
-  let ownerPid: number | null = lockHolder;
-  if (ownerPid === null) {
-    const fhHome = deps.freehandHome ?? dirname(dir);
-    const web = readFreeHandWebJson(fhHome, { isRunning: running });
-    if (web && chain.includes(web.pid)) {
-      ownerPid = web.pid;
-    }
-  }
-  if (ownerPid === null) {
+  if (lockHolder === null) {
     return {
       ok: false,
       reason:
-        "FreeHand session has no pid and caller does not hold session lock or run under live web.json",
+        "FreeHand session has no pid and caller does not hold session lock",
     };
   }
-  if (!running(ownerPid)) {
+  if (!running(lockHolder)) {
     return { ok: false, reason: "FreeHand process is not running" };
   }
-  return { ok: true, cwd: rec.cwd, pid: ownerPid };
+  return { ok: true, cwd: rec.cwd, pid: lockHolder };
 }
 
 function attestClaude(hello: Hello, deps: AttestDeps): Attest {

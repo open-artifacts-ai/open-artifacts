@@ -145,10 +145,22 @@ const isNodeBin = (tok: string): boolean =>
 
 const isOaBusScript = (tok: string): boolean => {
   const norm = tok.replaceAll("\\", "/").toLowerCase();
+  const base = basename(norm);
+  if (
+    base === "oa-bus" ||
+    base === "oa-bus.js" ||
+    base === "oa-bus.mjs" ||
+    base === "oa-bus.cjs"
+  ) {
+    return true;
+  }
   return (
-    norm.includes("oa-bus") ||
+    norm.endsWith("/.oa-bus/bin/dist/index.js") ||
+    norm.endsWith("/oa-bus/bin/dist/index.js") ||
+    norm.endsWith("/oa-bus/dist/index.js") ||
+    norm.endsWith("/oa-bus/index.js") ||
     norm.endsWith("/bus-cli/dist/index.js") ||
-    norm.endsWith("/bin/dist/index.js")
+    norm.endsWith("/bus-cli/src/index.ts")
   );
 };
 
@@ -213,13 +225,22 @@ export function freehandOaBusEntry(
 
 /** Whether an `mcp_servers.oa_bus` entry belongs to oa-bus. */
 export function isOurFreehandMcp(entry: unknown): boolean {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-  const args = (entry as { args?: unknown }).args;
-  return (
-    Array.isArray(args) &&
-    args.length >= 2 &&
-    isDeepStrictEqual(args.slice(-2), ["mcp", "freehand"])
-  );
+  if (!isPlainObject(entry)) return false;
+  const { command, args } = entry;
+  if (typeof command !== "string" || !Array.isArray(args)) return false;
+  if (!args.every((a): a is string => typeof a === "string")) return false;
+  if (isOaBusBin(command)) {
+    return args.length === 2 && args[0] === "mcp" && args[1] === "freehand";
+  }
+  if (isNodeBin(command)) {
+    return (
+      args.length === 3 &&
+      isOaBusScript(args[0] as string) &&
+      args[1] === "mcp" &&
+      args[2] === "freehand"
+    );
+  }
+  return false;
 }
 
 /** Normalizes a hub origin into its Streamable HTTP MCP URL (`<hub>/mcp`). */
@@ -286,6 +307,26 @@ function readConfigObject(
 
 const openArtifactsMarkerPath = (home: string, busHome?: string): string =>
   join(busHome ?? join(home, ".oa-bus"), "freehand-open-artifacts.json");
+
+const hookPromotedMarkerPath = (home: string, busHome?: string): string =>
+  join(busHome ?? join(home, ".oa-bus"), "freehand-hook-promoted.json");
+
+function isHookPromotedFor(markerPath: string, cfgPath: string): boolean {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(markerPath, "utf8"));
+    return isPlainObject(raw) && raw.configFile === resolve(cfgPath);
+  } catch {
+    return false;
+  }
+}
+
+function writeHookPromotedMarker(markerPath: string, cfgPath: string): void {
+  mkdirSync(dirname(markerPath), { recursive: true });
+  writeAtomic(
+    markerPath,
+    `${JSON.stringify({ configFile: resolve(cfgPath) }, null, 2)}\n`,
+  );
+}
 
 type OpenArtifactsMarker = {
   configFile: string;
@@ -442,10 +483,12 @@ export function installFreehand(
       : undefined;
     let nextHook: unknown = curHook;
     let updateHook = true;
+    let promotedHook = false;
     if (curHook === undefined || isOurFreehandHook(curHook)) {
       nextHook = hookCmd;
     } else if (typeof curHook === "string" || isPlainObject(curHook)) {
       nextHook = [curHook, hookCmd];
+      promotedHook = true;
     } else if (Array.isArray(curHook)) {
       const others = curHook.filter((x) => !isOurFreehandHook(x));
       nextHook = [...others, hookCmd];
@@ -457,6 +500,12 @@ export function installFreehand(
     }
     if (updateHook && !isDeepStrictEqual(curHook, nextHook)) {
       text = setJsoncValue(text, ["hooks", "on_session_start"], nextHook);
+      if (promotedHook) {
+        writeHookPromotedMarker(
+          hookPromotedMarkerPath(deps.home, deps.busHome),
+          cfgPath,
+        );
+      }
     }
   }
 
@@ -527,6 +576,7 @@ export function uninstallFreehand(deps: {
   const env = deps.env ?? {};
   const cfgPath = freehandConfigFile(deps.home, env);
   const markerPath = openArtifactsMarkerPath(deps.home, deps.busHome);
+  const hookMarkerPath = hookPromotedMarkerPath(deps.home, deps.busHome);
   let changed = false;
 
   const read = readConfigObject(cfgPath);
@@ -544,10 +594,12 @@ export function uninstallFreehand(deps: {
       } else if (Array.isArray(cur)) {
         const rest = cur.filter((x) => !isOurFreehandHook(x));
         if (rest.length !== cur.length) {
+          const promoted = isHookPromotedFor(hookMarkerPath, cfgPath);
           if (rest.length === 0) {
             text = removeJsoncValue(text, ["hooks", "on_session_start"]);
             text = removeIfEmpty(text, ["hooks"]);
           } else if (
+            promoted &&
             rest.length === 1 &&
             (typeof rest[0] === "string" || isPlainObject(rest[0]))
           ) {
@@ -555,6 +607,7 @@ export function uninstallFreehand(deps: {
           } else {
             text = setJsoncValue(text, ["hooks", "on_session_start"], rest);
           }
+          if (promoted) rmSync(hookMarkerPath, { force: true });
         }
       }
     }
@@ -700,7 +753,7 @@ export async function inspectFreehand(deps: {
     );
     timer.unref();
     try {
-      const res = await probeFetch(`${web.url}/api/sessions`, {
+      const res = await probeFetch(`${web.url}/api/state`, {
         method: "GET",
         headers: { Authorization: `Bearer ${web.token}` },
         redirect: "manual",

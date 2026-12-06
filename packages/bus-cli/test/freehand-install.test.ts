@@ -31,6 +31,7 @@ import {
   installFreehand,
   isFreehandConfigured,
   isOurFreehandHook,
+  isOurFreehandMcp,
   uninstallFreehand,
 } from "../src/steps/freehand.ts";
 import { skillDir } from "../src/steps/skill.ts";
@@ -188,11 +189,57 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(isOurFreehandHook({ command: "my-tool --tag freehand-hello" })).toBe(
       false,
     );
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /home/user/oa-bus/custom-hook.js freehand-hello",
+      ),
+    ).toBe(false);
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /home/user/oa-bus-notes/index.js freehand-hello",
+      ),
+    ).toBe(false);
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /tmp/unrelated/bin/dist/index.js freehand-hello",
+      ),
+    ).toBe(false);
     expect(isOurFreehandHook("oa-bus freehand-hello")).toBe(true);
     expect(
       isOurFreehandHook(
         "/usr/bin/node /opt/oa-bus/index.js freehand-hello --home /tmp/b",
       ),
+    ).toBe(true);
+    expect(
+      isOurFreehandHook(
+        "/usr/bin/node /home/user/.oa-bus/bin/dist/index.js freehand-hello --home /tmp/b",
+      ),
+    ).toBe(true);
+
+    // MCP ownership must verify executable/managed script + exact args, not just arg suffix.
+    expect(
+      isOurFreehandMcp({ command: "custom-tool", args: ["mcp", "freehand"] }),
+    ).toBe(false);
+    expect(
+      isOurFreehandMcp({
+        command: "/usr/bin/node",
+        args: ["/home/user/oa-bus/other.js", "mcp", "freehand"],
+      }),
+    ).toBe(false);
+    expect(
+      isOurFreehandMcp({
+        command: "oa-bus",
+        args: ["--extra", "mcp", "freehand"],
+      }),
+    ).toBe(false);
+    expect(
+      isOurFreehandMcp({ command: "oa-bus", args: ["mcp", "freehand"] }),
+    ).toBe(true);
+    expect(
+      isOurFreehandMcp({
+        command: "/usr/bin/node",
+        args: ["/home/user/.oa-bus/bin/dist/index.js", "mcp", "freehand"],
+      }),
     ).toBe(true);
 
     const r = installFreehand({
@@ -243,6 +290,42 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       timeout_s: 10,
     });
     expect(cfgAfter.mcp_servers).toBeUndefined();
+  });
+
+  it("preserves 1-element array shape for hooks.on_session_start on uninstall", () => {
+    const home = makeTempDir();
+    const busHome = join(home, ".oa-bus");
+    const fhHome = join(home, ".freehand");
+    mkdirSync(fhHome, { recursive: true });
+    writeFileSync(
+      join(fhHome, "config.json"),
+      JSON.stringify(
+        {
+          hooks: {
+            on_session_start: ["echo user-array-hook"],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    installFreehand({ home, busHome, busBin: ["oa-bus"] });
+    const afterInstall = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as { hooks: { on_session_start: unknown } };
+    expect(afterInstall.hooks.on_session_start).toEqual([
+      "echo user-array-hook",
+      `oa-bus freehand-hello --home ${busHome}`,
+    ]);
+
+    uninstallFreehand({ home, busHome });
+    const afterUninstall = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as { hooks: { on_session_start: unknown } };
+    expect(afterUninstall.hooks.on_session_start).toEqual([
+      "echo user-array-hook",
+    ]);
   });
 
   it("never clobbers explicit user open-artifacts MCP config and honours FREEHAND_HOME", () => {
@@ -321,16 +404,22 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       hub: "https://artifacts.leourbina.com",
     });
 
+    let probeUrl: string | undefined;
+    let probeAuth: string | undefined;
     let probeRedirect: string | undefined;
     const st = await inspectFreehand({
       home,
       isRunning: (pid) => pid === 1234,
       procStart: () => "99",
-      fetch: async (_url, init) => {
+      fetch: async (url, init) => {
+        probeUrl = url;
+        probeAuth = init.headers.Authorization;
         probeRedirect = init.redirect;
         return { ok: true, status: 200 };
       },
     });
+    expect(probeUrl).toBe("http://127.0.0.1:9000/api/state");
+    expect(probeAuth).toBe("Bearer t");
     expect(probeRedirect).toBe("manual");
     expect(st).toMatchObject({
       config: "ok",

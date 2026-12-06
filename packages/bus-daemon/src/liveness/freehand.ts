@@ -213,10 +213,9 @@ export function readFreeHandSession(
  * Compares a `proc_start` recorded by FreeHand against a live `proc_start` read
  * by `freehandProcStartOf` (`claudeProcStartOf`).
  * - Linux `/proc/<pid>/stat` field 22 ticks (pure digits) require exact equality.
- * - macOS/BSD `ps -o lstart=` is recorded by FreeHand in its local timezone,
- *   while `procStartOf` forces `TZ=UTC LC_ALL=C`. Parse both into epoch ms
- *   (interpreting `recorded` in local time or UTC, and `live` in UTC or local)
- *   and allow <= 1000 ms for `ps` second rounding.
+ * - macOS/BSD `ps -o lstart=` is recorded by FreeHand in local time, while
+ *   `procStartOf` forces `TZ=UTC LC_ALL=C`. Parse `recorded` strictly as local
+ *   time and `live` strictly as UTC, requiring exact second equality.
  */
 export function freehandProcStartsMatch(
   recorded: string,
@@ -226,30 +225,13 @@ export function freehandProcStartsMatch(
   const a = recorded.trim();
   const b = live.trim();
   if (!a || !b) return false;
-  if (a === b) return true;
-  if (/^\d+$/.test(a) || /^\d+$/.test(b)) return false;
+  if (/^\d+$/.test(a) || /^\d+$/.test(b)) return a === b;
 
-  const parseLocal = opts.parseLocal ?? ((s: string) => Date.parse(s));
-  const liveUtcMs = Date.parse(`${b} UTC`);
+  const parseLocal = opts.parseLocal ?? ((s: string) => new Date(s).getTime());
   const recLocalMs = parseLocal(a);
-  const recUtcMs = Date.parse(`${a} UTC`);
-  if (!Number.isNaN(liveUtcMs)) {
-    if (!Number.isNaN(recLocalMs) && Math.abs(recLocalMs - liveUtcMs) <= 1000) {
-      return true;
-    }
-    if (!Number.isNaN(recUtcMs) && Math.abs(recUtcMs - liveUtcMs) <= 1000) {
-      return true;
-    }
-  }
-  const liveLocalMs = parseLocal(b);
-  if (
-    !Number.isNaN(recLocalMs) &&
-    !Number.isNaN(liveLocalMs) &&
-    Math.abs(recLocalMs - liveLocalMs) <= 1000
-  ) {
-    return true;
-  }
-  return false;
+  const liveUtcMs = new Date(`${b} UTC`).getTime();
+  if (Number.isNaN(recLocalMs) || Number.isNaN(liveUtcMs)) return false;
+  return Math.trunc(recLocalMs / 1000) === Math.trunc(liveUtcMs / 1000);
 }
 
 /** `<sessionDir>/.state/session.lock` (FreeHand's per-session flock file). */

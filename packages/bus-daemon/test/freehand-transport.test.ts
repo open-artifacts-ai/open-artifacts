@@ -143,26 +143,35 @@ describe("FreeHand liveness & path safety", () => {
     ).toBe("unknown");
   });
 
-  it("matches macOS non-UTC lstart strings against UTC proc_start while rejecting reused PIDs and mismatched Linux ticks", () => {
-    // CET (UTC+1): FreeHand recorded local lstart "Sat Dec  5 17:33:10 2026",
-    // while bus-ipc procStartOf (TZ=UTC LC_ALL=C) reads "Sat Dec  5 16:33:10 2026".
-    const parseCet = (s: string) => Date.parse(`${s} GMT+0100`);
-    expect(
-      freehandProcStartsMatch(
-        "Sat Dec  5 17:33:10 2026",
-        "Sat Dec  5 16:33:10 2026",
-        { parseLocal: parseCet },
-      ),
-    ).toBe(true);
-
-    // Reused PID 10 seconds later must fail.
-    expect(
-      freehandProcStartsMatch(
-        "Sat Dec  5 17:33:10 2026",
-        "Sat Dec  5 16:33:20 2026",
-        { parseLocal: parseCet },
-      ),
-    ).toBe(false);
+  it("matches macOS Europe/Paris local lstart strictly against exact UTC proc_start and rejects +1s or UTC-same-clock reuse", () => {
+    const prevTz = process.env.TZ;
+    process.env.TZ = "Europe/Paris";
+    try {
+      // Under Europe/Paris (CET, UTC+1 in December):
+      // FreeHand recorded local lstart "Sat Dec  5 12:00:00 2026" (= 11:00:00 UTC).
+      // Must match ONLY "Sat Dec  5 11:00:00 2026" (UTC) and reject 11:00:01 UTC and 12:00:00 UTC.
+      expect(
+        freehandProcStartsMatch(
+          "Sat Dec  5 12:00:00 2026",
+          "Sat Dec  5 11:00:00 2026",
+        ),
+      ).toBe(true);
+      expect(
+        freehandProcStartsMatch(
+          "Sat Dec  5 12:00:00 2026",
+          "Sat Dec  5 11:00:01 2026",
+        ),
+      ).toBe(false);
+      expect(
+        freehandProcStartsMatch(
+          "Sat Dec  5 12:00:00 2026",
+          "Sat Dec  5 12:00:00 2026",
+        ),
+      ).toBe(false);
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+    }
 
     // Linux numeric /proc/<pid>/stat field 22 ticks must match strictly.
     expect(freehandProcStartsMatch("123456", "123456")).toBe(true);
@@ -304,7 +313,7 @@ describe("FreeHand attestation", () => {
     expect(res).toEqual({ ok: true, cwd: "/tmp/work", pid: 41203 });
   });
 
-  it("resolves the same owner PID for hook and MCP on older sessions without pid via session lock or web.json, and rejects unrelated callers", () => {
+  it("requires session.lock for PID-less sessions (never bypassed by shared web.json) and rejects mismatched session_id", () => {
     const fhHome = makeTempDir();
     writeSession(fhHome, "fh-legacy", {
       id: "fh-legacy",
@@ -357,22 +366,22 @@ describe("FreeHand attestation", () => {
     });
     expect(attest(spoofHello, depsWithLock).ok).toBe(false);
 
-    // 2. Without lock held yet (e.g. initial on_session_start), live web.json pid 5000 binds both:
-    const depsWebOnly = {
+    // 2. When session.lock is absent/unheld, a live shared web.json ancestor MUST NOT bypass it:
+    const depsNoLock = {
       ...depsWithLock,
       freehandLockHolder: () => null,
     };
-    expect(attest(hookHello, depsWebOnly)).toEqual({
-      ok: true,
-      cwd: "/tmp/work",
-      pid: 5000,
+    expect(attest(hookHello, depsNoLock).ok).toBe(false);
+    expect(attest(mcpHello, depsNoLock).ok).toBe(false);
+    expect(attest(spoofHello, depsNoLock).ok).toBe(false);
+
+    // 3. Mismatched attest.session_id must be rejected:
+    const badSessionId = baseHello({
+      agent_ref: "fh-legacy",
+      pid: 5100,
+      attest: { session_id: "other-session" },
     });
-    expect(attest(mcpHello, depsWebOnly)).toEqual({
-      ok: true,
-      cwd: "/tmp/work",
-      pid: 5000,
-    });
-    expect(attest(spoofHello, depsWebOnly).ok).toBe(false);
+    expect(attest(badSessionId, depsWithLock).ok).toBe(false);
   });
 });
 
@@ -624,6 +633,49 @@ describe("FreeHand transport", () => {
     ).toEqual({ ok: false, reason: "timeout", retryable: true });
   });
 
+  it("ignores unterminated partial tail in inbox.jsonl dedupe and recovers cleanly on retry", async () => {
+    const fhHome = makeTempDir();
+    const sessionDir = writeSession(fhHome, "fh-partial", {
+      id: "fh-partial",
+      cwd: "/tmp/work",
+      pid: 41203,
+      proc_start: "111",
+      inbox: 1,
+    });
+    const inboxPath = join(sessionDir, "inbox.jsonl");
+    const deliver = createFreeHandTransport({
+      freehandHome: fhHome,
+      isRunning: () => true,
+      procStart: () => "111",
+    });
+
+    // Case 1: Complete JSON object missing its trailing newline must NOT be deduped.
+    writeFileSync(
+      inboxPath,
+      JSON.stringify({ id: "msg-no-nl", from: "planner", text: "truncated" }),
+    );
+    expect(
+      await deliver(makeAgent("fh-partial"), makeMail({ msg_id: "msg-no-nl" })),
+    ).toEqual({ ok: true });
+    const raw1 = readFileSync(inboxPath, "utf8");
+    expect(raw1.endsWith("\n")).toBe(true);
+    const lines1 = raw1.slice(0, -1).split("\n");
+    expect(lines1).toHaveLength(2);
+    expect(JSON.parse(lines1[1] as string)).toMatchObject({ id: "msg-no-nl" });
+
+    // Case 2: Mid-object truncated tail must NOT concatenate with the retry line.
+    writeFileSync(inboxPath, '{"id":"msg-mid","from":"plan');
+    expect(
+      await deliver(makeAgent("fh-partial"), makeMail({ msg_id: "msg-mid" })),
+    ).toEqual({ ok: true });
+    const raw2 = readFileSync(inboxPath, "utf8");
+    expect(raw2.endsWith("\n")).toBe(true);
+    const lines2 = raw2.slice(0, -1).split("\n");
+    expect(lines2).toHaveLength(2);
+    expect(lines2[0]).toBe('{"id":"msg-mid","from":"plan');
+    expect(JSON.parse(lines2[1] as string)).toMatchObject({ id: "msg-mid" });
+  });
+
   it("holds mail (queued, never dropped) when neither inbox: 1 nor live web.json is available", async () => {
     const fhHome = makeTempDir();
     writeSession(fhHome, "fh-sess-old", {
@@ -770,6 +822,107 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
     c3.close();
     expect(h.daemon.agents.byRef("fh-sweep")).toMatchObject({
       pid: 42005,
+      live: true,
+    });
+  });
+
+  it("sweeps PID-less web session when session.lock is released even while shared web host PID stays alive, and hands off cleanly on resume", async () => {
+    const fhHome = makeTempDir();
+    writeSession(fhHome, "fh-web-sess", {
+      id: "fh-web-sess",
+      cwd: "/tmp/work",
+    });
+    const running = new Set([5000, 6000]);
+    let activeLockOwner: number | null = 5000;
+
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = await daemonHarness({
+      claude: { syncMs: 20 },
+      freehand: {
+        freehandHome: fhHome,
+        isRunning: (pid) => running.has(pid),
+        lockHolder: (_dir, candidates) =>
+          activeLockOwner !== null && candidates.includes(activeLockOwner)
+            ? activeLockOwner
+            : null,
+      },
+      attest: (hello) =>
+        attest(hello, {
+          freehandHome: fhHome,
+          freehandSessionsDir: join(fhHome, "sessions"),
+          ancestors: (p) => (p === 5100 ? [5100, 5000, 1] : [p, 6000, 1]),
+          isRunning: (pid) => running.has(pid),
+          freehandLockHolder: (_dir, candidates) =>
+            activeLockOwner !== null && candidates.includes(activeLockOwner)
+              ? activeLockOwner
+              : null,
+        }),
+    });
+
+    // Session registers under shared web server PID 5000 holding session.lock.
+    const c1 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "w1",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-web-sess",
+        pid: 5100,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-web-sess" },
+      },
+    });
+    c1.close();
+    expect(h.daemon.agents.byRef("fh-web-sess")).toMatchObject({
+      pid: 5000,
+      live: true,
+    });
+
+    // Session closes (lock released), while shared web host PID 5000 keeps running!
+    activeLockOwner = null;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.daemon.agents.byRef("fh-web-sess")?.live).toBe(false);
+
+    // Re-open under PID 5000, then immediately hand off to PID 6000 before next sync tick:
+    activeLockOwner = 5000;
+    const c2 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "w2",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-web-sess",
+        pid: 5100,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-web-sess" },
+      },
+    });
+    c2.close();
+    expect(h.daemon.agents.byRef("fh-web-sess")).toMatchObject({
+      pid: 5000,
+      live: true,
+    });
+
+    // Lock moves from still-running web host 5000 to new owner 6000: no `agent_ref is in use`.
+    activeLockOwner = 6000;
+    const c3 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "w3",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-web-sess",
+        pid: 6100,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-web-sess" },
+      },
+    });
+    c3.close();
+    expect(h.daemon.agents.byRef("fh-web-sess")).toMatchObject({
+      pid: 6000,
       live: true,
     });
   });

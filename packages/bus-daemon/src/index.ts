@@ -93,6 +93,7 @@ import {
   attest,
   claudeProcStartOf,
   commOf,
+  freehandSessionLockState,
   isAgyWatcher,
   isSocketOpenCodeHello,
   procStartOf,
@@ -579,7 +580,10 @@ export type DaemonDeps = {
     /** Prompts that timed out below the prompt-id floor; default ~/.oa-bus/opencode-uncertain.json. */
     uncertainFile?: string;
   };
-  freehand?: FreeHandTransportDeps;
+  freehand?: FreeHandTransportDeps & {
+    /** Seam for checking which candidate PID holds `<sessionDir>/.state/session.lock`. */
+    lockHolder?: (sessionDir: string, candidates: number[]) => number | null;
+  };
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
    * a connection (its hook says hello once, its MCP server per tool call).
@@ -4668,6 +4672,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ...(deps.freehand?.procStart !== undefined
                   ? { procStart: deps.freehand.procStart }
                   : {}),
+                ...(deps.freehand?.lockHolder !== undefined
+                  ? { freehandLockHolder: deps.freehand.lockHolder }
+                  : {}),
               }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.
@@ -4759,7 +4766,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           prev.pid = pid;
         // A FreeHand session resumed under a new PID may beat the next sync tick:
         // attest already verified the new PID owns the session, so move the record
-        // once the old PID is gone or session.json has moved to the new PID.
+        // once the old PID is gone, session.json has moved to the new PID, or
+        // (for PID-less sessions) the old PID no longer holds session.lock.
         if (
           prev?.live &&
           prev.kind === "freehand" &&
@@ -4771,11 +4779,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             deps.freehand?.sessionsDir ??
             freehandSessionsDir(deps.freehand?.freehandHome ?? freehandHome());
           const read = readFreeHandSession(fhSessionsDir, prev.ref);
+          const oldLockGone = (sessionDir: string, oldPid: number): boolean =>
+            deps.freehand?.lockHolder
+              ? deps.freehand.lockHolder(sessionDir, [oldPid]) !== oldPid
+              : freehandSessionLockState(sessionDir, [oldPid]).state ===
+                "not_held";
           const oldGone =
             !fhRunning(prev.pid) ||
             (read.state === "ok" &&
-              read.rec.pid !== undefined &&
-              read.rec.pid === pid);
+              (read.rec.pid !== undefined
+                ? read.rec.pid === pid
+                : oldLockGone(read.rec.sessionDir, prev.pid)));
           if (oldGone) prev.pid = pid;
         }
         if (prev?.live) {
@@ -6817,7 +6831,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               procStart: fhProcStart,
             }) === "no";
         } else {
-          gone = !fhRunning(a.pid);
+          const lockGone = deps.freehand?.lockHolder
+            ? deps.freehand.lockHolder(rec.sessionDir, [a.pid]) !== a.pid
+            : freehandSessionLockState(rec.sessionDir, [a.pid]).state ===
+              "not_held";
+          gone = !fhRunning(a.pid) || lockGone;
         }
       }
       if (!gone) continue;
