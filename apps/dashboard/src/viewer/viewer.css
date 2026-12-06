@@ -1307,7 +1307,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   html:has([data-esign-certificate]),
   body:has([data-esign-certificate]) {
     height: auto;
-    overflow: visible;
+    overflow: visible !important;
   }
   body:has([data-esign-certificate])
     :is(
@@ -1329,9 +1329,11 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   body:has([data-esign-certificate])
     [data-slot="modal-body"]:has([data-esign-certificate]),
   body:has([data-esign-certificate]) [data-esign-certificate] {
+    display: block !important;
     position: static;
     inset: auto;
     transform: none;
+    translate: none !important;
     max-width: none;
     width: 100%;
     max-height: none;
