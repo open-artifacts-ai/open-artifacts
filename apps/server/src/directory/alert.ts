@@ -79,6 +79,6 @@ export async function sendOwnerOffboardAlert(env: Env, recipient: string) {
       (outcome.acceptance === "rejected" ||
         outcome.limited === true ||
         outcome.skipped === true),
-    error: outcome.error,
+    ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
   };
 }

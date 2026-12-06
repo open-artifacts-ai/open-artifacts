@@ -317,7 +317,7 @@ export async function retireTenant(
         if (!outcome.accepted && !outcome.retryable) {
           // Preserve the exact sending owner/root and remaining count. A
           // settled method or timeout is not definitive delivery evidence.
-          if (outcome.error !== undefined) throw outcome.error;
+          if (outcome.failure !== undefined) throw outcome.failure.error;
           return { done: false, suspended: [] };
         }
         const done = await e.DB.prepare(
@@ -336,7 +336,7 @@ export async function retireTenant(
           )
           .run();
         if (done.meta.changes !== 1) throw fail();
-        if (outcome.error !== undefined) throw outcome.error;
+        if (outcome.failure !== undefined) throw outcome.failure.error;
       }
     } else {
       if (root.remaining < 1) throw fail();

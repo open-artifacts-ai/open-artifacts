@@ -305,8 +305,8 @@ export async function sendEmail(
       limited?: boolean;
       limitIndex?: number;
       acceptance?: "rejected" | "unknown";
-      /** Original local failure; closed lifecycle owners preserve it. */
-      error?: unknown;
+      /** Container presence records even an actual undefined rejection. */
+      failure?: { error: unknown };
       reason?: string;
       timedOut?: boolean;
       messageId?: string;
@@ -319,13 +319,16 @@ export async function sendEmail(
   const now = opts.now ?? Date.now();
   const retainOutcomeError = (error: unknown) => {
     if (!opts.captureErrors || !opts.outcome) return;
-    opts.outcome.error =
-      opts.outcome.error === undefined
-        ? error
-        : new AggregateError(
-            [opts.outcome.error, error],
-            "email_send_and_refund_failed",
-          );
+    const previous = opts.outcome.failure;
+    opts.outcome.failure = {
+      error:
+        previous === undefined
+          ? error
+          : new AggregateError(
+              [previous.error, error],
+              "email_send_and_refund_failed",
+            ),
+    };
   };
   const { EMAIL, EMAIL_FROM } = env;
   if (!EMAIL || !EMAIL_FROM || !SINGLE_ADDRESS.test(to)) {
