@@ -2,9 +2,13 @@
  * StreamHub (#3998): Hibernatable WebSocket Durable Object per (ownerId, streamName).
  *
  * - Bounded in-memory ring buffer (STREAM_RING_BUFFER_SIZE = 200 frames, zero D1/SQLite writes).
- * - Rate cap (<= STREAM_MAX_FRAMES_PER_SEC = 5 frames/sec per producer).
- * - Frame size cap (<= STREAM_MAX_FRAME_BYTES = 16 KiB per frame).
- * - Bounded concurrent viewers (<= STREAM_MAX_VIEWERS = 50 per stream).
+ * - Rate cap (<= STREAM_MAX_FRAMES_PER_SEC = 5 frames/sec per producer, covering all frames).
+ * - Frame size cap (<= STREAM_MAX_FRAME_BYTES = 16 KiB per frame, with fast string length pre-check).
+ * - Bounded concurrent viewers (<= STREAM_MAX_VIEWERS = 50 per stream), with separate anonymous
+ *   pool (<= STREAM_MAX_ANON_VIEWERS = 20) and per-actor caps so anonymous traffic cannot starve
+ *   authenticated viewers.
+ * - Socket TTL alarm (SOCKET_TTL_MS) + UserPresence revocation integration.
+ * - Monotonic producer generation IDs to eliminate reconnect/close races.
  * - Bidirectional allowlisted callbacks: validates action ID against STREAM_ACTION_RE
  *   AND the producer's declared allowlist before forwarding to the connected producer.
  */
@@ -20,6 +24,13 @@ import {
   type StreamHealth,
 } from "@oa/shared";
 import type { Env } from "../env.js";
+import { logError } from "../log.js";
+import {
+  AUTHZ_AT_HEADER,
+  SOCKET_TTL_MS,
+  SOCKET_TTL_SLACK_MS,
+} from "../runtime/do.js";
+import { presenceStub, STREAM_PRESENCE_PREFIX } from "../runtime/presence.js";
 
 /** Trusted internal headers from stream routes (never client-supplied). */
 export const STREAM_ROLE_HEADER = "X-OA-Stream-Role";
@@ -27,12 +38,23 @@ export const STREAM_NAME_HEADER = "X-OA-Stream-Name";
 export const STREAM_ACTOR_HEADER = "X-OA-Stream-Actor";
 export const STREAM_ACTIONS_HEADER = "X-OA-Stream-Actions";
 
+/** Anonymous (ip:) viewers share a smaller pool so they can never starve signed-in viewers. */
+export const STREAM_MAX_ANON_VIEWERS = 20;
+/** Max concurrent viewer sockets per signed-in actor. */
+export const STREAM_MAX_VIEWERS_PER_USER = 10;
+/** Max concurrent viewer sockets per anonymous actor (IPv4 or IPv6 /56). */
+export const STREAM_MAX_VIEWERS_PER_ANON = 3;
+
 export type StreamSocketRole = "producer" | "viewer";
 
 interface SocketAttachment {
   kind: StreamSocketRole;
   actor: string;
   stream: string;
+  /** Connect time (ms) for SOCKET_TTL_MS expiry alarm. */
+  t: number;
+  /** Monotonic generation ID for producer sockets (guards against reconnect close races). */
+  gen?: number;
   /** Producer-declared allowlisted action IDs (persisted across hibernation). */
   allowedActions?: string[];
 }
@@ -67,12 +89,39 @@ export class StreamHub extends DurableObject<Env> {
   private acceptedFrames = 0;
   private refusedFrames = 0;
   private lastFrameAt: number | null = null;
-  /** Sliding 1-second window of accepted frame timestamps (ms). */
+  /** Sliding 1-second window of accepted producer frame timestamps (ms). */
   private frameTimestamps: number[] = [];
+  /** Monotonic generation of the active producer socket. */
+  private producerGen = 0;
+  /** Last producer generation for which an offline status was broadcast. */
+  private lastOfflineGen = 0;
 
-  /** Overridable in tests for deterministic rate-cap verification. */
+  /** Overridable in tests for deterministic rate-cap & TTL verification. */
   protected now(): number {
     return Date.now();
+  }
+
+  private async armAlarm(at: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur === null || at < cur) {
+      await this.ctx.storage.setAlarm(at);
+    }
+  }
+
+  private async touchPresence(
+    actor: string,
+    authzAt: number,
+  ): Promise<boolean> {
+    const id = this.ctx.id.name;
+    const userId = actor.startsWith("u:") ? actor.slice(2) : "";
+    const p = userId ? presenceStub(this.env, userId) : null;
+    if (!p || !id) return true;
+    try {
+      return (await p.touch(`${STREAM_PRESENCE_PREFIX}${id}`, authzAt)).ok;
+    } catch (e) {
+      logError("stream_presence_touch_failed", e);
+      return false;
+    }
   }
 
   private resolveStreamName(): string {
@@ -90,9 +139,38 @@ export class StreamHub extends DurableObject<Env> {
     return sep >= 0 ? name.slice(sep + 1) : name;
   }
 
+  /**
+   * Returns the highest producer generation currently active (restoring from
+   * hibernated socket attachments if this isolate just woke up).
+   */
+  private currentProducerGen(): number {
+    if (this.producerGen > 0) return this.producerGen;
+    let max = 0;
+    for (const ws of this.ctx.getWebSockets("role:producer")) {
+      const att = ws.deserializeAttachment() as SocketAttachment | null;
+      if (
+        att?.kind === "producer" &&
+        typeof att.gen === "number" &&
+        att.gen > max
+      ) {
+        max = att.gen;
+      }
+    }
+    if (max > 0) this.producerGen = max;
+    return this.producerGen;
+  }
+
+  /** Returns the active producer socket matching the current generation, or null. */
   private producerSocket(): WebSocket | null {
-    const producers = this.ctx.getWebSockets("role:producer");
-    return producers[0] ?? null;
+    const gen = this.currentProducerGen();
+    if (gen === 0) return null;
+    for (const ws of this.ctx.getWebSockets("role:producer")) {
+      const att = ws.deserializeAttachment() as SocketAttachment | null;
+      if (att?.kind === "producer" && att.gen === gen) {
+        return ws;
+      }
+    }
+    return null;
   }
 
   private producerAllowlist(ws: WebSocket | null): string[] {
@@ -111,6 +189,26 @@ export class StreamHub extends DurableObject<Env> {
     }
   }
 
+  private handleProducerDisconnect(ws: WebSocket): void {
+    let att: SocketAttachment | null = null;
+    try {
+      att = ws.deserializeAttachment() as SocketAttachment | null;
+    } catch {
+      return;
+    }
+    if (
+      att?.kind === "producer" &&
+      typeof att.gen === "number" &&
+      att.gen === this.currentProducerGen() &&
+      this.lastOfflineGen !== att.gen
+    ) {
+      this.lastOfflineGen = att.gen;
+      this.broadcastViewers(
+        JSON.stringify({ type: "status", producerConnected: false }),
+      );
+    }
+  }
+
   override async fetch(req: Request): Promise<Response> {
     if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
@@ -121,23 +219,65 @@ export class StreamHub extends DurableObject<Env> {
     }
     const stream = req.headers.get(STREAM_NAME_HEADER) ?? "";
     const actor = req.headers.get(STREAM_ACTOR_HEADER) ?? "";
-    if (!stream || !actor) {
+    if (!stream || (!actor.startsWith("u:") && !actor.startsWith("ip:"))) {
       return new Response("Missing stream metadata", { status: 400 });
     }
+    const rawAt = req.headers.get(AUTHZ_AT_HEADER);
+    const authzAt = rawAt !== null ? Number(rawAt) : Number.NaN;
+    const validAt = Number.isSafeInteger(authzAt) && authzAt >= 1;
+    if (rawAt !== null && !validAt) {
+      return new Response("Invalid authorization time", { status: 400 });
+    }
+
     this.streamName = stream;
+    const t = this.now();
 
     if (role === "viewer") {
+      const anon = actor.startsWith("ip:");
       if (this.ctx.getWebSockets("role:viewer").length >= STREAM_MAX_VIEWERS) {
         return new Response("Too many viewers", { status: 429 });
       }
+      if (
+        anon &&
+        this.ctx.getWebSockets("pool:anon").length >= STREAM_MAX_ANON_VIEWERS
+      ) {
+        return new Response("Too many anonymous viewers", { status: 429 });
+      }
+      const perActorCap = anon
+        ? STREAM_MAX_VIEWERS_PER_ANON
+        : STREAM_MAX_VIEWERS_PER_USER;
+      if (this.ctx.getWebSockets(`va:${actor}`).length >= perActorCap) {
+        return new Response("Too many viewer connections", { status: 429 });
+      }
+
       const pair = new WebSocketPair();
       const server = pair[1];
-      this.ctx.acceptWebSocket(server, ["role:viewer", `a:${actor}`]);
+      this.ctx.acceptWebSocket(server, [
+        "role:viewer",
+        anon ? "pool:anon" : "pool:user",
+        `a:${actor}`,
+        `va:${actor}`,
+      ]);
       server.serializeAttachment({
         kind: "viewer",
         actor,
         stream,
+        t,
       } satisfies SocketAttachment);
+      await this.armAlarm(t + SOCKET_TTL_MS);
+
+      if (
+        validAt &&
+        actor.startsWith("u:") &&
+        !(await this.touchPresence(actor, authzAt))
+      ) {
+        try {
+          server.close(4403, "access_removed");
+        } catch {
+          // already closed
+        }
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
 
       // Immediately inform the viewer of producer liveness and replay the ring buffer.
       try {
@@ -163,7 +303,9 @@ export class StreamHub extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
-    // Producer connection: replace any prior producer socket cleanly.
+    // Producer connection: bump monotonic generation and replace any prior producer cleanly.
+    const nextGen = this.currentProducerGen() + 1;
+    this.producerGen = nextGen;
     for (const prev of this.ctx.getWebSockets("role:producer")) {
       try {
         prev.close(4409, "replaced");
@@ -183,8 +325,24 @@ export class StreamHub extends DurableObject<Env> {
       kind: "producer",
       actor,
       stream,
+      t,
+      gen: nextGen,
       allowedActions,
     } satisfies SocketAttachment);
+    await this.armAlarm(t + SOCKET_TTL_MS);
+
+    if (
+      validAt &&
+      actor.startsWith("u:") &&
+      !(await this.touchPresence(actor, authzAt))
+    ) {
+      try {
+        server.close(4403, "access_removed");
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
 
     this.broadcastViewers(
       JSON.stringify({ type: "status", producerConnected: true }),
@@ -194,12 +352,23 @@ export class StreamHub extends DurableObject<Env> {
 
   override webSocketMessage(ws: WebSocket, data: ArrayBuffer | string): void {
     const att = ws.deserializeAttachment() as SocketAttachment | null;
-    if (!att || att.kind !== "producer") {
-      // Viewers are strictly read-only over WebSocket; actions go via authenticated HTTP POST.
+    if (att?.kind !== "producer" || att.gen !== this.currentProducerGen()) {
+      // Viewers are strictly read-only over WebSocket; superseded producers are ignored.
       return;
     }
 
-    // 1. Enforce 16 KiB frame size cap before parsing.
+    // 1. Fast string length pre-check before allocating a UTF-8 buffer with TextEncoder.
+    if (typeof data === "string" && data.length > STREAM_MAX_FRAME_BYTES) {
+      this.refusedFrames++;
+      try {
+        ws.send(JSON.stringify({ type: "refused", reason: "frame_too_large" }));
+      } catch {
+        // closing
+      }
+      return;
+    }
+
+    // 2. Exact 16 KiB frame size cap before parsing.
     const byteLength =
       typeof data === "string"
         ? encoder.encode(data).byteLength
@@ -214,7 +383,7 @@ export class StreamHub extends DurableObject<Env> {
       return;
     }
 
-    // 2. Parse JSON payload.
+    // 3. Parse JSON payload.
     const text =
       typeof data === "string" ? data : new TextDecoder().decode(data);
     let parsed: unknown;
@@ -230,7 +399,27 @@ export class StreamHub extends DurableObject<Env> {
       return;
     }
 
-    // 3. Producer control frame: declare/update allowlisted action IDs.
+    // 4. Enforce <= 5 frames/sec sliding window rate cap uniformly across ALL producer frames.
+    const t = this.now();
+    const cutoff = t - 1000;
+    while (
+      this.frameTimestamps.length > 0 &&
+      (this.frameTimestamps[0] as number) <= cutoff
+    ) {
+      this.frameTimestamps.shift();
+    }
+    if (this.frameTimestamps.length >= STREAM_MAX_FRAMES_PER_SEC) {
+      this.refusedFrames++;
+      try {
+        ws.send(JSON.stringify({ type: "refused", reason: "rate_limited" }));
+      } catch {
+        // closing
+      }
+      return;
+    }
+    this.frameTimestamps.push(t);
+
+    // 5. Producer control frame: declare/update allowlisted action IDs.
     if (
       typeof parsed === "object" &&
       parsed !== null &&
@@ -253,27 +442,7 @@ export class StreamHub extends DurableObject<Env> {
       return;
     }
 
-    // 4. Enforce <= 5 frames/sec sliding window rate cap.
-    const t = this.now();
-    const cutoff = t - 1000;
-    while (
-      this.frameTimestamps.length > 0 &&
-      (this.frameTimestamps[0] as number) <= cutoff
-    ) {
-      this.frameTimestamps.shift();
-    }
-    if (this.frameTimestamps.length >= STREAM_MAX_FRAMES_PER_SEC) {
-      this.refusedFrames++;
-      try {
-        ws.send(JSON.stringify({ type: "refused", reason: "rate_limited" }));
-      } catch {
-        // closing
-      }
-      return;
-    }
-
-    // 5. Accept frame, append to bounded 200-frame ring buffer, and fan out.
-    this.frameTimestamps.push(t);
+    // 6. Accept frame, append to bounded 200-frame ring buffer, and fan out.
     this.acceptedFrames++;
     this.seq++;
     this.lastFrameAt = t;
@@ -294,17 +463,41 @@ export class StreamHub extends DurableObject<Env> {
   }
 
   override webSocketClose(ws: WebSocket): void {
-    const att = ws.deserializeAttachment() as SocketAttachment | null;
-    if (att?.kind === "producer") {
-      // Only notify offline if no replacement producer is currently connected.
-      const remaining = this.ctx
-        .getWebSockets("role:producer")
-        .filter((s) => s !== ws);
-      if (remaining.length === 0) {
-        this.broadcastViewers(
-          JSON.stringify({ type: "status", producerConnected: false }),
-        );
+    this.handleProducerDisconnect(ws);
+  }
+
+  override webSocketError(ws: WebSocket, _error: unknown): void {
+    this.handleProducerDisconnect(ws);
+  }
+
+  /**
+   * Closes sockets past SOCKET_TTL_MS (4408 reconnect) so revoked, deleted, or
+   * downgraded viewers/producers cannot linger indefinitely.
+   */
+  override async alarm(): Promise<void> {
+    const now = this.now();
+    let next: number | null = null;
+    for (const ws of this.ctx.getWebSockets()) {
+      let t = 0;
+      try {
+        t = (ws.deserializeAttachment() as SocketAttachment | null)?.t ?? 0;
+      } catch {
+        // closed
       }
+      if (now - t >= SOCKET_TTL_MS - SOCKET_TTL_SLACK_MS) {
+        this.handleProducerDisconnect(ws);
+        try {
+          ws.close(4408, "reconnect");
+        } catch {
+          // already closed
+        }
+      } else {
+        next =
+          next === null ? t + SOCKET_TTL_MS : Math.min(next, t + SOCKET_TTL_MS);
+      }
+    }
+    if (next !== null) {
+      await this.armAlarm(next);
     }
   }
 
@@ -354,12 +547,28 @@ export class StreamHub extends DurableObject<Env> {
     }
   }
 
-  /** Close all sockets belonging to one actor (e.g. on access revocation). */
+  /** Close all sockets belonging to one actor (invoked by UserPresence revocation). */
   closeActor(actor: string, reason: string): number {
     const socks = this.ctx.getWebSockets(`a:${actor}`);
+    const msg = String(reason).slice(0, 120);
+    for (const ws of socks) {
+      this.handleProducerDisconnect(ws);
+      try {
+        ws.close(4403, msg);
+      } catch {
+        // already closed
+      }
+    }
+    return socks.length;
+  }
+
+  /** Close all sockets in this hub (invoked by UserPresence install suspend). */
+  closeAllSockets(reason: string): number {
+    const socks = this.ctx.getWebSockets();
+    const msg = String(reason).slice(0, 120);
     for (const ws of socks) {
       try {
-        ws.close(4403, String(reason).slice(0, 120));
+        ws.close(4403, msg);
       } catch {
         // already closed
       }

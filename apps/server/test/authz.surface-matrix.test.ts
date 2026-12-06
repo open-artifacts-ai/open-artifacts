@@ -436,16 +436,12 @@ const KNOWN: Partial<Record<CallerName, { via: string; traits: Traits }>> = {};
  */
 const BUS_OFF = !busOn(E);
 const BUS_TOOL_SURFACES = new Set(["mcp bus_role_propose"]);
-/** #3998: artifacts.streams defaults to false; its surfaces & routes fail closed (404). */
+/** #3998: artifacts.streams defaults to false; its surfaces fail closed (404). */
 const STREAMS_OFF = true;
 const STREAM_SURFACES = new Set([
   "ws stream",
   "rest stream action",
   "mcp stream_health",
-]);
-const STREAM_OFF_ROUTES = new Set([
-  "GET /api/v1/streams/:name/producer",
-  "GET /api/v1/streams/:name/health",
 ]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
@@ -587,7 +583,6 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  */
 const switchedOff = (route: string) => {
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
-  if (STREAMS_OFF && STREAM_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };

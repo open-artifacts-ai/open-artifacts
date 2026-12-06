@@ -3392,9 +3392,6 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/bus/reach", org("mcp.connect"), [200]],
   ["PUT /api/v1/bus/reach", org("mcp.connect")],
   ["DELETE /api/v1/bus/reach/:id", org("mcp.connect")],
-  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
-  ["GET /api/v1/streams/:name/producer", U, [400, 426]],
-  ["GET /api/v1/streams/:name/health", U, [200]],
 ];
 
 /** Every instance route (an org or user policy) not reached through an artifact. */
@@ -3499,6 +3496,10 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/reach/confirm/:token",
   "POST /bus/reach/confirm/view",
   "POST /bus/reach/confirm",
+  // #3998: live telemetry streams (flag-gated 404 before requireUser 401 in handler;
+  // covered by streams.test.ts).
+  "GET /api/v1/streams/:name/producer",
+  "GET /api/v1/streams/:name/health",
   "GET /a/:id",
   "GET /a/:id/full",
   "GET /a/:id/v/:v",

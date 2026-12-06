@@ -10,9 +10,13 @@ import {
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/app.js";
+import { SOCKET_TTL_MS } from "../src/runtime/do.js";
 import {
   STREAM_ACTIONS_HEADER,
   STREAM_ACTOR_HEADER,
+  STREAM_MAX_ANON_VIEWERS,
+  STREAM_MAX_VIEWERS_PER_ANON,
+  STREAM_MAX_VIEWERS_PER_USER,
   STREAM_NAME_HEADER,
   STREAM_ROLE_HEADER,
   type StreamHub,
@@ -296,6 +300,185 @@ describe("StreamHub Durable Object (#3998)", () => {
 
     for (const v of viewers) v.close();
   });
+
+  it("enforces separate anonymous pool and per-actor viewer caps without starving signed-in viewers", async () => {
+    const stub = hubStub();
+    const openSockets: WsClient[] = [];
+
+    // 1. Per-actor cap for anonymous IP (3 max).
+    for (let i = 0; i < STREAM_MAX_VIEWERS_PER_ANON; i++) {
+      const r = await openHubSocket(stub, {
+        role: "viewer",
+        stream: "quotas",
+        actor: "ip:203.0.113.10",
+      });
+      expect(r.status).toBe(101);
+      openSockets.push(r.client!);
+    }
+    const overAnonActor = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "quotas",
+      actor: "ip:203.0.113.10",
+    });
+    expect(overAnonActor.status).toBe(429);
+
+    // 2. Fill remaining anonymous pool up to STREAM_MAX_ANON_VIEWERS across distinct IPs.
+    for (
+      let i = STREAM_MAX_VIEWERS_PER_ANON;
+      i < STREAM_MAX_ANON_VIEWERS;
+      i++
+    ) {
+      const r = await openHubSocket(stub, {
+        role: "viewer",
+        stream: "quotas",
+        actor: `ip:203.0.113.${20 + i}`,
+      });
+      expect(r.status).toBe(101);
+      openSockets.push(r.client!);
+    }
+    const overAnonPool = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "quotas",
+      actor: "ip:198.51.100.99",
+    });
+    expect(overAnonPool.status).toBe(429);
+
+    // 3. Authenticated viewer still connects even when anonymous pool is full, up to per-user cap.
+    for (let i = 0; i < STREAM_MAX_VIEWERS_PER_USER; i++) {
+      const r = await openHubSocket(stub, {
+        role: "viewer",
+        stream: "quotas",
+        actor: "u:authed-1",
+      });
+      expect(r.status).toBe(101);
+      openSockets.push(r.client!);
+    }
+    const overUserActor = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "quotas",
+      actor: "u:authed-1",
+    });
+    expect(overUserActor.status).toBe(429);
+
+    for (const s of openSockets) s.close();
+  });
+
+  it("closes sockets past SOCKET_TTL_MS when alarm fires", async () => {
+    const stub = hubStub();
+    let nowMs = 1_700_000_000_000;
+    await runInDurableObject(stub, (hub: StreamHub) => {
+      (hub as unknown as { now: () => number }).now = () => nowMs;
+    });
+
+    const view = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "ttl-test",
+      actor: "u:ttl-viewer",
+    });
+    expect(view.status).toBe(101);
+    const closed = new Promise<number>((resolve) => {
+      view.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+
+    // Advance past SOCKET_TTL_MS and run alarm().
+    nowMs += SOCKET_TTL_MS + 1000;
+    await runInDurableObject(stub, async (hub: StreamHub) => {
+      await hub.alarm();
+    });
+
+    expect(await closed).toBe(4408);
+  });
+
+  it("handles producer reconnect with monotonic generation and webSocketError", async () => {
+    const stub = hubStub();
+    const view = await openHubSocket(stub, {
+      role: "viewer",
+      stream: "reconnect",
+      actor: "u:viewer-1",
+    });
+    expect(view.status).toBe(101);
+
+    const prod1 = await openHubSocket(stub, {
+      role: "producer",
+      stream: "reconnect",
+      actor: "u:owner-1",
+      actions: ["old_action"],
+    });
+    expect(prod1.status).toBe(101);
+    const prod1Closed = new Promise<number>((resolve) => {
+      prod1.client!.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+
+    // Replace producer 1 with producer 2.
+    const prod2 = await openHubSocket(stub, {
+      role: "producer",
+      stream: "reconnect",
+      actor: "u:owner-1",
+      actions: ["new_action"],
+    });
+    expect(prod2.status).toBe(101);
+    expect(await prod1Closed).toBe(4409);
+
+    // Health and action dispatch reflect producer 2, never stale producer 1.
+    const h = await stub.health("reconnect");
+    expect(h.producerConnected).toBe(true);
+    expect(h.allowedActions).toEqual(["new_action"]);
+    expect(await stub.dispatchAction("old_action", "u:owner-1")).toEqual({
+      ok: false,
+      code: "action_not_allowed",
+    });
+    expect(await stub.dispatchAction("new_action", "u:owner-1")).toEqual({
+      ok: true,
+    });
+
+    // Simulate active producer error via webSocketError -> viewer notified offline.
+    await runInDurableObject(stub, (hub: StreamHub, state) => {
+      const active = state.getWebSockets("role:producer").find((ws) => {
+        const att = ws.deserializeAttachment() as { gen?: number } | null;
+        return att?.gen === 2;
+      });
+      expect(active).toBeDefined();
+      hub.webSocketError(active!, new Error("simulated socket error"));
+    });
+    await view.client!.until(() =>
+      view.client!.messages.some(
+        (m) => m.type === "status" && m.producerConnected === false,
+      ),
+    );
+
+    prod2.client!.close();
+    view.client!.close();
+  });
+
+  it("rate-limits allowlist control frames uniformly with data frames", async () => {
+    const stub = hubStub();
+    await runInDurableObject(stub, (hub: StreamHub) => {
+      (hub as unknown as { now: () => number }).now = () => 1_700_000_000_000;
+    });
+    const prod = await openHubSocket(stub, {
+      role: "producer",
+      stream: "rl-allowlist",
+      actor: "u:owner-1",
+    });
+    expect(prod.status).toBe(101);
+
+    for (let i = 0; i < STREAM_MAX_FRAMES_PER_SEC + 2; i++) {
+      prod.client!.ws.send(
+        JSON.stringify({ type: "allowlist", actions: [`act_${i}`] }),
+      );
+    }
+
+    await prod.client!.until(
+      () =>
+        prod.client!.messages.filter(
+          (m) => m.type === "refused" && m.reason === "rate_limited",
+        ).length === 2,
+    );
+    expect(
+      prod.client!.messages.filter((m) => m.type === "allowlist_ack"),
+    ).toHaveLength(STREAM_MAX_FRAMES_PER_SEC);
+    prod.client!.close();
+  });
 });
 
 describe("Stream routes & stream_health MCP tool (#3998)", () => {
@@ -333,6 +516,18 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
 
     const healthRes = await api(app, R.streamHealth("metrics"), owner.cookie);
     expect(healthRes.status).toBe(404);
+
+    // Unauthenticated callers ALSO get 404 (not 401) when flag is off.
+    const unauthProdWs = await fetchAndWait(
+      app,
+      new Request(`https://app.localhost${R.streamProducer("metrics")}`, {
+        headers: { Upgrade: "websocket" },
+      }),
+    );
+    expect(unauthProdWs.status).toBe(404);
+
+    const unauthHealthRes = await api(app, R.streamHealth("metrics"), null);
+    expect(unauthHealthRes.status).toBe(404);
 
     // MCP stream_health tool also fails closed when flag is off.
     const patRes = await api(app, R.tokens, owner.cookie, {
@@ -550,5 +745,191 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
     expect(mcpText).toContain("producer connected");
 
     prod.close();
+  });
+
+  it("rejects cross-origin WebSocket upgrades (403 csrf) and malformed actions query params (400)", async () => {
+    const e = streamsEnv();
+    const owner = await login("streams-cswsh@example.com", "owner");
+    const artId = await createStreamArtifact(owner.cookie, {
+      streams: ["cswsh"],
+      visibility: "public",
+    });
+
+    // Cross-origin viewer WS -> 403 csrf
+    const viewerCsrf = await fetchAndWait(
+      app,
+      new Request(`https://app.localhost${R.artifactStream(artId, "cswsh")}`, {
+        headers: {
+          Upgrade: "websocket",
+          Cookie: owner.cookie,
+          Origin: "https://evil.example",
+        },
+      }),
+      e,
+    );
+    expect(viewerCsrf.status).toBe(403);
+    expect(await viewerCsrf.json()).toMatchObject({
+      error: { code: "csrf" },
+    });
+
+    // Cross-origin producer WS -> 403 csrf
+    const prodCsrf = await fetchAndWait(
+      app,
+      new Request(`https://app.localhost${R.streamProducer("cswsh")}`, {
+        headers: {
+          Upgrade: "websocket",
+          Cookie: owner.cookie,
+          Origin: "https://evil.example",
+        },
+      }),
+      e,
+    );
+    expect(prodCsrf.status).toBe(403);
+    expect(await prodCsrf.json()).toMatchObject({
+      error: { code: "csrf" },
+    });
+
+    // Unauthenticated producer & health when flag is ON -> 401
+    const unauthProdOn = await fetchAndWait(
+      app,
+      new Request(`https://app.localhost${R.streamProducer("cswsh")}`, {
+        headers: { Upgrade: "websocket" },
+      }),
+      e,
+    );
+    expect(unauthProdOn.status).toBe(401);
+    const unauthHealthOn = await api(app, R.streamHealth("cswsh"), null, {}, e);
+    expect(unauthHealthOn.status).toBe(401);
+
+    // Malformed actions query param (CRLF injection & invalid action) -> 400 bad_request (never 500)
+    for (const q of [
+      "pause%0d%0aX-Injected:1",
+      "INVALID_CAPS",
+      "a".repeat(1025),
+    ]) {
+      const bad = await fetchAndWait(
+        app,
+        new Request(
+          `https://app.localhost${R.streamProducer("cswsh")}?actions=${q}`,
+          { headers: { Upgrade: "websocket", Cookie: owner.cookie } },
+        ),
+        e,
+      );
+      expect(bad.status, `actions=${q.slice(0, 32)}`).toBe(400);
+    }
+  });
+
+  it("forbids shared-space managers from setting capabilities.streams on another user's artifact and clears streams on transfer", async () => {
+    const e = { ...streamsEnv(), FEATURES: "spaces" };
+    const admin = await login("streams-space-admin@example.com", "owner");
+    const author = await login("streams-space-author@example.com", "member");
+    const manager = await login("streams-space-mgr@example.com", "member");
+
+    // Create a shared space and add both author and manager as space managers.
+    const spRes = await api(
+      app,
+      R.spaces,
+      admin.cookie,
+      { method: "POST", body: { name: "Stream Security Space" } },
+      e,
+    );
+    expect(spRes.status).toBe(201);
+    const { id: spaceId } = (await spRes.json()) as { id: string };
+
+    expect(
+      (
+        await api(
+          app,
+          R.spaceMember(spaceId, author.userId),
+          admin.cookie,
+          { method: "PUT", body: { role: "manager" } },
+          e,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.spaceMember(spaceId, manager.userId),
+          admin.cookie,
+          { method: "PUT", body: { role: "manager" } },
+          e,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Author publishes an artifact in the shared space without streams.
+    const pubRes = await api(
+      app,
+      R.artifacts,
+      author.cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Author Page",
+          format: "html",
+          content: "<!doctype html><html><body>hi</body></html>",
+          spaceId,
+        },
+      },
+      e,
+    );
+    expect(pubRes.status).toBe(201);
+    const { id: artId } = (await pubRes.json()) as { id: string };
+
+    // Shared-space manager tries to add capabilities.streams via PATCH -> 403 forbidden.
+    const patchHijack = await api(
+      app,
+      R.artifact(artId),
+      manager.cookie,
+      { method: "PATCH", body: { capabilities: { streams: ["secret"] } } },
+      e,
+    );
+    expect(patchHijack.status).toBe(403);
+
+    // Shared-space manager tries to add capabilities.streams via new version publish -> 403 forbidden.
+    const pubHijack = await api(
+      app,
+      R.versions(artId),
+      manager.cookie,
+      {
+        method: "POST",
+        body: {
+          format: "html",
+          content: "<!doctype html><html><body>v2</body></html>",
+          capabilities: { streams: ["secret"] },
+        },
+      },
+      e,
+    );
+    expect(pubHijack.status).toBe(403);
+
+    // Owner CAN set capabilities.streams on their own artifact.
+    const ownerPatch = await api(
+      app,
+      R.artifact(artId),
+      author.cookie,
+      { method: "PATCH", body: { capabilities: { streams: ["my-stream"] } } },
+      e,
+    );
+    expect(ownerPatch.status).toBe(200);
+
+    // Transferring a personal artifact with streams clears capabilities.streams.
+    const personalId = await createStreamArtifact(author.cookie, {
+      streams: ["personal-stream"],
+    });
+    const xfer = await api(
+      app,
+      R.transferArtifact(personalId),
+      author.cookie,
+      { method: "POST", body: { userId: manager.userId } },
+      e,
+    );
+    expect(xfer.status).toBe(200);
+    const after = (await xfer.json()) as {
+      capabilities: { streams?: string[] };
+    };
+    expect(after.capabilities.streams).toBeUndefined();
   });
 });

@@ -76,6 +76,8 @@ export const SECOND_PASS_MS = LATER_PASSES_MS[0];
 export const BUS_INDEX_PREFIX = "bus:";
 /** #1100: a doc room's presence key is this prefix plus the artifact id. */
 export const DOC_PRESENCE_PREFIX = "doc:";
+/** #3998: a live stream hub's presence key is this prefix plus "{ownerId}:{streamName}". */
+export const STREAM_PRESENCE_PREFIX = "stream:";
 /**
  * #1299: a bus hub's daemon sockets are long-lived and hibernate, so its row
  * must outlive INDEX_WINDOW_MS (the hub reports on accept, not on a timer).
@@ -182,6 +184,17 @@ export class UserPresence extends DurableObject<Env> {
       return actor === null
         ? room.closeAllSockets(reason)
         : room.closeActor(actor, reason);
+    }
+    if (artifactId.startsWith(STREAM_PRESENCE_PREFIX)) {
+      // #3998: a live stream hub (streams/hub.ts), keyed "stream:{ownerId}:{streamName}".
+      const hubs = env.STREAM_HUB;
+      if (!hubs) return Promise.resolve(0);
+      const hub = hubs.get(
+        hubs.idFromName(artifactId.slice(STREAM_PRESENCE_PREFIX.length)),
+      ) as unknown as ActorCloser;
+      return actor === null
+        ? hub.closeAllSockets(reason)
+        : hub.closeActor(actor, reason);
     }
     const ns = env.ARTIFACT_RUNTIME;
     const s = ns.get(ns.idFromName(artifactId)) as unknown as ActorCloser;

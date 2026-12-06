@@ -387,10 +387,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // Floor is read access; handler strictly enforces editor/owner only (403 for viewer & anon).
   [`POST ${ARTS}/streams/:name/action`]: art("view"),
   "GET /api/v1/streams/:name/producer": {
-    user: "stream producer for the caller's own named stream (#3998)",
+    public:
+      "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
   },
   "GET /api/v1/streams/:name/health": {
-    user: "stream health for the caller's own named stream (#3998)",
+    public:
+      "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
   },
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
