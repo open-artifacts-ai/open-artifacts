@@ -401,7 +401,9 @@ export function mountMe(app: AppType): void {
   // browser (never a token, a grant or an agent).
   app.get(R.meInboxMutes, async (c) => {
     const user = requireUser(c);
-    return c.json(await listMutes(c.env, user));
+    return c.json(
+      await listMutes(c.env, user, { excludeMemory: !interactiveSession(c) }),
+    );
   });
   app.post(R.meInboxMutes, async (c) => {
     const user = requireUser(c);

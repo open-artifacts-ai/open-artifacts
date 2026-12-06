@@ -38,9 +38,14 @@ export async function openFolderRead(
   env: Env,
   caller: Caller,
   folderId: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<FolderRead> {
   const read = await folderRead(env, caller, folderId);
-  if (!read || (!read.access.personal && !spacesOn(env)))
+  if (
+    !read ||
+    (!read.access.personal && !spacesOn(env)) ||
+    (opts?.excludeMemory && read.access.folder.kind !== "normal")
+  )
     throw new ApiError("not_found", "Not found");
   return read;
 }
@@ -74,8 +79,9 @@ export async function getFolder(
   env: Env,
   caller: Caller,
   id: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<FolderDetail> {
-  return folderDetail(await openFolderRead(env, caller, id));
+  return folderDetail(await openFolderRead(env, caller, id, opts));
 }
 
 /** Cursor of the folder part: the last folder returned, "f." + base64url JSON (UTF-8). */
@@ -118,6 +124,16 @@ export const CHILD_FOLDERS_AFTER_SQL = `${CHILD_FOLDERS_HEAD}
         and name collate nocase > ?4 collate nocase
       order by name collate nocase limit ?3`;
 
+const childFoldersSql = (after: boolean, excludeMemory?: boolean): string => {
+  const kind = excludeMemory ? " and kind = 'normal'" : "";
+  return after
+    ? `${CHILD_FOLDERS_HEAD}${kind}
+        and name collate nocase > ?4 collate nocase
+      order by name collate nocase limit ?3`
+    : `${CHILD_FOLDERS_HEAD}${kind}
+      order by name collate nocase limit ?3`;
+};
+
 /**
  * The live child folders of `parentId` in `spaceId`, by name, after `after`.
  * `limit` + 1 are read to know whether more remain.
@@ -129,10 +145,11 @@ async function childFolders(
   after: { n: string; i: string } | null,
   limit: number,
   shape: (r: FolderCols) => Folder,
+  excludeMemory?: boolean,
 ): Promise<Window> {
   const base = [spaceId, parentId ?? "", limit + 1];
   const { results } = await env.DB.prepare(
-    after === null ? CHILD_FOLDERS_SQL : CHILD_FOLDERS_AFTER_SQL,
+    childFoldersSql(after !== null, excludeMemory),
   )
     .bind(...(after === null ? base : [...base, after.n]))
     .all<FolderCols>();
@@ -155,7 +172,13 @@ export async function listFolderChildren(
   /** `read`: the folder as already opened for this request (get_folder), so it is read once. */
   opts?: { maxBytes?: number; read?: FolderRead; excludeMemory?: boolean },
 ): Promise<FolderChildren> {
-  const read = opts?.read ?? (await openFolderRead(env, caller, folderId));
+  const read =
+    opts?.read ??
+    (await openFolderRead(env, caller, folderId, {
+      excludeMemory: opts?.excludeMemory,
+    }));
+  if (opts?.excludeMemory && read.access.folder.kind !== "normal")
+    throw notFound();
   const access = read.access;
   const f = access.folder;
   await checkFolderSpace(env, caller, access, q.spaceId);
@@ -181,6 +204,7 @@ export async function listFolderChildren(
       c === undefined ? null : decodeFolderCursor(c),
       q.limit,
       shape,
+      opts?.excludeMemory,
     );
     folders = w.folders;
     const last = folders[folders.length - 1];
@@ -223,6 +247,7 @@ export async function listTopFolders(
   caller: Caller,
   spaceId: string | undefined,
   q: { cursor?: string; limit: number },
+  opts?: { excludeMemory?: boolean },
 ): Promise<Page<Folder>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -239,8 +264,14 @@ export async function listTopFolders(
     }
   }
   const after = q.cursor === undefined ? null : decodeFolderCursor(q.cursor);
-  const w = await childFolders(env, space, null, after, q.limit, (r) =>
-    toFolder(r),
+  const w = await childFolders(
+    env,
+    space,
+    null,
+    after,
+    q.limit,
+    (r) => toFolder(r),
+    opts?.excludeMemory,
   );
   const last = w.folders[w.folders.length - 1];
   return {

@@ -599,7 +599,7 @@ export async function memberSetups(
     stmt(
       env.DB,
       `select distinct owner_id as id from artifacts where deleted_at is null and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}`,
+       and ${NOT_A_WELCOME} and ${notSealedRaw()}`,
     ),
     // #2890: who ever connected the bus (the same fact as hasConnectedMachine).
     stmt(

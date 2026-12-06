@@ -403,7 +403,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
         return foldersOffResult();
       // One snapshot answers the folder and its children (read once).
-      const read = await openFolderRead(env, caller, input.id);
+      const read = await openFolderRead(env, caller, input.id, {
+        excludeMemory: true,
+      });
       const detail = folderDetail(read);
       const kids = await listFolderChildren(
         env,
@@ -415,6 +417,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         },
         {
           read,
+          excludeMemory: true,
           ...(input.limit === undefined
             ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
             : {}),

@@ -16,10 +16,12 @@ import { list, publish, softDelete } from "../src/services/artifacts.js";
 import {
   createSealedFolder,
   createSealedPage,
+  makeFolder,
 } from "../src/services/folders.js";
+import { memberSetups } from "../src/services/onboarding.js";
 import { search } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
-import { api, login, runIndex } from "./helpers.js";
+import { api, errOf, login, runIndex } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
 // #1218: agents and tokens never list or search memory items; the signed-in
@@ -28,6 +30,10 @@ import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
 const app = createApp();
 const E = env as unknown as Env;
+const FOLDERS_ON = {
+  ...(env as object),
+  FLAG_OVERRIDES: "folders.enabled=true",
+} as Env;
 const tag = newId().slice(0, 6).toLowerCase().replace(/\d/g, "z");
 const word = `memexcl${tag}`;
 const AGENT = `memagent${tag}`;
@@ -38,6 +44,10 @@ let token: string;
 let member: Member;
 let userId: string;
 let client: Client;
+let foldersClient: Client;
+let rootFolderId: string;
+let projFolderId: string;
+let normalFolderId: string;
 let memId: string;
 let normalId: string;
 let trashedMemId: string;
@@ -49,8 +59,15 @@ beforeAll(async () => {
   member = (await getUser(E, userId)) as Member;
   token = (await createPat(env, userId, "mx")).token;
   client = await connect(token);
+  foldersClient = await connect(token, { env: FOLDERS_ON });
   const root = await createSealedFolder(E, userId, null, "Memory");
+  rootFolderId = root.id;
   const proj = await createSealedFolder(E, userId, root.id, "proj");
+  projFolderId = proj.id;
+  const normalFolder = await makeFolder(FOLDERS_ON, member, {
+    name: `Normal folder ${tag}`,
+  });
+  normalFolderId = normalFolder.id;
   const mem = await createSealedPage(E, member, proj.id, {
     title: memTitle,
     format: "markdown",
@@ -101,6 +118,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await close(client);
+  await close(foldersClient);
 });
 
 const ids = (r: { items: { id: string }[] }) => r.items.map((i) => i.id);
@@ -239,5 +257,166 @@ describe("MCP list_user_decisions", () => {
       q: "paprika",
     } as never);
     expect(open.entries).toHaveLength(2);
+  });
+});
+
+describe("folders exclusion (REST + MCP)", () => {
+  it("hides sealed folders from PAT GET /api/v1/folders while the browser session still sees them", async () => {
+    const patRes = await api(app, R.folders, token, {}, FOLDERS_ON);
+    expect(patRes.status).toBe(200);
+    const patFolders = (await patRes.json()) as { items: { id: string }[] };
+    expect(ids(patFolders)).not.toContain(rootFolderId);
+    expect(ids(patFolders)).not.toContain(projFolderId);
+    expect(ids(patFolders)).toContain(normalFolderId);
+
+    const browserRes = await api(app, R.folders, cookie, {}, FOLDERS_ON);
+    expect(browserRes.status).toBe(200);
+    const browserFolders = (await browserRes.json()) as {
+      items: { id: string }[];
+    };
+    expect(ids(browserFolders)).toContain(rootFolderId);
+    expect(ids(browserFolders)).toContain(normalFolderId);
+  });
+
+  it("returns not_found for sealed folders on REST folder/list/search endpoints for PAT, but allows the browser session", async () => {
+    for (const sealedId of [rootFolderId, projFolderId]) {
+      for (const path of [
+        R.folder(sealedId),
+        R.folderChildren(sealedId),
+        `${R.artifacts}?folderId=${sealedId}`,
+        `${R.search}?q=${word}&folderId=${sealedId}`,
+      ]) {
+        const patRes = await api(app, path, token, {}, FOLDERS_ON);
+        expect(patRes.status, `PAT ${path}`).toBe(404);
+        expect((await errOf(patRes)).code).toBe("not_found");
+      }
+    }
+
+    // Browser session still opens sealed folders, lists children, and searches inside them.
+    const rootDetail = await api(
+      app,
+      R.folder(rootFolderId),
+      cookie,
+      {},
+      FOLDERS_ON,
+    );
+    expect(rootDetail.status).toBe(200);
+    const rootKids = await api(
+      app,
+      R.folderChildren(rootFolderId),
+      cookie,
+      {},
+      FOLDERS_ON,
+    );
+    expect(rootKids.status).toBe(200);
+    const rootKidsBody = (await rootKids.json()) as {
+      folders: { id: string }[];
+      items: { id: string }[];
+    };
+    expect(rootKidsBody.folders.map((f) => f.id)).toContain(projFolderId);
+
+    const projList = await api(
+      app,
+      `${R.artifacts}?folderId=${projFolderId}`,
+      cookie,
+      {},
+      FOLDERS_ON,
+    );
+    expect(projList.status).toBe(200);
+    expect(
+      ids((await projList.json()) as { items: { id: string }[] }),
+    ).toContain(memId);
+
+    const projSearch = await api(
+      app,
+      `${R.search}?q=${word}&folderId=${projFolderId}`,
+      cookie,
+      {},
+      FOLDERS_ON,
+    );
+    expect(projSearch.status).toBe(200);
+    expect(
+      ids((await projSearch.json()) as { items: { id: string }[] }),
+    ).toContain(memId);
+  });
+
+  it("refuses sealed folders with not_found on MCP get_folder, list_artifacts, and search_artifacts", async () => {
+    for (const sealedId of [rootFolderId, projFolderId]) {
+      const gf = await tool(foldersClient, "get_folder", { id: sealedId });
+      expect(gf.isError).toBe(true);
+      expect(textOf(gf)).toContain("not_found");
+
+      const la = await tool(foldersClient, "list_artifacts", {
+        folderId: sealedId,
+      });
+      expect(la.isError).toBe(true);
+      expect(textOf(la)).toContain("not_found");
+
+      const sa = await tool(foldersClient, "search_artifacts", {
+        q: word,
+        folderId: sealedId,
+      });
+      expect(sa.isError).toBe(true);
+      expect(textOf(sa)).toContain("not_found");
+    }
+
+    // Control: MCP get_folder still works on a normal folder.
+    const okFolder = sc<{ folder: { id: string } }>(
+      await tool(foldersClient, "get_folder", { id: normalFolderId }),
+    );
+    expect(okFolder.folder.id).toBe(normalFolderId);
+  });
+});
+
+describe("REST inbox mutes exclusion", () => {
+  it("hides muted memory page IDs and titles from PAT while keeping them for the browser session", async () => {
+    const muteMem = await api(app, R.meInboxMutes, cookie, {
+      method: "POST",
+      body: { kind: "page", id: memId },
+    });
+    expect(muteMem.status).toBe(200);
+    const muteNormal = await api(app, R.meInboxMutes, cookie, {
+      method: "POST",
+      body: { kind: "page", id: normalId },
+    });
+    expect(muteNormal.status).toBe(200);
+
+    const patRes = await api(app, R.meInboxMutes, token);
+    expect(patRes.status).toBe(200);
+    const patMutes = (await patRes.json()) as {
+      items: { kind: string; id: string; name: string }[];
+    };
+    expect(patMutes.items.map((m) => m.id)).not.toContain(memId);
+    expect(patMutes.items.map((m) => m.name)).not.toContain(memTitle);
+    expect(patMutes.items.map((m) => m.id)).toContain(normalId);
+
+    const browserRes = await api(app, R.meInboxMutes, cookie);
+    expect(browserRes.status).toBe(200);
+    const browserMutes = (await browserRes.json()) as {
+      items: { kind: string; id: string; name: string }[];
+    };
+    const memEntry = browserMutes.items.find((m) => m.id === memId);
+    expect(memEntry).toBeDefined();
+    expect(memEntry?.name).toBe(memTitle);
+  });
+});
+
+describe("onboarding memberSetups exclusion", () => {
+  it("does not count memory-only pages as a published artifact in memberSetups", async () => {
+    const onlyMem = await login(`mx-setup-${tag}@x.com`);
+    const onlyMember = (await getUser(E, onlyMem.userId)) as Member;
+    const root = await createSealedFolder(E, onlyMem.userId, null, "Memory");
+    await createSealedPage(E, onlyMember, root.id, {
+      title: `Secret setup ${word}`,
+      format: "markdown",
+      content: "sealed only",
+      comments: "everyone",
+    } as never);
+
+    const setups = await memberSetups(E, [onlyMember]);
+    const s = setups.get(onlyMem.userId);
+    expect(s).toBeDefined();
+    expect(s?.done).toBe(0);
+    expect(s?.state).not.toBe("set");
   });
 });

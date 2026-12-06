@@ -1989,7 +1989,11 @@ export async function list(
       throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
-    const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));
+    const access =
+      opts?.folder ??
+      (await openFolder(env, caller, q.folderId, {
+        excludeMemory: opts?.excludeMemory,
+      }));
     await checkFolderSpace(env, caller, access, q.spaceId);
     q = { ...q, scope: "all", spaceId: access.folder.spaceId };
   } else if (q.spaceId !== undefined) {

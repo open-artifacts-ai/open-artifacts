@@ -714,7 +714,9 @@ export async function search(
       throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
-    const access = await openFolder(env, caller, opts.folderId);
+    const access = await openFolder(env, caller, opts.folderId, {
+      excludeMemory: opts.excludeMemory,
+    });
     await checkFolderSpace(env, caller, access, spaceId);
     // The folder's space is checked inside the subtree set (searchQuery), not
     // as a space filter on every page of the space.
