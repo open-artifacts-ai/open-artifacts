@@ -1544,6 +1544,10 @@ async function syncMarkers(
   }
   const transition =
     old !== null && (old.mode !== mode || old.rollback !== rollback);
+  // An already-d1 isolate can have missed another isolate's off stamp.
+  // Keep the original minimum-stamp merge in that same authority; all other
+  // transitions still compare the complete observed marker snapshot.
+  const mergeStamp = stamp && old !== null && !transition;
   if (old && !transition && !stamp && clear.length === 0) return;
   // A pristine unchanged legacy baseline retains its three-field identity.
   // Every actual mode/rollback/marker transition receives a fresh generation;
@@ -1553,7 +1557,7 @@ async function syncMarkers(
     mode,
     rollback,
     generation:
-      transition || stamp || clear.length > 0
+      transition || (stamp && !mergeStamp) || clear.length > 0
         ? crypto.randomUUID()
         : (old?.generation ?? null),
   };
@@ -1562,7 +1566,7 @@ async function syncMarkers(
     db
       .prepare(`insert into settings(key,value) select ?,? where
     ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
-    and (select value from settings where key=?) is ? and (select value from settings where key=?) is ? and (select value from settings where key=?) is ?
+    and (select value from settings where key=?) is ? and ((select value from settings where key=?) is ? or ?) and (select value from settings where key=?) is ?
     on conflict(key) do update set value=excluded.value where settings.value is ?`)
       .bind(
         AUTHORITY_STATE_KEY,
@@ -1575,6 +1579,7 @@ async function syncMarkers(
         snapshot.raw[0],
         KV_WRITES_OFF_KEY,
         snapshot.raw[1],
+        mergeStamp ? 1 : 0,
         COPY_GEN_KEY,
         snapshot.raw[2],
         snapshot.authority,
@@ -1600,7 +1605,9 @@ async function syncMarkers(
   const out = await db.batch(writes);
   if (
     out[0]?.meta.changes !== 1 ||
-    (stamp && out[1]?.meta.changes !== 1) ||
+    (stamp &&
+      out[1]?.meta.changes !== 1 &&
+      !(mergeStamp && out[1]?.meta.changes === 0)) ||
     (clear.length > 0 && out[1]?.meta.changes !== clear.length)
   )
     throw new OAuthStoreMarkersError(

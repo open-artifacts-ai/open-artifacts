@@ -1083,7 +1083,7 @@ describe("/healthz oauthStore", () => {
       null,
     );
     expect(c.sqls).toEqual([
-      "select key, value from settings where key in (?, ?, ?)",
+      "select key, value from settings where key in (?, ?, ?, ?)",
     ]);
     expect(await offSince()).toBeNull();
     // The first d1 serve (any app-host request) stamps it.
@@ -1509,8 +1509,9 @@ describe("copyKvToD1 (the backfill's core)", () => {
     // after this delete.
     expect((await rowOf(`${p}none`))?.expires_at).toBeLessThan(0);
     expect((await rowOf(`${p}keep`))?.value).toBe("K");
-    // The marker read, the backfilled clear, one drop, one batched tombstone.
-    expect(c.sqls.length).toBe(4);
+    // Marker snapshot, authority CAS, fixed marker clear, one drop and one
+    // batched tombstone. Count each physical batch member.
+    expect(c.sqls.length).toBe(5);
     const h = await callWorker(new Request(`${APP}/healthz`), inMode("dual"));
     expect(
       ((await h.json()) as { oauthStore: { backfilled: boolean } }).oauthStore
