@@ -118,6 +118,7 @@ import {
 } from "../sniff.js";
 import { createAgentAsksMock } from "./agent-asks.js";
 import { createCommentMock } from "./comments.js";
+import { createEsigningMock, type EsigningMockOptions } from "./esigning.js";
 import type { ArtifactEventsMock } from "./events.js";
 import {
   BUS_FIXTURE_NOW,
@@ -240,9 +241,11 @@ export type MockOptions = {
   /** #2619: initial GitHub App and connected repositories state. */
   github?: GithubMockOptions;
   /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
-  flags?: Partial<RuntimeFlags>;
+  flags?: Partial<RuntimeFlags> & Record<string, boolean>;
   /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is true). */
   seedFolders?: boolean;
+  /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
+  esigning?: boolean | EsigningMockOptions;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -465,6 +468,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
+  const esigningFlagOn = Boolean(
+    opts.esigning ||
+      (me.flags as Record<string, boolean> | undefined)?.["artifacts.esigning"],
+  );
+  if (esigningFlagOn) {
+    (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
+  }
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -1132,6 +1142,22 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     askOpen: commentMock.askOpen,
   });
+  const esigningMock = createEsigningMock({
+    enabled: esigningFlagOn,
+    options: typeof opts.esigning === "object" ? opts.esigning : undefined,
+    getCaller: () => ({
+      id: me.user.id,
+      email: me.user.email,
+      name: me.user.name ?? me.user.email,
+      authMethod: "magic_link",
+    }),
+    getArtifact: (id) => {
+      const a = artifacts.find((x) => x.id === id);
+      return a
+        ? { id: a.id, title: a.title, currentVersion: a.currentVersion }
+        : undefined;
+    },
+  });
   return [
     ...pre,
     ...forYouMock.handlers,
@@ -1139,6 +1165,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ...(h?.handlers ?? folders.handlers),
     ...passkeyMock.handlers,
     ...githubMock.handlers,
+    ...esigningMock.handlers,
     ...commentMock.handlers,
     // #2512: with a For you variant, Me carries the inbox counts for the bell.
     http.get("*/api/v1/me", () => {

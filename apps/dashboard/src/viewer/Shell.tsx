@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError } from "../api/client";
+import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
 import {
   qk,
@@ -75,6 +76,7 @@ import {
   versionNote as docVersionNote,
   type VersionEvent,
 } from "./doc/useDocRoom";
+import { EsigningChrome } from "./esigning/EsigningChrome";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
@@ -316,6 +318,8 @@ function Viewer({
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
   const versionInfo = useVersionInfo(artifact.id, version).data;
+  const esigningOn = useEsigningFlag();
+  const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
@@ -997,6 +1001,11 @@ function Viewer({
               comments={commentsButton}
               asks={asksButton}
               titleInDoc={isDoc && !!shown}
+              onRequestSignatures={
+                esigningOn && authed && can.edit && !readOnly
+                  ? () => setRequestSignOpen(true)
+                  : undefined
+              }
             />
             <SignupNudge
               authed={authed}
@@ -1025,6 +1034,21 @@ function Viewer({
                 next={viewerPath(artifact.id)}
               />
             )}
+            <EsigningChrome
+              artifact={artifact}
+              version={version}
+              entryPath={versionInfo?.entry}
+              viewer={viewer}
+              canEdit={authed && can.edit && !readOnly}
+              canDelete={
+                authed &&
+                !readOnly &&
+                (artifact.can?.delete ?? artifact.access === "owner")
+              }
+              enabled={esigningOn && shown && gone === null}
+              requestOpen={requestSignOpen}
+              onRequestOpenChange={setRequestSignOpen}
+            />
           </>
         )}
         {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
