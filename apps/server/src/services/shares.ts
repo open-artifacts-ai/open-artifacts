@@ -681,7 +681,24 @@ export async function deleteShare(
       },
     ),
   ]);
-  if (!out?.results.length) throw new ApiError("not_found", "Not found");
+  if (!out?.results.length) {
+    // Only a positive prior unshare by this freshly authorized actor can
+    // resume the lapsed guest's exact cleanup. An arbitrary missing share
+    // remains404; a pending cleanup never turns into a synthesized success.
+    const retry = await env.DB.prepare(
+      `select u.id from users u where u.email=? and u.role='guest' and u.status='removed' and u.guest_lapsed=1 and exists(select 1 from audit_events a where a.action='artifact.unshare' and a.actor_kind='user' and a.actor_id=? and a.target_type='artifact' and a.target_id=? and json_extract(a.detail,'$.granteeUserId')=u.id)`,
+    )
+      .bind(e, user.id, id)
+      .first<{ id: string }>();
+    if (!retry) throw new ApiError("not_found", "Not found");
+    await removeGuestIfUnshared(
+      env,
+      e,
+      { artifactId: id, actorId: user.id },
+      ctx,
+    );
+    return;
+  }
   // Closes the artifact's sockets and records the change in its DO, so a
   // socket authorized before it is refused on accept (P3 T7). Not the
   // person's presence: their sockets on other artifacts are unaffected.

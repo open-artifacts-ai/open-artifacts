@@ -12,6 +12,7 @@ import { publish } from "../src/services/artifacts.js";
 import { codeEligibility } from "../src/services/identity.js";
 import { getUser } from "../src/services/users.js";
 import {
+  completeCutoffRequestFixture,
   direct,
   mailer,
   completeRemovedCutoffFixture as removeMember,
@@ -154,9 +155,13 @@ describe.each([
     const guest = await userRow(email);
     const admin = await login(uniq("adm", "a.com"), "admin");
 
-    const r = await call(E, R.member(guest?.id ?? ""), admin.cookie, {
-      method: "DELETE",
-    });
+    const r = await completeCutoffRequestFixture(
+      E,
+      guest?.id ?? "",
+      "status",
+      () =>
+        call(E, R.member(guest?.id ?? ""), admin.cookie, { method: "DELETE" }),
+    );
     expect(r.status).toBe(204);
     // The row stays, removed; the shares stay with it and admit no one.
     expect(await userRow(email)).toEqual({ id: guest?.id, status: "removed" });
@@ -202,9 +207,9 @@ describe.each([
     const m = await login(email, "member");
     expect((await s.share(art, email)).status).toBe(200);
     const admin = await login(uniq("adm", "a.com"), "admin");
-    const r = await call(E, R.member(m.userId), admin.cookie, {
-      method: "DELETE",
-    });
+    const r = await completeCutoffRequestFixture(E, m.userId, "status", () =>
+      call(E, R.member(m.userId), admin.cookie, { method: "DELETE" }),
+    );
     expect(r.status).toBe(204);
     expect(await sharesTo(email)).toBe(1);
     await expectRefused(direct(over), email);
