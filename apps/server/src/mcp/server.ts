@@ -388,10 +388,12 @@ export function mcpHandler(env: Env, factory: () => McpServer) {
   });
   const callable = (request: Request, envArg: Env, ctx: ExecutionContext) =>
     base(normalizeMcpExtensionOrigin(request), envArg, ctx);
-  const fetch: typeof base.fetch = (request, requestOptions) =>
-    base.fetch(normalizeMcpExtensionOrigin(request), requestOptions);
+  const handleFetch: ReturnType<typeof createMcpHandler>["fetch"] = (
+    request,
+    requestOptions,
+  ) => base.fetch(normalizeMcpExtensionOrigin(request), requestOptions);
   return Object.assign(callable, {
-    fetch,
+    fetch: handleFetch,
     notify: base.notify,
   });
 }
