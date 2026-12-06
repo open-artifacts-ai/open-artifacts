@@ -153,7 +153,10 @@ import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import {
   assignArtifactSlug,
-  ensureSlugForRestore,
+  clearSlugRedirectIfLiveStmt,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
+  pickRestoreSlug,
   withSlugMetadata,
 } from "./slugs.js";
 import { requireSpaces } from "./spaces.js";
@@ -3120,40 +3123,54 @@ export async function undelete(
     // (#1499, invariant 5). The update below re-checks it.
     if (await inTrashedFolder(env, id)) throw parentInTrash();
     const cutoff = Date.now() - LIMITS.softDeleteDays * DAY;
-    // #3997: ensure the restored artifact's slug doesn't collide with a live
-    // artifact that claimed the same slug while this one was in Trash.
-    await ensureSlugForRestore(env, a.ownerId, id, a.title, a.slug);
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
+    // #3997: set the restored slug and clear any matching stale redirect inside
+    // the SAME atomic restore batch, retrying on UNIQUE conflict so a failed or
+    // expired restore mutates nothing and concurrent publishes never 500.
     let r: D1Result | undefined;
-    try {
-      // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
-      [r] = await env.DB.batch([
-        env.DB.prepare(
-          `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
-          where id = ? and deleted_at >= ?
-            and (folder_id is null or exists (select 1 from folders f
-              where f.id = artifacts.folder_id and f.deleted_at is null))`,
-        ).bind(Date.now(), id, cutoff),
-        // Only when this call restored it (#824).
-        audit(
-          env,
-          "artifact.undelete",
-          { type: "artifact", id },
-          userActor(user.id),
-          { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
-        ),
-        env.DB.prepare(
-          `update versions set text_indexed = 0, index_failed = 0
-         where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
-        ).bind(id),
-        seedSearchStmt(env.DB, id),
-        ...scopeCapStatements(env.DB, id),
-      ]);
-    } catch (e) {
-      if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
-      throw e;
+    for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt++) {
+      const candidate = await pickRestoreSlug(
+        env,
+        a.ownerId,
+        id,
+        a.title,
+        a.slug,
+        attempt,
+      );
+      try {
+        // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
+        [r] = await env.DB.batch([
+          env.DB.prepare(
+            `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?, slug = ?
+            where id = ? and deleted_at >= ?
+              and (folder_id is null or exists (select 1 from folders f
+                where f.id = artifacts.folder_id and f.deleted_at is null))`,
+          ).bind(Date.now(), candidate, id, cutoff),
+          // Only when this call restored it (#824).
+          audit(
+            env,
+            "artifact.undelete",
+            { type: "artifact", id },
+            userActor(user.id),
+            { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
+          ),
+          env.DB.prepare(
+            `update versions set text_indexed = 0, index_failed = 0
+           where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
+          ).bind(id),
+          seedSearchStmt(env.DB, id),
+          clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id),
+          ...scopeCapStatements(env.DB, id),
+        ]);
+        break;
+      } catch (e) {
+        if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
+        if (isSlugUniqueConflict(e) && attempt < MAX_SLUG_ATTEMPTS - 1)
+          continue;
+        throw e;
+      }
     }
     if (!r?.meta.changes) {
       if (await inTrashedFolder(env, id)) throw parentInTrash();

@@ -3,6 +3,7 @@ import {
   isValidSlug,
   newId,
   PersonHandleSchema,
+  SLUG_MAX_LENGTH,
   slugify,
   viewerPath,
   withSlugSuffix,
@@ -14,9 +15,9 @@ import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { publicServableSql } from "./sealed.js";
 
-const MAX_SLUG_ATTEMPTS = 8;
+export const MAX_SLUG_ATTEMPTS = 8;
 
-const isSlugUniqueConflict = (err: unknown): boolean => {
+export const isSlugUniqueConflict = (err: unknown): boolean => {
   const msg = String((err as Error)?.message ?? err);
   return (
     msg.includes("UNIQUE constraint failed") &&
@@ -25,9 +26,18 @@ const isSlugUniqueConflict = (err: unknown): boolean => {
   );
 };
 
+const nextPrefix = (prefix: string): string =>
+  prefix.slice(0, -1) +
+  String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+
 /**
  * Pick an unused live slug for `ownerId` derived from `base`, excluding
  * `excludeArtifactId` (so renaming an artifact doesn't collide with itself).
+ *
+ * Uses an indexed range scan (`slug >= lower and slug < upper`) rather than
+ * `LIKE`, which both avoids SQLite's 50-byte `SQLITE_MAX_LIKE_PATTERN_LENGTH`
+ * error on 51–64 char slugs and finds truncated suffixed siblings like
+ * `a{62}-2` and `a{62}-3`.
  */
 async function pickAvailableSlug(
   env: Env,
@@ -35,20 +45,40 @@ async function pickAvailableSlug(
   base: string,
   excludeArtifactId?: string,
 ): Promise<string> {
-  const { results } = await env.DB.prepare(
-    `select slug from artifacts
-     where owner_id = ? and deleted_at is null and slug is not null
-       and (slug = ? or slug like ? escape '\\')
-       and (? is null or id <> ?)`,
-  )
-    .bind(
-      ownerId,
-      base,
-      `${base.replace(/[%_\\]/g, "\\$&")}-%`,
-      excludeArtifactId ?? null,
-      excludeArtifactId ?? null,
-    )
-    .all<{ slug: string }>();
+  const prefix =
+    base.length > SLUG_MAX_LENGTH - 8
+      ? base.slice(0, SLUG_MAX_LENGTH - 8).replace(/-+$/g, "") ||
+        base.slice(0, 1)
+      : base;
+  const query =
+    prefix.length < base.length
+      ? env.DB.prepare(
+          `select slug from artifacts
+           where owner_id = ? and deleted_at is null and slug is not null
+             and slug >= ? and slug < ?
+             and (? is null or id <> ?)`,
+        ).bind(
+          ownerId,
+          prefix,
+          nextPrefix(prefix),
+          excludeArtifactId ?? null,
+          excludeArtifactId ?? null,
+        )
+      : env.DB.prepare(
+          `select slug from artifacts
+           where owner_id = ? and deleted_at is null and slug is not null
+             and (slug = ? or (slug >= ? and slug < ?))
+             and (? is null or id <> ?)`,
+        ).bind(
+          ownerId,
+          base,
+          `${base}-`,
+          `${base}.`,
+          excludeArtifactId ?? null,
+          excludeArtifactId ?? null,
+        );
+
+  const { results } = await query.all<{ slug: string }>();
   const taken = new Set(results.map((r) => r.slug));
   if (!taken.has(base)) return base;
   for (let n = 2; n <= results.length + 10; n++) {
@@ -59,100 +89,126 @@ async function pickAvailableSlug(
 }
 
 /**
+ * Statement that removes any stale redirect for `(ownerId, slug)` once
+ * `artifactId` owns `slug` live (prevents redirect loops on A -> B -> A
+ * renames or restores, and is a no-op if the artifact did not become live).
+ */
+export function clearSlugRedirectIfLiveStmt(
+  env: Env,
+  ownerId: string,
+  slug: string,
+  artifactId: string,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `delete from artifact_slug_redirects
+     where owner_id = ?1 and old_slug = ?2
+       and exists (
+         select 1 from artifacts
+         where id = ?3 and owner_id = ?1 and slug = ?2 and deleted_at is null
+       )`,
+  ).bind(ownerId, slug, artifactId);
+}
+
+/**
+ * Statement that removes stale `artifact_slug_redirects` rows for artifacts
+ * whose ownership transferred from `fromOwnerId` to `toOwnerId`, gated on the
+ * transfer actually having moved ownership in the same batch.
+ */
+export function deleteTransferredSlugRedirectsStmt(
+  env: Env,
+  fromOwnerId: string,
+  toOwnerId: string,
+  artifactIdsJson: string,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `delete from artifact_slug_redirects
+     where owner_id = ?1
+       and artifact_id in (select value from json_each(?2))
+       and exists (
+         select 1 from artifacts a
+         where a.id = artifact_slug_redirects.artifact_id
+           and a.owner_id = ?3
+       )`,
+  ).bind(fromOwnerId, artifactIdsJson, toOwnerId);
+}
+
+/**
  * Assign a unique live slug to `artifactId` derived from `title`.
  *
- * When `opts.recordRedirectFrom` is provided (a rename) and differs from the
- * newly assigned slug, records `(owner_id, old_slug) -> artifact_id` in
- * `artifact_slug_redirects` so old `/@<handle>/<old-slug>` URLs permanently
- * redirect. Always removes any stale redirect row matching `(owner_id, new_slug)`
- * so renaming back to an earlier slug never forms a redirect loop.
+ * When `opts.recordRedirect` (or `opts.recordRedirectFrom !== undefined`) is
+ * set, atomically records `(owner_id, current_slug) -> artifact_id` in
+ * `artifact_slug_redirects` from the current DB state (not a stale pre-read),
+ * updates `artifacts.slug`, and deletes any stale redirect for the new slug in
+ * a single `env.DB.batch(...)` with UNIQUE-conflict retry.
  */
 export async function assignArtifactSlug(
   env: Env,
   ownerId: string,
   artifactId: string,
   title: string,
-  opts?: { recordRedirectFrom?: string | null },
+  opts?: { recordRedirect?: boolean; recordRedirectFrom?: string | null },
 ): Promise<string | null> {
   const base = slugify(title);
-  const oldSlug = opts?.recordRedirectFrom ?? null;
-  if (oldSlug && oldSlug === base) return oldSlug;
+  const recordRedirect =
+    opts?.recordRedirect ?? opts?.recordRedirectFrom !== undefined;
 
-  let assigned: string | null = null;
   for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt++) {
     const candidate =
-      attempt === 0
+      attempt < 4
         ? await pickAvailableSlug(env, ownerId, base, artifactId)
-        : attempt < 4
-          ? await pickAvailableSlug(env, ownerId, base, artifactId)
-          : withSlugSuffix(base, newId().slice(-6).toLowerCase());
+        : withSlugSuffix(base, newId().slice(-6).toLowerCase());
+    const stmts: D1PreparedStatement[] = [];
+    if (recordRedirect) {
+      stmts.push(
+        env.DB.prepare(
+          `insert into artifact_slug_redirects (owner_id, old_slug, artifact_id, created_at)
+           select owner_id, slug, id, ?1
+           from artifacts
+           where id = ?2 and owner_id = ?3 and deleted_at is null
+             and slug is not null and slug <> ?4
+           on conflict(owner_id, old_slug) do update set
+             artifact_id = excluded.artifact_id,
+             created_at = excluded.created_at`,
+        ).bind(Date.now(), artifactId, ownerId, candidate),
+      );
+    }
+    const updateIdx = stmts.length;
+    stmts.push(
+      env.DB.prepare(
+        `update artifacts set slug = ?1
+         where id = ?2 and owner_id = ?3 and deleted_at is null`,
+      ).bind(candidate, artifactId, ownerId),
+      clearSlugRedirectIfLiveStmt(env, ownerId, candidate, artifactId),
+    );
     try {
-      const res = await env.DB.prepare(
-        `update artifacts set slug = ?
-         where id = ? and owner_id = ? and deleted_at is null`,
-      )
-        .bind(candidate, artifactId, ownerId)
-        .run();
-      if (!res.meta.changes) return null;
-      assigned = candidate;
-      break;
+      const results = await env.DB.batch(stmts);
+      if (!results[updateIdx]?.meta.changes) return null;
+      return candidate;
     } catch (err) {
       if (!isSlugUniqueConflict(err) || attempt === MAX_SLUG_ATTEMPTS - 1)
         throw err;
     }
   }
-  if (!assigned) return null;
-
-  const stmts: D1PreparedStatement[] = [
-    // Never leave a redirect row for the slug now owned by a live artifact
-    // (prevents redirect loops on A -> B -> A renames).
-    env.DB.prepare(
-      "delete from artifact_slug_redirects where owner_id = ? and old_slug = ?",
-    ).bind(ownerId, assigned),
-  ];
-  if (oldSlug && oldSlug !== assigned) {
-    stmts.push(
-      env.DB.prepare(
-        `insert into artifact_slug_redirects (owner_id, old_slug, artifact_id, created_at)
-         values (?, ?, ?, ?)
-         on conflict(owner_id, old_slug) do update set
-           artifact_id = excluded.artifact_id,
-           created_at = excluded.created_at`,
-      ).bind(ownerId, oldSlug, artifactId, Date.now()),
-    );
-  }
-  await env.DB.batch(stmts);
-  return assigned;
+  return null;
 }
 
 /**
- * Prepare a trashed artifact's slug right before `undelete()` clears
- * `deleted_at`, so restoring a page whose original slug was claimed while
- * trashed never hits a UNIQUE constraint error on `artifacts_owner_slug_live_idx`.
+ * Pick an available slug candidate for `undelete()` to apply atomically inside
+ * its restore batch (with UNIQUE-conflict retry). Does NOT mutate the DB.
  */
-export async function ensureSlugForRestore(
+export async function pickRestoreSlug(
   env: Env,
   ownerId: string,
   artifactId: string,
   title: string,
   currentSlug: string | null,
+  attempt = 0,
 ): Promise<string> {
   const desired =
     currentSlug && isValidSlug(currentSlug) ? currentSlug : slugify(title);
-  const available = await pickAvailableSlug(env, ownerId, desired, artifactId);
-  if (available !== currentSlug) {
-    await env.DB.prepare(
-      "update artifacts set slug = ? where id = ? and owner_id = ? and deleted_at is not null",
-    )
-      .bind(available, artifactId, ownerId)
-      .run();
-  }
-  await env.DB.prepare(
-    "delete from artifact_slug_redirects where owner_id = ? and old_slug = ?",
-  )
-    .bind(ownerId, available)
-    .run();
-  return available;
+  return attempt < 4
+    ? pickAvailableSlug(env, ownerId, desired, artifactId)
+    : withSlugSuffix(desired, newId().slice(-6).toLowerCase());
 }
 
 export type ResolvedSlugTarget = {

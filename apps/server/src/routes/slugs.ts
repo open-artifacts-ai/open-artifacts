@@ -1,7 +1,13 @@
 import { slugPath, viewerPath } from "@oa/shared";
 import type { Context } from "hono";
 import { authorize, caller } from "../auth/authz.js";
-import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
+import {
+  ApiError,
+  appOrigin,
+  contentOrigin,
+  isD1QuotaError,
+  isStorageFailure,
+} from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import {
   isSlugUrlsEnabled,
@@ -99,7 +105,8 @@ export function mountSlugs(app: AppType): void {
     if (!target) throw notFound();
     try {
       await authorize(c.env, who, target.artifactId, "view");
-    } catch {
+    } catch (e) {
+      if (isStorageFailure(e) || isD1QuotaError(e)) throw e;
       throw notFound();
     }
     if (target.kind === "redirect") {
@@ -128,7 +135,8 @@ export function mountSlugs(app: AppType): void {
     if (!target) throw notFound();
     try {
       await authorize(c.env, who, target.artifactId, "view");
-    } catch {
+    } catch (e) {
+      if (isStorageFailure(e) || isD1QuotaError(e)) throw e;
       throw notFound();
     }
     c.header("Cache-Control", "no-store");

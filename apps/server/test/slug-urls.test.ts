@@ -15,12 +15,19 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import {
+  makeFolder,
+  restoreFolder,
+  trashFolder,
+} from "../src/page-reads/index.js";
+import {
   patch,
   publish,
   softDelete,
   undelete,
 } from "../src/services/artifacts.js";
+import { copyArtifact } from "../src/services/copy.js";
 import { putShare } from "../src/services/shares.js";
+import { transferArtifact, transferPersonal } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import { fakeAssets } from "./assets-stub.js";
 import { api, fetchAndWait, login } from "./helpers.js";
@@ -409,5 +416,213 @@ describe("SECURITY: strict private-slug non-enumeration", () => {
     const rFirst = await req(`/api/v1/resolve-slug/${handleA}/${slug}-2`, ON);
     expect(rFirst.status).toBe(200);
     expect(((await rFirst.json()) as { id: string }).id).toBe(first.id);
+  });
+});
+
+describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/transferArtifact, copyArtifact", () => {
+  it("uniquifies 3+ artifacts with identical 64-char titles and handles restore collision cleanly", async () => {
+    const longTitle = `${tag}-${"a".repeat(70)}`;
+    const base = slugify(longTitle);
+    expect(base.length).toBe(64);
+    const first = await createArtifact(alice, longTitle, "public");
+    const second = await createArtifact(alice, longTitle, "public");
+    const third = await createArtifact(alice, longTitle, "public");
+
+    const s1 = base;
+    const s2 = withSlugSuffix(base, "2");
+    const s3 = withSlugSuffix(base, "3");
+    expect(s2.length).toBe(64);
+    expect(s3.length).toBe(64);
+
+    const [r1, r2, r3] = await Promise.all([
+      req(`/api/v1/resolve-slug/${handleA}/${s1}`, ON),
+      req(`/api/v1/resolve-slug/${handleA}/${s2}`, ON),
+      req(`/api/v1/resolve-slug/${handleA}/${s3}`, ON),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r3.status).toBe(200);
+    expect(((await r1.json()) as { id: string }).id).toBe(first.id);
+    expect(((await r2.json()) as { id: string }).id).toBe(second.id);
+    expect(((await r3.json()) as { id: string }).id).toBe(third.id);
+
+    // Trash `first`, create a 4th with the same 64-char title (claims `base`),
+    // then restore `first` -> succeeds with `-4` without UNIQUE failure.
+    await softDelete(env, alice.user, first.id);
+    const fourth = await createArtifact(alice, longTitle, "public");
+    const rFourth = await req(`/api/v1/resolve-slug/${handleA}/${s1}`, ON);
+    expect(rFourth.status).toBe(200);
+    expect(((await rFourth.json()) as { id: string }).id).toBe(fourth.id);
+
+    await undelete(env, alice.user, first.id);
+    const s4 = withSlugSuffix(base, "4");
+    const rRestored = await req(`/api/v1/resolve-slug/${handleA}/${s4}`, ON);
+    expect(rRestored.status).toBe(200);
+    expect(((await rRestored.json()) as { id: string }).id).toBe(first.id);
+  });
+
+  it("expired undelete mutates neither artifacts.slug nor artifact_slug_redirects", async () => {
+    const title = `Expired Restore ${tag}`;
+    const slug = slugify(title);
+    const doc = await createArtifact(alice, title, "public");
+    await softDelete(env, alice.user, doc.id);
+    // Backdate deleted_at beyond the 30-day soft-delete window.
+    await env.DB.prepare("update artifacts set deleted_at = ? where id = ?")
+      .bind(Date.now() - 40 * 86_400_000, doc.id)
+      .run();
+    // Claim the same slug with a new live page, and add a redirect row.
+    const live = await createArtifact(alice, title, "public");
+    await env.DB.prepare(
+      `insert or replace into artifact_slug_redirects (owner_id, old_slug, artifact_id, created_at)
+       values (?, ?, ?, ?)`,
+    )
+      .bind(alice.userId, `${slug}-2`, live.id, Date.now())
+      .run();
+
+    await expect(undelete(env, alice.user, doc.id)).rejects.toThrow();
+
+    const row = await env.DB.prepare(
+      "select slug, deleted_at from artifacts where id = ?",
+    )
+      .bind(doc.id)
+      .first<{ slug: string | null; deleted_at: number | null }>();
+    expect(row?.slug).toBe(slug);
+    expect(row?.deleted_at).not.toBeNull();
+    const redir = await env.DB.prepare(
+      "select artifact_id from artifact_slug_redirects where owner_id = ? and old_slug = ?",
+    )
+      .bind(alice.userId, `${slug}-2`)
+      .first<{ artifact_id: string }>();
+    expect(redir?.artifact_id).toBe(live.id);
+  });
+
+  it("restoreFolder succeeds when a trashed folder page collides with a live slug", async () => {
+    const folder = await makeFolder(env, alice.user, {
+      name: `Slug Folder ${tag}`,
+    });
+    const planTitle = `Folder Plan ${tag}`;
+    const planSlug = slugify(planTitle);
+    const inFolder = await createArtifact(alice, planTitle, "public");
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(folder.id, inFolder.id)
+      .run();
+
+    await trashFolder(env, alice.user, folder.id);
+
+    // Create a new live artifact with the same title/slug while folder is in Trash.
+    const livePlan = await createArtifact(alice, planTitle, "public");
+    const rLive = await req(`/api/v1/resolve-slug/${handleA}/${planSlug}`, ON);
+    expect(rLive.status).toBe(200);
+    expect(((await rLive.json()) as { id: string }).id).toBe(livePlan.id);
+
+    // Restoring the folder must NOT crash with UNIQUE constraint failed.
+    const restoredFolder = await restoreFolder(env, alice.user, folder.id);
+    expect(restoredFolder.deletedAt).toBeNull();
+
+    const restoredRow = await env.DB.prepare(
+      "select deleted_at, slug from artifacts where id = ?",
+    )
+      .bind(inFolder.id)
+      .first<{ deleted_at: number | null; slug: string | null }>();
+    expect(restoredRow?.deleted_at).toBeNull();
+    expect(restoredRow?.slug).toBeNull();
+
+    // Live plan still owns the slug.
+    const rLiveAfter = await req(
+      `/api/v1/resolve-slug/${handleA}/${planSlug}`,
+      ON,
+    );
+    expect(rLiveAfter.status).toBe(200);
+    expect(((await rLiveAfter.json()) as { id: string }).id).toBe(livePlan.id);
+  });
+
+  it("transferPersonal clears colliding slugs and deletes stale redirects; transferArtifact also deletes stale redirects", async () => {
+    const adminLogin = await login(`slug-admin-${tag}@x.com`, "owner");
+    const departedLogin = await login(`slug-dep-${tag}@x.com`, "member");
+    const [adminUser, departedUser] = await Promise.all([
+      getUser(env, adminLogin.userId),
+      getUser(env, departedLogin.userId),
+    ]);
+    if (!adminUser || !departedUser) throw new Error("missing users");
+    const departed: Actor = { ...departedLogin, user: departedUser };
+
+    // Both departed user and successor (bob) have an artifact with the same title/slug.
+    const sharedTitle = `Handoff Notes ${tag}`;
+    const renamedTitle = `Handoff Notes Renamed ${tag}`;
+    const bobDoc = await createArtifact(bob, renamedTitle, "public");
+    const depDoc = await createArtifact(departed, sharedTitle, "public");
+    // Rename departed's doc so it has a redirect row (sharedTitle -> depDoc)
+    // AND its live slug collides with bobDoc's slug!
+    await patch(env, departed.user, depDoc.id, { title: renamedTitle });
+
+    const beforeRedir = await env.DB.prepare(
+      "select count(*) as n from artifact_slug_redirects where owner_id = ? and artifact_id = ?",
+    )
+      .bind(departed.userId, depDoc.id)
+      .first<{ n: number }>();
+    expect(beforeRedir?.n).toBe(1);
+
+    // Mark departed user suspended so transferPersonal is allowed.
+    await env.DB.prepare("update users set status = 'suspended' where id = ?")
+      .bind(departed.userId)
+      .run();
+
+    const res = await transferPersonal(env, adminUser, departed.userId, {
+      to: { kind: "user", userId: bob.userId },
+    });
+    expect(res.moved).toBeGreaterThanOrEqual(1);
+
+    const movedRow = await env.DB.prepare(
+      "select owner_id, slug from artifacts where id = ?",
+    )
+      .bind(depDoc.id)
+      .first<{ owner_id: string; slug: string | null }>();
+    expect(movedRow?.owner_id).toBe(bob.userId);
+    expect(movedRow?.slug).toBeNull();
+
+    // Bob's original doc still holds the colliding slug.
+    const bobRow = await env.DB.prepare(
+      "select slug from artifacts where id = ?",
+    )
+      .bind(bobDoc.id)
+      .first<{ slug: string | null }>();
+    expect(bobRow?.slug).toBe(slugify(renamedTitle));
+
+    // Stale redirect for departed's transferred artifact was deleted.
+    const afterRedir = await env.DB.prepare(
+      "select count(*) as n from artifact_slug_redirects where owner_id = ? and artifact_id = ?",
+    )
+      .bind(departed.userId, depDoc.id)
+      .first<{ n: number }>();
+    expect(afterRedir?.n).toBe(0);
+
+    // Also verify transferArtifact deletes stale redirects for the transferred artifact.
+    const xferOld = `Xfer Old ${tag}`;
+    const xferNew = `Xfer New ${tag}`;
+    const xferDoc = await createArtifact(alice, xferOld, "public");
+    await patch(env, alice.user, xferDoc.id, { title: xferNew });
+    await transferArtifact(env, alice.user, xferDoc.id, bob.userId);
+
+    const xferRedir = await env.DB.prepare(
+      "select count(*) as n from artifact_slug_redirects where owner_id = ? and artifact_id = ?",
+    )
+      .bind(alice.userId, xferDoc.id)
+      .first<{ n: number }>();
+    expect(xferRedir?.n).toBe(0);
+  });
+
+  it("copyArtifact assigns a unique slug to the duplicated artifact", async () => {
+    const title = `Template Doc ${tag}`;
+    const orig = await createArtifact(alice, title, "public");
+    const copy = await copyArtifact(env, alice.user, orig.id, { title }, null);
+
+    const origSlug = slugify(title);
+    const rCopy = await req(
+      `/api/v1/resolve-slug/${handleA}/${origSlug}-2`,
+      ON,
+      alice.cookie,
+    );
+    expect(rCopy.status).toBe(200);
+    expect(((await rCopy.json()) as { id: string }).id).toBe(copy.id);
   });
 });

@@ -39,9 +39,13 @@ export async function withSlugMetadata<T extends ArtifactSummary>(
 
 export {
   assignArtifactSlug,
-  ensureSlugForRestore,
+  clearSlugRedirectIfLiveStmt,
+  deleteTransferredSlugRedirectsStmt,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
   ownerHandleOf,
   type PublicPageOg,
+  pickRestoreSlug,
   publicOgForPage,
   type ResolvedSlugTarget,
   resolveSlugTarget,

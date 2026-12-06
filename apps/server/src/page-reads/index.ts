@@ -180,8 +180,12 @@ export {
 } from "./memory-cap.js";
 export {
   assignArtifactSlug,
-  ensureSlugForRestore,
+  clearSlugRedirectIfLiveStmt,
+  deleteTransferredSlugRedirectsStmt,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
   ownerHandleOf,
+  pickRestoreSlug,
   type PublicPageOg,
   publicOgForPage,
   type ResolvedSlugTarget,
