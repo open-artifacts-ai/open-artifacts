@@ -135,7 +135,11 @@ import {
   SKEW_MS,
   socketIndexStub,
 } from "./presence.js";
-import { flushWords, installWordTriggers } from "./user-words.js";
+import {
+  flushWords,
+  installWordTriggers,
+  markLegacyOwnWordsMirrors,
+} from "./user-words.js";
 
 // Errors cross the RPC boundary as plain Error (subclass + fields are lost), so the
 // code rides in the message: "oa:<code>:<message>". B13 maps it back with toRuntimeApiError.
@@ -2461,6 +2465,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return rows.length === 20 ? (rows.at(-1)?.n ?? null) : null;
   }
 
+  async dedupLegacyMirrors(): Promise<number> {
+    const marked = this.ctx.storage.transactionSync(() =>
+      markLegacyOwnWordsMirrors(this.sql),
+    );
+    if (marked > 0) await this.syncWords();
+    return marked;
+  }
+
   /** The events sockets learn only how many threads are open: no text, ids or names. */
   private broadcastComments(): void {
     const msg = JSON.stringify({ type: "comments", open: openCount(this.sql) });
@@ -3742,6 +3754,7 @@ type RpcMethods =
   | "commentsEdit"
   | "commentsDelete"
   | "backfillWords"
+  | "dedupLegacyMirrors"
   | "commentsImport"
   | "destroy";
 

@@ -3,6 +3,7 @@ import { type ListUserDecisionsInput, viewerPath } from "@oa/shared";
 import { and, type SQL, sql } from "drizzle-orm";
 import { type Caller, levelSql } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -59,6 +60,33 @@ export async function backfillUserWords(env: Env, marker: string) {
   }
 }
 
+/** #3882: one-shot bounded batch per tick to mark and remove pre-fix own-words mirror duplicates. */
+export async function dedupLegacyUserWords(env: Env, cursor: string) {
+  const { results } = await env.DB.prepare(
+    "select distinct artifact_id as id from user_words where kind = 'own_words_answer' and artifact_id > ? order by artifact_id limit 8",
+  )
+    .bind(cursor)
+    .all<{ id: string }>();
+  let last: string | null = null;
+  for (const { id } of results) {
+    await runtimeStub(env, id).dedupLegacyMirrors();
+    last = id;
+  }
+  if (last !== null && results.length === 8) {
+    await env.DB.prepare(
+      "update settings set value=? where key='user_words_mirror_backfill' and value=?",
+    )
+      .bind(last, cursor)
+      .run();
+  } else {
+    await env.DB.prepare(
+      "delete from settings where key='user_words_mirror_backfill' and value=?",
+    )
+      .bind(cursor)
+      .run();
+  }
+}
+
 /**
  * The keyword list for a ranked query: entries that match at least one term
  * (the last term also as a prefix), best first by how many terms match, then
@@ -108,7 +136,12 @@ function entry(env: Env, hit: Hit, agent: AgentAttr | null) {
   };
 }
 
-function wordScope(caller: Caller, i: ListUserDecisionsInput) {
+type ScopeOpts = { excludeMemory?: boolean };
+function wordScope(
+  caller: Caller,
+  i: ListUserDecisionsInput,
+  opts?: ScopeOpts,
+) {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Sign in first.");
   const guest = isGuestRole(caller.user.role);
@@ -116,39 +149,7 @@ function wordScope(caller: Caller, i: ListUserDecisionsInput) {
     sql`w.user_id = ${caller.user.id}`,
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
-    // #3882: pre-fix own-words answers also indexed each mirror reply as a
-    // typed_comment in the same thread (including per-chunk replies for
-    // addToAnswer, whose own_words_answer holds newline-joined text). Suppress
-    // only legacy mirror rows, never earlier plain comments or later replies.
-    sql`not (
-      w.kind = 'typed_comment'
-      and w.text <> ''
-      and exists (
-        select 1 from user_words ow
-        where ow.user_id = w.user_id
-          and ow.artifact_id = w.artifact_id
-          and ow.thread_id = w.thread_id
-          and ow.comment_id <> w.comment_id
-          and ow.kind = 'own_words_answer'
-          and (
-            (
-              (
-                ow.text = w.text
-                or (
-                  length(ow.text) > length(w.text)
-                  and substr(ow.text, length(ow.text) - length(w.text)) = char(10) || w.text
-                )
-              )
-              and w.at >= ow.at
-              and (julianday(w.at) - julianday(ow.at)) * 86400.0 <= 30
-            )
-            or (
-              instr(char(10) || ow.text, char(10) || w.text || char(10)) > 0
-              and w.at <= ow.at
-            )
-          )
-      )
-    )`,
+    ...(opts?.excludeMemory ? [sql.raw(notSealedRaw())] : []),
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {
@@ -186,8 +187,9 @@ async function recentKeywordHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsInput,
+  opts?: ScopeOpts,
 ) {
-  const scope = wordScope(caller, i);
+  const scope = wordScope(caller, i, opts);
   const limit = i.limit ?? 25;
   const filters = scope.filters;
   if (i.cursor) {
@@ -319,10 +321,11 @@ async function rankedHits(
   env: Env,
   caller: Caller,
   i: ListUserDecisionsInput & { q: string },
+  opts?: ScopeOpts,
 ) {
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
-  const scope = wordScope(caller, i);
+  const scope = wordScope(caller, i, opts);
   const score = keywordScore(i.q, scope.guest);
   const keyword = await selectHits(env, scope, {
     where: sql`(${score}) > 0`,
@@ -371,18 +374,26 @@ export async function listUserDecisions(
   caller: Caller,
   agent: AgentAttr | null,
   input: ListUserDecisionsInput,
+  opts?: ScopeOpts,
 ) {
   if (input.q) {
-    const { hits, nextCursor, mode } = await rankedHits(env, caller, {
-      ...input,
-      q: input.q,
-    });
+    const { hits, nextCursor, mode } = await rankedHits(
+      env,
+      caller,
+      { ...input, q: input.q },
+      opts,
+    );
     return {
       entries: hits.map((hit) => entry(env, hit, agent)),
       nextCursor,
       recall: mode,
     };
   }
-  const { hits, nextCursor } = await recentKeywordHits(env, caller, input);
+  const { hits, nextCursor } = await recentKeywordHits(
+    env,
+    caller,
+    input,
+    opts,
+  );
   return { entries: hits.map((hit) => entry(env, hit, agent)), nextCursor };
 }

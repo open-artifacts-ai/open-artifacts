@@ -76,6 +76,7 @@ export async function listTrash(
   c: Caller,
   q: TrashQuery,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts?: { excludeMemory?: boolean },
 ): Promise<
   Page<TrashItem> & {
     folders?: TrashFolder[];
@@ -154,6 +155,8 @@ export async function listTrash(
       and(
         eq(artifacts.ownerId, user.id),
         sql`+${artifacts.spaceId} = ${user.id}`,
+        // Agents and tokens never list the owner's memory items (#1218).
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
       ) as SQL,
     );
   // A sealed page (memory) is its personal owner's alone: a shared space's

@@ -30,7 +30,10 @@ import {
 } from "../src/services/follows.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { projectWords } from "../src/services/user-word-projection.js";
-import { backfillUserWords } from "../src/services/user-words.js";
+import {
+  backfillUserWords,
+  dedupLegacyUserWords,
+} from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, login } from "./helpers.js";
@@ -859,24 +862,6 @@ describe("add_comment with an ask (#1535)", () => {
     expect(await find()).toEqual(expectedAnswer);
     expect(await find({ q: "cardamom" })).toEqual(expectedAnswer);
 
-    // Model a pre-fix mirror reply for the initial answer: written immediately after answeredAt.
-    const legacyMirror1At = answeredAt ?? "";
-    await env.DB.prepare(
-      `insert into user_words
-        (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
-       values (?1,?2,'legacy-mirror-1','typed_comment',?3,?4,null,?5,null,?5,null,null,null,null,0,null,'["ship","cardamom","friday"]','["ship","cardamom","friday"]',null,null)`,
-    )
-      .bind(
-        id,
-        ask.threadId,
-        owner.userId,
-        legacyMirror1At,
-        "Ship cardamom on Friday",
-      )
-      .run();
-    expect(await find()).toEqual(expectedAnswer);
-    expect(await find({ q: "cardamom" })).toEqual(expectedAnswer);
-
     // Extending the own-words answer still yields one own_words_answer entry.
     const addendum = await api(
       app,
@@ -891,10 +876,6 @@ describe("add_comment with an ask (#1535)", () => {
       },
     );
     expect(addendum.status).toBe(200);
-    const extendedAt = (
-      (await addendum.json()) as { ask?: { answer?: { at?: string } } }
-    ).ask?.answer?.at;
-    expect(extendedAt).toBeTruthy();
     const expectedExtended = [
       expect.objectContaining({
         commentId: ask.commentId,
@@ -908,27 +889,43 @@ describe("add_comment with an ask (#1535)", () => {
     expect(await find()).toEqual(expectedExtended);
     expect(await find({ q: "staging" })).toEqual(expectedExtended);
 
-    // Model pre-fix addToAnswer: own_words_answer holds concatenated lines while each
-    // legacy mirror reply was stored per-chunk (legacy-mirror-1 above + legacy-mirror-2 here).
-    const legacyMirror2At = new Date(
-      Date.parse(extendedAt ?? "") + 50,
-    ).toISOString();
+    // Model pre-fix legacy state in the DO: strip ownWordsMirror from both per-chunk
+    // mirror replies and re-project into D1 so both duplicate typed_comment rows exist.
+    const stub = env.ARTIFACT_RUNTIME.get(env.ARTIFACT_RUNTIME.idFromName(id));
+    await runInDurableObject(stub, (_instance, state) => {
+      const mirrors = state.storage.sql
+        .exec<{ id: string; author: string }>(
+          "select id, author from comments where thread_id = ? and id <> ?",
+          ask.threadId,
+          ask.commentId,
+        )
+        .toArray();
+      expect(mirrors).toHaveLength(2);
+      for (const m of mirrors) {
+        const author = JSON.parse(m.author) as Record<string, unknown>;
+        delete author.ownWordsMirror;
+        state.storage.sql.exec(
+          "update comments set author = ? where id = ?",
+          JSON.stringify(author),
+          m.id,
+        );
+      }
+    });
+    await runtimeStub(E, id).backfillWords(0);
+    // Before the legacy backfill runs, both pre-fix mirror replies appear as duplicates.
+    expect(await find()).toHaveLength(3);
+
+    // Running the one-shot legacy mirror backfill marks them in the DO and deletes
+    // both duplicate typed_comment rows from D1 (and keeps them gone across backfills).
     await env.DB.prepare(
-      `insert into user_words
-        (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
-       values (?1,?2,'legacy-mirror-2','typed_comment',?3,?4,null,?5,null,?5,null,null,null,null,0,null,'["after","staging","passes"]','["after","staging","passes"]',null,null)`,
-    )
-      .bind(
-        id,
-        ask.threadId,
-        owner.userId,
-        legacyMirror2At,
-        "After staging passes",
-      )
-      .run();
+      "insert or replace into settings(key,value) values ('user_words_mirror_backfill','')",
+    ).run();
+    await dedupLegacyUserWords(E, "");
     expect(await find()).toEqual(expectedExtended);
     expect(await find({ q: "cardamom" })).toEqual(expectedExtended);
     expect(await find({ q: "staging" })).toEqual(expectedExtended);
+    await runtimeStub(E, id).backfillWords(0);
+    expect(await find()).toEqual(expectedExtended);
 
     // Plain typed comments (both a reply in the same thread and a separate thread) still appear.
     const reply = await api(
@@ -1022,16 +1019,38 @@ describe("add_comment with an ask (#1535)", () => {
       },
     );
     expect(ans1.status).toBe(200);
+    const ans1At = (
+      (await ans1.json()) as { ask?: { answer?: { at?: string } } }
+    ).ask?.answer?.at;
+    expect(ans1At).toBeTruthy();
+    // Extend via addToAnswer so own_words_answer is multi-line ("Ship it\nAfter staging passes").
+    const ans1Ext = await api(
+      app,
+      R.commentAnswer(id, rootThread.id, askReply.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          addToAnswer: ans1At,
+          ownWords: { text: "After staging passes" },
+        },
+      },
+    );
+    expect(ans1Ext.status).toBe(200);
     const shipEntries = await find({ q: "ship" });
     expect(shipEntries).toHaveLength(2);
     expect(shipEntries.map((e) => [e.commentId, e.kind, e.text])).toEqual(
       expect.arrayContaining([
         [rootCommentId, "typed_comment", "Ship it"],
-        [askReply.commentId, "own_words_answer", "Ship it"],
+        [
+          askReply.commentId,
+          "own_words_answer",
+          "Ship it\nAfter staging passes",
+        ],
       ]),
     );
 
-    // Case 2: later follow-up reply in the same thread with matching short text ("Wait").
+    // Case 2: immediate genuine follow-up reply in the same thread with matching short text ("Wait").
     const ask2 = sc<{ threadId: string; commentId: string }>(
       await tool(owner.client, "add_comment", {
         id,
@@ -1056,10 +1075,6 @@ describe("add_comment with an ask (#1535)", () => {
       },
     );
     expect(ans2.status).toBe(200);
-    const ans2At = (
-      (await ans2.json()) as { ask?: { answer?: { at?: string } } }
-    ).ask?.answer?.at;
-    expect(ans2At).toBeTruthy();
 
     const followupRes = await api(
       app,
@@ -1072,13 +1087,10 @@ describe("add_comment with an ask (#1535)", () => {
     );
     expect(followupRes.status).toBe(201);
     const followup = (await followupRes.json()) as { id: string };
-    // Simulate a genuine follow-up typed 2 minutes later (deterministic, no sleep).
-    const laterAt = new Date(Date.parse(ans2At ?? "") + 120_000).toISOString();
-    await env.DB.prepare(
-      "update user_words set at = ?1 where artifact_id = ?2 and comment_id = ?3 and kind = 'typed_comment'",
-    )
-      .bind(laterAt, id, followup.id)
-      .run();
+
+    // Running legacy mirror dedup must not touch either the pre-ask root comment
+    // or the immediate post-fix plain follow-up reply.
+    expect(await runtimeStub(E, id).dedupLegacyMirrors()).toBe(0);
 
     const waitEntries = await find({ q: "wait" });
     expect(waitEntries).toHaveLength(2);
