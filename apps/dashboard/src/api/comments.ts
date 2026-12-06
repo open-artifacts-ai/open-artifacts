@@ -905,13 +905,12 @@ export const useToggleReaction = (id: string, guest = false) => {
     const key = `${v.comment}:${v.emoji}`;
     if (inFlightRef.current.has(key)) return;
     inFlightRef.current.add(key);
-    mut.mutate(v, {
-      ...options,
-      onSettled: (data, error, vars, onMutateResult, context) => {
+    void mut
+      .mutateAsync(v, options)
+      .catch(() => undefined)
+      .finally(() => {
         inFlightRef.current.delete(key);
-        options?.onSettled?.(data, error, vars, onMutateResult, context);
-      },
-    });
+      });
   };
   return { ...mut, mutate };
 };

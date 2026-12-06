@@ -481,4 +481,98 @@ describe("CommentReactions UI (#3999 Slice 2A)", () => {
     });
     resolvePost();
   });
+
+  it("releases in-flight lock for the first emoji when another emoji is toggled concurrently", async () => {
+    let resolveFirstThumbs!: () => void;
+    let resolveEyes!: () => void;
+    const posted: string[] = [];
+    let currentReactions: CommentReaction[] = [];
+
+    server.use(
+      http.get(`*${R.comments(ARTIFACT_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: THREAD_ID,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-12-06T10:00:00Z",
+              comments: [baseComment(currentReactions)],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        } satisfies CommentList),
+      ),
+      http.post(
+        `*${R.commentReactions(ARTIFACT_ID, THREAD_ID, COMMENT_ID)}`,
+        async ({ request }) => {
+          const { emoji } = (await request.json()) as {
+            emoji: CommentReaction["emoji"];
+          };
+          posted.push(emoji);
+          if (emoji === "👍" && posted.filter((e) => e === "👍").length === 1) {
+            await new Promise<void>((r) => {
+              resolveFirstThumbs = r;
+            });
+          } else if (emoji === "👀") {
+            await new Promise<void>((r) => {
+              resolveEyes = r;
+            });
+          }
+          const hit = currentReactions.find((r) => r.emoji === emoji);
+          const reacted = !hit?.reactedByMe;
+          currentReactions = reacted
+            ? [
+                ...currentReactions,
+                {
+                  emoji,
+                  count: 1,
+                  reactedByMe: true,
+                  actors: [{ id: "u1", name: "Alice" }],
+                },
+              ]
+            : currentReactions.filter((r) => r.emoji !== emoji);
+          return HttpResponse.json({
+            threadId: THREAD_ID,
+            commentId: COMMENT_ID,
+            emoji,
+            reacted,
+            ...(currentReactions.length ? { reactions: currentReactions } : {}),
+          });
+        },
+      ),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(wrap(qc, <Harness canReact={true} />));
+
+    const thumbsBtn = await screen.findByRole("button", {
+      name: "React with 👍",
+    });
+    const eyesBtn = screen.getByRole("button", { name: "React with 👀" });
+
+    // Click 👍, then click 👀 while 👍 is still in flight.
+    fireEvent.click(thumbsBtn);
+    await waitFor(() => expect(posted).toEqual(["👍"]));
+    fireEvent.click(eyesBtn);
+    await waitFor(() => expect(posted).toEqual(["👍", "👀"]));
+
+    // Resolve both in-flight requests.
+    resolveFirstThumbs();
+    resolveEyes();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /👍 1/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /👀 1/ })).toBeTruthy();
+    });
+
+    // Click 👍 again: must NOT be deadlocked in inFlightRef; second 👍 toggle must fire.
+    fireEvent.click(thumbsBtn);
+    await waitFor(() => expect(posted).toEqual(["👍", "👀", "👍"]));
+  });
 });
