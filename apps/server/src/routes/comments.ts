@@ -37,7 +37,7 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { readCapped } from "../http/body.js";
+import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
@@ -102,7 +102,7 @@ const AGENTS = `${ART}/agents`;
 const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
-const MAX_BODY = 32 * 1024;
+const MAX_BODY = JSON_BODY_MAX;
 
 /** Thread and comment ids are ids; anything else is not a resource. */
 const idParam = (c: Context<AppEnv>, name: string): string => {

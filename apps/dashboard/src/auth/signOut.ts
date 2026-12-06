@@ -2,6 +2,7 @@ import { AUTH } from "@oa/shared";
 import { api } from "../api/client";
 import { forgetThisBrowser } from "../foryou/push";
 import { toast } from "../layout/toast";
+import { clearAllCommentDrafts } from "../viewer/comments/draftStorage";
 import { useRedirect } from "./redirect";
 
 /** Forgets every "Not now" on the display-name dialog, so the next sign-in asks again. */
@@ -36,6 +37,7 @@ export function useSignOut() {
       return;
     }
     clearDisplayNameSkips();
+    clearAllCommentDrafts();
     redirect("/sign-in");
   };
 }

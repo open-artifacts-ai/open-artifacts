@@ -7,12 +7,16 @@ import { describe, expect, it, vi } from "vitest";
 const SRC = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 const ORIGIN = "https://app.example.com";
 
-function worker(windows: { url: string }[] = []) {
+function worker(
+  windows: { url: string; visibilityState?: string; focused?: boolean }[] = [],
+) {
   const on: Record<string, (e: unknown) => void> = {};
   const shown: { title: string; options: Record<string, unknown> }[] = [];
   const opened: string[] = [];
   const posted: unknown[] = [];
   const wins = windows.map((w) => ({
+    visibilityState: "visible",
+    focused: false,
     ...w,
     focus: vi.fn(async () => {}),
     postMessage: (m: unknown) => posted.push(m),
@@ -115,5 +119,150 @@ describe("sw.js", () => {
     const w = worker();
     await w.run("notificationclick", click("https://evil.example/"));
     expect(w.opened).toEqual(["/"]);
+  });
+
+  it("#3999: suppresses push notification when the user is viewing the same artifact in a visible, focused tab", async () => {
+    const w = worker([
+      {
+        url: `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/v/2`,
+        visibilityState: "visible",
+        focused: true,
+      },
+    ]);
+    await w.run(
+      "push",
+      push({
+        v: 1,
+        title: "OA Product replied",
+        body: "Updated v3",
+        href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+        tag: "comment:c1",
+      }),
+    );
+    expect(w.shown).toHaveLength(0);
+    expect(w.posted).toEqual([
+      {
+        oa: "push-suppressed",
+        artifactId: "Cd5fGhJkLm6nPqRs",
+        href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+      },
+    ]);
+  });
+
+  it("#3999: still shows push when the tab is unfocused, hidden, or viewing a different artifact", async () => {
+    const cases = [
+      {
+        url: `${ORIGIN}/a/Cd5fGhJkLm6nPqRs`,
+        visibilityState: "visible",
+        focused: false,
+      },
+      {
+        url: `${ORIGIN}/a/Cd5fGhJkLm6nPqRs`,
+        visibilityState: "hidden",
+        focused: true,
+      },
+      {
+        url: `${ORIGIN}/a/OTHER_ARTIFACT`,
+        visibilityState: "visible",
+        focused: true,
+      },
+    ];
+    for (const win of cases) {
+      const w = worker([win]);
+      await w.run(
+        "push",
+        push({
+          v: 1,
+          title: "OA Product replied",
+          body: "Updated v3",
+          href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+          tag: "comment:c1",
+        }),
+      );
+      expect(w.shown).toHaveLength(1);
+    }
+  });
+
+  it("#3999: does not suppress push on /full, /diff, or cross-origin tabs, and suppresses on trailing slash or hash", async () => {
+    const nonSuppressing = [
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/full`,
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/diff/1/2`,
+      "https://evil.example/a/Cd5fGhJkLm6nPqRs",
+    ];
+    for (const url of nonSuppressing) {
+      const w = worker([{ url, visibilityState: "visible", focused: true }]);
+      await w.run(
+        "push",
+        push({
+          v: 1,
+          title: "OA Product replied",
+          body: "Updated v3",
+          href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+          tag: "comment:c1",
+        }),
+      );
+      expect(w.shown).toHaveLength(1);
+      expect(w.posted).toHaveLength(0);
+    }
+
+    const suppressing = [
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/`,
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs#comment-1`,
+      `${ORIGIN}/a/Cd5fGhJkLm6nPqRs/v/2/`,
+    ];
+    for (const url of suppressing) {
+      const w = worker([{ url, visibilityState: "visible", focused: true }]);
+      await w.run(
+        "push",
+        push({
+          v: 1,
+          title: "OA Product replied",
+          body: "Updated v3",
+          href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+          tag: "comment:c1",
+        }),
+      );
+      expect(w.shown).toHaveLength(0);
+      expect(w.posted).toHaveLength(1);
+    }
+  });
+
+  it("#3999: falls through cleanly to showNotification if clients.matchAll or postMessage throws", async () => {
+    const on: Record<string, (e: unknown) => void> = {};
+    const shown: { title: string; options: Record<string, unknown> }[] = [];
+    const self = {
+      location: { origin: ORIGIN },
+      addEventListener: (t: string, f: (e: unknown) => void) => {
+        on[t] = f;
+      },
+      skipWaiting: () => {},
+      registration: {
+        showNotification: async (
+          title: string,
+          options: Record<string, unknown>,
+        ) => void shown.push({ title, options }),
+      },
+      clients: {
+        claim: async () => {},
+        matchAll: async () => {
+          throw new Error("clients unavailable");
+        },
+        openWindow: async () => {},
+      },
+    };
+    new Function("self", SRC)(self);
+    let p: Promise<unknown> = Promise.resolve();
+    on.push?.({
+      ...push({
+        v: 1,
+        title: "OA Product replied",
+        body: "Updated v3",
+        href: "/a/Cd5fGhJkLm6nPqRs?thread=t1",
+        tag: "comment:c1",
+      }),
+      waitUntil: (x: Promise<unknown>) => (p = x),
+    });
+    await p;
+    expect(shown).toHaveLength(1);
   });
 });
