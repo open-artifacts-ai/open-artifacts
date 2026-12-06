@@ -75,7 +75,11 @@ import {
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
-import { establishStatusCutoff, seedUser } from "./auth-helpers.js";
+import {
+  establishStatusCutoff,
+  seedUser,
+  settlePostCutoffDemand,
+} from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
 async function jsonDigest(value: unknown) {
@@ -879,6 +883,9 @@ it("cancels only never-entered user tickets and keeps their incoming reference a
   expect(sdkTicket.claim).toBeUndefined();
   expect((await writerGC(f.e)).outcome).toBe("root-collected");
   expect((await retirementHandoff(f.e)).outcome).toBe("empty");
+  // Drainage is not deletion. Complete the actual pending cleanup before
+  // preserving the original definitive empty-grants assertion.
+  await settlePostCutoffDemand(f.e, f.user.id, "status");
   expect(await oauthApi(f.e).listUserGrants(f.user.id)).toMatchObject({
     items: [],
   });
@@ -4068,8 +4075,8 @@ for (const mode of ["d1", "dual"])
         prefix: `token:${f.user.id}:${ids[0]}:`,
       });
       expect(tokenKeys.keys.length).toBeGreaterThan(0);
-      // Static pre-existing cutoff fixture: the production status caller still
-      // invokes legacy cleanup. This tests the new executor, not caller wiring.
+      // Static pre-existing legacy cutoff snapshot, with no primary demand.
+      // This tests executor membership; actual caller capture has separate cases.
       await env.DB.prepare(
         "update users set status='suspended',status_changed_at=?,session_epoch=session_epoch+1 where id=?",
       )
@@ -4232,7 +4239,6 @@ for (const mode of ["d1", "dual"])
         members: 3,
         effects: root.cleanup.effects,
       });
-      await consumePositiveCapturedDemand(f.e, f.user.id);
       let freshGrant: string | undefined;
       if (mode === "d1") {
         const aid = await seedUser(

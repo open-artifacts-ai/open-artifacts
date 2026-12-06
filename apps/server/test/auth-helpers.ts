@@ -218,7 +218,11 @@ export async function settlePostCutoffDemand(
       throw new Error("cutoff_drain_failed", {
         cause: out.admitted ? out.value.error : undefined,
       });
-    if (out.value.outcome === "writers-drained") break;
+    if (
+      out.value.outcome === "writers-drained" ||
+      out.value.outcome === "empty"
+    )
+      break;
   }
   for (let n = 0; n < 32; n++) {
     const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
