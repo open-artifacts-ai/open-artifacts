@@ -21,6 +21,7 @@ import {
   DOMAIN_OFF,
   domainList,
   EMAIL_CODE_LINE,
+  LOGIN,
   reachLine,
   SAVE,
   saveLine,
@@ -165,6 +166,14 @@ describe("Settings > Login, per state", () => {
         "Any address, at any company. Only that exact address gets in, with an email code sent to it. Remove them in Members and it stops working.",
       ),
     ).toBeVisible();
+  });
+
+  it("Google and email both off: does not claim everyone uses an email code", () => {
+    expect(
+      LOGIN.methodsSub("Acme Artifacts", { google: false, email: false }),
+    ).toBe(
+      "Everyone who can get in uses the enabled sign-in methods for Acme Artifacts.",
+    );
   });
 });
 

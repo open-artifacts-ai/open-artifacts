@@ -3,7 +3,12 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
-import { APPLE_RELAY_NO_CODES, appleRelayNotice } from "../src/pages/SignIn";
+import {
+  APPLE_RELAY_NO_CODES,
+  appleRelayNotice,
+  NEEDS_CODE_NEUTRAL,
+  NEEDS_CODE_NO_CODES_NEUTRAL,
+} from "../src/pages/SignIn";
 import { calls, installHarness, mountHosted } from "./harness";
 
 installHarness();
@@ -121,14 +126,18 @@ describe("Sign-in page provider buttons (#3087)", () => {
 
 describe("Provider error banners and Apple private relay (#3087)", () => {
   it("renders provider-specific no_access copy for Microsoft, GitHub, and Apple", async () => {
-    mountHosted("/sign-in?error=no_access&via=microsoft&next=%2F", {
-      providers: ["google", "microsoft", "email"],
-    });
+    const router = mountHosted(
+      "/sign-in?error=no_access&via=microsoft&next=%2F",
+      {
+        providers: ["google", "microsoft", "email"],
+      },
+    );
     expect(
       await screen.findByText(
         "This Microsoft account doesn't have access here yet. Ask an admin to invite you, or log in with another account.",
       ),
     ).toBeVisible();
+    expect(router.state.location.search).toMatchObject({ via: "microsoft" });
   });
 
   it("renders provider-specific identity_conflict copy for GitHub", async () => {
@@ -207,9 +216,51 @@ describe("Provider error banners and Apple private relay (#3087)", () => {
   });
 
   it("Apple Hide My Email when email codes are off shows safe relay notice", async () => {
-    mountHosted("/sign-in?error=needs_code&relay=1&next=%2Fa%2FX1", {
-      providers: ["google", "apple"],
-    });
+    const router = mountHosted(
+      "/sign-in?error=needs_code&relay=1&next=%2Fa%2FX1",
+      {
+        providers: ["google", "apple"],
+      },
+    );
     expect(await screen.findByText(APPLE_RELAY_NO_CODES)).toBeVisible();
+    expect(router.state.location.search).toMatchObject({ relay: "1" });
+    expect(
+      screen.getByRole("link", { name: "Continue with Apple" }),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: /Back to sign in/ })).toBeVisible();
+  });
+
+  it("ignores untrusted ?relay=1 when GET /auth/code/link does not set relay: true", async () => {
+    mountHosted(
+      "/sign-in?error=needs_code&link=1&relay=1&next=%2Fa%2FX1",
+      {
+        providers: ["google", "apple", "email"],
+      },
+      undefined,
+      [
+        http.get("*/auth/code/link", () =>
+          HttpResponse.json({ maskedEmail: "s***@partner.org" }),
+        ),
+      ],
+    );
+
+    expect(await screen.findByText(NEEDS_CODE_NEUTRAL)).toBeVisible();
+    expect(screen.queryByText(appleRelayNotice("s***@partner.org"))).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Email" })).toBeNull();
+  });
+
+  it("needs_code with codes off and Google off never dead-ends: shows neutral copy, enabled OAuth buttons, and back link", async () => {
+    mountHosted("/sign-in?error=needs_code&next=%2Fa%2FX1", {
+      providers: ["microsoft", "apple"],
+    });
+
+    expect(await screen.findByText(NEEDS_CODE_NO_CODES_NEUTRAL)).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Continue with Microsoft" }),
+    ).toHaveAttribute("href", "/auth/login/microsoft?next=%2Fa%2FX1");
+    expect(
+      screen.getByRole("link", { name: "Continue with Apple" }),
+    ).toHaveAttribute("href", "/auth/login/apple?next=%2Fa%2FX1");
+    expect(screen.getByRole("link", { name: /Back to sign in/ })).toBeVisible();
   });
 });

@@ -8,13 +8,13 @@ export const LOGIN = {
   methodsTitle: "How people log in",
   /** Names only the methods that are on (Design). */
   methodsSub: (instance: string, m: Methods) =>
-    `${
-      m.google && m.email
-        ? "Everyone who can get in may use either."
-        : m.google
-          ? "Everyone who can get in uses Google."
-          : "Everyone who can get in uses an email code."
-    } These were set when ${instance} was created.`,
+    m.google && m.email
+      ? `Everyone who can get in may use either. These were set when ${instance} was created.`
+      : m.google
+        ? `Everyone who can get in uses Google. These were set when ${instance} was created.`
+        : m.email
+          ? `Everyone who can get in uses an email code. These were set when ${instance} was created.`
+          : `Everyone who can get in uses the enabled sign-in methods for ${instance}.`,
   google: "Google",
   googleLine: '"Continue with Google", with a work or personal Google account.',
   microsoft: "Microsoft",
@@ -42,7 +42,9 @@ export const LOGIN = {
       ? "Any address, at any company. Only that exact address gets in, with its own Google account or an email code. Remove them in Members and both stop working."
       : m.google
         ? "Any address, at any company. Only that exact address gets in, with its own Google account. Remove them in Members and it stops working."
-        : "Any address, at any company. Only that exact address gets in, with an email code sent to it. Remove them in Members and it stops working.",
+        : m.email
+          ? "Any address, at any company. Only that exact address gets in, with an email code sent to it. Remove them in Members and it stops working."
+          : "Any address, at any company. Only that exact address gets in, with an enabled sign-in method. Remove them in Members and it stops working.",
   domain: "Anyone at your domain",
   domainLine:
     "Anyone who logs in with Google from your domain joins as a member, with no invite.",

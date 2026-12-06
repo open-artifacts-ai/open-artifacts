@@ -10,17 +10,31 @@ import { z } from "zod";
 import { ApiClientError, api } from "../api/client";
 
 export const CODE_LINK = AUTH.codeLink;
+const CodeLinkProviderSchema = z.enum([
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+]);
+export type CodeLinkProvider = z.infer<typeof CodeLinkProviderSchema>;
+
 const CodeLinkSchema = z.object({
   maskedEmail: z.string().min(1),
   /** Apple "Hide my email" relay: user enters their real invited address (#3087). */
   relay: z.boolean().optional(),
+  /** Which OAuth provider initiated the link, if reported by the server. */
+  provider: CodeLinkProviderSchema.optional(),
 });
 
-export type CodeLinkInfo = { maskedEmail: string; relay: boolean };
+export type CodeLinkInfo = {
+  maskedEmail: string;
+  relay: boolean;
+  provider?: CodeLinkProvider;
+};
 
 /**
- * The masked address the link names: `{ maskedEmail, relay }`, null when there
- * is no link any more (404: start over), undefined while asking.
+ * The masked address the link names: `{ maskedEmail, relay, provider? }`, null
+ * when there is no link any more (404: start over), undefined while asking.
  */
 export function useCodeLink(enabled: boolean) {
   return useQuery({
@@ -30,7 +44,11 @@ export function useCodeLink(enabled: boolean) {
     queryFn: async ({ signal }): Promise<CodeLinkInfo | null> => {
       try {
         const res = await api.get(CODE_LINK, CodeLinkSchema, signal);
-        return { maskedEmail: res.maskedEmail, relay: res.relay === true };
+        return {
+          maskedEmail: res.maskedEmail,
+          relay: res.relay === true,
+          ...(res.provider ? { provider: res.provider } : {}),
+        };
       } catch (e) {
         if (e instanceof ApiClientError && e.status === 404) return null;
         throw e;

@@ -123,6 +123,9 @@ function Shell({
  */
 export const needsCode = (email: string) =>
   `Google couldn't confirm ${email}. We'll email a code to that address. After that, Google works.`;
+/** #3087: provider-neutral needs_code copy when multiple or non-Google providers are enabled. */
+export const NEEDS_CODE_NEUTRAL =
+  "We couldn't confirm your sign-in automatically. Sign in once with an email code to link this account.";
 /**
  * #3087: Apple "Hide my email" private relay needs the user's real invited
  * address so a login code can confirm and link their Apple account.
@@ -137,6 +140,9 @@ export const APPLE_RELAY_NO_CODES =
  */
 export const NEEDS_CODE_NO_CODES =
   "Google couldn't confirm that address. Ask whoever invited you or shared this page to use your Gmail or Google Workspace address.";
+/** #3087: provider-neutral needs_code with codes off when non-Google providers are enabled. */
+export const NEEDS_CODE_NO_CODES_NEUTRAL =
+  "We couldn't confirm that address automatically, and email codes are off. Try signing in with another method or ask your admin.";
 export const WRONG_ACCOUNT =
   "That Google account doesn't have access. Log in with the account for the address this page was shared with, or get a code at that address.";
 /** OA Product: (b) with codes off. */
@@ -454,17 +460,22 @@ function HostedSignIn({
   // link=1): the masked address the server holds, and a code for it when
   // codes are on; with codes off, only what to ask for.
   // #2590 G2 (a) with codes off: no link, no address (OA Product).
-  if (error === "needs_code" && !email)
+  if (error === "needs_code" && !email) {
+    const googleOnly = Boolean(googleHref) && extraOAuth.length === 0;
     return (
       <>
         <h1>Log in to {name}</h1>
         <div className="mt-3">
           <Notice tone="info">
-            {relay ? APPLE_RELAY_NO_CODES : NEEDS_CODE_NO_CODES}
+            {relay
+              ? APPLE_RELAY_NO_CODES
+              : googleOnly
+                ? NEEDS_CODE_NO_CODES
+                : NEEDS_CODE_NO_CODES_NEUTRAL}
           </Notice>
         </div>
-        {/* Design: a quiet way to try again with Google. */}
-        {googleHref && (
+        {/* Design: a quiet way to try again with Google when Google-only; otherwise all enabled providers + back link so never a dead end. */}
+        {googleOnly && googleHref ? (
           <Button
             asChild
             variant="outline"
@@ -473,12 +484,53 @@ function HostedSignIn({
           >
             <a href={googleHref}>Try another account</a>
           </Button>
+        ) : (
+          <>
+            {oauthProviders.length > 0 && (
+              <div className="mt-4 grid gap-3">
+                {oauthProviders.map((p) => (
+                  <Button
+                    key={p.id}
+                    asChild
+                    variant="outline"
+                    className="oa-split-btn"
+                  >
+                    <a href={startHref(p.start, next)}>
+                      <ProviderGlyph
+                        provider={p.id}
+                        className="size-[18px] shrink-0"
+                      />
+                      <span>Continue with {PROVIDER_LABEL[p.id]}</span>
+                    </a>
+                  </Button>
+                ))}
+              </div>
+            )}
+            {accessButton}
+            <p style={{ margin: "16px 0 0", fontSize: 13 }}>
+              <Link to={SIGN_IN_PAGE as string} search={{ next }}>
+                <span aria-hidden="true">‹ </span>Back to sign in
+              </Link>
+            </p>
+          </>
         )}
       </>
     );
+  }
 
   if (linked) {
-    const isRelay = Boolean(linked.data?.relay || relay);
+    const isRelay = linked.data?.relay === true;
+    const linkNotice = linked.data
+      ? isRelay
+        ? appleRelayNotice(linked.data.maskedEmail)
+        : linked.data.provider === "google"
+          ? needsCode(linked.data.maskedEmail)
+          : linked.data.provider
+            ? `${PROVIDER_LABEL[linked.data.provider]} couldn't confirm ${linked.data.maskedEmail}. We'll email a code to that address. After that, ${PROVIDER_LABEL[linked.data.provider]} works.`
+            : google && extraOAuth.length === 0
+              ? needsCode(linked.data.maskedEmail)
+              : NEEDS_CODE_NEUTRAL
+      : null;
     return (
       <>
         <h1>Log in to {name}</h1>
@@ -486,13 +538,9 @@ function HostedSignIn({
           <p aria-busy="true" className="oa-split-sub" />
         ) : linked.data && email ? (
           <>
-            {step === "email" && (
+            {step === "email" && linkNotice && (
               <div className="mt-3 mb-4">
-                <Notice tone="info">
-                  {isRelay
-                    ? appleRelayNotice(linked.data.maskedEmail)
-                    : needsCode(linked.data.maskedEmail)}
-                </Notice>
+                <Notice tone="info">{linkNotice}</Notice>
               </div>
             )}
             <CodeSignIn

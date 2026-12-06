@@ -13,10 +13,20 @@
 // POST R.members also returns { reach: InviteReach }, takes role "guest", and
 //     answers 400 invite_unreachable for an address with no way in.
 
-import { DomainUnprovenDetailsSchema } from "@oa/shared";
+import {
+  DomainUnprovenDetailsSchema,
+  type LoginProviderPut,
+  type LoginSettings,
+  type LoginSettingsPut,
+  LoginSettingsSchema,
+} from "@oa/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { ApiClientError, api } from "./client";
+
+export type { LoginProviderPut, LoginSettings, LoginSettingsPut };
+export { LoginSettingsSchema };
+export type LinkOnlyProvider = LoginProviderPut["provider"];
 
 export const LOGIN_SETTINGS = "/api/v1/settings/login";
 export const MEMBERS_REACH = "/api/v1/members/reach";
@@ -38,53 +48,6 @@ export const InviteReachSchema = z.object({
   removed: z.object({ at: z.string() }).optional(),
 });
 export type InviteReach = z.infer<typeof InviteReachSchema>;
-
-export type LinkOnlyProvider = "microsoft" | "github" | "apple";
-
-const LoginProviderStateSchema = z.object({
-  configured: z.boolean(),
-  enabled: z.boolean(),
-});
-
-export const LoginSettingsSchema = z.object({
-  /** The login domains. */
-  domains: z.array(z.string()),
-  /** Anyone at the domains who logs in with Google joins as a member. */
-  autoJoin: z.boolean(),
-  /** False on self-host: set at setup (--auth-domains). */
-  editable: z.boolean(),
-  /** The owner's provable domain (their token's hd); null for a Gmail owner. */
-  provable: z.string().nullable(),
-  /** Members who joined by the domain (the turn-off dialog). */
-  joined: z.number().int().nonnegative(),
-  /** The owner answered the first-invite step (Skip or Continue). */
-  firstInviteSeen: z.boolean(),
-  /** An accepted change is still being applied (a hosted redeploy, about a minute). */
-  applying: z.boolean().optional(),
-  /** #2580: the most members the join fills; null when none is set yet. */
-  seatLimit: z.number().int().positive().nullable(),
-  /** #2580: members billed now. */
-  members: z.number().int().nonnegative(),
-  /** #3087: per-instance link-only sign-in providers (configured in env and enabled in settings). */
-  providers: z
-    .object({
-      microsoft: LoginProviderStateSchema,
-      github: LoginProviderStateSchema,
-      apple: LoginProviderStateSchema,
-    })
-    .optional(),
-});
-export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
-export type LoginSettingsPut = {
-  autoJoin: boolean;
-  domains: string[];
-  /** #2580: sent when turning the join on. */
-  seatLimit?: number;
-};
-export type LoginProviderPut = {
-  provider: LinkOnlyProvider;
-  enabled: boolean;
-};
 
 export const qkLogin = ["settings-login"] as const;
 
