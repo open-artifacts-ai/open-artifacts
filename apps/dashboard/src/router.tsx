@@ -23,6 +23,7 @@ import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
+import { FolderView } from "./folders/FolderView";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
@@ -170,6 +171,14 @@ function DiffRoute() {
   const ok = (n: number) => Number.isInteger(n) && n >= 1;
   if (!ok(a) || !ok(b)) return <NotFound />;
   return <Diff key={`${id}:${a}:${b}`} id={id} from={a} to={b} />;
+}
+
+/** #1499: folder view, strictly gated behind Quonfig `folders.enabled` (fail closed when off). */
+function FolderRoute() {
+  const on = useFlag("folders.enabled");
+  const { folderId } = useParams({ strict: false }) as { folderId: string };
+  if (!on) return <NotFound />;
+  return <FolderView key={folderId} folderId={folderId} />;
 }
 
 const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
@@ -532,6 +541,7 @@ const routeTree = root.addChildren([
   route("/a/$id/full", FullRoute),
   route("/a/$id/v/$v/presenter", PresenterRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
+  route("/f/$folderId", FolderRoute),
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),

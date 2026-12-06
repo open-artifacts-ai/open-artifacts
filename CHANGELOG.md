@@ -1,5 +1,83 @@
 # Changelog
 
+## [0.353.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.5...v0.353.0) (2026-12-06)
+
+
+### Features
+
+* **ci:** wire optional QUONFIG_SDK_KEY secret into staging, prod deploy, and oa:setup ([#3989](https://github.com/open-artifacts-ai/open-artifacts/issues/3989)) ([8b30e67](https://github.com/open-artifacts-ai/open-artifacts/commit/8b30e675989820e9c7fe4c052011a6e88cafe0c0))
+
+## [0.352.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.4...v0.352.5) (2026-12-06)
+
+
+### Bug Fixes
+
+* **comments:** keep Escape dismissal per @-token and render harness logos consistently on role rows ([#3985](https://github.com/open-artifacts-ai/open-artifacts/issues/3985)) ([612183a](https://github.com/open-artifacts-ai/open-artifacts/commit/612183aca9da1c7c11b6857bdbb8f1da91a6da1a))
+
+## [0.352.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.3...v0.352.4) (2026-12-05)
+
+
+### Bug Fixes
+
+* **server:** cache resolved values instead of Promises across requests ([#3978](https://github.com/open-artifacts-ai/open-artifacts/issues/3978)) ([f7034c8](https://github.com/open-artifacts-ai/open-artifacts/commit/f7034c8ffc7aa7667bf20bfefb4ef0450a83be57))
+
+## [0.352.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.2...v0.352.3) (2026-12-05)
+
+
+### Bug Fixes
+
+* **shared:** allow additive fields on API response schemas for deploy skew ([#3981](https://github.com/open-artifacts-ai/open-artifacts/issues/3981)) ([4c481ba](https://github.com/open-artifacts-ai/open-artifacts/commit/4c481baa7e1899deb56fbf84db04a7d684cbe913))
+
+## [0.352.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.1...v0.352.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** ask card after-weigh-in line and own-answer button match the mock ([#3819](https://github.com/open-artifacts-ai/open-artifacts/issues/3819)) ([bcffba2](https://github.com/open-artifacts-ai/open-artifacts/commit/bcffba26981fb6d06d0b95b3086006ad9282dda0))
+* **skill:** tighten terse chat, Open Artifacts page-for-detail, and 140-char background rules ([#3972](https://github.com/open-artifacts-ai/open-artifacts/issues/3972)) ([c004cd7](https://github.com/open-artifacts-ai/open-artifacts/commit/c004cd705a62b288d729183902167e135d72fa13))
+
+## [0.352.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.0...v0.352.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** preserve caret and single trailing space after @-mention insertion (Closes [#3974](https://github.com/open-artifacts-ai/open-artifacts/issues/3974)) ([#3976](https://github.com/open-artifacts-ai/open-artifacts/issues/3976)) ([a1fce19](https://github.com/open-artifacts-ai/open-artifacts/commit/a1fce197355a192f5d24f2686145d8b8210e4e37))
+
+## [0.352.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.1...v0.352.0) (2026-12-05)
+
+
+### Features
+
+* **dashboard:** folders slice 1 UI behind folders.enabled ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499) PR 5) ([#3965](https://github.com/open-artifacts-ai/open-artifacts/issues/3965)) ([522dbd8](https://github.com/open-artifacts-ai/open-artifacts/commit/522dbd8de785f7d7d4cde2d3b273bd79138e0bd2))
+
+## [0.351.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.0...v0.351.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** sign-off card matches the mock, one row per person ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3820](https://github.com/open-artifacts-ai/open-artifacts/issues/3820)) ([c4712eb](https://github.com/open-artifacts-ai/open-artifacts/commit/c4712eb794f0c80406a7ae06c216dde93ada81be))
+
+## [0.351.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.2...v0.351.0) (2026-12-05)
+
+
+### Features
+
+* **server:** add bindings manifest, minimal-env test, validateHostedEnv, and makeTestIdentity ([#3968](https://github.com/open-artifacts-ai/open-artifacts/issues/3968)) ([dcb8c8f](https://github.com/open-artifacts-ai/open-artifacts/commit/dcb8c8fc0daf17a80d77afa3e50b9de4c68a7fc1))
+
+## [0.350.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.1...v0.350.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** a decided ask stays a card, as the mock ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3839](https://github.com/open-artifacts-ai/open-artifacts/issues/3839)) ([a8d4282](https://github.com/open-artifacts-ai/open-artifacts/commit/a8d4282eb182c8e9f5f407b230627c5245120d5b))
+
+## [0.350.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.0...v0.350.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bundle:** unify string-aware stripJsonc and reuse in check-staging-secrets ([#3962](https://github.com/open-artifacts-ai/open-artifacts/issues/3962)) ([f488d04](https://github.com/open-artifacts-ai/open-artifacts/commit/f488d0483792c9a3ed22cff0a3bd14ff2c2ca445))
+
 ## [0.350.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.2...v0.350.0) (2026-12-05)
 
 

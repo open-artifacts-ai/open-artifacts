@@ -87,20 +87,24 @@ for (const w of [1280, 720, 390]) {
         };
         await snap(state);
         if (state === "decided") {
-          const show = card.first().locator('button:has-text("Show ▾")');
-          if (await show.count()) {
-            await show.first().click();
-            if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
-              // #3801: the who-asked-whom line stays on a decided card.
-              await expect(
-                card.first().locator("[data-ask-chosen]"),
-              ).toContainText(/asked.*to decide/);
-              await expect(
-                card.first().getByRole("button", { name: "I'll decide this" }),
-              ).toHaveCount(0);
-            }
-            await snap("decided-expanded");
+          const fold = card.first().locator("[data-ask-decided]");
+          if (viewer === "signedout-chosen") {
+            await expect(fold).toBeVisible();
+            await fold.click();
+            await expect(card.first().locator("[data-ask]")).toBeVisible();
+          } else {
+            await expect(fold).toHaveCount(0);
           }
+          if (/^(asker|decider|weigher|reader)-chosen$/.test(viewer)) {
+            // #3801: the who-asked-whom line stays on a decided card.
+            await expect(
+              card.first().locator("[data-ask-chosen]"),
+            ).toContainText(/asked.*to decide/);
+            await expect(
+              card.first().getByRole("button", { name: "I'll decide this" }),
+            ).toHaveCount(0);
+          }
+          await snap("decided-expanded");
         }
       }
     });

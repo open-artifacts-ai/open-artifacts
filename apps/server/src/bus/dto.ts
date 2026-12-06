@@ -91,7 +91,11 @@ export const agentDto = (a: AgentWithMachine, connected: boolean): BusAgent => {
 
 /** The DTOs that parse with BusAgentSchema; the rest are skipped (one log line, no contents). */
 export function validAgents(dtos: BusAgent[]): BusAgent[] {
-  const ok = dtos.filter((d) => BusAgentSchema.safeParse(d).success);
+  const ok: BusAgent[] = [];
+  for (const d of dtos) {
+    const r = BusAgentSchema.safeParse(d);
+    if (r.success) ok.push(r.data);
+  }
   if (ok.length < dtos.length)
     logWarn("bus_invalid_agent_rows", undefined, {
       count: dtos.length - ok.length,

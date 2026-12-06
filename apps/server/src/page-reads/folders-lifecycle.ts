@@ -6,7 +6,19 @@ import {
   type PublishResult,
   planOf,
   stripNameControls,
+  type TrashFolder,
 } from "@oa/shared";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import {
   type Caller,
   callerOf,
@@ -14,6 +26,7 @@ import {
   checkListSpace,
   RANK_ROLE,
   roleRankQuery,
+  roleRankSql,
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
@@ -24,13 +37,20 @@ import {
   sealedKindRaw,
 } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
+import { folders, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
-import { enqueueIndex, publish } from "../services/artifacts.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  enqueueIndex,
+  publish,
+} from "../services/artifacts.js";
 import { invalidateAskSlotsCacheAll } from "../services/ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "../services/audit.js";
+import { pageDb } from "./db.js";
 import { type FolderAccess, folderLevel } from "./folders.js";
 import { holdsLiveGrantRaw } from "./grants.js";
 
@@ -1099,4 +1119,130 @@ export async function createSealedPage(
     "create",
     { noCreator: true, sealedFolderId: folderId },
   );
+}
+
+/**
+ * #1499: directly trashed folders the caller may restore (`POST /folders/:id/restore`),
+ * newest `deletedAt` first, cursor-paginated. Personal owner (including under a plan cap,
+ * matching `authorizeFolder`) or shared-space Manager (uncapped). Excludes sealed folders,
+ * subfolders taken with a trashed parent (`deleted_via = id`), and any folder that has a
+ * trashed ancestor (since `restoreFolder` refuses restoring while an ancestor is trashed).
+ */
+export async function listTrashedFolders(
+  env: Env,
+  c: Caller,
+  opts: { spaceId?: string; cursor?: string; limit?: number } = {},
+): Promise<{ folders: TrashFolder[]; nextCursor: string | null }> {
+  if (c.kind !== "user") return { folders: [], nextCursor: null };
+  const { user } = c;
+  const cap = capOfCaller(c);
+  const on = spacesOn(env);
+  const personalAllowed = cap === null || cap === "plan";
+  const sharedAllowed = on && cap === null;
+
+  let personal = personalAllowed;
+  let sharedId: string | null = null;
+  let allManaged = sharedAllowed;
+
+  if (opts.spaceId !== undefined) {
+    if (opts.spaceId === user.id) {
+      allManaged = false;
+    } else {
+      personal = false;
+      allManaged = false;
+      if (!sharedAllowed) return { folders: [], nextCursor: null };
+      sharedId = opts.spaceId;
+    }
+  }
+
+  const branches: SQL[] = [];
+  if (personal) {
+    branches.push(
+      and(eq(folders.spaceId, user.id), eq(spaces.kind, "personal")) as SQL,
+    );
+  }
+  if (sharedId !== null) {
+    branches.push(
+      and(
+        eq(folders.spaceId, sharedId),
+        eq(spaces.kind, "shared"),
+        sql`${roleRankSql(c, sql`${spaces.id}`)} = 3`,
+      ) as SQL,
+    );
+  } else if (allManaged) {
+    branches.push(
+      and(
+        eq(spaces.kind, "shared"),
+        sql`${roleRankSql(c, sql`${spaces.id}`)} = 3`,
+      ) as SQL,
+    );
+  }
+  if (branches.length === 0) return { folders: [], nextCursor: null };
+
+  const limit = Math.max(1, Math.min(100, opts.limit ?? 25));
+  const trashMs = LIMITS.softDeleteDays * DAY;
+  const cutoff = Date.now() - trashMs;
+  const conds: (SQL | undefined)[] = [
+    isNotNull(folders.deletedAt),
+    eq(folders.deletedVia, folders.id),
+    eq(folders.kind, "normal"),
+    gte(folders.deletedAt, cutoff),
+    // Exclude folders with any trashed ancestor (e.g. child trashed first, then parent trashed):
+    // `restoreFolder` refuses restoring a folder while an ancestor is still in Trash.
+    sql`not exists (select 1 from folder_paths fp join folders anc on anc.id = fp.ancestor_id where fp.folder_id = ${folders.id} and fp.distance > 0 and anc.deleted_at is not null)`,
+    or(...branches),
+  ];
+  if (opts.cursor !== undefined) {
+    const k = decodeCursor(opts.cursor);
+    conds.push(
+      sql`(${folders.deletedAt} < ${k.u} or (${folders.deletedAt} = ${k.u} and ${folders.id} < ${k.i}))`,
+    );
+  }
+  // page-read-ok: system trashed folders the caller may restore (personal owner or shared-space Manager); names no page
+  const rows = await pageDb(env)
+    .select({
+      id: folders.id,
+      name: folders.name,
+      spaceId: folders.spaceId,
+      parentId: folders.parentId,
+      deletedAt: folders.deletedAt,
+      spaceKind: spaces.kind,
+      spaceName: spaces.name,
+    })
+    .from(folders)
+    .innerJoin(
+      spaces,
+      and(eq(spaces.id, folders.spaceId), isNull(spaces.deletedAt)),
+    )
+    .where(and(...conds))
+    .orderBy(desc(folders.deletedAt), desc(folders.id))
+    .limit(limit + 1);
+
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const nextCursor =
+    rows.length > limit && last
+      ? encodeCursor({ u: last.deletedAt as number, i: last.id })
+      : null;
+
+  return {
+    folders: page.map((r): TrashFolder => {
+      const own = r.spaceKind !== "shared";
+      const deletedAt = r.deletedAt as number;
+      return {
+        id: r.id,
+        name: r.name,
+        spaceId: r.spaceId,
+        parentId: r.parentId,
+        deletedAt: new Date(deletedAt).toISOString(),
+        purgeAt: new Date(deletedAt + trashMs).toISOString(),
+        space: {
+          id: r.spaceId,
+          name: own ? "Personal" : r.spaceName,
+          personal: own,
+        },
+      };
+    }),
+    nextCursor,
+  };
 }

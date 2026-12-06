@@ -131,6 +131,7 @@ import {
   fixtures,
   welcomeFixture,
 } from "./fixtures.js";
+import { createFolderMock } from "./folders.js";
 import { createForYouMock, type ForYouVariant } from "./for-you.js";
 import { createGithubMock, type GithubMockOptions } from "./github.js";
 import { createHostedMock, type HostedMockOptions } from "./hosted.js";
@@ -156,8 +157,12 @@ export type MockOptions = {
   picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentMatrix?: boolean;
   /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
   commentBarsAs?: string;
+  /** #3798: with `commentDeciders`, also seed the "everyone signs off: waiting" card. */
+  commentSignoffWaiting?: boolean;
+  commentSignoffViewers?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
@@ -242,6 +247,8 @@ export type MockOptions = {
   github?: GithubMockOptions;
   /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
   flags?: Partial<RuntimeFlags>;
+  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is true). */
+  seedFolders?: boolean;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -1071,11 +1078,33 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         isAnon,
       })
     : null;
+  const folders =
+    h?.folders ??
+    createFolderMock({
+      meId: () => me.user.id,
+      err,
+      body,
+      isAnon,
+      cap: () => me.auth?.cap ?? null,
+      spacesOn: false,
+      space: (id) =>
+        id === me.user.id
+          ? { id: me.user.id, kind: "personal", name: "Personal" }
+          : undefined,
+      roleIn: () => null,
+      artifacts,
+      hidden: () => false,
+    });
   // #1499: a folder's pages are filtered and decorated as the flat list's items.
-  h?.folders.bind({
+  folders.bind({
     decorate: withShareCount,
     filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
   });
+  if (opts.seedFolders ?? Boolean(opts.flags?.["folders.enabled"])) {
+    folders.seedDemo(
+      (me.spaces ?? []).filter((s) => s.kind === "shared").map((s) => s.id),
+    );
+  }
 
   const pre: HttpHandler[] = [
     http.all("*/api/v1/*", async ({ request }) => {
@@ -1137,7 +1166,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedPicturedAsks: opts.picturedAsks,
     seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedMatrix: opts.commentMatrix,
     seedBarsAs: opts.commentBarsAs,
+    seedSignoffWaiting: opts.commentSignoffWaiting,
+    seedSignoffViewers: opts.commentSignoffViewers,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
     passkeyMode: opts.commentPasskey,
@@ -1176,7 +1208,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ...pre,
     ...forYouMock.handlers,
     ...(agentAsksMock?.handlers ?? []),
-    ...(h?.handlers ?? []),
+    ...(h?.handlers ?? folders.handlers),
     ...passkeyMock.handlers,
     ...githubMock.handlers,
     ...commentMock.handlers,
@@ -1515,8 +1547,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
       // #1499: one folder's direct children, folders then pages.
-      if (h && p.data.folderId !== undefined)
-        return h.folders.list(
+      if (p.data.folderId !== undefined)
+        return folders.list(
           p.data.folderId,
           request,
           q.get("spaceId") ?? undefined,
@@ -1614,7 +1646,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
-      if (h && placed?.folderId) h.folders.file(a.id, placed.folderId);
+      if (placed?.folderId) folders.file(a.id, placed.folderId);
+      else if (!h && r.data.folderId) folders.file(a.id, r.data.folderId);
       versions[a.id] = [];
       return publishTo(a, r.data, true);
     }),
@@ -1937,7 +1970,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }, "owner"),
     ),
     // R.trash: what the caller may restore, newest deletedAt first.
-    http.get("*/api/v1/trash", ({ request }) => {
+    http.get("*/api/v1/trash", async ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
@@ -1984,7 +2017,40 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      return paginate(items, q);
+      const foldersOn = Boolean(opts.flags?.["folders.enabled"]);
+      const trashedFolders = foldersOn
+        ? folders.trashedFolders(spaceId)
+        : undefined;
+      const folderCursor = q.get("folderCursor");
+      const artifactCursor = q.get("cursor");
+      const pageJson =
+        foldersOn && folderCursor && !artifactCursor
+          ? { items: [] as TrashItem[], nextCursor: null as string | null }
+          : ((await paginate(items, q).json()) as {
+              items: TrashItem[];
+              nextCursor: string | null;
+            });
+      if (!foldersOn) return HttpResponse.json(pageJson);
+      const limit = p.data.limit;
+      const allFolders = trashedFolders ?? [];
+      if (artifactCursor && !folderCursor) {
+        return HttpResponse.json({
+          ...pageJson,
+          folders: [],
+          nextFolderCursor: null,
+        });
+      }
+      const startIdx = folderCursor
+        ? Math.max(0, Number.parseInt(folderCursor, 10) || 0)
+        : 0;
+      const folderPage = allFolders.slice(startIdx, startIdx + limit);
+      const nextFolderCursor =
+        startIdx + limit < allFolders.length ? String(startIdx + limit) : null;
+      return HttpResponse.json({
+        ...pageJson,
+        folders: folderPage,
+        nextFolderCursor,
+      });
     }),
     http.post(`${A}/undelete`, ({ params }) => {
       const a = artifacts.find((x) => x.id === params.id);
@@ -1995,8 +2061,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const sharedSpace = a.space !== undefined && a.space.kind === "shared";
       if (h && sharedSpace ? !managed : !full(a)) return notFound();
       // #1499: a page in a trashed folder comes back with the folder, never alone.
-      if (h && a.deletedAt !== null) {
-        const refused = h.folders.undeleteRefusal(a.id);
+      if (a.deletedAt !== null) {
+        const refused = folders.undeleteRefusal(a.id);
         if (refused) return refused;
       }
       a.deletedAt = null;
@@ -2221,8 +2287,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ),
     http.get(
       `${A}/shares`,
-      withArt((a) =>
-        HttpResponse.json(
+      withArt((a, { request }) => {
+        if (new URL(request.url).searchParams.get("inherited") === "1")
+          return folders.artifactInheritedShares(a.id, request);
+        return HttpResponse.json(
           (shares[a.id] ?? []).map((s) =>
             h
               ? {
@@ -2232,8 +2300,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
                 }
               : s,
           ),
-        ),
-      ),
+        );
+      }),
     ),
     http.put(
       `${A}/shares`,
@@ -2344,8 +2412,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       // open, 400 for another space). The folder fixes the space and the
       // scope is all, as on the server: no space or scope filter then.
       const inFolder =
-        h && filters.folderId !== undefined
-          ? h.folders.subtreePages(filters.folderId, filters.spaceId)
+        filters.folderId !== undefined
+          ? folders.subtreePages(filters.folderId, filters.spaceId)
           : null;
       if (inFolder instanceof Response) return inFolder;
       const inSpace =

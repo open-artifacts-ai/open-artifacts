@@ -1,6 +1,6 @@
 // agy S6: the dashboard's agent list names each agent's app, by its hub kind.
 import { AGENT_KINDS } from "@oa/bus-protocol";
-import { BusAgentSchema } from "@oa/shared";
+import { type BusAgent, BusAgentSchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { agentDto, validAgents } from "../../src/bus/dto.js";
 
@@ -93,5 +93,13 @@ describe("agent list app (agy S6)", () => {
     const noRole = agentDto({ ...row("codex"), roleAutoName: 1 }, true);
     expect(noRole).not.toHaveProperty("roleAutoName");
     expect(BusAgentSchema.parse(noRole)).toEqual(noRole);
+  });
+
+  it("strips unexpected fields from agent DTOs in validAgents", () => {
+    const d = agentDto(row("claude-code"), true);
+    const withExtra = { ...d, unexpectedField: "should-not-leak" } as BusAgent;
+    const out = validAgents([withExtra]);
+    expect(out).toEqual([d]);
+    expect("unexpectedField" in (out[0] ?? {})).toBe(false);
   });
 });

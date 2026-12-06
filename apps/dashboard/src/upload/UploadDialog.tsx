@@ -7,6 +7,7 @@ import {
 import { Button, Input, Textarea } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { Folder as FolderIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
@@ -37,15 +38,30 @@ export function UploadDialog({
   files,
   onClose,
   spaceId: initialSpace,
+  folderId,
+  folderName,
 }: {
   files: File[];
   onClose: () => void;
   /** Hosted: the space to preselect (the open one, if you can publish there). */
   spaceId?: string;
+  /** #1499: file the uploaded artifact into this folder. */
+  folderId?: string;
+  /** #1499: display name of the folder when uploading directly into one. */
+  folderName?: string;
 }) {
   const { features, personalSpaceId } = useHosted();
   const spaces = features.includes("spaces");
-  const [space, setSpace] = useState<string | undefined>(initialSpace);
+  const [space, setSpace] = useState<string | undefined>(
+    initialSpace ?? (folderId ? (personalSpaceId ?? undefined) : undefined),
+  );
+  const [targetFolderId, setTargetFolderId] = useState<string | undefined>(
+    folderId,
+  );
+  const onSpaceChange = (next: string) => {
+    setSpace(next);
+    if (next !== initialSpace) setTargetFolderId(undefined);
+  };
   // NFC, as the server and the pipeline see them.
   const paths = relativePaths(files).map((p) => {
     const r = normalizePath(p);
@@ -95,6 +111,7 @@ export function UploadDialog({
   const finish = async (r: { id: string; version: number }) => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["artifacts"] }),
+      qc.invalidateQueries({ queryKey: ["folders"] }),
       qc.invalidateQueries({ queryKey: ["search"] }),
       qc.invalidateQueries({ queryKey: qk.artifact(r.id) }),
     ]);
@@ -140,6 +157,7 @@ export function UploadDialog({
       ...(spaces && space && space !== personalSpaceId
         ? { spaceId: space }
         : {}),
+      ...(targetFolderId ? { folderId: targetFolderId } : {}),
     };
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -260,7 +278,34 @@ export function UploadDialog({
           if (!busy && !invalid) void submit();
         }}
       >
-        {spaces && <SpacePicker value={space} onChange={setSpace} />}
+        {targetFolderId && (
+          <div
+            data-upload-folder-badge=""
+            className="flex items-center gap-1.5 rounded-md border border-border bg-[var(--oa-surface-2)] px-2.5 py-1.5 text-[length:var(--oa-text-sm)] text-foreground"
+          >
+            <FolderIcon
+              className="size-4 flex-none text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              Uploading to <strong>{folderName ?? "this folder"}</strong>
+            </span>
+          </div>
+        )}
+        {spaces && (
+          <SpacePicker
+            value={space}
+            onChange={onSpaceChange}
+            disabled={busy || Boolean(targetFolderId)}
+            help={
+              targetFolderId
+                ? folderName
+                  ? `Inherits access from ${folderName}.`
+                  : "Inherits access from this folder."
+                : undefined
+            }
+          />
+        )}
         <div>
           <label htmlFor="up-title">Title</label>
           <Input
