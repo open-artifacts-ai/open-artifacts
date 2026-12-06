@@ -915,7 +915,7 @@ export type MergeFolderResult = z.infer<typeof MergeFolderResultSchema>;
 
 /** POST R.undoMergeFolder: undo a recent folder merge (#1499 Slice 2A). */
 export const UndoMergeFolderInputSchema = z.strictObject({
-  undoToken: z.string().min(1),
+  undoToken: z.string().min(1).max(16_384),
 });
 export type UndoMergeFolderInput = z.infer<typeof UndoMergeFolderInputSchema>;
 

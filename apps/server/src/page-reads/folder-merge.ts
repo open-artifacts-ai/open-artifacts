@@ -25,7 +25,7 @@ import {
 import {
   type ConfirmOp,
   countSubtreeSize,
-  folderMoveEffectSql,
+  folderMergeEffectSql,
   folderTooLarge,
   isFolderTooLargeError,
   isPreviewStaleError,
@@ -38,6 +38,7 @@ import {
 import { type FolderAccess, type FolderRow, folderLevel } from "./folders.js";
 import {
   type FolderLifecycleRow,
+  guestLapseStmts,
   MAX_FOLDER_DEPTH,
 } from "./folders-lifecycle.js";
 
@@ -316,11 +317,20 @@ export async function mergeFolder(
     .first();
   if (cyc) throw folderCycle();
 
-  // Check depth for any subfolders of source moving under target.
+  // Check depth for any live subfolders of source moving under target.
   const heightRow = await env.DB.prepare(
-    "select coalesce(max(distance), 0) as h from folder_paths where ancestor_id = ?",
+    `select coalesce(max(fp.distance), 0) as h
+     from folder_paths fp
+     where fp.ancestor_id = ? and fp.distance > 0
+       and fp.folder_id in (
+         select fp2.folder_id from folder_paths fp2
+         where fp2.ancestor_id in (
+           select sf.id from folders sf
+           where sf.space_id = ? and sf.parent_id = ? and sf.deleted_at is null and sf.kind = 'normal'
+         )
+       )`,
   )
-    .bind(source.id)
+    .bind(source.id, source.spaceId, source.id)
     .first<{ h: number }>();
   const maxHeight = heightRow?.h ?? 0;
   if (maxHeight > 0 && target.depth + maxHeight > MAX_FOLDER_DEPTH) {
@@ -353,12 +363,11 @@ export async function mergeFolder(
     sourceId: source.parentId ?? "",
     destinationId: target.id,
   };
-  const effectFrag = folderMoveEffectSql({
+  const effectFrag = folderMergeEffectSql({
     env,
-    folderId: source.id,
+    sourceId: source.id,
+    targetId: target.id,
     spaceId: source.spaceId,
-    oldParentId: source.parentId,
-    newParentId: target.id,
     now,
     plan: planOfMember(user) ?? scopedPlan(),
   });
@@ -396,12 +405,47 @@ export async function mergeFolder(
     .bind(source.spaceId, source.id, MERGE_UNDO_MAX_ITEMS + 1)
     .all<{ id: string }>();
 
+  const withinUndoCap =
+    directArtifacts.length <= MERGE_UNDO_MAX_ITEMS &&
+    directSubfolders.length <= MERGE_UNDO_MAX_ITEMS &&
+    directArtifacts.length + directSubfolders.length <= MERGE_UNDO_MAX_ITEMS;
+  const artifactJson = JSON.stringify(directArtifacts.map((r) => r.id));
+  const subfolderJson = JSON.stringify(directSubfolders.map((r) => r.id));
+
   const right = mergeRightFrag(env, who, user.id, source.spaceId);
+  const depthGuard = q`and (select t.depth from folders t where t.id = ${target.id})
+    + coalesce((select max(fp.distance) from folder_paths fp
+        where fp.ancestor_id = ${source.id} and fp.distance > 0
+          and fp.folder_id in (
+            select fp2.folder_id from folder_paths fp2
+            where fp2.ancestor_id in (
+              select sf.id from folders sf
+              where sf.space_id = ${source.spaceId} and sf.parent_id = ${source.id}
+                and sf.deleted_at is null and sf.kind = 'normal'
+            )
+          )), 0) <= ${MAX_FOLDER_DEPTH}`;
+  const captureGuard = withinUndoCap
+    ? q`and not exists (select 1 from artifacts a where a.space_id = ${source.spaceId} and a.folder_id = ${source.id} and a.deleted_at is null and a.id not in (select value from json_each(${artifactJson})))
+      and not exists (select 1 from folders sf where sf.space_id = ${source.spaceId} and sf.parent_id = ${source.id} and sf.deleted_at is null and sf.kind = 'normal' and sf.id not in (select value from json_each(${subfolderJson})))`
+    : rawFrag("");
   const casCond = q`id = ${source.id} and space_id = ${source.spaceId}
     and updated_at = ${source.updatedAt}
     and deleted_at is null and kind = 'normal' and ${right}
     and exists (select 1 from folders t where t.id = ${target.id} and t.space_id = ${source.spaceId} and t.deleted_at is null and t.kind = 'normal')
-    and not exists (select 1 from folder_paths cyc where cyc.folder_id = ${target.id} and cyc.ancestor_id = ${source.id})`;
+    and not exists (select 1 from folder_paths cyc where cyc.folder_id = ${target.id} and cyc.ancestor_id = ${source.id})
+    ${depthGuard}
+    ${captureGuard}`;
+
+  // Moved live subfolders (just re-parented under target) and all of their
+  // descendants; already-trashed subfolders under source keep parent_id = source.id
+  // and are never detached or re-linked under target.
+  const movedDesc = q`select fp.folder_id from folder_paths fp
+    where fp.ancestor_id in (
+      select f.id from folders f
+      join folder_paths fp1 on fp1.folder_id = f.id
+        and fp1.ancestor_id = ${source.id} and fp1.distance = 1
+      where f.parent_id = ${target.id} and f.deleted_at is null and f.kind = 'normal'
+    )`;
 
   const verify = verifyEffectStmts(
     env,
@@ -444,27 +488,38 @@ export async function mergeFolder(
             select ${tokenId}, '__merge_cas', '__STALE__', '__merge_cas', '', '', ${now}
             where changes() = 0`,
         ),
-        // Move direct live artifacts into target folder.
+        // Move direct live artifacts into target folder (exact captured set when within undo cap).
         prepFrag(
           env,
-          q`update artifacts
-            set folder_id = ${target.id}, deleted_via = null
-            where space_id = ${source.spaceId} and folder_id = ${source.id} and deleted_at is null`,
+          withinUndoCap
+            ? q`update artifacts
+                set folder_id = ${target.id}, deleted_via = null
+                where space_id = ${source.spaceId} and folder_id = ${source.id} and deleted_at is null
+                  and id in (select value from json_each(${artifactJson}))`
+            : q`update artifacts
+                set folder_id = ${target.id}, deleted_via = null
+                where space_id = ${source.spaceId} and folder_id = ${source.id} and deleted_at is null`,
         ),
-        // Move direct live subfolders into target folder.
+        // Move direct live subfolders into target folder (exact captured set when within undo cap).
         prepFrag(
           env,
-          q`update folders
-            set parent_id = ${target.id}, updated_at = ${now}
-            where space_id = ${source.spaceId} and parent_id = ${source.id}
-              and deleted_at is null and kind = 'normal'`,
+          withinUndoCap
+            ? q`update folders
+                set parent_id = ${target.id}, updated_at = ${now}
+                where space_id = ${source.spaceId} and parent_id = ${source.id}
+                  and deleted_at is null and kind = 'normal'
+                  and id in (select value from json_each(${subfolderJson}))`
+            : q`update folders
+                set parent_id = ${target.id}, updated_at = ${now}
+                where space_id = ${source.spaceId} and parent_id = ${source.id}
+                  and deleted_at is null and kind = 'normal'`,
         ),
-        // Rewrite folder_paths for all descendants of source (now under target):
+        // Rewrite folder_paths STRICTLY for moved live subfolders and their descendants:
         // 1) remove paths to strict ancestors of source
         prepFrag(
           env,
           q`delete from folder_paths
-            where folder_id in (select folder_id from folder_paths where ancestor_id = ${source.id} and distance > 0)
+            where folder_id in (${movedDesc})
               and ancestor_id in (select ancestor_id from folder_paths where folder_id = ${source.id} and distance > 0)`,
         ),
         // 2) add paths to target and target's ancestors
@@ -475,13 +530,15 @@ export async function mergeFolder(
             from folder_paths sub
             cross join folder_paths anc
             where sub.ancestor_id = ${source.id} and sub.distance > 0
+              and sub.folder_id in (${movedDesc})
               and anc.folder_id = ${target.id}`,
         ),
-        // 3) remove paths to source itself for moved descendants
+        // 3) remove paths to source itself for moved descendants only
         prepFrag(
           env,
           q`delete from folder_paths
-            where ancestor_id = ${source.id} and distance > 0`,
+            where ancestor_id = ${source.id} and distance > 0
+              and folder_id in (${movedDesc})`,
         ),
         // 4) recompute depth for target's subtree
         prepFrag(
@@ -500,6 +557,8 @@ export async function mergeFolder(
             detail: { targetFolderId: target.id },
           },
         ),
+        // Lapse any guest whose last live grant was on the now-trashed source folder.
+        ...guestLapseStmts(env, source.id, now, user.id),
       ]),
     );
   } catch (e) {
@@ -515,11 +574,7 @@ export async function mergeFolder(
 
   let undoToken: string | null = null;
   let undoExpiresAt: string | null = null;
-  if (
-    directArtifacts.length <= MERGE_UNDO_MAX_ITEMS &&
-    directSubfolders.length <= MERGE_UNDO_MAX_ITEMS &&
-    directArtifacts.length + directSubfolders.length <= MERGE_UNDO_MAX_ITEMS
-  ) {
+  if (withinUndoCap) {
     const exp = now + MERGE_UNDO_TTL_MS;
     undoToken = await signUndoToken(env, {
       v: 1,
@@ -567,8 +622,11 @@ export async function undoMergeFolder(
   env: Env,
   user: Member,
   undoToken: string,
+  opts: { interactive: boolean },
   ctx?: Ctx,
 ): Promise<UndoMergeServiceResult> {
+  // Interactive browser session only (matching merge/move commits).
+  requireInteractiveCommit(opts);
   const payload = await verifyUndoToken(env, undoToken);
   const now = Date.now();
   if (now > payload.exp) {
@@ -649,15 +707,121 @@ export async function undoMergeFolder(
   const artifactJson = JSON.stringify(payload.artifactIds);
   const subfolderJson = JSON.stringify(payload.subfolderIds);
 
+  // Check MAX_FOLDER_DEPTH for any captured subfolders returning under source.
+  if (payload.subfolderIds.length > 0) {
+    const maxSubHeightRow = await env.DB.prepare(
+      `select max(fp.distance) as h
+       from folder_paths fp
+       where fp.ancestor_id in (
+         select sf.id from folders sf
+         where sf.space_id = ? and sf.parent_id = ?
+           and sf.deleted_at is null and sf.kind = 'normal'
+           and sf.id in (select value from json_each(?))
+       )`,
+    )
+      .bind(source.spaceId, target.id, subfolderJson)
+      .first<{ h: number | null }>();
+    if (
+      maxSubHeightRow?.h !== null &&
+      maxSubHeightRow?.h !== undefined &&
+      source.depth + 1 + maxSubHeightRow.h > MAX_FOLDER_DEPTH
+    ) {
+      throw tooDeep();
+    }
+  }
+
+  // Refuse undo if restoring source or moving items back under source's
+  // ancestors would silently widen access to any grantee relative to target.
+  const roleRankSql = (col: string) =>
+    `case ${col} when 'editor' then 3 when 'commenter' then 2 when 'viewer' then 1 else 0 end`;
+  const noWideningOnUndo = q`not exists (
+    select 1
+    from folder_paths fps
+    join folders afs on afs.id = fps.ancestor_id
+      and afs.space_id = ${source.spaceId}
+      and (afs.deleted_at is null or afs.id = ${source.id})
+    join share_rows srs on srs.resource_kind = 'folder'
+      and srs.resource_id = afs.id and srs.grantee_kind = 'email'
+    where fps.folder_id = ${source.id}
+      and (
+        ${rawFrag(roleRankSql("srs.role"))} > coalesce((
+          select max(${rawFrag(roleRankSql("srt.role"))})
+          from folder_paths fpt
+          join folders aft on aft.id = fpt.ancestor_id
+            and aft.space_id = ${source.spaceId} and aft.deleted_at is null
+          join share_rows srt on srt.resource_kind = 'folder'
+            and srt.resource_id = aft.id and srt.grantee_kind = 'email'
+            and srt.grantee_id = srs.grantee_id
+          where fpt.folder_id = ${target.id}
+        ), 0)
+        or (
+          srs.role = 'commenter'
+          and not exists (
+            select 1
+            from folder_paths fpt
+            join folders aft on aft.id = fpt.ancestor_id
+              and aft.space_id = ${source.spaceId} and aft.deleted_at is null
+            join share_rows srt on srt.resource_kind = 'folder'
+              and srt.resource_id = aft.id and srt.grantee_kind = 'email'
+              and srt.grantee_id = srs.grantee_id and srt.role = 'commenter'
+            where fpt.folder_id = ${target.id}
+          )
+        )
+      )
+  )`;
+
+  const wideningRow = await prepFrag(
+    env,
+    q`select 1 as x where not (${noWideningOnUndo})`,
+  ).first();
+  if (wideningRow) {
+    throw conflict(
+      "Undoing this merge would widen access. Restore the folder manually instead.",
+    );
+  }
+
+  const parentLiveGuard =
+    source.parentId !== null
+      ? q`and exists (select 1 from folders pf where pf.id = ${source.parentId} and pf.space_id = ${source.spaceId} and pf.deleted_at is null and pf.kind = 'normal')`
+      : rawFrag("");
+  const undoDepthGuard =
+    payload.subfolderIds.length > 0
+      ? q`and (not exists (select 1 from folders sf where sf.space_id = ${source.spaceId} and sf.parent_id = ${target.id} and sf.deleted_at is null and sf.kind = 'normal' and sf.id in (select value from json_each(${subfolderJson})))
+          or (select count(*) from folder_paths fp_s where fp_s.folder_id = ${source.id})
+            + 1
+            + coalesce((select max(fp_d.distance) from folder_paths fp_d where fp_d.ancestor_id in (select sf.id from folders sf where sf.space_id = ${source.spaceId} and sf.parent_id = ${target.id} and sf.deleted_at is null and sf.kind = 'normal' and sf.id in (select value from json_each(${subfolderJson})))), 0)
+            <= ${MAX_FOLDER_DEPTH})`
+      : rawFrag("");
+  const undoCasCond = q`id = ${source.id} and space_id = ${source.spaceId}
+    and parent_id is ${source.parentId}
+    and deleted_at = ${payload.mergedAt} and deleted_via = ${source.id}
+    and kind = 'normal' and ${right}
+    and exists (select 1 from folders tf where tf.id = ${target.id} and tf.space_id = ${source.spaceId} and tf.deleted_at is null and tf.kind = 'normal')
+    ${parentLiveGuard}
+    ${undoDepthGuard}
+    and ${noWideningOnUndo}`;
+
   const stmts: D1PreparedStatement[] = [
-    // 1. Restore source folder (guarded by exact mergedAt timestamp so undo is single-use).
+    // 0. Capture target's and target's ancestors' email grantees losing access to moved-back items.
+    prepFrag(
+      env,
+      q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+        select lower(hex(randomblob(16))), 'user', g.id, 'folder merge undone', ${now} from (
+          select distinct u.id as id
+          from folder_paths fp
+          join share_rows sr on sr.resource_kind = 'folder'
+            and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
+          join users u on u.email = sr.grantee_id
+          where fp.folder_id = ${target.id}
+            and exists (select 1 from folders where ${undoCasCond})
+        ) g`,
+    ),
+    // 1. Restore source folder (guarded by exact mergedAt, live parent, depth, and no widening).
     prepFrag(
       env,
       q`update folders
         set deleted_at = null, deleted_via = null, updated_at = ${now}
-        where id = ${source.id} and space_id = ${source.spaceId}
-          and deleted_at = ${payload.mergedAt} and deleted_via = ${source.id}
-          and kind = 'normal' and ${right}`,
+        where ${undoCasCond}`,
     ),
     // 2. Move back captured live artifacts still sitting in target.
     prepFrag(
@@ -745,13 +909,13 @@ export async function undoMergeFolder(
     throw e;
   }
 
-  if (!out[0]?.meta.changes) {
+  if (!out[1]?.meta.changes) {
     throw conflict("This merge has already been undone or changed.");
   }
 
-  const restoredArtifacts = out[1]?.meta.changes ?? 0;
+  const restoredArtifacts = out[2]?.meta.changes ?? 0;
   const restoredSubfolders =
-    payload.subfolderIds.length > 0 ? (out[2]?.meta.changes ?? 0) : 0;
+    payload.subfolderIds.length > 0 ? (out[3]?.meta.changes ?? 0) : 0;
 
   // page-read-ok: not-page-data returns restored folder row after caller's own undo
   const restoredFolder = await env.DB.prepare(

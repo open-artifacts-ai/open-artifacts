@@ -58,6 +58,11 @@ export function FolderMergeDialog({
 
   const loading = current.id === null ? topQ.isPending : kidsQ.isPending;
   const listError = current.id === null ? topQ.isError : kidsQ.isError;
+  const hasMore = current.id === null ? topQ.hasNextPage : kidsQ.hasNextPage;
+  const fetchingMore =
+    current.id === null ? topQ.isFetchingNextPage : kidsQ.isFetchingNextPage;
+  const fetchMore = () =>
+    void (current.id === null ? topQ.fetchNextPage() : kidsQ.fetchNextPage());
   const rawFolders: Folder[] =
     current.id === null
       ? (topQ.data?.pages.flatMap((p) => p.items) ?? [])
@@ -332,6 +337,20 @@ export function FolderMergeDialog({
                     );
                   })}
                 </ul>
+              )}
+              {hasMore && (
+                <div className="border-t border-border p-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="w-full"
+                    disabled={fetchingMore}
+                    onClick={fetchMore}
+                  >
+                    {fetchingMore ? "Loading…" : "Load more folders"}
+                  </Button>
+                </div>
               )}
             </div>
           </>

@@ -16,11 +16,14 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { withCred } from "../src/auth/cred.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { requestDrainer } from "../src/runtime/revoke-outbox.js";
 import {
   createSealedFolder,
   createSealedPage,
+  undoMergeFolder,
 } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
@@ -659,6 +662,391 @@ describe("Folders Slice 2A — Stacks Parity (#1499)", () => {
       );
       expect(edMerge.status).toBe(403);
       expect((await errOf(edMerge)).code).toBe("move_needs_share_right");
+    });
+
+    it("reports direct share loss on source in merge preview, lapses guest on merge, and refuses widening undo", async () => {
+      const src = await makeFolderApi(ownerCookie, { name: `ShareSrc-${tag}` });
+      const dst = await makeFolderApi(ownerCookie, { name: `ShareDst-${tag}` });
+      const p1 = (
+        (await (
+          await makePage(ownerCookie, {
+            title: "Guest Shared Page",
+            folderId: src.id,
+          })
+        ).json()) as { id: string }
+      ).id;
+
+      // Create an active uninvited guest whose ONLY live grant is a direct share on `src`.
+      const guestEmail = `merge-guest-${tag}@guest.test`;
+      const guestId = newId();
+      const now = Date.now();
+      await env.DB.prepare(
+        `insert into users (id, email, name, role, status, created_at)
+         values (?, ?, 'Merge Guest', 'guest', 'active', ?)`,
+      )
+        .bind(guestId, guestEmail, now)
+        .run();
+
+      // Share `src` directly with the guest (preview + confirm).
+      const shPrev = (await (
+        await api(
+          app,
+          R.folderShares(src.id),
+          ownerCookie,
+          { method: "PUT", body: { email: guestEmail, role: "viewer" } },
+          ON,
+        )
+      ).json()) as AccessChangePreview;
+      expect(shPrev.preview).toBe(true);
+      expect(shPrev.confirmToken).toBeTruthy();
+      const shCommit = await api(
+        app,
+        R.folderShares(src.id),
+        ownerCookie,
+        {
+          method: "PUT",
+          body: {
+            email: guestEmail,
+            role: "viewer",
+            confirmToken: shPrev.confirmToken,
+          },
+        },
+        ON,
+      );
+      expect(shCommit.status).toBe(200);
+
+      // Merge preview must report direct share loss on `src` (and its live page `p1`).
+      const prevRes = await api(
+        app,
+        R.mergeFolder(src.id),
+        ownerCookie,
+        { method: "POST", body: { targetFolderId: dst.id } },
+        ON,
+      );
+      expect(prevRes.status).toBe(200);
+      const preview = (await prevRes.json()) as AccessChangePreview;
+      expect(preview.losses.people).toBe(1);
+      expect(preview.losses.folders).toBe(1);
+      expect(preview.losses.pages).toBe(1);
+      expect(preview.confirmToken).toBeTruthy();
+
+      // Commit merge -> guest whose last live grant was on `src` must be lapsed atomically.
+      const commitRes = await api(
+        app,
+        R.mergeFolder(src.id),
+        ownerCookie,
+        {
+          method: "POST",
+          body: {
+            targetFolderId: dst.id,
+            confirmToken: preview.confirmToken,
+          },
+        },
+        ON,
+      );
+      expect(commitRes.status).toBe(200);
+      const merged = (await commitRes.json()) as MergeFolderResult;
+      expect(merged.movedArtifacts).toBe(1);
+      expect(merged.undoToken).toBeTruthy();
+      expect(p1).toBeTruthy();
+
+      const guestRow = await env.DB.prepare(
+        "select status, guest_lapsed as guestLapsed from users where id = ?",
+      )
+        .bind(guestId)
+        .first<{ status: string; guestLapsed: number }>();
+      expect(guestRow).toEqual({ status: "removed", guestLapsed: 1 });
+
+      // Attempting to undo must be refused (409 conflict) because restoring `src`
+      // with its direct share would silently widen access relative to `dst`.
+      const widenUndo = await api(
+        app,
+        R.undoMergeFolder,
+        ownerCookie,
+        { method: "POST", body: { undoToken: merged.undoToken } },
+        ON,
+      );
+      expect(widenUndo.status).toBe(409);
+      expect((await errOf(widenUndo)).code).toBe("conflict");
+    });
+
+    it("keeps already-trashed subfolders intact under source in folder_paths after merge", async () => {
+      const src = await makeFolderApi(ownerCookie, {
+        name: `TrashSubSrc-${tag}`,
+      });
+      const dst = await makeFolderApi(ownerCookie, {
+        name: `TrashSubDst-${tag}`,
+      });
+      const liveSub = await makeFolderApi(ownerCookie, {
+        name: `LiveSub-${tag}`,
+        parentId: src.id,
+      });
+      const trashedSub = await makeFolderApi(ownerCookie, {
+        name: `TrashedSub-${tag}`,
+        parentId: src.id,
+      });
+
+      const trashRes = await api(
+        app,
+        R.trashFolder(trashedSub.id),
+        ownerCookie,
+        { method: "POST" },
+        ON,
+      );
+      expect(trashRes.status).toBe(200);
+
+      // Preview + commit merge.
+      const preview = (await (
+        await api(
+          app,
+          R.mergeFolder(src.id),
+          ownerCookie,
+          { method: "POST", body: { targetFolderId: dst.id } },
+          ON,
+        )
+      ).json()) as AccessChangePreview;
+      const commitRes = await api(
+        app,
+        R.mergeFolder(src.id),
+        ownerCookie,
+        {
+          method: "POST",
+          body: { targetFolderId: dst.id, confirmToken: preview.confirmToken },
+        },
+        ON,
+      );
+      expect(commitRes.status).toBe(200);
+      const merged = (await commitRes.json()) as MergeFolderResult;
+      expect(merged.movedSubfolders).toBe(1);
+
+      // `trashedSub` must stay under `src` (parent_id and folder_paths), never re-linked under `dst`.
+      const trashedRow = await env.DB.prepare(
+        "select parent_id as parentId, deleted_at as deletedAt from folders where id = ?",
+      )
+        .bind(trashedSub.id)
+        .first<{ parentId: string | null; deletedAt: number | null }>();
+      expect(trashedRow?.parentId).toBe(src.id);
+      expect(trashedRow?.deletedAt).not.toBeNull();
+
+      const trashedAncs = (
+        await env.DB.prepare(
+          "select ancestor_id as id, distance from folder_paths where folder_id = ? order by distance",
+        )
+          .bind(trashedSub.id)
+          .all<{ id: string; distance: number }>()
+      ).results;
+      expect(trashedAncs).toEqual([
+        { id: trashedSub.id, distance: 0 },
+        { id: src.id, distance: 1 },
+      ]);
+
+      // `liveSub` must now be under `dst` and detached from `src`.
+      const liveAncs = (
+        await env.DB.prepare(
+          "select ancestor_id as id, distance from folder_paths where folder_id = ? order by distance",
+        )
+          .bind(liveSub.id)
+          .all<{ id: string; distance: number }>()
+      ).results;
+      expect(liveAncs).toEqual([
+        { id: liveSub.id, distance: 0 },
+        { id: dst.id, distance: 1 },
+      ]);
+    });
+
+    it("hardens undoMergeFolder: refuses non-interactive PAT/OAuth, records revoke_outbox, and enforces MAX_FOLDER_DEPTH", async () => {
+      const src = await makeFolderApi(ownerCookie, { name: `HardSrc-${tag}` });
+      const dst = await makeFolderApi(ownerCookie, { name: `HardDst-${tag}` });
+      await makePage(ownerCookie, {
+        title: "Hardened Undo Page",
+        folderId: src.id,
+      });
+
+      // Share `dst` with `otherEmail` so undoing the merge revokes `otherEmail`'s access to the moved-back page.
+      const shPrev = (await (
+        await api(
+          app,
+          R.folderShares(dst.id),
+          ownerCookie,
+          { method: "PUT", body: { email: otherEmail, role: "viewer" } },
+          ON,
+        )
+      ).json()) as AccessChangePreview;
+      expect(
+        (
+          await api(
+            app,
+            R.folderShares(dst.id),
+            ownerCookie,
+            {
+              method: "PUT",
+              body: {
+                email: otherEmail,
+                role: "viewer",
+                confirmToken: shPrev.confirmToken,
+              },
+            },
+            ON,
+          )
+        ).status,
+      ).toBe(200);
+
+      // Merge `src` into `dst`.
+      const preview = (await (
+        await api(
+          app,
+          R.mergeFolder(src.id),
+          ownerCookie,
+          { method: "POST", body: { targetFolderId: dst.id } },
+          ON,
+        )
+      ).json()) as AccessChangePreview;
+      const merged = (await (
+        await api(
+          app,
+          R.mergeFolder(src.id),
+          ownerCookie,
+          {
+            method: "POST",
+            body: {
+              targetFolderId: dst.id,
+              confirmToken: preview.confirmToken,
+            },
+          },
+          ON,
+        )
+      ).json()) as MergeFolderResult;
+      expect(merged.undoToken).toBeTruthy();
+
+      // 1) PAT (non-interactive) cannot call undo -> 403 confirm_in_app.
+      const patUndo = await app.request(
+        R.undoMergeFolder,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ownerPat}`,
+            "Content-Type": "application/json",
+            "X-OA-Request": "1",
+          },
+          body: JSON.stringify({ undoToken: merged.undoToken }),
+        },
+        ON,
+      );
+      expect(patUndo.status).toBe(403);
+      expect((await errOf(patUndo)).code).toBe("confirm_in_app");
+
+      // 2) OAuth grant (non-interactive) cannot call undo -> confirm_in_app (even if interactive: true).
+      const ownerMember = await getUser(ON, ownerId);
+      if (!ownerMember || !merged.undoToken)
+        throw new Error("expected ownerMember and undoToken");
+      const undoTokenStr = merged.undoToken;
+      await expect(
+        withCred({ kind: "oauth_grant", id: "oauth-test" }, () =>
+          undoMergeFolder(ON, ownerMember, undoTokenStr, {
+            interactive: true,
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "confirm_in_app" });
+
+      // 3) Interactive undo succeeds AND inserts target's grantee into revoke_outbox.
+      const origRun = requestDrainer.run;
+      requestDrainer.run = async () => ({
+        closed: 0,
+        failed: 0,
+        remaining: true,
+      });
+      try {
+        await env.DB.prepare("delete from revoke_outbox where target_id = ?")
+          .bind(otherId)
+          .run();
+
+        const undoRes = await api(
+          app,
+          R.undoMergeFolder,
+          ownerCookie,
+          { method: "POST", body: { undoToken: merged.undoToken } },
+          ON,
+        );
+        expect(undoRes.status).toBe(200);
+
+        const outbox = await env.DB.prepare(
+          "select count(*) as n from revoke_outbox where kind = 'user' and target_id = ? and reason = 'folder merge undone'",
+        )
+          .bind(otherId)
+          .first<{ n: number }>();
+        expect(outbox?.n).toBeGreaterThanOrEqual(1);
+      } finally {
+        requestDrainer.run = origRun;
+      }
+
+      // 4) MAX_FOLDER_DEPTH violation on undo -> 400 folder_too_deep.
+      // Build a chain of depth 18 so `deepSrc` is at depth 18 and `deepSub` is at depth 19.
+      let parentId: string | undefined;
+      for (let i = 1; i <= 17; i++) {
+        const f = await makeFolderApi(ownerCookie, {
+          name: `DeepChain-${i}-${tag}`,
+          ...(parentId ? { parentId } : {}),
+        });
+        parentId = f.id;
+      }
+      const deepSrc = await makeFolderApi(ownerCookie, {
+        name: `DeepSrc-${tag}`,
+        parentId,
+      });
+      const deepSub = await makeFolderApi(ownerCookie, {
+        name: `DeepSub-${tag}`,
+        parentId: deepSrc.id,
+      });
+      const shallowDst = await makeFolderApi(ownerCookie, {
+        name: `ShallowDst-${tag}`,
+      });
+
+      const dPrev = (await (
+        await api(
+          app,
+          R.mergeFolder(deepSrc.id),
+          ownerCookie,
+          { method: "POST", body: { targetFolderId: shallowDst.id } },
+          ON,
+        )
+      ).json()) as AccessChangePreview;
+      const dMerged = (await (
+        await api(
+          app,
+          R.mergeFolder(deepSrc.id),
+          ownerCookie,
+          {
+            method: "POST",
+            body: {
+              targetFolderId: shallowDst.id,
+              confirmToken: dPrev.confirmToken,
+            },
+          },
+          ON,
+        )
+      ).json()) as MergeFolderResult;
+      expect(dMerged.undoToken).toBeTruthy();
+
+      // While `deepSub` sits at depth 2 under `shallowDst`, grow its subtree by 2 levels
+      // (height = 2), so returning under `deepSrc` (depth 18) would reach depth 21 > 20.
+      const g1 = await makeFolderApi(ownerCookie, {
+        name: `DeepGrow1-${tag}`,
+        parentId: deepSub.id,
+      });
+      await makeFolderApi(ownerCookie, {
+        name: `DeepGrow2-${tag}`,
+        parentId: g1.id,
+      });
+
+      const deepUndo = await api(
+        app,
+        R.undoMergeFolder,
+        ownerCookie,
+        { method: "POST", body: { undoToken: dMerged.undoToken } },
+        ON,
+      );
+      expect(deepUndo.status).toBe(400);
+      expect((await errOf(deepUndo)).code).toBe("folder_too_deep");
     });
   });
 });

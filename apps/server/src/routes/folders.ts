@@ -108,7 +108,13 @@ export function mountFolders(app: AppType): void {
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
     const body = await jsonBody(c, UndoMergeFolderInputSchema);
-    const res = await undoMergeFolder(c.env, user, body.undoToken, execCtx(c));
+    const res = await undoMergeFolder(
+      c.env,
+      user,
+      body.undoToken,
+      { interactive: interactiveSession(c) },
+      execCtx(c),
+    );
     return c.json({
       restoredFolder: toFolder(res.restoredFolder),
       restoredArtifacts: res.restoredArtifacts,
