@@ -518,6 +518,10 @@ test("Design workspace supports canvas navigation, inspection and phone review",
     canvas.locator(`[data-design-select="${label}"]`),
   ).toHaveAttribute("aria-pressed", "true");
   const comments = page.getByRole("dialog", { name: "Comments", exact: true });
+  // Locating scrolls the card under the pointer. Main's participant hover
+  // card owns its first Escape (#2247); close that hover before testing the sheet.
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-person-card]")).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(comments).toBeHidden();
   await expect(
