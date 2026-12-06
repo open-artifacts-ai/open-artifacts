@@ -146,6 +146,68 @@ describe("prod-setup.sh", () => {
     expect(r.out + r.err).toContain("token pattern found in output; aborting");
     expect(r.out + r.sum).not.toContain("plain log line containing status");
   });
+  it("aborts when the first value of a duplicate JSON key leaks a secret", () => {
+    const secret = "qf_sk_dup_SECRET";
+    const line = `{"step":"x","status":"ok","note":"${secret}","note":"clean"}`;
+    const r = install([line], 0, "install", { QUONFIG_SDK_KEY: secret });
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err + r.sum).not.toContain(secret);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+  });
+  it("does not false-positive on pretty-printed multi-line JSON when QUONFIG_SDK_KEY matches a property key", () => {
+    const r = install(["{", '  "status": "ok"', "}"], 0, "install", {
+      QUONFIG_SDK_KEY: "status",
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('"status": "ok"');
+    expect(r.out).toContain('{"step":"setup-exit","status":"ok"}');
+  });
+  it("aborts when pretty-printed multi-line JSON contains the secret in a value", () => {
+    const r = install(
+      ["{", '  "step": "x",', '  "status": "ok",', '  "note": "status"', "}"],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: "status" },
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+    expect(r.out).not.toContain('"note": "status"');
+  });
+  it("catches JSON escape-encoded secrets, literal regex metacharacters, and ignores whitespace-only keys", () => {
+    const escaped = install(
+      ['{"step":"x","status":"ok","note":"\\u0073tatus"}'],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: "status" },
+    );
+    expect(escaped.code).not.toBe(0);
+    expect(escaped.out + escaped.err).toContain(
+      "token pattern found in output; aborting",
+    );
+
+    const meta = "a.*b[c]+(d)$^";
+    const metaHit = install(
+      [`{"step":"x","status":"ok","note":"val:${meta}"}`],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: meta },
+    );
+    expect(metaHit.code).not.toBe(0);
+    expect(metaHit.out + metaHit.err + metaHit.sum).not.toContain(meta);
+
+    const metaMiss = install(
+      ['{"step":"x","status":"ok","note":"aXXbc(d)"}'],
+      0,
+      "install",
+      { QUONFIG_SDK_KEY: meta },
+    );
+    expect(metaMiss.code).toBe(0);
+
+    const wsOnly = install([ok("secrets")], 0, "install", {
+      QUONFIG_SDK_KEY: "   \t\n  ",
+    });
+    expect(wsOnly.code).toBe(0);
+  });
   it("fails when setup exits non-zero", () => {
     expect(install([ok("a")], 1).code).not.toBe(0);
   });

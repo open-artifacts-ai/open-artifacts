@@ -76,7 +76,6 @@ run_setup() {
   fi
 }
 
-pat='oa_pat_[1-9A-HJ-NP-Za-km-z]{32}'
 # ANALYTICS_TOKEN and QUONFIG_SDK_KEY as given and as setup uses them (trimmed):
 # any one leaking aborts.
 an_raw="${ANALYTICS_TOKEN:-}"
@@ -85,32 +84,177 @@ an_trim="${an_trim%"${an_trim##*[![:space:]]}"}"
 qf_raw="${QUONFIG_SDK_KEY:-}"
 qf_trim="${qf_raw#"${qf_raw%%[![:space:]]*}"}"
 qf_trim="${qf_trim%"${qf_trim##*[![:space:]]}"}"
-leaks_raw() {
-  [[ -n "$an_trim" && "$1" == *"$an_trim"* ]] ||
-    [[ -n "${an_raw//[[:space:]]/}" && "$1" == *"$an_raw"* ]] ||
-    [[ -n "$qf_trim" && "$1" == *"$qf_trim"* ]] ||
-    [[ -n "${qf_raw//[[:space:]]/}" && "$1" == *"$qf_raw"* ]]
-}
-# For valid JSON lines, scan string values recursively (ignoring property keys
-# like "status"); fall back to raw substring matching for non-JSON lines.
+# Scan the full output buffer for oa_pat_, ANALYTICS_TOKEN and QUONFIG_SDK_KEY.
+# Valid RFC-8259 JSON values (compact or pretty-printed, including all values of
+# duplicate keys and decoded escapes) have every string value checked while
+# skipping object property keys; non-JSON text spans are raw-scanned.
+# Exits 0 when clean, 3 on leak, or another non-zero code on scanner error.
 leaks() {
-  [[ -z "$an_trim" && -z "$qf_trim" ]] && return 1
-  local rc=0
   OA_AN_RAW="${an_trim:+$an_raw}" OA_AN_TRIM="$an_trim" \
     OA_QF_RAW="${qf_trim:+$qf_raw}" OA_QF_TRIM="$qf_trim" \
-    jq -es '
-      ([env.OA_AN_TRIM, env.OA_AN_RAW, env.OA_QF_TRIM, env.OA_QF_RAW]
-        | map(select(length > 0))
-        | unique) as $secrets
-      | any(.. | strings; . as $v | any($secrets[]; . as $s | $v | contains($s)))
-    ' <<<"$1" >/dev/null 2>&1 || rc=$?
-  if ((rc == 0)); then
-    return 0
-  elif ((rc == 1)); then
-    return 1
-  fi
-  leaks_raw "$1"
+    node -e '
+      const fs = require("node:fs");
+      const buf = fs.readFileSync(0, "utf8");
+      const pat = /oa_pat_[1-9A-HJ-NP-Za-km-z]{32}/;
+      if (pat.test(buf)) process.exit(3);
+      const secrets = [
+        ...new Set(
+          [
+            process.env.OA_AN_TRIM,
+            process.env.OA_AN_RAW,
+            process.env.OA_QF_TRIM,
+            process.env.OA_QF_RAW,
+          ].filter((x) => x && x.length > 0),
+        ),
+      ];
+      const hasLeak = (t) => pat.test(t) || secrets.some((s) => t.includes(s));
+      const n = buf.length;
+      let pos = 0;
+      let leaked = false;
+      const isWs = (c) => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+      const skipWs = () => {
+        while (pos < n && isWs(buf.charCodeAt(pos))) pos++;
+      };
+      const hexRe = /^[0-9a-fA-F]{4}$/;
+      const numRe = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+      const parseString = () => {
+        if (buf.charCodeAt(pos) !== 0x22) return null;
+        let i = pos + 1;
+        while (i < n) {
+          const c = buf.charCodeAt(i);
+          if (c === 0x22) {
+            const s = JSON.parse(buf.slice(pos, i + 1));
+            pos = i + 1;
+            return s;
+          }
+          if (c < 0x20) return null;
+          if (c === 0x5c) {
+            i++;
+            if (i >= n) return null;
+            const e = buf.charCodeAt(i);
+            if (e === 0x75) {
+              if (!hexRe.test(buf.slice(i + 1, i + 5))) return null;
+              i += 4;
+            } else if (
+              e !== 0x22 && e !== 0x5c && e !== 0x2f &&
+              e !== 0x62 && e !== 0x66 && e !== 0x6e && e !== 0x72 && e !== 0x74
+            ) {
+              return null;
+            }
+          }
+          i++;
+        }
+        return null;
+      };
+      const parseObject = () => {
+        const saved = pos;
+        pos++;
+        skipWs();
+        if (pos < n && buf.charCodeAt(pos) === 0x7d) {
+          pos++;
+          return true;
+        }
+        while (pos < n) {
+          if (parseString() === null) { pos = saved; return false; }
+          skipWs();
+          if (pos >= n || buf.charCodeAt(pos) !== 0x3a) { pos = saved; return false; }
+          pos++;
+          skipWs();
+          if (!parseValue()) { pos = saved; return false; }
+          skipWs();
+          if (pos >= n) { pos = saved; return false; }
+          const sep = buf.charCodeAt(pos);
+          if (sep === 0x2c) { pos++; skipWs(); continue; }
+          if (sep === 0x7d) { pos++; return true; }
+          pos = saved;
+          return false;
+        }
+        pos = saved;
+        return false;
+      };
+      const parseArray = () => {
+        const saved = pos;
+        pos++;
+        skipWs();
+        if (pos < n && buf.charCodeAt(pos) === 0x5d) {
+          pos++;
+          return true;
+        }
+        while (pos < n) {
+          if (!parseValue()) { pos = saved; return false; }
+          skipWs();
+          if (pos >= n) { pos = saved; return false; }
+          const sep = buf.charCodeAt(pos);
+          if (sep === 0x2c) { pos++; skipWs(); continue; }
+          if (sep === 0x5d) { pos++; return true; }
+          pos = saved;
+          return false;
+        }
+        pos = saved;
+        return false;
+      };
+      const parseValue = () => {
+        if (pos >= n) return false;
+        const c = buf.charCodeAt(pos);
+        if (c === 0x7b) return parseObject();
+        if (c === 0x5b) return parseArray();
+        if (c === 0x22) {
+          const s = parseString();
+          if (s === null) return false;
+          if (hasLeak(s)) leaked = true;
+          return true;
+        }
+        if (buf.startsWith("true", pos)) { pos += 4; return true; }
+        if (buf.startsWith("false", pos)) { pos += 5; return true; }
+        if (buf.startsWith("null", pos)) { pos += 4; return true; }
+        numRe.lastIndex = pos;
+        if (numRe.exec(buf)) { pos = numRe.lastIndex; return true; }
+        return false;
+      };
+      let rawStart = 0;
+      const flushRaw = (end) => {
+        if (end > rawStart && hasLeak(buf.slice(rawStart, end))) leaked = true;
+      };
+      while (pos < n && !leaked) {
+        const c = buf.charCodeAt(pos);
+        if (c === 0x7b || c === 0x5b) {
+          const saved = pos;
+          if (parseValue()) {
+            flushRaw(saved);
+            rawStart = pos;
+            continue;
+          }
+          pos = saved + 1;
+        } else if (c === 0x22 && (pos === 0 || isWs(buf.charCodeAt(pos - 1)))) {
+          const saved = pos;
+          if (parseValue() && (pos === n || isWs(buf.charCodeAt(pos)))) {
+            flushRaw(saved);
+            rawStart = pos;
+            continue;
+          }
+          pos = saved + 1;
+        } else {
+          pos++;
+        }
+      }
+      if (!leaked) flushRaw(n);
+      process.exit(leaked ? 3 : 0);
+    ' <"$1"
 }
+out_file=$(mktemp)
+trap 'rm -f "$out_file"' EXIT
+run_setup >"$out_file"
+
+leak_rc=0
+leaks "$out_file" || leak_rc=$?
+if ((leak_rc == 3)); then
+  echo "token pattern found in output; aborting" >&2
+  exit 1
+elif ((leak_rc != 0)); then
+  echo "leak check failed; aborting" >&2
+  exit 1
+fi
+
 bad=0
 # preflight only: "not installed" (no D1, R2 and KV, and no Worker) is told apart
 # from drift or a partial install by the check lines setup already emits
@@ -122,11 +266,7 @@ all_missing=0 no_worker=0 step_err=0
   echo "|---|---|"
 } >>"$summary"
 
-while IFS= read -r line; do
-  if [[ "$line" =~ $pat ]] || leaks "$line"; then
-    echo "token pattern found in output; aborting" >&2
-    exit 1
-  fi
+while IFS= read -r line || [[ -n "$line" ]]; do
   echo "$line"
   step=$(jq -r '.step // "?"' <<<"$line" 2>/dev/null || echo "?")
   status=$(jq -r '.status // empty' <<<"$line" 2>/dev/null || true)
@@ -145,7 +285,7 @@ while IFS= read -r line; do
     msg=$(jq -r '.message // ""' <<<"$line" 2>/dev/null || true)
     [[ "$msg" == *"never deployed"* ]] && no_worker=1
   fi
-done < <(run_setup)
+done <"$out_file"
 
 if [[ "$mode" == preflight ]]; then
   if ((all_missing && no_worker && !step_err)); then
