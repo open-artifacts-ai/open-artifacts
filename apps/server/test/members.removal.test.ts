@@ -10,9 +10,13 @@ import { authConfig } from "../src/auth/config.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { codeEligibility } from "../src/services/identity.js";
-import { removeMember } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
-import { direct, mailer, uniq } from "./auth-helpers.js";
+import {
+  direct,
+  mailer,
+  completeRemovedCutoffFixture as removeMember,
+  uniq,
+} from "./auth-helpers.js";
 import { accessSignIn } from "./fake-access.js";
 import { fetchAndWait, login } from "./helpers.js";
 

@@ -11,11 +11,11 @@ import { createPat } from "../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
+import { patchMember } from "../src/services/members.js";
 import {
-  patchMember,
-  removeMember,
-  setUserStatus,
-} from "../src/services/members.js";
+  completeRemovedCutoffFixture as removeMember,
+  completeStatusCutoffFixture as setUserStatus,
+} from "./auth-helpers.js";
 import { login } from "./helpers.js";
 
 const app = createApp();

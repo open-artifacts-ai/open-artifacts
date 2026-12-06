@@ -2,8 +2,9 @@ import { env } from "cloudflare:workers";
 import { R } from "@oa/shared";
 import { expect, it } from "vitest";
 import { withCap } from "../src/auth/authz.js";
-import { patchMember, removeMember } from "../src/services/members.js";
+import { patchMember } from "../src/services/members.js";
 import { getUser, upsertOnLogin } from "../src/services/users.js";
+import { completeRemovedCutoffFixture as removeMember } from "./auth-helpers.js";
 import { fakeBilling, H, send } from "./billing-helpers.js";
 import { login } from "./helpers.js";
 

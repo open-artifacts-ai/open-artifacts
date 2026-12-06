@@ -24,13 +24,13 @@ import {
 } from "../../src/runtime/presence.js";
 import { revokeUserLive } from "../../src/runtime/revoke.js";
 import { revokeBusMachine } from "../../src/services/bus.js";
-import {
-  eraseMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../../src/services/members.js";
+import { SYSTEM_ACTOR } from "../../src/services/members.js";
 import { setMemberRestricted } from "../../src/services/spaces.js";
 import { getUser } from "../../src/services/users.js";
+import {
+  completeErasedCutoffFixture as eraseMember,
+  completeStatusCutoffFixture as setUserStatus,
+} from "../auth-helpers.js";
 import { api } from "../helpers.js";
 import {
   type Daemon,

@@ -209,49 +209,37 @@ export async function settlePostCutoffDemand(
     .bind(userId, purpose)
     .first<string>("key");
   if (!key) throw new Error("expected_pending_cutoff_before_real_stage_driver");
-  const admitted = await withMaintenanceBudget(
-    maintenanceBudget(e.DB, 35),
-    () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
+  // The canonical stages have fair global selectors. A result for another
+  // user is not this target's completion: drive bounded frames until this
+  // exact demand has its own positive self-contained receipt.
+  const pendingCount = Number(
+    await e.DB.prepare(
+      "select count(*) n from settings where (key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;') or (key>='oauth:user-retirement:' and key<'oauth:user-retirement;')",
+    ).first("n"),
   );
-  if (!admitted.admitted) throw new Error("cutoff_admission_failed");
-  if (admitted.value.error !== undefined) throw admitted.value.error;
-  for (let n = 0; n < 16; n++) {
-    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
-      api.advanceCutoffUserGrantRetirement(e),
+  for (let frame = 0; frame < 32 + pendingCount * 16; frame++) {
+    const admitted = await withMaintenanceBudget(
+      maintenanceBudget(e.DB, 35),
+      () => api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
     );
-    if (!out.admitted) throw new Error("cutoff_drain_failed");
-    if (out.value.error !== undefined) throw out.value.error;
-    if (
-      out.value.outcome === "writers-drained" ||
-      out.value.outcome === "empty"
-    )
-      break;
+    if (!admitted.admitted) throw new Error("cutoff_admission_failed");
+    if (admitted.value.error !== undefined) throw admitted.value.error;
+    if ("demandComplete" in admitted.value && admitted.value.demandComplete)
+      return;
+    for (const [bound, run] of [
+      [40, () => api.advanceCutoffUserGrantRetirement(e)],
+      [43, () => api.advanceCutoffUserGrantEffects(e)],
+      [33, () => api.advanceUserGrantTerminal(e)],
+    ] as const) {
+      const out = await withMaintenanceBudget(
+        maintenanceBudget(e.DB, bound),
+        run,
+      );
+      if (!out.admitted) throw new Error("cutoff_stage_not_admitted");
+      if (out.value.error !== undefined) throw out.value.error;
+    }
   }
-  for (let n = 0; n < 32; n++) {
-    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
-      api.advanceCutoffUserGrantEffects(e),
-    );
-    if (!out.admitted) throw new Error("cutoff_effect_failed");
-    if (out.value.error !== undefined) throw out.value.error;
-    if (out.value.outcome === "cleanup-complete") break;
-  }
-  for (let n = 0; n < 32; n++) {
-    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
-      api.advanceUserGrantTerminal(e),
-    );
-    if (!out.admitted) throw new Error("cutoff_terminal_failed");
-    if (out.value.error !== undefined) throw out.value.error;
-    if (out.value.outcome === "handoff-released") break;
-  }
-  const done = await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
-    api.advanceOwnedUserGrantDemand(e, { demandKey: key }),
-  );
-  if (
-    !done.admitted ||
-    !("demandComplete" in done.value) ||
-    !done.value.demandComplete
-  )
-    throw new Error("cutoff_never_reported_definitive_completion");
+  throw new Error("cutoff_never_reported_definitive_completion");
 }
 
 /** Explicit directory fixture workflow, never installed on the raw API helper.

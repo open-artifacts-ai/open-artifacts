@@ -7,13 +7,10 @@ import { createPat } from "../src/auth/pat.js";
 import { scheduled } from "../src/cron.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import { publish } from "../src/services/artifacts.js";
-import {
-  patchMember,
-  removeMember,
-  SYSTEM_ACTOR,
-} from "../src/services/members.js";
+import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { removeGuestIfUnshared } from "../src/services/shares.js";
 import { getUser, upsertOnLogin } from "../src/services/users.js";
+import { completeRemovedCutoffFixture as removeMember } from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 
 // P2 Task 3: migration 0008 (identities, login_codes, users.session_epoch,
