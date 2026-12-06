@@ -1,0 +1,17 @@
+[Unit]
+Description=Open Artifacts daily public Status and Shipped refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Update WorkingDirectory and ExecStart to your checkout path on Leo-Workstation.
+WorkingDirectory=%h/code/open-artifacts
+Environment=OA_STATUS_JOB_SETTINGS=%h/.config/oa-public-status-job/settings.json
+ExecStart=%h/code/open-artifacts/ops/public-status-job/run.sh
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

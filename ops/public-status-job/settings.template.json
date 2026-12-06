@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(date -u*)",
+      "Bash(gh release list -R open-artifacts-ai/open-artifacts*)",
+      "Bash(gh release view * -R open-artifacts-ai/open-artifacts*)",
+      "Bash(gh pr list -R open-artifacts-ai/open-artifacts*)",
+      "Bash(gh pr view * -R open-artifacts-ai/open-artifacts*)",
+      "Bash(node ops/public-status-job/check-publish.mjs*)",
+      "mcp__open-artifacts__get_artifact",
+      "mcp__open-artifacts__publish_artifact",
+      "mcp__oa_bus__send_message"
+    ],
+    "deny": [
+      "Bash(*open-artifacts-cloud*)",
+      "Bash(gh api*)",
+      "Bash(gh repo*)",
+      "Bash(gh pr merge*)",
+      "Bash(gh pr create*)",
+      "Bash(gh issue*)",
+      "mcp__open-artifacts__set_visibility",
+      "mcp__open-artifacts__share_artifact",
+      "mcp__open-artifacts__unshare_artifact",
+      "mcp__open-artifacts__delete_artifact",
+      "mcp__open-artifacts__undelete_artifact"
+    ]
+  }
+}
