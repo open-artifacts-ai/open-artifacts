@@ -147,6 +147,7 @@ export {
   RESTORE_ENQUEUE_MAX,
   renameFolder,
   restoreFolder,
+  sealedRoot,
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
@@ -164,3 +165,21 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+export {
+  CLOSE_MATCHES,
+  ensureMemoryRoot,
+  ensureProjectFolder,
+  forgetMemory,
+  loadMemory,
+  MEMORY_FILE,
+  MEMORY_ROOT_NAME,
+  projectFolder,
+  projectFolderNames,
+  SAVE_MESSAGE,
+  saveMemory,
+} from "./memory.js";
+export {
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+} from "./memory-cap.js";
