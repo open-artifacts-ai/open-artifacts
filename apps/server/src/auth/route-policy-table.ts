@@ -675,6 +675,40 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
 };
 
 /**
+ * #3997 Slice 1: explicit allowlist of authenticated REST routes permitted for
+ * a read-only PAT (`scope: "read"`). Fails closed: any route not listed here
+ * (mutations, token/settings/admin/passkey/bus/github/share/storage routes,
+ * and any newly added route) is refused with `403 insufficient_scope`.
+ */
+export const READONLY_TOKEN_ROUTES: ReadonlySet<string> = new Set([
+  "GET /api/v1/me",
+  "GET /api/v1/artifacts",
+  `GET ${ARTS}`,
+  `GET ${ARTS}/content-url`,
+  `GET ${ARTS}/versions`,
+  `GET ${ARTS}/versions/:v/files/*`,
+  `GET ${ARTS}/thumbnail`,
+  `GET ${ARTS}/comments`,
+  `GET ${ARTS}/pictures/:pictureId`,
+  `GET ${ARTS}/chat`,
+  `GET ${ARTS}/chat/pictures/:pictureId`,
+  `GET ${ARTS}/ask-slots`,
+  `GET ${ARTS}/data/:col`,
+  `GET ${ARTS}/data-count/:col`,
+  `GET ${ARTS}/data/:col/:doc`,
+  `POST ${ARTS}/data/:col/query`,
+  `GET ${ARTS}/events`,
+  `GET ${ARTS}/data-subscribe`,
+  "GET /api/v1/search",
+  "GET /api/v1/search/owners",
+  "GET /api/v1/spaces",
+  `GET ${SPACES}`,
+  "GET /api/v1/folders",
+  `GET ${FOLDERS}`,
+  `GET ${FOLDERS}/children`,
+]);
+
+/**
  * Hosted billing: the org-level team-feature writes. Under a plan lock
  * (billing/plan.ts) the gate refuses them, after the route's own rule, with
  * 403 plan_required (a free, solo instance) or plan_read_only (team

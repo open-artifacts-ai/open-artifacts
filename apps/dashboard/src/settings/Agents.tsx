@@ -3,6 +3,7 @@ import {
   type TokenCreated,
   TokenCreatedSchema,
   TokenCreateInputSchema,
+  type TokenScope,
 } from "@oa/shared";
 import {
   Button,
@@ -27,6 +28,7 @@ import {
   useToggleTokenGithubReads,
   useTokens,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
@@ -336,14 +338,18 @@ function OAuthClients() {
 function CreateDialog({ onClose }: { onClose: () => void }) {
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
+  const readonlyTokensOn = useFlag("auth.readonly_tokens");
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
+  const [scope, setScope] = useState<TokenScope>("full");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const submit = async () => {
     if (busy) return;
-    const parsed = TokenCreateInputSchema.safeParse({ label });
+    const parsed = TokenCreateInputSchema.safeParse(
+      readonlyTokensOn ? { label, scope } : { label },
+    );
     if (!parsed.success) return setError("Enter a label (1–80 characters).");
     setError(null);
     setBusy(true);
@@ -430,6 +436,39 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
             value={label}
             onChange={(e) => setLabel(e.target.value)}
           />
+          {readonlyTokensOn && (
+            <div className="grid gap-[var(--oa-space-1)]">
+              <span className="text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
+                Access
+              </span>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                aria-label="Token access"
+                value={scope}
+                onValueChange={(v) => v && setScope(v as TokenScope)}
+              >
+                <ToggleGroupItem
+                  value="full"
+                  className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+                >
+                  Full access
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="read"
+                  className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+                >
+                  Read only
+                </ToggleGroupItem>
+              </ToggleGroup>
+              <p className={muted}>
+                {scope === "read"
+                  ? "Can only read artifacts, versions, comments, and live data. Cannot publish, edit, share, or delete."
+                  : "Can read, publish, comment, share, and delete artifacts as you."}
+              </p>
+            </div>
+          )}
           {error && (
             <p role="alert" className={errorText}>
               {error}
@@ -489,6 +528,11 @@ function Tokens() {
           {q.data?.map((t) => (
             <li key={t.id} className={ROW}>
               <b className={NAME}>{t.label}</b>
+              {t.scope === "read" && (
+                <span className="rounded-full border border-border px-2 py-0.5 text-[length:var(--oa-text-xs)] text-muted-foreground">
+                  Read only
+                </span>
+              )}
               <span className={muted}>Created {when(t.createdAt)}</span>
               <span className={muted}>
                 Last used {t.lastUsedAt ? when(t.lastUsedAt) : "Never"}
@@ -504,7 +548,7 @@ function Tokens() {
               >
                 Revoke
               </Button>
-              {canToggleGithubReads && (
+              {canToggleGithubReads && t.scope !== "read" && (
                 <div className="grid basis-full gap-[2px]">
                   <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
                     <Switch
