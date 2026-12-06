@@ -45,7 +45,10 @@ import {
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
-import { revokeAllGrants } from "../mcp/oauth-api.js";
+import {
+  postCutoffGrantDemandStatement,
+  requireCompletedPostCutoffGrantDemand,
+} from "../mcp/oauth-receipts.js";
 import { inheritedShares, listInheritedShares } from "../page-reads/index.js";
 import { closeRuntimeSockets, revokeUserLive } from "../runtime/revoke.js";
 import { audit, userActor } from "./audit.js";
@@ -686,12 +689,15 @@ export async function deleteShare(
   // Best effort: the share is already gone, and that is what the caller asked.
   // A guest left with no share is deactivated, which revokes their presence.
   const log = { artifactId: id, actorId: user.id };
-  await removeGuestIfUnshared(env, e, log, ctx).catch((err) =>
+  try {
+    await removeGuestIfUnshared(env, e, log, ctx);
+  } catch (err) {
     logWarn("guest_cleanup_failed", err, {
       ...log,
       reason: err instanceof ApiError ? err.code : "error",
-    }),
-  );
+    });
+    throw err;
+  }
 }
 
 // Every statement re-checks "still a guest, still no share, still in no
@@ -734,12 +740,34 @@ export async function removeGuestIfUnshared(
     // Directly after the deactivation: audited only when it happened.
     lapseAudit(env, guest.id, "removed", log.actorId),
     stmt(env.DB, DELETE_GUEST_TOKENS).bind(email),
+    postCutoffGrantDemandStatement(env, {
+      userId: guest.id,
+      purpose: "guest-lapse",
+    }),
   ]);
   const id = deactivated?.results[0]?.id;
-  if (!id) return;
+  if (!id) {
+    // A prior real lapse may still own durable grant work. The companion
+    // captures only current canonical lapsed guests, never a newly shared one.
+    const pending = await env.DB.prepare(
+      "select 1 from users where id=? and role='guest' and status='removed' and guest_lapsed=1",
+    )
+      .bind(guest.id)
+      .first();
+    if (pending) {
+      await revokeUserLive(env, guest.id, "guest removed", ctx);
+      await requireCompletedPostCutoffGrantDemand(env, {
+        userId: guest.id,
+        purpose: "guest-lapse",
+      });
+    }
+    return;
+  }
   // Their live sockets close now (P3 T7); never throws.
   await revokeUserLive(env, id, "guest removed", ctx);
-  // OAuth grants live in KV, outside the batch.
-  await revokeAllGrants(env, id);
+  await requireCompletedPostCutoffGrantDemand(env, {
+    userId: id,
+    purpose: "guest-lapse",
+  });
   logInfo("guest_removed", log);
 }

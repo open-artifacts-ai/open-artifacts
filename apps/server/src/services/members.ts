@@ -55,7 +55,10 @@ import { inviteEmail, senderName } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
-import { revokeAllGrants } from "../mcp/oauth-api.js";
+import {
+  postCutoffGrantDemandStatement,
+  requireCompletedPostCutoffGrantDemand,
+} from "../mcp/oauth-receipts.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
@@ -722,6 +725,7 @@ export async function setUserStatus(
     stmt(env.DB, STATUS_OF).bind(userId),
     // Last: out[3] above stays the status read.
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
+    postCutoffGrantDemandStatement(env, { userId, purpose: "status" }),
   ]);
   const out = batch.slice(roleAudit.length);
   if (offboarding && out[0]?.meta.changes && batch[0]?.meta.changes) {
@@ -747,16 +751,26 @@ export async function setUserStatus(
   }
   const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
   if (status === "active" || now !== status) return;
-  if (now === "removed") await revokeUserGithubFollows(env, userId);
+  const errors: unknown[] = [];
   try {
-    // A grant this misses (KV listing lag) is still refused: it was issued
-    // before status_changed_at (oauth.ts apiHandler).
-    await revokeAllGrants(env, userId);
+    if (now === "removed") await revokeUserGithubFollows(env, userId);
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId,
+      purpose: "status",
+    });
+  } catch (error) {
+    errors.push(error);
   } finally {
-    // Sessions and PATs are gone: their live sockets close now (P3 T7), even
-    // when the grant revocation failed.
-    await revokeUserLive(env, userId, `user ${status}`, ctx);
+    // Preserve the original operation error as well as every finally error.
+    try {
+      await revokeUserLive(env, userId, `user ${status}`, ctx);
+    } catch (error) {
+      errors.push(error);
+    }
   }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "member_status_access_cleanup_failed");
 }
 
 /** Org roles by rank, for the solo lock (patchMember): a higher rank is a promotion. */
@@ -858,6 +872,7 @@ export async function patchMember(
     // a demoted admin in a restricted group is capped now, a promoted
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
+    postCutoffGrantDemandStatement(env, { userId: id, purpose: "role-guest" }),
   ]);
   const out = results[pin.length + 2]?.results[0] as
     | Parameters<typeof toMember>[0]
@@ -890,7 +905,10 @@ export async function patchMember(
     )
       .bind(id, Date.now())
       .run();
-    await revokeAllGrants(env, id);
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId: id,
+      purpose: "role-guest",
+    });
     await revokeUserGithubFollows(env, id);
   }
   return toMember(out);
@@ -1272,14 +1290,26 @@ export async function eraseMember(
   )
     throw active();
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
-  if (row.erasedAt !== null) return wipeUserBus(env, id);
+  if (row.erasedAt !== null) {
+    await postCutoffGrantDemandStatement(env, {
+      userId: id,
+      purpose: "erase",
+    }).run();
+    return finishErasedMemberAccess(env, id, ctx);
+  }
   // Claim first: from here a restore or revive is refused, so nothing purged
   // below can belong to a person who came back. A claim that does not take
   // means they did (or were erased): nothing was touched.
   if (!(await claimErase(env, id, admins, ownerEmail))) {
     await raceCheck(env, id, admins);
     const now = await getRow(env, id);
-    if (now.erasedAt !== null) return;
+    if (now.erasedAt !== null) {
+      await postCutoffGrantDemandStatement(env, {
+        userId: id,
+        purpose: "erase",
+      }).run();
+      return finishErasedMemberAccess(env, id, ctx);
+    }
     throw active();
   }
   try {
@@ -1307,27 +1337,55 @@ export async function eraseMember(
     audit(env, "user.erased", { type: "user", id }, auditActor(actor), {
       when: { sql: "changes() > 0", args: [] },
     }),
+    postCutoffGrantDemandStatement(env, { userId: id, purpose: "erase" }),
   ]);
   if (!out[ERASE_WIPES.length]?.meta.changes) {
     // Something committed between the precheck and the batch.
     await raceCheck(env, id, admins);
     const now = await getRow(env, id);
-    if (now.erasedAt !== null) return;
+    if (now.erasedAt !== null) {
+      await postCutoffGrantDemandStatement(env, {
+        userId: id,
+        purpose: "erase",
+      }).run();
+      return finishErasedMemberAccess(env, id, ctx);
+    }
     if (statusOf(now.status) !== "removed") throw active();
     await checkNothingLeft(env, id);
     throw active();
   }
+  await finishErasedMemberAccess(env, id, ctx);
+}
+
+/** Fixed erase finally sequence: every started obligation keeps its error. */
+async function finishErasedMemberAccess(
+  env: Env,
+  id: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
+  const errors: unknown[] = [];
   try {
-    // Belt and braces: the removal already revoked them, and the row is
-    // refused everywhere; a KV grant this misses is still refused.
-    await revokeAllGrants(env, id);
-  } catch (e) {
-    logWarn("member_erase_revoke_grants", e);
-  } finally {
-    await revokeUserLive(env, id, "member erased", ctx);
-    // #1291: the member's BusHub storage (hostname labels, agents, mail).
-    await wipeUserBus(env, id);
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId: id,
+      purpose: "erase",
+    });
+  } catch (error) {
+    logWarn("member_erase_revoke_grants", error);
+    errors.push(error);
   }
+  try {
+    await revokeUserLive(env, id, "member erased", ctx);
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    await wipeUserBus(env, id);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "erased_member_access_cleanup_failed");
 }
 
 const DEFAULT_SETTINGS: Settings = {

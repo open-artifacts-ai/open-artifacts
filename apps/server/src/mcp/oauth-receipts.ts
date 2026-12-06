@@ -7741,6 +7741,7 @@ async function admitUserGrantRetirement(
       ]),
     );
     report.owner = owner;
+    let completedCheckpoint: UserCleanupCheckpoint | undefined;
     if (c.phase === "retired" && c.userCleanup !== undefined) {
       assertKnownUserControl(c, cutoff.id);
       const checkpoint = parseUserCleanupCheckpoint(
@@ -7759,6 +7760,7 @@ async function admitUserGrantRetirement(
           report.outcome = "cleanup-complete";
           return finish();
         }
+        completedCheckpoint = checkpoint;
       }
     }
     report.outcome = "pending";
@@ -7768,6 +7770,23 @@ async function admitUserGrantRetirement(
     )
       .bind(key)
       .first<string>("value");
+    if (
+      demand &&
+      completedCheckpoint &&
+      (await finishLegacyUserDemand(
+        e,
+        demand,
+        completedCheckpoint,
+        ckey,
+        controlValue,
+        { key, value: existing },
+      ))
+    )
+      return {
+        ...finish(),
+        outcome: "cleanup-complete" as const,
+        demandComplete: true,
+      };
     if (existing !== null) {
       // Exact retries cannot adopt a different shape/purpose/generation,
       // fabricate none from a later empty control or reopen a closed target.
@@ -11009,4 +11028,113 @@ async function finishOwnedUserDemand(
     throw unavailable();
   const proof = await readCommittedUserDemand(e, d.key, r.authority);
   return proof.complete;
+}
+
+/**
+ * Original caller's definitive-cleanup boundary, never actor authorization.
+ * The companion has already captured the actual owner batch's cutoff. One
+ * exact positive receipt is required; no provider loop or hidden child budget.
+ */
+export async function requireCompletedPostCutoffGrantDemand(
+  env: Env,
+  input: { userId: string; purpose: PostCutoffGrantCleanupPurpose },
+): Promise<void> {
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !== "purpose,userId" ||
+    !canonicalId(input.userId)
+  )
+    throw unavailable();
+  // Full cold9 + current tuple3 + demand/receipt3 + recaptured receipt's
+  // fresh authority3/write1/readback3 =22; reserve the entire suffix first.
+  const result = await maintenanceUnit(env, 23, async (reserved) => {
+    const e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const cutoff = await e.DB.prepare(USER_GRANT_CUTOFF)
+      .bind(input.userId)
+      .first<UserGrantCutoff>();
+    if (!cutoff || !validUserGrantCutoff(cutoff, input.purpose))
+      throw unavailable();
+    const state = await readCommittedUserDemand(
+      e,
+      userDemandKey(cutoff, input.purpose),
+      authority,
+    );
+    if (!state.complete) throw unavailable();
+  });
+  if (!result.admitted) throw unavailable();
+}
+
+/** Exact legacy terminal proof, including the self-contained CP after root GC. */
+async function finishLegacyUserDemand(
+  e: OAuthEnv,
+  demand: {
+    key: string;
+    value: string;
+    cutoff: UserGrantCutoff;
+    purpose: UserGrantRetirementPurpose;
+  },
+  cp: UserCleanupCheckpoint,
+  ckey: string,
+  controlValue: string,
+  row: { key: string; value: string | null },
+) {
+  if (row.value !== null) {
+    const r = await parseUserGrantRetirement(
+      { key: row.key, value: row.value },
+      cp.authority,
+    );
+    // Current demand roots use their acquired reference's normal handoff.
+    if (r.demand) return false;
+    if (
+      r.phase !== "terminal" ||
+      r.parentHandoff.state !== "released" ||
+      r.parentHandoff.proof !== r.terminal?.proof ||
+      JSON.stringify(userCleanupCheckpoint(r)) !== JSON.stringify(cp)
+    )
+      return false;
+  }
+  if (
+    cp.purpose !== demand.purpose ||
+    cp.userId !== demand.cutoff.id ||
+    cp.epoch !== demand.cutoff.epoch ||
+    cp.cutoffDigest !== (await digestText(JSON.stringify(demand.cutoff)))
+  )
+    throw unavailable();
+  if ((await oauthStoreAuthority(e)).authority !== cp.authority)
+    throw unavailable();
+  const receipt = JSON.stringify({
+    v: 1,
+    kind: "user-cutoff-complete",
+    demand: demand.value,
+    checkpoint: cp,
+  });
+  const rkey = demandCompletionKey(demand.key);
+  const out = await e.DB.batch([
+    e.DB.prepare(`insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?)
+      and exists(select 1 from settings where key=? and value=?)
+      and ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
+      and not exists(select 1 from settings where key=?) on conflict(key) do nothing`).bind(
+      rkey,
+      receipt,
+      demand.key,
+      demand.value,
+      ckey,
+      controlValue,
+      row.value,
+      row.key,
+      row.key,
+      row.value,
+      `oauth:user-retire-ref:${cp.owner}:demand`,
+    ),
+    e.DB.prepare(
+      "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+    ).bind(demand.key, demand.value, rkey, receipt),
+  ]);
+  if (
+    !out.every((x) => x.meta.changes === 1) &&
+    !out.every((x) => x.meta.changes === 0)
+  )
+    throw unavailable();
+  return (await readCommittedUserDemand(e, demand.key, cp.authority)).complete;
 }
