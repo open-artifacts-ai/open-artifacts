@@ -70,6 +70,7 @@ const TOOLS = [
   "resolve_comment",
   "withdraw_ask",
   "edit_comment",
+  "react_to_comment",
   "place_ask",
   "remove_ask_slot",
 ];

@@ -177,6 +177,7 @@ import {
   matchesAsker,
   personalPick,
 } from "./comment-provenance.js";
+import { reactionsView } from "./comment-reactions.js";
 import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
@@ -1819,6 +1820,9 @@ const commentOfRaw = (
               : { delivery: m.state as MentionDelivery }),
           })),
         }
+      : {}),
+    ...(c.reactions?.length
+      ? { reactions: reactionsView(c.reactions, viewer) }
       : {}),
   };
 };

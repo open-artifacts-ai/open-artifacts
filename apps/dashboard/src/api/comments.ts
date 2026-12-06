@@ -3,9 +3,12 @@ import {
   type ArtifactAgent,
   ArtifactAgentSchema,
   COMMENT_BODY_MAX,
+  COMMENT_REACTION_ACTORS_CAP,
   type Comment,
   type CommentList,
   CommentListSchema,
+  type CommentReaction,
+  type CommentReactionEmoji,
   CommentSchema,
   type CommentThread,
   CommentThreadSchema,
@@ -16,6 +19,8 @@ import {
   R,
   type ReplyBody,
   type ThreadAgent,
+  type ToggleReactionResult,
+  ToggleReactionResultSchema,
 } from "@oa/shared";
 import {
   type QueryClient,
@@ -777,6 +782,111 @@ export const useEditComment = (id: string, guest = false) =>
         undefined,
         x,
       ),
+  );
+
+/** #3999: optimistically toggle a curated emoji reaction on a comment; syncs via server response & live WS. */
+export const useToggleReaction = (id: string, guest = false) =>
+  useRefetching(
+    id,
+    guest,
+    false,
+    (
+      v: { thread: string; comment: string; emoji: CommentReactionEmoji },
+      x,
+    ): Promise<ToggleReactionResult> =>
+      api.send(
+        "POST",
+        R.commentReactions(id, v.thread, v.comment),
+        { emoji: v.emoji },
+        ToggleReactionResultSchema,
+        undefined,
+        x,
+      ),
+    {
+      apply: (list, v, me) =>
+        mapThread(list, v.thread, (t) => ({
+          ...t,
+          comments: t.comments.map((c) => {
+            if (c.id !== v.comment) return c;
+            const current = c.reactions ?? [];
+            const idx = current.findIndex((r) => r.emoji === v.emoji);
+            let next: CommentReaction[];
+            if (idx >= 0) {
+              const hit = current[idx];
+              if (!hit) return c;
+              if (hit.reactedByMe) {
+                if (hit.count <= 1) {
+                  next = current.filter((_, i) => i !== idx);
+                } else {
+                  next = current.map((r, i) =>
+                    i === idx
+                      ? {
+                          ...r,
+                          count: r.count - 1,
+                          reactedByMe: false,
+                          actors: r.actors.filter(
+                            (a) =>
+                              a.id !== (me.id ? `u:${me.id}` : "me") &&
+                              a.id !== "me" &&
+                              a.name !== me.name,
+                          ),
+                        }
+                      : r,
+                  );
+                }
+              } else {
+                const actorId = me.id ? `u:${me.id}` : "me";
+                next = current.map((r, i) =>
+                  i === idx
+                    ? {
+                        ...r,
+                        count: r.count + 1,
+                        reactedByMe: true,
+                        actors:
+                          r.actors.length < COMMENT_REACTION_ACTORS_CAP
+                            ? [...r.actors, { id: actorId, name: me.name }]
+                            : r.actors,
+                      }
+                    : r,
+                );
+              }
+            } else {
+              const actorId = me.id ? `u:${me.id}` : "me";
+              next = [
+                ...current,
+                {
+                  emoji: v.emoji,
+                  count: 1,
+                  reactedByMe: true,
+                  actors: [{ id: actorId, name: me.name }],
+                },
+              ];
+            }
+            if (next.length === 0) {
+              const { reactions: _omit, ...rest } = c;
+              return rest;
+            }
+            return { ...c, reactions: next };
+          }),
+        })),
+      undo: (list, v, prev) => {
+        const was = prev.threads
+          .find((t) => t.id === v.thread)
+          ?.comments.find((c) => c.id === v.comment);
+        if (!was) return list;
+        return mapThread(list, v.thread, (t) => ({
+          ...t,
+          comments: t.comments.map((c) => {
+            if (c.id !== v.comment) return c;
+            if (!was.reactions?.length) {
+              const { reactions: _omit, ...rest } = c;
+              return rest;
+            }
+            return { ...c, reactions: was.reactions };
+          }),
+        }));
+      },
+    },
   );
 export const useDeleteComment = (
   id: string,

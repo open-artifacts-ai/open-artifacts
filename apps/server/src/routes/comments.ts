@@ -14,6 +14,7 @@ import {
   PlaceAskBodySchema,
   ReplyBodySchema,
   TakeBackBodySchema,
+  ToggleReactionBodySchema,
   WithdrawBodySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -52,6 +53,7 @@ import {
   slotsOfPage,
   userDisplayNames,
 } from "../services/ask-slots.js";
+import { toggleCommentReaction } from "../services/comment-reactions.js";
 import {
   addReply,
   addThread,
@@ -94,6 +96,7 @@ const ANSWER = `${COMMENT}/answer`;
 const ANSWER_CHALLENGE = `${ANSWER}/challenge`;
 const ASK_DECIDER = `${COMMENT}/ask/decider`;
 const WITHDRAW = `${COMMENT}/withdraw`;
+const REACTIONS = `${THREAD}/:commentId/reactions`;
 const ASK_SLOTS = `${ART}/ask-slots`;
 const AGENTS = `${ART}/agents`;
 const THREAD_AGENT = `${THREAD}/agents/:key`;
@@ -727,6 +730,40 @@ export function mountComments(app: AppType): void {
       raw.data.body,
     );
     return c.json(out);
+  });
+
+  app.post(REACTIONS, async (c) => {
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
+    const threadId = idParam(c, "threadId");
+    const commentId = idParam(c, "commentId");
+    const raw = ToggleReactionBodySchema.safeParse(await jsonOf(c));
+    if (!raw.success) return bad(raw.error.issues);
+    const { who, viewer } = await identity(
+      c,
+      id,
+      false,
+      modOf(cw, level, artifact),
+    );
+    if (who?.kind !== "user")
+      throw new ApiError("unauthorized", "Log in to react to comments");
+    if (viewer.guest)
+      throw new ApiError("forbidden", "Guests cannot react to comments");
+    const result = await toggleCommentReaction(
+      c.env,
+      proof,
+      threadId,
+      commentId,
+      who,
+      viewer,
+      raw.data.emoji,
+    );
+    return c.json(result);
   });
 
   app.post(ANSWER, async (c) => {

@@ -2449,3 +2449,50 @@ export const SitePutSchema = z.strictObject({
   robotsIndex: z.boolean().optional(),
 });
 export type SitePut = z.infer<typeof SitePutSchema>;
+
+/** #3999: curated safe emoji allowlist for comment reactions. */
+export const COMMENT_REACTION_EMOJIS = [
+  "👍",
+  "👀",
+  "✅",
+  "🎉",
+  "❤️",
+  "🚀",
+  "🤔",
+  "👎",
+] as const;
+export type CommentReactionEmoji = (typeof COMMENT_REACTION_EMOJIS)[number];
+export const CommentReactionEmojiSchema = z.enum(COMMENT_REACTION_EMOJIS);
+
+/** Maximum number of actor names returned per emoji reaction pill. */
+export const COMMENT_REACTION_ACTORS_CAP = 20;
+
+export const CommentReactionActorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+});
+export type CommentReactionActor = z.infer<typeof CommentReactionActorSchema>;
+
+export const CommentReactionSchema = z.object({
+  emoji: CommentReactionEmojiSchema,
+  count: z.number().int().min(1),
+  reactedByMe: z.boolean(),
+  actors: z.array(CommentReactionActorSchema).max(COMMENT_REACTION_ACTORS_CAP),
+});
+export type CommentReaction = z.infer<typeof CommentReactionSchema>;
+
+/** POST R.commentReactions body (#3999). */
+export const ToggleReactionBodySchema = z.strictObject({
+  emoji: CommentReactionEmojiSchema,
+});
+export type ToggleReactionBody = z.infer<typeof ToggleReactionBodySchema>;
+
+/** POST R.commentReactions response (#3999). */
+export const ToggleReactionResultSchema = z.object({
+  threadId: z.string(),
+  commentId: z.string(),
+  emoji: CommentReactionEmojiSchema,
+  reacted: z.boolean(),
+  reactions: z.array(CommentReactionSchema).optional(),
+});
+export type ToggleReactionResult = z.infer<typeof ToggleReactionResultSchema>;
