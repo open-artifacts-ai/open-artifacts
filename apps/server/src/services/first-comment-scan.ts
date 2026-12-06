@@ -19,6 +19,7 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import { dedupLegacyUserWords } from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import {
   commentedKey,
@@ -27,7 +28,7 @@ import {
   FIRST_COMMENT_SCAN_STARTED_KEY,
   KEEP_EARLIEST_TYPED_COMMENT,
 } from "./onboarding-firsts.js";
-import { backfillUserWords, dedupLegacyUserWords } from "./user-words.js";
+import { backfillUserWords } from "./user-words.js";
 
 // Each page takes one DO read and at most one D1 write, alongside the other cron work.
 export const FIRST_COMMENT_SCAN_BATCH = 8;
@@ -83,7 +84,7 @@ export async function scanFirstComments(
         }),
       );
     const mirrorDedup = mark("user_words_mirror_backfill");
-    if (mirrorDedup !== undefined)
+    if (words === undefined && mirrorDedup !== undefined)
       await dedupLegacyUserWords(env, mirrorDedup).catch((error) =>
         logWarn("user_words_mirror_backfill_failed", {
           code: error instanceof Error ? error.name : "error",

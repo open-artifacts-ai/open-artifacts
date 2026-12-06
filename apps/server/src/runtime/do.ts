@@ -2447,6 +2447,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   async backfillWords(after: number): Promise<number | null> {
+    this.ensureSchema();
+    if (after === 0) {
+      this.ctx.storage.transactionSync(() =>
+        markLegacyOwnWordsMirrors(this.sql),
+      );
+    }
     const rows = this.sql
       .exec<{ id: string; thread_id: string; n: number }>(
         "select id, thread_id, rowid as n from comments where rowid > ? order by rowid limit 20",
@@ -2466,6 +2472,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   async dedupLegacyMirrors(): Promise<number> {
+    this.ensureSchema();
     const marked = this.ctx.storage.transactionSync(() =>
       markLegacyOwnWordsMirrors(this.sql),
     );

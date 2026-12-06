@@ -14,13 +14,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { dedupLegacyUserWords } from "../src/page-reads/index.js";
 import { insertComment } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { flushWords } from "../src/runtime/user-words.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   installDelivery,
   type NoticeDelivery,
 } from "../src/services/bus-delivery.js";
+import { scanFirstComments } from "../src/services/first-comment-scan.js";
 import {
   CHANGED_WINDOW_MS,
   FANOUT_MAX,
@@ -30,10 +33,7 @@ import {
 } from "../src/services/follows.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { projectWords } from "../src/services/user-word-projection.js";
-import {
-  backfillUserWords,
-  dedupLegacyUserWords,
-} from "../src/services/user-words.js";
+import { backfillUserWords } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, login } from "./helpers.js";
@@ -890,9 +890,9 @@ describe("add_comment with an ask (#1535)", () => {
     expect(await find({ q: "staging" })).toEqual(expectedExtended);
 
     // Model pre-fix legacy state in the DO: strip ownWordsMirror from both per-chunk
-    // mirror replies and re-project into D1 so both duplicate typed_comment rows exist.
+    // mirror replies and flush dirty_words into D1 so both duplicate typed_comment rows exist.
     const stub = env.ARTIFACT_RUNTIME.get(env.ARTIFACT_RUNTIME.idFromName(id));
-    await runInDurableObject(stub, (_instance, state) => {
+    await runInDurableObject(stub, async (_instance, state) => {
       const mirrors = state.storage.sql
         .exec<{ id: string; author: string }>(
           "select id, author from comments where thread_id = ? and id <> ?",
@@ -910,8 +910,8 @@ describe("add_comment with an ask (#1535)", () => {
           m.id,
         );
       }
+      await flushWords(state.storage.sql, env.DB, id, 11);
     });
-    await runtimeStub(E, id).backfillWords(0);
     // Before the legacy backfill runs, both pre-fix mirror replies appear as duplicates.
     expect(await find()).toHaveLength(3);
 
@@ -1197,6 +1197,167 @@ describe("add_comment with an ask (#1535)", () => {
         threadId: ask.threadId,
         kind: "typed_comment",
         text: "Actually ship cinnamon on Wednesday",
+      }),
+    ]);
+  });
+
+  it("0070 -> 0077 skipped-upgrade and concurrent backfill never leave legacy mirror duplicates (#3882)", async () => {
+    const findOn = async (artifactId: string) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          text: string | null;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId,
+        }),
+      ).entries;
+
+    // Helper: create a page with a legacy (pre-fix) own-words answer whose mirror reply
+    // lacks `ownWordsMirror: true` in DO storage.
+    const makeLegacyPage = async (answerText: string, projectToD1: boolean) => {
+      const id = await pub();
+      const ask = sc<{ threadId: string; commentId: string }>(
+        await tool(owner.client, "add_comment", {
+          id,
+          body: "Confirm release?",
+          ask: {
+            question: "Release now?",
+            to: [{ key: "me" }],
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+          },
+        }),
+      );
+      const ans = await api(
+        app,
+        R.commentAnswer(id, ask.threadId, ask.commentId),
+        owner.cookie,
+        {
+          method: "POST",
+          body: { ownWords: { text: answerText } },
+        },
+      );
+      expect(ans.status).toBe(200);
+
+      const stub = env.ARTIFACT_RUNTIME.get(
+        env.ARTIFACT_RUNTIME.idFromName(id),
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        const mirrors = state.storage.sql
+          .exec<{ id: string; author: string }>(
+            "select id, author from comments where thread_id = ? and id <> ?",
+            ask.threadId,
+            ask.commentId,
+          )
+          .toArray();
+        expect(mirrors).toHaveLength(1);
+        for (const m of mirrors) {
+          const author = JSON.parse(m.author) as Record<string, unknown>;
+          delete author.ownWordsMirror;
+          state.storage.sql.exec(
+            "update comments set author = ? where id = ?",
+            JSON.stringify(author),
+            m.id,
+          );
+        }
+        if (projectToD1) {
+          await flushWords(state.storage.sql, env.DB, id, 11);
+        } else {
+          state.storage.sql.exec("delete from dirty_words");
+        }
+      });
+      if (!projectToD1) {
+        await env.DB.prepare("delete from user_words where artifact_id = ?")
+          .bind(id)
+          .run();
+      }
+      return { id, ask };
+    };
+
+    // Case 1: skipped 0070 -> 0077 upgrade (user_words is empty for this page;
+    // backfillWords(0) must mark legacy mirrors before projecting so no duplicate is ever written).
+    const skipped = await makeLegacyPage("Ship saffron on Thursday", false);
+    expect(await findOn(skipped.id)).toHaveLength(0);
+    await runtimeStub(E, skipped.id).backfillWords(0);
+    expect(await findOn(skipped.id)).toEqual([
+      expect.objectContaining({
+        commentId: skipped.ask.commentId,
+        threadId: skipped.ask.threadId,
+        kind: "own_words_answer",
+        text: "Ship saffron on Thursday",
+      }),
+    ]);
+
+    // Case 2: concurrent / mid-flight user_words_backfill + user_words_mirror_backfill via scanFirstComments.
+    // Page A already has a pre-fix duplicate projected in D1; Page B is not yet backfilled.
+    const alreadyProjected = await makeLegacyPage(
+      "Ship turmeric on Friday",
+      true,
+    );
+    const pendingBackfill = await makeLegacyPage(
+      "Ship ginger on Saturday",
+      false,
+    );
+    expect(await findOn(alreadyProjected.id)).toHaveLength(2);
+    expect(await findOn(pendingBackfill.id)).toHaveLength(0);
+
+    // Seed both markers as 0077 does when user_words_backfill is still in flight.
+    // Position the backfill cursor right before pendingBackfill so one tick finishes it.
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_backfill', ?), ('user_words_mirror_backfill', '')",
+    )
+      .bind(JSON.stringify({ artifactId: pendingBackfill.id, after: 0 }))
+      .run();
+
+    // Tick 1: runs user_words_backfill (which also deduplicates pendingBackfill) and MUST NOT
+    // run or delete user_words_mirror_backfill while user_words_backfill was active.
+    await scanFirstComments(E, 8, async () => new Map());
+    const afterTick1 = await env.DB.prepare(
+      "select key from settings where key in ('user_words_backfill', 'user_words_mirror_backfill')",
+    ).all<{ key: string }>();
+    expect(afterTick1.results.map((r) => r.key)).toContain(
+      "user_words_mirror_backfill",
+    );
+    expect(await findOn(pendingBackfill.id)).toEqual([
+      expect.objectContaining({
+        commentId: pendingBackfill.ask.commentId,
+        kind: "own_words_answer",
+        text: "Ship ginger on Saturday",
+      }),
+    ]);
+
+    // Drain any remaining user_words_backfill ticks if other test artifacts sort after pendingBackfill,
+    // then run dedup ticks until both markers are gone.
+    for (let i = 0; i < 60; i++) {
+      const markers = await env.DB.prepare(
+        "select key from settings where key in ('user_words_backfill', 'user_words_mirror_backfill')",
+      ).all<{ key: string }>();
+      if (markers.results.length === 0) break;
+      await scanFirstComments(E, 8, async () => new Map());
+    }
+
+    const remaining = await env.DB.prepare(
+      "select key from settings where key in ('user_words_backfill', 'user_words_mirror_backfill')",
+    ).all<{ key: string }>();
+    expect(remaining.results).toHaveLength(0);
+    expect(await findOn(alreadyProjected.id)).toEqual([
+      expect.objectContaining({
+        commentId: alreadyProjected.ask.commentId,
+        kind: "own_words_answer",
+        text: "Ship turmeric on Friday",
+      }),
+    ]);
+    expect(await findOn(pendingBackfill.id)).toEqual([
+      expect.objectContaining({
+        commentId: pendingBackfill.ask.commentId,
+        kind: "own_words_answer",
+        text: "Ship ginger on Saturday",
       }),
     ]);
   });

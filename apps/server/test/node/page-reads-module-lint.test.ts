@@ -81,6 +81,7 @@ const API = [
   "commenterPathSql",
   "createSealedFolder",
   "createSealedPage",
+  "dedupLegacyUserWords",
   "deleteFolderShare",
   "distinctGranteeCountSql",
   "dropAuditOfPage",

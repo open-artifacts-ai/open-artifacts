@@ -185,11 +185,10 @@ export function markLegacyOwnWordsMirrors(sql: SqlStorage): number {
         : pick.own_words;
 
     const candidates = sql
-      .exec<{ id: string; author: string }>(
-        `select id, author from comments
+      .exec<{ id: string; author: string; deleted_at: string | null }>(
+        `select id, author, deleted_at from comments
          where thread_id = ?1
            and rowid > ?2
-           and deleted_at is null
            and (body = ?3 or body = ?4)
            and (julianday(created_at) - julianday(?5)) * 86400.0 between -1 and 30
          order by created_at asc, rowid asc`,
@@ -203,11 +202,12 @@ export function markLegacyOwnWordsMirrors(sql: SqlStorage): number {
 
     const parsed = candidates.map((row) => ({
       id: row.id,
+      deletedAt: row.deleted_at,
       author: JSON.parse(row.author) as StoredActor,
     }));
 
     // If a mirror reply for this pick is already marked (post-fix write or prior
-    // pass), claim it and never touch any subsequent genuine reply.
+    // pass, even if later deleted), claim it and never touch any subsequent genuine reply.
     const existing = parsed.find(
       (c) =>
         !claimed.has(c.id) &&
@@ -222,6 +222,7 @@ export function markLegacyOwnWordsMirrors(sql: SqlStorage): number {
 
     const legacy = parsed.find(
       (c) =>
+        c.deletedAt === null &&
         !claimed.has(c.id) &&
         c.author.ref === pick.user_id &&
         isTyped(c.author),
