@@ -153,7 +153,7 @@ export async function listFolderChildren(
   folderId: string,
   q: Pick<ListQuery, "cursor" | "limit"> & Partial<ListQuery>,
   /** `read`: the folder as already opened for this request (get_folder), so it is read once. */
-  opts?: { maxBytes?: number; read?: FolderRead },
+  opts?: { maxBytes?: number; read?: FolderRead; excludeMemory?: boolean },
 ): Promise<FolderChildren> {
   const read = opts?.read ?? (await openFolderRead(env, caller, folderId));
   const access = read.access;
@@ -204,7 +204,11 @@ export async function listFolderChildren(
       cursor: pageCursor,
       limit: room,
     } as ListQuery,
-    { maxBytes: opts?.maxBytes, folder: access },
+    {
+      maxBytes: opts?.maxBytes,
+      folder: access,
+      excludeMemory: opts?.excludeMemory,
+    },
   );
   return { folders, items: pages.items, nextCursor: pages.nextCursor };
 }

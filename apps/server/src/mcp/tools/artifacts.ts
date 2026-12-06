@@ -304,9 +304,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           return foldersOffResult();
         const explicit = input.limit !== undefined;
         const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
-        const opts = explicit
-          ? undefined
-          : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES };
+        const opts = {
+          ...(explicit ? {} : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }),
+          excludeMemory: true,
+        };
         // #1499: one folder's direct children, folders then pages.
         if (input.folderId !== undefined) {
           const kids = await listFolderChildren(
@@ -365,7 +366,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          { ...input, maxBytes: explicit ? undefined : searchBudget },
+          {
+            ...input,
+            maxBytes: explicit ? undefined : searchBudget,
+            excludeMemory: true,
+          },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
