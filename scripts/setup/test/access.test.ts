@@ -432,6 +432,7 @@ describe("access + secrets", () => {
           status: "status leaked",
           nested: ["status", { detail: "bad status value" }],
         };
+        return undefined;
       },
     };
     const failingStep: Step = {
