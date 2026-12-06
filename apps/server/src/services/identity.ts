@@ -710,11 +710,14 @@ export async function resetIdentity(
 
 /**
  * Link-only providers with a sign-in entry point (a start route and a
- * callback). None yet: each provider slice adds its own here with its
- * callback. Until then such a link cannot sign anyone in, so it is never a
- * usable method, whatever its generation says.
+ * callback). Each is usable only when both configured in env and enabled
+ * (generation set in settings or env default).
  */
-const LINK_ONLY_SIGN_IN: readonly LinkOnlyProvider[] = [];
+const LINK_ONLY_SIGN_IN: readonly LinkOnlyProvider[] = [
+  "microsoft",
+  "github",
+  "apple",
+];
 
 /** Evidence of an Access sign-in counts this long (auth.signin audit rows). */
 export const ACCESS_EVIDENCE_MS = 30 * 86_400_000;
@@ -757,15 +760,16 @@ function linkUsable(
   return (
     isLinkOnlyProvider(provider) &&
     LINK_ONLY_SIGN_IN.includes(provider) &&
+    cfg[provider] !== null &&
     Boolean(gens.get(provider))
   );
 }
 
-/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: google/access usable, JSON). */
+/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: usable providers, JSON). */
 const USABLE_OTHER_LINK = `exists (select 1 from identities i2
   where i2.user_id = ?1 and i2.provider <> ?2
     and (i2.provider in (select value from json_each(?3))
-      or (i2.provider in (${LINK_ONLY_SIGN_IN.map((p) => `'${p}'`).join(", ") || "null"})
+      or (i2.provider in (select value from json_each(?9))
         and coalesce((select value from settings
           where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
 
@@ -961,6 +965,9 @@ export async function removeSignInMethod(
       ...(cfg.providers.has("access") ? ["access"] : []),
     ].filter((p) => p !== provider),
   );
+  const configuredLinkOnly = JSON.stringify(
+    LINK_ONLY_SIGN_IN.filter((p) => p !== provider && cfg[p] !== null),
+  );
   const sessionGen =
     isLinkOnlyProvider(session.method ?? "") && session.generation
       ? session.generation
@@ -973,8 +980,11 @@ export async function removeSignInMethod(
        where user_id = ?1 and provider = ?2 and directory_bound = 0
          and exists (select 1 from users u where u.id = ?1 and u.status = 'active'
            and u.session_epoch = ?5 and u.email = ?6)
-         and (?7 is null or coalesce((select value from settings
-           where key = 'auth.provider-generation.' || ?8), '') = ?7)
+         and (?7 is null
+           or (?7 = 'env' and not exists (select 1 from settings
+             where key = 'auth.provider-generation.' || ?8))
+           or coalesce((select value from settings
+             where key = 'auth.provider-generation.' || ?8), '') = ?7)
          and (?4 = 1 or ${USABLE_OTHER_LINK})
        returning 1`,
     ).bind(
@@ -986,6 +996,7 @@ export async function removeSignInMethod(
       user.email,
       sessionGen,
       session.method,
+      configuredLinkOnly,
     ),
     // There is no per-provider session epoch; bumping users.session_epoch ends
     // all of the user's browser sessions (including the caller's own).

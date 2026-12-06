@@ -7,6 +7,7 @@ import {
   type SignInError,
   type SignInVia,
 } from "@oa/shared";
+import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { z } from "zod";
 import { logAuth, oidcStage } from "../auth/audit.js";
@@ -22,8 +23,16 @@ import {
   pickStateCookie,
   safeNext,
 } from "../auth/oidc.js";
+import {
+  type LinkOnlyProvider,
+  providerGeneration,
+} from "../auth/provider-sessions.js";
 import { accessProvider } from "../auth/providers/access.js";
+import { appleProvider } from "../auth/providers/apple.js";
+import { githubProvider } from "../auth/providers/github.js";
 import { googleProvider } from "../auth/providers/google.js";
+import { microsoftProvider } from "../auth/providers/microsoft.js";
+import type { OidcProvider } from "../auth/providers/types.js";
 import {
   clearSessionCookie,
   readSession,
@@ -35,6 +44,7 @@ import { signInMode } from "../auth/sign-in.js";
 import { SignInRefused } from "../directory/signin.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
 import { FAVICON_TAGS } from "../http/head.js";
+import type { AppEnv } from "../http/middleware.js";
 import { seedWelcomeAfter } from "../http/seed-welcome.js";
 import { checkDirectorySignIn } from "../services/directory.js";
 import { admit } from "../services/identity.js";
@@ -420,6 +430,29 @@ export function mountAuth(app: AppType): void {
     }
   });
 
+  // #3087: Microsoft, GitHub, and Apple (link-only providers).
+  mountLinkOnlyProvider(
+    app,
+    microsoftProvider,
+    "microsoft",
+    AUTH.loginMicrosoft,
+    AUTH.callbackMicrosoft,
+  );
+  mountLinkOnlyProvider(
+    app,
+    githubProvider,
+    "github",
+    AUTH.loginGithub,
+    AUTH.callbackGithub,
+  );
+  mountLinkOnlyProvider(
+    app,
+    appleProvider,
+    "apple",
+    AUTH.loginApple,
+    AUTH.callbackApple,
+  );
+
   // CSRF-guarded by csrf() in createApp.
   app.post(AUTH.logout, (c) => {
     const h = new Headers({ "cache-control": "no-store" });
@@ -455,4 +488,134 @@ export function mountAuth(app: AppType): void {
     );
     return redirect(safeNext(c.env, c.req.query("next")), [sess]);
   });
+}
+
+function mountLinkOnlyProvider(
+  app: AppType,
+  provider: OidcProvider,
+  id: LinkOnlyProvider,
+  loginPath: string,
+  callbackPath: string,
+): void {
+  const sameSite: "Lax" | "None" =
+    provider.responseMode === "form_post" ? "None" : "Lax";
+
+  app.get(loginPath, async (c) => {
+    const cfg = authConfig(c.env);
+    if (!cfg[id] || !(await providerGeneration(c.env, id)))
+      throw new ApiError("not_found", "Not found");
+    const { location, stateCookie, evict } = await buildAuthorizeRedirect(
+      c.env,
+      provider,
+      c.req.query("next") ?? "/",
+      {
+        retry: c.req.query("retry") === "1",
+        cookieHeader: c.req.header("cookie"),
+        reauth: c.req.query("reauth") === "1",
+      },
+    );
+    return redirect(location, [...evict, stateCookie]);
+  });
+
+  const handle = async (c: Context<AppEnv>) => {
+    const cfg = authConfig(c.env);
+    const gen = cfg[id] ? await providerGeneration(c.env, id) : null;
+    if (!gen) throw new ApiError("not_found", "Not found");
+    const params =
+      provider.responseMode === "form_post"
+        ? new URLSearchParams(await c.req.raw.text())
+        : new URL(c.req.raw.url).searchParams;
+    const picked = await pickStateCookie(
+      c.env,
+      c.req.raw,
+      params.get("state") ?? "",
+    );
+    const clear = picked ? [clearOidcCookie(c.env, picked.name, sameSite)] : [];
+    let next = "/";
+    try {
+      const verified = await handleCallback(c.env, provider, c.req.raw, params);
+      next = verified.next;
+      const r = await admit(c.env, cfg, verified);
+      if (!r.ok) {
+        logOidcFail(r.reason);
+        logAuth({ provider: id, outcome: "refused", stage: r.reason });
+        if (r.reason === "needs_code") {
+          const link = await linkSetCookie(c, verified);
+          if (link)
+            return redirect(
+              `${SIGN_IN_PAGE}?error=needs_code&next=${encodeURIComponent(
+                verified.next,
+              )}&link=1${verified.privateEmail ? "&relay=1" : ""}`,
+              [...clear, link],
+            );
+        }
+        return toSignIn(r.reason, verified.next, clear, id);
+      }
+      await seedWelcomeAfter(c, r.user);
+      try {
+        await checkDirectorySignIn(c.env, r.user);
+      } catch (e) {
+        if (e instanceof SignInRefused) {
+          logAuth({ provider: id, outcome: "refused", stage: "directory" });
+          return toSignIn(
+            e.why === "suspended" || e.why === "gone" ? "removed" : "failed",
+            verified.next,
+            clear,
+            id,
+          );
+        }
+        logAuth({ evt: "directory_sync_failed" });
+      }
+      const row =
+        (await getUserWithEpoch(c.env, r.user.id)) ??
+        (await getMismatchOwner(c.env, r.user.id));
+      if (!row) {
+        logAuth({ provider: id, outcome: "error", stage: "no_user" });
+        return toSignIn("failed", verified.next, clear, id);
+      }
+      const now = Date.now();
+      const sess = sessionCookie(
+        await signSession(c.env, r.user.id, now, {
+          provider: id,
+          linkGeneration: gen,
+          epoch: row.sessionEpoch,
+          ...(verified.reauth ? { authAt: now } : {}),
+        }),
+        c.env,
+      );
+      logAuth({ provider: id, outcome: "ok", uid: r.user.id });
+      return redirect(verified.next, [...clear, sess]);
+    } catch (e) {
+      logAuth({
+        provider: id,
+        outcome: e instanceof ApiError ? "refused" : "error",
+        stage: catchStage(e),
+      });
+      if (e instanceof OidcStateError) {
+        if (e.retry) return toSignIn("expired", e.next, clear, id);
+        return redirect(
+          `${loginPath}?next=${encodeURIComponent(e.next)}&retry=1`,
+          clear,
+        );
+      }
+      if (e instanceof OidcRedeemError)
+        return toSignIn(
+          e.stage === "expired" ? "expired" : "failed",
+          e.next,
+          clear,
+          id,
+        );
+      if (e instanceof ApiError) {
+        const res = toErrorResponse(e);
+        for (const k of clear) res.headers.append("set-cookie", k);
+        res.headers.set("cache-control", "no-store");
+        return res;
+      }
+      logOidcFail("internal");
+      return toSignIn("failed", next, clear, id);
+    }
+  };
+
+  if (provider.responseMode === "form_post") app.post(callbackPath, handle);
+  else app.get(callbackPath, handle);
 }

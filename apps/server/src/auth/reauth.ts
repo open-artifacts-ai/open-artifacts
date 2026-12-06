@@ -27,6 +27,12 @@ export function reauthUrl(c: Context<AppEnv>, next: string): string {
   const n = encodeURIComponent(next);
   if (c.var.authMethod === "google")
     return `${AUTH.loginGoogle}?reauth=1&next=${n}`;
+  if (c.var.authMethod === "microsoft")
+    return `${AUTH.loginMicrosoft}?reauth=1&next=${n}`;
+  if (c.var.authMethod === "github")
+    return `${AUTH.loginGithub}?reauth=1&next=${n}`;
+  if (c.var.authMethod === "apple")
+    return `${AUTH.loginApple}?reauth=1&next=${n}`;
   if (c.var.authMethod === "access")
     return `${AUTH.login}?via=access&reauth=1&next=${n}`;
   return `${SIGN_IN_PAGE}?next=${n}`;

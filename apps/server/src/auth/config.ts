@@ -3,19 +3,23 @@ import { type FeatureFlag, parseFeatures } from "@oa/shared";
 import type { Env } from "../env.js";
 import { b64urlDecode } from "../util/crypto.js";
 
-/** Redirect (OIDC) sign-in providers. Codes ("email") aren't one. */
-export type ProviderId = "access" | "google";
-/**
- * Every provider an identities row may name (#3087). Wider than ProviderId:
- * microsoft, github and apple arrive in later slices, and AUTH_PROVIDERS
- * (parseProviders) refuses them until then.
- */
-export type IdentityProvider = ProviderId | "microsoft" | "github" | "apple";
+/** Redirect (OIDC/OAuth2) sign-in providers. Codes ("email") aren't one. */
+export type ProviderId = "access" | "google" | "microsoft" | "github" | "apple";
+/** Every provider an identities row may name (#3087). */
+export type IdentityProvider = ProviderId;
 export type SignInProvider = ProviderId | "email";
 
 export type GoogleTransport =
   | { kind: "direct"; secret: string }
   | { kind: "broker"; url: string; installId: string; signingKey: string };
+
+export type DirectOAuthConfig = { clientId: string; secret: string };
+
+export type AppleClientSecret =
+  | { kind: "static"; value: string }
+  | { kind: "jwt"; teamId: string; keyId: string; privateKey: string };
+
+export type AppleConfig = { clientId: string; secret: AppleClientSecret };
 
 export type AuthConfig = {
   /** Enabled sign-in methods. Unset AUTH_PROVIDERS: access only. */
@@ -40,6 +44,12 @@ export type AuthConfig = {
   features: FeatureFlag[];
   /** Null unless google is enabled and fully configured (fail closed). */
   google: { clientId: string; transport: GoogleTransport } | null;
+  /** Null unless Microsoft credentials are configured (fail closed). */
+  microsoft: DirectOAuthConfig | null;
+  /** Null unless GitHub credentials are configured (fail closed). */
+  github: DirectOAuthConfig | null;
+  /** Null unless Apple credentials are configured (fail closed). */
+  apple: AppleConfig | null;
   turnstile: { siteKey: string; secret: string } | null;
   codeEmailsPerDay: number;
   /** INSTALL_ID, else APP_HOST: the install part of rate-limit keys. */
@@ -55,7 +65,14 @@ export type AuthConfig = {
 export const NO_BOT_CHECK =
   "Login codes are on without a bot check. Add a Turnstile key so bots can't use your email quota.";
 
-const PROVIDERS: readonly SignInProvider[] = ["access", "google", "email"];
+const PROVIDERS: readonly SignInProvider[] = [
+  "access",
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+  "email",
+];
 const CODE_EMAILS_DEFAULT = 200;
 const CODE_EMAILS_MAX = 10_000;
 // DER prefix of a PKCS#8 Ed25519 private key (RFC 8410); 16 + 32 bytes.
@@ -96,7 +113,7 @@ function parseProviders(
       out.add(p as SignInProvider);
     else
       problems.push(
-        `AUTH_PROVIDERS lists "${p}", which isn't a login method, so it's ignored. Use access, google or email.`,
+        `AUTH_PROVIDERS lists "${p}", which isn't a login method, so it's ignored. Use access, google, microsoft, github, apple or email.`,
       );
   }
   return out;
@@ -180,6 +197,84 @@ function googleConfig(
   };
 }
 
+function directProviderConfig(
+  env: Env,
+  name: "Microsoft" | "GitHub",
+  idVar: string,
+  secretVar: string,
+  rawId: string | undefined,
+  rawSecret: string | undefined,
+  required: boolean,
+  problems: string[],
+): DirectOAuthConfig | null {
+  const fail = (why: string, todo: string) => {
+    if (required)
+      problems.push(
+        `${name} login is on, but ${why}, so ${name} isn't offered. ${todo}.`,
+      );
+    return null;
+  };
+  // Hosted installs never hold provider client secrets directly; fail closed
+  // until the hosted broker transport for these providers lands (#3087).
+  if (env.HOSTED === "1")
+    return fail(
+      "a hosted install needs the broker transport",
+      `Turn ${name} login off until the broker supports it`,
+    );
+  if (!nonEmpty(rawId))
+    return fail(`${idVar} isn't set`, `Set it, or turn ${name} login off`);
+  if (!nonEmpty(rawSecret))
+    return fail(`${secretVar} isn't set`, `Set it, or turn ${name} login off`);
+  return { clientId: rawId.trim(), secret: rawSecret };
+}
+
+function appleConfig(
+  env: Env,
+  required: boolean,
+  problems: string[],
+): AppleConfig | null {
+  const fail = (why: string, todo: string) => {
+    if (required)
+      problems.push(
+        `Apple login is on, but ${why}, so Apple isn't offered. ${todo}.`,
+      );
+    return null;
+  };
+  if (env.HOSTED === "1")
+    return fail(
+      "a hosted install needs the broker transport",
+      "Turn Apple login off until the broker supports it",
+    );
+  if (!nonEmpty(env.APPLE_CLIENT_ID))
+    return fail("APPLE_CLIENT_ID isn't set", "Set it, or turn Apple login off");
+  const clientId = env.APPLE_CLIENT_ID.trim();
+  if (
+    nonEmpty(env.APPLE_TEAM_ID) &&
+    nonEmpty(env.APPLE_KEY_ID) &&
+    nonEmpty(env.APPLE_PRIVATE_KEY)
+  ) {
+    return {
+      clientId,
+      secret: {
+        kind: "jwt",
+        teamId: env.APPLE_TEAM_ID.trim(),
+        keyId: env.APPLE_KEY_ID.trim(),
+        privateKey: env.APPLE_PRIVATE_KEY,
+      },
+    };
+  }
+  if (nonEmpty(env.APPLE_CLIENT_SECRET)) {
+    return {
+      clientId,
+      secret: { kind: "static", value: env.APPLE_CLIENT_SECRET },
+    };
+  }
+  return fail(
+    "neither APPLE_CLIENT_SECRET nor APPLE_TEAM_ID/APPLE_KEY_ID/APPLE_PRIVATE_KEY is set",
+    "Set Apple signing credentials, or turn Apple login off",
+  );
+}
+
 /**
  * Hosted installs never admit by domain: their AUTH_DOMAINS aren't proven owned
  * (M1). Except when AUTH_DOMAIN_JOIN_SOURCE is "owner" and there is exactly
@@ -243,6 +338,27 @@ function build(env: Env): AuthConfig {
   const google = providers.has("google")
     ? googleConfig(env, domains, problems)
     : null;
+  const microsoft = directProviderConfig(
+    env,
+    "Microsoft",
+    "MICROSOFT_CLIENT_ID",
+    "MICROSOFT_CLIENT_SECRET",
+    env.MICROSOFT_CLIENT_ID,
+    env.MICROSOFT_CLIENT_SECRET,
+    providers.has("microsoft"),
+    problems,
+  );
+  const github = directProviderConfig(
+    env,
+    "GitHub",
+    "GITHUB_CLIENT_ID",
+    "GITHUB_CLIENT_SECRET",
+    env.GITHUB_CLIENT_ID,
+    env.GITHUB_CLIENT_SECRET,
+    providers.has("github"),
+    problems,
+  );
+  const apple = appleConfig(env, providers.has("apple"), problems);
   // Same rule as email/send.ts emailEnabled (not imported: it pulls in services).
   const canSend = !!env.EMAIL && !!env.EMAIL_FROM;
   if (providers.has("email") && !canSend)
@@ -277,6 +393,9 @@ function build(env: Env): AuthConfig {
     guestsReadOnly: true,
     features: parseFeatures(env.FEATURES),
     google,
+    microsoft,
+    github,
+    apple,
     turnstile,
     codeEmailsPerDay:
       intIn(env.CODE_EMAILS_PER_DAY, 1, CODE_EMAILS_MAX) ?? CODE_EMAILS_DEFAULT,

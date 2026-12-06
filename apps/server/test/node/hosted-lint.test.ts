@@ -22,6 +22,10 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs admit by invite only, never by domain",
   "auth/config.ts: googleConfig":
     "fail closed: hosted Google login requires the broker transport",
+  "auth/config.ts: directProviderConfig":
+    "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
+  "auth/config.ts: appleConfig":
+    "fail closed: hosted Apple login requires the broker transport (#3087)",
   "services/hosted-optout.ts: hostedOptoutOn":
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
   "services/identity.ts: codesAvailable":
@@ -40,6 +44,7 @@ const READS: Record<string, string> = {
     "tightens: no guest share notice on hosted (guests there were always capped)",
   "auth/sign-in.ts: authProviders":
     "reports: AuthProviders.hosted (review item 36c)",
+  "auth/sign-in.ts: authProvidersLive": "reports: AuthProviders.hosted (#3087)",
   "cron.ts: run":
     "no access change: hosted's nightly call doesn't mark the day for RECOVERY_CRON, which a hosted install never gets (O1)",
   "cron.ts: daily":
