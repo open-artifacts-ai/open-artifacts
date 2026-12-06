@@ -1562,36 +1562,53 @@ async function syncMarkers(
         : (old?.generation ?? null),
   };
   const value = JSON.stringify(next);
-  const writes = [
-    db
-      .prepare(`insert into settings(key,value) select ?,? where
-    ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
-    and (select value from settings where key=?) is ? and ((select value from settings where key=?) is ? or ?) and (select value from settings where key=?) is ?
-    on conflict(key) do update set value=excluded.value where settings.value is ?`)
-      .bind(
-        AUTHORITY_STATE_KEY,
-        value,
-        snapshot.authority,
-        AUTHORITY_STATE_KEY,
-        AUTHORITY_STATE_KEY,
-        snapshot.authority,
-        BACKFILLED_KEY,
-        snapshot.raw[0],
-        KV_WRITES_OFF_KEY,
-        snapshot.raw[1],
-        mergeStamp ? 1 : 0,
-        COPY_GEN_KEY,
-        snapshot.raw[2],
-        snapshot.authority,
-      ),
+  const observed = `((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
+    and (select value from settings where key=?) is ? and ((select value from settings where key=?) is ? or ?) and (select value from settings where key=?) is ?`;
+  const observedArgs = [
+    snapshot.authority,
+    AUTHORITY_STATE_KEY,
+    AUTHORITY_STATE_KEY,
+    snapshot.authority,
+    BACKFILLED_KEY,
+    snapshot.raw[0],
+    KV_WRITES_OFF_KEY,
+    snapshot.raw[1],
+    mergeStamp ? 1 : 0,
+    COPY_GEN_KEY,
+    snapshot.raw[2],
   ];
-  if (stamp)
-    writes.push(
-      db
-        .prepare(`insert into settings(key,value) select ?,? where changes()=1
-    on conflict(key) do update set value=excluded.value where cast(excluded.value as integer)<cast(settings.value as integer)`)
-        .bind(KV_WRITES_OFF_KEY, String(Date.now())),
-    );
+  // Materialize the snapshot guard before either row changes. The authority
+  // and the minimum off stamp are one real SQL statement, preserving the
+  // original cold d1 query cost rather than spending the effect suffix.
+  const writes = [
+    stamp
+      ? db
+          .prepare(`with observed(ok) as materialized(select ${observed}),
+      entries(key,value) as(values(?,?),(?,?))
+      insert into settings(key,value) select key,value from entries,observed where ok
+      on conflict(key) do update set value=excluded.value where
+      (excluded.key=? and settings.value is ?) or
+      (excluded.key=? and cast(excluded.value as integer)<cast(settings.value as integer))`)
+          .bind(
+            ...observedArgs,
+            AUTHORITY_STATE_KEY,
+            value,
+            KV_WRITES_OFF_KEY,
+            String(Date.now()),
+            AUTHORITY_STATE_KEY,
+            snapshot.authority,
+            KV_WRITES_OFF_KEY,
+          )
+      : db
+          .prepare(`insert into settings(key,value) select ?,? where ${observed}
+      on conflict(key) do update set value=excluded.value where settings.value is ?`)
+          .bind(
+            AUTHORITY_STATE_KEY,
+            value,
+            ...observedArgs,
+            snapshot.authority,
+          ),
+  ];
   if (clear.length)
     writes.push(
       db
@@ -1604,10 +1621,9 @@ async function syncMarkers(
   // batch members: cold snapshot3 + at most2 members + fresh read3 <=8.
   const out = await db.batch(writes);
   if (
-    out[0]?.meta.changes !== 1 ||
-    (stamp &&
-      out[1]?.meta.changes !== 1 &&
-      !(mergeStamp && out[1]?.meta.changes === 0)) ||
+    (stamp
+      ? ![1, 2].includes(out[0]?.meta.changes ?? 0)
+      : out[0]?.meta.changes !== 1) ||
     (clear.length > 0 && out[1]?.meta.changes !== clear.length)
   )
     throw new OAuthStoreMarkersError(
