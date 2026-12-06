@@ -9,7 +9,10 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { ChatMessages } from "../src/viewer/comments/chat/ChatMessages";
+import {
+  ChatMessages,
+  chatScrollerOf,
+} from "../src/viewer/comments/chat/ChatMessages";
 import { arts, installHarness, mount, server } from "./harness";
 
 installHarness();
@@ -325,6 +328,155 @@ describe("ChatMessages auto-scroll (#3902)", () => {
     host.style.overflowY = "scroll";
     (scheduled as unknown as FrameRequestCallback)(16);
     expect(host.scrollTop).toBe(1600);
+  });
+
+  it("stays pinned when height grows (e.g. async img decode) between jumpToBottom and the scroll event", () => {
+    let roCallback: ResizeObserverCallback | null = null;
+    const prevRO = globalThis.ResizeObserver;
+    class MockResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver;
+    onTestFinished(() => {
+      globalThis.ResizeObserver = prevRO;
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+
+    let sh = 2000;
+    const ch = 500;
+    let st = 0;
+    host.style.overflowY = "auto";
+    Object.defineProperty(host, "scrollHeight", {
+      configurable: true,
+      get: () => sh,
+    });
+    Object.defineProperty(host, "clientHeight", {
+      configurable: true,
+      get: () => ch,
+    });
+    Object.defineProperty(host, "scrollTop", {
+      configurable: true,
+      get: () => st,
+      set: (v: number) => {
+        // Mirror browser clamping to [0, scrollHeight - clientHeight].
+        st = Math.max(0, Math.min(v, Math.max(0, sh - ch)));
+      },
+    });
+
+    const messages = Array.from({ length: 20 }, (_, i) => makeMessage(i + 1));
+    render(
+      <ChatMessages
+        artifactId={artifact.id}
+        messages={messages}
+        viewerId={meId}
+        ownerId={meId}
+        ownerName="Leo"
+      />,
+      { container: host },
+    );
+    expect(host.scrollTop).toBe(1500);
+
+    // An <img> decodes and grows scrollHeight by 200px BEFORE the programmatic scroll event fires.
+    sh = 2200;
+    fireEvent.scroll(host);
+
+    // ResizeObserver fires for the height growth: must still be pinned and catch up to the new bottom.
+    expect(roCallback).not.toBeNull();
+    (roCallback as unknown as ResizeObserverCallback)([], {} as ResizeObserver);
+    expect(host.scrollTop).toBe(1700);
+  });
+
+  it("does not yank a user who scrolls up after deferred scroller mount when rAF or an incoming message arrives", () => {
+    let scheduled: FrameRequestCallback | null = null;
+    const raf = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        scheduled = cb;
+        return 1;
+      });
+    const caf = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+    onTestFinished(() => {
+      raf.mockRestore();
+      caf.mockRestore();
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    let sh = 1600;
+    host.style.overflowY = "hidden";
+    Object.defineProperty(host, "scrollHeight", {
+      configurable: true,
+      get: () => sh,
+    });
+    Object.defineProperty(host, "clientHeight", {
+      configurable: true,
+      get: () => 400,
+    });
+
+    const initial = Array.from({ length: 15 }, (_, i) => makeMessage(i + 1));
+    const { rerender } = render(
+      <ChatMessages
+        artifactId={artifact.id}
+        messages={initial}
+        viewerId={meId}
+        ownerId={meId}
+        ownerName="Leo"
+      />,
+      { container: host },
+    );
+    expect(scheduled).not.toBeNull();
+
+    // Deferred scroller becomes scrollable and user scrolls up before rAF fires.
+    host.style.overflowY = "scroll";
+    host.scrollTop = 120;
+    fireEvent.scroll(host);
+
+    // Late rAF look frame must not reset pinnedRef and yank the user down.
+    (scheduled as unknown as FrameRequestCallback)(16);
+    expect(host.scrollTop).toBe(120);
+
+    // Subsequent incoming message must also not yank the scrolled-up user.
+    sh = 1720;
+    rerender(
+      <ChatMessages
+        artifactId={artifact.id}
+        messages={[...initial, makeMessage(16, "agent")]}
+        viewerId={meId}
+        ownerId={meId}
+        ownerName="Leo"
+      />,
+    );
+    expect(host.scrollTop).toBe(120);
+  });
+
+  it("ignores 1px subpixel rounding on .chat-log when selecting the scroller", () => {
+    const ancestor = document.createElement("div");
+    const log = document.createElement("div");
+    ancestor.appendChild(log);
+    document.body.appendChild(ancestor);
+    onTestFinished(() => ancestor.remove());
+
+    makeMetrics(ancestor, { scrollHeight: 1200, clientHeight: 400 });
+    const logMetrics = makeMetrics(log, {
+      scrollHeight: 401,
+      clientHeight: 400,
+    });
+
+    expect(chatScrollerOf(log)).toBe(ancestor);
+
+    logMetrics.setScrollHeight(402);
+    expect(chatScrollerOf(log)).toBe(log);
   });
 });
 

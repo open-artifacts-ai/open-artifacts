@@ -13,7 +13,10 @@ const PIN_THRESHOLD_PX = 64;
 export function chatScrollerOf(log: HTMLElement | null): HTMLElement | null {
   if (!log) return null;
   const o = getComputedStyle(log).overflowY;
-  if ((o === "auto" || o === "scroll") && log.scrollHeight > log.clientHeight) {
+  if (
+    (o === "auto" || o === "scroll") &&
+    log.scrollHeight > log.clientHeight + 1
+  ) {
     return log;
   }
   return scrollerOf(log);
@@ -25,8 +28,12 @@ function isNearBottom(box: HTMLElement): boolean {
   );
 }
 
-function jumpToBottom(box: HTMLElement) {
+function jumpToBottom(
+  box: HTMLElement,
+  programmaticTopRef: { current: number | null },
+) {
   box.scrollTop = box.scrollHeight;
+  programmaticTopRef.current = box.scrollTop;
 }
 
 /**
@@ -60,6 +67,7 @@ export function ChatMessages({
   const pinnedRef = useRef(true);
   const initializedForRef = useRef<string | null>(null);
   const lastSendSeqRef = useRef(sendSeq);
+  const programmaticTopRef = useRef<number | null>(null);
   const count = messages.length;
   const lastId = messages.at(-1)?.id ?? null;
 
@@ -74,7 +82,7 @@ export function ChatMessages({
       pinnedRef.current = true;
       lastSendSeqRef.current = sendSeq;
       if (box) {
-        jumpToBottom(box);
+        jumpToBottom(box, programmaticTopRef);
         initializedForRef.current = artifactId;
       }
       return;
@@ -82,11 +90,11 @@ export function ChatMessages({
     if (sendSeq !== lastSendSeqRef.current) {
       lastSendSeqRef.current = sendSeq;
       pinnedRef.current = true;
-      if (box) jumpToBottom(box);
+      if (box) jumpToBottom(box, programmaticTopRef);
       return;
     }
     if (box && pinnedRef.current) {
-      jumpToBottom(box);
+      jumpToBottom(box, programmaticTopRef);
     }
   }, [artifactId, count, lastId, sendSeq]);
 
@@ -105,9 +113,9 @@ export function ChatMessages({
         if (initializedForRef.current !== artifactId) {
           initializedForRef.current = artifactId;
           pinnedRef.current = true;
-          jumpToBottom(box);
+          jumpToBottom(box, programmaticTopRef);
         } else if (pinnedRef.current) {
-          jumpToBottom(box);
+          jumpToBottom(box, programmaticTopRef);
         }
       } else if (++tries < 60) {
         frame = requestAnimationFrame(look);
@@ -130,6 +138,12 @@ export function ChatMessages({
         if (box !== t) return;
         scrollerRef.current = box;
       }
+      initializedForRef.current = artifactId;
+      const expected = programmaticTopRef.current;
+      programmaticTopRef.current = null;
+      if (expected !== null && Math.abs(t.scrollTop - expected) <= 1) {
+        return;
+      }
       pinnedRef.current = isNearBottom(t);
     };
     document.addEventListener("scroll", onScroll, {
@@ -138,7 +152,7 @@ export function ChatMessages({
     });
     return () =>
       document.removeEventListener("scroll", onScroll, { capture: true });
-  }, []);
+  }, [artifactId]);
 
   // Keep pinned to the bottom when message content grows after mount (e.g. photos loading).
   useEffect(() => {
@@ -149,11 +163,12 @@ export function ChatMessages({
       const box = chatScrollerOf(log);
       if (!box) return;
       scrollerRef.current = box;
-      jumpToBottom(box);
+      initializedForRef.current = artifactId;
+      jumpToBottom(box, programmaticTopRef);
     });
     ro.observe(log);
     return () => ro.disconnect();
-  }, []);
+  }, [artifactId]);
 
   return (
     <div ref={logRef} role="log" aria-label="Messages" className="chat-log">
