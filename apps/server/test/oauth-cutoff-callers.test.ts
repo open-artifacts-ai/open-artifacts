@@ -23,12 +23,12 @@ import {
   oauthStoreAuthority,
   resetOAuthStoreMarkers,
 } from "../src/mcp/oauth-store.js";
+import { resetIdentity } from "../src/services/identity.js";
 import {
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
 import { eraseMember, setUserStatus } from "../src/services/members.js";
-import { resetIdentity } from "../src/services/identity.js";
 import { removeGuestIfUnshared } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
