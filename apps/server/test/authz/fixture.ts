@@ -11,7 +11,6 @@ import {
 import { newId } from "@oa/shared";
 import { createPat } from "../../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../../src/auth/session.js";
-import { deleteUser } from "../../src/directory/apply.js";
 import { type Health, HK, NEVER } from "../../src/directory/health.js";
 import { K, UPSERT } from "../../src/directory/store.js";
 import type { Env } from "../../src/env.js";
@@ -22,7 +21,12 @@ import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
 import { makeFolder, trashFolder } from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
-import { mailer, seedUser, uniq } from "../auth-helpers.js";
+import {
+  completeDirectoryDeletionFixture as deleteUser,
+  mailer,
+  seedUser,
+  uniq,
+} from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
 import { directEnv, hostedEnv, hostedProps } from "../directory-helpers.js";
 import { fetchAndWait } from "../helpers.js";
