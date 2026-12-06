@@ -649,6 +649,38 @@ function receiptDatabase(
 }
 
 /** Targets are the authenticated user and the canonical approved consent. */
+async function prepareCurrentUserAuthorizationGeneration(
+  env: Env,
+  userId: string,
+) {
+  const value = await env.DB.prepare("select value from settings where key=?")
+    .bind(controlKey("user", userId))
+    .first<string>("value");
+  if (value === null) return;
+  const control = JSON.parse(value);
+  assertKnownUserControl(control, userId);
+  if (control.phase !== "retired") return;
+  // Before acquiring either producer target. The existing fixed child owns
+  // its own complete physical ledger and rechecks current policy/newer epoch,
+  // exact positive cleanup and refs; this call cannot reopen unknown work.
+  const ns = env.DIRECTORY_SYNC;
+  if (!ns) throw unavailable();
+  const result = await ns
+    .get(ns.idFromName("install"))
+    .maintenance({ job: "oauth-reopen", at: Date.now(), userId });
+  if (
+    result.boundary !== "oauth-reopen" ||
+    result.held !== 0 ||
+    result.census.statements > 50 ||
+    !result.complete
+  )
+    throw unavailable();
+  if (result.errors?.length)
+    throw new AggregateError(result.errors, "oauth_generation_reopen_failed");
+  // A subsequent admission still checks OPEN and both exact generations in
+  // its original transaction; a not-eligible child is never mint authority.
+}
+
 export async function beginAuthorizationReceipt(
   env: Env,
   user: Member,
@@ -657,6 +689,7 @@ export async function beginAuthorizationReceipt(
   assertRawAuthorizationBindings(env);
   const clientId = approved.request.clientId;
   if (!user.id || !clientId) throw unavailable();
+  await prepareCurrentUserAuthorizationGeneration(env, user.id);
   // Only this private receipt store uses the routed DB. Ordinary oauthEnv
   // and its per-binding cache policy are unchanged. Neither the router nor
   // a raw reservation is exposed by the provider's closed effect method.
@@ -4637,6 +4670,11 @@ export function prepareOAuthWriterEnv(
 
 async function enterSDKWriter(request: SDKRequest, input: unknown) {
   const target = sdkTarget(input);
+  if (target.kind === "authorization-code" || target.kind === "refresh")
+    await prepareCurrentUserAuthorizationGeneration(
+      request.raw,
+      target.userId as string,
+    );
   // A provider getClient can schedule its ordinary90-day renewal before code
   // verification reaches the primary writer. Wait BEFORE the admission queue
   // and before acquiring any durable target, so no client-only owner can block
@@ -5048,6 +5086,37 @@ export function oauthWriterExecutionContext(
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+/** A genuine asynchronous OA202 keeps its original private lifetime alive.
+ * No admitted OAuth writer/HTTP revoke/token mint may take this path. The
+ * late work still JOINs this same request; its completion/errors stay on
+ * waitUntil instead of delaying an unrelated queued-email response.
+ */
+export async function retainAsyncOAuthCompletion(
+  env: OAuthEnv,
+  ctx: ExecutionContext,
+): Promise<boolean> {
+  const request = sdkRequest(env.OAUTH_KV);
+  if (!request || request.closed) throw unavailable();
+  await request.admissions;
+  if (
+    request.primaryPending ||
+    request.failed ||
+    request.writers.length ||
+    request.calls.size ||
+    request.httpRevocations.size ||
+    !request.background.length
+  )
+    return false;
+  const work = finishOAuthWriterRequest(env).then((result) => {
+    if (!result.complete)
+      throw ("error" in result ? result.error : undefined) ?? unavailable();
+  });
+  // Register the completion with the original platform context, not the
+  // capturing proxy: the drain must never wait on its own completion promise.
+  ctx.waitUntil(work);
+  return true;
 }
 
 /** Preserve an original OA failure in this SAME live request's durable outcome. */

@@ -84,6 +84,7 @@ import {
   oauthWriterExecutionContext,
   prepareOAuthWriterEnv,
   recordOAuthWriterRequestFailure,
+  retainAsyncOAuthCompletion,
 } from "./oauth-receipts.js";
 import {
   type OAuthEnv,
@@ -510,6 +511,12 @@ export async function serveAppHost(
       failure = error;
       recordOAuthWriterRequestFailure(store, error);
     }
+    if (
+      !failed &&
+      res?.status === 202 &&
+      (await retainAsyncOAuthCompletion(store, ctx))
+    )
+      return res;
     try {
       const finished = await finishOAuthWriterRequest(store);
       const handledRefusal =

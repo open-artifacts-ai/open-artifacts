@@ -882,7 +882,7 @@ export async function deleteFolderShare(
           env,
           q`insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
             select lower(hex(randomblob(16))), ${now}, 'user', ${user.id}, 'user.status', 'user', users.id, null,
-              json_object('status','removed','cause','last_share','grantCleanup',json_object('v',1,'entry',lower(hex(cast(${outboxOperation}||users.id as blob))),'target',users.id,'key','oauth:cutoff-demand:'||hex(cast(users.id as blob))||':'||hex(cast(json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',${now},'role',users.role,'erased',users.erased_at,'guestLapsed',1)) as blob)),'value',printf('%s',json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',${now},'role',users.role,'erased',users.erased_at,'guestLapsed',1)))))
+              json_object('status','removed','cause','last_share','grantCleanup',json_object('v',1,'entry',lower(hex(cast(${outboxOperation}||users.id as blob))),'target',users.id,'key','oauth:cutoff-demand:'||hex(cast(users.id as blob))||':'||hex(cast(json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',cast(${now} as integer),'role',users.role,'erased',users.erased_at,'guestLapsed',1)) as blob)),'value',printf('%s',json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',cast(${now} as integer),'role',users.role,'erased',users.erased_at,'guestLapsed',1)))))
             from users where ${lapsingWhere}`,
         ),
         prepFrag(
