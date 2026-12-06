@@ -14,12 +14,14 @@ import { z } from "zod";
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  */
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
+  "auth.readonly_tokens",
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -33,6 +35,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
+  "auth.readonly_tokens": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -41,6 +44,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
+  "auth.readonly_tokens": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

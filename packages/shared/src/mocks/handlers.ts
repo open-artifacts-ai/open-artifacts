@@ -2439,6 +2439,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         createdAt: iso(),
         lastUsedAt: null,
         versionsPublished: 0,
+        scope: r.data.scope ?? "full",
       };
       tokens.push(t);
       return HttpResponse.json({ ...t, token: newPat() }, { status: 201 });

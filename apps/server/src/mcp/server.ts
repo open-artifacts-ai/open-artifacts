@@ -6,6 +6,7 @@ import {
   mcpBodyLimit,
   mcpTooLargeMessage,
   QUOTA_MESSAGE,
+  type TokenScope,
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
@@ -45,7 +46,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
-import { WRITE_TOOLS } from "./write-tools.js";
+import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
 
 export type McpContext = {
   env: Env;
@@ -61,6 +62,8 @@ export type McpContext = {
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
+  /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
+  tokenScope?: TokenScope;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -196,6 +199,17 @@ export function createServer(ctx: McpContext): McpServer {
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);
+  // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
+  if (ctx.tokenScope === "read") {
+    const registered = (
+      server as unknown as {
+        _registeredTools: Record<string, { disable: () => void }>;
+      }
+    )._registeredTools;
+    for (const [name, tool] of Object.entries(registered)) {
+      if (!READONLY_TOKEN_TOOLS.has(name)) tool.disable();
+    }
+  }
   server.registerResource(
     "runtime-docs",
     RUNTIME_DOC_URI,
@@ -361,6 +375,47 @@ export function mcpUnauthorized(
 }
 
 /**
+ * #3997: refuses any MCP `tools/call` for a tool outside READONLY_TOKEN_TOOLS
+ * with HTTP 403 `insufficient_scope` before the MCP SDK runs. Fails closed on
+ * unknown, missing, or newly added tool names.
+ */
+export async function refuseReadOnlyMcpCall(
+  req: Request,
+): Promise<Response | null> {
+  if (req.method !== "POST") return null;
+  let parsed: unknown;
+  try {
+    parsed = await req.clone().json();
+  } catch {
+    return null;
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  for (const msg of messages) {
+    if (
+      msg &&
+      typeof msg === "object" &&
+      (msg as { method?: unknown }).method === "tools/call"
+    ) {
+      const params = (msg as { params?: unknown }).params;
+      const toolName =
+        params &&
+        typeof params === "object" &&
+        typeof (params as { name?: unknown }).name === "string"
+          ? (params as { name: string }).name
+          : "";
+      if (!READONLY_TOKEN_TOOLS.has(toolName)) {
+        return errorJson(
+          403,
+          "insufficient_scope",
+          "This API key is read-only and does not allow this tool",
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * Stateless Streamable HTTP handler: a fresh server per request. No CORS (MCP
  * clients aren't browsers); a browser Origin must be the app host.
  */
@@ -474,6 +529,14 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       p = TOOL_POLICY.set_visibility;
     return withAccessCache(async () => {
       try {
+        if (
+          t.tokenScope === "read" &&
+          (!name || !READONLY_TOKEN_TOOLS.has(name))
+        )
+          throw new ApiError(
+            "insufficient_scope",
+            "This API key is read-only and does not allow this tool",
+          );
         if (!p)
           throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
         const id = (args as { id?: unknown } | undefined)?.id;

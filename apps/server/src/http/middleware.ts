@@ -7,6 +7,7 @@ import {
   type Member,
   R,
   SIGN_IN_PAGE,
+  type TokenScope,
 } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
@@ -54,6 +55,8 @@ export type AppVariables = {
   /** PAT label when authenticated by Bearer token (agent attribution), else null. */
   tokenLabel: string | null;
   tokenId: string | null;
+  /** PAT scope ("full" or "read") when authenticated by Bearer PAT, else null (#3997). */
+  tokenScope: TokenScope | null;
   /** Set once the session has been read (the policy gate may read it first). */
   sessionResolved?: boolean;
   /** How this request authenticated (Me.auth.method); null when anonymous. */
@@ -279,6 +282,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   setUser(c, null);
   c.set("tokenLabel", null);
   c.set("tokenId", null);
+  c.set("tokenScope", null);
   c.set("authMethod", null);
   c.set("sessionExp", null);
   c.set("sessionIat", null);
@@ -305,6 +309,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       setUser(c, row.user);
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
+      c.set("tokenScope", pat.scope);
       c.set("authMethod", "pat");
       setCred({ kind: "pat", id: pat.tokenId });
       c.set("sessionEpoch", row.sessionEpoch);
