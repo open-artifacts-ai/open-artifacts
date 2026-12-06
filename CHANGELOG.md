@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.354.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.0...v0.354.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **viewer:** center Updated to vN chip with symmetric horizontal padding ([#4001](https://github.com/open-artifacts-ai/open-artifacts/issues/4001)) ([a519c0d](https://github.com/open-artifacts-ai/open-artifacts/commit/a519c0df182222000cca3142a573077b450c1622))
+
 ## [0.354.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.353.1...v0.354.0) (2026-12-06)
 
 
