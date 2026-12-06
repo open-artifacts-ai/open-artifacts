@@ -7701,6 +7701,7 @@ export async function beginCutoffUserGrantRetirement(
     );
     report.owner = owner;
     if (c.phase === "retired" && c.userCleanup !== undefined) {
+      assertKnownUserControl(c, cutoff.id);
       const checkpoint = parseUserCleanupCheckpoint(
         c.userCleanup,
         cutoff.id,
@@ -7744,7 +7745,21 @@ export async function beginCutoffUserGrantRetirement(
       // steps must prove writer/branch drainage; this read is never an ACK.
       return finish();
     }
-    if (c.phase !== "open") return finish();
+    if (c.phase !== "open") {
+      // Another real cutoff may follow while the generation remains closed.
+      // It gets a new owned root, never an admission/mint/reopen permission.
+      if (c.phase !== "retired" || c.userCleanup === undefined) return finish();
+      const checkpoint = parseUserCleanupCheckpoint(
+        c.userCleanup,
+        cutoff.id,
+        authority,
+      );
+      if (
+        checkpoint.generation !== c.generation ||
+        checkpoint.epoch > cutoff.epoch
+      )
+        return finish();
+    }
     const root: UserGrantRetirementRoot = {
       v: 1,
       kind: "user-grants",

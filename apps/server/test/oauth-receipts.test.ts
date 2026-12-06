@@ -4676,6 +4676,7 @@ it("collects an older terminal root without dropping a later same-generation use
   await finish();
   const oldKey = `oauth:user-retirement:${first.owner}`;
   const second = await cutoff("removed");
+  expect(second.outcome).toBe("closed");
   expect(second.owner).not.toBe(first.owner);
   const nextKey = `oauth:user-retirement:${second.owner}`,
     foreign = await env.DB.prepare("select value from settings where key=?")
@@ -4684,6 +4685,7 @@ it("collects an older terminal root without dropping a later same-generation use
     control = await env.DB.prepare("select value from settings where key=?")
       .bind(`oauth:control:user:${f.user.id}`)
       .first<string>("value");
+  expect(foreign).not.toBeNull();
   expect((await userTerminal(f.e, true)).outcome).toBe(
     "collection-checkpointed",
   );
