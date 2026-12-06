@@ -120,6 +120,7 @@ const API = [
   "loadMemory",
   "makeFolder",
   "markChatMessagesRead",
+  "memoryPredicate",
   "mergeFolder",
   "mergeShares",
   "mergedLevelRankSql",
@@ -149,6 +150,7 @@ const API = [
   "readCommentThreads",
   "readableTitles",
   "recordChatNoticeOutcome",
+  "refuseMemoryWrite",
   "renameFolder",
   "resolveFolderPath",
   "restoreFolder",
@@ -173,6 +175,7 @@ const API = [
   "undoMergeFolder",
   "unreadChatMessage",
   "widenBounds",
+  "withMemoryShapeGuard",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

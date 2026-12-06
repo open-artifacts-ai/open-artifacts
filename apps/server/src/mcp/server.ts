@@ -10,7 +10,7 @@ import {
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
-import { enforce, TOOL_POLICY } from "../auth/route-policy.js";
+import { enforce, enforceMcpTool, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
 import {
   ApiError,
@@ -560,12 +560,7 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       p = TOOL_POLICY.set_visibility;
     return withAccessCache(async () => {
       try {
-        if (!p)
-          throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
-        const id = (args as { id?: unknown } | undefined)?.id;
-        await enforce(p, t.caller, t.env, () =>
-          typeof id === "string" ? id : "",
-        );
+        await enforceMcpTool(p, name, args, t.caller, t.env);
       } catch (e) {
         return guard(() => Promise.reject(e));
       }

@@ -1,7 +1,6 @@
 import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
-  MeSchema,
   R,
   type RuntimeFlagKey,
 } from "@oa/shared";
@@ -12,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 import { api } from "./client";
+import { DashboardMeSchema } from "./contract";
 import { qk } from "./queries";
 
 const EMPTY_CLIENT = new QueryClient();
@@ -28,7 +28,7 @@ export function useFlag(key: RuntimeFlagKey): boolean {
   const q = useQuery<Me>(
     {
       queryKey: qk.me,
-      queryFn: ({ signal }) => api.get(R.me, MeSchema, signal),
+      queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
       enabled: false,
     },
     client,

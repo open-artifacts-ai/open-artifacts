@@ -1,9 +1,14 @@
-import { type Me, MeSchema, R } from "@oa/shared";
+import { type Me, R } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { ApiClientError, api } from "../api/client";
-import { BreakGlassRequiredDetailsSchema } from "../api/contract";
+import {
+  BreakGlassRequiredDetailsSchema,
+  DashboardMeSchema,
+} from "../api/contract";
 import { qk } from "../api/queries";
 import { isEmbed } from "../embed";
+
+export { DashboardMeSchema };
 
 export type MeState =
   | { status: "loading" }
@@ -20,7 +25,7 @@ export function useMe(): MeState {
   const embed = isEmbed();
   const q = useQuery({
     queryKey: qk.me,
-    queryFn: ({ signal }) => api.get(R.me, MeSchema, signal),
+    queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
     staleTime: 60_000,
     enabled: !embed,
   });

@@ -4,7 +4,7 @@
 import { R, SitePutSchema, SiteSchema } from "@oa/shared";
 import type { Context } from "hono";
 import { interactiveSession, requireUser } from "../auth/authz.js";
-import { jsonBody } from "../http/body.js";
+import { cappedJson, JSON_BODY_MAX } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { audit, userActor } from "../services/audit.js";
 import { deleteSite, listSites, upsertSite } from "../services/sites.js";
@@ -35,7 +35,7 @@ export function mountSites(app: AppType): void {
     if (!interactiveSession(c)) throw notFound();
     const host = siteHost(c.req.param("host") ?? "");
     if (host === null) throw notFound();
-    const body = await jsonBody(c, SitePutSchema);
+    const body = await cappedJson(c, SitePutSchema, JSON_BODY_MAX);
     const site = await upsertSite(c.env, user, host, body, Date.now());
     await audit(
       c.env,

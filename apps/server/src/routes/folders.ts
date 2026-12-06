@@ -80,10 +80,16 @@ export function mountFolders(app: AppType): void {
       throw notFound();
     const q = query(c, TopFoldersQuerySchema);
     return c.json(
-      await listTopFolders(c.env, callerOf(user), q.spaceId, {
-        cursor: q.cursor,
-        limit: q.limit,
-      }),
+      await listTopFolders(
+        c.env,
+        callerOf(user),
+        q.spaceId,
+        {
+          cursor: q.cursor,
+          limit: q.limit,
+        },
+        { excludeMemory: !interactiveSession(c) },
+      ),
     );
   });
 
@@ -126,7 +132,11 @@ export function mountFolders(app: AppType): void {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
-    return c.json(await getFolder(c.env, callerOf(user), idParam(c)));
+    return c.json(
+      await getFolder(c.env, callerOf(user), idParam(c), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.patch(FOLDER, async (c) => {
@@ -144,7 +154,9 @@ export function mountFolders(app: AppType): void {
       throw notFound();
     const q = query(c, FolderChildrenQuerySchema);
     return c.json(
-      await listFolderChildren(c.env, callerOf(user), idParam(c), q),
+      await listFolderChildren(c.env, callerOf(user), idParam(c), q, {
+        excludeMemory: !interactiveSession(c),
+      }),
     );
   });
 

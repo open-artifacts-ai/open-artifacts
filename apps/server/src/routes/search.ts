@@ -1,5 +1,5 @@
 import { OwnerCandidateQuerySchema, R, SearchQuerySchema } from "@oa/shared";
-import { caller } from "../auth/authz.js";
+import { caller, interactiveSession } from "../auth/authz.js";
 import { ApiError } from "../http/errors.js";
 import { search, searchOwners } from "../services/search.js";
 import type { AppType } from "./index.js";
@@ -21,6 +21,7 @@ export function mountSearch(app: AppType): void {
         who,
         filters.data.q,
         filters.data.owners,
+        { excludeMemory: !interactiveSession(c) },
       ),
     });
   });
@@ -40,7 +41,7 @@ export function mountSearch(app: AppType): void {
         q.data.limit,
         q.data.spaceId,
         q.data.agentVia,
-        q.data,
+        { ...q.data, excludeMemory: !interactiveSession(c) },
       ),
     );
   });

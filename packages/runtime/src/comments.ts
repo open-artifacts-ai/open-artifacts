@@ -1027,6 +1027,10 @@ export function createComments(
       }
     } else if (m.type === "comments.set") {
       threads = m.threads;
+      if (flashId && threads.some((t) => t.id === flashId && t.resolved)) {
+        flashId = undefined;
+        clearTimeout(flashTimer);
+      }
       ghost = m.ghost;
       draftText = m.draft;
       draftCache = null;
@@ -1043,7 +1047,17 @@ export function createComments(
       if (mode === "select") onCommentClick();
     } else if (m.type === "comments.focus") {
       const p = lastPositions.get(m.id);
-      if (p?.top != null) scrollTo(0, Math.max(0, p.top - innerHeight / 3));
+      if (p?.top != null) {
+        const top = Math.max(0, p.top - innerHeight / 3);
+        const reduced =
+          typeof matchMedia === "function" &&
+          matchMedia("(prefers-reduced-motion: reduce)").matches;
+        try {
+          scrollTo({ top, behavior: reduced ? "auto" : "smooth" });
+        } catch {
+          scrollTo(0, top);
+        }
+      }
       flashId = m.id;
       clearTimeout(flashTimer);
       flashTimer = setTimeout(() => {
