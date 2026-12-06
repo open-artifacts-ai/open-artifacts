@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it } from "vitest";
+import { bindPage } from "../src/directory/binding.js";
 import {
   retireTenant,
   startTenantRetirement,
@@ -145,4 +146,35 @@ it("does not turn an old capped journal plus an empty bound page into completion
       .bind(K.retired)
       .first("value"),
   ).not.toBeNull();
+});
+
+it("retains the initial directory page while an already-applied suspension still owns cleanup", async () => {
+  const e: Env = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
+  const subject = newId();
+  const userId = await seedUser(
+    `initial-pending-${newId()}@example.test`,
+    "member",
+    { googleSub: subject },
+  );
+  const page = [
+    {
+      id: subject,
+      primaryEmail: `initial-pending-${newId()}@example.test`,
+      suspended: true,
+      deleted: false,
+      isAdmin: false,
+      customerId: "C-original",
+    },
+  ];
+  const bind = () =>
+    bindPage(e, page, { tenant: "example.test", allowEmail: false });
+  await expect(bind()).rejects.toMatchObject({ code: "storage_unavailable" });
+  expect(
+    await e.DB.prepare("select status from users where id=?")
+      .bind(userId)
+      .first("status"),
+  ).toBe("suspended");
+  await expect(bind()).rejects.toMatchObject({ code: "storage_unavailable" });
+  await settlePostCutoffDemand(e, userId, "status");
+  await expect(bind()).resolves.toBeUndefined();
 });

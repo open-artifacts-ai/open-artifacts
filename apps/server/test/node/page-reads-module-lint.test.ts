@@ -154,6 +154,8 @@ const API = [
   "RECONCILE_TARGETS",
   "reconcileHeld",
   "runMaintenance",
+  "runDailyMaintenance",
+  "runFixedMaintenanceChild",
   "sweepExpiredUploads",
   "sweepPendingPictures",
   "validateMaintenance",

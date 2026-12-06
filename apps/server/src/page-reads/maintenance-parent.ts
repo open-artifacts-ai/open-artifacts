@@ -1,17 +1,17 @@
 import { expirePending } from "../directory/store.js";
 import type { Env } from "../env.js";
 import type { AuthorizationMaintenanceStage } from "../mcp/oauth-receipts.js";
-import { kickSync } from "./directory.js";
-import { checkGithubAppPermissions } from "./github-app.js";
+import { kickSync } from "../services/directory.js";
+import { checkGithubAppPermissions } from "../services/github-app.js";
 import {
   claimMaintenanceDay,
   type DailyClaim,
   type MaintenanceReport,
   type MaintenanceRequest,
-} from "./maintenance.js";
-import { maintenanceUnit } from "./maintenance-budget.js";
-import { checkLatestRelease } from "./release.js";
-import { directoryMode } from "./spaces.js";
+} from "../services/maintenance.js";
+import { maintenanceUnit } from "../services/maintenance-budget.js";
+import { checkLatestRelease } from "../services/release.js";
+import { directoryMode } from "../services/spaces.js";
 
 const CURSOR = "cron_maintenance_cursor";
 const STAGES: readonly AuthorizationMaintenanceStage[] = [
@@ -228,7 +228,7 @@ export async function runDailyMaintenance(
   // retirement and outbox, not one child's local empty selection. Absence here
   // is a current strong D1 snapshot, never negative KV or old process evidence.
   const pending = await env.DB.prepare(`select
-    exists(select 1 from settings where (key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;') or (key>='oauth:receipt:' and key<'oauth:receipt;') or (key>='oauth:writer:' and key<'oauth:writer;') or (key>='oauth:retirement:' and key<'oauth:retirement;') or (key>='oauth:user-retirement:' and key<'oauth:user-retirement;') or (key>='oauth:control:' and key<'oauth:control;' and case when json_valid(value) then json_type(value,'$.producer') is not null else 1 end)) oauth,
+    exists(select 1 from settings where (key>='oauth:cutoff-demand:' and key<'oauth:cutoff-demand;') or (key>='oauth:receipt:' and key<'oauth:receipt;') or (key>='oauth:writer:' and key<'oauth:writer;') or (key>='oauth:retirement:' and key<'oauth:retirement;') or (key>='oauth:user-retirement:' and key<'oauth:user-retirement;') or (key>='oauth:control:' and key<'oauth:control;' and case when json_valid(value) then json_type(value,'$.producer') is not null or coalesce(json_extract(value,'$.phase') not in ('open','retired'),1) else 1 end)) oauth,
     exists(select 1 from directory_state where key='tenant.retire') directory,
     exists(select 1 from revoke_outbox) outbox`).first<{
     oauth: number;

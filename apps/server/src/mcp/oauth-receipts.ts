@@ -4322,7 +4322,14 @@ type SDKRequest = {
   settlePrimary(): void;
   httpRevocations: Map<string, { clientName: string }>;
 };
-const sdkRequests = new WeakMap<object, SDKRequest>();
+// The original request's private store owns its promises. No module cache
+// retains worker I/O across request contexts (including request re-entry).
+const sdkRequestState = Symbol("oauthOriginalRequest");
+function sdkRequest(store: object | undefined): SDKRequest | undefined {
+  return (store as { [sdkRequestState]?: SDKRequest } | undefined)?.[
+    sdkRequestState
+  ];
+}
 
 /** Only the provider's verified bearer handler calls this fixed checker. */
 export async function checkOAuthWriterAccess(
@@ -4335,7 +4342,7 @@ export async function checkOAuthWriterAccess(
   },
 ): Promise<boolean | undefined> {
   env = oauthRequestEnv(env);
-  if (!sdkRequests.has(env.OAUTH_KV as object)) return undefined;
+  if (sdkRequest(env.OAUTH_KV as object) === undefined) return undefined;
   if (
     !input ||
     Object.keys(input).sort().join(",") !==
@@ -4549,7 +4556,7 @@ export function prepareOAuthWriterEnv(
     settlePrimary,
     httpRevocations: new Map(),
   };
-  sdkRequests.set(e.OAUTH_KV, request);
+  Object.defineProperty(e.OAUTH_KV, sdkRequestState, { value: request });
   Object.defineProperty(e.OAUTH_KV, "oauthWriterLifecycle", {
     value: {
       readClient: async (input: { clientId: string }) => {
@@ -5028,7 +5035,7 @@ export function oauthWriterExecutionContext(
   env: OAuthEnv,
   ctx: ExecutionContext,
 ): ExecutionContext {
-  const request = sdkRequests.get(env.OAUTH_KV);
+  const request = sdkRequest(env.OAUTH_KV);
   if (!request) throw unavailable();
   return new Proxy(ctx, {
     get(target, key) {
@@ -5048,7 +5055,7 @@ export function recordOAuthWriterRequestFailure(
   env: Env,
   error: unknown,
 ): void {
-  const request = sdkRequests.get(oauthRequestEnv(env).OAUTH_KV as object);
+  const request = sdkRequest(oauthRequestEnv(env).OAUTH_KV as object);
   if (!request || request.closed) return;
   if (request.failed && request.error !== error)
     request.error = new AggregateError(
@@ -5064,7 +5071,7 @@ export function enrollHttpGrantRevocation(
   env: Env,
   input: { userId: string; grantId: string; clientName: string },
 ): void {
-  const request = sdkRequests.get(oauthRequestEnv(env).OAUTH_KV as object);
+  const request = sdkRequest(oauthRequestEnv(env).OAUTH_KV as object);
   if (
     !request ||
     request.closed ||
@@ -5108,7 +5115,7 @@ export async function completeHttpGrantRevocation(
   env: Env,
   input: { userId: string; grantId: string },
 ): Promise<void> {
-  const request = sdkRequests.get(oauthRequestEnv(env).OAUTH_KV as object);
+  const request = sdkRequest(oauthRequestEnv(env).OAUTH_KV as object);
   if (
     !request ||
     request.closed ||
@@ -5196,7 +5203,7 @@ export async function trackOAuthWriterRegistration(
   clientId: string,
   day: string,
 ): Promise<boolean> {
-  const request = sdkRequests.get(env.OAUTH_KV as object);
+  const request = sdkRequest(env.OAUTH_KV as object);
   if (!request) return false;
   const writer = request.writers.find(
     (w) =>
@@ -5254,7 +5261,7 @@ export async function trackOAuthWriterRegistration(
 
 /** Full original lifetime, not a method return or an expiring writer lease. */
 export async function finishOAuthWriterRequest(env: OAuthEnv) {
-  const request = sdkRequests.get(env.OAUTH_KV);
+  const request = sdkRequest(env.OAUTH_KV);
   if (!request || request.closed) throw unavailable();
   request.primaryPending = false;
   request.settlePrimary();

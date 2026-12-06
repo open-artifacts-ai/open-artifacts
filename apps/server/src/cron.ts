@@ -1,51 +1,22 @@
-import { planOf } from "@oa/shared";
+
 import { withBrokerProps } from "./auth/broker-transport.js";
-import { sweepLoginCodes } from "./auth/codes.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeats } from "./billing/seats.js";
 import { billingTick } from "./billing/store.js";
 import { withReadBudget, withRetries } from "./db/retry.js";
-import { stmt } from "./db/stmt.js";
 import { disconnectDirectory } from "./directory/connect.js";
-import { expirePending } from "./directory/store.js";
-import { sweepEmailCounters } from "./email/send.js";
 import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
-import { sweepOAuthStore } from "./mcp/oauth-store.js";
-import { sweepUngrantedClients } from "./mcp/registrations.js";
-import { socketIndexStub } from "./runtime/presence.js";
-import { revokeOutboxBackstop } from "./runtime/revoke-outbox.js";
-import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
-import {
-  backfillActivation,
-  backfillFirstComment,
-} from "./services/analytics.js";
-import {
-  purgeDeleted,
-  reindexStale,
-  sweepLostIndexJobs,
-} from "./services/artifacts.js";
-import { sweepAuditEvents } from "./services/audit.js";
-import { drainRunVersionFanout } from "./services/bus.js";
-import { sweepPictures } from "./services/comment-pictures.js";
-import { sweepConfirmEffects } from "./services/confirm-effects.js";
 import {
   type DailyMaintenanceResult,
   runDailyMaintenance,
   runFixedMaintenanceChild,
-} from "./services/cron-maintenance.js";
-import { feedSync, kickSync, syncPausedFor } from "./services/directory.js";
-import { pullEmailEvents, sweepEmailEvents } from "./services/email-events.js";
-import { scanFirstComments } from "./services/first-comment-scan.js";
-import { purgeFolders } from "./services/folders.js";
-import { sweepGithubData } from "./services/github.js";
-import {
-  checkGithubAppPermissions,
-  githubReadsConfigured,
-} from "./services/github-app.js";
-import { sweepInboxLater } from "./services/inbox-later.js";
+} from "./page-reads/index.js";
+import { socketIndexStub } from "./runtime/presence.js";
+import { feedSync, syncPausedFor } from "./services/directory.js";
+import { pullEmailEvents, } from "./services/email-events.js";
 import {
   drainMaintenance,
   finalizeMaintenanceDay,
@@ -56,12 +27,7 @@ import {
   maintenanceUnit,
   withMaintenanceBudget,
 } from "./services/maintenance-budget.js";
-import { checkLatestRelease } from "./services/release.js";
-import { sendSetupReminders } from "./services/setup-reminder.js";
-import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
-import { sweepUploads } from "./services/uploads.js";
-import { embedUserWords } from "./services/user-word-recall.js";
 
 /**
  * Platform system jobs (hosted). The platform calls an install's

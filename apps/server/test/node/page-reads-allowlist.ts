@@ -109,14 +109,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       serveFile: 2,
     },
   },
-  "cron.ts": {
-    tag: "not yet moved",
-    units: {
-      daily: 1,
-      run: 4,
-      scheduled: 2,
-    },
-  },
   "db/client.ts": {
     tag: "declaration",
     reason:

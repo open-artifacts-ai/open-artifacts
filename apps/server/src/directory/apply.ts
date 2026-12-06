@@ -4,6 +4,7 @@ import { authConfig } from "../auth/config.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
+import { requireCompletedPostCutoffGrantDemand } from "../mcp/oauth-receipts.js";
 import { revokeUserLive, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { moveUserEmail } from "../services/email-move.js";
@@ -439,6 +440,11 @@ async function applyLinked(
   if (u.deleted) {
     if (r.status !== "removed" || r.email !== placeholder(r.uid))
       await deleteUser(env, r.uid, "directory_delete", guard, o.ctx);
+    else
+      await requireCompletedPostCutoffGrantDemand(env, {
+        userId: r.uid,
+        purpose: "status",
+      });
     return;
   }
   // A removed row is never renamed. Only a row directory sync removed
@@ -495,6 +501,11 @@ async function applyLinked(
       o.ctx,
     );
   }
+  if (u.suspended && r.status === "suspended")
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId: r.uid,
+      purpose: "status",
+    });
   if (email && r.email && r.email !== email)
     await changeEmail(env, r.uid, r.email, email, guard);
 }

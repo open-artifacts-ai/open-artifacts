@@ -3,6 +3,7 @@ import { newId } from "@oa/shared";
 import { authConfig } from "../auth/config.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import { audit } from "../services/audit.js";
 import { SYSTEM_ACTOR, setUserStatus } from "../services/members.js";
@@ -206,7 +207,7 @@ export async function bindPage(
     const { results } = await stmt(env.DB, SUSPENDED_LINKED)
       .bind(ids)
       .all<{ id: string }>();
-    if (results.length === 0) return;
+    if (results.length === 0) break;
     for (const r of results) {
       guard();
       await setUserStatus(
@@ -219,6 +220,20 @@ export async function bindPage(
       );
     }
   }
+  // A previous attempt may already have applied the status cutoff before
+  // returning pending. Do not advance this Google page past its durable work.
+  const pending = await env.DB.prepare(`select 1 from settings s
+    join users u on case when json_valid(s.value) then json_extract(s.value,'$.cutoff.id') else null end=u.id
+    join identities i on i.user_id=u.id and i.provider='google'
+    where s.key>='oauth:cutoff-demand:' and s.key<'oauth:cutoff-demand;'
+      and i.subject in (select value from json_each(?)) limit 1`)
+    .bind(ids)
+    .first();
+  if (pending)
+    throw new ApiError(
+      "storage_unavailable",
+      "Directory cleanup is still pending. Try again.",
+    );
 }
 
 /**

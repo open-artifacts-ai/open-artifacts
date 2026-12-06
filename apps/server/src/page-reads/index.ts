@@ -176,3 +176,9 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+
+export {
+  type DailyMaintenanceResult,
+  runDailyMaintenance,
+  runFixedMaintenanceChild,
+} from "./maintenance-parent.js";

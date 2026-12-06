@@ -3,7 +3,7 @@ import { newId } from "@oa/shared";
 import { beforeEach, expect, it } from "vitest";
 import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
-import { runDailyMaintenance } from "../src/services/cron-maintenance.js";
+import { runDailyMaintenance } from "../src/page-reads/index.js";
 import { finalizeMaintenanceDay } from "../src/services/maintenance.js";
 import {
   maintenanceBudget,
