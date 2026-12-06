@@ -2039,7 +2039,7 @@ export async function transferArtifact(
       }),
       stmt(
         env.DB,
-        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null
+        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null, slug = null
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
       ).bind(toUserId, id, user.id),

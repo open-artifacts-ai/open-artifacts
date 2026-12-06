@@ -37,6 +37,7 @@ export const SHAPE = {
   frozen_edits: 500,
   identities: 100_000,
   artifacts: 300_000,
+  artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
@@ -1432,6 +1433,19 @@ export const RULES: Record<string, Rule> = {
         payload_json: "{}",
         fetched_at: t,
         expires_at: t + 30_000,
+      };
+    },
+  },
+  artifact_slug_redirects: {
+    rows: (c) =>
+      Math.min(c.count("artifact_slug_redirects"), c.artifacts.length),
+    row: (i, c) => {
+      const a = c.artifacts[i] ?? c.pick(c.artifacts);
+      return {
+        owner_id: a.owner,
+        old_slug: `old-slug-${i}`,
+        artifact_id: a.id,
+        created_at: c.time(),
       };
     },
   },

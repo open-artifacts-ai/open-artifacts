@@ -476,6 +476,10 @@ export const ArtifactSummarySchema = z.object({
    * names them ("Shared by {name} · You're a guest").
    */
   sharedBy: z.object({ name: z.string() }).optional(),
+  /** #3997: human-readable URL slug (present when artifacts.slug_urls is on). */
+  slug: z.string().optional(),
+  /** #3997: slugged artifact path `/@<handle>/<slug>` when owner has a handle and artifacts.slug_urls is on. */
+  slugUrl: z.string().optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 

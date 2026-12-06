@@ -3474,6 +3474,10 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /a/:id",
   "GET /a/:id/full",
   "GET /a/:id/v/:v",
+  // #3997 Slice 2: flag-gated slugged artifact URLs; handler enforces view authz
+  // before 308 or shell (covered by slug-urls.test.ts).
+  "GET /:atHandle{@[^/]+}/:slug",
+  "GET /api/v1/resolve-slug/:handle/:slug",
   "GET /*",
   "HEAD /*",
 ];

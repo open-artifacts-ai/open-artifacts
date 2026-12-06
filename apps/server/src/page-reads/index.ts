@@ -159,3 +159,12 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+export {
+  assignArtifactSlug,
+  ensureSlugForRestore,
+  ownerHandleOf,
+  type PublicPageOg,
+  publicOgForPage,
+  type ResolvedSlugTarget,
+  resolveSlugTarget,
+} from "./slugs.js";

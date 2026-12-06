@@ -145,6 +145,11 @@ import {
 } from "./manifest.js";
 import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
+import {
+  assignArtifactSlug,
+  ensureSlugForRestore,
+  withSlugMetadata,
+} from "./slugs.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
@@ -351,6 +356,10 @@ export async function publish(
   let visCas = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
+  /** #3997: existing artifact's owner, title and slug before this publish (for rename redirects). */
+  let prevOwnerId = user.id;
+  let prevTitle: string | null = null;
+  let prevSlug: string | null = null;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
   if (input.id === undefined) {
@@ -397,6 +406,9 @@ export async function publish(
           { path: "folderId", reason: "use_move" },
         );
       create = false;
+      prevOwnerId = a.ownerId;
+      prevTitle = a.title;
+      prevSlug = a.slug;
       // #1100: a doc changes through edit_doc; other artifacts never become docs.
       if (a.doc === 1) throw useEditDoc();
       if (asDoc) throw notConvertible();
@@ -783,6 +795,13 @@ export async function publish(
             "An upload was already used. Create a new one with create_upload.",
           );
     throw notFound();
+  }
+  if (create) {
+    await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
+  } else if (input.title !== undefined && input.title !== prevTitle) {
+    await assignArtifactSlug(env, prevOwnerId, id, input.title, {
+      recordRedirectFrom: prevSlug,
+    });
   }
   agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that
@@ -1432,7 +1451,7 @@ export async function getSummary(
   }
   const by = await sharedByName(env, caller, id, r.shareRole);
   if (by) decorated.sharedBy = by;
-  return decorated;
+  return withSlugMetadata(env, caller, decorated, r.artifact.slug);
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */
@@ -2817,6 +2836,11 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
+    if (p.title !== undefined && p.title !== a.title) {
+      await assignArtifactSlug(env, a.ownerId, id, p.title, {
+        recordRedirectFrom: a.slug,
+      });
+    }
     invalidateAskSlotsCache(id);
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
@@ -3065,6 +3089,9 @@ export async function undelete(
     // (#1499, invariant 5). The update below re-checks it.
     if (await inTrashedFolder(env, id)) throw parentInTrash();
     const cutoff = Date.now() - LIMITS.softDeleteDays * DAY;
+    // #3997: ensure the restored artifact's slug doesn't collide with a live
+    // artifact that claimed the same slug while this one was in Trash.
+    await ensureSlugForRestore(env, a.ownerId, id, a.title, a.slug);
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.

@@ -116,6 +116,8 @@ const SESSION_PATHS = [
   // #1346 the reach confirm page, the same.
   "/bus/reach/confirm",
   "/bus/reach/confirm/*",
+  // #3997 Slice 2: slugged artifact URLs authorize before serving or 308.
+  "/:atHandle{@[^/]+}/:slug",
 ] as const;
 
 // PUT R.upload(id) is authorized by its signature: no session, no CSRF.
