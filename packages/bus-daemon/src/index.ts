@@ -136,6 +136,7 @@ import {
   CODEX_REFUSALS,
   type CodexAttestDeps,
   type CodexRestore,
+  codexArtifactsProxyNamespaces,
   codexAttestor,
   codexConfigHome,
   codexEntryNamespace,
@@ -1569,8 +1570,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
   const codexCheck = codexAttestor({
-    // #1856: the proxied instance entry's calls are attested as the adapter's are.
-    namespaces: () => codexProxyNamespaces(home()),
+    // #1856 / #3995: the proxied instance entry's calls (legacy mcp-proxy swaps
+    // and `oa-bus mcp-artifacts` entries in $CODEX_HOME/config.toml) are
+    // attested as the adapter's are.
+    namespaces: () => [
+      ...new Set([
+        ...codexProxyNamespaces(home()),
+        ...codexArtifactsProxyNamespaces(cxHome, cxBusHome),
+      ]),
+    ],
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
@@ -5170,11 +5178,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // #3043: the rules a session is told at start, or none when opted out.
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
-        linked: (ref, hash) => {
+        linked: (ref, hash, expectedOrigin) => {
           // The adapter then adds the argument to its calls: only for a hub
           // whose /mcp strips it (an older one fails a strict tool schema).
           const lane = laneOfRef(ref);
           if (!lane?.link || !lane.linkArg) return false;
+          // #3995: when the caller specifies the target origin it will send the
+          // proof to, refuse to bind unless the agent's lane hub origin matches.
+          if (
+            expectedOrigin !== undefined &&
+            instanceOrigin(lane.cfg.hub) !== expectedOrigin
+          ) {
+            return false;
+          }
           const rec = agents.byRef(ref);
           if (!rec?.live) return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);

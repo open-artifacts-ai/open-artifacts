@@ -178,7 +178,22 @@ async function mcpWithMachineUnguarded(
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
-  const verdict = await reportLink(env, user.id, `machine:${machine.id}`, link);
+  // #3995: scope must-link per (machine, harness kind) so one linked interactive
+  // harness enforces linking across daemon restarts without locking out
+  // separate unlinked harnesses or headless callers sharing `oa_machine_...`.
+  // Any explicitly presented proof that fails verification always fails closed
+  // on writes (even on a never-linked machine).
+  const harnessKind = link.identity?.kind ?? link.linkKind;
+  const verdict = harnessKind
+    ? await reportLink(
+        env,
+        user.id,
+        `machine:${machine.id}:${harnessKind}`,
+        link,
+      )
+    : "never";
+  const forgedOrInvalidProof =
+    link.proofAttempted === true && link.identity === undefined;
   const agent: AgentAttr = {
     name: machine.label,
     version: null,
@@ -186,7 +201,7 @@ async function mcpWithMachineUnguarded(
     ...(link.late ? { [lateVersion]: link.late } : {}),
     ...(link.identity ? { identity: link.identity } : {}),
     ...(!link.identity && link.why ? { unlinked: link.why } : {}),
-    ...(verdict === "must" ? { mustLink: true } : {}),
+    ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
   return withCred({ kind: "machine", id: machine.id }, () =>

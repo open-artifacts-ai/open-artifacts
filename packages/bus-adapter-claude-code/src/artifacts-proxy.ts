@@ -1,36 +1,39 @@
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
-  existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import {
   ADAPTER_CAPS,
   type DaemonClient,
   type Hello,
+  LINK_KIND_HEADER,
   LINK_PROOF_HEADER,
+  systemTool,
 } from "@oa/bus-ipc";
 import {
   AGY_META_CONVERSATION,
   type AgyConversation,
   agyHello,
   currentAgyConversations,
-  findAgy,
+  isAgy,
   isAgyConversationId,
   type Proc,
   readAgyConversation,
-  readProc,
+  readLinuxProc,
 } from "./antigravity.ts";
 import { codexCall, codexHello, TURN_META } from "./codex.ts";
 import {
@@ -43,14 +46,22 @@ import {
 } from "./forward.ts";
 import { discoverFreeHandSession, freehandHello } from "./freehand.ts";
 import {
-  ancestorChain,
   busHome,
-  claudeProcStartOf,
   claudeSessionsDir,
-  lookupSession,
-  procStartOf,
+  notASession,
+  PS_TIMEOUT_MS,
+  peerTokenFor,
+  readSessionFile,
   sessionHello,
+  statStartTicks,
 } from "./session.ts";
+
+const execFileAsync = promisify(execFile);
+
+/** Antigravity subagent root conversation id `_meta` key (mirrors server `nativeSessionOf`). */
+const AGY_META_ROOT_CONVERSATION = "antigravity.google/root_conversation_id";
+/** OpenCode session id `_meta` key (mirrors server `nativeSessionOf`). */
+const OPENCODE_META_SESSION = "ai.opencode/sessionID";
 
 /** The call id Codex mints for each call an `exec` makes (the daemon's own test). */
 const EXEC_CALL = /^exec-[0-9a-f-]{36}$/;
@@ -100,13 +111,25 @@ export function originOf(hub: string): string {
 export function readMachineCredential(
   home: string,
 ): MachineCredential | undefined {
-  if (existsSync(join(home, "revoked"))) return undefined;
+  try {
+    lstatSync(join(home, "revoked"));
+    return undefined;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+  }
   const file = join(home, "machine.json");
   let text: string;
   let mode: number;
   try {
-    mode = statSync(file).mode;
-    text = readFileSync(file, "utf8");
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) return undefined;
+      mode = st.mode;
+      text = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return undefined;
   }
@@ -348,42 +371,219 @@ export type ArtifactsLinkSession = {
   hello: Hello;
 };
 
+export type AsyncProc = (
+  pid: number,
+) =>
+  | { ppid: number; name: string }
+  | null
+  | Promise<{ ppid: number; name: string } | null>;
+
+/** Non-blocking process lookup: Linux `/proc` first, async `ps` elsewhere. */
+async function readProcAsync(
+  pid: number,
+): Promise<{ ppid: number; name: string } | null> {
+  const linux = readLinuxProc(pid);
+  if (linux) return linux;
+  try {
+    const { stdout } = await execFileAsync(
+      systemTool("ps"),
+      ["-o", "ppid=,comm=", "-p", String(pid)],
+      {
+        encoding: "utf8",
+        timeout: PS_TIMEOUT_MS,
+      },
+    );
+    const m = /^(\d+)\s+(.+)$/.exec(stdout.trim());
+    return m ? { ppid: Number(m[1]), name: m[2] as string } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function psFieldAsync(
+  field: string,
+  pid: number,
+): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      systemTool("ps"),
+      ["-o", `${field}=`, "-p", String(pid)],
+      {
+        encoding: "utf8",
+        timeout: PS_TIMEOUT_MS,
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+      },
+    );
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function procStartAsync(pid: number): Promise<string | null> {
+  return psFieldAsync("lstart", pid);
+}
+
+async function claudeProcStartAsync(pid: number): Promise<string | null> {
+  if (process.platform !== "linux") return procStartAsync(pid);
+  try {
+    return statStartTicks(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+type AncestorNode = { pid: number; name: string; distance: number };
+
+async function walkAncestorsAsync(
+  fromPpid: number,
+  proc: Proc | AsyncProc,
+): Promise<AncestorNode[]> {
+  const out: AncestorNode[] = [];
+  let cur = fromPpid;
+  for (let i = 0; i < 12 && cur > 1; i += 1) {
+    const p = await proc(cur);
+    if (!p) break;
+    out.push({ pid: cur, name: p.name, distance: i + 1 });
+    if (!p.ppid || p.ppid === cur) break;
+    cur = p.ppid;
+  }
+  return out;
+}
+
 export type ResolveSessionDeps = {
   home?: string;
   pid?: number;
   ppid?: number;
-  proc?: Proc;
-  procStart?: (pid: number) => string | null;
-  claudeProcStart?: (pid: number) => string | null;
+  proc?: Proc | AsyncProc;
+  procStart?: (pid: number) => string | null | Promise<string | null>;
+  claudeProcStart?: (pid: number) => string | null | Promise<string | null>;
   sessionsDir?: string;
-  ancestors?: (pid: number) => number[];
+  ancestors?: (pid: number) => number[] | Promise<number[]>;
   env?: Record<string, string | undefined>;
   userHome?: string;
   cwd?: string;
 };
 
+async function resolveAgySession(
+  agyPid: number,
+  metaRec: Record<string, unknown> | undefined,
+  home: string,
+  procStart: (pid: number) => string | null | Promise<string | null>,
+): Promise<ArtifactsLinkSession | undefined> {
+  const hasRoot =
+    metaRec !== undefined && Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION);
+  const named = metaRec?.[AGY_META_CONVERSATION];
+  if (named !== undefined && !isAgyConversationId(named)) return undefined;
+  // Mirror server `nativeSessionOf`: refuse Antigravity subagents where
+  // `root_conversation_id` is present and differs from `conversation_id`,
+  // and NEVER fall back to binding the parent conversation when
+  // `conversation_id` is omitted alongside `root_conversation_id`.
+  if (hasRoot) {
+    if (typeof named !== "string") return undefined;
+    const root = metaRec?.[AGY_META_ROOT_CONVERSATION];
+    if (root !== undefined && root !== named) return undefined;
+  }
+  const start = await procStart(agyPid);
+  let conv: AgyConversation | undefined;
+  if (typeof named === "string") {
+    conv = readAgyConversation(home, agyPid, named);
+  } else if (start !== null) {
+    const live = currentAgyConversations(home, agyPid, start);
+    if (live.length > 1) return undefined;
+    conv = live[0];
+  }
+  if (!conv || start === null || conv.procStart !== start) return undefined;
+  const hello = agyHello(conv, [ADAPTER_CAPS.link]);
+  return hello ? { key: `agy:${conv.conversationId}`, hello } : undefined;
+}
+
+async function resolveClaudeSession(
+  pid: number,
+  claudeAncestors: number[],
+  sessionsDir: string,
+  claudeProcStart: (pid: number) => string | null | Promise<string | null>,
+  cwd: string,
+): Promise<ArtifactsLinkSession | undefined> {
+  for (const anc of claudeAncestors) {
+    const file = readSessionFile(sessionsDir, anc);
+    if (file.state === "none") continue;
+    // The nearest file owns this process, even when it is not a session or unreadable.
+    if (file.state === "unreadable") return undefined;
+    const { rec } = file;
+    if (notASession(rec)) return undefined;
+    if (typeof rec.procStart !== "string") return undefined;
+    const start = await claudeProcStart(anc);
+    if (!start || rec.procStart !== start) return undefined;
+    const socketPath =
+      typeof rec.messagingSocketPath === "string"
+        ? rec.messagingSocketPath
+        : null;
+    const peerToken =
+      socketPath && peerTokenFor(anc, socketPath, sessionsDir, start);
+    const session = {
+      pid: anc,
+      sessionId: rec.sessionId,
+      socketPath,
+      peerToken,
+      name: typeof rec.name === "string" ? rec.name : `claude-${anc}`,
+    };
+    const hello = sessionHello(session, pid, cwd, [ADAPTER_CAPS.link]);
+    return { key: `claude:${session.sessionId}`, hello };
+  }
+  return undefined;
+}
+
 /**
  * Identifies the calling harness session (Codex, Antigravity, FreeHand, or
  * Claude Code) so `ArtifactsMcpProxy` can bind a per-session `link_proof`
  * with the local `oa-bus` daemon. Returns `undefined` when no unambiguous
- * session can be attributed (e.g. Codex subagent/code-mode exec, or multiple
- * live Antigravity conversations with no conversation_id in `_meta`).
+ * session can be attributed (e.g. mixed harness `_meta` keys, Codex
+ * subagent/code-mode exec, Antigravity subagent with mismatched
+ * `root_conversation_id`, or multiple live Antigravity conversations with no
+ * `conversation_id` in `_meta`).
+ *
+ * When `_meta` carries no harness-specific keys, compares ancestor distance
+ * across Claude Code, Antigravity, and FreeHand so a nested harness (e.g.
+ * Claude Code inside an Antigravity or FreeHand shell) always resolves to the
+ * innermost owning harness and never hijacks an outer harness's identity.
  */
-export function resolveArtifactsLinkSession(
+export async function resolveArtifactsLinkSession(
   meta: unknown,
   deps: ResolveSessionDeps = {},
-): ArtifactsLinkSession | undefined {
+): Promise<ArtifactsLinkSession | undefined> {
   const pid = deps.pid ?? process.pid;
   const ppid = deps.ppid ?? process.ppid;
   const env = deps.env ?? process.env;
   const home = deps.home ?? busHome(env);
+  const proc = deps.proc ?? readProcAsync;
+  const procStart = deps.procStart ?? procStartAsync;
+  const claudeProcStart = deps.claudeProcStart ?? claudeProcStartAsync;
+  const sessionsDir = deps.sessionsDir ?? claudeSessionsDir(env);
+  const cwd = deps.cwd ?? process.cwd();
   const metaRec =
     meta && typeof meta === "object" && !Array.isArray(meta)
       ? (meta as Record<string, unknown>)
       : undefined;
 
-  // 1. Codex: _meta carries x-codex-turn-metadata (plus threadId/callId).
-  if (metaRec && TURN_META in metaRec) {
+  // 0. Check explicit harness `_meta` keys first (mirroring server `nativeSessionOf`).
+  const hasAgyMeta =
+    metaRec !== undefined &&
+    (Object.hasOwn(metaRec, AGY_META_CONVERSATION) ||
+      Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION));
+  const hasCodexMeta =
+    metaRec !== undefined &&
+    (Object.hasOwn(metaRec, "threadId") || Object.hasOwn(metaRec, TURN_META));
+  const hasOpencodeMeta =
+    metaRec !== undefined && Object.hasOwn(metaRec, OPENCODE_META_SESSION);
+
+  const metaHarnesses =
+    Number(hasAgyMeta) + Number(hasCodexMeta) + Number(hasOpencodeMeta);
+  if (metaHarnesses > 1) return undefined;
+
+  // 1. Explicit Codex `_meta`.
+  if (hasCodexMeta) {
+    if (!metaRec || !(TURN_META in metaRec)) return undefined;
     const call = codexCall(meta);
     if ("refuse" in call) return undefined;
     if (EXEC_CALL.test(call.callId)) return undefined;
@@ -391,44 +591,74 @@ export function resolveArtifactsLinkSession(
     return hello ? { key: `codex:${call.threadId}`, hello } : undefined;
   }
 
-  // 2. Antigravity (agy CLI or Antigravity Desktop language_server).
-  const proc = deps.proc ?? readProc;
-  const agyPid = findAgy(ppid, proc);
-  if (agyPid !== undefined) {
-    const start = (deps.procStart ?? procStartOf)(agyPid);
-    const named = metaRec?.[AGY_META_CONVERSATION];
-    if (named !== undefined && !isAgyConversationId(named)) return undefined;
-    let conv: AgyConversation | undefined;
-    if (typeof named === "string") {
-      conv = readAgyConversation(home, agyPid, named);
-    } else if (start !== null) {
-      const live = currentAgyConversations(home, agyPid, start);
-      if (live.length > 1) return undefined;
-      conv = live[0];
-    }
-    if (!conv || start === null || conv.procStart !== start) return undefined;
-    const hello = agyHello(conv, [ADAPTER_CAPS.link]);
-    return hello ? { key: `agy:${conv.conversationId}`, hello } : undefined;
+  // 2. Explicit OpenCode `_meta` (not attributed by this proxy; never fall through).
+  if (hasOpencodeMeta) return undefined;
+
+  // Walk process ancestry once (non-blocking) for distance-ordered resolution.
+  const chain = await walkAncestorsAsync(ppid, proc);
+  const agyNode = chain.find((n) => isAgy(n.name));
+
+  // 3. Explicit Antigravity `_meta`.
+  if (hasAgyMeta) {
+    if (!agyNode) return undefined;
+    return resolveAgySession(agyNode.pid, metaRec, home, procStart);
   }
 
-  // 3. FreeHand (FREEHAND_SESSION pointing inside $FREEHAND_HOME/sessions).
+  // 4. Process-tree / env resolution ordered by nearest ancestor distance from `pid`.
+  const claudePids = deps.ancestors
+    ? await deps.ancestors(pid)
+    : [pid, ...chain.map((n) => n.pid)];
+
+  let claudeDist = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < claudePids.length; i += 1) {
+    const anc = claudePids[i];
+    if (
+      anc !== undefined &&
+      readSessionFile(sessionsDir, anc).state !== "none"
+    ) {
+      claudeDist = i;
+      break;
+    }
+  }
+
+  const agyDist = agyNode ? agyNode.distance : Number.POSITIVE_INFINITY;
+
   const fh = discoverFreeHandSession(env, deps.userHome ?? homedir());
+  let freehandDist = Number.POSITIVE_INFINITY;
+  if (fh && fh.pid !== undefined) {
+    if (fh.pid === pid) {
+      freehandDist = 0;
+    } else {
+      const fhNode = chain.find((n) => n.pid === fh.pid);
+      if (fhNode) freehandDist = fhNode.distance;
+    }
+  }
+
+  const minDist = Math.min(claudeDist, agyDist, freehandDist);
+
+  if (minDist < Number.POSITIVE_INFINITY) {
+    if (claudeDist === minDist) {
+      return resolveClaudeSession(
+        pid,
+        claudePids,
+        sessionsDir,
+        claudeProcStart,
+        cwd,
+      );
+    }
+    if (agyDist === minDist && agyNode) {
+      return resolveAgySession(agyNode.pid, metaRec, home, procStart);
+    }
+    if (freehandDist === minDist && fh) {
+      const hello = freehandHello(fh, pid, [ADAPTER_CAPS.link]);
+      return { key: `freehand:${fh.id}`, hello };
+    }
+  }
+
+  // PID-less FreeHand session (e.g. FreeHand Web) when no closer ancestor harness matched.
   if (fh) {
     const hello = freehandHello(fh, pid, [ADAPTER_CAPS.link]);
     return { key: `freehand:${fh.id}`, hello };
-  }
-
-  // 4. Claude Code (nearest ancestor session file in ~/.claude/sessions).
-  const claude = lookupSession(pid, {
-    sessionsDir: deps.sessionsDir ?? claudeSessionsDir(env),
-    ancestors: deps.ancestors ?? ancestorChain,
-    procStart: deps.claudeProcStart ?? claudeProcStartOf,
-  });
-  if (claude.ok) {
-    const hello = sessionHello(claude.session, pid, deps.cwd ?? process.cwd(), [
-      ADAPTER_CAPS.link,
-    ]);
-    return { key: `claude:${claude.session.sessionId}`, hello };
   }
 
   return undefined;
@@ -453,13 +683,23 @@ export type ArtifactsProxyDeps = {
    * Resolves the calling harness session from `tools/call` `_meta` and process
    * context. Defaults to `resolveArtifactsLinkSession`.
    */
-  resolveSession?: (meta: unknown) => ArtifactsLinkSession | undefined;
+  resolveSession?: (
+    meta: unknown,
+  ) =>
+    | ArtifactsLinkSession
+    | undefined
+    | Promise<ArtifactsLinkSession | undefined>;
   /** Test seam: 32 random bytes for a per-session proof. */
   random?: () => Buffer;
   /** Test seam: daemon `link_proof` reply timeout (default: PROOF_MS). */
   proofMs?: number;
   /** Test seam: total link step timeout (default: LINK_MS). */
   linkMs?: number;
+};
+
+type LinkOutcome = {
+  proof?: string;
+  kind?: string;
 };
 
 /**
@@ -470,19 +710,22 @@ export type ArtifactsProxyDeps = {
  * calls through this proxy using the single machine-scoped credential stored
  * mode 0600 in `~/.oa-bus/`.
  *
- * On each `tools/call`, when a local `oa-bus` daemon connector is configured,
- * the proxy resolves the calling session (Antigravity, Codex, FreeHand, or
- * Claude Code), binds an in-memory per-session proof hash with the daemon
- * within `LINK_MS`/`PROOF_MS`, and attaches `X-OA-Agent-Proof-Token` to that
- * request (and any 401 refresh retry). Proofs are kept in memory only (never
- * written to disk or logged) and never cross-contaminate concurrent sessions.
+ * On each `tools/call`, when a machine token is available and a local `oa-bus`
+ * daemon connector is configured, the proxy resolves the calling session
+ * (Antigravity, Codex, FreeHand, or Claude Code), binds an in-memory
+ * per-session proof hash with the daemon within `LINK_MS`/`PROOF_MS` (verifying
+ * the daemon lane's hub origin matches `this.url.origin`), and attaches
+ * `X-OA-Agent-Proof-Token` and `X-OA-Agent-Link-Kind` to that request (and any
+ * 401 refresh retry). Proofs are kept in memory only (never written to disk or
+ * logged) and never cross-contaminate concurrent sessions.
  *
- * Must-link invariant (#3593): once any session on `machine:<id>` links, the
- * server marks `machine:<id>` as must-link. If the daemon is temporarily down
- * or a session cannot be attributed, the proxy degrades within `LINK_MS` and
- * forwards without a proof header: reads still succeed, while writes fail
- * closed on the server with a retryable `not_linked` error until a valid proof
- * is bound on a subsequent call.
+ * Scoped must-link invariant (#3593 / #3995): once a harness on `machine:<id>`
+ * links, the server marks `machine:<id>:<kind>` as must-link (without locking
+ * out unrelated unlinked harnesses or headless callers on the same machine). If
+ * the daemon is temporarily down for that harness, the proxy degrades within
+ * `LINK_MS` and forwards `X-OA-Agent-Link-Kind` without a proof: reads still
+ * succeed, while writes fail closed on the server with a retryable `not_linked`
+ * error until a valid proof is bound on a subsequent call.
  *
  * Token refreshes are serialized via SingleFlightTokenStore so concurrent
  * sessions never race or invalidate each other's tokens, and revoking the
@@ -524,8 +767,10 @@ export class ArtifactsMcpProxy {
     params: { _meta?: unknown } & Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const proof = await this.link(params?._meta);
-    return this.rpc("tools/call", params, signal, proof);
+    const firstToken = this.deps.tokens.get();
+    // Never dial the daemon or bind/send a proof when no valid machine token is available.
+    const link = firstToken ? await this.link(params?._meta) : undefined;
+    return this.rpc("tools/call", params, signal, link, { token: firstToken });
   }
 
   private proofFor(sessionKey: string): string {
@@ -543,44 +788,61 @@ export class ArtifactsMcpProxy {
 
   /**
    * Acquires this session's proof once the local daemon confirms `link_proof`
-   * was bound; returns `undefined` on any failure or timeout within `LINK_MS`.
+   * was bound on the matching instance origin; returns `{ kind }` (no proof) if
+   * a linkable harness session was identified but binding failed or timed out
+   * within `LINK_MS`, or `{}` when no linkable harness session applies.
    * Never throws and never logs the proof.
    */
-  private async link(meta: unknown): Promise<string | undefined> {
-    if (!this.deps.connect) return undefined;
-    return within<DaemonClient, string | undefined>(
+  private async link(meta: unknown): Promise<LinkOutcome> {
+    if (!this.deps.connect) return {};
+    let resolvedKind: string | undefined;
+    const result = await within<DaemonClient, LinkOutcome | undefined>(
       this.deps.linkMs ?? LINK_MS,
-      (st) => this.openLink(meta, st),
+      (st) =>
+        this.openLink(meta, st, (k) => {
+          resolvedKind = k;
+        }),
     );
+    if (result) return result;
+    return resolvedKind ? { kind: resolvedKind } : {};
   }
 
   private async openLink(
     meta: unknown,
     st: { client?: DaemonClient; late?: boolean },
-  ): Promise<string | undefined> {
+    onKind: (kind: string) => void,
+  ): Promise<LinkOutcome> {
     const connect = this.deps.connect;
-    if (!connect) return undefined;
+    if (!connect) return {};
+    let kind: string | undefined;
     try {
-      const session = (this.deps.resolveSession ?? resolveArtifactsLinkSession)(
-        meta,
-      );
-      if (!session || st.late) return undefined;
+      const session = await (
+        this.deps.resolveSession ?? resolveArtifactsLinkSession
+      )(meta);
+      if (!session) return {};
+      kind = session.hello.kind;
+      onKind(kind);
+      if (st.late) return { kind };
       const client = await connect(session.hello);
       st.client = client;
       if (st.late) {
         client.close();
-        return undefined;
+        return { kind };
       }
       const caps = client.welcome.caps;
       if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) {
-        return undefined;
+        return { kind };
       }
       const proof = this.proofFor(session.key);
       const hash = createHash("sha256").update(proof).digest("hex");
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const r = await Promise.race([
-          client.request({ type: "link_proof", hash }),
+          client.request({
+            type: "link_proof",
+            hash,
+            origin: this.url.origin,
+          }),
           new Promise<never>((_, rej) => {
             timer = setTimeout(
               () => rej(new Error("slow")),
@@ -590,13 +852,13 @@ export class ArtifactsMcpProxy {
           }),
         ]);
         return r.type === "link_proofed" && r.bound && !st.late
-          ? proof
-          : undefined;
+          ? { proof, kind }
+          : { kind };
       } finally {
         clearTimeout(timer);
       }
     } catch {
-      return undefined;
+      return kind ? { kind } : {};
     } finally {
       st.client?.close();
     }
@@ -606,14 +868,27 @@ export class ArtifactsMcpProxy {
     method: string,
     params: unknown,
     signal?: AbortSignal,
-    proof?: string,
+    link?: LinkOutcome,
+    prechecked?: { token: string | undefined },
   ): Promise<unknown> {
-    const firstToken = this.deps.tokens.get();
-    const res = await this.send(method, params, firstToken, signal, proof);
+    const firstToken = prechecked ? prechecked.token : this.deps.tokens.get();
+    const res = await this.send(method, params, firstToken, signal, link);
     if (res.status === 401) {
       const nextToken = await this.deps.tokens.refresh(firstToken);
       if (nextToken && nextToken !== firstToken) {
-        const retry = await this.send(method, params, nextToken, signal, proof);
+        const retryLink =
+          link === undefined && method === "tools/call"
+            ? await this.link(
+                (params as { _meta?: unknown } | undefined)?._meta,
+              )
+            : link;
+        const retry = await this.send(
+          method,
+          params,
+          nextToken,
+          signal,
+          retryLink,
+        );
         if (retry.status === 401) {
           this.deps.onRevoked?.(nextToken);
           throw new MachineRevokedError();
@@ -631,14 +906,17 @@ export class ArtifactsMcpProxy {
     params: unknown,
     token: string | undefined,
     signal?: AbortSignal,
-    proof?: string,
+    link?: LinkOutcome,
   ): Promise<Response> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     };
-    if (token) headers.authorization = `Bearer ${token}`;
-    if (proof) headers[LINK_PROOF_HEADER] = proof;
+    if (token) {
+      headers.authorization = `Bearer ${token}`;
+      if (link?.proof) headers[LINK_PROOF_HEADER] = link.proof;
+      if (link?.kind) headers[LINK_KIND_HEADER] = link.kind;
+    }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);
     const res = await this.fetchFn(this.url, {
       method: "POST",

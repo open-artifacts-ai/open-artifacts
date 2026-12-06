@@ -36,7 +36,8 @@ export type LinkReport = {
   }[];
 };
 
-const CRED_RE = /^(grant|token|machine):[A-Za-z0-9_-]{1,128}$/;
+const CRED_RE =
+  /^(?:(grant|token):[A-Za-z0-9_-]{1,128}|machine:[A-Za-z0-9_-]{1,96}(?::[a-z0-9_-]{1,24})?)$/;
 
 export function linkVerdict(
   sql: SqlStorage,

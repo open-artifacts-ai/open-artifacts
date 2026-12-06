@@ -4,10 +4,12 @@ import {
   BUS_ROUTES,
   type ClientFrame,
   isMachineToken,
+  LINK_KIND_HEADER,
   LINK_PROOF_HEADER,
 } from "@oa/bus-protocol";
 import { AgentViaSchema, MCP_PATH, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { machineLinkState } from "../../src/services/bus.js";
 import { sha256Hex } from "../../src/util/crypto.js";
 import {
   daemon,
@@ -245,7 +247,10 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
     )
       .bind(m.id)
       .first<{ lastUsedAt: number | null }>();
-    expect(after?.lastUsedAt).not.toBeNull();
+    // /mcp calls alone must NOT set last_used_at from NULL to non-null:
+    // machineLinkState() uses last_used_at IS NOT NULL to mean a bus daemon connected.
+    expect(after?.lastUsedAt).toBeNull();
+    expect(await machineLinkState(env, user.userId)).toBe("pending");
   });
 
   it("rejects guest machine tokens at /mcp without touching last_used_at", async () => {
@@ -438,8 +443,8 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       } as never);
       await waitFor(d, "link_bound");
 
-      // 1. Before any link on a separate never-linked machine, a forged proof
-      //    never impersonates AgentAlpha or AgentBeta (stays unlinked).
+      // 1. Even on a separate never-linked machine, a forged proof fails closed
+      //    on writes (never publishes or impersonates AgentAlpha/AgentBeta).
       const unlinkedMachine = await machine("unlinked-box", user.userId);
       const forgedOnNew = await mcpPost(
         unlinkedMachine.token,
@@ -456,19 +461,12 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       );
       expect(forgedOnNew.status).toBe(200);
       const forgedOnNewRes = await parseMcpResult(forgedOnNew);
-      expect(forgedOnNewRes.isError).toBeFalsy();
-      expect(forgedOnNewRes.structuredContent?.notLinked).toMatch(
-        /^not linked: /,
+      expect(forgedOnNewRes.isError).toBe(true);
+      expect(forgedOnNewRes.content?.[0]?.text).toMatch(/^not_linked: /);
+      expect(forgedOnNewRes.content?.[0]?.text).toContain("oa-bus doctor");
+      expect(forgedOnNewRes.content?.[0]?.text).not.toContain(
+        "/mcp then Reconnect",
       );
-      const forgedArtId = forgedOnNewRes.structuredContent?.id as string;
-      const forgedVer = await env.DB.prepare(
-        "select agent_name as agentName, agent_identity as agentIdentity from versions where artifact_id = ?1",
-      )
-        .bind(forgedArtId)
-        .first<{ agentName: string | null; agentIdentity: string | null }>();
-      expect(forgedVer?.agentIdentity).toBeNull();
-      expect(forgedVer?.agentName).not.toBe("AgentAlpha");
-      expect(forgedVer?.agentName).not.toBe("AgentBeta");
 
       // 2. Two distinct bus sessions sharing the SAME oa_machine_... with their
       //    own proofs resolve to their two distinct bus identities on publish + comment.
@@ -582,8 +580,15 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       expect(threadsJson).toContain("Note from Beta");
       expect(threadsJson).toContain("AgentBeta");
 
-      // 3. Because machine:<id> is now must-link, a forged or missing proof on
-      //    a write is refused fail-closed (writes nothing), while reads still work.
+      // 3. Because machine:<id>:claude-code is now must-link:
+      //    (a) a forged proof on a write is refused fail-closed,
+      //    (b) a proof-less write from the same harness (e.g. daemon down,
+      //        carrying X-OA-Agent-Link-Kind: claude-code) is refused fail-closed
+      //        with the machine-specific `oa-bus doctor` hint,
+      //    (c) reads still succeed without a proof, AND
+      //    (d) a separate legitimate unlinked caller on the same machine (no proof,
+      //        no X-OA-Agent-Link-Kind — e.g. Pi, Cursor, script, headless claude -p)
+      //        is NOT locked out and still writes attributed to the machine label.
       const forgedWrite = await mcpPost(
         m.token,
         "tools/call",
@@ -601,11 +606,57 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       const forgedWriteParsed = await parseMcpResult(forgedWrite);
       expect(forgedWriteParsed.isError).toBe(true);
       expect(forgedWriteParsed.content?.[0]?.text).toMatch(/^not_linked: /);
+      expect(forgedWriteParsed.content?.[0]?.text).toContain("oa-bus doctor");
 
-      const readNoProof = await mcpPost(m.token, "tools/call", {
-        name: "list_artifacts",
-        arguments: {},
+      const daemonDownWrite = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "publish_artifact",
+          arguments: {
+            title: "Should Be Refused Daemon Down",
+            format: "markdown",
+            content: "nope",
+          },
+        },
+        { [LINK_KIND_HEADER]: "opencode" },
+      );
+      expect(daemonDownWrite.status).toBe(200);
+      const daemonDownParsed = await parseMcpResult(daemonDownWrite);
+      expect(daemonDownParsed.isError).toBe(true);
+      expect(daemonDownParsed.content?.[0]?.text).toMatch(/^not_linked: /);
+      expect(daemonDownParsed.content?.[0]?.text).toContain("oa-bus doctor");
+
+      const separateCallerWrite = await mcpPost(m.token, "tools/call", {
+        name: "publish_artifact",
+        arguments: {
+          title: "Unlinked Script Artifact",
+          format: "markdown",
+          content: "ok from separate harness",
+        },
       });
+      expect(separateCallerWrite.status).toBe(200);
+      const separateCallerParsed = await parseMcpResult(separateCallerWrite);
+      expect(separateCallerParsed.isError).toBeFalsy();
+      const separateArtId = separateCallerParsed.structuredContent
+        ?.id as string;
+      const separateVer = await env.DB.prepare(
+        "select agent_name as agentName, agent_identity as agentIdentity from versions where artifact_id = ?1",
+      )
+        .bind(separateArtId)
+        .first<{ agentName: string | null; agentIdentity: string | null }>();
+      expect(separateVer?.agentIdentity).toBeNull();
+      expect(separateVer?.agentName).toBe("shared-workstation");
+
+      const readNoProof = await mcpPost(
+        m.token,
+        "tools/call",
+        {
+          name: "list_artifacts",
+          arguments: {},
+        },
+        { [LINK_KIND_HEADER]: "opencode" },
+      );
       expect(readNoProof.status).toBe(200);
       const readParsed = await parseMcpResult(readNoProof);
       expect(readParsed.isError).toBeFalsy();
