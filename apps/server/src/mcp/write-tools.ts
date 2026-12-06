@@ -54,3 +54,26 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "github_get_file",
   "github_get_diff",
 ]);
+
+/**
+ * #3997 Slice 1: explicit allowlist of MCP tools permitted for a read-only
+ * PAT (`scope: "read"`). Fails closed: any tool not listed here (including
+ * newly added tools, all write tools, bus proposals, and GitHub repo reads)
+ * is omitted from `tools/list` and refused with `403 insufficient_scope`.
+ */
+export const READONLY_TOKEN_TOOLS: ReadonlySet<string> = new Set([
+  "get_artifact",
+  "list_artifacts",
+  "search_artifacts",
+  "list_versions",
+  "list_comments",
+  "list_user_decisions",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+  "get_folder",
+  "list_spaces",
+  "list_chat",
+  "get_comment_picture",
+  "get_chat_picture",
+]);

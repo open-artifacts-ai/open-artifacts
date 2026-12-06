@@ -6,6 +6,7 @@ import {
   type TokenCreated,
   TokenCreateInputSchema,
   TokenPatchSchema,
+  type TokenScope,
 } from "@oa/shared";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
@@ -15,12 +16,15 @@ import {
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
+import { tokenScopeOf } from "../auth/pat.js";
 import { orgCan } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import { tokens } from "../db/schema.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
+import { execCtx } from "../http/middleware.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf } from "../services/bus.js";
@@ -44,6 +48,7 @@ const toToken = (r: {
   lastUsedAt: number | null;
   versionsPublished: number;
   githubReads: number;
+  scope: string;
 }): Token => ({
   id: r.id,
   label: r.label,
@@ -51,6 +56,7 @@ const toToken = (r: {
   lastUsedAt: r.lastUsedAt == null ? null : iso(r.lastUsedAt),
   versionsPublished: r.versionsPublished,
   githubReads: r.githubReads === 1,
+  scope: tokenScopeOf(r.scope),
 });
 
 export function mountTokens(app: AppType): void {
@@ -64,6 +70,7 @@ export function mountTokens(app: AppType): void {
         lastUsedAt: tokens.lastUsedAt,
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
+        scope: tokens.scope,
       })
       .from(tokens)
       .where(and(eq(tokens.userId, user.id), isNull(tokens.revokedAt)))
@@ -75,7 +82,16 @@ export function mountTokens(app: AppType): void {
     const user = requireUser(c);
     if (c.var.tokenId || !orgCan(user, "tokens.create"))
       throw new ApiError("not_found", "Not found");
-    const { label } = await jsonBody(c, TokenCreateInputSchema);
+    const { label, scope: requestedScope } = await jsonBody(
+      c,
+      TokenCreateInputSchema,
+    );
+    const scope: TokenScope = requestedScope ?? "full";
+    if (scope === "read") {
+      const flags = await runtimeFlags(c.env, user, execCtx(c));
+      if (!flags["auth.readonly_tokens"])
+        throw new ApiError("not_found", "Not found");
+    }
     // Session-only: a PAT cannot mint PATs.
     const id = newId();
     const token = newPat();
@@ -88,13 +104,21 @@ export function mountTokens(app: AppType): void {
     // lands only when the insert did.
     const [res] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `insert into tokens (id, user_id, label, token_hash, created_at)
-       select ?1, ?2, ?3, ?4, ?5
-       where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?6
+        `insert into tokens (id, user_id, label, token_hash, created_at, scope)
+       select ?1, ?2, ?3, ?4, ?5, ?6
+       where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?7
          and exists (select 1 from users where id = ?2 and status = 'active')`,
-      ).bind(id, user.id, label, await sha256Hex(token), now, MAX_ACTIVE),
+      ).bind(
+        id,
+        user.id,
+        label,
+        await sha256Hex(token),
+        now,
+        scope,
+        MAX_ACTIVE,
+      ),
       audit(c.env, "token.create", { type: "token", id }, userActor(user.id), {
-        detail: { label },
+        detail: { label, scope },
         when: { sql: "changes() > 0", args: [] },
       }),
     ]);
@@ -112,6 +136,7 @@ export function mountTokens(app: AppType): void {
       lastUsedAt: null,
       versionsPublished: 0,
       githubReads: false,
+      scope,
       token,
     };
     return c.json(out, 201);
@@ -141,6 +166,27 @@ export function mountTokens(app: AppType): void {
         throw new ApiError("not_found", "Not found");
       }
     }
+    const id = c.req.param("id");
+    if (patch.githubReads) {
+      const existing = await getDb(c.env)
+        .select({ scope: tokens.scope })
+        .from(tokens)
+        .where(
+          and(
+            eq(tokens.id, id),
+            eq(tokens.userId, user.id),
+            isNull(tokens.revokedAt),
+          ),
+        )
+        .get();
+      if (!existing) throw new ApiError("not_found", "Not found");
+      if (tokenScopeOf(existing.scope) === "read") {
+        throw new ApiError(
+          "bad_request",
+          "Read-only API keys cannot be granted GitHub repo read access",
+        );
+      }
+    }
     const updates: Partial<{ label: string; githubReads: number }> = {};
     if (patch.label !== undefined) updates.label = patch.label;
     if (patch.githubReads !== undefined)
@@ -150,7 +196,7 @@ export function mountTokens(app: AppType): void {
       .set(updates)
       .where(
         and(
-          eq(tokens.id, c.req.param("id")),
+          eq(tokens.id, id),
           eq(tokens.userId, user.id),
           isNull(tokens.revokedAt),
         ),
@@ -162,6 +208,7 @@ export function mountTokens(app: AppType): void {
         lastUsedAt: tokens.lastUsedAt,
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
+        scope: tokens.scope,
       });
     if (!row) throw new ApiError("not_found", "Not found");
     if (patch.githubReads !== undefined) {
