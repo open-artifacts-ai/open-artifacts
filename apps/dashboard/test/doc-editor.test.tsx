@@ -700,7 +700,10 @@ describe("DocEditor", () => {
 
   it("a hello at the cap is the doc-full state: read-only, the full message", async () => {
     const p = fakeProviders();
-    render(<DocEditor {...base} canEdit makeProvider={p.make} />);
+    const onStatus = vi.fn();
+    render(
+      <DocEditor {...base} canEdit makeProvider={p.make} onStatus={onStatus} />,
+    );
     const f = p.made.last as NonNullable<typeof p.made.last>;
     f.autoHello = { bytes: 2097152, cap: 2097152 };
     act(() => f.connect());
@@ -708,6 +711,7 @@ describe("DocEditor", () => {
       "This doc is full (2 MB) and is read-only.",
     );
     expect(screen.queryByRole("toolbar")).toBeNull();
+    await waitFor(() => expect(onStatus).toHaveBeenLastCalledWith("view"));
   });
 
   it("reports the hello's version to onCurrentVersion", async () => {

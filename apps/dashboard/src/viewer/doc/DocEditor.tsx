@@ -210,7 +210,7 @@ export function DocEditor(props: DocEditorProps) {
     ended === "signed_out" ||
     ended === "save_failed"
       ? null
-      : !props.canEdit || role === "read"
+      : !props.canEdit || role === "read" || snap.error === DOC_TOO_LARGE_CODE
         ? "view"
         : snap.reconnecting
           ? "reconnecting"

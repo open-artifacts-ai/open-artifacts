@@ -38,10 +38,9 @@ const relativePosition = z
       return false;
     }
   });
-export const yjsAnchorSchema = z.strictObject({
-  from: relativePosition,
-  to: relativePosition,
-});
+const yjsAnchorShape = { from: relativePosition, to: relativePosition };
+export const yjsAnchorSchema = z.strictObject(yjsAnchorShape);
+const yjsAnchorResponseSchema = z.object(yjsAnchorShape);
 
 const textAnchorBaseShape = {
   kind: z.literal("text"),
@@ -105,7 +104,7 @@ export const anchorResponseSchema = z.discriminatedUnion("kind", [
   z.object({
     ...textAnchorBaseShape,
     block: blockHintResponseSchema.optional(),
-    yjs: yjsAnchorSchema.optional(),
+    yjs: yjsAnchorResponseSchema.optional(),
   }),
   z.object(pinAnchorShape),
   z.object(elementAnchorShape),

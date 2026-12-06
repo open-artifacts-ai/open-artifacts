@@ -393,7 +393,11 @@ describe("API response schemas are forward-compatible with additive fields", () 
             prefix: "",
             suffix: "",
             block: { line: 3, futureBlockField: "x" },
-            yjs: { from: "AQdkZWZhdWx0AA==", to: "AQdkZWZhdWx0AA==" },
+            yjs: {
+              from: "AQdkZWZhdWx0AA==",
+              to: "AQdkZWZhdWx0AA==",
+              futurePositionField: true,
+            },
             futureAnchorField: "v2",
           },
           version: 1,
