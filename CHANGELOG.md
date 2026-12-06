@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.358.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.357.0...v0.358.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** UX parity Slice 1 — live agent activity, active-tab suppression, top-3 mentions, drafts & highlight polish ([#4013](https://github.com/open-artifacts-ai/open-artifacts/issues/4013)) ([37af2ef](https://github.com/open-artifacts-ai/open-artifacts/commit/37af2efffd4228e03b625d2292dd0b9a31a19736))
+
 ## [0.357.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.356.0...v0.357.0) (2026-12-06)
 
 
