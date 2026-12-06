@@ -1535,6 +1535,109 @@ describe("#2381 deciders on the card", () => {
       }),
     );
   });
+
+  it("hides 'can weigh in' in the post-pass decider bar once the ask is closed", async () => {
+    const t = askThread(
+      {},
+      {
+        to: [me, sam],
+        decider: sam,
+        role: "weigh",
+        closed: true,
+        handoffs: [
+          {
+            from: me,
+            to: sam,
+            at: "2026-11-05T10:30:00Z",
+            reason: "Sam owns pricing",
+          },
+        ],
+        answer: {
+          optionId: "a",
+          by: sam,
+          at: "2026-11-05T11:00:00Z",
+          typed: true,
+          yes: false,
+        },
+        picks: [
+          {
+            by: sam,
+            optionId: "a",
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+          },
+        ],
+      },
+    );
+    serveThreads(() => [t]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(await within(c).findByRole("button", { name: /Show$/ }));
+    await waitFor(() => expect(c.querySelector("[data-ask]")).not.toBeNull());
+    expect(within(c).queryByText(/can weigh in/)).toBeNull();
+    expect(c.querySelector(".pass-who")).toBeNull();
+    expect(c.querySelector(".pass-history")).not.toBeNull();
+  });
+
+  it("keeps the open pass picker mounted on background refetch error and styles errors", async () => {
+    const t = askThread(
+      {},
+      {
+        to: [me, sam],
+        decider: me,
+        role: "decide",
+        canPass: true,
+      },
+    );
+    serveThreads(() => [t]);
+    let failCandidates = false;
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        failCandidates
+          ? HttpResponse.json({ message: "Too many searches" }, { status: 429 })
+          : HttpResponse.json({ items: [sam] }),
+      ),
+      http.post(`*${R.commentAskDecider(OWNED, "t-ask", "c-ask")}`, () =>
+        HttpResponse.json(
+          { error: { code: "bad_request", message: "Could not pass ask" } },
+          { status: 400 },
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Not mine to decide" }),
+    );
+    const passBtn = within(c).getByRole("button", { name: "Pass on" });
+    expect(passBtn).toBeDisabled();
+
+    fireEvent.click(await within(c).findByRole("button", { name: "Sam" }));
+    fireEvent.change(within(c).getByLabelText("Why (optional)"), {
+      target: { value: "Sam owns pricing" },
+    });
+
+    // Simulate a background refetch failure while the picker is open.
+    failCandidates = true;
+    await lastClient.invalidateQueries({ queryKey: ["pass-candidates"] });
+    await waitFor(() =>
+      expect(
+        lastClient
+          .getQueryCache()
+          .findAll({ queryKey: ["pass-candidates"] })
+          .some((q) => q.state.status === "error"),
+      ).toBe(true),
+    );
+    expect(within(c).getByLabelText("Why (optional)")).toHaveValue(
+      "Sam owns pricing",
+    );
+
+    // Submit error renders with role="alert" and destructive class.
+    fireEvent.click(within(c).getByRole("button", { name: "Pass to Sam" }));
+    const alert = await within(c).findByRole("alert");
+    expect(alert).toHaveClass("pass-error");
+    expect(alert).toHaveTextContent(/Could not pass ask/);
+  });
   const decidedCardLines = async (pick: RegExp) => {
     const mayaClaude = {
       kind: "agent" as const,

@@ -26,13 +26,15 @@ for (const width of [1280, 390])
         .first();
       await card.getByRole("button", { name: "Not mine to decide" }).click();
       const box = card.getByRole("form", { name: "Who should decide?" });
+      const key = `${width}-${theme}`;
+      await expect(box.getByRole("button", { name: "Pass on" })).toBeDisabled();
+      await shot(box, `${key}-picker-disabled`);
       const sam = box.getByRole("button", { name: "Sam", exact: true });
       await sam.click();
       await expect(sam).toHaveAttribute("aria-pressed", "true");
       await expect(box.getByRole("button", { name: /Dana/ })).toBeDisabled();
       await box.getByLabel("Why (optional)").fill("Sam owns pricing.");
       await box.getByLabel("Why (optional)").blur();
-      const key = `${width}-${theme}`;
       await shot(box, `${key}-picker`);
       await box.getByRole("button", { name: "Pass to Sam" }).click();
       await expect(card.locator(".pass-who")).toHaveText(

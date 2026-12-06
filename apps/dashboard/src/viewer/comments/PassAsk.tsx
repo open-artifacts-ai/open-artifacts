@@ -59,7 +59,11 @@ export function PassAsk({
       p.id !== ask.decider?.id &&
       (!ask.passWithin || ask.passWithin.includes(p.id)),
   );
-  if (candidates.isError || !choices?.some((p) => !p.guest)) return null;
+  if (
+    (!candidates.data && candidates.isError) ||
+    !choices?.some((p) => !p.guest)
+  )
+    return null;
   const recipient = choices.find((p) => p.id === selected && !p.guest);
   const close = () => {
     setOpen(false);
@@ -117,7 +121,9 @@ export function PassAsk({
             Who should decide?
           </span>
           {ask.passWithin && (
-            <p>This ask has ten people. Choose someone already on it.</p>
+            <p className="pass-hint">
+              This ask has ten people. Choose someone already on it.
+            </p>
           )}
           <div className="pass-rows">
             {rows.slice(0, 6)}
@@ -147,7 +153,11 @@ export function PassAsk({
               Cancel
             </button>
           </div>
-          {pass.error && <p role="alert">{pass.error.message}</p>}
+          {pass.error && (
+            <p className="pass-error" role="alert">
+              {pass.error.message}
+            </p>
+          )}
         </form>
       )}
     </>

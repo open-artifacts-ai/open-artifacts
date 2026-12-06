@@ -140,6 +140,8 @@ export function usePassCandidates(
   return useQuery({
     queryKey: ["pass-candidates", id, threadId, commentId, moves],
     retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) =>
       api.send(
         "POST",

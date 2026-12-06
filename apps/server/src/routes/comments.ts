@@ -909,7 +909,13 @@ export function mountComments(app: AppType): void {
   // #2770, #3376: who can be @mentioned: any member who can comment on the page
   // may search readers of the page. Guests and outside members name no one.
   app.post(`${ART}/mention-candidates`, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const user = c.var.user;
     if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
@@ -958,7 +964,15 @@ export function mountComments(app: AppType): void {
               within: passWithin,
               onAsk,
               ownerId: artifact.ownerId,
-              sharedSpace: artifact.spaceId !== artifact.ownerId,
+              sharedSpace:
+                !proof.personal && artifact.spaceId
+                  ? {
+                      spaceId: artifact.spaceId,
+                      allMembersEdit:
+                        proof.allMembersRole === "editor" ||
+                        proof.allMembersRole === "manager",
+                    }
+                  : undefined,
             }
           : undefined,
         raw.data.decidersOnly,

@@ -1637,7 +1637,10 @@ export function AskBlock({
   const weighing = ask.role === "weigh";
   const decider = ask.decider;
   const latestMove = ask.handoffs?.at(-1);
-  const passed = latestMove && !latestMove.takeBack ? latestMove : undefined;
+  const passed =
+    !ask.closed && !ask.answer && latestMove && !latestMove.takeBack
+      ? latestMove
+      : undefined;
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
@@ -2565,7 +2568,10 @@ export function AskBlock({
         </div>
       )}
       {ask.handoffs?.map((move) => (
-        <div className="pass-history" key={move.at + move.from.id + move.to.id}>
+        <div
+          className="pass-history"
+          key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
+        >
           <div className="pass-event">
             <PassFace person={move.takeBack ? move.to : move.from} small />
             <span>

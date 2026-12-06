@@ -120,7 +120,10 @@ export async function mentionCandidates(
     within?: string[];
     onAsk?: string[];
     ownerId?: string;
-    sharedSpace?: boolean;
+    sharedSpace?: {
+      spaceId: string;
+      allMembersEdit: boolean;
+    };
   },
   decidersOnly = false,
 ): Promise<MentionCandidates | PassCandidates> {
@@ -140,18 +143,49 @@ export async function mentionCandidates(
     // At ten participants only people already on the ask remain eligible.
     const named = new Map(pass.onAsk.map((id, i) => [id, i]));
     // Personal pages need only their owner and explicit/inherited shares.
-    // Shared spaces can also grant edit access through groups or their all-members role.
+    // Shared spaces can also grant edit access through space_members, org group
+    // mappings, or their all_members_role (bounded by SCAN).
     const possibleEditors =
       pass.within ??
       (pass.sharedSpace
-        ? (
-            await stmt(
-              env.DB,
-              `select u.id from users u where u.status = 'active' and u.id <> ?1`,
-            )
-              .bind(me.id)
-              .all<{ id: string }>()
-          ).results.map((u) => u.id)
+        ? [
+            ...(
+              await stmt(
+                env.DB,
+                `select distinct u.id from users u
+                  where u.status = 'active' and u.id <> ?2
+                    and (
+                      lower(u.email) in (select email from (${pageGranteesRaw("?1")}))
+                      or u.id in (
+                        select sm.user_id from space_members sm
+                         where sm.space_id = ?3 and sm.role in ('editor', 'manager')
+                      )
+                      or u.id in (
+                        select dm.user_id from org_group_mappings ogm
+                          cross join directory_members dm on dm.group_id = ogm.group_id
+                         where ogm.role in ('editor', 'manager')
+                      )
+                    )
+                  order by u.name, u.id limit ?4`,
+              )
+                .bind(artifactId, me.id, pass.sharedSpace.spaceId, SCAN)
+                .all<{ id: string }>()
+            ).results.map((u) => u.id),
+            ...(pass.sharedSpace.allMembersEdit
+              ? (
+                  await stmt(
+                    env.DB,
+                    `select u.id from users u
+                      where u.status = 'active' and u.id <> ?1
+                        and u.role in ('owner', 'admin', 'member')
+                        and u.restricted_manual = 0 and u.restricted_sync = 0
+                      order by u.name, u.id limit ?2`,
+                  )
+                    .bind(me.id, SCAN)
+                    .all<{ id: string }>()
+                ).results.map((u) => u.id)
+              : []),
+          ]
         : [
             ...(pass.ownerId ? [pass.ownerId] : []),
             ...(
