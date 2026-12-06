@@ -420,6 +420,48 @@ describe("access + secrets", () => {
     expect(out).not.toContain(shortKey);
     expect(out).toContain("[redacted]");
   });
+
+  it("scrubs JSON string values without corrupting property names when QUONFIG_SDK_KEY=status", async () => {
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = "status";
+    const dataStep: Step = {
+      name: "report-data",
+      check: async () => "todo",
+      apply: async (_s, ctx) => {
+        ctx.data = {
+          status: "status leaked",
+          nested: ["status", { detail: "bad status value" }],
+        };
+      },
+    };
+    const failingStep: Step = {
+      name: "boom",
+      check: async () => "todo",
+      apply: async () => {
+        throw new Error("unexpected status failure: status");
+      },
+    };
+    expect(
+      await run(HOSTS, w.deps, ROOT, [...B16_2, dataStep, failingStep]),
+    ).toBe(1);
+    const rows = parsed(w);
+    const okRow = rows.find((r) => r.step === "report-data");
+    expect(okRow).toEqual({
+      step: "report-data",
+      status: "ok",
+      message: "done",
+      data: {
+        status: "[redacted] leaked",
+        nested: ["[redacted]", { detail: "bad [redacted] value" }],
+      },
+    });
+    const errRow = rows.find((r) => r.step === "boom");
+    expect(errRow).toEqual({
+      step: "boom",
+      status: "error",
+      message: "unexpected [redacted] failure: [redacted]",
+    });
+  });
 });
 
 describe("B16-2 review fixes", () => {

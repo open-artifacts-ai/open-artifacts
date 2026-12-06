@@ -66,6 +66,43 @@ const SECRET_ENV = [
   "QUONFIG_SDK_KEY",
 ] as const;
 const PAT_RE = /oa_pat_[1-9A-HJ-NP-Za-km-z]+/g;
+
+function secretValues(env: Deps["env"]): string[] {
+  const vals: string[] = [];
+  for (const k of SECRET_ENV) {
+    const raw = env[k];
+    const t = raw?.trim();
+    // Short Cloudflare token test stand-ins would shred ordinary words;
+    // QUONFIG_SDK_KEY is scrubbed for any non-empty value (raw and trimmed).
+    if (!t || (k !== "QUONFIG_SDK_KEY" && t.length < 16)) continue;
+    if (raw && raw !== t) vals.push(raw);
+    vals.push(t);
+  }
+  return vals;
+}
+
+function scrubString(text: string, secrets: string[], ci: boolean): string {
+  let out = text;
+  for (const v of secrets) {
+    const escaped = JSON.stringify(v).slice(1, -1);
+    out = out.split(escaped).join("[redacted]").split(v).join("[redacted]");
+  }
+  // --ci: belt and braces, a PAT echoed by a library error never reaches the output.
+  return ci ? out.replace(PAT_RE, "[redacted]") : out;
+}
+
+function scrubJsonValue(val: unknown, secrets: string[], ci: boolean): unknown {
+  if (typeof val === "string") return scrubString(val, secrets, ci);
+  if (Array.isArray(val)) return val.map((v) => scrubJsonValue(v, secrets, ci));
+  if (val !== null && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = scrubJsonValue(v, secrets, ci);
+    }
+    return out;
+  }
+  return val;
+}
 const HOST = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;
 const EMAIL = /^[^\s@"\\]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const NAME = /^[a-z0-9-]+$/;
@@ -497,32 +534,27 @@ export async function run(
   const json = argv.includes("--json") || ci;
   let human: string | undefined;
   const report = (l: Line) => {
+    // Belt and braces: a token echoed by a library or wrangler error never reaches the output.
+    const secrets = secretValues(deps.env);
+    if (json) {
+      const scrubbed: Line = {
+        step: l.step,
+        status: l.status,
+        message: scrubString(l.message, secrets, ci),
+        ...(l.data === undefined
+          ? {}
+          : { data: scrubJsonValue(l.data, secrets, ci) }),
+      };
+      deps.out(JSON.stringify(scrubbed));
+      return;
+    }
     const extra = human
       ? `\n${human}`
       : l.data
         ? ` ${JSON.stringify(l.data)}`
         : "";
-    let text = json
-      ? JSON.stringify(l)
-      : `${ICON[l.status]} ${l.step}: ${l.message}${extra}`;
-    // Belt and braces: a token echoed by a library or wrangler error never reaches the output.
-    for (const k of SECRET_ENV) {
-      const raw = deps.env[k];
-      const t = raw?.trim();
-      // Short Cloudflare token test stand-ins would shred ordinary words;
-      // QUONFIG_SDK_KEY is scrubbed for any non-empty value (raw and trimmed).
-      if (!t || (k !== "QUONFIG_SDK_KEY" && t.length < 16)) continue;
-      for (const v of raw && raw !== t ? [raw, t] : [t]) {
-        const escaped = JSON.stringify(v).slice(1, -1);
-        text = text
-          .split(escaped)
-          .join("[redacted]")
-          .split(v)
-          .join("[redacted]");
-      }
-    }
-    // --ci: belt and braces, a PAT echoed by a library error never reaches the output.
-    deps.out(ci ? text.replace(PAT_RE, "[redacted]") : text);
+    const text = `${ICON[l.status]} ${l.step}: ${l.message}${extra}`;
+    deps.out(scrubString(text, secrets, ci));
   };
   const rawFs = deps.fs ?? realFs;
   let fs = rawFs;
