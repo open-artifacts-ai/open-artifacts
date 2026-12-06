@@ -235,4 +235,50 @@ describe("stampBlockIds (#3999)", () => {
       document.documentElement.removeAttribute("data-oa-id");
     }
   });
+
+  it("resists DOM clobbering of parentElement/ownerDocument and handles non-Element nodes in closestBlockId", () => {
+    document.documentElement.setAttribute("data-oa-id", "html-id");
+    document.body.setAttribute("data-oa-id", "body-id");
+    document.body.innerHTML = `
+      <form><input name="parentElement"><input name="ownerDocument"><span>text</span></form>
+      <section data-oa-id="sec-form">
+        <form><input name="parentElement"><input name="ownerDocument"><input name="nodeType"><span>nested</span></form>
+        <!-- comment inside section -->
+      </section>
+      <!-- top-level comment -->
+    `;
+    try {
+      const forms = document.querySelectorAll("form");
+      const topForm = forms[0] ?? null;
+      const topSpan = topForm?.querySelector("span") ?? null;
+      const topText = topSpan?.firstChild ?? null;
+      expect(closestBlockId(topForm)).toBeUndefined();
+      expect(closestBlockId(topSpan)).toBeUndefined();
+      expect(closestBlockId(topText)).toBeUndefined();
+
+      const nestedForm = forms[1] ?? null;
+      const nestedText = nestedForm?.querySelector("span")?.firstChild ?? null;
+      expect(closestBlockId(nestedForm)).toBe("sec-form");
+      expect(closestBlockId(nestedText)).toBe("sec-form");
+
+      const section = document.querySelector("section");
+      const sectionComment = Array.from(section?.childNodes ?? []).find(
+        (n) => n.nodeType === 8,
+      );
+      expect(sectionComment).toBeDefined();
+      expect(closestBlockId(sectionComment ?? null)).toBe("sec-form");
+
+      const bodyComment = Array.from(document.body.childNodes).find(
+        (n) => n.nodeType === 8,
+      );
+      expect(bodyComment).toBeDefined();
+      expect(closestBlockId(bodyComment ?? null)).toBeUndefined();
+
+      const frag = document.createDocumentFragment();
+      expect(closestBlockId(frag)).toBeUndefined();
+    } finally {
+      document.body.removeAttribute("data-oa-id");
+      document.documentElement.removeAttribute("data-oa-id");
+    }
+  });
 });

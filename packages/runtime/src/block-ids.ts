@@ -60,6 +60,30 @@ const setAttr = (el: Element, name: string, value: string): void =>
 const removeAttr = (el: Element, name: string): void =>
   Element.prototype.removeAttribute.call(el, name);
 
+const getParentElement =
+  typeof Node !== "undefined"
+    ? Object.getOwnPropertyDescriptor(Node.prototype, "parentElement")?.get
+    : undefined;
+const getOwnerDocument =
+  typeof Node !== "undefined"
+    ? Object.getOwnPropertyDescriptor(Node.prototype, "ownerDocument")?.get
+    : undefined;
+const getNodeType =
+  typeof Node !== "undefined"
+    ? Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")?.get
+    : undefined;
+
+const parentOf = (node: Node): Element | null =>
+  getParentElement
+    ? (getParentElement.call(node) as Element | null)
+    : node.parentElement;
+const ownerDocOf = (node: Node): Document | null =>
+  getOwnerDocument
+    ? (getOwnerDocument.call(node) as Document | null)
+    : node.ownerDocument;
+const nodeTypeOf = (node: Node): number =>
+  getNodeType ? (getNodeType.call(node) as number) : node.nodeType;
+
 function escapeCssAttrValue(id: string): string {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
     return CSS.escape(id);
@@ -193,15 +217,15 @@ export function stampBlockIds(root: Element): Map<string, Element> {
 /** Find the nearest descendant-of-body ancestor `[data-oa-id]` for a DOM node, validated against `BLOCK_ID_RE`. */
 export function closestBlockId(node: Node | null): string | undefined {
   if (!node) return undefined;
-  const doc = node.ownerDocument;
+  const doc = ownerDocOf(node);
   const body = doc?.body ?? null;
   const docEl = doc?.documentElement ?? null;
   let cur: Element | null =
-    node.nodeType === 3 ? node.parentElement : (node as Element);
+    nodeTypeOf(node) === 1 ? (node as Element) : parentOf(node);
   while (cur && cur !== body && cur !== docEl) {
     const id = getAttr(cur, "data-oa-id");
     if (isValidBlockId(id)) return id;
-    cur = cur.parentElement;
+    cur = parentOf(cur);
   }
   return undefined;
 }
