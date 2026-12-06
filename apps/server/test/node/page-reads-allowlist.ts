@@ -326,8 +326,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [3e8fa14a9255] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [3fa133773919] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [ebb57f218915] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [f5dbf7285f11] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [942397285c54] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [768e9129c6aa] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
