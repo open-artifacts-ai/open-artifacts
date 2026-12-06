@@ -1406,6 +1406,25 @@ export const SURFACES: readonly Surface[] = [
     ),
     socket((id) => `${A(id)}/events`),
   ),
+  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
+  rest(
+    "ws stream",
+    "subscribe",
+    [`GET ${ARTS}/streams/:name`],
+    read((id) => `${A(id)}/streams/probe`, 400, 403, 426),
+  ),
+  rest(
+    "rest stream action",
+    "publish",
+    [`POST ${ARTS}/streams/:name/action`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/streams/probe/action`,
+      () => ({ body: { action: "probe" } }),
+      (r) => r.status === 403 && r.code === "capability_denied",
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
   // #1100: the doc room socket (view to join; edit is a role inside it).
   // The world's artifacts aren't docs: past the access check the route
   // answers 400 not-a-doc, so 400 is the allowed answer (a denial is 404).
@@ -1791,6 +1810,12 @@ export const SURFACES: readonly Surface[] = [
       () => ({ repo: "open-artifacts-ai/none", prNumber: 1 }),
       (o) => !o.isError || /^not_found\b/.test(o.text),
     ),
+  ),
+  // #3998: live telemetry stream health (gated behind Quonfig artifacts.streams).
+  mcp(
+    "stream_health",
+    "reach",
+    tool("stream_health", () => ({ stream: "probe" })),
   ),
 ];
 
@@ -3367,6 +3392,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/bus/reach", org("mcp.connect"), [200]],
   ["PUT /api/v1/bus/reach", org("mcp.connect")],
   ["DELETE /api/v1/bus/reach/:id", org("mcp.connect")],
+  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
+  ["GET /api/v1/streams/:name/producer", U, [400, 426]],
+  ["GET /api/v1/streams/:name/health", U, [200]],
 ];
 
 /** Every instance route (an org or user policy) not reached through an artifact. */

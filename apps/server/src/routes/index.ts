@@ -8,6 +8,7 @@ import type { AppEnv } from "../http/middleware.js";
 import { mountOAuth } from "../mcp/oauth.js";
 import { mountRuntime } from "../runtime/routes.js";
 import { busMachine, busView, revokeBusMachine } from "../services/bus.js";
+import { mountStreams } from "../streams/routes.js";
 import { mountAdmin } from "./admin.js";
 import { mountAgentRequests } from "./agent-requests.js";
 import { mountArtifacts } from "./artifacts.js";
@@ -64,6 +65,7 @@ export function mountRoutes(app: AppType): void {
   mountShares(app);
   mountSearch(app);
   mountRuntime(app);
+  mountStreams(app);
   mountComments(app);
   mountChat(app);
   mountCommentPictures(app);
