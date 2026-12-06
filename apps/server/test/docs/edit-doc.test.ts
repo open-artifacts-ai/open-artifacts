@@ -96,6 +96,8 @@ async function connect(
     role?: "edit" | "read";
     name?: string;
     acks?: boolean;
+    named?: boolean;
+    viewerId?: string;
   } = {},
 ): Promise<Client> {
   const res = await room.stub.fetch(
@@ -104,6 +106,8 @@ async function connect(
       headers: {
         Upgrade: "websocket",
         [ACTOR_HEADER]: o.actor ?? `u:${owner.userId}`,
+        "X-OA-Doc-Named": o.named === false ? "0" : "1",
+        "X-OA-Doc-Viewer": o.viewerId ?? owner.userId,
         [DOC_ROLE_HEADER]: o.role ?? "edit",
         [AUTHZ_AT_HEADER]: String(Date.now()),
         ...(o.name ? { "X-OA-Doc-Name": o.name } : {}),
@@ -1027,4 +1031,100 @@ describe("ordinary agent relay and committed caret clocks", () => {
       ]);
     }
   });
+});
+
+it("keeps PAT labels owner-only on awareness and version frames and suppresses outsider agents", async () => {
+  const room = await fresh();
+  const mine = await connect(room);
+  const member = await connect(room, {
+    viewerId: viewer.userId,
+    actor: `u:${viewer.userId}`,
+  });
+  const outsider = await connect(room, {
+    named: false,
+    role: "read",
+    actor: "ip:outsider",
+  });
+  const ownCarets = agentCaretFrames(mine);
+  const memberCarets = agentCaretFrames(member);
+  const outsiderCarets = agentCaretFrames(outsider);
+  try {
+    expect((await post(room.id, { ops: REPLACE })).status).toBe(200);
+    await mine.ping();
+    await member.ping();
+    await outsider.ping();
+    expect(ownCarets).toHaveLength(1);
+    expect(JSON.stringify(ownCarets)).toContain("Edit Bot");
+    expect(memberCarets).toHaveLength(1);
+    expect(JSON.stringify(memberCarets)).not.toContain("Edit Bot");
+    expect(memberCarets[0].state).toHaveProperty(
+      "user.name",
+      "A member's agent",
+    );
+    expect(outsiderCarets).toHaveLength(0);
+    expect(outsider.frames.some((f) => f.type === "agent_edit")).toBe(false);
+    await room.stub.saveVersion({
+      name: "Named",
+      by: {
+        kind: "agent",
+        key: "agent:private",
+        userId: owner.userId,
+        agentName: "Edit Bot",
+        agentVia: "t:private",
+      },
+    });
+    await mine.ping();
+    await member.ping();
+    await outsider.ping();
+    const lastSaved = (c: Client) =>
+      c.frames.filter((f) => f.type === "saved").at(-1);
+    expect(lastSaved(mine)).toHaveProperty("by.name", "Edit Bot");
+    expect(lastSaved(member)).toHaveProperty("by.name", "Agent");
+    expect(lastSaved(outsider)).toHaveProperty("by.kind", "person");
+    expect(JSON.stringify(outsider.frames)).not.toContain("Edit Bot");
+  } finally {
+    await closeOrdinaryClients(room, [mine, member, outsider]);
+  }
+});
+
+it("append at a block boundary emits a range and persists its caret removal deadline", async () => {
+  const room = await fresh();
+  const peer = await connect(room);
+  try {
+    expect(
+      (
+        await post(room.id, {
+          ops: [{ op: "insert", at: "end", markdown: "A new paragraph." }],
+        })
+      ).status,
+    ).toBe(200);
+    await peer.ping();
+    const highlight = peer.frames.find((f) => f.type === "agent_edit");
+    expect(highlight).toBeDefined();
+    expect(highlight!.from).not.toBe(highlight!.to);
+    const stored = await runInDurableObject(
+      room.stub,
+      (_r, state) =>
+        state.storage.sql
+          .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
+          .one().v,
+    );
+    const deadline = JSON.parse(String(stored)) as [
+      number,
+      { clock: number; clearAt: number },
+    ][];
+    expect(deadline).toHaveLength(1);
+    expect(deadline[0][1].clearAt).toBe(room.clock.t + 3000);
+    room.clock.t += 4000;
+    await runDurableObjectAlarm(room.stub);
+    expect(
+      await runInDurableObject(room.stub, (_r, state) =>
+        state.storage.sql
+          .exec("SELECT v FROM meta WHERE k = 'agent_cursors'")
+          .toArray(),
+      ),
+    ).toEqual([]);
+  } finally {
+    await closeOrdinaryClients(room, [peer]);
+  }
 });

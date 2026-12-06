@@ -644,10 +644,27 @@ export const TrashItemSchema = ArtifactSummarySchema.extend({
 });
 export type TrashItem = z.infer<typeof TrashItemSchema>;
 
+/** #1499: a trashed folder shown as a single row in Trash with Restore. */
+export const TrashFolderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  spaceId: z.string(),
+  parentId: z.string().nullable(),
+  deletedAt: z.string(),
+  purgeAt: z.string(),
+  space: z.object({
+    id: z.string(),
+    name: z.string(),
+    personal: z.boolean(),
+  }),
+});
+export type TrashFolder = z.infer<typeof TrashFolderSchema>;
+
 /** GET R.trash query: newest deletedAt first; limit 1 to 100 (default 25). */
 export const TrashQuerySchema = z.object({
   spaceId: z.string().optional(),
   cursor: z.string().optional(),
+  folderCursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type TrashQuery = z.infer<typeof TrashQuerySchema>;
@@ -715,12 +732,25 @@ export const FolderSummarySchema = z.object({
 });
 export type FolderSummary = z.infer<typeof FolderSummarySchema>;
 
+/** Explicit folder action permissions computed from server authority rules. */
+export const FolderCanSchema = z.object({
+  rename: z.boolean(),
+  move: z.boolean(),
+  share: z.boolean(),
+  trash: z.boolean(),
+  createFolder: z.boolean(),
+  createPage: z.boolean(),
+});
+export type FolderCan = z.infer<typeof FolderCanSchema>;
+
 /** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
 export const FolderDetailSchema = FolderSchema.extend({
   /** The caller's level on the folder (rule 9). */
   access: z.enum(["viewer", "editor", "manager", "owner"]),
   /** From the highest folder the caller can open, down to this one. */
   breadcrumb: z.array(FolderSummarySchema),
+  /** Explicit action permissions computed from server authority rules. */
+  can: FolderCanSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
 
@@ -1230,7 +1260,7 @@ export const MeSchema = z.object({
   }),
   /** #2632: the instance owner's name, for a guest's "ask {owner}"; null when it can't be read. Optional: older servers omit it. */
   instanceOwner: z
-    .strictObject({ name: z.string().nullable() })
+    .object({ name: z.string().nullable() })
     .nullable()
     .optional(),
   /** The name the user chose (PATCH R.me), or null. */
@@ -1438,7 +1468,7 @@ export type OAuthClient = z.infer<typeof OAuthClientSchema>;
  * member's bus holds a socket for it now; null when the bus could not be
  * asked in time (unknown), never true once revoked.
  */
-export const BusMachineSchema = z.strictObject({
+export const BusMachineSchema = z.object({
   busVersion: z.string().nullable().optional(),
   id: z.string(),
   /** Client-supplied at the device step; not editable in v1. */
@@ -1451,7 +1481,7 @@ export const BusMachineSchema = z.strictObject({
 export type BusMachine = z.infer<typeof BusMachineSchema>;
 
 /** GET R.busMachines: active newest first, then revoked newest first, at most 100. */
-export const BusMachinesSchema = z.strictObject({
+export const BusMachinesSchema = z.object({
   instanceVersion: z.string().optional(),
   machines: z.array(BusMachineSchema).max(100),
   /**
@@ -1477,7 +1507,7 @@ export const BUS_PERMISSION_WAIT_LABELS = [
   "use a tool",
   "other",
 ] as const;
-export const BusAgentWaitingSchema = z.strictObject({
+export const BusAgentWaitingSchema = z.object({
   kind: z.literal("permission"),
   label: z.enum(BUS_PERMISSION_WAIT_LABELS).optional(),
   since: z.string(),
@@ -1492,7 +1522,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.
  */
-export const BusAgentSchema = z.strictObject({
+export const BusAgentSchema = z.object({
   id: z.string(),
   namespace: z.string(),
   name: z.string(),
@@ -1554,7 +1584,7 @@ export const busAgentStarting = (
  * `droppedNotices` (#1317): notices for the caller's own bus that found no
  * agent today (UTC), 0 when none (or from an older server).
  */
-export const BusAgentsSchema = z.strictObject({
+export const BusAgentsSchema = z.object({
   agents: z.array(BusAgentSchema).max(1000),
   live: z.boolean(),
   droppedNotices: z.number().int().min(0).default(0),
@@ -1598,7 +1628,7 @@ export const SettingsSchema = z.object({
 export type Settings = z.infer<typeof SettingsSchema>;
 
 /** GET/PUT R.onboarding: the caller's own first-run checklist state (#2632: per person, any non-guest member). */
-export const OnboardingSchema = z.strictObject({
+export const OnboardingSchema = z.object({
   dismissed: z.boolean(),
   completed: z.boolean(),
   /** The caller owns at least one artifact not in the trash (#1832; absent on older servers). */
@@ -1611,7 +1641,7 @@ export const OnboardingSchema = z.strictObject({
   agentConnected: z.boolean().optional(),
   /** The caller's oldest artifact outside the trash that is not the Welcome. */
   firstArtifact: z
-    .strictObject({ id: z.string(), title: z.string() })
+    .object({ id: z.string(), title: z.string() })
     .nullable()
     .optional(),
   /** The caller has posted at least one comment. */
@@ -1628,7 +1658,7 @@ export const OnboardingSchema = z.strictObject({
   askAnswered: z.boolean().optional(),
   /** The caller's first typed comment. Null until earned, absent on older servers. When the page is no longer readable, artifactId is empty and title is generic. */
   firstComment: z
-    .strictObject({ artifactId: z.string(), title: z.string() })
+    .object({ artifactId: z.string(), title: z.string() })
     .nullable()
     .optional(),
   /** #2890: the caller has ever connected the bus. False: they see three setup steps, not five. Absent on older servers: read as true. */
@@ -1638,17 +1668,14 @@ export const OnboardingSchema = z.strictObject({
   /** #2577: the caller was asked about "listens to" (POST R.meOnboardingListensAsked). Absent on older servers: read as false. */
   listensAsked: z.boolean().optional(),
   /** #2632: who added the caller (their name; null when none or unreadable); null when nobody did. */
-  invitedBy: z
-    .strictObject({ name: z.string().nullable() })
-    .nullable()
-    .optional(),
+  invitedBy: z.object({ name: z.string().nullable() }).nullable().optional(),
 });
 export type Onboarding = z.infer<typeof OnboardingSchema>;
 
 /** GET R.meTeammates (#2577): the other team members. Never an email. */
-export const TeammatesSchema = z.strictObject({
+export const TeammatesSchema = z.object({
   members: z.array(
-    z.strictObject({
+    z.object({
       id: z.string(),
       name: z.string(),
       initials: z.string(),
@@ -2295,14 +2322,15 @@ export const PasskeyRemoveBodySchema = z
   .strictObject({ assertion: PasskeyAssertionSchema.optional() })
   .optional();
 
-const PasskeySwitches = z.strictObject({
+const PasskeySwitchesShape = {
   merge: z.boolean(),
   deploy: z.boolean(),
   delete: z.boolean(),
   share: z.boolean(),
   public: z.boolean(),
   command: z.boolean(),
-});
+};
+const PasskeySwitches = z.strictObject(PasskeySwitchesShape);
 
 /** PATCH R.passkeySettings and POST R.passkeySettingsChallenge: the full new state. */
 export const PasskeySettingsPatchSchema = z.strictObject({
@@ -2316,7 +2344,7 @@ export const PasskeySettingsPatchSchema = z.strictObject({
 export type PasskeySettingsPatch = z.infer<typeof PasskeySettingsPatchSchema>;
 
 export const PasskeySettingsSchema = z.object({
-  actions: PasskeySwitches,
+  actions: z.object(PasskeySwitchesShape),
   everyPick: z.boolean(),
   /** Switches that can not be turned off. */
   locked: z.array(z.literal("command")),
@@ -2386,7 +2414,7 @@ export const LoginSeatLimitPutSchema = z.strictObject({
 export type LoginSeatLimitPut = z.infer<typeof LoginSeatLimitPutSchema>;
 
 /** #3313: one custom-domain site, as GET /api/v1/sites lists it. */
-export const SiteSchema = z.strictObject({
+export const SiteSchema = z.object({
   host: z.string(),
   artifactId: z.string(),
   mode: z.enum(["single", "hub"]),

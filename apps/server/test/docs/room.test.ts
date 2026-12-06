@@ -63,6 +63,7 @@ async function connect(
     doc?: Y.Doc;
     /** Keep the real per-actor full-state budget (default: widened). */
     strict?: boolean;
+    named?: boolean;
   } = {},
 ): Promise<Client> {
   if (!o.strict && !widened.has(stub)) {
@@ -74,6 +75,7 @@ async function connect(
   const headers: Record<string, string> = {
     Upgrade: "websocket",
     [ACTOR_HEADER]: o.actor ?? `u:user-${++seq}`,
+    "X-OA-Doc-Named": o.named === false ? "0" : "1",
     [DOC_ROLE_HEADER]: o.role ?? "edit",
     [AUTHZ_AT_HEADER]: String(o.authzAt ?? Date.now()),
   };
@@ -989,7 +991,7 @@ describe("DocRoom per-actor budget and authorization time (#2154)", () => {
     await inRoom(stub, (r) => {
       (r as unknown as { now: () => number }).now = () => 9_100_000;
     });
-    const a = await connect(stub, { strict: true, role: "read" });
+    const a = await connect(stub, { strict: true, role: "edit" });
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, 0);
     syncProtocol.writeSyncStep1(enc, new Y.Doc());
@@ -1150,4 +1152,72 @@ it("Free daily socket budget refuses without storage growth and resets at UTC da
   } finally {
     (env as { PLAN?: string }).PLAN = "paid";
   }
+});
+
+describe("awareness wire authorization", () => {
+  it("read sockets cannot introduce awareness, including anonymous readers", async () => {
+    const stub = roomStub();
+    const peer = await connect(stub);
+    for (const actor of ["u:reader", "ip:anonymous"]) {
+      const reader = await connect(stub, { role: "read", actor });
+      reader.ws.send(awFrame([[320, 1, '{"name":"spoof"}']]));
+      await reader.ping();
+    }
+    await peer.ping();
+    expect(peer.awareness.getStates().has(320)).toBe(false);
+  });
+
+  it("rejects room-owned agent IDs while relaying an ordinary client ID", async () => {
+    const stub = roomStub();
+    const writer = await connect(stub);
+    const peer = await connect(stub);
+    writer.ws.send(
+      awFrame([
+        [0x70000000, 1, '{"user":{"kind":"agent","name":"fake"}}'],
+        [0x7fffffff, 1, "null"],
+        [321, 1, '{"name":"writer"}'],
+      ]),
+    );
+    await writer.ping();
+    await peer.ping();
+    expect(peer.awareness.getStates().has(0x70000000)).toBe(false);
+    expect(peer.awareness.getStates().get(321)).toEqual({ name: "writer" });
+  });
+
+  it("projects human awareness before delivering to unnamed sockets", async () => {
+    const stub = roomStub();
+    const writer = await connect(stub);
+    const member = await connect(stub);
+    const outsider = await connect(stub, { role: "read", named: false });
+    writer.ws.send(
+      awFrame([
+        [
+          322,
+          1,
+          JSON.stringify({
+            name: "Private editor",
+            user: {
+              name: "Private editor",
+              linked: true,
+              animal: { id: "secret" },
+            },
+            cursor: { anchor: null, head: null },
+          }),
+        ],
+      ]),
+    );
+    await writer.ping();
+    await member.ping();
+    await outsider.ping();
+    expect(member.awareness.getStates().get(322)).toHaveProperty(
+      "name",
+      "Private editor",
+    );
+    const projected = outsider.awareness.getStates().get(322);
+    expect(projected).toEqual({
+      cursor: { anchor: null, head: null },
+      user: { name: "Someone", color: "#6b7280", kind: "user", cid: 322 },
+    });
+    expect(JSON.stringify(projected)).not.toContain("Private editor");
+  });
 });

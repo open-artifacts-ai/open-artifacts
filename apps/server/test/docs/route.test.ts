@@ -500,3 +500,44 @@ describe("room full, TTL, access change, delete", () => {
     }
   });
 });
+
+it("stamps trusted viewer visibility and identity and ignores forged room headers", async () => {
+  const id = await mkDoc("public");
+  const sockets: Sock[] = [];
+  try {
+    for (const [auth, named, viewerId] of [
+      [owner.cookie, true, owner.userId],
+      [editor.cookie, true, editor.userId],
+      [guest.cookie, false, guest.userId],
+      [null, false, undefined],
+    ] as const) {
+      const s = await sock(id, auth, {
+        "X-OA-Doc-Named": "1",
+        "X-OA-Doc-Viewer": "forged",
+        "X-OA-Doc-Name": "private label",
+      });
+      sockets.push(s);
+      await s.hello;
+      const attachments = await runInDurableObject(
+        env.DOC_ROOM!.get(env.DOC_ROOM!.idFromName(id)),
+        (_room, state) =>
+          state.getWebSockets().map(
+            (ws) =>
+              ws.deserializeAttachment() as {
+                named: boolean;
+                viewerId?: string;
+                name?: string;
+              },
+          ),
+      );
+      expect(
+        attachments.some(
+          (a) => a.named === named && a.viewerId === viewerId && !a.name,
+        ),
+      ).toBe(true);
+      expect(attachments.some((a) => a.viewerId === "forged")).toBe(false);
+    }
+  } finally {
+    for (const s of sockets) s.ws.close();
+  }
+});

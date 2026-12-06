@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       analytics: ${{ steps.analytics.outputs.analytics }}
+      quonfig: ${{ steps.quonfig.outputs.quonfig }}
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -55,6 +56,12 @@ jobs:
         env:
           ANALYTICS_TOKEN: ${{ secrets.ANALYTICS_TOKEN }}
         run: bash ../../scripts/ci/staging-analytics-token.sh
+      - name: set QUONFIG_SDK_KEY (optional Quonfig SDK key; skipped when unset)
+        id: quonfig
+        working-directory: apps/server
+        env:
+          QUONFIG_SDK_KEY: ${{ secrets.QUONFIG_SDK_KEY }}
+        run: bash ../../scripts/ci/staging-quonfig-sdk-key.sh
   smoke:
     needs: [deploy]
     runs-on: ubuntu-latest
@@ -104,6 +111,10 @@ jobs:
         env:
           ANALYTICS_OUTCOME: ${{ needs.deploy.outputs.analytics }}
         run: bash scripts/ci/staging-analytics-token.sh outcome
+      - name: QUONFIG_SDK_KEY put outcome (fails the run if the deploy job's put failed)
+        env:
+          QUONFIG_OUTCOME: ${{ needs.deploy.outputs.quonfig }}
+        run: bash scripts/ci/staging-quonfig-sdk-key.sh outcome
   # #1406: a red smoke on main never goes unseen (#1405). A red run (a failed
   # deploy counts) opens one `blocker` issue, "Staging smoke red on main",
   # assigned to vars.OA_ALERT_GITHUB_LOGIN, or comments on it @-mentioning

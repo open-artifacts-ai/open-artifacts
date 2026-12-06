@@ -39,14 +39,17 @@ import { recordDataCreator } from "../billing/creators.js";
 import { planNow } from "../billing/features.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import {
+  DOC_NAMED_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
+  DOC_VIEWER_HEADER,
   type DocRole,
 } from "../docs/room.js";
 import { cappedJson, readCapped } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import type { AppType } from "../routes/index.js";
+import { hidesAgents } from "../services/artifacts.js";
 import { docsUnavailable } from "../services/doc-format.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { type AnonId, resolveAnonId } from "./anon-id.js";
@@ -651,6 +654,19 @@ export function mountRuntime(app: AppType): void {
             [ACTOR_HEADER]: actor,
             [AUTHZ_AT_HEADER]: String(authzAt),
             [DOC_ROLE_HEADER]: role,
+            [DOC_NAMED_HEADER]:
+              !hidesAgents(who) &&
+              who.kind === "user" &&
+              namedEvents(
+                who.user,
+                r.level,
+                r.artifact.visibility as Visibility,
+              )
+                ? "1"
+                : "0",
+            ...(who.kind === "user"
+              ? { [DOC_VIEWER_HEADER]: who.user.id }
+              : {}),
             [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
           },
         },

@@ -11,6 +11,7 @@ import { authorize, callerOf } from "../auth/authz.js";
 import type { Contributor } from "../docs/versions.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { agentFor } from "./agent-display.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { docsUnavailable } from "./doc-format.js";
 import { docsAvailable } from "./docs-available.js";
@@ -27,6 +28,12 @@ export function contributorFor(
     key: `agent:${via}`,
     userId: user.id,
     agentName: agent.name,
+    agentPublicName: agentFor(
+      agent,
+      agent.via ? viaKey(agent.via) : null,
+      user,
+      null,
+    ).name,
     agentVersion: agent.version,
     agentVia: agent.via ? viaKey(agent.via) : null,
   };

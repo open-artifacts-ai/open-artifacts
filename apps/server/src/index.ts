@@ -32,6 +32,7 @@ export { BusHub } from "./bus/hub.js";
 export { DirectorySync } from "./directory/sync-do.js";
 export { DocRoom } from "./docs/room.js";
 export type { Env } from "./env.js";
+export { validateHostedEnv } from "./hosted-env.js";
 export { ArtifactRuntime } from "./runtime/do.js";
 export { UserPresence } from "./runtime/presence.js";
 

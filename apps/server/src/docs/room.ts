@@ -31,6 +31,7 @@ import {
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
+  planOf,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -62,6 +63,9 @@ export const DOC_VERSION_HEADER = "X-OA-Doc-Version";
 
 /** Trusted header from the route: the socket's display name (agents). */
 export const DOC_NAME_HEADER = "X-OA-Doc-Name";
+/** Trusted viewer metadata; absent metadata fails closed for pre-upgrade sockets. */
+export const DOC_NAMED_HEADER = "X-OA-Doc-Named";
+export const DOC_VIEWER_HEADER = "X-OA-Doc-Viewer";
 
 /** Automatic versions: after this long without an edit... */
 export const AUTOSAVE_IDLE_MS = 2 * 60_000;
@@ -143,7 +147,7 @@ const MAX_NEW_CLIENTS_PER_UPDATE = 16;
 const ACTOR_RE = /^(u|ip|agent):[\x21-\x7e]{1,250}$/;
 
 export const DOC_TOO_LARGE_FRAME =
-  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit. Remove content, or start a new doc to keep writing."}';
+  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit and is read-only. Start a new doc to keep writing."}';
 /** Awareness frames per socket per second; the excess is dropped. */
 const MAX_AWARENESS_PER_SEC = 10;
 /** Awareness frames per socket per second on Workers Free. */
@@ -214,6 +218,12 @@ function pmPosToRelPosServer(
     const yChild = yChildren[yi];
     if (yChild instanceof Y.XmlElement) {
       yi++;
+      // A block boundary belongs to the containing fragment/element. Using
+      // its child index also represents append ranges and empty blocks.
+      if (targetPos === pos)
+        return Y.createRelativePositionFromTypeIndex(yParent, yi - 1);
+      if (targetPos === pos + child.nodeSize)
+        return Y.createRelativePositionFromTypeIndex(yParent, yi);
       if (!child.isLeaf) {
         const hit = pmPosToRelPosServer(child, yChild, pos + 1, targetPos);
         if (hit) return hit;
@@ -238,6 +248,8 @@ interface Attachment {
   /** May write (set once at accept from the trusted route header). */
   write: boolean;
   updateAcks?: boolean;
+  named?: boolean;
+  viewerId?: string;
   actor: string;
   /** Display name of an agent socket (trusted header, optional). */
   name?: string;
@@ -320,6 +332,7 @@ function parseContributor(x: unknown): Contributor {
     ...(o.kind === "agent"
       ? {
           agentName: str(o.agentName, 80),
+          agentPublicName: str(o.agentPublicName, 80),
           agentVersion: str(o.agentVersion, 40),
           agentVia: str(o.agentVia, 80),
         }
@@ -333,6 +346,7 @@ function contributorOf(att: Attachment): Contributor {
     return {
       kind: "agent",
       key: att.actor,
+      userId: att.viewerId,
       agentName: att.name ?? null,
     };
   if (att.actor.startsWith("u:")) {
@@ -365,7 +379,7 @@ export class DocRoom extends DurableObject<Env> {
   private agentCursors = new Map<number, { clock: number; clearAt: number }>();
 
   private isFreePlan(): boolean {
-    return !billingOn(this.env) && this.env.PLAN !== "paid";
+    return !billingOn(this.env) && planOf(this.env.PLAN) !== "paid";
   }
 
   private flushMs(): number {
@@ -417,6 +431,14 @@ export class DocRoom extends DurableObject<Env> {
       .one();
     this.rowCount = rows.n;
     this.rowBytes = rows.b;
+    const cursors = this.sql
+      .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
+      .toArray()[0];
+    if (cursors) {
+      // Only this room writes this metadata. Persisted deadlines let the
+      // already-armed DO alarm remove carets after a hibernation wake.
+      this.agentCursors = new Map(JSON.parse(String(cursors.v)));
+    }
     const vs = this.sql
       .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'vs'")
       .toArray()[0];
@@ -495,11 +517,14 @@ export class DocRoom extends DurableObject<Env> {
       `a:${actor}`,
     ]);
     const rawName = req.headers.get(DOC_NAME_HEADER);
+    const viewerId = req.headers.get(DOC_VIEWER_HEADER);
     const t = this.now();
     server.serializeAttachment({
       write: granted === "edit",
       updateAcks: new URL(req.url).searchParams.get("acks") === "1",
       actor,
+      named: req.headers.get(DOC_NAMED_HEADER) === "1",
+      ...(viewerId ? { viewerId } : {}),
       ...(rawName ? { name: rawName.slice(0, 80) } : {}),
       t,
       aw: [],
@@ -1082,7 +1107,7 @@ export class DocRoom extends DurableObject<Env> {
    * peers' client ids. Offending entries are dropped, the rest relayed.
    */
   private onAwareness(ws: WebSocket, att: Attachment, msg: Uint8Array) {
-    if (msg.byteLength > MAX_AWARENESS_BYTES) return;
+    if (!att.write || msg.byteLength > MAX_AWARENESS_BYTES) return;
     // Charge every inbound frame before any parsing or ownership scan.
     const sec = Math.floor(this.now() / 1000);
     const rate = this.awRate.get(ws);
@@ -1114,6 +1139,8 @@ export class DocRoom extends DurableObject<Env> {
     // state must be a JSON object or null.
     let tracked = att.aw.length;
     const keep = entries.filter((e) => {
+      // This namespace is room-owned, even before a particular agent edits.
+      if (e.id >= 0x70000000 && e.id <= 0x7fffffff) return false;
       if (e.state !== "null") {
         try {
           const v: unknown = JSON.parse(e.state);
@@ -1153,7 +1180,73 @@ export class DocRoom extends DurableObject<Env> {
       }
     }
     if (changed) ws.serializeAttachment(att);
-    this.broadcast(awarenessFrame(keep), ws);
+    this.broadcastAwareness(
+      keep,
+      ws,
+      att.actor.startsWith("agent:") ? contributorOf(att) : undefined,
+    );
+  }
+
+  /** Awareness identity is projected at the wire, never left to client masking. */
+  private broadcastAwareness(
+    entries: { id: number; clock: number; state: string }[],
+    except: WebSocket | null,
+    agent?: Contributor,
+  ) {
+    const full = awarenessFrame(entries);
+    // Serialize each visibility class once, as ArtifactRuntime does. A busy
+    // room must not parse/stringify the same payload for every viewer.
+    let masked: Uint8Array | undefined;
+    const publicFrame = () =>
+      (masked ??= awarenessFrame(
+        entries.map((entry) => {
+          if (entry.state === "null") return entry;
+          const state = JSON.parse(entry.state);
+          if (agent)
+            return {
+              ...entry,
+              state: JSON.stringify({
+                ...state,
+                user: { ...state.user, name: agent.agentPublicName ?? "Agent" },
+              }),
+            };
+          // No arbitrary user/name/face fields reach anonymous, guest or capped
+          // sockets. Human selections still have a generic caret.
+          return {
+            ...entry,
+            state: JSON.stringify({
+              ...(state.cursor ? { cursor: state.cursor } : {}),
+              user: {
+                name: "Someone",
+                color: "#6b7280",
+                kind: "user",
+                cid: entry.id,
+              },
+            }),
+          };
+        }),
+      ));
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      try {
+        const viewer = ws.deserializeAttachment() as Attachment | null;
+        if (agent && !viewer?.named) continue;
+        const own = !!agent?.userId && viewer?.viewerId === agent.userId;
+        ws.send((agent ? own : viewer?.named) ? full : publicFrame());
+      } catch {
+        // closed socket
+      }
+    }
+  }
+
+  private persistAgentCursors() {
+    if (this.agentCursors.size === 0)
+      this.sql.exec("DELETE FROM meta WHERE k = 'agent_cursors'");
+    else
+      this.sql.exec(
+        "INSERT OR REPLACE INTO meta (k, v) VALUES ('agent_cursors', ?)",
+        JSON.stringify([...this.agentCursors]),
+      );
   }
 
   private broadcast(msg: Uint8Array | string, except: WebSocket | null) {
@@ -1255,7 +1348,8 @@ export class DocRoom extends DurableObject<Env> {
       }
     }
     if (expired.length > 0) {
-      this.broadcast(awarenessFrame(expired), null);
+      this.persistAgentCursors();
+      this.broadcastAwareness(expired, null, { kind: "agent", key: "server" });
     }
     return next;
   }
@@ -1605,7 +1699,28 @@ export class DocRoom extends DurableObject<Env> {
             auto: o.name === null,
             by,
           };
-    this.broadcast(JSON.stringify(frame), null);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        const viewer = ws.deserializeAttachment() as Attachment | null;
+        const own = !!author?.userId && viewer?.viewerId === author.userId;
+        const visibleBy = !by
+          ? null
+          : !viewer?.named
+            ? { kind: "person" as const, name: null }
+            : {
+                ...by,
+                name:
+                  by.kind === "agent"
+                    ? own
+                      ? by.name
+                      : (author?.agentPublicName ?? "Agent")
+                    : null,
+              };
+        ws.send(JSON.stringify({ ...frame, by: visibleBy }));
+      } catch {
+        // closing socket
+      }
+    }
     return { version };
   }
 
@@ -1924,11 +2039,14 @@ export class DocRoom extends DurableObject<Env> {
       ) {
         const cid = agentClientId(by.key);
         const name = by.agentName ?? "Agent";
-        const color = agentColor(name);
+        const color = agentColor(String(cid));
         const user = { name, color, kind: "agent" as const, cid };
+        const clearAt = this.now() + AGENT_CURSOR_TTL_MS;
+        this.agentCursors.set(cid, { clock: clock + 1, clearAt });
+        this.persistAgentCursors();
         // Broadcast transient agent caret via y-protocols awareness (#2118)...
-        this.broadcast(
-          awarenessFrame([
+        this.broadcastAwareness(
+          [
             {
               id: cid,
               clock,
@@ -1940,8 +2058,9 @@ export class DocRoom extends DurableObject<Env> {
                 },
               }),
             },
-          ]),
+          ],
           null,
+          by,
         );
         // ...and a lightweight agent_edit frame for transient range highlight.
         const editFrame = JSON.stringify({
@@ -1952,13 +2071,13 @@ export class DocRoom extends DurableObject<Env> {
         });
         for (const ws of this.ctx.getWebSockets()) {
           try {
+            if (!(ws.deserializeAttachment() as Attachment | null)?.named)
+              continue;
             ws.send(editFrame);
           } catch {
             // closing
           }
         }
-        const clearAt = this.now() + AGENT_CURSOR_TTL_MS;
-        this.agentCursors.set(cid, { clock: clock + 1, clearAt });
         this.armAlarmLogged(clearAt);
       }
       const row = await this.env.DB.prepare(

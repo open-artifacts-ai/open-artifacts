@@ -1081,7 +1081,7 @@ function Viewer({
                 title={artifact.title}
                 canEdit={can.edit && !readOnly && !mockDocReadOnly()}
                 viewer={viewer}
-                outsider={!authed || role === "guest"}
+                outsider={!authed || role === "guest" || !!readOnly}
                 onStatus={setDocStatus}
                 onVersion={onDocVersion}
                 onCurrentVersion={onDocCurrentVersion}
@@ -1098,6 +1098,7 @@ function Viewer({
                     : undefined
                 }
                 commentThreads={commentsOn ? cmt.threads : undefined}
+                commentsVisible={listShown}
                 selectedThreadId={cmt.active}
                 draftAnchor={
                   cmt.draft && "anchor" in cmt.draft ? cmt.draft.anchor : null

@@ -14,11 +14,10 @@ export type DocStatus = "connecting" | "saving" | "saved" | "offline";
 
 /**
  * The doc is at its limit: 2 MB on every plan, so no plan or upgrade wording.
- * Both the editor (CapGuard) and DocRoom allow pure-delete / net-shrink edits
- * past the limit so users can remove content to recover instead of deadlocking.
+ * At the limit existing content stays readable and further edits are refused.
  */
 export const DOC_TOO_LARGE =
-  "This doc is full (2 MB). Remove content to keep editing, or start a new doc.";
+  "This doc is full (2 MB) and is read-only. Start a new doc to keep writing.";
 /** The server's code for a rejected write that would grow the doc past its limit. */
 export const DOC_TOO_LARGE_CODE = "doc_too_large";
 const GENERIC_ERROR = "This doc can't save changes right now.";
@@ -350,6 +349,9 @@ export function createDocRoom(
 ): DocRoom {
   const checkAuth = opts.checkAuth ?? defaultCheckAuth;
   const ydoc = new Y.Doc();
+  // 0x70000000..0x7fffffff belongs to server-generated agent awareness.
+  if (ydoc.clientID >= 0x70000000 && ydoc.clientID <= 0x7fffffff)
+    ydoc.clientID += 0x10000000;
   const provider = makeProvider(ydoc);
   const listeners = new Set<() => void>();
   let snapshot: DocSnapshot = {
@@ -809,6 +811,7 @@ export function createDocRoom(
         ) {
           error = typeof frame.code === "string" ? frame.code : "error";
           fullFromHello = false;
+          if (error === DOC_TOO_LARGE_CODE) awaitingAcks = 0;
           publish();
           // The rejected edit is still in this Y.Doc: ask for a fresh room
           // (once). The editor is read-only meanwhile and after.

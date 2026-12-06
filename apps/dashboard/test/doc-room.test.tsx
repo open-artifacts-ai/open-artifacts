@@ -156,7 +156,7 @@ describe("doc room error frames", () => {
     expect(room.getSnapshot().error).toBe("doc_too_large");
     expect(errorCopy("doc_too_large")).toBe(DOC_TOO_LARGE);
     expect(DOC_TOO_LARGE).toBe(
-      "This doc is full (2 MB). Remove content to keep editing, or start a new doc.",
+      "This doc is full (2 MB) and is read-only. Start a new doc to keep writing.",
     );
     room.destroy();
   });
@@ -1141,4 +1141,26 @@ describe("opaque prehello connection delay", () => {
     expect(room.getSnapshot().stalled).toBe(false);
     expect(fake.destroyed).toBe(true);
   });
+});
+
+it("a rejected update clears negotiated acknowledgments instead of staying saving", () => {
+  const room = open();
+  fake.autoHello = {
+    type: "hello",
+    role: "edit",
+    bytes: 0,
+    cap: 2097152,
+    version: 1,
+    updateAcks: true,
+  };
+  fake.connect();
+  type(room, "too large");
+  vi.advanceTimersByTime(UPDATE_BATCH_MS + 100);
+  expect(room.getSnapshot().status).toBe("saving");
+  fake.frame('{"type":"error","code":"doc_too_large"}');
+  expect(room.getSnapshot()).toMatchObject({
+    error: "doc_too_large",
+    status: "saved",
+  });
+  room.destroy();
 });

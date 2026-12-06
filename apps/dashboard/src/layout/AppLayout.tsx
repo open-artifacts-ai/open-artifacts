@@ -13,6 +13,7 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -35,12 +36,14 @@ import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { qk } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
 import { useRedirect } from "../auth/redirect";
 import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { isEmbed, isFullPath } from "../embed";
+import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
 import { SearchBox } from "../library/SearchBox";
 import { EdgePanel } from "../pages/Edge";
@@ -443,6 +446,8 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
   // Departed people with artifacts to transfer (org admins, every install).
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
+  const foldersEnabled = useFlag("folders.enabled");
+  const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
       <SidebarHeader
@@ -509,6 +514,21 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
           </SidebarGroup>
         </nav>
         <SpaceSwitcher path={path} />
+        {foldersEnabled && me && !guest && !hasFeature(me, "spaces") && (
+          <nav aria-label="My Artifacts">
+            <SidebarGroup>
+              <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <FolderTree
+                    activeFolderId={activeFolderId}
+                    ancestorIds={ancestorIds}
+                  />
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        )}
         {me && !guest && (
           <>
             <SidebarSeparator className="mx-2 my-1" />

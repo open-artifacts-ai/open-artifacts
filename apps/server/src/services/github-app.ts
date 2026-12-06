@@ -171,7 +171,7 @@ function pemToPkcs8(pemRaw: string): Uint8Array<ArrayBuffer> | null {
   return null;
 }
 
-const importedAppKeys = new Map<string, Promise<CryptoKey>>();
+const importedAppKeys = new Map<string, CryptoKey>();
 const installationTokens = new Map<
   string,
   { token: string; expiresAt: number }
@@ -222,29 +222,25 @@ export function clearGithubAppCaches(): void {
 
 async function importAppSigningKey(pem: string): Promise<CryptoKey> {
   const cacheKey = await sha256Hex(pem);
-  let k = importedAppKeys.get(cacheKey);
-  if (!k) {
-    k = (async () => {
-      const der = pemToPkcs8(pem);
-      if (!der)
-        throw new ApiError("github_unavailable", "GitHub App key invalid");
-      try {
-        return await crypto.subtle.importKey(
-          "pkcs8",
-          der,
-          { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-          false,
-          ["sign"],
-        );
-      } catch {
-        throw new ApiError("github_unavailable", "GitHub App key invalid");
-      } finally {
-        der.fill(0);
-      }
-    })();
-    k.catch(() => importedAppKeys.delete(cacheKey));
-    importedAppKeys.set(cacheKey, k);
+  const hit = importedAppKeys.get(cacheKey);
+  if (hit) return hit;
+  const der = pemToPkcs8(pem);
+  if (!der) throw new ApiError("github_unavailable", "GitHub App key invalid");
+  let k: CryptoKey;
+  try {
+    k = await crypto.subtle.importKey(
+      "pkcs8",
+      der,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+  } catch {
+    throw new ApiError("github_unavailable", "GitHub App key invalid");
+  } finally {
+    der.fill(0);
   }
+  importedAppKeys.set(cacheKey, k);
   return k;
 }
 

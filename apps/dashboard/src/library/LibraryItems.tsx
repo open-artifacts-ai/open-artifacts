@@ -8,7 +8,14 @@ import {
 } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { artifactPermissions, useHosted } from "../auth/permissions";
+import { useFlag } from "../api/useFlag";
+import {
+  artifactPermissions,
+  type Hosted,
+  useHosted,
+} from "../auth/permissions";
+import { FolderMoveDialog } from "../folders/FolderMoveDialog";
+import { sharedSpaceName } from "../spaces/label";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
@@ -16,23 +23,61 @@ import { GRID, LIST } from "./ui";
 
 import { useArchive } from "./useArchive";
 
+/**
+ * Exact POST /api/v1/artifacts/:id/folder authority (apps/server/src/page-reads/folder-move.ts):
+ * personal owner (including plan-capped) or shared-space Manager (uncapped), never on a sealed page,
+ * and never a row-only Editor.
+ */
+function canMoveArtifactToFolder(
+  a: ArtifactSummary,
+  hosted: Hosted,
+  meId?: string,
+  folderSealed = false,
+): boolean {
+  if (folderSealed) return false;
+  // Sealed pages (and pages the caller cannot manage/share) have `can.share === false`
+  // from server `artifactCan` / `sharingFree`.
+  if (a.can && !a.can.share) return false;
+  if (a.space?.kind === "shared") {
+    return a.access === "manager" && hosted.cap === null;
+  }
+  if (hosted.cap === null) return a.access === "owner";
+  if (hosted.cap === "plan") {
+    // Under a plan lock, decide() lowers the personal owner's `access` to "viewer",
+    // while folder-move still allows the personal owner to file their own non-sealed
+    // pages in My Artifacts (and sharingFree keeps `can.share = true`).
+    return (
+      a.access === "owner" ||
+      a.space?.kind === "personal" ||
+      (Boolean(meId) && a.owner.id === meId)
+    );
+  }
+  return false;
+}
+
 export function LibraryItems({
   items,
   meId,
   view,
   showSpace,
+  currentFolderId,
+  folderSealed = false,
 }: {
   items: ArtifactSummary[];
   meId?: string;
   view: "grid" | "list";
   showSpace: boolean;
+  currentFolderId?: string | null;
+  folderSealed?: boolean;
 }) {
   const hosted = useHosted();
+  const foldersEnabled = useFlag("folders.enabled");
   const archive = useArchive(true);
   const navigate = useNavigate();
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const anchor = useRef<string | null>(null);
   const [targets, setTargets] = useState<ArtifactSummary[]>([]);
+  const [moving, setMoving] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
   const picked = manageable.filter((a) => selected?.has(a.id));
   function toggle(id: string, range: boolean) {
@@ -111,6 +156,9 @@ export function LibraryItems({
         )}
         {items.map((a) => {
           const can = artifactPermissions(a, hosted);
+          const canMoveFolder =
+            foldersEnabled &&
+            canMoveArtifactToFolder(a, hosted, meId, folderSealed);
           const controls = selected ? (
             <input
               key={a.id}
@@ -128,7 +176,7 @@ export function LibraryItems({
               }
             />
           ) : (
-            (can.share || can.setVisibility || can.delete) && (
+            (can.share || can.setVisibility || can.delete || canMoveFolder) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -151,6 +199,11 @@ export function LibraryItems({
                       }
                     >
                       Share…
+                    </DropdownMenuItem>
+                  )}
+                  {canMoveFolder && (
+                    <DropdownMenuItem onSelect={() => setMoving(a)}>
+                      Move to folder…
                     </DropdownMenuItem>
                   )}
                   {can.delete && (
@@ -190,6 +243,22 @@ export function LibraryItems({
               return next.size ? next : null;
             });
           }}
+        />
+      )}
+      {foldersEnabled && moving && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifact",
+            id: moving.id,
+            name: moving.title,
+            spaceId: moving.space?.id,
+            spaceLabel:
+              moving.space?.kind === "shared"
+                ? sharedSpaceName(moving.space.name)
+                : "My Artifacts",
+            currentFolderId,
+          }}
+          onClose={() => setMoving(null)}
         />
       )}
     </>

@@ -88,6 +88,8 @@ export {
   TransferResultSchema,
   type TransferSummary,
   TransferSummarySchema,
+  type TrashFolder,
+  TrashFolderSchema,
   type TrashItem,
   TrashItemSchema,
   type TurnstileRequiredDetails,

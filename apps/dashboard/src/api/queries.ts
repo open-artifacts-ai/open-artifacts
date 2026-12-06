@@ -87,6 +87,7 @@ import {
   type TransferInput,
   TransferResultSchema,
   TransferSummarySchema,
+  TrashFolderSchema,
   type TrashItem,
   TrashItemSchema,
 } from "./contract";
@@ -177,7 +178,10 @@ const withQuery = (path: string, q: object) => {
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
 const SearchPage = PageSchema(SearchHitSchema);
-const TrashPage = PageSchema(TrashItemSchema);
+const TrashPage = PageSchema(TrashItemSchema).extend({
+  folders: z.array(TrashFolderSchema).optional(),
+  nextFolderCursor: z.string().nullable().optional(),
+});
 
 export const useArtifacts = (q: ListQueryInput) =>
   useQuery({
@@ -814,7 +818,7 @@ export const usePatchArtifact = (id: string) =>
 export const useDeleteArtifact = (id: string) =>
   useInvalidating(
     () => api.send("DELETE", R.artifact(id), undefined),
-    () => [["artifacts"]],
+    () => [["artifacts"], ["folders", "children"]],
   );
 /** #3461: make a copy of a page as v1 in the chosen space. */
 export const useCopyArtifact = (id: string) =>
@@ -1036,18 +1040,33 @@ export const useCreateSpace = () =>
     // with its links (#2472): a toast's can't be reached past the dialog.
     (e) => e.status === 400 || e.code === "plan_required",
   );
+type TrashPageParam = {
+  cursor?: string;
+  folderCursor?: string;
+};
+
 /** Trash: the caller's deleted artifacts and those in spaces they manage, newest first. */
 export const useTrash = (spaceId?: string) =>
   useInfiniteQuery({
     queryKey: qk.trash(spaceId),
-    initialPageParam: undefined as string | undefined,
+    initialPageParam: {} as TrashPageParam,
     queryFn: ({ pageParam, signal }) =>
       api.get(
-        withQuery(R.trash, { spaceId, cursor: pageParam }),
+        withQuery(R.trash, {
+          spaceId,
+          cursor: pageParam.cursor,
+          folderCursor: pageParam.folderCursor,
+        }),
         TrashPage,
         signal,
       ),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    getNextPageParam: (last): TrashPageParam | undefined =>
+      last.nextCursor || last.nextFolderCursor
+        ? {
+            cursor: last.nextCursor ?? undefined,
+            folderCursor: last.nextFolderCursor ?? undefined,
+          }
+        : undefined,
   });
 /** Undelete from Trash: the row leaves at once, then Trash and the lists refetch. */
 export const useRestoreDeleted = () => {
@@ -1076,6 +1095,7 @@ export const useRestoreDeleted = () => {
       void qc.invalidateQueries({ queryKey: ["trash"] });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: qk.artifact(item.id) });
+      void qc.invalidateQueries({ queryKey: ["folders", "children"] });
     },
   });
 };

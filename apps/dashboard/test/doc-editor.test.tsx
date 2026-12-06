@@ -705,7 +705,7 @@ describe("DocEditor", () => {
     f.autoHello = { bytes: 2097152, cap: 2097152 };
     act(() => f.connect());
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This doc is full (2 MB).",
+      "This doc is full (2 MB) and is read-only.",
     );
     expect(screen.queryByRole("toolbar")).toBeNull();
   });
@@ -750,7 +750,7 @@ describe("DocEditor", () => {
       );
     });
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This doc is full (2 MB).",
+      "This doc is full (2 MB) and is read-only.",
     );
   });
 
@@ -783,7 +783,7 @@ describe("DocEditor", () => {
       ),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /^This doc is full \(2 MB\)\. Remove content to keep editing, or start a new doc\.$/,
+      /^This doc is full \(2 MB\) and is read-only\. Start a new doc to keep writing\.$/,
     );
     expect(screen.getByRole("alert").textContent).not.toMatch(/plan|upgrade/i);
     expect(screen.getByRole("button", { name: "New doc" })).toBeVisible();
@@ -819,7 +819,7 @@ describe("DocEditor", () => {
     await waitFor(() => expect(first.sentUpdates).toHaveLength(1));
     act(() => first.frame(frame));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This doc is full (2 MB).",
+      "This doc is full (2 MB) and is read-only.",
     );
     // A new provider on a new Y.Doc; the old room is gone.
     await waitFor(() => expect(p.made.last).not.toBe(first));

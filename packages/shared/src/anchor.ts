@@ -14,31 +14,50 @@ export const ANCHOR_LIMITS = {
 const version = z.number().int().min(1);
 const unit = z.number().min(0).max(1);
 
-export const blockHintSchema = z.strictObject({
+const blockHintShape = {
   path: z.string().max(ANCHOR_LIMITS.path).optional(),
   line: z.number().int().min(1).optional(),
   page: z.number().int().min(1).optional(),
-});
+};
+export const blockHintSchema = z.strictObject(blockHintShape);
+const blockHintResponseSchema = z.object(blockHintShape);
 
-export const noteAnchorSchema = z.strictObject({ kind: z.literal("note") });
+const noteAnchorShape = { kind: z.literal("note") };
+export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 
+/** Canonical, padded base64; the server additionally checks the Yjs wire format. */
+const relativePosition = z
+  .string()
+  .min(4)
+  .max(256)
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
+  .refine((s) => {
+    try {
+      return btoa(atob(s)) === s;
+    } catch {
+      return false;
+    }
+  });
 export const yjsAnchorSchema = z.strictObject({
-  from: z.string().min(1).max(256),
-  to: z.string().min(1).max(256),
+  from: relativePosition,
+  to: relativePosition,
 });
 
-export const textAnchorSchema = z.strictObject({
+const textAnchorBaseShape = {
   kind: z.literal("text"),
   version,
   exact: z.string().min(1).max(ANCHOR_LIMITS.exact),
   prefix: z.string().max(ANCHOR_LIMITS.context),
   suffix: z.string().max(ANCHOR_LIMITS.context),
+};
+export const textAnchorSchema = z.strictObject({
+  ...textAnchorBaseShape,
   block: blockHintSchema.optional(),
   /** Yjs RelativePosition pair (base64) for live collaborative docs (#2535). */
   yjs: yjsAnchorSchema.optional(),
 });
 
-export const pinAnchorSchema = z.strictObject({
+const pinAnchorShape = {
   kind: z.literal("pin"),
   version,
   page: z.number().int().min(1).optional(),
@@ -46,7 +65,8 @@ export const pinAnchorSchema = z.strictObject({
   y: unit,
   /** sha256 of the entry the server stamped; null when unknown (a free instance without a digest). */
   contentHash: z.string().min(1).max(ANCHOR_LIMITS.contentHash).nullable(),
-});
+};
+export const pinAnchorSchema = z.strictObject(pinAnchorShape);
 
 // A child path made of tag names and positive sibling indices, or a simple ID.
 const segment = "[a-z][a-z0-9-]*(?::nth-of-type\\([1-9][0-9]{0,5}\\))?";
@@ -60,7 +80,7 @@ const elementTextSchema = z
   .regex(/^[^<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)
   .refine((s) => s.trim().length > 0);
 
-export const elementAnchorSchema = z.strictObject({
+const elementAnchorShape = {
   kind: z.literal("element"),
   version,
   path: z.string().min(1).max(ANCHOR_LIMITS.path).regex(elementPath),
@@ -68,7 +88,8 @@ export const elementAnchorSchema = z.strictObject({
   heading: elementTextSchema.optional(),
   x: unit,
   y: unit,
-});
+};
+export const elementAnchorSchema = z.strictObject(elementAnchorShape);
 export type ElementAnchor = z.infer<typeof elementAnchorSchema>;
 
 export const anchorSchema = z.discriminatedUnion("kind", [
@@ -76,6 +97,18 @@ export const anchorSchema = z.discriminatedUnion("kind", [
   textAnchorSchema,
   pinAnchorSchema,
   elementAnchorSchema,
+]);
+
+/** Forward-compatible anchor schema for API responses: accepts and strips unknown keys. */
+export const anchorResponseSchema = z.discriminatedUnion("kind", [
+  z.object(noteAnchorShape),
+  z.object({
+    ...textAnchorBaseShape,
+    block: blockHintResponseSchema.optional(),
+    yjs: yjsAnchorSchema.optional(),
+  }),
+  z.object(pinAnchorShape),
+  z.object(elementAnchorShape),
 ]);
 
 /** A selection as the frame reports it: the shell adds the version it is viewing. */

@@ -174,6 +174,8 @@ export interface DocEditorProps {
   draftAnchor?: SelectionAnchor | null;
   /** Called when the user clicks an inline comment/Ask highlight. */
   onSelectThread?: (threadId: string) => void;
+  /** The same Ask is already drawn in the comments surface. */
+  commentsVisible?: boolean;
   /** A test seam: whether the viewer is still signed in. */
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
@@ -255,6 +257,7 @@ export function DocEditor(props: DocEditorProps) {
 
 function Loaded({
   enhancements = false,
+  commentsVisible = false,
   room,
   snap,
   artifactId,
@@ -318,8 +321,13 @@ function Loaded({
     onSelectThread: (threadId, el) => {
       onSelectThread?.(threadId);
       const thread = (commentThreads ?? []).find((t) => t.id === threadId);
-      const hasAsk = thread?.comments.some((c) => !!c.ask && !c.ask.withdrawn);
-      if (hasAsk && page.current) {
+      const hasAsk =
+        thread?.status === "open" &&
+        thread?.comments.some(
+          (c) =>
+            !!c.ask && !c.ask.withdrawn && !c.ask.replacedBy && !c.ask.closed,
+        );
+      if (!commentsVisible && hasAsk && page.current) {
         const r = el.getBoundingClientRect();
         const h = page.current.getBoundingClientRect();
         setInlineAsk({
@@ -482,15 +490,21 @@ function Loaded({
             />
           )}
           {enhancements &&
+            !commentsVisible &&
             inlineAsk &&
             (() => {
               const thread = (commentThreads ?? []).find(
                 (t) => t.id === inlineAsk.threadId,
               );
               const askComment = thread?.comments.find(
-                (c) => !!c.ask && !c.ask.withdrawn,
+                (c) =>
+                  !!c.ask &&
+                  !c.ask.withdrawn &&
+                  !c.ask.replacedBy &&
+                  !c.ask.closed,
               );
-              if (!thread || !askComment) return null;
+              if (!thread || thread.status !== "open" || !askComment)
+                return null;
               return (
                 <div
                   className="oa-doc-ask-popover"

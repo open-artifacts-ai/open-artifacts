@@ -1,6 +1,7 @@
 import { normalizeEmail } from "@oa/auth-core";
 import type {
   AccessLevel,
+  FolderCan,
   InheritedShares,
   Member,
   Role,
@@ -20,7 +21,8 @@ import {
   roleRankSql,
   sharingCaller,
 } from "../auth/authz.js";
-import { decide, isGuestRole } from "../auth/policy.js";
+import { decide, isGuestRole, orgCan } from "../auth/policy.js";
+import { isSealedKind } from "../auth/sealed.js";
 import {
   artifacts,
   folderPaths,
@@ -55,7 +57,71 @@ export type FolderAccess = {
   personal: boolean;
   /** The caller reaches the folder through its space (owner, or a role), not only through a row. */
   viaSpace: boolean;
+  /** Explicit action permissions computed from the exact server authority rules. */
+  can: FolderCan;
 };
+
+function computeFolderCan(
+  c: Caller,
+  user: Member,
+  f: Pick<FolderRow, "spaceId" | "kind">,
+  shared: boolean,
+  spaceRole: SpaceRole | null,
+): FolderCan {
+  if (isSealedKind(f.kind)) {
+    return {
+      rename: false,
+      move: false,
+      share: false,
+      trash: false,
+      createFolder: false,
+      createPage: false,
+    };
+  }
+  const cap = capOfCaller(c);
+  if (!shared) {
+    const isOwner = f.spaceId === user.id;
+    const ownerOrPlan = isOwner && (cap === null || cap === "plan");
+    return {
+      rename: ownerOrPlan,
+      move: ownerOrPlan,
+      share: ownerOrPlan,
+      trash: ownerOrPlan,
+      createFolder: ownerOrPlan,
+      createPage: isOwner && cap === null,
+    };
+  }
+  if (!spaceRole) {
+    return {
+      rename: false,
+      move: false,
+      share: false,
+      trash: false,
+      createFolder: false,
+      createPage: false,
+    };
+  }
+  const canPublish =
+    (spaceRole === "editor" || spaceRole === "manager") &&
+    orgCan(user, "space.publish", { spaceRole, cap });
+  const canManage =
+    spaceRole === "manager" &&
+    orgCan(user, "space.publish", { spaceRole, cap });
+  const canShare =
+    spaceRole === "manager" &&
+    orgCan(user, "space.publish", {
+      spaceRole,
+      cap: cap === "plan" ? null : cap,
+    });
+  return {
+    rename: canPublish,
+    move: canManage,
+    share: canShare,
+    trash: canManage,
+    createFolder: canPublish,
+    createPage: canPublish,
+  };
+}
 
 export async function folderLevel(
   env: Env,
@@ -167,6 +233,7 @@ async function readFolder(
       folder: row.f,
       personal: !shared,
       viaSpace: (!shared && row.f.spaceId === user.id) || spaceRole !== null,
+      can: computeFolderCan(c, user, row.f, shared, spaceRole),
     },
     trail: JSON.parse(row.trail) as TrailRow[],
   };
@@ -459,6 +526,26 @@ export async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
   )
     .bind(id)
     .first());
+}
+
+/**
+ * SQL predicate: true when the artifact row is either not in a folder or
+ * neither its folder nor any ancestor folder is trashed (#1499). Pages whose
+ * folder (or ancestor) is in Trash cannot be restored individually
+ * (`parent_in_trash`) and come back when the folder is restored.
+ */
+export function notInTrashedFolderSql(): SQL {
+  return sql`(${artifacts.folderId} is null or (
+    not exists (
+      select 1 from folders f
+      where f.id = ${artifacts.folderId} and f.deleted_at is not null
+    )
+    and not exists (
+      select 1 from folder_paths fp
+      join folders anc on anc.id = fp.ancestor_id
+      where fp.folder_id = ${artifacts.folderId} and anc.deleted_at is not null
+    )
+  ))`;
 }
 
 /**
