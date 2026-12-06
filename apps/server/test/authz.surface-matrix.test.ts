@@ -7,6 +7,7 @@
 // through readOnlyCap and the route's rules; writes run for real on per-cell
 // throwaways and count as allowed only on the route's documented success.
 // "CSRF: a cookie write without X-OA-Request" checks the header itself.
+import { waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BreakGlassRequiredDetailsSchema, R } from "@oa/shared";
 import { Hono } from "hono";
@@ -77,7 +78,12 @@ import {
   unlisted,
 } from "./authz/surfaces.ts";
 import { machine } from "./bus/helpers.js";
-import { fetchAndWait, login } from "./helpers.js";
+import {
+  createTrackedExecutionContext,
+  drainPendingWaitUntil,
+  fetchAndWait,
+  login,
+} from "./helpers.js";
 import { oauthToken } from "./mcp-helpers.js";
 
 let w: World;
@@ -104,6 +110,12 @@ beforeAll(async () => {
     groups: w.groups,
   };
 }, 120_000);
+// #3912: drain any ctx.waitUntil promises registered after fetch returned
+// (e.g. MCP Streamable HTTP tool handlers running while SSE streams) before
+// the vitest worker closes its RPC channel.
+afterAll(async () => {
+  await drainPendingWaitUntil();
+});
 /**
  * One Worker call's bound under suite load: the base config's testTimeout
  * (vitest.config.ts), which every single-call test lives under.
@@ -713,13 +725,13 @@ describe("directory disconnect: cookie sessions only, plus the platform system j
       const token = w.creds[who].token;
       if (!token) continue;
       for (const method of ["POST", "DELETE"] as const) {
-        const r = await createApp().fetch(
+        const r = await fetchAndWait(
+          createApp(),
           new Request(
             `${BASE}${method === "POST" ? R.directoryDisconnect : R.directory}`,
             { method, headers: { authorization: `Bearer ${token}` } },
           ),
-          env as never,
-          { waitUntil: () => {}, passThroughOnException: () => {} } as never,
+          env,
         );
         await r.body?.cancel();
         got[`${who} ${method}`] = r.status;
@@ -731,16 +743,14 @@ describe("directory disconnect: cookie sessions only, plus the platform system j
   });
 
   it("system jobs run only by scheduled() name; an unknown one is refused", async () => {
-    const ctx = {
-      waitUntil: () => {},
-      passThroughOnException: () => {},
-    } as unknown as ExecutionContext;
+    const ctx = createTrackedExecutionContext();
     await expect(
       scheduled({ cron: DIRECTORY_DISCONNECT_CRON }, env as never, ctx),
     ).resolves.toBeUndefined();
     await expect(
       scheduled({ cron: "oa:directory-disconnect-x" }, env as never, ctx),
     ).rejects.toThrow("unknown system job");
+    await waitOnExecutionContext(ctx);
   });
 });
 

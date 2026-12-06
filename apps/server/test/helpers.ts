@@ -62,6 +62,46 @@ type Fetcher = {
   fetch: (r: Request, e: typeof env, c: never) => Response | Promise<Response>;
 };
 
+const pendingWaitUntil = new Set<Promise<unknown>>();
+
+/**
+ * Creates a real ExecutionContext whose `waitUntil` promises are tracked so
+ * test files can drain background work registered *after* `fetch` returns
+ * (e.g. MCP Streamable HTTP tool handlers that call `ctx.waitUntil` while
+ * streaming SSE responses).
+ */
+export function createTrackedExecutionContext(
+  props?: Record<string, unknown>,
+  writableProps = false,
+): ExecutionContext {
+  const ctx = createExecutionContext();
+  if (props)
+    Object.defineProperty(ctx, "props", {
+      value: props,
+      writable: writableProps,
+    });
+  const orig = ctx.waitUntil.bind(ctx);
+  ctx.waitUntil = (promise: Promise<unknown>) => {
+    const done = () => {
+      pendingWaitUntil.delete(tracked);
+    };
+    const tracked = Promise.resolve(promise).then(done, done);
+    pendingWaitUntil.add(tracked);
+    orig(promise);
+  };
+  return ctx;
+}
+
+/**
+ * Awaits all tracked `ctx.waitUntil` promises until none remain pending,
+ * looping in case a background task enqueues another `waitUntil`.
+ */
+export async function drainPendingWaitUntil(): Promise<void> {
+  while (pendingWaitUntil.size > 0) {
+    await Promise.all([...pendingWaitUntil]);
+  }
+}
+
 /**
  * Calls `app` with a real ExecutionContext and awaits its waitUntil work
  * (e.g. search indexing after publish) before returning, so tests never race
@@ -74,8 +114,7 @@ export async function fetchAndWait(
   /** The invocation's ctx.props (the platform's broker capabilities). */
   props?: Record<string, unknown>,
 ): Promise<Response> {
-  const ctx = createExecutionContext();
-  if (props) Object.defineProperty(ctx, "props", { value: props });
+  const ctx = createTrackedExecutionContext(props);
   const r = await app.fetch(req, e as typeof env, ctx as never);
   await waitOnExecutionContext(ctx);
   return r;
