@@ -859,6 +859,24 @@ describe("add_comment with an ask (#1535)", () => {
     expect(await find()).toEqual(expectedAnswer);
     expect(await find({ q: "cardamom" })).toEqual(expectedAnswer);
 
+    // Model a pre-fix mirror reply for the initial answer: written immediately after answeredAt.
+    const legacyMirror1At = answeredAt ?? "";
+    await env.DB.prepare(
+      `insert into user_words
+        (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
+       values (?1,?2,'legacy-mirror-1','typed_comment',?3,?4,null,?5,null,?5,null,null,null,null,0,null,'["ship","cardamom","friday"]','["ship","cardamom","friday"]',null,null)`,
+    )
+      .bind(
+        id,
+        ask.threadId,
+        owner.userId,
+        legacyMirror1At,
+        "Ship cardamom on Friday",
+      )
+      .run();
+    expect(await find()).toEqual(expectedAnswer);
+    expect(await find({ q: "cardamom" })).toEqual(expectedAnswer);
+
     // Extending the own-words answer still yields one own_words_answer entry.
     const addendum = await api(
       app,
@@ -873,6 +891,10 @@ describe("add_comment with an ask (#1535)", () => {
       },
     );
     expect(addendum.status).toBe(200);
+    const extendedAt = (
+      (await addendum.json()) as { ask?: { answer?: { at?: string } } }
+    ).ask?.answer?.at;
+    expect(extendedAt).toBeTruthy();
     const expectedExtended = [
       expect.objectContaining({
         commentId: ask.commentId,
@@ -886,21 +908,27 @@ describe("add_comment with an ask (#1535)", () => {
     expect(await find()).toEqual(expectedExtended);
     expect(await find({ q: "staging" })).toEqual(expectedExtended);
 
-    // A legacy duplicate typed_comment row in D1 is also suppressed by both listing and search.
+    // Model pre-fix addToAnswer: own_words_answer holds concatenated lines while each
+    // legacy mirror reply was stored per-chunk (legacy-mirror-1 above + legacy-mirror-2 here).
+    const legacyMirror2At = new Date(
+      Date.parse(extendedAt ?? "") + 50,
+    ).toISOString();
     await env.DB.prepare(
       `insert into user_words
         (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
-       values (?1,?2,'legacy-mirror','typed_comment',?3,'2099-01-01T00:00:00.000Z',null,?4,null,?4,null,null,null,null,0,null,'["cardamom","staging"]','["cardamom","staging"]',null,null)`,
+       values (?1,?2,'legacy-mirror-2','typed_comment',?3,?4,null,?5,null,?5,null,null,null,null,0,null,'["after","staging","passes"]','["after","staging","passes"]',null,null)`,
     )
       .bind(
         id,
         ask.threadId,
         owner.userId,
-        "Ship cardamom on Friday\nAfter staging passes",
+        legacyMirror2At,
+        "After staging passes",
       )
       .run();
     expect(await find()).toEqual(expectedExtended);
     expect(await find({ q: "cardamom" })).toEqual(expectedExtended);
+    expect(await find({ q: "staging" })).toEqual(expectedExtended);
 
     // Plain typed comments (both a reply in the same thread and a separate thread) still appear.
     const reply = await api(
@@ -936,6 +964,228 @@ describe("add_comment with an ask (#1535)", () => {
       "own_words_answer",
       "typed_comment",
       "typed_comment",
+    ]);
+  });
+
+  it("keeps plain typed comments with matching text posted before an ask or as a later follow-up (#3882)", async () => {
+    const id = await pub();
+    const find = async (filters: object = {}) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          text: string | null;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      ).entries;
+
+    // Case 1: plain root comment posted BEFORE an agent replies with an ask in the same thread.
+    const rootRes = await api(app, comments(id), owner.cookie, {
+      method: "POST",
+      body: { body: "Ship it", anchor: { kind: "note" } },
+    });
+    expect(rootRes.status).toBe(201);
+    const rootThread = (await rootRes.json()) as {
+      id: string;
+      comments: { id: string }[];
+    };
+    const rootCommentId = rootThread.comments[0]?.id ?? "";
+    expect(rootCommentId).toBeTruthy();
+
+    const askReply = sc<{ commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        threadId: rootThread.id,
+        body: "Confirm launch?",
+        ask: {
+          question: "Should we launch now?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "yes", label: "Yes" },
+            { id: "no", label: "No" },
+          ],
+        },
+      }),
+    );
+    const ans1 = await api(
+      app,
+      R.commentAnswer(id, rootThread.id, askReply.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Ship it" } },
+      },
+    );
+    expect(ans1.status).toBe(200);
+    const shipEntries = await find({ q: "ship" });
+    expect(shipEntries).toHaveLength(2);
+    expect(shipEntries.map((e) => [e.commentId, e.kind, e.text])).toEqual(
+      expect.arrayContaining([
+        [rootCommentId, "typed_comment", "Ship it"],
+        [askReply.commentId, "own_words_answer", "Ship it"],
+      ]),
+    );
+
+    // Case 2: later follow-up reply in the same thread with matching short text ("Wait").
+    const ask2 = sc<{ threadId: string; commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Ready to deploy?",
+        ask: {
+          question: "Deploy now?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "go", label: "Go" },
+            { id: "hold", label: "Hold" },
+          ],
+        },
+      }),
+    );
+    const ans2 = await api(
+      app,
+      R.commentAnswer(id, ask2.threadId, ask2.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Wait" } },
+      },
+    );
+    expect(ans2.status).toBe(200);
+    const ans2At = (
+      (await ans2.json()) as { ask?: { answer?: { at?: string } } }
+    ).ask?.answer?.at;
+    expect(ans2At).toBeTruthy();
+
+    const followupRes = await api(
+      app,
+      R.commentReplies(id, ask2.threadId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { body: "Wait" },
+      },
+    );
+    expect(followupRes.status).toBe(201);
+    const followup = (await followupRes.json()) as { id: string };
+    // Simulate a genuine follow-up typed 2 minutes later (deterministic, no sleep).
+    const laterAt = new Date(Date.parse(ans2At ?? "") + 120_000).toISOString();
+    await env.DB.prepare(
+      "update user_words set at = ?1 where artifact_id = ?2 and comment_id = ?3 and kind = 'typed_comment'",
+    )
+      .bind(laterAt, id, followup.id)
+      .run();
+
+    const waitEntries = await find({ q: "wait" });
+    expect(waitEntries).toHaveLength(2);
+    expect(waitEntries.map((e) => [e.commentId, e.kind, e.text])).toEqual(
+      expect.arrayContaining([
+        [ask2.commentId, "own_words_answer", "Wait"],
+        [followup.id, "typed_comment", "Wait"],
+      ]),
+    );
+  });
+
+  it("indexes a mirror reply once edited to different text (#3882)", async () => {
+    const id = await pub();
+    const ask = sc<{ threadId: string; commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Pick a release day",
+        ask: {
+          question: "Which release day?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "tue", label: "Tuesday" },
+            { id: "wed", label: "Wednesday" },
+          ],
+        },
+      }),
+    );
+    const answer = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Ship nutmeg on Tuesday" } },
+      },
+    );
+    expect(answer.status).toBe(200);
+
+    const listRes = (await (
+      await api(app, comments(id), owner.cookie)
+    ).json()) as CommentList;
+    const thread = listRes.threads.find((t) => t.id === ask.threadId);
+    const mirror = thread?.comments.find(
+      (c) => c.id !== ask.commentId && c.body === "Ship nutmeg on Tuesday",
+    );
+    expect(mirror?.id).toBeTruthy();
+    const mirrorId = mirror?.id ?? "";
+
+    const find = async (filters: object = {}) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          text: string | null;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      ).entries;
+
+    // Before editing, only the own_words_answer appears.
+    expect(await find()).toHaveLength(1);
+    expect(await find({ q: "nutmeg" })).toHaveLength(1);
+
+    // Editing with identical text keeps ownWordsMirror so it stays deduplicated.
+    const noopEdit = await api(
+      app,
+      R.comment(id, ask.threadId, mirrorId),
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { body: "Ship nutmeg on Tuesday" },
+      },
+    );
+    expect(noopEdit.status).toBe(200);
+    expect(await find()).toHaveLength(1);
+
+    // Editing to different text strips ownWordsMirror and indexes it as a typed_comment.
+    const edited = await api(
+      app,
+      R.comment(id, ask.threadId, mirrorId),
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { body: "Actually ship cinnamon on Wednesday" },
+      },
+    );
+    expect(edited.status).toBe(200);
+
+    const all = await find();
+    expect(all).toHaveLength(2);
+    expect(all.map((e) => [e.commentId, e.kind, e.text])).toEqual(
+      expect.arrayContaining([
+        [ask.commentId, "own_words_answer", "Ship nutmeg on Tuesday"],
+        [mirrorId, "typed_comment", "Actually ship cinnamon on Wednesday"],
+      ]),
+    );
+    expect(await find({ q: "cinnamon" })).toEqual([
+      expect.objectContaining({
+        commentId: mirrorId,
+        threadId: ask.threadId,
+        kind: "typed_comment",
+        text: "Actually ship cinnamon on Wednesday",
+      }),
     ]);
   });
 

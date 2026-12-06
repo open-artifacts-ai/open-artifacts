@@ -116,9 +116,39 @@ function wordScope(caller: Caller, i: ListUserDecisionsInput) {
     sql`w.user_id = ${caller.user.id}`,
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
-    // #3882: pre-fix own-words answers also indexed their mirror reply as a
-    // typed_comment in the same thread; suppress any legacy duplicate row.
-    sql`not (w.kind = 'typed_comment' and exists (select 1 from user_words ow where ow.user_id = w.user_id and ow.artifact_id = w.artifact_id and ow.thread_id = w.thread_id and ow.kind = 'own_words_answer' and ow.text = w.text))`,
+    // #3882: pre-fix own-words answers also indexed each mirror reply as a
+    // typed_comment in the same thread (including per-chunk replies for
+    // addToAnswer, whose own_words_answer holds newline-joined text). Suppress
+    // only legacy mirror rows, never earlier plain comments or later replies.
+    sql`not (
+      w.kind = 'typed_comment'
+      and w.text <> ''
+      and exists (
+        select 1 from user_words ow
+        where ow.user_id = w.user_id
+          and ow.artifact_id = w.artifact_id
+          and ow.thread_id = w.thread_id
+          and ow.comment_id <> w.comment_id
+          and ow.kind = 'own_words_answer'
+          and (
+            (
+              (
+                ow.text = w.text
+                or (
+                  length(ow.text) > length(w.text)
+                  and substr(ow.text, length(ow.text) - length(w.text)) = char(10) || w.text
+                )
+              )
+              and w.at >= ow.at
+              and (julianday(w.at) - julianday(ow.at)) * 86400.0 <= 30
+            )
+            or (
+              instr(char(10) || ow.text, char(10) || w.text || char(10)) > 0
+              and w.at <= ow.at
+            )
+          )
+      )
+    )`,
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {

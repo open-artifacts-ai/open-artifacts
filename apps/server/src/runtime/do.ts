@@ -3551,23 +3551,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "A card that approves an action can't be edited. Withdraw it and post a new card.",
         );
       const now = this.iso();
-      if (who.typed && a.typed !== true) {
-        const { typed: _typed, ...rest } = who;
-        this.sql.exec(
-          "update comments set author = ? where id = ?",
-          JSON.stringify(rest),
-          a.commentId,
-        );
-      }
-      // #2577: an edit after an allow is new words, not what was allowed: the
-      // request goes back to held (masked, and delivered only on a new allow).
       const before = this.sql
         .exec<{ body: string }>(
           "select body from comments where id = ?",
           a.commentId,
         )
         .toArray()[0]?.body;
-      if (before !== a.body.trim())
+      const bodyChanged = before !== a.body.trim();
+      const dropTyped = who.typed && a.typed !== true;
+      const dropMirror = who.ownWordsMirror && bodyChanged;
+      if (dropTyped || dropMirror) {
+        const next: StoredActor = { ...who };
+        if (dropTyped) delete next.typed;
+        if (dropMirror) delete next.ownWordsMirror;
+        this.sql.exec(
+          "update comments set author = ? where id = ?",
+          JSON.stringify(next),
+          a.commentId,
+        );
+      }
+      // #2577: an edit after an allow is new words, not what was allowed: the
+      // request goes back to held (masked, and delivered only on a new allow).
+      if (bodyChanged)
         this.sql.exec(
           "update comment_targets set state = 'held' where comment_id = ? and kind = 'held' and state = 'allowed'",
           a.commentId,
