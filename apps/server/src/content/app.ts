@@ -229,7 +229,7 @@ async function load(
   // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818); public files use isPubliclyServable
   const row = await env.DB.prepare(
     `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
-       v.format as vformat, ${VIEWER_COLS}
+       case when v.slides = 1 then 'slides' else v.format end as vformat, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
   )
@@ -240,7 +240,7 @@ async function load(
   const data: VersionData = {
     entry: row.entry,
     language: row.language ?? null,
-    format: row.vformat ?? null,
+    format: row.vformat ?? row.format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
   lruSet(key, data);
@@ -519,7 +519,7 @@ async function serve(
     }
     return serveFile(c, e, cache, e.contentType, mode === "dl");
   }
-  if (format !== "html") {
+  if (format !== "html" && format !== "slides") {
     const oa = await loadOa(c.env);
     const page = renderPage(oa, data.entry, format, data.language);
     return new Response(page ?? RENDERER_MISSING, {

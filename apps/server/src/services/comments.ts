@@ -380,6 +380,11 @@ export async function checkAnchor(
         "That version does not exist",
       );
     // v1 pins are for images and pdf; on html the hash is a free channel into the frame.
+    if (format === "slides")
+      throw new ApiError(
+        "invalid_anchor",
+        "Slides support whole-deck notes only.",
+      );
     if (format === "html")
       throw new ApiError("invalid_anchor", "Pins are not available on html", [
         { path: ["kind"], message: "Pins are not available on html" },

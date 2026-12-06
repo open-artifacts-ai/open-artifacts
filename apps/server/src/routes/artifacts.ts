@@ -31,7 +31,8 @@ import {
 } from "../content/signing.js";
 import { jsonBody, readCapped } from "../http/body.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import { readPresenterNotes } from "../page-reads/index.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -376,6 +377,17 @@ export function mountArtifacts(app: AppType): void {
         w === undefined ? 0 : Number(w),
       ),
     );
+  });
+
+  app.get(`${VERSIONS}/:v/presenter-notes`, async (c) => {
+    const notes = await readPresenterNotes(
+      c.env,
+      requestCaller(c),
+      idParam(c),
+      versionParam(c),
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(notes);
   });
 
   app.get(VERSION_FILE, async (c) => {

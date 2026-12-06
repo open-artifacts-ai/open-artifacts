@@ -80,6 +80,7 @@ export const CAPS_ACTIONS = {
  * written in `capsActionSql`, and the parity test runs each one.
  */
 const SQL_ACTION_TABLE = {
+  "presenter.notes": true,
   view: true,
   versions: true,
   "version.file": true,
@@ -305,6 +306,10 @@ export function capsActionSql(
         return none
           ? lit(false)
           : sql`(${notViewer} or ${r.firstThumbnail} = 1)`;
+      case "presenter.notes":
+        return guest || cap === "restricted" || s.anonymous
+          ? lit(false)
+          : notViewer;
       case "version.text":
       case "publish":
       case "restore":

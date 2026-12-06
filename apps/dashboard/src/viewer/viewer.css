@@ -1267,6 +1267,139 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
 }
 
+.oa-vframe[hidden] {
+  display: none;
+}
+
+.oa-slide-controls {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--oa-space-2);
+  padding: var(--oa-space-2) var(--oa-space-3);
+  padding-bottom: max(var(--oa-space-2), env(safe-area-inset-bottom));
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-slide-controls [aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.oa-slide-position {
+  color: var(--oa-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-slide-problem {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.oa-slide-reader {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--oa-space-4);
+}
+
+.oa-slide-reader > * {
+  max-width: 65ch;
+  margin-inline: auto;
+}
+
+.oa-slide-reader > ol {
+  list-style: decimal;
+  padding-inline-start: 1.75em;
+}
+
+.oa-slide-reader h2,
+.oa-slide-reader h3 {
+  font-weight: 600;
+}
+
+.oa-slide-reader ol > li {
+  margin-block: var(--oa-space-4);
+}
+
+.oa-slide-reader p {
+  white-space: pre-wrap;
+}
+
+.oa-slide-reader ul {
+  list-style: disc;
+  padding-inline-start: 1.25em;
+}
+
+/* A Slides presentation keeps the current iframe and its sandbox while the
+   shell chrome and comment surfaces leave the stage. */
+.oa-viewer[data-presenting] {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  width: 100vw;
+  height: 100dvh;
+  background: #050505;
+}
+
+.oa-viewer[data-presenting] > :not(.oa-vbody),
+.oa-viewer[data-presenting] > .oa-vbody > :not(.oa-vmain) {
+  display: none;
+}
+
+.oa-viewer[data-presenting] .oa-vmain {
+  background: #050505;
+}
+
+.oa-viewer[data-presenting] .oa-slide-controls {
+  position: relative;
+  z-index: 2;
+  justify-content: center;
+  border: 0;
+  background: rgb(12 17 20 / 0.9);
+  color: #fff;
+}
+
+/* The presenter window owns navigation while connected. Keep the audience
+   projection free of controls and give the canvas the entire viewport. */
+.oa-viewer[data-presenter-connected] .oa-slide-controls {
+  display: none;
+}
+
+.oa-viewer[data-presenting] .oa-slide-position,
+.oa-viewer[data-presenting] .oa-slide-end {
+  color: #fff;
+}
+
+.oa-viewer[data-presenting] .oa-slide-controls button {
+  color: #fff;
+  border-color: rgb(255 255 255 / 0.55);
+  background: rgb(255 255 255 / 0.12);
+}
+
+.oa-viewer[data-presenting] .oa-slide-controls button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+
+.oa-slide-blank {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #000;
+}
+.oa-slide-blank[data-color="white"] {
+  background: #fff;
+}
+
+@media (max-width: 600px) {
+  .oa-viewer[data-presenting] .oa-slide-controls {
+    justify-content: space-between;
+  }
+}
+
 .oa-print-hint {
   display: none;
 }
