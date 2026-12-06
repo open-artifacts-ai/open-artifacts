@@ -302,7 +302,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       createServer: 5,
-      enforceToolPolicy: 19,
+      enforceToolPolicy: 18,
       notLinkedRefusal: 2,
       ownReservation: 1,
       withUnlinkedNote: 3,
