@@ -105,6 +105,7 @@ const SHORT_APP: Record<string, string> = {
   omp: "omp",
   hermes: "Hermes",
   openclaw: "OpenClaw",
+  freehand: "FreeHand",
 };
 
 /** Compact app label for agent rows. */
@@ -134,7 +135,7 @@ export function shortNamespace(ns: string): string {
 }
 
 const DEFAULT_NAME =
-  /^(agent|claude|code|codex|opencode|cyberstrike|pi|omp|hermes|openclaw|agy)(-\d+)?$/i;
+  /^(agent|claude|code|codex|opencode|cyberstrike|pi|omp|hermes|openclaw|agy|freehand)(-\d+)?$/i;
 
 /**
  * Harness-generated default names with no real status (or only "starting")

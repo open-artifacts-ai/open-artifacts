@@ -68,6 +68,12 @@ export const AGENT_MARKS = {
     mono: true,
     body: '<path d="M12 1.5l9.5 9.5-3.2 3.2L12 7.9l-6.3 6.3-3.2-3.2z"/><circle cx="12" cy="19.5" r="3"/>',
   },
+  /** FreeHand: a flowing freehand pen stroke above a baseline dot, in the text colour. */
+  FreeHand: {
+    viewBox: "0 0 24 24",
+    mono: true,
+    body: '<path d="M3.5 17.5c2.5-6.2 5.2-10.5 7.4-10.5 1.8 0 1.4 5.2 3.2 5.2 1.7 0 4.1-3.8 6.4-7.7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="19.5" cy="18" r="2.2"/>',
+  },
   /** Our own tile: a bold "o" knocked out of a filled square, in the text colour. */
   "oh-my-pi": {
     viewBox: "0 0 24 24",

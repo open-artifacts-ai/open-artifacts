@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.354.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.353.1...v0.354.0) (2026-12-06)
+
+
+### Features
+
+* **bus:** add oa-bus support for FreeHand ([#3966](https://github.com/open-artifacts-ai/open-artifacts/issues/3966)) ([#3990](https://github.com/open-artifacts-ai/open-artifacts/issues/3990)) ([b3a2cfc](https://github.com/open-artifacts-ai/open-artifacts/commit/b3a2cfc4719eba14c193200f301429e8cf4ce421))
+
+## [0.353.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.353.0...v0.353.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **asks:** allow role successor to supersede or withdraw prior holder open asks (Closes [#3973](https://github.com/open-artifacts-ai/open-artifacts/issues/3973)) ([#3987](https://github.com/open-artifacts-ai/open-artifacts/issues/3987)) ([a827442](https://github.com/open-artifacts-ai/open-artifacts/commit/a8274425893ee2dc6e5d493be57d780078157850))
+
+## [0.353.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.5...v0.353.0) (2026-12-06)
+
+
+### Features
+
+* **ci:** wire optional QUONFIG_SDK_KEY secret into staging, prod deploy, and oa:setup ([#3989](https://github.com/open-artifacts-ai/open-artifacts/issues/3989)) ([8b30e67](https://github.com/open-artifacts-ai/open-artifacts/commit/8b30e675989820e9c7fe4c052011a6e88cafe0c0))
+
 ## [0.352.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.4...v0.352.5) (2026-12-06)
 
 

@@ -27,6 +27,7 @@ import { compareVersions } from "@oa/bus-adapter-opencode";
 import { harnessSkills } from "@oa/shared/harness-skills";
 import type { Harness } from "./adapters.ts";
 import { codexHome } from "./codex.ts";
+import { freehandHome } from "./freehand.ts";
 import { hermesHome } from "./hermes.ts";
 import { openclawStateDir } from "./openclaw.ts";
 
@@ -135,6 +136,7 @@ export const ALL_HARNESSES: readonly Harness[] = [
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
 ];
 
 const env = (deps: Pick<SkillDeps, "env">) => deps.env ?? {};
@@ -167,6 +169,8 @@ export const skillDir = (
     // agy S4: agy's global customization root is ~/.gemini/config (its bundled
     // agy-customizations guide), and skills sit in skills/<name>/SKILL.md there.
     antigravity: join(deps.home, ".gemini", "config", "skills"),
+    // FreeHand: skills live in $FREEHAND_HOME/skills/<name>/SKILL.md.
+    freehand: join(freehandHome(deps.home, e), "skills"),
   }[h];
 };
 

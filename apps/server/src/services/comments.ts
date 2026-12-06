@@ -137,6 +137,7 @@ import {
   busHub,
   busView,
   type RoleFaceRow,
+  roleAskOwnerFor,
   roleFacesOf,
   roleHolderFor,
 } from "./bus.js";
@@ -2736,6 +2737,7 @@ async function resolveExtras(
   }
   let ask: NewExtras["ask"];
   let crossReplace: ReplacesRef | undefined;
+  let replacesByRole = false;
   const asked: RosterAgent[] = [];
   if (askIn) {
     const to: StoredParty[] = [];
@@ -2810,6 +2812,12 @@ async function resolveExtras(
         "bad_request",
         "An ask that names an action goes to you only: drop the other people",
       );
+    const sameReplaceId =
+      typeof askIn.replaces === "string"
+        ? askIn.replaces
+        : askIn.replaces && askIn.replaces.artifactId === artifactId
+          ? askIn.replaces.commentId
+          : undefined;
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
@@ -2824,19 +2832,28 @@ async function resolveExtras(
       ...(decider && askIn.decider?.reason
         ? { chosenReason: askIn.decider.reason }
         : {}),
-      ...(typeof askIn.replaces === "string"
-        ? { replaces: askIn.replaces }
-        : askIn.replaces && askIn.replaces.artifactId === artifactId
-          ? { replaces: askIn.replaces.commentId }
-          : {}),
+      ...(sameReplaceId ? { replaces: sameReplaceId } : {}),
     };
-    if (
-      askIn.replaces &&
-      typeof askIn.replaces !== "string" &&
-      askIn.replaces.artifactId !== artifactId
-    ) {
-      await checkCrossReplace(env, who, askIn.replaces, opts.caller);
-      crossReplace = askIn.replaces;
+    const replaceRef =
+      sameReplaceId && !opts.reaskSplit
+        ? ({
+            artifactId,
+            threadId: null,
+            commentId: sameReplaceId,
+          } as const)
+        : askIn.replaces &&
+            typeof askIn.replaces !== "string" &&
+            askIn.replaces.artifactId !== artifactId
+          ? askIn.replaces
+          : undefined;
+    if (replaceRef) {
+      replacesByRole = await checkCrossReplace(
+        env,
+        who,
+        replaceRef,
+        opts.caller,
+      );
+      if (replaceRef.threadId !== null) crossReplace = replaceRef;
     }
   }
   const agents = new Map<string, Resolved["agents"][number]>();
@@ -2917,6 +2934,7 @@ async function resolveExtras(
       ...none.extras,
       ...(ask ? { ask } : {}),
       ...(opts.reaskSplit ? { reaskSplit: true } : {}),
+      ...(replacesByRole ? { replacesByRole: true } : {}),
       ...(mentioned.length
         ? { mentions: mentioned.map((m) => storedAgent(m)) }
         : {}),
@@ -4381,68 +4399,157 @@ export async function artifactAgents(
 
 // ------------------------------------------------------------ withdraw (#2511)
 
-/** The viewer an ask's author is compared with: a typed person is the person, a token is an agent. */
-const askerViewer = (who: CommentWho): Pick<CommentViewer, "agent"> => ({
-  agent:
-    who.kind === "user" && who.typed !== true ? (who.agent ?? null) : undefined,
-});
+type AskAuthTarget = Pick<StoredComment, "author" | "createdAt">;
 
-/** Whether `who` is the asker of the ask on `c`: the same person, and the same agent when an agent posted it. */
-const isAsker = (c: StoredComment, who: CommentWho): boolean =>
-  who.kind === "user" &&
-  c.author.kind === "user" &&
-  c.author.ref === who.id &&
-  askedByViewer(c, askerViewer(who) as CommentViewer);
+/**
+ * #3973: whether `who` may withdraw or replace an ask authored by
+ * `target.author` at `target.createdAt`.
+ *
+ * When the ask was posted by a bus-linked agent while holding a role that has
+ * since handed over (#3314), ownership moves with the role: only the current
+ * live holder of that role (acting for the same user) is authorized, and the
+ * former holder loses access.
+ */
+async function askAskerAuth(
+  env: Env,
+  target: AskAuthTarget,
+  who: CommentWho,
+  /** Whether the person themselves (typed in browser) may act on their own agent's ask. */
+  allowPersonForAgent: boolean,
+): Promise<{ ok: true; byRole: boolean } | { ok: false; unavailable?: true }> {
+  if (
+    who.kind !== "user" ||
+    target.author.kind !== "user" ||
+    target.author.ref !== who.id
+  )
+    return { ok: false };
+
+  if (who.typed === true && !who.agent) {
+    if (allowPersonForAgent || !target.author.agent)
+      return { ok: true, byRole: false };
+    return { ok: false };
+  }
+
+  const origAgent = target.author.agent;
+  const callerAgent = who.agent ?? null;
+  // Same-page replacement (`!allowPersonForAgent`) matches the store's `same()`
+  // rule: two unattributed asks by the same user share `agentKey === null`.
+  if (!origAgent && !callerAgent && !allowPersonForAgent) {
+    return { ok: true, byRole: false };
+  }
+  if (!origAgent || !callerAgent) return { ok: false };
+
+  const origId = origAgent.identity?.identityId;
+  const callerId = callerAgent.identity?.identityId;
+  if (!origId) {
+    return matchesAsker(origAgent, callerAgent)
+      ? { ok: true, byRole: false }
+      : { ok: false };
+  }
+
+  const originAt = Date.parse(target.createdAt);
+  if (!Number.isFinite(originAt)) return { ok: false };
+  const owner = await roleAskOwnerFor(env, who.id, origId, originAt);
+  // #3973: fail closed when the bus hub cannot verify role ownership so a
+  // transient hub failure never restores a former holder's authority.
+  if (owner === null) return { ok: false, unavailable: true };
+  if (owner.moved) {
+    if (owner.holderIdentityId && callerId === owner.holderIdentityId)
+      return { ok: true, byRole: true };
+    return { ok: false };
+  }
+
+  return matchesAsker(origAgent, callerAgent)
+    ? { ok: true, byRole: false }
+    : { ok: false };
+}
 
 const WITHDRAW_FORBIDDEN =
   "Only the person who asked, or the agent that asked, can withdraw it";
+const ROLE_OWNER_UNAVAILABLE =
+  "Could not verify ask ownership with the bus hub; try again shortly.";
 
-/** The stored ask comment, 404 when there is none. */
+/** The stored ask comment (or author/createdAt meta when `threadId` is null), 404 when there is none. */
 async function askComment(
   env: Env,
   artifactId: string,
   threadId: string,
   commentId: string,
-): Promise<StoredComment> {
-  const t = await call(() => stub(env, artifactId).commentsGet(threadId));
-  const c = t.comments.find((x) => x.id === commentId);
-  if (!c?.ask) throw new ApiError("not_found", "Not found");
-  return c;
+): Promise<StoredComment>;
+async function askComment(
+  env: Env,
+  artifactId: string,
+  threadId: string | null,
+  commentId: string,
+): Promise<StoredComment | AskAuthTarget | null>;
+async function askComment(
+  env: Env,
+  artifactId: string,
+  threadId: string | null,
+  commentId: string,
+): Promise<StoredComment | AskAuthTarget | null> {
+  const c = await call(() =>
+    stub(env, artifactId).commentsAskRead(threadId, commentId),
+  );
+  if (threadId === null) return c;
+  if (!c) throw new ApiError("not_found", "Not found");
+  return c as StoredComment;
 }
 
 /**
- * #2511: `replaces` names an ask on another artifact. The caller must be that
- * ask's own asker and may edit that page; it must have no decision yet.
- * Checked before the new ask is written, so a refusal writes nothing.
+ * #2511 / #3973: validates `ask.replaces` authorization before writing the new
+ * ask. When `ref.threadId === null`, checks a same-artifact replace and returns
+ * whether it is authorized via role succession; otherwise checks a cross-page
+ * replace (same asker or role successor, editable page, and no decision yet).
  */
 async function checkCrossReplace(
   env: Env,
   who: CommentWho,
-  ref: ReplacesRef,
+  ref: ReplacesRef | { artifactId: string; threadId: null; commentId: string },
   /** The request's own caller (its cap and narrowing); absent: the user's own, as loaded. */
   request?: Caller,
   /** Only "same asker, page editable" (the card a withdraw names as its replacement): a pick on it is no reason to leave the old card up. */
   lenient = false,
-): Promise<void> {
+): Promise<boolean> {
+  const cross = ref.threadId !== null;
   const refuse = () =>
     new ApiError(
       "bad_request",
-      "`replaces` must be an ask you posted yourself, on a page you can edit",
+      cross
+        ? "`replaces` must be an ask you posted yourself, on a page you can edit"
+        : "`replaces` must be an ask you posted yourself",
     );
-  if (who.kind !== "user" || (await isGuestMember(env, who.id))) throw refuse();
-  const user = await getUser(env, who.id);
-  const access = user
-    ? await accessLevel(env, request ?? callerOf(user), ref.artifactId)
-    : null;
-  if (!access || !meetsLevel(access.level, "editor")) throw refuse();
-  let c: StoredComment;
+  if (cross) {
+    if (who.kind !== "user" || (await isGuestMember(env, who.id)))
+      throw refuse();
+    const user = await getUser(env, who.id);
+    const access = user
+      ? await accessLevel(env, request ?? callerOf(user), ref.artifactId)
+      : null;
+    if (!access || !meetsLevel(access.level, "editor")) throw refuse();
+  }
+  let target: StoredComment | AskAuthTarget | null;
   try {
-    c = await askComment(env, ref.artifactId, ref.threadId, ref.commentId);
+    target = await askComment(env, ref.artifactId, ref.threadId, ref.commentId);
   } catch {
     throw refuse();
   }
-  if (!isAsker(c, who)) throw refuse();
-  if (lenient) return;
+  if (!target) return false;
+  const auth = await askAskerAuth(env, target, who, cross);
+  if (!auth.ok) {
+    if (auth.unavailable)
+      throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
+    throw refuse();
+  }
+  if (!cross) return auth.byRole;
+  const c = target as StoredComment;
+  if (lenient) {
+    // A pick on the replacement card (or another card replacing it) is fine,
+    // but a plainly withdrawn card is dead and cannot serve as `replacedBy`.
+    if (c.ask?.withdrawn && !c.ask.withdrawn.replacedBy && !c.ask.replacedBy)
+      throw new ApiError("withdrawn", "That ask was withdrawn");
+    return auth.byRole;
+  }
   if (c.ask?.answer || c.ask?.history?.some((p) => p.decision))
     throw new ApiError(
       "already_answered",
@@ -4450,7 +4557,12 @@ async function checkCrossReplace(
     );
   if (c.ask?.withdrawn?.replacedBy || c.ask?.replacedBy)
     throw new ApiError("already_replaced", "That ask is already replaced");
+  if (c.ask?.withdrawn)
+    throw new ApiError("withdrawn", "That ask was withdrawn");
+  return auth.byRole;
 }
+
+const CROSS_REPLACE_PREAUTH = Symbol("cross-replace-preauth");
 
 /**
  * Withdraws the ask on `commentId`: its asker only (the asking agent, or the
@@ -4467,16 +4579,26 @@ export async function withdrawAsk(
   who: CommentWho,
   viewer: CommentViewer,
   replacedBy?: ReplacesRef,
+  preAuth?: typeof CROSS_REPLACE_PREAUTH,
 ): Promise<Comment> {
-  if (who.kind !== "user" || (await isGuestMember(env, who.id)))
-    throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
-  const c = await askComment(env, artifactId, threadId, commentId);
-  if (!isAsker(c, who)) throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
-  // The card it was replaced by must be one the same asker posted, on a page
-  // the caller can edit. Not the full replace check: a pick on the new card
-  // (or another card replacing it) does not keep the old one standing.
-  if (replacedBy)
-    await checkCrossReplace(env, who, replacedBy, viewer.caller, true);
+  if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+  if (preAuth !== CROSS_REPLACE_PREAUTH) {
+    if (await isGuestMember(env, who.id))
+      throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+    const c = await askComment(env, artifactId, threadId, commentId);
+    const auth = await askAskerAuth(env, c, who, true);
+    if (!auth.ok) {
+      if (auth.unavailable)
+        throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
+      throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+    }
+    // The card it was replaced by must be one the same asker posted, on a page
+    // the caller can edit. Not the full replace check: a pick on the new card
+    // (or another card replacing it) does not keep the old one standing, while
+    // a plainly withdrawn card is dead and rejected.
+    if (replacedBy)
+      await checkCrossReplace(env, who, replacedBy, viewer.caller, true);
+  }
   const out = await call(() =>
     stub(env, artifactId).commentsWithdraw({
       threadId,
@@ -4515,7 +4637,10 @@ export async function withdrawAsk(
 
 /**
  * After the new ask is posted: withdraws the old one on the other artifact.
- * Never throws; a failure is the notice for the response, and withdraw_ask
+ * `checkCrossReplace` already verified authorization on `old` before writing
+ * `fresh` (and `fresh` was just posted by `who`), so this skips redundant hub
+ * authorization checks (#3973).
+ * Never throws; a DO failure is the notice for the response, and withdraw_ask
  * with `replacedBy` completes it (a retry is idempotent).
  */
 async function finishCrossReplace(
@@ -4534,6 +4659,7 @@ async function finishCrossReplace(
       who,
       viewer,
       fresh,
+      CROSS_REPLACE_PREAUTH,
     );
     return undefined;
   } catch (e) {
