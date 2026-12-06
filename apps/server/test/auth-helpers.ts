@@ -333,3 +333,16 @@ export async function completeDirectoryDeletionFixture(
     await deleteUser(...args);
   }
 }
+
+export async function completeRemovedCutoffFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").removeMember>
+) {
+  const { removeMember } = await import("../src/services/members.js");
+  try {
+    await removeMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+    await settlePostCutoffDemand(args[0], args[1], "status");
+    await removeMember(...args);
+  }
+}

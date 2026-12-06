@@ -1526,6 +1526,7 @@ async function syncMarkers(
   env: Env,
   mode: OAuthStoreMode,
   rollback: boolean,
+  requestGeneration: number,
 ): Promise<void> {
   const db = env.DB,
     snapshot = await readMarkerSnapshot(db),
@@ -1620,6 +1621,17 @@ async function syncMarkers(
   // One real DELETE covers only the fixed canonical marker keys. No hidden
   // batch members: cold snapshot3 + at most2 members + fresh read3 <=8.
   const out = await db.batch(writes);
+  // A later local mode transition can supersede this snapshot while it was
+  // in flight. It owns the cache generation; this zero-write completion must
+  // neither overwrite that cache nor claim receipt authority. Every receipt
+  // still obtains a fresh exact authority snapshot before any owned effect.
+  const current = requested.get(db);
+  if (
+    out.every((part) => part.meta.changes === 0) &&
+    current &&
+    current.gen !== requestGeneration
+  )
+    return;
   if (
     (stamp
       ? ![1, 2].includes(out[0]?.meta.changes ?? 0)
@@ -1661,7 +1673,7 @@ async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
     gen = prev.gen;
   }
   try {
-    await syncMarkers(env, mode, rollback);
+    await syncMarkers(env, mode, rollback, gen);
   } catch (err) {
     const cur = requested.get(env.DB);
     if (cur?.gen !== gen) {
@@ -1694,9 +1706,21 @@ export function resetOAuthStoreMarkers(): void {
  * OAuthStoreConfigError on a bad mode, a missing binding, or dual after d1
  * without the override.
  */
-export async function syncStoreMarkers(env: Env): Promise<void> {
+export async function syncStoreMarkers(
+  env: Env,
+  options: { fresh: boolean } = { fresh: false },
+): Promise<void> {
+  if (
+    Object.keys(options).join(",") !== "fresh" ||
+    typeof options.fresh !== "boolean"
+  )
+    throw new TypeError("invalid OAuth marker check");
   const mode = checkedStoreMode(env);
-  if (mode === "kv") return;
+  // The mutation entry starts a new request, never an old cached authority.
+  // Static GETs keep the existing lazy KV behavior. Maintenance stages use
+  // their unchanged bounded cold check, not this HTTP-only refresh.
+  if (options.fresh) synced.delete(env.DB);
+  if (mode === "kv" && !options.fresh) return;
   await checkMarkers(env, mode);
 }
 

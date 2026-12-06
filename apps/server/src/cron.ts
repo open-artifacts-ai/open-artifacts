@@ -122,6 +122,9 @@ export async function scheduled(
       if (key === "waitUntil")
         return (work: Promise<unknown>) => {
           pending.push(work);
+          // Observe rejection immediately, retaining the SAME rejected work
+          // for the owned all-started drain and original-error propagation.
+          void work.catch(() => {});
           target.waitUntil(work);
         };
       const value = Reflect.get(target, key, target);

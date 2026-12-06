@@ -276,6 +276,10 @@ const modes: Array<string | undefined> = [];
 const fakeNs = {
   idFromName: () => ({}),
   get: () => ({
+    // Only the polling engine is virtualized here. Fixed maintenance uses
+    // its real existing binding and its own invocation/physical ledger.
+    maintenance: (request: Parameters<DirectorySync["maintenance"]>[0]) =>
+      realStub().maintenance(request),
     kick: (r: never, m?: never, p?: boolean) => {
       modes.push(m);
       return inDo((s) => engine(s).kick(r, clock, m, p));

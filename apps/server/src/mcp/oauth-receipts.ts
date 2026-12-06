@@ -5397,7 +5397,18 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
     );
   }
   return request.failed
-    ? { complete: false as const, error: request.error }
+    ? {
+        complete: false as const,
+        error: request.error,
+        // Original-live, fully drained, exact positive aborts only. This is
+        // never a fresh recovery tracker or permission to send a success.
+        outcome:
+          drained.initiated === 0 &&
+          !drained.uncertain &&
+          request.writers.every((w) => w.record.phase === "aborted")
+            ? ("refused" as const)
+            : ("unknown" as const),
+      }
     : request.deferred
       ? { complete: false as const, outcome: "queued" as const }
       : { complete: true as const };

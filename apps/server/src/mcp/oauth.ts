@@ -2,6 +2,7 @@ import {
   AuthorizationError,
   CimdFetchError,
   type GrantSummary,
+  OAuthError,
   OAuthProvider,
 } from "@cloudflare/workers-oauth-provider";
 import {
@@ -463,7 +464,9 @@ export async function serveAppHost(
     // "markers" once its key verifies.
     const path = new URL(req.url).pathname;
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
-      await syncStoreMarkers(env);
+      await syncStoreMarkers(env, {
+        fresh: req.method !== "GET" && req.method !== "HEAD",
+      });
     const store = prepareOAuthWriterEnv(
       env,
       isTokenRequest(req) ? { tokenRequest: true } : undefined,
@@ -502,7 +505,16 @@ export async function serveAppHost(
     }
     try {
       const finished = await finishOAuthWriterRequest(store);
-      if (!finished.complete)
+      const handledRefusal =
+        !finished.complete &&
+        "outcome" in finished &&
+        finished.outcome === "refused" &&
+        "error" in finished &&
+        finished.error instanceof OAuthError &&
+        res?.status === finished.error.statusCode &&
+        res.status >= 400 &&
+        res.status < 500;
+      if (!finished.complete && !handledRefusal)
         throw (
           ("error" in finished ? finished.error : undefined) ??
           new ApiError(
@@ -511,7 +523,7 @@ export async function serveAppHost(
           )
         );
     } catch (error) {
-      if (failed)
+      if (failed && failure !== error)
         throw new AggregateError(
           [failure, error],
           "oauth_request_and_completion_failed",

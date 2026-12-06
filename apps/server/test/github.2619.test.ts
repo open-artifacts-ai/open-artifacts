@@ -979,5 +979,5 @@ describe("#2619 BusHub live socket follow -> GitHub webhook notice roundtrip", (
 
 import {
   completeErasedCutoffFixture as eraseMember,
-  establishRemovedCutoff as removeMember,
+  completeRemovedCutoffFixture as removeMember,
 } from "./auth-helpers.js";
