@@ -406,6 +406,24 @@ export async function runMaintenance(
       ? error
       : new Error("maintenance_non_error_failure", { cause: error }),
   );
+  // AggregateError's member list is not a portable RPC Error property.
+  // Preserve each original Error explicitly as a DTO element, as well as
+  // the original aggregate object; never depend on custom props/cause.
+  const explicitErrors: Error[] = [];
+  const seenErrors = new Set<Error>();
+  const retain = (error: Error) => {
+    if (seenErrors.has(error)) return;
+    seenErrors.add(error);
+    explicitErrors.push(error);
+    if (error instanceof AggregateError)
+      for (const member of error.errors)
+        retain(
+          member instanceof Error
+            ? member
+            : new Error("maintenance_non_error_failure", { cause: member }),
+        );
+  };
+  for (const error of originalErrors) retain(error);
   return {
     boundary: request.job,
     invocation: crypto.randomUUID(),
@@ -430,7 +448,7 @@ export async function runMaintenance(
     ...(failures.size === 0
       ? {}
       : {
-          errors: originalErrors,
+          errors: explicitErrors,
           error:
             failures.size === 1
               ? originalErrors[0]
