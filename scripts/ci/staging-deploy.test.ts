@@ -154,3 +154,70 @@ describe("staging-analytics-token.sh", () => {
     }
   });
 });
+
+describe("staging-quonfig-sdk-key.sh", () => {
+  const secret = "qf_sk_staging_SECRET_value";
+  const pnpm = 'cat > "$STUB_LOG.stdin"';
+  it("puts QUONFIG_SDK_KEY on the staging Worker via stdin, never argv or output", () => {
+    const sb = sandbox({ pnpm });
+    const r = sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
+      env: { QUONFIG_SDK_KEY: secret },
+    });
+    expect(r.code).toBe(0);
+    expect(sb.log()).toEqual([
+      "pnpm exec wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging",
+    ]);
+    expect(readFileSync(join(sb.dir, "calls.log.stdin"), "utf8")).toBe(secret);
+    expect(r.out + r.err).not.toContain(secret);
+  });
+  it("skips cleanly when the secret is empty", () => {
+    const sb = sandbox({ pnpm });
+    const r = sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
+      env: { QUONFIG_SDK_KEY: "" },
+    });
+    expect(r.code).toBe(0);
+    expect(sb.log()).toEqual([]);
+    expect(r.out).toContain("skipping");
+  });
+  it("a failed put reports failed (annotation + output) and exits 0 so smoke runs", () => {
+    const sb = sandbox({ pnpm: "cat >/dev/null; exit 1" });
+    const out = join(sb.dir, "gh-output");
+    const r = sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
+      env: { QUONFIG_SDK_KEY: secret, GITHUB_OUTPUT: out },
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("::error::");
+    expect(readFileSync(out, "utf8")).toBe("quonfig=failed\n");
+    expect(r.out + r.err).not.toContain(secret);
+  });
+  it("records ok and skipped outcomes", () => {
+    for (const [env, want] of [
+      [{ QUONFIG_SDK_KEY: secret }, "ok"],
+      [{ QUONFIG_SDK_KEY: "" }, "skipped"],
+    ] as const) {
+      const sb = sandbox({ pnpm });
+      const out = join(sb.dir, "gh-output");
+      sb.run(["bash", script("staging-quonfig-sdk-key.sh")], {
+        env: { ...env, GITHUB_OUTPUT: out },
+      });
+      expect(readFileSync(out, "utf8")).toBe(`quonfig=${want}\n`);
+    }
+  });
+  it("outcome mode fails only on failed", () => {
+    for (const [v, code] of [
+      ["failed", 1],
+      ["ok", 0],
+      ["skipped", 0],
+      ["", 0],
+    ] as const) {
+      const sb = sandbox({});
+      const r = sb.run(
+        ["bash", script("staging-quonfig-sdk-key.sh"), "outcome"],
+        {
+          env: { QUONFIG_OUTCOME: v },
+        },
+      );
+      expect(r.code, v).toBe(code);
+    }
+  });
+});

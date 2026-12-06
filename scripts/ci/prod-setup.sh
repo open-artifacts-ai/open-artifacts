@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Production setup via @oa/setup. Never prints the owner token or ANALYTICS_TOKEN
-# (read by the setup secrets step from env, when set).
+# Production setup via @oa/setup. Never prints the owner token, ANALYTICS_TOKEN
+# or QUONFIG_SDK_KEY (read by the setup secrets step from env, when set).
 # Usage: prod-setup.sh <install|preflight|upgrade|cleanup>
 #        prod-setup.sh <demo-install|demo-upgrade|demo-cleanup>   (the public demo; reads DEMO_*)
-# The demo modes run the same wrapper (oa_pat_ and ANALYTICS_TOKEN scan, status handling).
+# The demo modes run the same wrapper (oa_pat_, ANALYTICS_TOKEN and QUONFIG_SDK_KEY scan, status handling).
 set -uo pipefail
 
 case "${1:-}" in
@@ -77,12 +77,19 @@ run_setup() {
 }
 
 pat='oa_pat_[1-9A-HJ-NP-Za-km-z]{32}'
-# ANALYTICS_TOKEN as given and as setup uses it (trimmed): either one leaking aborts.
+# ANALYTICS_TOKEN and QUONFIG_SDK_KEY as given and as setup uses them (trimmed):
+# any one leaking aborts.
 an_raw="${ANALYTICS_TOKEN:-}"
 an_trim="${an_raw#"${an_raw%%[![:space:]]*}"}"
 an_trim="${an_trim%"${an_trim##*[![:space:]]}"}"
+qf_raw="${QUONFIG_SDK_KEY:-}"
+qf_trim="${qf_raw#"${qf_raw%%[![:space:]]*}"}"
+qf_trim="${qf_trim%"${qf_trim##*[![:space:]]}"}"
 leaks() {
-  [[ -n "$an_trim" && "$1" == *"$an_trim"* ]] || [[ -n "${an_raw//[[:space:]]/}" && "$1" == *"$an_raw"* ]]
+  [[ -n "$an_trim" && "$1" == *"$an_trim"* ]] ||
+    [[ -n "${an_raw//[[:space:]]/}" && "$1" == *"$an_raw"* ]] ||
+    [[ -n "$qf_trim" && "$1" == *"$qf_trim"* ]] ||
+    [[ -n "${qf_raw//[[:space:]]/}" && "$1" == *"$qf_raw"* ]]
 }
 bad=0
 # preflight only: "not installed" (no D1, R2 and KV, and no Worker) is told apart

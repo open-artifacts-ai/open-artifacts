@@ -63,6 +63,7 @@ const SECRET_ENV = [
   "CLOUDFLARE_API_TOKEN",
   "OA_ACCESS_TOKEN",
   "ANALYTICS_TOKEN",
+  "QUONFIG_SDK_KEY",
 ] as const;
 const PAT_RE = /oa_pat_[1-9A-HJ-NP-Za-km-z]+/g;
 const HOST = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;

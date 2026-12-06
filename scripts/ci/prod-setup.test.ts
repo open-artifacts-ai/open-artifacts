@@ -87,6 +87,35 @@ describe("prod-setup.sh", () => {
       expect(r.out + r.sum).not.toContain("abc123");
     }
   });
+  it("passes QUONFIG_SDK_KEY through env, never argv; aborts if it is echoed", () => {
+    const q = "qf_sk_prod_SECRET_value";
+    const env = { QUONFIG_SDK_KEY: q };
+    const fine = install([ok("secrets")], 0, "install", env);
+    expect(fine.code).toBe(0);
+    expect(fine.calls.join("\n")).not.toContain(q);
+    const r = install(
+      [`{"step":"x","status":"ok","m":"${q}"}`],
+      0,
+      "install",
+      env,
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.out + r.err + r.sum).not.toContain(q);
+    expect(r.out + r.err).toContain("token pattern found in output; aborting");
+  });
+  it("aborts on a trimmed or untrimmed echo of QUONFIG_SDK_KEY", () => {
+    for (const [secret, echoed] of [
+      ["qf_sk_123\n", "qf_sk_123"],
+      ["  qf_sk_123 ", "qf_sk_123"],
+      ["  qf_sk_123 ", "  qf_sk_123 "],
+    ] as const) {
+      const r = install([`{"step":"x","m":"${echoed}"}`], 0, "install", {
+        QUONFIG_SDK_KEY: secret,
+      });
+      expect(r.code, JSON.stringify(secret)).not.toBe(0);
+      expect(r.out + r.sum).not.toContain("qf_sk_123");
+    }
+  });
   it("fails when setup exits non-zero", () => {
     expect(install([ok("a")], 1).code).not.toBe(0);
   });
