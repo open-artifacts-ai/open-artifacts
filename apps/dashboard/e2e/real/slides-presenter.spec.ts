@@ -83,6 +83,14 @@ test("editor presents from a second window with private notes and visual next pr
   expect(
     stageFrame && stageRail && stageFrame.y + stageFrame.height <= stageRail.y,
   ).toBe(true);
+  // The real authorized response may gain fields during a rolling deploy.
+  await page.context().route("**/presenter-notes", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), futureAdditiveField: true },
+    });
+  });
   const newWindow = page.context().waitForEvent("page");
   await page.getByRole("button", { name: "Presenter view" }).click();
   const presenter = await newWindow;
@@ -344,4 +352,22 @@ test("editor presents from a second window with private notes and visual next pr
     });
   }
   await reopenedPresenter.close();
+
+  // A refused popup must not leave an error behind after native fullscreen exit.
+  await page.evaluate(() => {
+    window.open = () => null;
+  });
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await page.getByRole("button", { name: "Presenter view" }).click();
+  await expect(
+    page.getByText("Allow pop-ups to open Presenter view."),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else document.dispatchEvent(new Event("fullscreenchange"));
+  });
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  await expect(
+    page.getByText("Allow pop-ups to open Presenter view."),
+  ).toHaveCount(0);
 });

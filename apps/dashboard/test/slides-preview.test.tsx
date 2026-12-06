@@ -70,4 +70,22 @@ it("severs a preview on an unexpected load, without disclosing or accepting its 
   p.view.rerender(<PreviewFrame {...p.props} target={{ index: 2, step: 0 }} />);
   expect(p.post).not.toHaveBeenCalled();
   expect(p.onReady).not.toHaveBeenCalled();
+  p.view.rerender(
+    <PreviewFrame
+      {...p.props}
+      url="https://content.example/new/index.html"
+      target={{ index: 2, step: 0 }}
+    />,
+  );
+  const fresh = frameLoad(p.frame)?.nonce;
+  expect(fresh).not.toBe(p.nonce);
+  fireEvent.load(p.frame);
+  p.post.mockClear();
+  p.state(0, p.nonce);
+  expect(p.post).not.toHaveBeenCalled();
+  p.state(0, fresh);
+  expect(p.post).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ type: "slides.goto", index: 2, nonce: fresh }),
+    "*",
+  );
 });

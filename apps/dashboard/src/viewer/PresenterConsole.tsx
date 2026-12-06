@@ -14,7 +14,7 @@ import { useCan } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
-import { loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
+import { frameLoad, loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
 import { noteForSlide } from "./presenterNotes";
 import {
   connectSlidesPresenterChannel,
@@ -57,7 +57,7 @@ export function PreviewFrame({
     let disposed = false;
     const onLoad = () => {
       if (disposed) return;
-      if (!load.expected) {
+      if (frameLoad(frame) !== load || !load.expected) {
         // A different document never receives this load's nonce or commands.
         disposed = true;
         nonce.current = null;
@@ -72,6 +72,7 @@ export function PreviewFrame({
     const onMessage = (event: MessageEvent) => {
       if (
         disposed ||
+        frameLoad(frame) !== load ||
         event.source !== frame.contentWindow ||
         event.origin !== "null"
       )
