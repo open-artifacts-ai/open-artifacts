@@ -1720,7 +1720,9 @@ export const AUDIT_SWEEP_STATEMENTS = 5;
 // Oldest first through audit_events_at_idx (the subquery is an index-only
 // range scan; each delete is a primary-key lookup). D1 has no DELETE ... LIMIT.
 const SWEEP_SQL = `delete from audit_events where id in
-  (select id from audit_events where at < ? order by at limit ?)`;
+  (select id from audit_events a where at < ? and not exists (
+    select 1 from revoke_outbox o where o.kind='user' and o.reason='guest_lapse' and o.target_id=a.target_id and o.id=case when json_valid(a.detail) then json_extract(a.detail,'$.grantCleanup.entry') else null end
+  ) order by at limit ?)`;
 
 /**
  * Daily cron: deletes audit rows older than AUDIT_RETENTION_MS (400 days),

@@ -41,7 +41,6 @@ import { folders, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
-import { postFolderOutboxGrantDemandsStatement } from "../mcp/oauth-receipts.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import {
   decodeCursor,
@@ -104,7 +103,7 @@ export const PURGE_FOLDER_BATCH = 100;
  */
 export const PURGE_QUERIES = { free: 10, paid: 400 } as const;
 /** One pass: the leaf select, then the one batch of nine statements. */
-export const PURGE_PASS_QUERIES = 11;
+export const PURGE_PASS_QUERIES = 10;
 const DAY = 86_400_000;
 
 export type FolderLifecycleRow = {
@@ -643,6 +642,7 @@ export async function trashFolder(
   const { who, folder } = await authorizeFolder(env, user, id, "trash");
   const S = folder.spaceId;
   const T = Date.now();
+  const outboxOperation = newId();
   const right = rightFrag(env, who, user.id, S, 3);
   // page-read-ok: writer the trash's one decision on the folder, read by every statement of the batch; the actor's right is inside it
   const live = q`exists (select 1 from folders g where g.id = ${id} and g.space_id = ${S}
@@ -690,9 +690,17 @@ export async function trashFolder(
     // here, in the batch, for every address at once (set-based, no cap), so a
     // restore before any cleanup cannot find an old session or token alive.
     ...[LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
-      env.DB.prepare(sql).bind(id, T, T, user.id, 0),
+      env.DB.prepare(sql).bind(
+        id,
+        T,
+        T,
+        user.id,
+        0,
+        ...(sql === LAPSE_CAPTURE || sql === LAPSE_AUDIT
+          ? [outboxOperation]
+          : []),
+      ),
     ),
-    postFolderOutboxGrantDemandsStatement(env, { capturedAt: T }),
   ];
   const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
   if (!out[4]?.meta.changes) {
@@ -738,11 +746,11 @@ const LAPSING = `users.role = 'guest' and users.status = 'active' and users.invi
  * settles only once both are done, a few people per run.
  */
 const LAPSE_CAPTURE = `insert into revoke_outbox (id, kind, target_id, reason, created_at)
-  select lower(hex(randomblob(16))), 'user', g.id, 'guest_lapse', ?3
+  select lower(hex(cast(?6||g.id as blob))), 'user', g.id, 'guest_lapse', ?3
   from (select users.id as id from users where ${LAPSING}) g`;
 const LAPSE_AUDIT = `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
   select lower(hex(randomblob(16))), ?3, case when ?4 is null then 'system' else 'user' end, ?4,
-    'user.status', 'user', users.id, null, '{"status":"removed","cause":"last_share"}'
+    'user.status', 'user', users.id, null, json_object('status','removed','cause','last_share','grantCleanup',json_object('v',1,'entry',lower(hex(cast(?6||users.id as blob))),'target',users.id,'key','oauth:cutoff-demand:'||hex(cast(users.id as blob))||':'||hex(cast(json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',?3,'role',users.role,'erased',users.erased_at,'guestLapsed',1)) as blob)),'value',printf('%s',json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',?3,'role',users.role,'erased',users.erased_at,'guestLapsed',1)))))
   from users where ${LAPSING}`;
 const LAPSE_TOKENS = `delete from tokens where user_id in (select users.id from users where ${LAPSING})`;
 // The four lapse statements run in this order in one batch (trash and purge):
@@ -968,6 +976,7 @@ async function purgeFolderIds(
   cutoff: number,
 ): Promise<number> {
   const capturedAt = Date.now();
+  const outboxOperation = newId();
   // page-read-ok: system the purge batch for leaf folders: outbox capture, guest lapse, audit and deletes in one batch; reads no words
   const stmts: D1PreparedStatement[] = [
     // Capture first: the people whose rows go (a trashed folder grants
@@ -982,7 +991,16 @@ async function purgeFolderIds(
     // The guests who lose their last grant to these leaves, lapsed in the
     // same batch as their rows (never apart from it, never best effort).
     ...[LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
-      env.DB.prepare(sql).bind(ids, cutoff, capturedAt, null, 1),
+      env.DB.prepare(sql).bind(
+        ids,
+        cutoff,
+        capturedAt,
+        null,
+        1,
+        ...(sql === LAPSE_CAPTURE || sql === LAPSE_AUDIT
+          ? [outboxOperation]
+          : []),
+      ),
     ),
     // Audit next, while the rows exist: one set-based statement, a row per
     // folder that still qualifies (system actor, as audit() writes it).
@@ -1000,13 +1018,12 @@ async function purgeFolderIds(
         (select id from folders where ${LEAF})`,
     ).bind(ids, cutoff),
     env.DB.prepare(`delete from folders where ${LEAF}`).bind(ids, cutoff),
-    postFolderOutboxGrantDemandsStatement(env, { capturedAt }),
   ];
   // No drain per pass: purgeFolders drains once, awaited, when it is done.
   const out = await withRevokeDrain(env, undefined, () => env.DB.batch(stmts), {
     drain: false,
   });
-  return out[out.length - 2]?.meta.changes ?? 0;
+  return out[out.length - 1]?.meta.changes ?? 0;
 }
 
 // ----------------------------------------------------------------- sealed

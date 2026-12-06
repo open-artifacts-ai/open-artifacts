@@ -31,7 +31,6 @@ import { shareRows, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { postFolderOutboxGrantDemandsStatement } from "../mcp/oauth-receipts.js";
 import {
   GUEST_LAPSE_REASON,
   withRevokeDrain,
@@ -810,6 +809,7 @@ export async function deleteFolderShare(
   if (!existing) throw notFound();
 
   const now = Date.now();
+  const outboxOperation = newId();
   const right = shareRightFrag(env, who, user.id, folder.spaceId);
 
   const lapsingWhere = q`users.email = ${email}
@@ -875,14 +875,14 @@ export async function deleteFolderShare(
         prepFrag(
           env,
           q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
-            select lower(hex(randomblob(16))), 'user', g.id, ${GUEST_LAPSE_REASON}, ${now}
+            select lower(hex(cast(${outboxOperation}||g.id as blob))), 'user', g.id, ${GUEST_LAPSE_REASON}, ${now}
             from (select users.id as id from users where ${lapsingWhere}) g`,
         ),
         prepFrag(
           env,
           q`insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
             select lower(hex(randomblob(16))), ${now}, 'user', ${user.id}, 'user.status', 'user', users.id, null,
-              '{"status":"removed","cause":"last_share"}'
+              json_object('status','removed','cause','last_share','grantCleanup',json_object('v',1,'entry',lower(hex(cast(${outboxOperation}||users.id as blob))),'target',users.id,'key','oauth:cutoff-demand:'||hex(cast(users.id as blob))||':'||hex(cast(json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',${now},'role',users.role,'erased',users.erased_at,'guestLapsed',1)) as blob)),'value',printf('%s',json_object('v',1,'purpose','outbox','cutoff',json_object('id',users.id,'epoch',users.session_epoch+1,'status','removed','changed',${now},'role',users.role,'erased',users.erased_at,'guestLapsed',1)))))
             from users where ${lapsingWhere}`,
         ),
         prepFrag(
@@ -895,7 +895,6 @@ export async function deleteFolderShare(
               session_epoch = session_epoch + 1
             where ${lapsingWhere}`,
         ),
-        postFolderOutboxGrantDemandsStatement(env, { capturedAt: now }),
       ]),
     );
   } catch (e) {

@@ -14,7 +14,12 @@ import {
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
-import { CID, mailer, TEST_BROKER_KEY } from "./auth-helpers.js";
+import {
+  CID,
+  completeCutoffRequestFixture,
+  mailer,
+  TEST_BROKER_KEY,
+} from "./auth-helpers.js";
 import { fetchAndWait } from "./helpers.js";
 import { KNOWN_GAPS, M1_OPEN } from "./hosted.contract.gaps.js";
 
@@ -225,12 +230,22 @@ async function call(method: string, path: string, body?: unknown) {
     b = { ...b, turnstileToken: "widget-token" };
   if (path === AUTH.codeRequest)
     codeTo = typeof b?.email === "string" ? b.email.toLowerCase() : null;
-  const r = await raw(
-    method,
-    mapIds(path),
-    b,
-    [...jar].map(([k, v]) => `${k}=${v}`).join("; "),
-  );
+  const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+  const actual = mapIds(path);
+  const request = () => raw(method, actual, b, cookie);
+  const member =
+    /^\/api\/v1\/members\/([A-Za-z0-9_-]+)(\/identities\/[^/]+)?$/.exec(actual);
+  // This contract adapter models the completed user workflow explicitly;
+  // raw() and normal HTTP helpers continue returning the real pending503.
+  const r =
+    member && (method === "DELETE" || method === "PATCH")
+      ? await completeCutoffRequestFixture(
+          E,
+          member[1] as string,
+          member[2] ? "identity-reset" : "status",
+          request,
+        )
+      : await request();
   for (const line of r.headers.getSetCookie()) {
     // Names may carry a __Host- prefix: split at the first "=" only.
     const [pair = "", ...attrs] = line.split(";");

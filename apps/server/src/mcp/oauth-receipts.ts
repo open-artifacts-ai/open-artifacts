@@ -11216,34 +11216,8 @@ export function postCutoffGrantDemandStatement(
     on conflict(key) do nothing`).bind(input.userId, input.purpose);
 }
 
-/** Closed companion for the existing folder guest-lapse outbox batch.
- * One set-based statement captures the actual post-update tuple and a
- * per-outbox positive reference; restore cannot replace that old cutoff.
- */
-export function postFolderOutboxGrantDemandsStatement(
-  env: Env,
-  input: { capturedAt: number },
-): D1PreparedStatement {
-  if (
-    !input ||
-    Object.keys(input).join(",") !== "capturedAt" ||
-    !Number.isSafeInteger(input.capturedAt) ||
-    input.capturedAt < 0
-  )
-    throw unavailable();
-  const policy = grantCleanupCutoffCaptureSQL("outbox");
-  return env.DB.prepare(`with captured as materialized (
-    select o.id entry,u.id target,json_object('v',1,'purpose','outbox','cutoff',json_object('id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed)) payload
-    from revoke_outbox o join users u on u.id=o.target_id where o.kind='user' and o.reason='guest_lapse' and o.created_at=?1 and u.status_changed_at=?1 and ${policy}
-  ), exact as materialized (select *, 'oauth:cutoff-demand:'||hex(cast(target as blob))||':'||hex(cast(payload as blob)) demand from captured)
-  insert into settings(key,value)
-    select demand,payload from exact union all
-    select 'oauth:outbox-demand:'||entry,json_object('v',1,'entry',entry,'target',target,'key',demand,'value',payload) from exact where 1
-    on conflict(key) do nothing`).bind(input.capturedAt);
-}
-
 /** Exact existing outbox consumer: a restored tuple is never old-cutoff authority. */
-export async function readCompletedOutboxGrantDemand(
+export async function advanceOwnedOutboxGrantDemand(
   env: Env,
   input: { entry: string; userId: string },
 ): Promise<boolean> {
@@ -11255,12 +11229,24 @@ export async function readCompletedOutboxGrantDemand(
   )
     throw unavailable();
   const snapshot = await env.DB.prepare(
-    "select s.value from settings s join revoke_outbox o on o.id=?1 and o.target_id=?2 and o.kind='user' and o.reason='guest_lapse' where s.key='oauth:outbox-demand:'||o.id",
+    `select (select value from settings where key='oauth:outbox-demand:'||o.id) value,
+      count(a.id) sources,min(a.id) auditId,max(json_extract(a.detail,'$.grantCleanup')) source
+      from revoke_outbox o left join audit_events a on a.action='user.status' and a.target_type='user' and a.target_id=o.target_id and json_extract(a.detail,'$.grantCleanup.entry')=o.id
+      where o.id=?1 and o.target_id=?2 and o.kind='user' and o.reason='guest_lapse' group by o.id`,
   )
     .bind(input.entry, input.userId)
-    .first<string>("value");
-  if (snapshot === null) return false;
-  const ref = JSON.parse(snapshot);
+    .first<{
+      value: string | null;
+      sources: number;
+      auditId: string | null;
+      source: string | null;
+    }>();
+  if (!snapshot) return false;
+  const captured =
+    snapshot.value ?? (snapshot.sources === 1 ? snapshot.source : null);
+  if (captured === null) return false; // missing/ambiguous legacy proof is unresolved
+
+  const ref = JSON.parse(captured);
   if (
     !ref ||
     Object.keys(ref).sort().join(",") !== "entry,key,target,v,value" ||
@@ -11274,6 +11260,25 @@ export async function readCompletedOutboxGrantDemand(
   const d = parseUserDemand(ref.key, ref.value);
   if (d.purpose !== "outbox" || d.cutoff.id !== input.userId)
     throw unavailable();
+  if (snapshot.value === null) {
+    // One metadata-only durable adoption frame. The actual owner-batch audit
+    // is the authority, not the restored/current tuple or an empty KV read.
+    await env.DB.prepare(`insert into settings(key,value)
+      select ?1,?2 where exists(select 1 from revoke_outbox where id=?5 and target_id=?6 and kind='user' and reason='guest_lapse') and exists(select 1 from audit_events where id=?7 and action='user.status' and target_type='user' and target_id=?6 and json_extract(detail,'$.grantCleanup')=?4)
+      union all select ?3,?4 where exists(select 1 from revoke_outbox where id=?5 and target_id=?6 and kind='user' and reason='guest_lapse') and exists(select 1 from audit_events where id=?7 and action='user.status' and target_type='user' and target_id=?6 and json_extract(detail,'$.grantCleanup')=?4)
+      on conflict(key) do nothing`)
+      .bind(
+        ref.key,
+        ref.value,
+        "oauth:outbox-demand:" + input.entry,
+        captured,
+        input.entry,
+        input.userId,
+        snapshot.auditId,
+      )
+      .run();
+    return false; // the new demand's positive completion belongs to later frames
+  }
   return readCompletedUserGrantDemand(env, { demandKey: ref.key });
 }
 
