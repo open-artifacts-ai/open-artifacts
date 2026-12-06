@@ -13,6 +13,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   AGY_DEFAULT_NAME,
   claudeSessionsDir,
+  isAgy,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
 import {
@@ -90,6 +91,7 @@ import {
 } from "./antigravity-agents.ts";
 import {
   type Attest,
+  agyCommOf,
   attest,
   claudeProcStartOf,
   commOf,
@@ -1519,7 +1521,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     agRunning,
     ag.procStartTtlMs === undefined ? {} : { ttlMs: ag.procStartTtlMs },
   );
-  const agComm = ag.comm ?? commOf;
+  const agComm = ag.comm ?? agyCommOf;
   // agy S2b: enabled in every home; agyRoutedHere picks the one
   // home that lists (the plugin's), so two running daemons never both do.
   const agDiscover = ag.discover ?? true;
@@ -5361,7 +5363,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         drop("start_moved");
         continue;
       }
-      if (basename(agComm(r.pid) ?? "") !== "agy") {
+      if (!isAgy(agComm(r.pid) ?? "")) {
         drop("not_agy");
         continue;
       }

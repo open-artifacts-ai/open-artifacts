@@ -23,6 +23,7 @@ import {
   agyTitle,
   antigravityServer,
   findAgy,
+  isAgy,
   NOT_UNDER_AGY,
   nameFromTitle,
   type Proc,
@@ -73,6 +74,50 @@ describe("findAgy", () => {
 
   it("stops at a loop in the table", () => {
     expect(findAgy(5, () => ({ ppid: 5, name: "x" }))).toBeUndefined();
+  });
+
+  it("matches Antigravity Desktop language_server and refuses unrelated binaries", () => {
+    for (const good of [
+      "agy",
+      "/Users/u/.local/bin/agy",
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+      "/Users/u/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+      "/Applications/Antigravity Beta.app/Contents/Resources/bin/language_server",
+      "/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm",
+      "/usr/share/antigravity/resources/bin/language_server",
+      "/opt/Antigravity/resources/bin/language_server_linux_x64",
+    ])
+      expect(isAgy(good), good).toBe(true);
+
+    for (const bad of [
+      "",
+      "language_server",
+      "/usr/local/bin/language_server",
+      "/Applications/Windsurf.app/Contents/Resources/bin/language_server",
+      "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+      "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper",
+      "/Applications/Antigravity.app/Contents/Resources/bin/agy-desktop-helper",
+      "/tmp/my-antigravity-dir/language_server",
+      "agy-helper",
+    ])
+      expect(isAgy(bad), bad).toBe(false);
+
+    const desktop: Record<number, { ppid: number; name: string }> = {
+      10: {
+        ppid: 1,
+        name: "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+      },
+      20: {
+        ppid: 10,
+        name: "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+      },
+      30: { ppid: 20, name: "zsh" },
+      40: { ppid: 20, name: "node" },
+    };
+    const p: Proc = (pid) => desktop[pid] ?? null;
+    expect(findAgy(30, p)).toBe(20);
+    expect(findAgy(40, p)).toBe(20);
+    expect(findAgy(10, p)).toBeUndefined();
   });
 });
 
