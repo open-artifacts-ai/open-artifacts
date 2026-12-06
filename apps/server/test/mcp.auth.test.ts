@@ -2,10 +2,10 @@ import { env } from "cloudflare:workers";
 import { newId, type OAuthClient, OAuthClientSchema, R } from "@oa/shared";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import designConsent from "../../../design/screens/oauth-consent.html?raw";
-import { createApp } from "../src/app.js";
 import { createPat, verifyPat } from "../src/auth/pat.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { FAVICON_TAGS } from "../src/http/head.js";
+import worker from "../src/index.js";
 import { CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
 import { clientNameOf, oauthApi, oauthProvider } from "../src/mcp/oauth.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
@@ -45,7 +45,8 @@ import {
 } from "./mcp-helpers.js";
 import { pinMiddayUtc } from "./midday.js";
 
-const app = createApp();
+// Exercise the real request-lifetime adapter as well as the Hono route policy.
+const app = worker;
 
 const tag = newId().slice(0, 6).toLowerCase();
 
@@ -239,32 +240,49 @@ describe("MCP auth: OAuth", () => {
     });
 
     it("a legacy grant (no issuedAt) keeps working while status never changed", async () => {
-      // A grant written before P3 T6: its props carry no issuedAt.
-      const real = oauthApiModule.oauthApi;
-      const spy = vi
-        .spyOn(oauthApiModule, "oauthApi")
-        .mockImplementation((e) => {
-          const api = real(e);
-          return new Proxy(api, {
-            get(t, k) {
-              if (k === "completeAuthorization")
-                return (o: Parameters<typeof api.completeAuthorization>[0]) => {
-                  const { issuedAt: _, ...legacy } = o.props as {
-                    issuedAt?: number;
-                  };
-                  return t.completeAuthorization({ ...o, props: legacy });
-                };
-              const v = Reflect.get(t, k);
-              return typeof v === "function" ? v.bind(t) : v;
-            },
-          });
-        });
-      let token: { member: { userId: string }; accessToken: string };
-      try {
-        token = await oauthToken(`oauth-legacy-${tag}@x.com`, "Legacy");
-      } finally {
-        spy.mockRestore();
-      }
+      // Create actual legacy bytes through the public pre-coordination API,
+      // rather than stripping props from a modern receipt while retaining its
+      // issuance metadata. The real new token/verified bearer paths follow.
+      const member = await login(`oauth-legacy-${tag}@x.com`);
+      const api = helpers(env);
+      const client = await api.createClient({
+        clientName: "Legacy",
+        redirectUris: [REDIRECT],
+        grantTypes: ["authorization_code", "refresh_token"],
+        responseTypes: ["code"],
+        tokenEndpointAuthMethod: "none",
+      });
+      const { verifier, challenge } = await pkce();
+      const request = await api.parseAuthRequest(
+        new Request(authorizeUrl(client.clientId, challenge)),
+      );
+      const issued = await api.completeAuthorization({
+        request,
+        userId: member.userId,
+        scope: request.scope,
+        props: { userId: member.userId },
+        metadata: { clientName: "Legacy" },
+        revokeExistingGrants: false,
+      });
+      const response = await callWorker(
+        new Request(`${APP}/oauth/token`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "cf-connecting-ip": nextIp(),
+          },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            code: new URL(issued.redirectTo).searchParams.get("code") ?? "",
+            client_id: client.clientId,
+            redirect_uri: REDIRECT,
+            code_verifier: verifier,
+          }),
+        }),
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { access_token: string };
+      const token = { member, accessToken: body.access_token };
       const row = await env.DB.prepare(
         "select status_changed_at s from users where id = ?",
       )

@@ -1,0 +1,148 @@
+import { env } from "cloudflare:workers";
+import { newId } from "@oa/shared";
+import { beforeEach, expect, it } from "vitest";
+import {
+  retireTenant,
+  startTenantRetirement,
+} from "../src/directory/retire.js";
+import { K } from "../src/directory/store.js";
+import type { Env } from "../src/env.js";
+import { resetOAuthStoreMarkers } from "../src/mcp/oauth-store.js";
+import {
+  maintenanceBudget,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
+import { seedUser, settlePostCutoffDemand } from "./auth-helpers.js";
+
+beforeEach(async () => {
+  resetOAuthStoreMarkers();
+  await env.DB.prepare(
+    "delete from directory_state where key like 'tenant.retire%' or key='binding'",
+  ).run();
+});
+
+it("journals every selected member, keeps the contact owner, and retains the marker through definite cleanup", async ({
+  task,
+}) => {
+  const ownerEmail = `journal-owner-${newId()}@example.test`;
+  const e: Env = {
+    ...env,
+    HOSTED: "1",
+    OWNER_EMAIL: ownerEmail,
+    OAUTH_STORE: "d1",
+    OAUTH_KV: undefined,
+  };
+  const owner = await seedUser(ownerEmail, "owner", { googleSub: newId() });
+  const people = [
+    await seedUser(`journal-a-${newId()}@example.test`, "member", {
+      googleSub: newId(),
+    }),
+    await seedUser(`journal-b-${newId()}@example.test`, "member", {
+      googleSub: newId(),
+    }),
+  ];
+  await e.DB.prepare(
+    "update identities set directory_bound=1 where user_id in (select value from json_each(?))",
+  )
+    .bind(JSON.stringify([owner, ...people]))
+    .run();
+  const binding = JSON.stringify({
+    customerId: "C-new",
+    domain: "example.test",
+  });
+  await e.DB.batch([
+    e.DB.prepare("insert into directory_state(key,value) values(?,?)").bind(
+      K.binding,
+      binding,
+    ),
+    e.DB.prepare("insert into directory_state(key,value) values(?,?)").bind(
+      K.retire,
+      "C-old",
+    ),
+    startTenantRetirement(e, "C-old", binding),
+  ]);
+  const census: number[] = [];
+  const frame = async () => {
+    const budget = maintenanceBudget(e.DB, 47);
+    const result = await withMaintenanceBudget(budget, () =>
+      retireTenant(e, "C-old"),
+    );
+    census.push(budget.census.statements);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    expect(budget.census.statements).toBeLessThanOrEqual(40);
+    return result;
+  };
+  for (let n = 0; n < 4; n++) expect((await frame()).done).toBe(false);
+  expect(
+    await e.DB.prepare(
+      "select count(*) n from directory_state where key like 'tenant.retire-member:%'",
+    ).first("n"),
+  ).toBe(3);
+  expect(
+    await e.DB.prepare("select status from users where id=?")
+      .bind(owner)
+      .first("status"),
+  ).toBe("active");
+  for (const id of people) {
+    expect(
+      await e.DB.prepare("select status from users where id=?")
+        .bind(id)
+        .first("status"),
+    ).toBe("suspended");
+    await settlePostCutoffDemand(e, id, "directory");
+  }
+  let done = false;
+  for (let n = 0; n < 20 && !done; n++) done = (await frame()).done;
+  expect(done).toBe(true);
+  expect(
+    await e.DB.prepare("select value from directory_state where key=?")
+      .bind(K.retire)
+      .first(),
+  ).toBeNull();
+  expect(
+    await e.DB.prepare(
+      "select count(*) n from directory_state where key like 'tenant.retire-member:%'",
+    ).first("n"),
+  ).toBe(0);
+  expect(
+    await e.DB.prepare(
+      "select count(*) n from identities where user_id in (select value from json_each(?)) and directory_bound=1",
+    )
+      .bind(JSON.stringify([owner, ...people]))
+      .first("n"),
+  ).toBe(0);
+  task.meta.directoryFrameStatements = census;
+});
+
+it("does not turn an old capped journal plus an empty bound page into completion", async () => {
+  const e: Env = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
+  await e.DB.batch([
+    e.DB.prepare("insert into directory_state(key,value) values(?,?)").bind(
+      K.retire,
+      "C-old",
+    ),
+    e.DB.prepare("insert into directory_state(key,value) values(?,?)").bind(
+      K.retired,
+      JSON.stringify([newId()]),
+    ),
+  ]);
+  for (let n = 0; n < 3; n++) {
+    const budget = maintenanceBudget(e.DB, 47);
+    const out = await withMaintenanceBudget(budget, () =>
+      retireTenant(e, "C-old"),
+    );
+    expect(out.done).toBe(false);
+    expect(budget.census.rejected).toBe(0);
+  }
+  expect(
+    await e.DB.prepare("select value from directory_state where key=?")
+      .bind(K.retire)
+      .first("value"),
+  ).toBe("C-old");
+  expect(
+    await e.DB.prepare("select value from directory_state where key=?")
+      .bind(K.retired)
+      .first("value"),
+  ).not.toBeNull();
+});

@@ -4712,7 +4712,14 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
           .bind(target.userId, configuredOwnerEmail(request.env))
           .first<string>("stamp");
         const user = await getUserWithEpoch(request.env, target.userId);
-        if (!stamp || !user || !canConnect(user.user)) return undefined;
+        if (
+          !stamp ||
+          !user ||
+          (!canConnect(user.user) &&
+            target.kind !== "grant-revoke" &&
+            target.kind !== "token-revoke")
+        )
+          return undefined;
       }
       const key = sdkWriterKey(owner),
         reference = `oauth:writer-ref:${owner}:request`;
@@ -4866,6 +4873,12 @@ async function prepareSDKMutation(
   );
   if (!writer || writer.failed || request.closed || request.failed)
     return undefined;
+  if (
+    (writer.record.kind === "grant-revoke" ||
+      writer.record.kind === "token-revoke") &&
+    !["grant-delete", "token-delete", "client-put"].includes(target.kind)
+  )
+    throw unavailable();
   if (
     target.kind.endsWith("-put") &&
     (writer.record.kind === "authorization-code" ||

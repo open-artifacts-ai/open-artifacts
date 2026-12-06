@@ -190,7 +190,13 @@ export async function establishDeletedShareCutoff(
 export async function settlePostCutoffDemand(
   e: Env,
   userId: string,
-  purpose: "status" | "role-guest" | "erase" | "guest-lapse",
+  purpose:
+    | "status"
+    | "role-guest"
+    | "erase"
+    | "guest-lapse"
+    | "directory"
+    | "outbox",
 ) {
   const api = await import("../src/mcp/oauth-receipts.js");
   const { maintenanceBudget, withMaintenanceBudget } = await import(
