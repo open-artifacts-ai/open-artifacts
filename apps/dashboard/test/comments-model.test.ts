@@ -149,6 +149,22 @@ describe("arrange", () => {
       "high",
     ]);
   });
+
+  it("places block-fallback threads in document order, never in orphans (#3999)", () => {
+    const t = [
+      thread("exact-low", text),
+      thread("block-mid", { ...text, blockId: "oa-b-pricing-p-1" }),
+      thread("gone", { ...text, blockId: "oa-b-deleted-p-1" }),
+    ];
+    const pos = new Map([
+      ["exact-low", { state: "exact" as const, top: 400 }],
+      ["block-mid", { state: "block" as const, top: 150 }],
+      ["gone", { state: "orphan" as const, top: null }],
+    ]);
+    const r = arrange(t, pos);
+    expect(r.ordered.map((x) => x.id)).toEqual(["block-mid", "exact-low"]);
+    expect(r.orphans.map((x) => x.id)).toEqual(["gone"]);
+  });
 });
 
 describe("createGate", () => {

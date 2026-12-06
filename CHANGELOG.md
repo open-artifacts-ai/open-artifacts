@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.363.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.1...v0.363.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** stable data-oa-id block-level anchor fallback (Slice 2B) ([#4028](https://github.com/open-artifacts-ai/open-artifacts/issues/4028)) ([ea1f89c](https://github.com/open-artifacts-ai/open-artifacts/commit/ea1f89c3b90692b637ec5362087ade1baa17d233))
+
+## [0.362.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.0...v0.362.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **chat:** open at latest message and stick to bottom on send/reply ([#4032](https://github.com/open-artifacts-ai/open-artifacts/issues/4032)) ([17bc712](https://github.com/open-artifacts-ai/open-artifacts/commit/17bc712aba296ef5a8801ae3fd6112a90c968896))
+
+## [0.362.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.361.0...v0.362.0) (2026-12-06)
+
+
+### Features
+
+* **chrome-extension:** Open Artifacts Chrome Extension (MV3) ([#4012](https://github.com/open-artifacts-ai/open-artifacts/issues/4012)) ([72edd37](https://github.com/open-artifacts-ai/open-artifacts/commit/72edd37b7b28ffbc2a8bce1400b7fa2cf0c48ff8))
+
+## [0.361.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.360.0...v0.361.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** wire the memory guard: no general tool or token route writes a memory item ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4024](https://github.com/open-artifacts-ai/open-artifacts/issues/4024)) ([0dcbfa3](https://github.com/open-artifacts-ai/open-artifacts/commit/0dcbfa32cf4c3496532329c6deb8df3a1c4ae7f6))
+
+## [0.360.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.359.0...v0.360.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Legal E-Signing host-chrome UI, sign-block parser & Certificate view (Slice 2) ([#4025](https://github.com/open-artifacts-ai/open-artifacts/issues/4025)) ([68b292e](https://github.com/open-artifacts-ai/open-artifacts/commit/68b292eed6f5e139f50552d94b69f4612e65599a))
+
 ## [0.359.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.358.0...v0.359.0) (2026-12-06)
 
 

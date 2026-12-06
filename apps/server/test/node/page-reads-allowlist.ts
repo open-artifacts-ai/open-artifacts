@@ -302,7 +302,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       createServer: 5,
-      enforceToolPolicy: 19,
+      enforceToolPolicy: 18,
       notLinkedRefusal: 2,
       ownReservation: 1,
       withUnlinkedNote: 3,
@@ -326,8 +326,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [11f4ee1d86fc] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [8333b937b518] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [00256400dc25] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [7f689e02c1c2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
