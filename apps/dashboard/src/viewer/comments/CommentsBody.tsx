@@ -2252,6 +2252,10 @@ function ThreadCard({
   const orphan = api.positions.get(t.id)?.state === "orphan";
   const revealTick = api.revealed.tick;
   const revealedHere = api.revealed.id === t.id;
+  // #3999: only smooth-scroll when jumping inside an already-mounted list;
+  // when a panel or sheet is just opening on mount, position immediately so
+  // it lands on the target card with no mid-scroll shift.
+  const initialRevealTick = useRef(revealTick);
   // Runs on mount too, so a column that is just opening still scrolls and focuses.
   // biome-ignore lint/correctness/useExhaustiveDependencies: revealTick re-fires it for an already-active card; replyWanted is its own trigger.
   useEffect(() => {
@@ -2267,7 +2271,7 @@ function ThreadCard({
       scrollWithin(
         el.current,
         "nearest",
-        !inPinSheet && revealedHere && revealTick > 0,
+        !inPinSheet && revealedHere && revealTick > initialRevealTick.current,
       );
     // #1783: in the short pin sheet a thread with 2+ replies shows its last
     // reply just above the floating action row, not the card's top.
