@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type GrantSummary,
   getOAuthApi,
@@ -9,7 +10,7 @@ import { MCP_PATH } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
-import { oauthEnv } from "./oauth-store.js";
+import { type OAuthEnv, oauthEnv } from "./oauth-store.js";
 import { mcpResource } from "./server.js";
 
 // The provider's configuration and its helpers, without the MCP handler, so
@@ -80,6 +81,20 @@ export function providerOptions(
 }
 
 const NO_HANDLER = { fetch: () => new Response(null, { status: 404 }) };
+const requestStore = new AsyncLocalStorage<{ raw: Env; store: OAuthEnv }>();
+
+/** Request-private canonical store only; never exposes its raw allocator. */
+export function withOAuthApiStore<T>(
+  raw: Env,
+  store: OAuthEnv,
+  run: () => T,
+): T {
+  return requestStore.run({ raw, store }, run);
+}
+export function oauthRequestEnv(env: Env): Env {
+  const request = requestStore.getStore();
+  return request?.raw === env ? request.store : env;
+}
 
 /**
  * OAuth helpers (parse/consent/complete, grants) outside the provider's
@@ -87,7 +102,10 @@ const NO_HANDLER = { fetch: () => new Response(null, { status: 404 }) };
  * share the store's per-request cache.
  */
 export const oauthApi = (env: Env): OAuthHelpers =>
-  getOAuthApi(providerOptions(env, NO_HANDLER, NO_HANDLER), oauthEnv(env));
+  getOAuthApi(
+    providerOptions(env, NO_HANDLER, NO_HANDLER),
+    oauthEnv(oauthRequestEnv(env)),
+  );
 
 /** Upper bound on grant pages walked per revocation (100 grants per page). */
 const MAX_GRANT_PAGES = 10;

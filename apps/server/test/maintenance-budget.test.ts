@@ -6,12 +6,58 @@ import {
   withReadBudget,
   withRetries,
 } from "../src/db/retry.js";
-import { maintenanceBudget } from "../src/services/maintenance-budget.js";
+import {
+  maintenanceBudget,
+  maintenanceUnit,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 
 afterEach(() => {
   resetBreaker();
   setRetryDeps(null);
   vi.useRealTimers();
+});
+
+it("partitions a complete parent reservation without resetting physical spend", async () => {
+  const budget = maintenanceBudget(env.DB, 47);
+  const result = await withMaintenanceBudget(budget, () =>
+    maintenanceUnit(env, 47, async (parent) => {
+      await parent.DB.prepare("select 1").first();
+      const child = await maintenanceUnit(parent, 35, async (inner) => {
+        await inner.DB.batch([
+          inner.DB.prepare("select 2"),
+          inner.DB.prepare("select 3"),
+        ]);
+        expect(budget.census.statements).toBe(3);
+        expect(budget.held).toBe(44);
+      });
+      expect(child.admitted).toBe(true);
+      await parent.DB.prepare("select 4").first();
+      expect(budget.census.statements).toBe(4);
+      expect(budget.held).toBe(43);
+    }),
+  );
+  expect(result.admitted).toBe(true);
+  expect(budget.census.statements).toBe(4);
+  expect(budget.held).toBe(0);
+  expect(budget.remaining).toBe(43);
+  expect(budget.census.rejected).toBe(0);
+});
+
+it("keeps a live child held until it closes and rejects a child larger than its parent suffix", async () => {
+  const budget = maintenanceBudget(env.DB, 47);
+  const parent = budget.reserve(40);
+  if (!parent) throw new Error("missing parent");
+  const child = parent.reserve(35);
+  if (!child) throw new Error("missing child");
+  expect(() => parent.release()).toThrow("maintenance_unit_not_drained");
+  expect(parent.reserve(6)).toBeNull();
+  await child.DB.prepare("select 1").first();
+  child.release();
+  expect(parent.remaining).toBe(39);
+  parent.release();
+  expect(budget.held).toBe(0);
+  expect(budget.census.statements).toBe(1);
 });
 
 it("rejects a terminal batch atomically and reserves only two recovery statements", async () => {

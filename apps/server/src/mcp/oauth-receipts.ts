@@ -8,6 +8,7 @@ import {
   canConnect,
   grantCleanupCutoffAllowed,
   grantCleanupCutoffCaptureSQL,
+  identityResetCleanupTargetAllowed,
   type PostCutoffGrantCleanupPurpose,
 } from "../auth/agents.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
@@ -26,7 +27,7 @@ import {
   reserveMaintenanceUnit,
 } from "../services/maintenance-budget.js";
 import { getUserWithEpoch } from "../services/users.js";
-import { lookupUserGrant, oauthApi } from "./oauth-api.js";
+import { lookupUserGrant, oauthApi, oauthRequestEnv } from "./oauth-api.js";
 import {
   type AuthorizationStoreOutcome,
   assertOAuthWriterMutation,
@@ -4327,6 +4328,7 @@ export async function checkOAuthWriterAccess(
     sessionEpoch: number | undefined;
   },
 ): Promise<boolean | undefined> {
+  env = oauthRequestEnv(env);
   if (!sdkRequests.has(env.OAUTH_KV as object)) return undefined;
   if (
     !input ||
@@ -7602,7 +7604,7 @@ function validUserGrantCutoff(
       reset.subject.length <= 2048 &&
       Number.isSafeInteger(reset.created) &&
       reset.created >= 0 &&
-      value.role !== "owner"
+      identityResetCleanupTargetAllowed(RoleSchema.parse(value.role))
     );
   }
   if (value.reset !== undefined) return false;
@@ -11091,6 +11093,27 @@ export function advanceOwnedUserGrantDemand(
   input: { demandKey: string },
 ) {
   return admitUserGrantRetirement(env, input);
+}
+
+/** A fixed consumer's positive receipt check, not actor authority or empty-page proof. */
+export async function readCompletedUserGrantDemand(
+  env: Env,
+  input: { demandKey: string },
+): Promise<boolean> {
+  if (
+    !input ||
+    Object.keys(input).join(",") !== "demandKey" ||
+    !validDemandKey(input.demandKey)
+  )
+    throw unavailable();
+  assertRawAuthorizationBindings(env);
+  const out = await maintenanceUnit(env, 23, async (reserved) => {
+    const e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    return (await readCommittedUserDemand(e, input.demandKey, authority))
+      .complete;
+  });
+  return out.admitted && out.value;
 }
 async function finishOwnedUserDemand(
   e: OAuthEnv,

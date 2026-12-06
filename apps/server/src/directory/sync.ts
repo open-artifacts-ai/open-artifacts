@@ -1199,7 +1199,8 @@ export class SyncEngine {
     // customer_mismatch tombstone while the old users are still bound.
     const retire = await readRetire(this.env);
     if (retire) {
-      await retireTenant(this.env, retire, this.ctx);
+      const result = await retireTenant(this.env, retire, this.ctx);
+      if (!result.done) return now;
       if (!this.fresh()) return now;
     }
     // Socket closes a thaw still owes, first, in any mode.

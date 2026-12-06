@@ -69,9 +69,18 @@ import {
   oauthApi,
   type ProviderOptions,
   providerOptions,
+  withOAuthApiStore,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
-import { checkOAuthWriterAccess } from "./oauth-receipts.js";
+import {
+  beginAuthorizationReceipt,
+  checkOAuthWriterAccess,
+  commitAuthorizationReceipt,
+  completeAuthorizationWithReceipt,
+  finishOAuthWriterRequest,
+  oauthWriterExecutionContext,
+  prepareOAuthWriterEnv,
+} from "./oauth-receipts.js";
 import {
   type OAuthEnv,
   OAuthStoreConfigError,
@@ -445,23 +454,71 @@ export async function serveAppHost(
   // only reads (oauthStoreHealth): the markers are written on serve paths.
   // kv refuses leaving d1 at its first store operation, which may run
   // inside the provider: that refusal is the same 503.
-  let res: Response;
+  let res: Response | undefined;
   try {
     // The copy route checks them itself (mcp/oauth-copy.ts), so it can say
     // "markers" once its key verifies.
     const path = new URL(req.url).pathname;
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env);
-    const store: OAuthEnv = oauthEnv(env);
-    res = await oauthProvider(env, app).fetch(req, store, ctx);
+    const store = prepareOAuthWriterEnv(env);
+    const ownedContext = oauthWriterExecutionContext(store, ctx);
+    // OA services keep their original raw domain bindings; canonical OAuth
+    // helpers JOIN the one request-private SDK store through this scope.
+    const rawApp = {
+      fetch: (request: Request, _store: Env, context: ExecutionContext) =>
+        app.fetch(request, env, context),
+    };
+    const rawApi = {
+      fetch: (request: Request, _store: Env, context: ExecutionContext) =>
+        apiHandler.fetch(request, env, context),
+    };
+    let failure: unknown;
+    let failed = false;
+    try {
+      res = await withOAuthApiStore(env, store, () =>
+        new OAuthProvider<Env>(providerOptions(env, rawApi, rawApp)).fetch(
+          req,
+          store,
+          ownedContext,
+        ),
+      );
+      if (req.method === "POST" && path === OAUTH.register)
+        await trackRegisteredClient(store, res);
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+    try {
+      const finished = await finishOAuthWriterRequest(store);
+      if (!finished.complete)
+        throw (
+          ("error" in finished ? finished.error : undefined) ??
+          new ApiError(
+            "storage_unavailable",
+            "Authorization is still completing. Try again.",
+          )
+        );
+    } catch (error) {
+      if (failed)
+        throw new AggregateError(
+          [failure, error],
+          "oauth_request_and_completion_failed",
+        );
+      throw error;
+    }
+    if (failed) throw failure;
+    if (!res)
+      throw new ApiError(
+        "storage_unavailable",
+        "Authorization is still completing. Try again.",
+      );
   } catch (e) {
     if (e instanceof OAuthStoreConfigError) return storeMisconfigured(e);
     if (isStorageFailure(e)) return temporarilyUnavailable(req, e);
     throw e;
   }
   if (res.status === 401 && res.body === null) return explainNoToken(req, res);
-  if (req.method === "POST" && new URL(req.url).pathname === OAUTH.register)
-    await trackRegisteredClient(env, res);
   return res;
 }
 
@@ -613,33 +670,15 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       ...redirectInfo(approved.request.redirectUri),
       approvedFrom: uaFamily(c.req.header("user-agent")),
     };
-    const { redirectTo } = await oauth.completeAuthorization({
+    const receipt = await beginAuthorizationReceipt(c.env, user, approved);
+    const { redirectTo } = await completeAuthorizationWithReceipt(receipt, {
       request: approved.request,
       userId: user.id,
       metadata,
       scope: approved.request.scope,
       props,
     });
-    // agent.grant: the grant's id (second part of the code, never the code)
-    // and the client's name, in the batch of the client's granted mark. The
-    // grant itself lives in KV, so this row follows it.
-    await markClientGranted(c.env, approved.request.clientId, Date.now(), [
-      audit(
-        c.env,
-        "agent.grant",
-        {
-          type: "agent_grant",
-          id: grantIdOfRedirect(redirectTo) ?? approved.request.clientId,
-        },
-        userActor(user.id),
-        {
-          detail: {
-            clientId: approved.request.clientId,
-            clientName: auditText(props.clientName),
-          },
-        },
-      ),
-    ]);
+    await commitAuthorizationReceipt(receipt, { clientName: props.clientName });
     approved.headers.set("location", redirectTo);
     return new Response(null, { status: 302, headers: approved.headers });
   } catch (e) {

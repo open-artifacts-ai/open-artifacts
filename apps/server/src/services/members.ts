@@ -622,6 +622,12 @@ export function auditDirectoryOwnerDemotion(
   env: Env,
   id: string,
   why: AuditReason,
+  retirement?: {
+    journal: string;
+    customer: string;
+    subject: string;
+    created: number;
+  },
 ) {
   return audit(env, "user.role", { type: "user", id }, actorFor(why), {
     reason: why,
@@ -629,8 +635,21 @@ export function auditDirectoryOwnerDemotion(
     when: {
       sql: `exists (select 1 from users, (select ? as target, ? as hosted, ? as ownerEmail) input
         where users.id = input.target and role = 'owner' and status = 'active'
-        and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")})`,
-      args: [id, billingOn(env) ? 1 : 0, configuredOwnerEmail(env)],
+        and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")})${retirement ? " and exists(select 1 from directory_state where key='tenant.retire-journal' and value=?) and exists(select 1 from directory_state where key='tenant.retire' and value=?) and exists(select 1 from identities where user_id=? and provider='google' and directory_bound=1 and subject=? and created_at=?)" : ""}`,
+      args: [
+        id,
+        billingOn(env) ? 1 : 0,
+        configuredOwnerEmail(env),
+        ...(retirement
+          ? [
+              retirement.journal,
+              retirement.customer,
+              id,
+              retirement.subject,
+              retirement.created,
+            ]
+          : []),
+      ],
     },
   });
 }

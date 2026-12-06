@@ -20,6 +20,8 @@ export class MaintenanceBudgetError extends Error {
 
 export interface MaintenanceReservation {
   DB: D1Database;
+  readonly remaining: number;
+  reserve(statements: number): MaintenanceReservation | null;
   release(): void;
 }
 
@@ -35,7 +37,12 @@ export function maintenanceBudget(db: D1Database, softLimit = 48) {
     operationFailures: 0,
   };
   const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
-  type Unit = { remaining: number; pending: number; closed: boolean };
+  type Unit = {
+    remaining: number;
+    pending: number;
+    children: number;
+    closed: boolean;
+  };
   let held = 0;
   const charge = (n: number, limit: number, unit?: Unit) => {
     if (
@@ -121,6 +128,39 @@ export function maintenanceBudget(db: D1Database, softLimit = 48) {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
+  const reservation = (unit: Unit, parent?: Unit): MaintenanceReservation => ({
+    DB: database(softLimit, unit),
+    get remaining() {
+      return unit.remaining;
+    },
+    reserve(n: number) {
+      if (!Number.isSafeInteger(n) || n < 0)
+        throw new Error("invalid_maintenance_reservation");
+      if (unit.closed || n > unit.remaining) {
+        census.deferred++;
+        return null;
+      }
+      // Partition unspent held capacity. Physical submission still charges
+      // the same census exactly once; none of the already-spent SQL is returned.
+      unit.remaining -= n;
+      unit.children++;
+      return reservation(
+        { remaining: n, pending: 0, children: 0, closed: false },
+        unit,
+      );
+    },
+    release() {
+      if (unit.closed) return;
+      if (unit.pending || unit.children)
+        throw new Error("maintenance_unit_not_drained");
+      if (parent) {
+        parent.remaining += unit.remaining;
+        parent.children--;
+      } else held -= unit.remaining;
+      unit.remaining = 0;
+      unit.closed = true;
+    },
+  });
   return {
     DB: database(softLimit),
     finalizationDB: database(48),
@@ -140,23 +180,22 @@ export function maintenanceBudget(db: D1Database, softLimit = 48) {
         return null;
       }
       held += n;
-      const unit: Unit = { remaining: n, pending: 0, closed: false };
-      return {
-        DB: database(softLimit, unit),
-        release() {
-          if (unit.closed) return;
-          if (unit.pending) throw new Error("maintenance_unit_not_drained");
-          held -= unit.remaining;
-          unit.remaining = 0;
-          unit.closed = true;
-        },
-      };
+      return reservation({
+        remaining: n,
+        pending: 0,
+        children: 0,
+        closed: false,
+      });
     },
   };
 }
 
 type Budget = ReturnType<typeof maintenanceBudget>;
 const currentBudget = new AsyncLocalStorage<Budget>();
+const currentUnit = new AsyncLocalStorage<{
+  budget: Budget;
+  reservation: MaintenanceReservation;
+}>();
 
 export function withMaintenanceBudget<T>(budget: Budget, fn: () => T): T {
   return currentBudget.run(budget, fn);
@@ -171,10 +210,15 @@ export function maintenanceCensus(): MaintenanceCensus | undefined {
 /** Limits selection before any effects; each selected unit is still reserved. */
 export function maintenanceUnitLimit(cost: number, limit: number, setup = 0) {
   const budget = currentBudget.getStore();
+  const active = currentUnit.getStore();
+  const remaining =
+    active?.budget === budget
+      ? active.reservation.remaining
+      : budget?.remaining;
   return budget
     ? Math.max(
         0,
-        Math.min(limit, Math.floor((budget.remaining - setup) / cost)),
+        Math.min(limit, Math.floor(((remaining ?? 0) - setup) / cost)),
       )
     : limit;
 }
@@ -191,7 +235,11 @@ export function reserveMaintenanceUnit(
 ): MaintenanceReservation | undefined {
   const budget = currentBudget.getStore();
   if (!budget) return undefined;
-  const reservation = budget.reserve(statements);
+  const active = currentUnit.getStore();
+  const reservation =
+    active?.budget === budget
+      ? active.reservation.reserve(statements)
+      : budget.reserve(statements);
   if (!reservation) throw new MaintenanceBudgetError();
   return reservation;
 }
@@ -204,12 +252,27 @@ export async function maintenanceUnit<T>(
 ): Promise<{ admitted: false } | { admitted: true; value: T }> {
   const budget = currentBudget.getStore();
   if (!budget) return { admitted: true, value: await fn(env) };
-  const reservation = budget.reserve(statements);
+  const active = currentUnit.getStore();
+  const reservation =
+    active?.budget === budget
+      ? active.reservation.reserve(statements)
+      : budget.reserve(statements);
   if (!reservation) return { admitted: false };
   try {
-    const value = await fn(withRetries({ ...env, DB: reservation.DB }));
-    return { admitted: true, value };
-  } finally {
+    const value = await currentUnit.run({ budget, reservation }, () =>
+      fn(withRetries({ ...env, DB: reservation.DB })),
+    );
     reservation.release();
+    return { admitted: true, value };
+  } catch (error) {
+    try {
+      reservation.release();
+    } catch (drainError) {
+      throw new AggregateError(
+        [error, drainError],
+        "maintenance_work_and_drain_failed",
+      );
+    }
+    throw error;
   }
 }

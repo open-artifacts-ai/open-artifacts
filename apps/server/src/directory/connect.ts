@@ -41,6 +41,7 @@ import {
   readHealth,
   readSyncState,
 } from "./health.js";
+import { startTenantRetirement } from "./retire.js";
 import {
   CONFIRM_TTL_MS,
   CONFIRM_WON,
@@ -58,6 +59,7 @@ import {
   readPendingAny,
   readPendingRaw,
   readPrior,
+  readRetire,
   revokeAtGoogle,
   revokeGrant,
   type SqlGuard,
@@ -413,6 +415,13 @@ export async function afterConsent(
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<SyncStatus> {
   const p = await ownPending(env, user);
+  // Never replace the previous customer's durable retirement owner with a
+  // newer confirm while its full journal/cleanup remains unfinished.
+  if (await readRetire(env))
+    throw new ApiError(
+      "storage_unavailable",
+      "The previous directory change is still completing. Try again.",
+    );
   const [
     { binding, sealed },
     { sealed: old, binding: was },
@@ -465,6 +474,7 @@ export async function afterConsent(
                 and value = ?)
               on conflict (key) do update set value = excluded.value`,
           ).bind(K.retire, previous, K.binding, seen.binding),
+          startTenantRetirement(env, previous as string, seen.binding),
         ]
       : []),
   ]);
@@ -487,7 +497,7 @@ export async function afterConsent(
   let retired = true;
   if (change)
     retired = await retireTenant(env, previous as string, ctx).then(
-      () => true,
+      (result) => result.done,
       (e) => {
         logWarn("directory_tenant_retire", e);
         return false;

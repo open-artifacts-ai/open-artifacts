@@ -14,6 +14,10 @@ export const canConnect = (user: Member) =>
     suspended: suspendedMember(user),
   });
 
+/** The canonical target restriction for active identity-reset cleanup. */
+export const identityResetCleanupTargetAllowed = (role: Role) =>
+  role !== "owner";
+
 /** Caller labels are closed; this does not authorize active identity reset. */
 export type PostCutoffGrantCleanupPurpose =
   | "status"
