@@ -1305,13 +1305,11 @@ export async function eraseMember(
     (ownerEmail !== "" && normalizeEmail(row.email) === ownerEmail)
   )
     throw active();
+  let needsRecapture = false;
   eraseWrites: {
     // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
     if (row.erasedAt !== null) {
-      await postCutoffGrantDemandStatement(env, {
-        userId: id,
-        purpose: "erase",
-      }).run();
+      needsRecapture = true;
       break eraseWrites;
     }
     // Claim first: from here a restore or revive is refused, so nothing purged
@@ -1321,10 +1319,7 @@ export async function eraseMember(
       await raceCheck(env, id, admins);
       const now = await getRow(env, id);
       if (now.erasedAt !== null) {
-        await postCutoffGrantDemandStatement(env, {
-          userId: id,
-          purpose: "erase",
-        }).run();
+        needsRecapture = true;
         break eraseWrites;
       }
       throw active();
@@ -1361,10 +1356,7 @@ export async function eraseMember(
       await raceCheck(env, id, admins);
       const now = await getRow(env, id);
       if (now.erasedAt !== null) {
-        await postCutoffGrantDemandStatement(env, {
-          userId: id,
-          purpose: "erase",
-        }).run();
+        needsRecapture = true;
         break eraseWrites;
       }
       if (statusOf(now.status) !== "removed") throw active();
@@ -1374,6 +1366,11 @@ export async function eraseMember(
   }
   const errors: unknown[] = [];
   try {
+    if (needsRecapture)
+      await postCutoffGrantDemandStatement(env, {
+        userId: id,
+        purpose: "erase",
+      }).run();
     await requireCompletedPostCutoffGrantDemand(env, {
       userId: id,
       purpose: "erase",
