@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.361.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.360.0...v0.361.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** wire the memory guard: no general tool or token route writes a memory item ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4024](https://github.com/open-artifacts-ai/open-artifacts/issues/4024)) ([0dcbfa3](https://github.com/open-artifacts-ai/open-artifacts/commit/0dcbfa32cf4c3496532329c6deb8df3a1c4ae7f6))
+
+## [0.360.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.359.0...v0.360.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Legal E-Signing host-chrome UI, sign-block parser & Certificate view (Slice 2) ([#4025](https://github.com/open-artifacts-ai/open-artifacts/issues/4025)) ([68b292e](https://github.com/open-artifacts-ai/open-artifacts/commit/68b292eed6f5e139f50552d94b69f4612e65599a))
+
+## [0.359.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.358.0...v0.359.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** agents and tokens never list or search memory items ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4023](https://github.com/open-artifacts-ai/open-artifacts/issues/4023)) ([ecb5607](https://github.com/open-artifacts-ai/open-artifacts/commit/ecb5607fb1626d53058e077267d451d0ec04a389))
+
+## [0.358.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.357.0...v0.358.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** UX parity Slice 1 — live agent activity, active-tab suppression, top-3 mentions, drafts & highlight polish ([#4013](https://github.com/open-artifacts-ai/open-artifacts/issues/4013)) ([37af2ef](https://github.com/open-artifacts-ai/open-artifacts/commit/37af2efffd4228e03b625d2292dd0b9a31a19736))
+
+## [0.357.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.356.0...v0.357.0) (2026-12-06)
+
+
+### Features
+
+* **auth:** Microsoft, GitHub and Apple provider adapters and OAuth/OIDC routes ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087) slice 2) ([#4008](https://github.com/open-artifacts-ai/open-artifacts/issues/4008)) ([9938096](https://github.com/open-artifacts-ai/open-artifacts/commit/9938096ae95456d04abf61bc8838942c5c0368e7))
+* **auth:** scoped read-only API keys (Slice 1 of [#3997](https://github.com/open-artifacts-ai/open-artifacts/issues/3997)) ([#4010](https://github.com/open-artifacts-ai/open-artifacts/issues/4010)) ([6dd0040](https://github.com/open-artifacts-ai/open-artifacts/commit/6dd0040cbfa9eca0d82ca25a52d3a930df32de3d))
+
 ## [0.356.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.355.0...v0.356.0) (2026-12-06)
 
 

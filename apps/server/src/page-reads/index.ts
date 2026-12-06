@@ -179,6 +179,11 @@ export {
   scopeFullRefusal,
 } from "./memory-cap.js";
 export {
+  memoryPredicate,
+  refuseMemoryWrite,
+  withMemoryShapeGuard,
+} from "./memory-guard-check.js";
+export {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
   deleteTransferredSlugRedirectsStmt,

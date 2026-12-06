@@ -10,7 +10,7 @@ import {
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
-import { enforce, TOOL_POLICY } from "../auth/route-policy.js";
+import { enforce, enforceMcpTool, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
 import {
   ApiError,
@@ -375,6 +375,19 @@ export function mcpUnauthorized(
   });
 }
 
+/** Chrome extension origin format: 32 lowercase characters in `a`–`p`. */
+const CHROME_EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+
+function normalizeMcpExtensionOrigin(request: Request): Request {
+  const origin = request.headers.get("origin");
+  if (origin && CHROME_EXTENSION_ORIGIN.test(origin)) {
+    const headers = new Headers(request.headers);
+    headers.delete("origin");
+    return new Request(request, { headers });
+  }
+  return request;
+}
+
 /**
  * #3997: refuses any MCP `tools/call` for a tool outside READONLY_TOKEN_TOOLS
  * with HTTP 403 `insufficient_scope` before the MCP SDK runs. Fails closed on
@@ -418,14 +431,26 @@ export async function refuseReadOnlyMcpCall(
 
 /**
  * Stateless Streamable HTTP handler: a fresh server per request. No CORS (MCP
- * clients aren't browsers); a browser Origin must be the app host.
+ * clients aren't browsers); a browser Origin must be the app host, except for
+ * valid Chrome extension origins (`chrome-extension://<32 a-p chars>`), which
+ * authenticate strictly via Bearer tokens (never cookies).
  */
 export function mcpHandler(env: Env, factory: () => McpServer) {
-  return createMcpHandler(factory, {
+  const base = createMcpHandler(factory, {
     route: MCP_PATH,
     corsOptions: false,
     allowedOriginHostnames: [new URL(`http://${env.APP_HOST}`).hostname],
     maxRequestBodySize: mcpBodyCap(env),
+  });
+  const callable = (request: Request, envArg: Env, ctx: ExecutionContext) =>
+    base(normalizeMcpExtensionOrigin(request), envArg, ctx);
+  const handleFetch: ReturnType<typeof createMcpHandler>["fetch"] = (
+    request,
+    requestOptions,
+  ) => base.fetch(normalizeMcpExtensionOrigin(request), requestOptions);
+  return Object.assign(callable, {
+    fetch: handleFetch,
+    notify: base.notify,
   });
 }
 
@@ -560,12 +585,7 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       p = TOOL_POLICY.set_visibility;
     return withAccessCache(async () => {
       try {
-        if (!p)
-          throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
-        const id = (args as { id?: unknown } | undefined)?.id;
-        await enforce(p, t.caller, t.env, () =>
-          typeof id === "string" ? id : "",
-        );
+        await enforceMcpTool(p, name, args, t.caller, t.env);
       } catch (e) {
         return guard(() => Promise.reject(e));
       }
