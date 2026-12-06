@@ -31,6 +31,7 @@ import { shareRows, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { postFolderOutboxGrantDemandsStatement } from "../mcp/oauth-receipts.js";
 import {
   GUEST_LAPSE_REASON,
   withRevokeDrain,
@@ -894,6 +895,7 @@ export async function deleteFolderShare(
               session_epoch = session_epoch + 1
             where ${lapsingWhere}`,
         ),
+        postFolderOutboxGrantDemandsStatement(env, { capturedAt: now }),
       ]),
     );
   } catch (e) {

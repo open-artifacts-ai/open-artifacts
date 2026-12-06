@@ -12,7 +12,7 @@ import {
   runAuthorizationMaintenanceStage,
 } from "../mcp/oauth-receipts.js";
 import { sweepOAuthStore } from "../mcp/oauth-store.js";
-import { drainRevokeOutbox } from "../runtime/revoke-outbox.js";
+import { runOwnedRevokeOutboxFrame } from "../runtime/revoke-outbox.js";
 import { lapseHeld } from "../services/agent-requests.js";
 import {
   backfillActivation,
@@ -64,6 +64,7 @@ export type MaintenanceRequest =
         | SimpleJob
         | "folders"
         | "outbox"
+        | "outbox-close"
         | "reindex"
         | "directory-retire"
         | "directory-disconnect-notice"
@@ -110,6 +111,7 @@ export function validateMaintenance(
     "github-installation-refusal",
     "folders",
     "outbox",
+    "outbox-close",
     "reindex",
     "directory-retire",
     "directory-disconnect-notice",
@@ -265,10 +267,16 @@ export async function runMaintenance(
             unfinished = !out.admitted;
             return out.admitted ? out.value : 0;
           }
-          case "outbox": {
-            // selectors9 + ACK2 + remaining3 + two room groups6 + grant25 =45.
+          case "outbox":
+          case "outbox-close": {
+            // selectors9 + ACK/map3 + remaining3 + one room group3 +
+            // exact map/positive receipt27 =45. Other entries stay queued.
             const out = await maintenanceUnit(env, 45, (e) =>
-              drainRevokeOutbox(e, request.at, 1),
+              runOwnedRevokeOutboxFrame(
+                e,
+                request.at,
+                request.job === "outbox" ? 1 : 0,
+              ),
             );
             unfinished = !out.admitted || out.value.remaining;
             return out.admitted ? out.value.closed : 0;

@@ -41,6 +41,7 @@ import { folders, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
+import { postFolderOutboxGrantDemandsStatement } from "../mcp/oauth-receipts.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import {
   decodeCursor,
@@ -103,7 +104,7 @@ export const PURGE_FOLDER_BATCH = 100;
  */
 export const PURGE_QUERIES = { free: 10, paid: 400 } as const;
 /** One pass: the leaf select, then the one batch of nine statements. */
-export const PURGE_PASS_QUERIES = 10;
+export const PURGE_PASS_QUERIES = 11;
 const DAY = 86_400_000;
 
 export type FolderLifecycleRow = {
@@ -691,6 +692,7 @@ export async function trashFolder(
     ...[LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
       env.DB.prepare(sql).bind(id, T, T, user.id, 0),
     ),
+    postFolderOutboxGrantDemandsStatement(env, { capturedAt: T }),
   ];
   const out = await withRevokeDrain(env, ctx, () => env.DB.batch(stmts));
   if (!out[4]?.meta.changes) {
@@ -965,6 +967,7 @@ async function purgeFolderIds(
   ids: string,
   cutoff: number,
 ): Promise<number> {
+  const capturedAt = Date.now();
   // page-read-ok: system the purge batch for leaf folders: outbox capture, guest lapse, audit and deletes in one batch; reads no words
   const stmts: D1PreparedStatement[] = [
     // Capture first: the people whose rows go (a trashed folder grants
@@ -975,11 +978,11 @@ async function purgeFolderIds(
          select distinct u.id as id from share_rows sr join users u on u.email = sr.grantee_id
          where sr.resource_kind = 'folder' and sr.grantee_kind = 'email'
            and sr.resource_id in (select id from folders where ${LEAF})) g`,
-    ).bind(ids, cutoff, Date.now()),
+    ).bind(ids, cutoff, capturedAt),
     // The guests who lose their last grant to these leaves, lapsed in the
     // same batch as their rows (never apart from it, never best effort).
     ...[LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
-      env.DB.prepare(sql).bind(ids, cutoff, Date.now(), null, 1),
+      env.DB.prepare(sql).bind(ids, cutoff, capturedAt, null, 1),
     ),
     // Audit next, while the rows exist: one set-based statement, a row per
     // folder that still qualifies (system actor, as audit() writes it).
@@ -987,7 +990,7 @@ async function purgeFolderIds(
       `insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
        select lower(hex(randomblob(16))), ?3, 'system', null, 'folder.purge', 'folder', id, space_id, '{}'
        from folders where ${LEAF}`,
-    ).bind(ids, cutoff, Date.now()),
+    ).bind(ids, cutoff, capturedAt),
     env.DB.prepare(
       `delete from share_rows where resource_kind = 'folder' and resource_id in
         (select id from folders where ${LEAF})`,
@@ -997,12 +1000,13 @@ async function purgeFolderIds(
         (select id from folders where ${LEAF})`,
     ).bind(ids, cutoff),
     env.DB.prepare(`delete from folders where ${LEAF}`).bind(ids, cutoff),
+    postFolderOutboxGrantDemandsStatement(env, { capturedAt }),
   ];
   // No drain per pass: purgeFolders drains once, awaited, when it is done.
   const out = await withRevokeDrain(env, undefined, () => env.DB.batch(stmts), {
     drain: false,
   });
-  return out[out.length - 1]?.meta.changes ?? 0;
+  return out[out.length - 2]?.meta.changes ?? 0;
 }
 
 // ----------------------------------------------------------------- sealed

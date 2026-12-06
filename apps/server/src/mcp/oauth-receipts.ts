@@ -11216,6 +11216,67 @@ export function postCutoffGrantDemandStatement(
     on conflict(key) do nothing`).bind(input.userId, input.purpose);
 }
 
+/** Closed companion for the existing folder guest-lapse outbox batch.
+ * One set-based statement captures the actual post-update tuple and a
+ * per-outbox positive reference; restore cannot replace that old cutoff.
+ */
+export function postFolderOutboxGrantDemandsStatement(
+  env: Env,
+  input: { capturedAt: number },
+): D1PreparedStatement {
+  if (
+    !input ||
+    Object.keys(input).join(",") !== "capturedAt" ||
+    !Number.isSafeInteger(input.capturedAt) ||
+    input.capturedAt < 0
+  )
+    throw unavailable();
+  const policy = grantCleanupCutoffCaptureSQL("outbox");
+  return env.DB.prepare(`with captured as materialized (
+    select o.id entry,u.id target,json_object('v',1,'purpose','outbox','cutoff',json_object('id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed)) payload
+    from revoke_outbox o join users u on u.id=o.target_id where o.kind='user' and o.reason='guest_lapse' and o.created_at=?1 and u.status_changed_at=?1 and ${policy}
+  ), exact as materialized (select *, 'oauth:cutoff-demand:'||hex(cast(target as blob))||':'||hex(cast(payload as blob)) demand from captured)
+  insert into settings(key,value)
+    select demand,payload from exact union all
+    select 'oauth:outbox-demand:'||entry,json_object('v',1,'entry',entry,'target',target,'key',demand,'value',payload) from exact where 1
+    on conflict(key) do nothing`).bind(input.capturedAt);
+}
+
+/** Exact existing outbox consumer: a restored tuple is never old-cutoff authority. */
+export async function readCompletedOutboxGrantDemand(
+  env: Env,
+  input: { entry: string; userId: string },
+): Promise<boolean> {
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !== "entry,userId" ||
+    !canonicalId(input.entry) ||
+    !canonicalId(input.userId)
+  )
+    throw unavailable();
+  const snapshot = await env.DB.prepare(
+    "select s.value from settings s join revoke_outbox o on o.id=?1 and o.target_id=?2 and o.kind='user' and o.reason='guest_lapse' where s.key='oauth:outbox-demand:'||o.id",
+  )
+    .bind(input.entry, input.userId)
+    .first<string>("value");
+  if (snapshot === null) return false;
+  const ref = JSON.parse(snapshot);
+  if (
+    !ref ||
+    Object.keys(ref).sort().join(",") !== "entry,key,target,v,value" ||
+    ref.v !== 1 ||
+    ref.entry !== input.entry ||
+    ref.target !== input.userId ||
+    typeof ref.key !== "string" ||
+    typeof ref.value !== "string"
+  )
+    throw unavailable();
+  const d = parseUserDemand(ref.key, ref.value);
+  if (d.purpose !== "outbox" || d.cutoff.id !== input.userId)
+    throw unavailable();
+  return readCompletedUserGrantDemand(env, { demandKey: ref.key });
+}
+
 const demandPrefix = (userId: string) =>
   `oauth:cutoff-demand:${hexUTF8(userId)}:`;
 function hexUTF8(value: string) {

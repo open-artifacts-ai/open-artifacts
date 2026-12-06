@@ -80,6 +80,29 @@ export async function drainRevokeOutbox(
   /** Lapsed guests whose OAuth grants this run revokes (default: GRANT_TARGETS by plan). */
   grantTargets: number = GRANT_TARGETS[planOf(env.PLAN)],
 ): Promise<DrainResult> {
+  const ns = env.DIRECTORY_SYNC;
+  if (!ns) return { closed: 0, failed: 0, remaining: true };
+  const report = await ns.get(ns.idFromName("install")).maintenance({
+    job: grantTargets <= 0 ? "outbox-close" : "outbox",
+    at: now,
+  });
+  if (
+    report.boundary !== (grantTargets <= 0 ? "outbox-close" : "outbox") ||
+    report.held !== 0 ||
+    report.census.statements > 50
+  )
+    throw new Error("outbox_child_invalid_result");
+  if (report.errors?.length)
+    throw new AggregateError(report.errors, "outbox_child_failed");
+  return { closed: report.progress, failed: 0, remaining: !report.complete };
+}
+
+/** Internal fixed child body. Its real caller owns the whole physical ledger. */
+export async function runOwnedRevokeOutboxFrame(
+  env: Env,
+  now: number,
+  grantTargets: 0 | 1,
+): Promise<DrainResult> {
   void now;
   const out: DrainResult = { closed: 0, failed: 0, remaining: false };
   try {
@@ -127,8 +150,10 @@ export async function drainRevokeOutbox(
     const lrs: TargetResult[] = [];
     for (const id of uniq(lapsed)) {
       const sockets = await revokeUserLiveResult(env, id, "guest removed");
-      const grants = await revokeGrantsResult(env, id);
-      lrs.push({ id, ok: sockets.ok && grants.ok });
+      const grants = [];
+      for (const entry of lapsed.filter((row) => row.target === id))
+        grants.push(await revokeGrantsResult(env, id, entry.id));
+      lrs.push({ id, ok: sockets.ok && grants.every((result) => result.ok) });
     }
     settle(lrs, lapsed);
     // Pages, grouped by what the sockets are told (a trash says "deleted").
@@ -142,6 +167,8 @@ export async function drainRevokeOutbox(
         gone,
       );
       settle(rs, group);
+      // One complete room group per real frame; the other stays unACKed.
+      break;
     }
     await ack(env, acked, failed);
     out.remaining = await hasEntries(env);
@@ -178,6 +205,12 @@ async function ack(env: Env, acked: string[], failed: string[]) {
     stmts.push(
       env.DB.prepare(
         "delete from revoke_outbox where id in (select value from json_each(?))",
+      ).bind(JSON.stringify(acked)),
+    );
+  if (acked.length)
+    stmts.push(
+      env.DB.prepare(
+        "delete from settings where key in (select 'oauth:outbox-demand:'||value from json_each(?)) and json_valid(value) and json_extract(value,'$.v')=1 and key='oauth:outbox-demand:'||json_extract(value,'$.entry') and not exists(select 1 from revoke_outbox where id=json_extract(settings.value,'$.entry'))",
       ).bind(JSON.stringify(acked)),
     );
   if (failed.length)

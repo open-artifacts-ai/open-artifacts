@@ -465,7 +465,14 @@ export async function serveAppHost(
     const path = new URL(req.url).pathname;
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env, {
-        fresh: req.method !== "GET" && req.method !== "HEAD",
+        // Provider entry mutations need fresh mode markers here. Ordinary
+        // app routes retain main's resolved-value cache; any canonical
+        // OAuth mutation they actually invoke still checks fresh authority
+        // in its exact writer admission before the first store effect.
+        fresh:
+          req.method !== "GET" &&
+          req.method !== "HEAD" &&
+          (path === MCP_PATH || Object.values(OAUTH).some((p) => p === path)),
       });
     const store = prepareOAuthWriterEnv(
       env,
