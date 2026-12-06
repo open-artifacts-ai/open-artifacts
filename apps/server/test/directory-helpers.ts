@@ -8,8 +8,16 @@ import broker, {
 import { createApp } from "../src/app.js";
 import { initialBinding } from "../src/directory/binding.js";
 import { directoryClient } from "../src/directory/client.js";
+import {
+  retireTenant,
+  startTenantRetirement,
+} from "../src/directory/retire.js";
 import { readBinding } from "../src/directory/store.js";
 import type { Env } from "../src/env.js";
+import {
+  maintenanceBudget,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import {
   completeDirectoryApplyFixture,
   direct,
@@ -244,4 +252,50 @@ export async function completeInitialDirectoryFixture(e: Env) {
   );
   if (!result.done) throw new Error("initial_binding_fixture_not_complete");
   return result;
+}
+
+/** Start the actual confirm companion pair for an internal retirement fixture. */
+export async function startTenantRetirementFixture(e: Env, customer: string) {
+  const binding = await e.DB.prepare(
+    "select value from directory_state where key='binding'",
+  ).first<string>("value");
+  if (!binding) throw new Error("missing_directory_binding_fixture");
+  await e.DB.batch([
+    e.DB.prepare(
+      "insert into directory_state(key,value) values('tenant.retire',?) on conflict(key) do nothing",
+    ).bind(customer),
+    startTenantRetirement(e, customer, binding),
+  ]);
+}
+/** A finite sequence of real owned frames; never a production alarm loop. */
+export async function completeTenantRetirementFixture(e: Env) {
+  for (let frame = 0; frame < 512; frame++) {
+    const customer = await e.DB.prepare(
+      "select value from directory_state where key='tenant.retire'",
+    ).first<string>("value");
+    if (!customer) {
+      if (
+        await e.DB.prepare(
+          "select 1 from directory_state where key='tenant.retire-journal' or (key>='tenant.retire-member:' and key<'tenant.retire-member;') limit 1",
+        ).first()
+      )
+        throw new Error("unowned_retirement_fixture");
+      return;
+    }
+    const result = await completeDirectoryApplyFixture(e, async () => {
+      const budget = maintenanceBudget(e.DB, 47);
+      const value = await withMaintenanceBudget(budget, () =>
+        retireTenant(e, customer),
+      );
+      if (
+        budget.census.rejected ||
+        budget.held ||
+        budget.census.statements > 40
+      )
+        throw new Error("retirement_fixture_frame_exceeded_bound");
+      return value;
+    });
+    if (result.done) return;
+  }
+  throw new Error("retirement_fixture_did_not_complete");
 }

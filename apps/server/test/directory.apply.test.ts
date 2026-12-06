@@ -80,10 +80,8 @@ const inDo = <T>(f: (s: DurableObjectState) => T | Promise<T>) =>
 async function drain(now: number) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await completeDirectoryApplyFixture(
-        e,
-        () => new SyncEngine(e, s.storage).alarm(now),
-        () => new SyncEngine(e, s.storage).kick("signin", now + 1),
+      await completeDirectoryApplyFixture(e, () =>
+        new SyncEngine(e, s.storage).alarm(now),
       );
       if (!new SyncEngine(e, s.storage).due(now)) return true;
     }

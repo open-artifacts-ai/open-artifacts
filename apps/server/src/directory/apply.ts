@@ -251,7 +251,7 @@ async function applyChunk(
  */
 const ROWS = `select json_extract(j.value, '$.id') as sub,
     u.id as uid, u.email, u.status,
-    h.id as hid, h.role = 'owner' as howner, h.status as hstatus,
+    h.id as hid, h.role = 'owner' as howner, h.status as hstatus, h.removed_by_sync as hsync,
     (select hi.subject from identities hi where hi.provider = 'google' and hi.user_id = h.id) as hsub,
     h.google_relink as hrelink,
     (h.status = 'active' and h.last_seen_at is null
@@ -321,6 +321,7 @@ type Row = {
   howner: number | null;
   hsub: string | null;
   hstatus: string | null;
+  hsync: number | null;
   hinvite: number | null;
   hrelink: number | null;
 };
@@ -400,7 +401,7 @@ export async function applyUsers(
       await deleteUser(env, r.hid, "directory_new_id", guard, o.ctx);
       // A removed person's address (an admin removal sync can't match by
       // id): the fresh row below is their re-admission, audited (#1146).
-      if (r.hstatus === "removed")
+      if (r.hstatus === "removed" && r.hsync === 0)
         readmit = { sub: u.id, previousUserId: r.hid };
     } else {
       // A new directory id behind an address an old Google-linked row holds:

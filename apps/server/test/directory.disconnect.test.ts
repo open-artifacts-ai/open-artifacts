@@ -37,6 +37,7 @@ import {
 import {
   APP,
   app,
+  completeTenantRetirementFixture,
   connect,
   directEnv,
   hostedEnv,
@@ -44,6 +45,7 @@ import {
   post,
   registerInstall,
   resetDirectory,
+  startTenantRetirementFixture,
 } from "./directory-helpers.js";
 import {
   type FakeDirectory,
@@ -839,6 +841,7 @@ describe("during customer_mismatch", () => {
       customerId: "C9999",
       previousCustomerId: first,
     });
+    await completeTenantRetirementFixture(e);
     await inDo((s) => new SyncEngine(e, s.storage).alarm(Date.now()));
     expect(await keys()).not.toContain("binding.prior");
 
@@ -922,10 +925,9 @@ describe("during customer_mismatch", () => {
     await env.DB.prepare("update users set role = 'owner' where id in (?, ?)")
       .bind(person.userId, payer.userId)
       .run();
-    await retireTenant(
-      { ...e, HOSTED: "1", OWNER_EMAIL: payer.email },
-      g.customerId,
-    );
+    const retireEnv = { ...e, HOSTED: "1", OWNER_EMAIL: payer.email };
+    await startTenantRetirementFixture(retireEnv, g.customerId);
+    await completeTenantRetirementFixture(retireEnv);
     expect(await statusOf(person.userId)).toBe("suspended");
     expect(await statusOf(payer.userId)).toBe("active");
     expect(
@@ -945,6 +947,7 @@ describe("during customer_mismatch", () => {
     const r = await reconnectElsewhere(e);
     expect(r.confirmed?.status).toBe(200);
     // The DO applies the reset and syncs B: the tombstone is gone.
+    await completeTenantRetirementFixture(e);
     await inDo((s) => new SyncEngine(e, s.storage).alarm(Date.now()));
     expect(await keys()).not.toContain("tenant.retire");
     expect(await syncState()).not.toBe("customer_mismatch");
@@ -1028,6 +1031,7 @@ describe("during customer_mismatch", () => {
     // next (the confirm kicked one) retires them before syncing anything.
     expect(await keys()).toEqual(expect.arrayContaining(["binding"]));
     expect((await meAs(e, { cookie: a.cookie })).status).toBe(401);
+    await completeTenantRetirementFixture(e);
     await inDo((s) => new SyncEngine(e, s.storage).alarm(Date.now()));
     expect(await keys()).not.toContain("tenant.retire");
     expect(await statusOf(a.userId)).toBe("suspended");
@@ -1035,42 +1039,24 @@ describe("during customer_mismatch", () => {
     expect((await meAs(e, { cookie: a.cookie })).status).toBe(401);
   });
 
-  it("review #4: a retry still revokes the grants and closes the sockets of users an interrupted attempt suspended", async () => {
+  it("review #4: a checkpointed retirement resumes cleanup after its member was unbound", async () => {
     const a = await boundUser("ws-retry");
     await mismatchAndDisconnect(e);
     await reconnectElsewhere(e, false);
-    // The first attempt dies after suspending a, before its cleanup.
-    let tripped = 0;
-    const db = env.DB;
-    const failing = {
-      ...e,
-      DB: new Proxy(db, {
-        get(t, k) {
-          if (k === "prepare")
-            return (sql: string) => {
-              // Its first step after the D1 loop, before any cleanup.
-              if (
-                (sql.startsWith(
-                  "delete from directory_state where key = ? and value = ?",
-                ) ||
-                  sql.startsWith("select value as ids from directory_state")) &&
-                tripped++ === 0
-              )
-                throw new Error("d1 down");
-              return t.prepare(sql);
-            };
-          const v = Reflect.get(t, k);
-          return typeof v === "function" ? v.bind(t) : v;
-        },
-      }),
-    } as Env;
-    expect((await post(failing, R.directoryConfirm, owner.cookie)).status).toBe(
-      200,
-    );
-    expect(tripped).toBeGreaterThan(0);
+    expect((await post(e, R.directoryConfirm, owner.cookie)).status).toBe(200);
+    // Ordinary committed frames, with a fresh function lifetime each time;
+    // no injected rejection or reconstructed old capped-list boundary.
+    for (let frame = 0; frame < 4 && (await boundOf(a.sub)) === 1; frame++) {
+      const customer = await env.DB.prepare(
+        "select value from directory_state where key='tenant.retire'",
+      ).first<string>("value");
+      if (!customer) throw new Error("missing_real_retirement_marker");
+      expect((await retireTenant(e, customer)).done).toBe(false);
+    }
     expect(await statusOf(a.userId)).toBe("suspended");
-    // The retry (DirectorySync) finds nobody bound, yet still cleans up a.
-    await inDo((s) => new SyncEngine(e, s.storage).alarm(Date.now()));
+    expect(await boundOf(a.sub)).toBe(0);
+    expect(await keys()).toContain("tenant.retire-journal");
+    await completeTenantRetirementFixture(e);
     expect(await keys()).not.toContain("tenant.retire");
     expect(await keys()).not.toContain("tenant.retired");
     const ns = env.USER_PRESENCE as NonNullable<Env["USER_PRESENCE"]>;
@@ -1087,35 +1073,34 @@ describe("during customer_mismatch", () => {
     });
     expect(items).toEqual([]);
   });
-  it("review N2: tenant.retired keeps at most revokeFanoutCap ids", async () => {
+  it("review N2: the durable journal retains every member beyond the former fanout list cap", async () => {
     const free = { ...e, PLAN: "free" } as Env;
     const cap = revokeFanoutCap(free);
-    for (let i = 0; i < cap + 5; i++) await boundUser(`ws-cap${i}`);
-    // Stop it right after the D1 loop, with the list still stored.
-    const db = env.DB;
-    const stop = {
-      ...free,
-      DB: new Proxy(db, {
-        get(t, k) {
-          if (k === "prepare")
-            return (sql: string) => {
-              if (sql.startsWith("select value as ids from directory_state"))
-                throw new Error("stop");
-              return t.prepare(sql);
-            };
-          const v = Reflect.get(t, k);
-          return typeof v === "function" ? v.bind(t) : v;
-        },
-      }),
-    } as Env;
-    await expect(retireTenant(stop, "C-old")).rejects.toThrow("stop");
-    const row = await env.DB.prepare(
-      "select value from directory_state where key = 'tenant.retired'",
-    ).first<{ value: string }>();
-    expect((JSON.parse(row?.value ?? "[]") as string[]).length).toBe(cap);
-    // A clean retry finishes and drops the list.
-    await retireTenant(free, "C-old");
+    const people = [];
+    for (let i = 0; i < cap + 5; i++)
+      people.push(await boundUser(`ws-cap${i}`));
+    await startTenantRetirementFixture(free, "C-old");
+    // Stop at ordinary durable scan checkpoints, before member cleanup.
+    const bound = Number(
+      await env.DB.prepare(
+        "select count(*) n from identities where provider='google' and directory_bound=1",
+      ).first("n"),
+    );
+    for (let n = 0; n < bound; n++)
+      expect((await retireTenant(free, "C-old")).done).toBe(false);
+    const rows = (
+      await env.DB.prepare(
+        "select value from directory_state where key>='tenant.retire-member:' and key<'tenant.retire-member;'",
+      ).all<{ value: string }>()
+    ).results;
+    const ids = rows.map((row) => JSON.parse(row.value).id);
+    for (const person of people) expect(ids).toContain(person.userId);
+    expect(ids.length).toBeGreaterThan(cap);
+    await completeTenantRetirementFixture(free);
+    expect(await keys()).not.toContain("tenant.retire-journal");
     expect(await keys()).not.toContain("tenant.retired");
+    for (const person of people)
+      expect(await statusOf(person.userId)).toBe("suspended");
   });
 
   it("P2.5 #16: a reset keeps the customer_mismatch tombstone while a retire is owed, even with a live binding", async () => {

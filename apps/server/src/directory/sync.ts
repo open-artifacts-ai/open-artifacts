@@ -18,6 +18,7 @@ import { stmt } from "../db/stmt.js";
 import type { DirectoryAlert } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { isPendingPostCutoffGrantDemand } from "../mcp/oauth-receipts.js";
 import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { setUserStatus } from "../services/members.js";
@@ -1269,6 +1270,10 @@ export class SyncEngine {
       await this.work(run, token, binding, groups, now);
     } catch (e) {
       if (e instanceof StaleSignal || !this.fresh()) return now;
+      // A committed cutoff owns durable cleanup, not a Google/transport
+      // failure. Keep the exact run/page and retry it after its fixed stages;
+      // do not turn pending into lane backoff or a successful cursor advance.
+      if (isPendingPostCutoffGrantDemand(e)) return now + FAST_MS;
       try {
         if (e instanceof MismatchSignal) {
           this.del(`run.${lane}`);
