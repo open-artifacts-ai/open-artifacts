@@ -133,6 +133,7 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
             case "Page.navigate": {
               navUrl = String(m.params?.url ?? "");
               const scope = navUrl.slice(0, navUrl.lastIndexOf("/") + 1);
+              const origin = new URL(navUrl).origin;
               // Pause main-frame document request (and optional off-origin redirect).
               emit(
                 "Fetch.requestPaused",
@@ -152,7 +153,9 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
                     frameId: sub.frameId ?? "T1",
                     resourceType: sub.resourceType,
                     request: {
-                      url: sub.url.replace("__SCOPE__", scope),
+                      url: sub.url
+                        .replace("__SCOPE__", scope)
+                        .replace("__ORIGIN__", origin),
                       headers: {},
                     },
                   },
@@ -754,9 +757,12 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
   });
 
   it("blocks child-iframe/OOPIF and off-scope subresource SSRF while allowing in-scope assets and data:/blob:", async () => {
-    const scope = "https://content.example.com/c/tok123/";
+    const origin = "https://content.example.com";
+    const scope = `${origin}/c/tok123/`;
     expect(isAllowedPdfFetchUrl(`${scope}__view`, scope)).toBe(true);
     expect(isAllowedPdfFetchUrl(`${scope}assets/app.js`, scope)).toBe(true);
+    // Same-origin static renderer/runtime assets under /_oa/
+    expect(isAllowedPdfFetchUrl(`${origin}/_oa/render.js`, scope)).toBe(true);
     expect(isAllowedPdfFetchUrl("data:image/png;base64,AA==", scope)).toBe(
       true,
     );
@@ -773,15 +779,18 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
     expect(isAllowedPdfFetchUrl("https://evil.example/leak", scope)).toBe(
       false,
     );
-    // Same content origin, different artifact/prefix
     expect(
-      isAllowedPdfFetchUrl(
-        "https://content.example.com/p/other/1/__view",
-        scope,
-      ),
+      isAllowedPdfFetchUrl("https://evil.example/_oa/render.js", scope),
     ).toBe(false);
-    // Path traversal out of scope
+    // Same content origin, different artifact/prefix
+    expect(isAllowedPdfFetchUrl(`${origin}/p/other/1/__view`, scope)).toBe(
+      false,
+    );
+    // Path traversal out of scope or out of /_oa/
     expect(isAllowedPdfFetchUrl(`${scope}../other/__view`, scope)).toBe(false);
+    expect(
+      isAllowedPdfFetchUrl(`${origin}/_oa/../p/other/v1/__view`, scope),
+    ).toBe(false);
 
     const pub = await publish(
       env as Env,
@@ -800,6 +809,21 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
           requestId: "SUB_OK",
           resourceType: "Stylesheet",
           url: "__SCOPE__style.css",
+        },
+        {
+          requestId: "SUB_OA_RENDER",
+          resourceType: "Script",
+          url: "__ORIGIN__/_oa/render.js",
+        },
+        {
+          requestId: "SUB_OA_TRAVERSAL",
+          resourceType: "Script",
+          url: "__ORIGIN__/_oa/../p/other/v1/__view",
+        },
+        {
+          requestId: "SUB_EVIL_OA",
+          resourceType: "Script",
+          url: "https://evil.example/_oa/render.js",
         },
         {
           requestId: "SUB_DATA",
@@ -864,20 +888,27 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
     expect(childFetchIdx).toBeGreaterThan(-1);
     expect(childResumeIdx).toBeGreaterThan(childFetchIdx);
 
-    // All 4 off-scope requests (2 main subresources + 2 child OOPIF) must be aborted
+    // All off-scope requests (main subresources + child OOPIF) must be aborted
     const failedIds = fake.failed.map((f) => f.params.requestId);
     expect(failedIds).toContain("SUB_META");
     expect(failedIds).toContain("SUB_OTHER_ART");
+    expect(failedIds).toContain("SUB_OA_TRAVERSAL");
+    expect(failedIds).toContain("SUB_EVIL_OA");
     expect(failedIds).toContain("CHILD_EVIL");
     expect(failedIds).toContain("CHILD_FILE");
     for (const f of fake.failed) {
       expect(f.params.errorReason).toBe("BlockedByClient");
     }
 
-    // In-scope subresource and data: URI continued WITHOUT X-OA-Capture header
+    // In-scope subresource, /_oa/ static asset, and data: URI continued WITHOUT X-OA-Capture header
     const subOk = fake.continued.find((c) => c.params.requestId === "SUB_OK");
     expect(subOk).toBeDefined();
     expect(subOk?.params.headers).toBeUndefined();
+    const subOaRender = fake.continued.find(
+      (c) => c.params.requestId === "SUB_OA_RENDER",
+    );
+    expect(subOaRender).toBeDefined();
+    expect(subOaRender?.params.headers).toBeUndefined();
     const subData = fake.continued.find(
       (c) => c.params.requestId === "SUB_DATA",
     );

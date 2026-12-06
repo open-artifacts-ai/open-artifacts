@@ -74,21 +74,27 @@ const isBudgetError = (e: unknown) =>
  * Strict SSRF allowlist for Browser Rendering during PDF export:
  * allows ONLY http:/https: requests whose canonical URL starts with
  * `scope` (the exact `(contentOrigin, artifactId, version)` signed prefix),
- * or local in-memory `data:` / `blob:` URLs. Rejects `file:`, external hosts,
- * cloud metadata (`169.254.169.254`), loopback (`127.0.0.1`), path traversal,
- * and other artifacts on the same content origin.
+ * same-origin static renderer/runtime assets under `/_oa/`, or local in-memory
+ * `data:` / `blob:` URLs. Rejects `file:`, external hosts, cloud metadata
+ * (`169.254.169.254`), loopback (`127.0.0.1`), path traversal, and other
+ * artifacts on the same content origin.
  */
 export function isAllowedPdfFetchUrl(reqUrl: string, scope: string): boolean {
   if (!scope.endsWith("/")) return false;
   let parsed: URL;
+  let scopeUrl: URL;
   try {
     parsed = new URL(reqUrl);
+    scopeUrl = new URL(scope);
   } catch {
     return false;
   }
   if (parsed.protocol === "data:" || parsed.protocol === "blob:") return true;
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-  return parsed.href.startsWith(scope);
+  if (parsed.href.startsWith(scope)) return true;
+  return (
+    parsed.origin === scopeUrl.origin && parsed.pathname.startsWith("/_oa/")
+  );
 }
 
 const pollFor = (cond: string, ms: number) =>
