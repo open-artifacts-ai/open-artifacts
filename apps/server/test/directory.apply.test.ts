@@ -14,7 +14,7 @@ import {
   DIFF_CHUNK,
   applyUsers as rawApplyUsers,
 } from "../src/directory/apply.js";
-import { bindPage } from "../src/directory/binding.js";
+import { bindPage as rawBindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import { SignInRefused } from "../src/directory/signin.js";
 import { SyncEngine } from "../src/directory/sync.js";
@@ -54,6 +54,9 @@ import { login } from "./helpers.js";
 const applyUsers = (...args: Parameters<typeof rawApplyUsers>) =>
   completeDirectoryApplyFixture(args[0], () => rawApplyUsers(...args));
 
+const bindPage = (...args: Parameters<typeof rawBindPage>) =>
+  completeDirectoryApplyFixture(args[0], () => rawBindPage(...args));
+
 const MIN = 60_000;
 const SYNC = { kind: "sync", id: null } as const;
 let g: FakeDirectory;
@@ -77,8 +80,10 @@ const inDo = <T>(f: (s: DurableObjectState) => T | Promise<T>) =>
 async function drain(now: number) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await completeDirectoryApplyFixture(e, () =>
-        new SyncEngine(e, s.storage).alarm(now),
+      await completeDirectoryApplyFixture(
+        e,
+        () => new SyncEngine(e, s.storage).alarm(now),
+        () => new SyncEngine(e, s.storage).kick("signin", now + 1),
       );
       if (!new SyncEngine(e, s.storage).due(now)) return true;
     }
@@ -1232,9 +1237,7 @@ describe("P2 item 4: an admin's link reset is never a recycled address", () => {
     const gone = uniq("rsgone");
     const gid = await seedUser(gone, "member", { googleSub: `old-${newId()}` });
     await resetIdentity(e, await actor(), gid);
-    await env.DB.prepare("update users set status = 'removed' where id = ?")
-      .bind(gid)
-      .run();
+    await setUserStatus(e, gid, "removed", "admin_remove", SYSTEM_ACTOR);
     const fresh = `g-fresh-${crypto.randomUUID()}`;
     await applyUsers(e, [gu(fresh, gone)], { tenant: "a.com" });
     expect((await userByIdentity(fresh))?.id).not.toBe(gid);

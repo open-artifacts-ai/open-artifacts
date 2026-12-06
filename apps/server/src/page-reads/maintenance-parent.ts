@@ -138,7 +138,7 @@ export async function runDailyMaintenance(
   const next: Cursor = {
     ...old,
     day: claim.day,
-    mask: old.day === claim.day ? old.mask : 0,
+    mask: !repeatCompleted && old.day === claim.day ? old.mask : 0,
     stage: (old.stage + 1) % STAGES.length,
   };
   const targets = { demand: selected.demand, reopen: selected.reopen };

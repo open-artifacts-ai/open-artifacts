@@ -286,17 +286,29 @@ async function run(
       logWarn("system_job_unknown", new Error("unknown system job"));
       throw new Error("unknown system job");
     }
-    const notices = await runFixedMaintenanceChild(env, {
-      job: "directory-disconnect-notice",
-      at,
-    });
-    frame.children.push(notices);
-    if (notices.errors?.length)
-      throw new AggregateError(
-        notices.errors,
-        "directory_disconnect_notices_failed",
-      );
-    if (!notices.complete) throw new DirectoryMaintenancePending();
+    // Avoid waking DirectorySync for an empty notification journal before
+    // the original Google revoke boundary. The strong local read includes
+    // orphan members: absence is not inferred from a child's empty result.
+    const noticeState = await maintenanceUnit(env, 3, (e) =>
+      e.DB.prepare(
+        "select exists(select 1 from directory_state where key='disconnect.notice' or (key>='disconnect.notice.member:' and key<'disconnect.notice.member;')) pending",
+      ).first<{ pending: number }>(),
+    );
+    if (!noticeState.admitted || !noticeState.value)
+      throw new DirectoryMaintenancePending();
+    if (noticeState.value.pending) {
+      const notices = await runFixedMaintenanceChild(env, {
+        job: "directory-disconnect-notice",
+        at,
+      });
+      frame.children.push(notices);
+      if (notices.errors?.length)
+        throw new AggregateError(
+          notices.errors,
+          "directory_disconnect_notices_failed",
+        );
+      if (!notices.complete) throw new DirectoryMaintenancePending();
+    }
     // Five cold reads15 + tomb3 + original batch4 + notice companions3 =25.
     // Reserve the full retry/error suffix before Google sees any revoke.
     const result = await maintenanceUnit(env, 35, (e) =>

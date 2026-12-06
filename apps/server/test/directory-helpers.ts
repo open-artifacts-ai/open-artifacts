@@ -6,8 +6,15 @@ import broker, {
   type Env as BrokerEnv,
 } from "../../directory-broker/src/index.js";
 import { createApp } from "../src/app.js";
+import { initialBinding } from "../src/directory/binding.js";
+import { directoryClient } from "../src/directory/client.js";
+import { readBinding } from "../src/directory/store.js";
 import type { Env } from "../src/env.js";
-import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
+import {
+  completeDirectoryApplyFixture,
+  direct,
+  TEST_BROKER_KEY,
+} from "./auth-helpers.js";
 import { type FakeDirectory, routeOrigin } from "./fixtures/fake-directory.js";
 import { fetchAndWait } from "./helpers.js";
 
@@ -224,3 +231,17 @@ export const post = (e: Env, path: string, cookie?: string) =>
 /** Wipes the directory connection between tests (one D1 per file). */
 export const resetDirectory = () =>
   env.DB.prepare("delete from directory_state").run();
+
+/** Explicit positive initial-binding workflow; connect/post remain raw responses. */
+export async function completeInitialDirectoryFixture(e: Env) {
+  const { binding, sealed } = await readBinding(e);
+  const client = directoryClient(e);
+  if (!binding || !sealed || !client)
+    throw new Error("missing_confirmed_directory_fixture");
+  const token = await client.accessToken(sealed);
+  const result = await completeDirectoryApplyFixture(e, () =>
+    initialBinding(e, token, binding.customerId, binding.domain),
+  );
+  if (!result.done) throw new Error("initial_binding_fixture_not_complete");
+  return result;
+}

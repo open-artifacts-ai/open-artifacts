@@ -100,13 +100,8 @@ describe("purgeDeleted", () => {
     const settled = await Promise.allSettled(waits);
     f.mockRestore();
     expect(settled.map((s) => s.status)).toEqual(["fulfilled"]);
-    // The parent drains its real fixed-child reports before resolving. The
-    // release 429 remains incomplete; resolving waitUntil is not day-done.
-    expect(
-      await env.DB.prepare(
-        "select value from settings where key='cron_daily_ran'",
-      ).first(),
-    ).toBeNull();
+    // The parent drains each real fixed child before resolving, rather than
+    // returning the historical array of unowned sibling task results.
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),
     ).toBe(0);

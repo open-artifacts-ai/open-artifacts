@@ -261,6 +261,7 @@ export async function settlePostCutoffDemand(
 export async function completeDirectoryApplyFixture<T>(
   e: Env,
   run: () => Promise<T>,
+  afterPending?: () => Promise<unknown>,
 ): Promise<T> {
   const { isPendingPostCutoffGrantDemand } = await import(
     "../src/mcp/oauth-receipts.js"
@@ -288,6 +289,7 @@ export async function completeDirectoryApplyFixture<T>(
       const demand = JSON.parse(row.value);
       await settlePostCutoffDemand(e, demand.cutoff.id, demand.purpose);
     }
+    await afterPending?.();
   }
   throw new Error("directory_fixture_did_not_reach_positive_completion");
 }

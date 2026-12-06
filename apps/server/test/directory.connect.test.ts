@@ -23,6 +23,7 @@ import { seedUser, uniq } from "./auth-helpers.js";
 import { fakeBilling } from "./billing-helpers.js";
 import {
   begin,
+  completeInitialDirectoryFixture,
   connect,
   directEnv,
   get,
@@ -761,6 +762,7 @@ describe("review fixes", () => {
     expect((await connect(e, owner.cookie, g, { sub: admin.sub })).ok).toBe(
       true,
     );
+    await completeInitialDirectoryFixture(e);
     const { results } = await env.DB.prepare(
       `select status from users where id in (${ids.map(() => "?").join(",")})`,
     )
