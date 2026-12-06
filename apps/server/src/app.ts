@@ -11,7 +11,7 @@ import {
   ROUTE_POLICY,
 } from "./auth/route-policy.js";
 import { readSession, sessionCookieName } from "./auth/session.js";
-import { authProviders } from "./auth/sign-in.js";
+import { authProvidersLive } from "./auth/sign-in.js";
 import { withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeatsAfter, SEAT_ROUTES } from "./billing/seats.js";
@@ -224,11 +224,11 @@ export function createApp(
   app.get(SKILL_PART_PATH, serveSkillPart);
   app.get(UPGRADE_PATH, serveUpgrade);
   app.get(LLMS_PATH, serveLlms);
-  // Public sign-in offering (#359 AuthProviders): config only, before the
-  // /auth/* session middleware, so it never touches D1.
-  app.get(AUTH.providers, (c) => {
+  // Public sign-in offering (#359 AuthProviders): config only when no
+  // link-only provider is configured; otherwise reads per-instance settings.
+  app.get(AUTH.providers, async (c) => {
     c.header("cache-control", "no-store");
-    return c.json(authProviders(c.env));
+    return c.json(await authProvidersLive(c.env));
   });
   // Ordering: GET (and HEAD, which Hono routes to GET handlers) match above
   // first; app.all only catches the remaining methods.

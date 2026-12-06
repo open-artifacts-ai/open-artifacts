@@ -2399,6 +2399,14 @@ export const LoginSettingsSchema = z.object({
   seatLimit: z.number().int().positive().nullable(),
   /** #2580: members billed now (owner, admins, members who have logged in). */
   members: z.number().int().nonnegative(),
+  /** #3087: per-instance link-only sign-in providers (configured in env and enabled in settings). */
+  providers: z
+    .object({
+      microsoft: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      github: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      apple: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+    })
+    .optional(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 

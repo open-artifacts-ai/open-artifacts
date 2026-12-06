@@ -269,7 +269,7 @@ async function toMe(
         : plan.tier
       : provisioned;
   // Owners also see why configured sign-in is off (AuthConfig.problems).
-  me.instance.signIn = instanceSignIn(
+  me.instance.signIn = await instanceSignIn(
     c.env,
     orgCan(user, "signin.problems", { cap }),
   );

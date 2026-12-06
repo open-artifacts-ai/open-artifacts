@@ -94,6 +94,12 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
   SIGN_IN_PAGE,
   AUTH.loginGoogle,
   AUTH.callbackGoogle,
+  AUTH.loginMicrosoft,
+  AUTH.callbackMicrosoft,
+  AUTH.loginGithub,
+  AUTH.callbackGithub,
+  AUTH.loginApple,
+  AUTH.callbackApple,
 ]);
 
 /**
@@ -104,6 +110,9 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
 export const NO_REFERRER: ReadonlySet<string> = new Set([
   AUTH.callback,
   AUTH.callbackGoogle,
+  AUTH.callbackMicrosoft,
+  AUTH.callbackGithub,
+  AUTH.callbackApple,
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
   R.directoryCallback,
