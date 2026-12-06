@@ -196,7 +196,8 @@ export async function settlePostCutoffDemand(
     | "erase"
     | "guest-lapse"
     | "directory"
-    | "outbox",
+    | "outbox"
+    | "identity-reset",
 ) {
   const api = await import("../src/mcp/oauth-receipts.js");
   const { maintenanceBudget, withMaintenanceBudget } = await import(
@@ -296,5 +297,47 @@ export async function completeStatusCutoffFixture(
     await committedCutoffFixture(error, args[0], args[1], "status");
     await settlePostCutoffDemand(args[0], args[1], "status");
     await setUserStatus(...args);
+  }
+}
+
+/** Completed reset fixture; preserves failures and the real identity-owner batch. */
+export async function completeIdentityResetFixture(
+  ...args: Parameters<
+    typeof import("../src/services/identity.js").resetIdentity
+  >
+) {
+  const { resetIdentity } = await import("../src/services/identity.js");
+  try {
+    await resetIdentity(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[2], "identity-reset");
+    await settlePostCutoffDemand(args[0], args[2], "identity-reset");
+    await resetIdentity(...args);
+  }
+}
+
+export async function completeErasedCutoffFixture(
+  ...args: Parameters<typeof import("../src/services/members.js").eraseMember>
+) {
+  const { eraseMember } = await import("../src/services/members.js");
+  try {
+    await eraseMember(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "erase");
+    await settlePostCutoffDemand(args[0], args[1], "erase");
+    await eraseMember(...args);
+  }
+}
+
+export async function completeDirectoryDeletionFixture(
+  ...args: Parameters<typeof import("../src/directory/apply.js").deleteUser>
+) {
+  const { deleteUser } = await import("../src/directory/apply.js");
+  try {
+    await deleteUser(...args);
+  } catch (error) {
+    await committedCutoffFixture(error, args[0], args[1], "status");
+    await settlePostCutoffDemand(args[0], args[1], "status");
+    await deleteUser(...args);
   }
 }

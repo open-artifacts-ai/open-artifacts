@@ -31,6 +31,7 @@ import {
 import { getUser } from "../src/services/users.js";
 import {
   completeCutoffRequestFixture,
+  completeErasedCutoffFixture,
   direct,
   completeStatusCutoffFixture as setUserStatus,
   uniq,
@@ -733,7 +734,7 @@ describe("races: each rule is re-checked inside the batch", () => {
     const u = await removed();
     const me = await adminMember();
     const E = racing(() => eraseMember(env, u.userId, me));
-    await eraseMember(E, u.userId, me);
+    await completeErasedCutoffFixture(E, u.userId, me);
     expect(await erasedAudits(u.userId)).toHaveLength(1);
   });
 
@@ -898,7 +899,9 @@ describe("Google login after erase, and the way back (reset the Google link)", (
       .all<{ id: string }>()
       .then((r) => r.results.map((x) => x.id));
   const resetLink = (id: string, who: U) =>
-    call(D, R.memberIdentity(id, "google"), who.cookie, { method: "DELETE" });
+    completeCutoffRequestFixture(D, id, "identity-reset", () =>
+      call(D, R.memberIdentity(id, "google"), who.cookie, { method: "DELETE" }),
+    );
 
   it("a newly signed-in Google member gets one Welcome, at that first sign-in only (#2632)", async () => {
     const g = await fakeGoogle();

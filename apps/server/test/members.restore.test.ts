@@ -15,7 +15,6 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
-import { deleteUser } from "../src/directory/apply.js";
 import type { Env } from "../src/env.js";
 import {
   placeholder,
@@ -27,6 +26,7 @@ import { directoryMode, mySharedSpaces } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import {
   completeCutoffRequestFixture,
+  completeDirectoryDeletionFixture as deleteUser,
   direct,
   completeStatusCutoffFixture as setUserStatus,
   uniq,
