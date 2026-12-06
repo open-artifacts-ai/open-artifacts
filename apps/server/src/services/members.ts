@@ -774,7 +774,7 @@ const ROLE_TARGET = `(role <> 'owner' or ((?5 = 0 or id <> ${contactIdSql("?6")}
   and (?2 <> 'owner' or (role <> 'guest' and status = 'active' and ${OWNER_ACTOR}))`;
 
 // A role change ends the member's sessions (they re-sign-in with the new role).
-const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + 1
+const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + case when role <> ?2 then 1 else 0 end
   where id = ?1 and ${ROLE_TARGET}
   returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`;
 

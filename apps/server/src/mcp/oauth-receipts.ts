@@ -7,6 +7,7 @@ import { type Member, newId, RoleSchema } from "@oa/shared";
 import {
   canConnect,
   grantCleanupCutoffAllowed,
+  grantCleanupCutoffCaptureSQL,
   type PostCutoffGrantCleanupPurpose,
 } from "../auth/agents.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
@@ -187,6 +188,8 @@ const proofReferences = (
 ];
 const INIT_CONTROL =
   "insert into settings(key,value) values (?,?) on conflict(key) do nothing";
+const NO_CUTOFF_DEMAND = (user: string) =>
+  `not exists(select 1 from settings where key>='oauth:cutoff-demand:'||hex(cast(${user} as blob))||':' and key<'oauth:cutoff-demand:'||hex(cast(${user} as blob))||';')`;
 const ADMIT = `insert into settings(key,value)
  select ?1,json_object('v',1,'owner',?2,'phase','admitted',
    'userId',?3,'clientId',?4,'userGeneration',json_extract(u.value,'$.generation'),
@@ -199,6 +202,7 @@ const ADMIT = `insert into settings(key,value)
    and json_type(c.value,'$.generation')='text'
    and json_extract(u.value,'$.phase')='open'
    and json_extract(c.value,'$.phase')='open'
+   and ${NO_CUTOFF_DEMAND("?3")}
  returning value`;
 const OWNED = `exists (select 1 from settings where key=? and value=?)
   and exists (select 1 from settings where key=?
@@ -280,7 +284,7 @@ export async function claimAuthorizationProducer(
     try {
       result = await r.env.DB.batch([
         r.env.DB.prepare(`update settings set value=?3 where key=?4 and value=?5
-        and (${PRODUCER_POLICY})=?6
+        and (${PRODUCER_POLICY})=?6 and ${NO_CUTOFF_DEMAND("?1")}
         and exists(select 1 from settings where key=?7 and json_extract(value,'$.generation')=?8
           and json_extract(value,'$.phase')='open' and (json_extract(value,'$.producer') is null or json_extract(value,'$.producer')=?9))
         and exists(select 1 from settings where key=?10 and json_extract(value,'$.generation')=?11
@@ -4716,7 +4720,7 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
             and json_extract(c.value,'$.phase')='open' and json_type(c.value,'$.producer') is null)
           ${
             userKey
-              ? `and (${PRODUCER_POLICY.replaceAll("?1", "?6").replaceAll("?2", "?7")})=? and exists(select 1 from settings u where u.key=? and json_valid(u.value) and json_extract(u.value,'$.v')=1
+              ? `and ${NO_CUTOFF_DEMAND("?6")} and (${PRODUCER_POLICY.replaceAll("?1", "?6").replaceAll("?2", "?7")})=? and exists(select 1 from settings u where u.key=? and json_valid(u.value) and json_extract(u.value,'$.v')=1
             and json_extract(u.value,'$.generation')=json_extract(settings.value,'$.userGeneration')
             and json_extract(u.value,'$.phase')='open' and json_type(u.value,'$.producer') is null)`
               : ""
@@ -7545,6 +7549,7 @@ type UserGrantRetirementRoot = {
         phase: "committed" | "aborted" | "interrupted";
         proof: string;
       };
+  demand?: { key: string; value: string };
   incomingProducer: null | { family: "writer" | "receipt"; owner: string };
   parentHandoff: { state: "pending" } | { state: "released"; proof: string };
 };
@@ -7603,19 +7608,33 @@ export async function beginCutoffUserGrantRetirement(
   env: Env,
   input: { userId: string; purpose: UserGrantRetirementPurpose },
 ) {
+  return admitUserGrantRetirement(env, input);
+}
+
+async function admitUserGrantRetirement(
+  env: Env,
+  input:
+    | { userId: string; purpose: UserGrantRetirementPurpose }
+    | { demandKey: string },
+) {
+  if (!input || typeof input !== "object") throw unavailable();
+  const fromDemand = "demandKey" in input;
   assertRawAuthorizationBindings(env);
   if (
-    !input ||
-    Object.keys(input).sort().join(",") !== "purpose,userId" ||
-    !canonicalId(input.userId) ||
-    ![
-      "status",
-      "role-guest",
-      "erase",
-      "guest-lapse",
-      "directory",
-      "outbox",
-    ].includes(input.purpose)
+    fromDemand
+      ? Object.keys(input).join(",") !== "demandKey" ||
+        !validDemandKey(input.demandKey)
+      : !input ||
+        Object.keys(input).sort().join(",") !== "purpose,userId" ||
+        !canonicalId(input.userId) ||
+        ![
+          "status",
+          "role-guest",
+          "erase",
+          "guest-lapse",
+          "directory",
+          "outbox",
+        ].includes(input.purpose)
   )
     throw unavailable();
   const fixed = Object.freeze({ ...input });
@@ -7623,7 +7642,7 @@ export async function beginCutoffUserGrantRetirement(
   // Cold authority9 + canonical cutoff3 + control init1/read3 + root3 +
   // fresh authority3 + three atomic members3 + positive readback3 =28.
   // Reserve the readback/error suffix before closing admission or writing refs.
-  return maintenanceUnit(env, 29, async (reserved) => {
+  return maintenanceUnit(env, fromDemand ? 35 : 29, async (reserved) => {
     const before = maintenanceCensus(),
       e = oauthEnv(reserved),
       authority = (await oauthStoreAuthority(e)).authority;
@@ -7650,10 +7669,26 @@ export async function beginCutoffUserGrantRetirement(
       }
       return report;
     };
-    const cutoff = await e.DB.prepare(USER_GRANT_CUTOFF)
-      .bind(fixed.userId)
-      .first<UserGrantCutoff>();
-    if (!cutoff || !validUserGrantCutoff(cutoff, fixed.purpose))
+    const demand =
+      "demandKey" in fixed
+        ? await readCommittedUserDemand(e, fixed.demandKey, authority)
+        : undefined;
+    if (demand?.complete)
+      return {
+        ...finish(),
+        outcome: "cleanup-complete" as const,
+        demandComplete: true,
+      };
+    const cutoff =
+      demand?.cutoff ??
+      ("userId" in fixed
+        ? await e.DB.prepare(USER_GRANT_CUTOFF)
+            .bind(fixed.userId)
+            .first<UserGrantCutoff>()
+        : null);
+    const purpose =
+      demand?.purpose ?? ("purpose" in fixed ? fixed.purpose : undefined);
+    if (!cutoff || !purpose || !validUserGrantCutoff(cutoff, purpose))
       return finish();
     const ckey = controlKey("user", cutoff.id);
     await e.DB.prepare(INIT_CONTROL)
@@ -7695,7 +7730,7 @@ export async function beginCutoffUserGrantRetirement(
         "oa.user-grants.cutoff.v1",
         authority,
         c.generation,
-        fixed.purpose,
+        purpose,
         cutoffDigest,
       ]),
     );
@@ -7710,12 +7745,14 @@ export async function beginCutoffUserGrantRetirement(
       if (
         checkpoint.owner === owner &&
         checkpoint.generation === c.generation &&
-        checkpoint.purpose === fixed.purpose &&
+        checkpoint.purpose === purpose &&
         checkpoint.cutoffDigest === cutoffDigest &&
         checkpoint.epoch === cutoff.epoch
       ) {
-        report.outcome = "cleanup-complete";
-        return finish();
+        if (!demand) {
+          report.outcome = "cleanup-complete";
+          return finish();
+        }
       }
     }
     report.outcome = "pending";
@@ -7736,13 +7773,28 @@ export async function beginCutoffUserGrantRetirement(
         prior.owner !== owner ||
         prior.userId !== cutoff.id ||
         prior.generation !== c.generation ||
-        prior.purpose !== fixed.purpose ||
+        prior.purpose !== purpose ||
         prior.cutoffDigest !== cutoffDigest ||
         JSON.stringify(prior.cutoff) !== JSON.stringify(cutoff)
       )
         throw unavailable();
-      // Pending always, including an earlier positive close. Subsequent fixed
-      // steps must prove writer/branch drainage; this read is never an ACK.
+      if (
+        demand &&
+        prior.demand?.key === demand.key &&
+        prior.demand.value === demand.value &&
+        (await finishOwnedUserDemand(
+          e,
+          prior,
+          { key, value: existing },
+          controlValue,
+        ))
+      )
+        return {
+          ...finish(),
+          outcome: "cleanup-complete" as const,
+          demandComplete: true,
+        };
+      // Pending includes another same-generation root. Never steal its closer.
       return finish();
     }
     if (c.phase !== "open") {
@@ -7763,7 +7815,7 @@ export async function beginCutoffUserGrantRetirement(
     const root: UserGrantRetirementRoot = {
       v: 1,
       kind: "user-grants",
-      purpose: fixed.purpose,
+      purpose: purpose,
       owner,
       userId: cutoff.id,
       generation: c.generation,
@@ -7778,10 +7830,12 @@ export async function beginCutoffUserGrantRetirement(
               family: c.producerKind === "writer" ? "writer" : "receipt",
               owner: c.producer,
             },
+      ...(demand ? { demand: { key: demand.key, value: demand.value } } : {}),
       parentHandoff: { state: "pending" },
     };
     const value = JSON.stringify(root),
       ref = userRetirementReference(root),
+      demandRef = userDemandReference(root),
       closed = JSON.stringify({
         ...c,
         phase: "closing",
@@ -7792,7 +7846,9 @@ export async function beginCutoffUserGrantRetirement(
       throw unavailable();
     // The current canonical cutoff is compared again inside the closing
     // transaction. A restored user/changed epoch cannot lend stale authority.
-    const unchanged = `exists(select 1 from users where id=? and session_epoch=? and status=?
+    const unchanged = demand
+      ? "exists(select 1 from settings where key=? and value=?)"
+      : `exists(select 1 from users where id=? and session_epoch=? and status=?
       and status_changed_at is ? and role=? and erased_at is ? and guest_lapsed=?)`;
     let batchFailed = false;
     try {
@@ -7802,13 +7858,17 @@ export async function beginCutoffUserGrantRetirement(
         ).bind(
           key,
           value,
-          cutoff.id,
-          cutoff.epoch,
-          cutoff.status,
-          cutoff.changed,
-          cutoff.role,
-          cutoff.erased,
-          cutoff.guestLapsed,
+          ...(demand
+            ? [demand.key, demand.value]
+            : [
+                cutoff.id,
+                cutoff.epoch,
+                cutoff.status,
+                cutoff.changed,
+                cutoff.role,
+                cutoff.erased,
+                cutoff.guestLapsed,
+              ]),
           ckey,
           controlValue,
         ),
@@ -7826,8 +7886,15 @@ export async function beginCutoffUserGrantRetirement(
           ckey,
           closed,
         ),
+        ...(demandRef
+          ? [
+              e.DB.prepare(
+                "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+              ).bind(demandRef.key, demandRef.value, key, value, ckey, closed),
+            ]
+          : []),
       ]);
-      const expected = [1, 1, ref === null ? 0 : 1];
+      const expected = [1, 1, ref === null ? 0 : 1, ...(demand ? [1] : [])];
       if (
         !result.every((row, index) => row.meta.changes === expected[index]) &&
         !result.every((row) => row.meta.changes === 0)
@@ -7884,7 +7951,13 @@ async function parseUserGrantRetirement(
   const keys = Object.keys(r)
     .filter(
       (k) =>
-        !["terminal", "verification", "collection", "reopened"].includes(k),
+        ![
+          "terminal",
+          "verification",
+          "collection",
+          "reopened",
+          "demand",
+        ].includes(k),
     )
     .sort()
     .join(",");
@@ -7933,6 +8006,16 @@ async function parseUserGrantRetirement(
         r.parentHandoff.proof !== r.terminal?.proof)
   )
     throw unavailable();
+  if (Object.hasOwn(r, "demand")) {
+    const d = r.demand;
+    if (
+      !d ||
+      Object.keys(d).sort().join(",") !== "key,value" ||
+      d.value !== userDemandValue(r.cutoff, r.purpose) ||
+      d.key !== userDemandKey(r.cutoff, r.purpose)
+    )
+      throw unavailable();
+  }
   const p = r.incomingProducer;
   if (
     p !== null &&
@@ -9560,6 +9643,7 @@ function parseUserCleanupCheckpoint(
   return c;
 }
 type UserTerminalMetadata = {
+  demandRef: string | null;
   control: string | null;
   header: string | null;
   seal: string | null;
@@ -9615,6 +9699,8 @@ function userTerminalKeys(r: UserGrantRetirementRoot) {
     membersEnd: `oauth:user-retire-manifest:${r.owner}:member;`,
     effects,
     effectsEnd: `oauth:effect:${r.owner};`,
+    demandRef: userDemandReference(r)?.key ?? null,
+    demandRefValue: userDemandReference(r)?.value ?? null,
     refs,
     refsEnd: `oauth:user-retire-ref:${r.owner};`,
     proofs,
@@ -9638,13 +9724,14 @@ async function readUserTerminalMetadata(
     (select value from settings where key=json_extract(f,'$.reference')) reference,
     (select value from settings where key=json_extract(f,'$.producer')) producer,
     (select value from settings where key=json_extract(f,'$.producerRef')) producerRef,
+    (select value from settings where key=json_extract(f,'$.demandRef')) demandRef,
     (select json_object('key',key,'value',value) from nextEffect) effect,
     (select s.value from settings s,nextEffect t where s.key=json_extract(f,'$.members')||case when json_valid(t.value) then json_extract(t.value,'$.grantId') end) effectMember,
     (select json_object('key',key,'value',value) from nextMember) member,
     (select json_object('key',key,'value',value) from grantProof order by key limit 1) memberGrant,
     (select json_object('key',s.key,'value',s.value) from settings s,nextMember m where s.key=json_extract(f,'$.effects')||'replacement-token-page:'||case when json_valid(m.value) then json_extract(m.value,'$.grantId') end||':0000000000000000') memberToken,
     exists(select 1 from grantProof limit 1 offset 1) extraGrant,
-    exists(select 1 from settings where key>=json_extract(f,'$.refs') and key<json_extract(f,'$.refsEnd') and not(key=json_extract(f,'$.reference') and value=json_extract(f,'$.referenceValue'))) foreignRefs,
+    exists(select 1 from settings where key>=json_extract(f,'$.refs') and key<json_extract(f,'$.refsEnd') and not((key=json_extract(f,'$.reference') and value=json_extract(f,'$.referenceValue')) or (key is json_extract(f,'$.demandRef') and value is json_extract(f,'$.demandRefValue')))) foreignRefs,
     exists(select 1 from settings where key>=json_extract(f,'$.proofs') and key<json_extract(f,'$.proofsEnd') and key<>json_extract(f,'$.seal')) foreignProofs,
     (exists(select 1 from settings where key>=json_extract(f,'$.mp') and key<json_extract(f,'$.header')) or exists(select 1 from settings where key>json_extract(f,'$.header') and key<json_extract(f,'$.members')) or exists(select 1 from settings where key>=json_extract(f,'$.membersEnd') and key<json_extract(f,'$.mpEnd'))) unknownManifest
     from input`)
@@ -9665,10 +9752,11 @@ function userTerminalGuard(
     { key: k.header, value: m.header },
     { key: k.seal, value: m.seal },
     { key: k.reference, value: m.reference },
+    { key: k.demandRef, value: m.demandRef },
   ];
   return {
     sql: `exists(select 1 from settings where key=? and value=?) and ${snapshots.map(() => "((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))").join(" and ")}
-    and not exists(select 1 from settings where key>=? and key<? and not(key=? and value is ?))
+    and not exists(select 1 from settings where key>=? and key<? and not((key=? and value is ?) or (key is ? and value is ?)))
     and not exists(select 1 from settings where key>=? and key<? and key<>?)
     and not exists(select 1 from settings where key>=? and key<?)
     and not exists(select 1 from settings where key>? and key<?)
@@ -9684,6 +9772,8 @@ function userTerminalGuard(
       k.refsEnd,
       k.reference,
       m.reference,
+      k.demandRef,
+      k.demandRefValue,
       k.proofs,
       k.proofsEnd,
       k.seal,
@@ -10289,6 +10379,7 @@ async function userTerminalCollection(
     r.parentHandoff.state !== "released" ||
     r.parentHandoff.proof !== r.terminal.proof ||
     m.control === null ||
+    m.demandRef !== null ||
     m.foreignRefs ||
     m.foreignProofs ||
     m.unknownManifest ||
@@ -10681,4 +10772,206 @@ export async function reopenCompletedUserGrantRetirement(
     }
     return report;
   });
+}
+
+/**
+ * Closed atomic companion to the canonical owner's existing batch.
+ * Fully bound write only: no supplied SQL/guards/callback/DB allocator/actor flag.
+ * This snapshot authorizes later cleanup, NEVER the actor's status/role write.
+ * The original owner retains actor authorization and write-result validation.
+ */
+export function postCutoffGrantDemandStatement(
+  env: Env,
+  input: { userId: string; purpose: PostCutoffGrantCleanupPurpose },
+): D1PreparedStatement {
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !== "purpose,userId" ||
+    !canonicalId(input.userId)
+  )
+    throw unavailable();
+  const policy = grantCleanupCutoffCaptureSQL(input.purpose);
+  return env.DB.prepare(`with captured as (
+    select json_object('v',1,'purpose',?2,'cutoff',json_object('id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed)) payload
+    from users u where u.id=?1 and ${policy}
+  ) insert into settings(key,value)
+    select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured where not exists(select 1 from settings where key='oauth:cutoff-complete:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)) and json_valid(value) and json_extract(value,'$.demand')=payload and json_extract(value,'$.v')=1 and json_extract(value,'$.kind')='user-cutoff-complete')
+    on conflict(key) do nothing`).bind(input.userId, input.purpose);
+}
+
+const demandPrefix = (userId: string) =>
+  `oauth:cutoff-demand:${hexUTF8(userId)}:`;
+function hexUTF8(value: string) {
+  return [...new TextEncoder().encode(value)]
+    .map((n) => n.toString(16).padStart(2, "0"))
+    .join("")
+    .toUpperCase();
+}
+function userDemandValue(
+  cutoff: UserGrantCutoff,
+  purpose: UserGrantRetirementPurpose,
+) {
+  return JSON.stringify({ v: 1, purpose, cutoff });
+}
+function userDemandKey(
+  cutoff: UserGrantCutoff,
+  purpose: UserGrantRetirementPurpose,
+) {
+  return demandPrefix(cutoff.id) + hexUTF8(userDemandValue(cutoff, purpose));
+}
+function validDemandKey(key: unknown): key is string {
+  // Exact canonical payload is checked after the PK read, not trusted from input.
+  return (
+    typeof key === "string" &&
+    key.length <= 8192 &&
+    /^oauth:cutoff-demand:[A-F0-9]+:[A-F0-9]+$/.test(key)
+  );
+}
+const demandCompletionKey = (key: string) =>
+  key.replace("oauth:cutoff-demand:", "oauth:cutoff-complete:");
+function userDemandReference(r: UserGrantRetirementRoot) {
+  return r.demand
+    ? {
+        key: `oauth:user-retire-ref:${r.owner}:demand`,
+        value: JSON.stringify({
+          v: 1,
+          kind: "cutoff-demand",
+          owner: r.owner,
+          demand: r.demand.key,
+          value: r.demand.value,
+          generation: r.generation,
+          authority: r.authority,
+        }),
+      }
+    : null;
+}
+async function readCommittedUserDemand(
+  e: OAuthEnv,
+  key: string,
+  authority: string,
+) {
+  const row =
+    await e.DB.prepare(`select (select value from settings where key=?) demand,
+    (select value from settings where key=?) receipt`)
+      .bind(key, demandCompletionKey(key))
+      .first<{ demand: string | null; receipt: string | null }>();
+  if (!row) throw unavailable();
+  if (row.receipt !== null) {
+    const receipt = JSON.parse(row.receipt);
+    if (
+      Object.keys(receipt).sort().join(",") !== "checkpoint,demand,kind,v" ||
+      receipt.v !== 1 ||
+      receipt.kind !== "user-cutoff-complete" ||
+      typeof receipt.demand !== "string"
+    )
+      throw unavailable();
+    const d = parseUserDemand(key, receipt.demand);
+    const cp = parseUserCleanupCheckpoint(
+      receipt.checkpoint,
+      d.cutoff.id,
+      authority,
+    );
+    if (
+      cp.purpose !== d.purpose ||
+      cp.cutoffDigest !== (await digestText(JSON.stringify(d.cutoff))) ||
+      cp.epoch !== d.cutoff.epoch ||
+      row.demand !== null
+    )
+      throw unavailable();
+    return { ...d, complete: true };
+  }
+  if (row.demand === null) throw unavailable(); // absence is never completion
+  return { ...parseUserDemand(key, row.demand), complete: false };
+}
+function parseUserDemand(key: string, value: string) {
+  const d = JSON.parse(value) as {
+    v: number;
+    purpose: UserGrantRetirementPurpose;
+    cutoff: UserGrantCutoff;
+  };
+  if (
+    !d ||
+    Object.keys(d).sort().join(",") !== "cutoff,purpose,v" ||
+    d.v !== 1 ||
+    !validUserGrantCutoff(d.cutoff, d.purpose) ||
+    value !== userDemandValue(d.cutoff, d.purpose) ||
+    key !== userDemandKey(d.cutoff, d.purpose)
+  )
+    throw unavailable();
+  return { key, value, cutoff: d.cutoff, purpose: d.purpose };
+}
+
+/** One fixed adoption/completion step. It never runs the global effect loop. */
+export async function advanceOwnedUserGrantDemand(
+  env: Env,
+  input: { demandKey: string },
+) {
+  return admitUserGrantRetirement(env, input);
+}
+async function finishOwnedUserDemand(
+  e: OAuthEnv,
+  r: UserGrantRetirementRoot,
+  row: ReceiptRow,
+  controlValue: string,
+) {
+  const d = r.demand,
+    ref = userDemandReference(r);
+  if (
+    !d ||
+    !ref ||
+    r.phase !== "terminal" ||
+    r.parentHandoff.state !== "released" ||
+    r.parentHandoff.proof !== r.terminal?.proof
+  )
+    return false;
+  const c = JSON.parse(controlValue);
+  assertKnownUserControl(c, r.userId);
+  const cp = userCleanupCheckpoint(r);
+  if (
+    c.generation !== r.generation ||
+    c.phase !== "retired" ||
+    c.legacyAllowed !== false ||
+    c.producer !== undefined ||
+    JSON.stringify(c.userCleanup) !== JSON.stringify(cp)
+  )
+    return false;
+  const receipt = JSON.stringify({
+    v: 1,
+    kind: "user-cutoff-complete",
+    demand: d.value,
+    checkpoint: cp,
+  });
+  const receiptKey = demandCompletionKey(d.key);
+  // The positive checkpoint was established with both producer families' exact
+  // terminal handoff. This transaction keeps that proof after producer/root GC.
+  const out = await e.DB.batch([
+    e.DB.prepare(`insert into settings(key,value) select ?,? where
+      exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)
+      and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)
+      on conflict(key) do nothing`).bind(
+      receiptKey,
+      receipt,
+      row.key,
+      row.value,
+      controlKey("user", r.userId),
+      controlValue,
+      d.key,
+      d.value,
+      ref.key,
+      ref.value,
+    ),
+    e.DB.prepare(
+      "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+    ).bind(d.key, d.value, receiptKey, receipt),
+    e.DB.prepare(
+      "delete from settings where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
+    ).bind(ref.key, ref.value, receiptKey, receipt),
+  ]);
+  if (
+    !out.every((x) => x.meta.changes === 1) &&
+    !out.every((x) => x.meta.changes === 0)
+  )
+    throw unavailable();
+  const proof = await readCommittedUserDemand(e, d.key, r.authority);
+  return proof.complete;
 }

@@ -439,6 +439,27 @@ describe("patchMember", () => {
     });
   });
 
+  it("keeps repeated guest role cutoffs at one epoch while real changes still end sessions", async () => {
+    const u = await mk("st-guest-epoch");
+    const epoch = async () =>
+      (
+        await one<{ epoch: number }>(
+          "select session_epoch epoch from users where id=?",
+          u.userId,
+        )
+      )?.epoch;
+    const initial = await epoch();
+    if (initial === undefined) throw new Error("missing epoch");
+    await patchMember(env, u.userId, { role: "guest" }, SYSTEM_ACTOR);
+    expect(await epoch()).toBe(initial + 1);
+    await patchMember(env, u.userId, { role: "guest" }, SYSTEM_ACTOR);
+    expect(await epoch()).toBe(initial + 1);
+    expect(await auditsFor(u.userId, "user.role")).toHaveLength(1);
+    await patchMember(env, u.userId, { role: "member" }, SYSTEM_ACTOR);
+    expect(await epoch()).toBe(initial + 2);
+    expect(await auditsFor(u.userId, "user.role")).toHaveLength(2);
+  });
+
   it("the members route audits with the calling admin as actor", async () => {
     const u = await mk("st-role-route");
     const r = await api(app, R.member(u.userId), admin.cookie, {

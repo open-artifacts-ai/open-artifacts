@@ -17,6 +17,7 @@ import {
   advanceClientRetirementEffects,
   advanceCutoffUserGrantEffects,
   advanceCutoffUserGrantRetirement,
+  advanceOwnedUserGrantDemand,
   advanceTerminalRetirementHandoff,
   advanceUngrantedClientRetirement,
   advanceUserGrantTerminal,
@@ -38,6 +39,7 @@ import {
   finishOAuthWriterRequest,
   maintainAuthorizationReceipts,
   oauthWriterExecutionContext,
+  postCutoffGrantDemandStatement,
   prepareAuthorizationManifest,
   prepareOAuthWriterEnv,
   producePreparedAuthorization,
@@ -4735,4 +4737,132 @@ it("collects an older terminal root without dropping a later same-generation use
     userCleanup: { owner: second.owner },
   });
   Object.assign(context.task.meta, { userTerminalCensus: histogram });
+});
+
+it("captures an immutable post-cutoff demand in the owner batch and keeps restored admission fenced until positive completion", async () => {
+  const f = await consent();
+  const receipt = await beginAuthorizationReceipt(f.e, f.user, f.approved);
+  const write = () =>
+    postCutoffGrantDemandStatement(f.e, {
+      userId: f.user.id,
+      purpose: "status",
+    });
+  await f.e.DB.batch([
+    f.e.DB.prepare(
+      "update users set status='suspended',status_changed_at=12345,session_epoch=session_epoch+1 where id=?",
+    ).bind(f.user.id),
+    write(),
+  ]);
+  const demand = await f.e.DB.prepare(
+    "select key,value from settings where key like 'oauth:cutoff-demand:%'",
+  ).first<{ key: string; value: string }>();
+  if (!demand) throw new Error("missing demand");
+  const payload = JSON.parse(demand.value);
+  expect(payload).toMatchObject({
+    v: 1,
+    purpose: "status",
+    cutoff: { id: f.user.id, status: "suspended", changed: 12345 },
+  });
+  await write().run();
+  expect(
+    await f.e.DB.prepare(
+      "select count(*) n from settings where key like 'oauth:cutoff-demand:%'",
+    ).first<number>("n"),
+  ).toBe(1);
+  // Ordinary restore is not permission to ignore the already committed cutoff.
+  await f.e.DB.prepare(
+    "update users set status='active',status_changed_at=12346,session_epoch=session_epoch+1 where id=?",
+  )
+    .bind(f.user.id)
+    .run();
+  const restored = await getUser(f.e, f.user.id);
+  if (!restored) throw new Error("missing restored user");
+  await expect(
+    beginAuthorizationReceipt(f.e, restored, f.approved),
+  ).rejects.toThrow();
+  expect(await claimAuthorizationProducer(receipt)).toMatchObject({
+    claimed: false,
+  });
+  const advance = async () => {
+    const budget = maintenanceBudget(f.e.DB, 35);
+    const step = await withMaintenanceBudget(budget, () =>
+      advanceOwnedUserGrantDemand(f.e, { demandKey: demand.key }),
+    );
+    expect(step.admitted).toBe(true);
+    if (!step.admitted) throw new Error("demand deferred");
+    expect(step.value.operationFailed).toBe(false);
+    expect(budget.census.statements).toBeLessThanOrEqual(35);
+    expect(budget.census.rejected).toBe(0);
+    return step.value;
+  };
+  const admitted = await advance();
+  expect(admitted.outcome).toBe("closed");
+  const rootKey = `oauth:user-retirement:${admitted.owner}`;
+  expect(
+    JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    ),
+  ).toMatchObject({ cutoff: payload.cutoff, demand });
+  // Claim refusal leaves an admitted ticket, which the fixed drain cancels
+  // without provider entry. Each call is one durable normal stage.
+  for (let n = 0; n < 8; n++) {
+    const budget = maintenanceBudget(f.e.DB, 40);
+    const step = await withMaintenanceBudget(budget, () =>
+      advanceCutoffUserGrantRetirement(f.e),
+    );
+    expect(step.admitted).toBe(true);
+    if (step.admitted) expect(step.value.error).toBeUndefined();
+    const r = JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    );
+    if (r.phase === "drained") break;
+  }
+  for (let n = 0; n < 8; n++) {
+    await userEffects(f.e);
+    const r = JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    );
+    if (r.phase === "cleanup-complete") break;
+  }
+  for (let n = 0; n < 10; n++) {
+    await userTerminal(f.e);
+    const r = JSON.parse(
+      (await f.e.DB.prepare("select value from settings where key=?")
+        .bind(rootKey)
+        .first<string>("value")) as string,
+    );
+    if (r.parentHandoff.state === "released") break;
+  }
+  // The demand ref protects this terminal root until receipt+deletion+release.
+  expect((await userTerminal(f.e, true)).outcome).toBe("retained");
+  expect(await advance()).toMatchObject({
+    outcome: "cleanup-complete",
+    demandComplete: true,
+  });
+  expect(await advance()).toMatchObject({
+    outcome: "cleanup-complete",
+    demandComplete: true,
+  });
+  expect(
+    await f.e.DB.prepare("select value from settings where key=?")
+      .bind(demand.key)
+      .first(),
+  ).toBeNull();
+  for (let n = 0; n < 8; n++)
+    if ((await userTerminal(f.e, true)).outcome === "root-collected") break;
+  expect(
+    await f.e.DB.prepare("select value from settings where key=?")
+      .bind(rootKey)
+      .first(),
+  ).toBeNull();
+  expect(await advance()).toMatchObject({
+    outcome: "cleanup-complete",
+    demandComplete: true,
+  });
 });

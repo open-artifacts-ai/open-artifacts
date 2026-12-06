@@ -57,3 +57,34 @@ export function grantCleanupCutoffAllowed(
       );
   }
 }
+
+/** Fixed internal alias u; canonical post-cutoff policy, never caller SQL. */
+export function grantCleanupCutoffCaptureSQL(
+  purpose: PostCutoffGrantCleanupPurpose,
+): string {
+  const valid = `u.role in ('owner','admin','member','guest') and u.status in ('active','suspended','removed')
+    and typeof(u.session_epoch)='integer' and u.session_epoch between 0 and 9007199254740991
+    and (u.status_changed_at is null or (typeof(u.status_changed_at)='integer' and u.status_changed_at between 0 and 9007199254740991))
+    and (u.erased_at is null or (typeof(u.erased_at)='integer' and u.erased_at between 0 and 9007199254740991)) and u.guest_lapsed in (0,1)`;
+  let policy: string;
+  switch (purpose) {
+    case "status":
+    case "directory":
+      policy = "u.status<>'active' and u.status_changed_at is not null";
+      break;
+    case "role-guest":
+      policy = "u.role='guest'";
+      break;
+    case "erase":
+      policy = "u.erased_at is not null";
+      break;
+    case "guest-lapse":
+    case "outbox":
+      policy =
+        "u.role='guest' and u.status='removed' and u.guest_lapsed=1 and u.status_changed_at is not null";
+      break;
+    default:
+      throw new Error("invalid_user_cutoff_purpose");
+  }
+  return `(${valid}) and (${policy})`;
+}
