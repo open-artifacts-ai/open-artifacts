@@ -625,15 +625,17 @@ describe("instance routes", () => {
                         }
                       : undefined
                 : undefined;
+            const fetchCell = io.fetch;
+            if (!fetchCell) throw new Error("missing_matrix_fetch");
             const completedIO = cleanup
               ? {
                   ...io,
-                  fetch: (req: Request) =>
+                  fetch: (req: Parameters<NonNullable<ProbeIO["fetch"]>>[0]) =>
                     completeCutoffRequestFixture(
                       E,
                       cleanup.id,
                       cleanup.purpose,
-                      () => io.fetch(req.clone()),
+                      () => fetchCell(req.clone() as typeof req),
                     ),
                 }
               : io;

@@ -62,7 +62,13 @@ export async function sendOwnerOffboardAlert(env: Env, recipient: string) {
         appHost: env.APP_HOST,
         why: "owner_offboarded",
       }),
-    { kind: "directory", instance, refundOnFailure: true, outcome },
+    {
+      kind: "directory",
+      instance,
+      refundOnFailure: true,
+      captureErrors: true,
+      outcome,
+    },
   );
   return {
     accepted,

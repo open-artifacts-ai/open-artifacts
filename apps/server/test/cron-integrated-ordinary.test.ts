@@ -109,6 +109,8 @@ it("keeps a real cutoff pending without day-done while its owned stage is only a
   expect(demandChild?.census.failedCalls).toBe(0);
   expect(demandChild?.census.rejected).toBe(0);
   expect(demandChild?.census.deferred).toBe(0);
+  expect(demandChild?.census.operationFailures).toBe(0);
+  expect(demandChild?.complete).toBe(false);
   expect(demandChild?.census.statements).toBeGreaterThan(1);
   const admitted = await env.DB.prepare(
     "select value from settings where key>='oauth:user-retirement:' and key<'oauth:user-retirement;' and json_extract(value,'$.userId')=?",

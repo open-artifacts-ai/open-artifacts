@@ -287,6 +287,8 @@ export async function sendEmail(
     kind: EmailKind;
     /** Bounded setup delivery: release quotas only after a definitive failure. */
     refundOnFailure?: boolean;
+    /** Closed durable delivery owner only; ordinary outcome objects stay unchanged. */
+    captureErrors?: true;
     artifactId?: string;
     /** The inviter's/sharer's address; dropped unless one plain address. */
     replyTo?: string;
@@ -316,7 +318,7 @@ export async function sendEmail(
 ): Promise<boolean> {
   const now = opts.now ?? Date.now();
   const retainOutcomeError = (error: unknown) => {
-    if (!opts.outcome) return;
+    if (!opts.captureErrors || !opts.outcome) return;
     opts.outcome.error =
       opts.outcome.error === undefined
         ? error
