@@ -3099,7 +3099,7 @@ const AGENT_DTO_COLS = `a.id, a.namespace, a.name, a.last_name as lastName, a.ki
      and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleId,
   (select ro.auto_name from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id
      and ro.namespace = a.namespace order by ro.auto_name asc, ro.set_at desc, ro.rowid desc limit 1) as roleAutoName,
-  (exists (select 1 from role_moves rm where rm.org_id = a.org_id and rm.from_agent_id = a.id)
+  (exists (select 1 from role_moves rm where rm.org_id = a.org_id and rm.from_agent_id = a.id and rm.to_agent_id <> '')
      and not exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id)) as handedOver,
   (select p.name from role_proposals p where p.org_id = a.org_id and p.agent_id = a.id
      and p.status = 'pending' and p.action = 'repoint'

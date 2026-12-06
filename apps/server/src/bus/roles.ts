@@ -881,7 +881,17 @@ export function putRole(
       priorName,
       prior === null ? null : now,
     );
+    let tenureId: string | null = null;
     if (c.existing !== null && prior !== null) {
+      tenureId = recordTenureEnd(
+        sql,
+        orgId,
+        id,
+        prior,
+        c.existing.heldSince ?? now,
+        now,
+        newId,
+      );
       effects.closedProposals.push(
         ...closeStaleProposalsForRole(
           sql,
@@ -913,7 +923,17 @@ export function putRole(
           now,
           opts.mintRoute,
         );
-        if (displaced) effects.renames.push(displaced);
+        if (displaced) {
+          effects.renames.push(displaced);
+          if (tenureId !== null) {
+            sql.exec(
+              "update role_moves set personal_route = ?, route_retired_at = ? where id = ?",
+              displaced.toName,
+              now,
+              tenureId,
+            );
+          }
+        }
       }
     }
     const row = one<StoredRole>(sql, `${ROLE_SELECT} where r.id = ?`, id);
@@ -943,6 +963,15 @@ export function putRole(
         );
       } else {
         hadPersonOther = true;
+        recordTenureEnd(
+          sql,
+          orgId,
+          r.id,
+          agentId,
+          r.heldSince ?? now,
+          now,
+          newId,
+        );
         sql.exec(
           "update roles set agent_id = null, set_at = ?, last_holder_id = ?, last_holder_name = ?, freed_at = ? where org_id = ? and id = ?",
           now,
@@ -1096,6 +1125,15 @@ export function putRole(
       // Separately created role (or role with explicit reach) confirmed with
       // `replace: true`: vacate it, leaving its reach and name intact on the role.
       hadPersonOther = true;
+      recordTenureEnd(
+        sql,
+        orgId,
+        held.id,
+        agentId,
+        held.heldSince ?? now,
+        now,
+        newId,
+      );
       sql.exec(
         "update roles set agent_id = null, set_at = ?, last_holder_id = ?, last_holder_name = ?, freed_at = ? where org_id = ? and id = ?",
         now,
@@ -1401,6 +1439,51 @@ function recordMove(
   };
 }
 
+/**
+ * #3973: records a closing tenure interval `[heldFrom, now)` in `role_moves`
+ * when a role is vacated or deleted without an immediate successor. Uses
+ * `to_agent_id = ''` (schema is NOT NULL) and `audited = 1` so `unauditedMoves`
+ * does not emit a `bus.role.moved` audit row.
+ */
+function recordTenureEnd(
+  sql: SqlStorage,
+  orgId: string,
+  roleId: string,
+  fromId: string,
+  heldFrom: number,
+  now: number,
+  newId: () => string,
+): string | null {
+  const from = one<{
+    namespace: string;
+    name: string;
+    identity: string | null;
+    machine: string | null;
+  }>(
+    sql,
+    "select a.namespace, a.name, a.identity_id as identity, m.label as machine from agents a left join machines m on m.id = a.machine_id where a.org_id = ? and a.id = ?",
+    orgId,
+    fromId,
+  );
+  if (from === null) return null;
+  const id = newId();
+  sql.exec(
+    `insert into role_moves (id, org_id, role_id, from_agent_id, from_ns, from_lname, from_identity, to_agent_id, held_from, at, from_machine_label, audited)
+     values (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 1)`,
+    id,
+    orgId,
+    roleId,
+    fromId,
+    from.namespace,
+    from.name.toLowerCase(),
+    from.identity,
+    heldFrom,
+    now,
+    from.machine,
+  );
+  return id;
+}
+
 /** Holding intervals use the same half-open bounds as roleForward. */
 export type RoleInterval = {
   roleId: string;
@@ -1640,9 +1723,10 @@ export function deleteRole(
         namespace: string;
         lname: string;
         autoName: number;
+        heldSince: number | null;
       }>(
         sql,
-        "select agent_id as agentId, namespace, lname, auto_name as autoName from roles where org_id = ? and id = ?",
+        "select agent_id as agentId, namespace, lname, auto_name as autoName, coalesce(held_since, set_at) as heldSince from roles where org_id = ? and id = ?",
         orgId,
         id,
       )
@@ -1672,6 +1756,15 @@ export function deleteRole(
     );
   }
   if (deleted && target?.agentId && release) {
+    const tenureId = recordTenureEnd(
+      sql,
+      orgId,
+      id,
+      target.agentId,
+      target.heldSince ?? release.now,
+      release.now,
+      () => crypto.randomUUID(),
+    );
     const holder = roleAgentRow(sql, orgId, target.agentId);
     // Deleting an auto name-role keeps the session's own name; deleting a role
     // on an away holder keeps its away mailbox hold unless explicitly freed.
@@ -1688,7 +1781,17 @@ export function deleteRole(
         release.now,
         release.mintRoute,
       );
-      if (movedOff) release.effects.renames.push(movedOff);
+      if (movedOff) {
+        release.effects.renames.push(movedOff);
+        if (tenureId !== null) {
+          sql.exec(
+            "update role_moves set personal_route = ?, route_retired_at = ? where id = ?",
+            movedOff.toName,
+            release.now,
+            tenureId,
+          );
+        }
+      }
     } else if (holder === null && release.forceFree) {
       sql.exec(
         "delete from former_names where org_id = ? and agent_id = ? and lname = ? and (global = 1 or namespace = ?)",

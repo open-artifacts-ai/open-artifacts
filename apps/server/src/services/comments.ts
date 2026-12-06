@@ -4416,7 +4416,7 @@ async function askAskerAuth(
   who: CommentWho,
   /** Whether the person themselves (typed in browser) may act on their own agent's ask. */
   allowPersonForAgent: boolean,
-): Promise<{ ok: true; byRole: boolean } | { ok: false }> {
+): Promise<{ ok: true; byRole: boolean } | { ok: false; unavailable?: true }> {
   if (
     who.kind !== "user" ||
     target.author.kind !== "user" ||
@@ -4443,10 +4443,12 @@ async function askAskerAuth(
   }
 
   const originAt = Date.parse(target.createdAt);
-  const owner = Number.isFinite(originAt)
-    ? await roleAskOwnerFor(env, who.id, origId, originAt)
-    : null;
-  if (owner?.moved) {
+  if (!Number.isFinite(originAt)) return { ok: false };
+  const owner = await roleAskOwnerFor(env, who.id, origId, originAt);
+  // #3973: fail closed when the bus hub cannot verify role ownership so a
+  // transient hub failure never restores a former holder's authority.
+  if (owner === null) return { ok: false, unavailable: true };
+  if (owner.moved) {
     if (owner.holderIdentityId && callerId === owner.holderIdentityId)
       return { ok: true, byRole: true };
     return { ok: false };
@@ -4459,6 +4461,8 @@ async function askAskerAuth(
 
 const WITHDRAW_FORBIDDEN =
   "Only the person who asked, or the agent that asked, can withdraw it";
+const ROLE_OWNER_UNAVAILABLE =
+  "Could not verify ask ownership with the bus hub; try again shortly.";
 
 /** The stored ask comment (or author/createdAt meta when `threadId` is null), 404 when there is none. */
 async function askComment(
@@ -4527,7 +4531,11 @@ async function checkCrossReplace(
   }
   if (!target) return false;
   const auth = await askAskerAuth(env, target, who, cross);
-  if (!auth.ok) throw refuse();
+  if (!auth.ok) {
+    if (auth.unavailable)
+      throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
+    throw refuse();
+  }
   if (!cross || lenient) return auth.byRole;
   const c = target as StoredComment;
   if (c.ask?.answer || c.ask?.history?.some((p) => p.decision))
@@ -4537,6 +4545,8 @@ async function checkCrossReplace(
     );
   if (c.ask?.withdrawn?.replacedBy || c.ask?.replacedBy)
     throw new ApiError("already_replaced", "That ask is already replaced");
+  if (c.ask?.withdrawn)
+    throw new ApiError("withdrawn", "That ask was withdrawn");
   return auth.byRole;
 }
 
@@ -4559,8 +4569,12 @@ export async function withdrawAsk(
   if (who.kind !== "user" || (await isGuestMember(env, who.id)))
     throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
   const c = await askComment(env, artifactId, threadId, commentId);
-  if (!(await askAskerAuth(env, c, who, true)).ok)
+  const auth = await askAskerAuth(env, c, who, true);
+  if (!auth.ok) {
+    if (auth.unavailable)
+      throw new ApiError("storage_unavailable", ROLE_OWNER_UNAVAILABLE);
     throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
+  }
   // The card it was replaced by must be one the same asker posted, on a page
   // the caller can edit. Not the full replace check: a pick on the new card
   // (or another card replacing it) does not keep the old one standing.

@@ -15,13 +15,21 @@ import {
 import { type CommentList, type Member, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { callerOf } from "../../src/auth/authz.js";
 import { createPat } from "../../src/auth/pat.js";
+import type { Env } from "../../src/env.js";
 import { publish } from "../../src/services/artifacts.js";
 import { LINK_LOOKUP_MS, lookupBounds } from "../../src/services/bus.js";
+import {
+  addThread,
+  type CommentViewer,
+  type CommentWho,
+  withdrawAsk,
+} from "../../src/services/comments.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
-import { api } from "../helpers.js";
+import { api, requestCallerFor } from "../helpers.js";
 import { close, connect, E, tool } from "../mcp-helpers.js";
 import {
   daemon,
@@ -64,12 +72,13 @@ async function openLinkedSession(
   } as ClientFrame);
   const busName = (await waitFor(d, "agent_ok")).bus_name;
   const proof = proofOf();
+  const proofHash = await sha256Hex(proof);
   d.send({
     v: 1,
     id: id("b"),
     type: "link_bind",
     agent_ref: ref,
-    hash: await sha256Hex(proof),
+    hash: proofHash,
   } as never);
   await waitFor(d, "link_bound");
   const mcp = await connect(pat, {
@@ -79,14 +88,24 @@ async function openLinkedSession(
   const hub = await hubOf(userId);
   const agent = (await hub.snapshot()).agents.find((a) => a.name === busName);
   if (!agent) throw new Error(`missing agent ${busName}`);
-  return { d, mcp, agentId: agent.id, ref, busName, machineId: m.id };
+  const ident = await hub.agentByProof(proofHash);
+  if (!ident) throw new Error(`missing identity for ${busName}`);
+  return {
+    d,
+    mcp,
+    agentId: agent.id,
+    identityId: ident.identityId,
+    ref,
+    busName,
+    machineId: m.id,
+  };
 }
 
 async function assignRole(
   cookie: string,
   namespace: string,
   name: string,
-  agentId: string,
+  agentId: string | null,
 ) {
   const res = await api(app, R.busRoles, cookie, {
     method: "PUT",
@@ -417,7 +436,7 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     expect(bWithdraw.isError, toolText(bWithdraw)).toBeFalsy();
     expect(await askIndexCount(page1.id, ask1.commentId)).toBe(0);
 
-    // Already-withdrawn ask1 cannot be replaced even by successor B.
+    // Already-withdrawn ask1 cannot be replaced (same-page OR cross-page) even by successor B.
     const bReplaceWithdrawn = await postAsk(
       sB.mcp,
       page1.id,
@@ -429,6 +448,21 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
     );
     expect(bReplaceWithdrawn.isError).toBe(true);
     expect(toolText(bReplaceWithdrawn)).toContain("withdrawn");
+
+    const bReplaceWithdrawnCross = await postAsk(
+      sB.mcp,
+      page2.id,
+      "After withdraw cross-page",
+      {
+        replaces: {
+          artifactId: page1.id,
+          threadId: ask1.threadId,
+          commentId: ask1.commentId,
+        },
+      },
+    );
+    expect(bReplaceWithdrawnCross.isError).toBe(true);
+    expect(toolText(bReplaceWithdrawnCross)).toContain("withdrawn");
 
     // --- Happy path 2: Successor B supersedes ask2 on the same page ---
     expect(await askIndexCount(page1.id, ask2.commentId)).toBeGreaterThan(0);
@@ -645,5 +679,311 @@ describe("role successor ask.replaces and withdraw_ask (#3973)", () => {
         })
       ).isError,
     ).toBe(true);
+  });
+
+  it("A -> vacant revokes A (even after moving to R2), A -> vacant -> B transfers to B, and direct role deletion revokes outgoing A", async () => {
+    const owner = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(e, owner.userId, "vacant-3973");
+    const space = ns("v3973");
+
+    const doc = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Vacant plan",
+        format: "html",
+        content: "<p>Vacant</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const sA = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "VacBoxA",
+      "vA",
+      "Vac A",
+      space,
+      clients,
+    );
+    const sB = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "VacBoxB",
+      "vB",
+      "Vac B",
+      space,
+      clients,
+    );
+
+    // A holds role R ("Ops") and posts two open asks.
+    await assignRole(owner.cookie, space, "Ops", sA.agentId);
+    await waitFor(sA.d, "renamed");
+
+    const askWithdraw = (await postAsk(sA.mcp, doc.id, "Ops ask 1"))
+      .structuredContent as { threadId: string; commentId: string };
+    const askReplace = (await postAsk(sA.mcp, doc.id, "Ops ask 2"))
+      .structuredContent as { threadId: string; commentId: string };
+
+    // A -> vacant (clear role Ops).
+    await assignRole(owner.cookie, space, "Ops", null);
+    await waitFor(sA.d, "renamed");
+
+    // Outgoing holder A immediately loses authority over Ops asks.
+    expect(
+      (
+        await tool(sA.mcp, "withdraw_ask", {
+          id: doc.id,
+          threadId: askWithdraw.threadId,
+          commentId: askWithdraw.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await postAsk(sA.mcp, doc.id, "A replace after vacate", {
+          threadId: askReplace.threadId,
+          replaces: askReplace.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+
+    // Even after A moves to another role R2 ("Triage"), A STILL cannot touch Ops asks.
+    await assignRole(owner.cookie, space, "Triage", sA.agentId);
+    await waitFor(sA.d, "renamed");
+
+    expect(
+      (
+        await tool(sA.mcp, "withdraw_ask", {
+          id: doc.id,
+          threadId: askWithdraw.threadId,
+          commentId: askWithdraw.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+
+    // A -> vacant -> B: B assumes vacant role Ops and inherits A's open Ops asks.
+    await assignRole(owner.cookie, space, "Ops", sB.agentId);
+    await waitFor(sB.d, "renamed");
+
+    const bWithdraw = await tool(sB.mcp, "withdraw_ask", {
+      id: doc.id,
+      threadId: askWithdraw.threadId,
+      commentId: askWithdraw.commentId,
+    });
+    expect(bWithdraw.isError, toolText(bWithdraw)).toBeFalsy();
+
+    const bReplace = await postAsk(sB.mcp, doc.id, "Ops ask 2 by B", {
+      threadId: askReplace.threadId,
+      replaces: askReplace.commentId,
+    });
+    expect(bReplace.isError, toolText(bReplace)).toBeFalsy();
+
+    // A is still rejected on Ops asks (already withdrawn/replaced too, and unauthorized).
+    expect(
+      (
+        await tool(sA.mcp, "withdraw_ask", {
+          id: doc.id,
+          threadId: askReplace.threadId,
+          commentId: askReplace.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+
+    // Direct deletion of role R2 ("Triage") while held by A revokes A on its Triage ask.
+    const askTriage = (await postAsk(sA.mcp, doc.id, "Triage ask"))
+      .structuredContent as { threadId: string; commentId: string };
+    const rolesRes = await api(app, R.busRoles, owner.cookie);
+    const rolesBody = (await rolesRes.json()) as {
+      roles: { id: string; name: string }[];
+    };
+    const triage = rolesBody.roles.find((r) => r.name === "Triage");
+    expect(triage).toBeDefined();
+    const delRes = await api(app, `${R.busRoles}/${triage?.id}`, owner.cookie, {
+      method: "DELETE",
+    });
+    expect(delRes.status).toBe(204);
+    await waitFor(sA.d, "renamed");
+
+    expect(
+      (
+        await tool(sA.mcp, "withdraw_ask", {
+          id: doc.id,
+          threadId: askTriage.threadId,
+          commentId: askTriage.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await postAsk(sA.mcp, doc.id, "A replace after delete", {
+          threadId: askTriage.threadId,
+          replaces: askTriage.commentId,
+        })
+      ).isError,
+    ).toBe(true);
+  });
+
+  it("fails closed on bus hub lookup failure after A -> B handover for BOTH former holder A and successor B", async () => {
+    const owner = await member();
+    const ownerUser = (await getUser(e, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(
+      e,
+      owner.userId,
+      "failclosed-3973",
+    );
+    const space = ns("fc3973");
+
+    const doc = await publish(
+      E(),
+      ownerUser,
+      {
+        title: "Fail-closed plan",
+        format: "html",
+        content: "<p>Fail closed</p>",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const sA = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "FcBoxA",
+      "fcA",
+      "FC A",
+      space,
+      clients,
+    );
+    const sB = await openLinkedSession(
+      owner.userId,
+      ownerPat,
+      "FcBoxB",
+      "fcB",
+      "FC B",
+      space,
+      clients,
+    );
+
+    await assignRole(owner.cookie, space, "Release", sA.agentId);
+    await waitFor(sA.d, "renamed");
+
+    const ask = (await postAsk(sA.mcp, doc.id, "Release gate?"))
+      .structuredContent as { threadId: string; commentId: string };
+
+    // Hand over Release from A to B.
+    await assignRole(owner.cookie, space, "Release", sB.agentId);
+    await waitFor(sA.d, "renamed");
+    await waitFor(sB.d, "renamed");
+
+    // Fetch current bus names from the hub snapshot; identities come from openLinkedSession.
+    const hub = await hubOf(owner.userId);
+    const snap = await hub.snapshot();
+    const agentA = snap.agents.find((a) => a.id === sA.agentId);
+    const agentB = snap.agents.find((a) => a.id === sB.agentId);
+    expect(sA.identityId).toBeTruthy();
+    expect(sB.identityId).toBeTruthy();
+
+    const whoFor = (name: string, identityId: string): CommentWho => ({
+      kind: "user",
+      id: owner.userId,
+      agent: {
+        name,
+        version: null,
+        via: { kind: "token", id: `tok-${name}` },
+        identity: {
+          identityId,
+          namespace: space,
+          name,
+          kind: "claude-code",
+        },
+      },
+    });
+    const viewerFor = (who: CommentWho): CommentViewer => ({
+      userId: owner.userId,
+      short: null,
+      moderator: true,
+      agent: who.kind === "user" ? (who.agent ?? null) : undefined,
+      caller: requestCallerFor(callerOf(ownerUser)),
+    });
+
+    const whoA = whoFor(agentA?.name ?? "FC A", sA.identityId);
+    const whoB = whoFor(agentB?.name ?? "FC B", sB.identityId);
+
+    // Simulate a hub failure (roleAskOwner throws) on BUS_HUB.
+    const realBus = e.BUS_HUB as unknown as DurableObjectNamespace;
+    const brokenEnv = E({
+      BUS_HUB: {
+        idFromName: (n: string) => realBus.idFromName(n),
+        get: (doId: DurableObjectId) => {
+          const stub = realBus.get(doId);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "roleAskOwner") {
+                return async () => {
+                  throw new Error("hub temporarily down");
+                };
+              }
+              const v = Reflect.get(target, prop, target);
+              return typeof v === "function" ? v.bind(target) : v;
+            },
+          });
+        },
+      } as unknown as Env["BUS_HUB"],
+    });
+
+    // Former holder A MUST fail closed (storage_unavailable), NOT regain authority.
+    await expect(
+      withdrawAsk(
+        brokenEnv,
+        doc.id,
+        ask.threadId,
+        ask.commentId,
+        whoA,
+        viewerFor(whoA),
+      ),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+
+    // Successor B MUST also fail closed cleanly (storage_unavailable).
+    await expect(
+      withdrawAsk(
+        brokenEnv,
+        doc.id,
+        ask.threadId,
+        ask.commentId,
+        whoB,
+        viewerFor(whoB),
+      ),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+
+    // Same-page replace also fails closed for former holder A.
+    await expect(
+      addThread(
+        brokenEnv,
+        { id: doc.id, format: "html", currentVersion: 1 } as never,
+        whoA,
+        viewerFor(whoA),
+        {
+          anchor: { kind: "note" },
+          body: "Former holder replace during hub outage",
+          ask: {
+            question: "Sneak replace?",
+            options: OPTS,
+            to: [{ key: "me" }],
+            replaces: ask.commentId,
+          },
+        } as never,
+        { moderator: true },
+      ),
+    ).rejects.toMatchObject({ code: "storage_unavailable" });
+
+    // Ask remains open and untouched in the index.
+    expect(await askIndexCount(doc.id, ask.commentId)).toBeGreaterThan(0);
   });
 });

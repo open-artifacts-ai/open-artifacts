@@ -943,8 +943,9 @@ export async function roleHolderFor(
 /**
  * #3973: whether an ask posted by `identityId` at `originAt` moved with a role
  * handover (roles.ts `roleAskOwner`), and the current live holder's identity id
- * if any. Null when the bus is off, no machine is connected, or the hub didn't
- * answer (fail closed). Never throws.
+ * if any. Returns `{ moved: false }` when the bus is off or the user has never
+ * connected a machine; returns `null` when the hub lookup fails or times out so
+ * callers fail closed. Never throws.
  */
 export async function roleAskOwnerFor(
   env: Env,
@@ -953,13 +954,13 @@ export async function roleAskOwnerFor(
   originAt: number,
 ): Promise<RoleAskOwner | null> {
   try {
-    if (!busOn(env)) return null;
+    if (!busOn(env)) return { moved: false };
     return await within(
       (async () => {
-        if (!(await hasConnectedMachine(env, userId))) return null;
+        if (!(await hasConnectedMachine(env, userId))) return { moved: false };
         const hub = busHub(env, userId);
         if (!hub || typeof hub.roleAskOwner === "undefined") return null;
-        return hub.roleAskOwner(identityId, originAt);
+        return await hub.roleAskOwner(identityId, originAt);
       })(),
       lookupBounds.link,
     );
