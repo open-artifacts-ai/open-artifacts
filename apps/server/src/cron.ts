@@ -1,4 +1,3 @@
-
 import { withBrokerProps } from "./auth/broker-transport.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
@@ -16,7 +15,7 @@ import {
 } from "./page-reads/index.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { feedSync, syncPausedFor } from "./services/directory.js";
-import { pullEmailEvents, } from "./services/email-events.js";
+import { pullEmailEvents } from "./services/email-events.js";
 import {
   drainMaintenance,
   finalizeMaintenanceDay,
