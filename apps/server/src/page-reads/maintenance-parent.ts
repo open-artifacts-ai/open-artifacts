@@ -190,26 +190,37 @@ export async function runDailyMaintenance(
   let which = old.inline;
   for (let i = 0; i < 4 && next.mask & (1 << which); i++)
     which = (which + 1) % 4;
-  if (next.mask !== 15)
+  if (next.mask !== 15) {
+    next.inline = (which + 1) % 4;
     calls.push(
       (async () => {
         try {
           const work = await maintenanceUnit(env, 31, async (e) => {
-            if (which === 0) await expirePending(e, at, { cron: true });
-            else if (which === 1) {
+            if (which === 0) {
+              await expirePending(e, at, { cron: true });
+              // The public helper's false means either no work or a retained
+              // revoke. Only a fresh canonical confirmation snapshot resolves it.
+              const pending = await e.DB.prepare(
+                "select 1 from directory_state where key='connect.confirm' and case when json_valid(value) then coalesce(json_extract(value,'$.exp')<=?,1) else 1 end limit 1",
+              )
+                .bind(at)
+                .first();
+              if (pending) return false;
+            } else if (which === 1) {
               if (e.HOSTED !== "1") await checkLatestRelease(e, at);
             } else if (which === 2) await checkGithubAppPermissions(e, at);
             else if (directoryMode(e) !== "off") await kickSync(e, "cron");
+            return true;
           });
-          if (work.admitted) {
+          if (work.admitted && work.value) {
             next.mask |= 1 << which;
-            next.inline = (which + 1) % 4;
           }
         } catch (error) {
           result.errors.push(error);
         }
       })(),
     );
+  }
   await Promise.allSettled(calls);
   // This CAS is advisory progress, never a claim that the staged work did not
   // happen. Retain originals if a cursor write/readback fails.
