@@ -1256,6 +1256,7 @@ function Viewer({
                 shown={shown}
                 compact={compactDesign}
                 commentsOpen={listShown}
+                commentsDialogOpen={surface === "dialog" && dialogOpen}
                 openComments={
                   commentsOn ? () => openSurface.current() : undefined
                 }

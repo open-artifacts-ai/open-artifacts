@@ -212,6 +212,7 @@ export function DesignCanvas({
   shown,
   compact,
   commentsOpen,
+  commentsDialogOpen = false,
   openComments,
   version,
 }: {
@@ -244,6 +245,7 @@ export function DesignCanvas({
   shown: boolean;
   compact: boolean;
   commentsOpen: boolean;
+  commentsDialogOpen?: boolean;
   openComments?: () => void;
   comments: CommentsApi;
   version: number;
@@ -1906,6 +1908,9 @@ export function DesignCanvas({
     },
   };
   const onWorkspaceKey = (event: KeyboardEvent<HTMLElement>) => {
+    // Locating a comment may focus the Canvas while the sheet remains open.
+    // Its Escape belongs to the sheet's existing document-level closer.
+    if (event.key === "Escape" && commentsDialogOpen) return;
     const key = designKeyboardCommand(event);
     if (
       key === "zoomIn" ||

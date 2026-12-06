@@ -581,7 +581,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
     } else {
       const message = JSON.stringify(unavailableOrRendered.content);
       expect(message).toMatch(
-        /rate_limited: The preview browser is busy|storage_unavailable: This instance does not offer server-rendered Design previews|storage_unavailable: The artboard preview could not be rendered/,
+        /rate_limited: The preview browser is busy|rate_limited: The Design preview limit has been reached|storage_unavailable: This instance does not offer server-rendered Design previews|storage_unavailable: The artboard preview could not be rendered/,
       );
       console.log(`Managed browser result for ${browserName}: ${message}`);
     }

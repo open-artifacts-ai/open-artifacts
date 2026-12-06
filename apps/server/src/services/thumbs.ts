@@ -69,6 +69,9 @@ export type ThumbResult =
 
 const STOP_KEY = "browser_stop";
 const SLOT_KEY = "browser_slot";
+const PREVIEW_STOP = "design_preview_stop";
+const PREVIEW_SLOT = "design_preview_slot";
+const PREVIEW_TOTAL = "design_preview_total";
 const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const thumbKey = (id: string) => `thumbs/${id}.webp`;
 
@@ -306,15 +309,19 @@ async function reserveBrowser(env: Env, now: number) {
     .first();
   if (stop) return { status: "stopped" } as const;
   const slot = await env.DB.prepare(
-    `insert into counters (key, n, day) values (?1, ?2, ?3)
+    `insert into counters (key, n, day) select ?1, ?2, ?3
+     where coalesce((select n from counters where key=?5),0)<=?2-?4
      on conflict (key) do update set n = excluded.n, day = excluded.day
-     where counters.n <= ?2 - ?4 returning n`,
+     where counters.n <= ?2 - ?4
+       and coalesce((select n from counters where key=?5),0)<=?2-?4 returning n`,
   )
-    .bind(SLOT_KEY, now, day, THUMB.launchGapMs)
+    .bind(SLOT_KEY, now, day, THUMB.launchGapMs, PREVIEW_SLOT)
     .first();
   if (slot) return { status: "ready" } as const;
-  const held = await env.DB.prepare("select n from counters where key = ?")
-    .bind(SLOT_KEY)
+  const held = await env.DB.prepare(
+    "select max(n) as n from counters where key in (?,?)",
+  )
+    .bind(SLOT_KEY, PREVIEW_SLOT)
     .first<number>("n");
   return {
     status: "deferred",
@@ -340,9 +347,6 @@ export const DESIGN_PREVIEW_LIMITS = {
   totalMs: 5_000,
   navigationMs: 3_000,
 } as const;
-const PREVIEW_STOP = "design_preview_stop";
-const PREVIEW_SLOT = "design_preview_slot";
-const PREVIEW_TOTAL = "design_preview_total";
 
 async function reserveDesignPreview(env: Env, userId: string, now: number) {
   const day = utcDay(now);
@@ -353,6 +357,7 @@ async function reserveDesignPreview(env: Env, userId: string, now: number) {
          not exists(select 1 from counters where key=?3 and day=?2)
          and coalesce((select case when day=?2 then n else 0 end from counters where key=?4),0)<?5
          and coalesce((select n from counters where key=?6),0)<=?7
+         and coalesce((select n from counters where key=?9),0)<=?7
        on conflict(key) do update set n=case when counters.day=excluded.day then counters.n+1 else 1 end,day=excluded.day
        where counters.day<>excluded.day or counters.n<?8`,
     ).bind(
@@ -364,6 +369,7 @@ async function reserveDesignPreview(env: Env, userId: string, now: number) {
       PREVIEW_SLOT,
       now - THUMB.launchGapMs,
       DESIGN_PREVIEW_LIMITS.perUserPerDay,
+      SLOT_KEY,
     ),
     env.DB.prepare(
       `insert into counters(key,n,day) select ?,1,? where changes()=1

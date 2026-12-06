@@ -626,6 +626,69 @@ describe("Design preview admission", () => {
       clock.mockRestore();
     }
   });
+
+  it("keeps the physical launch gap across private preview and background slots without stopping either budget", async () => {
+    const { id, boardId } = await makeDesign();
+    const first = await pub();
+    const second = await pub();
+    const background = fake();
+    const preview = fake({ geometry });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expect(await captureThumbnail(on(background), first, 1, { now })).toBe(
+        "stored",
+      );
+      await expect(
+        captureDesignBoard(
+          on(preview),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          memberCaller(owner),
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "rate_limited" });
+      expect(preview.launched).toBe(0);
+      clock.mockReturnValue(now + THUMB.launchGapMs);
+      await captureDesignBoard(
+        on(preview),
+        id,
+        1,
+        boardId,
+        { width: 390, height: 600 },
+        memberCaller(owner),
+        null,
+      );
+      const waiting = fake();
+      expect(
+        await captureThumbnail(on(waiting), second, 1, {
+          now: now + THUMB.launchGapMs,
+        }),
+      ).toBe("deferred");
+      expect(waiting.launched).toBe(0);
+      clock.mockReturnValue(now + 2 * THUMB.launchGapMs);
+      expect(
+        await captureThumbnail(on(waiting), second, 1, {
+          now: now + 2 * THUMB.launchGapMs,
+        }),
+      ).toBe("stored");
+      expect(waiting.launched).toBe(1);
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from counters where key in ('browser_stop','design_preview_stop')",
+        ).first("n"),
+      ).toBe(0);
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='design_preview_total'",
+        ).first("n"),
+      ).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe("captureThumbnail", () => {
