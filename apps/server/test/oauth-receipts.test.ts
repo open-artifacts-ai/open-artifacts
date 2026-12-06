@@ -4802,7 +4802,8 @@ it("captures an immutable post-cutoff demand in the owner batch and keeps restor
     expect(step.value.operationFailed).toBe(false);
     expect(budget.census.statements).toBeLessThanOrEqual(35);
     expect(budget.census.rejected).toBe(0);
-    (census[step.value.outcome] ??= []).push(budget.census.statements);
+    census[step.value.outcome] ??= [];
+    census[step.value.outcome].push(budget.census.statements);
     Object.assign(context.task.meta, { demandCensus: census });
     return step.value;
   };
