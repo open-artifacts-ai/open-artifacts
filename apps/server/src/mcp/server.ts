@@ -193,6 +193,7 @@ export function createServer(ctx: McpContext): McpServer {
     agentNow,
   };
   enforceToolPolicy(server, t);
+  enforceReadOnlyToolScope(server, ctx.tokenScope);
   registerArtifactTools(server, t);
   registerDataTools(server, t);
   registerChatTools(server, t);
@@ -508,6 +509,36 @@ const ownReservation = async (
   )
     .bind(id, userId)
     .first()) !== null;
+/**
+ * #3997: defense-in-depth dispatch check for read-only PATs. Wraps
+ * executeToolHandler outside enforceToolPolicy so a read-only token is refused
+ * with insufficient_scope before any policy or DB work runs.
+ */
+function enforceReadOnlyToolScope(
+  server: McpServer,
+  tokenScope: TokenScope | undefined,
+): void {
+  if (tokenScope !== "read") return;
+  const d = server as unknown as Dispatch;
+  const next = d.executeToolHandler.bind(server);
+  d.executeToolHandler = (tool, args, ctx) => {
+    const name = Object.entries(d._registeredTools).find(
+      ([, v]) => v === tool,
+    )?.[0];
+    if (!name || !READONLY_TOKEN_TOOLS.has(name)) {
+      return guard(() =>
+        Promise.reject(
+          new ApiError(
+            "insufficient_scope",
+            "This API key is read-only and does not allow this tool",
+          ),
+        ),
+      );
+    }
+    return next(tool, args, ctx);
+  };
+}
+
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
   const run = d.executeToolHandler.bind(server);
@@ -529,14 +560,6 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       p = TOOL_POLICY.set_visibility;
     return withAccessCache(async () => {
       try {
-        if (
-          t.tokenScope === "read" &&
-          (!name || !READONLY_TOKEN_TOOLS.has(name))
-        )
-          throw new ApiError(
-            "insufficient_scope",
-            "This API key is read-only and does not allow this tool",
-          );
         if (!p)
           throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
         const id = (args as { id?: unknown } | undefined)?.id;

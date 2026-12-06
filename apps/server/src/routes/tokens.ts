@@ -166,6 +166,27 @@ export function mountTokens(app: AppType): void {
         throw new ApiError("not_found", "Not found");
       }
     }
+    const id = c.req.param("id");
+    if (patch.githubReads) {
+      const existing = await getDb(c.env)
+        .select({ scope: tokens.scope })
+        .from(tokens)
+        .where(
+          and(
+            eq(tokens.id, id),
+            eq(tokens.userId, user.id),
+            isNull(tokens.revokedAt),
+          ),
+        )
+        .get();
+      if (!existing) throw new ApiError("not_found", "Not found");
+      if (tokenScopeOf(existing.scope) === "read") {
+        throw new ApiError(
+          "bad_request",
+          "Read-only API keys cannot be granted GitHub repo read access",
+        );
+      }
+    }
     const updates: Partial<{ label: string; githubReads: number }> = {};
     if (patch.label !== undefined) updates.label = patch.label;
     if (patch.githubReads !== undefined)
@@ -175,7 +196,7 @@ export function mountTokens(app: AppType): void {
       .set(updates)
       .where(
         and(
-          eq(tokens.id, c.req.param("id")),
+          eq(tokens.id, id),
           eq(tokens.userId, user.id),
           isNull(tokens.revokedAt),
         ),

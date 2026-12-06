@@ -1,25 +1,32 @@
 import { env } from "cloudflare:workers";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import {
+  type Me,
   type Member,
   newId,
   R,
   TokenCreatedSchema,
   TokenSchema,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import {
   READONLY_TOKEN_ROUTES,
   ROUTE_POLICY,
   TOOL_POLICY,
 } from "../src/auth/route-policy.js";
+import { PLAN_KEY } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
+import { createServer } from "../src/mcp/server.js";
 import {
   READ_TOOLS,
   READONLY_TOKEN_TOOLS,
   WRITE_TOOLS,
 } from "../src/mcp/write-tools.js";
+import * as chatService from "../src/services/chat.js";
 import { getUser } from "../src/services/users.js";
+import { fakeBilling, send } from "./billing-helpers.js";
 import { api, errOf, login } from "./helpers.js";
 import { callWorker, E, MCP_URL } from "./mcp-helpers.js";
 
@@ -118,6 +125,7 @@ describe("scoped read-only API keys (#3997)", () => {
   let roToken: string;
   let roTokenId: string;
   let fullToken: string;
+  let fullTokenId: string;
 
   beforeAll(async () => {
     owner = await mk("ro-owner", "owner");
@@ -145,6 +153,7 @@ describe("scoped read-only API keys (#3997)", () => {
     const fullCreated = TokenCreatedSchema.parse(await fullRes.json());
     expect(fullCreated.scope).toBe("full");
     fullToken = fullCreated.token;
+    fullTokenId = fullCreated.id;
 
     const roRes = await api(
       app,
@@ -423,5 +432,178 @@ describe("scoped read-only API keys (#3997)", () => {
     ).tools.map((t) => t.name);
     expect(names).not.toContain("publish_artifact");
     expect(names).toContain("get_artifact");
+  });
+
+  it("GET /api/v1/me reports auth.readOnly: true and gates admin details and on-demand billing refresh", async () => {
+    const storedPlan = JSON.stringify({
+      tier: "business",
+      status: "active",
+      trialEndsAt: null,
+      graceUntil: null,
+      hasCustomer: true,
+      version: 1,
+      asOf: Date.now(),
+    });
+    const prev = await env.DB.prepare(
+      "select value from settings where key = ?",
+    )
+      .bind(PLAN_KEY)
+      .first<{ value: string }>();
+    await env.DB.prepare(
+      "insert or replace into settings (key, value) values (?, ?)",
+    )
+      .bind(PLAN_KEY, storedPlan)
+      .run();
+
+    const billing = fakeBilling();
+    const hostedEnv: Env = {
+      ...ENV_ON,
+      HOSTED: "1",
+      TIER: "business",
+      // Unknown provider in AUTH_PROVIDERS triggers AuthConfig.problems for owners.
+      AUTH_PROVIDERS: "access,bogus",
+    };
+
+    try {
+      const roRes = await send(billing.props, R.me, roToken, { e: hostedEnv });
+      expect(roRes.status).toBe(200);
+      const roMe = (await roRes.json()) as Me;
+      expect(roMe.auth?.readOnly).toBe(true);
+      expect(roMe.instance.signIn?.problems).toBeUndefined();
+      expect(roMe.instance.directory).toBeDefined();
+      expect(roMe.instance.directory?.bound).toBeUndefined();
+      expect(roMe.instance.billing?.status).toBeNull();
+      expect(roMe.instance.billing?.hasCustomer).toBeUndefined();
+      expect(roMe.instance.billing?.creatorsThisMonth).toBeUndefined();
+      expect(billing.s.calls.filter((c) => c.path === "/tier")).toHaveLength(0);
+
+      const fullRes = await send(billing.props, R.me, fullToken, {
+        e: hostedEnv,
+      });
+      expect(fullRes.status).toBe(200);
+      const fullMe = (await fullRes.json()) as Me;
+      expect(fullMe.auth?.readOnly).toBe(false);
+      expect(fullMe.instance.signIn?.problems?.length).toBeGreaterThan(0);
+      expect(fullMe.instance.directory?.bound).toBeDefined();
+      expect(fullMe.instance.billing?.status).toBe("active");
+      expect(fullMe.instance.billing?.hasCustomer).toBe(true);
+      expect(fullMe.instance.billing?.creatorsThisMonth).toBeDefined();
+      expect(billing.s.calls.filter((c) => c.path === "/tier")).toHaveLength(1);
+    } finally {
+      if (prev) {
+        await env.DB.prepare(
+          "insert or replace into settings (key, value) values (?, ?)",
+        )
+          .bind(PLAN_KEY, prev.value)
+          .run();
+      } else {
+        await env.DB.prepare("delete from settings where key = ?")
+          .bind(PLAN_KEY)
+          .run();
+      }
+    }
+  });
+
+  it("MCP list_chat passes reader: undefined for read-only tokens so no read receipts are written", async () => {
+    const listChatSpy = vi.spyOn(chatService, "listChat");
+    const chatEnv: Env = {
+      ...ENV_ON,
+      FLAG_OVERRIDES: "auth.readonly_tokens=true,comments.page_chat=true",
+    };
+    const identity = {
+      identityId: `id-${tag}`,
+      name: "test-agent",
+      namespace: "default",
+      kind: "claude",
+      verified: true,
+    };
+
+    async function callListChat(tokenScope: "read" | "full") {
+      const server = createServer({
+        env: chatEnv,
+        user: owner.member,
+        sessionEpoch: 0,
+        agent: { name: "test-agent", version: null, identity },
+        tokenScope,
+      });
+      const [cT, sT] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "test", version: "1.0.0" });
+      await Promise.all([server.connect(sT), client.connect(cT)]);
+      try {
+        return await client.callTool({
+          name: "list_chat",
+          arguments: { id: artifactId },
+        });
+      } finally {
+        await client.close();
+        await server.close();
+      }
+    }
+
+    try {
+      const roRes = await callListChat("read");
+      expect(roRes.isError).not.toBe(true);
+      expect(listChatSpy).toHaveBeenCalledTimes(1);
+      expect(listChatSpy.mock.calls[0]?.[4]).toBeUndefined();
+
+      listChatSpy.mockClear();
+
+      const fullRes = await callListChat("full");
+      expect(fullRes.isError).not.toBe(true);
+      expect(listChatSpy).toHaveBeenCalledTimes(1);
+      expect(listChatSpy.mock.calls[0]?.[4]).toEqual({
+        userId: owner.userId,
+        identityId: identity.identityId,
+      });
+    } finally {
+      listChatSpy.mockRestore();
+    }
+  });
+
+  it("PATCH /api/v1/tokens/:id refuses githubReads: true on a read-only token (400 bad_request)", async () => {
+    const denyRes = await api(
+      app,
+      R.token(roTokenId),
+      owner.cookie,
+      { method: "PATCH", body: { githubReads: true } },
+      ENV_ON,
+    );
+    expect(denyRes.status).toBe(400);
+    expect((await errOf(denyRes)).code).toBe("bad_request");
+
+    // Token remains githubReads: false.
+    const listRes = await api(app, R.tokens, owner.cookie, {}, ENV_ON);
+    expect(listRes.status).toBe(200);
+    const listed = ((await listRes.json()) as unknown[]).map((x) =>
+      TokenSchema.parse(x),
+    );
+    expect(listed.find((t) => t.id === roTokenId)?.githubReads).toBe(false);
+
+    // Renaming or setting githubReads: false on a read-only token still works.
+    const okRo = await api(
+      app,
+      R.token(roTokenId),
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { label: "ci-readonly-renamed", githubReads: false },
+      },
+      ENV_ON,
+    );
+    expect(okRo.status).toBe(200);
+    const parsedRo = TokenSchema.parse(await okRo.json());
+    expect(parsedRo.label).toBe("ci-readonly-renamed");
+    expect(parsedRo.githubReads).toBe(false);
+
+    // Setting githubReads: true on a full-access token still succeeds.
+    const okFull = await api(
+      app,
+      R.token(fullTokenId),
+      owner.cookie,
+      { method: "PATCH", body: { githubReads: true } },
+      ENV_ON,
+    );
+    expect(okFull.status).toBe(200);
+    expect(TokenSchema.parse(await okFull.json()).githubReads).toBe(true);
   });
 });
