@@ -339,6 +339,176 @@ describe("comment reactions (#3999 Slice 2A)", () => {
     expect(missingThread.status).toBe(404);
   });
 
+  it("never leaks human emails on public artifacts, stores empty actor_name in DO, and reflects live D1 renames/erasure", async () => {
+    const emailOnly = await mk("emailonly");
+    // Ensure user has email-only name (no display_name, name = email)
+    await env.DB.prepare(
+      "update users set name = ?, display_name = null where id = ?",
+    )
+      .bind(emailOnly.email, emailOnly.userId)
+      .run();
+
+    const publicId = await pub({ visibility: "public" });
+    const thread = await postComment(publicId, owner, "Public PII check");
+    const commentId = (thread.comments[0] as Comment).id;
+
+    const add = await toggleReaction(
+      publicId,
+      thread.id,
+      commentId,
+      emailOnly,
+      { emoji: "👍" },
+    );
+    expect(add.status).toBe(200);
+
+    // Verify DO SQLite stores actor_name = "" for human u: rows (never snapshots PII).
+    const storedNames = await inDo(publicId, (i) => {
+      const sql = (i as unknown as { sql: SqlStorage }).sql;
+      return sql
+        .exec<{ actor_key: string; actor_name: string }>(
+          "select actor_key, actor_name from comment_reactions where comment_id = ?",
+          commentId,
+        )
+        .toArray();
+    });
+    expect(storedNames).toEqual([
+      { actor_key: `u:${emailOnly.userId}`, actor_name: "" },
+    ]);
+
+    // Anonymous viewer on public artifact MUST NOT see email or raw userId.
+    const anonList = await listComments(publicId, null);
+    const anonActor =
+      anonList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0];
+    expect(anonActor).toBeDefined();
+    expect(anonActor?.name).toBe("Member");
+    expect(anonActor?.name).not.toContain("@");
+    expect(anonActor?.name).not.toContain(emailOnly.email);
+    expect(anonActor?.id).not.toContain(emailOnly.userId);
+    expect(anonActor?.id).toMatch(/^u:[0-9a-f]{12}$/);
+
+    // Signed-in teammate also sees "Member" (never email).
+    const mateList = await listComments(publicId, teammate);
+    const mateActor =
+      mateList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0];
+    expect(mateActor?.name).toBe("Member");
+    expect(mateActor?.id).toBe(emailOnly.userId);
+
+    // Live rename in D1 immediately reflects in reaction actor name.
+    await env.DB.prepare("update users set display_name = ? where id = ?")
+      .bind("Renamed Alice", emailOnly.userId)
+      .run();
+    const renamedList = await listComments(publicId, null);
+    expect(
+      renamedList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0]?.name,
+    ).toBe("Renamed Alice");
+
+    // GDPR erasure (empty name, null display_name, placeholder email) immediately erases name.
+    await env.DB.prepare(
+      "update users set email = ?, name = '', display_name = null, erased_at = ? where id = ?",
+    )
+      .bind(
+        `erased-${emailOnly.userId}@erased.invalid`,
+        Date.now(),
+        emailOnly.userId,
+      )
+      .run();
+    const erasedList = await listComments(publicId, teammate);
+    expect(
+      erasedList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0]?.name,
+    ).toBe("Member");
+  });
+
+  it("never leaks private PAT labels, raw actorKeys, or token IDs to teammates, guests, or anonymous viewers", async () => {
+    await env.DB.prepare("update users set display_name = ? where id = ?")
+      .bind("Owner Name", owner.userId)
+      .run();
+    const publicId = await pub({ visibility: "public" });
+    const thread = await postComment(publicId, owner, "Agent privacy check");
+    const commentId = (thread.comments[0] as Comment).id;
+
+    // Long private PAT label (> 80 chars) to also verify bounded actorKey <= 64 chars.
+    const secretLabel = `Secret Private PAT ${"x".repeat(90)}`;
+    const pat = await createPat(env, owner.userId, secretLabel);
+    const c = await connect(pat.token);
+    try {
+      const added = await tool(c, "react_to_comment", {
+        id: publicId,
+        threadId: thread.id,
+        commentId,
+        emoji: "🎉",
+      });
+      expect(added.isError).toBeFalsy();
+
+      // Verify DO actor_key is bounded <= 64 chars and never embeds the raw PAT label or token id.
+      const stored = await inDo(publicId, (i) => {
+        const sql = (i as unknown as { sql: SqlStorage }).sql;
+        return sql
+          .exec<{ actor_key: string }>(
+            "select actor_key from comment_reactions where comment_id = ?",
+            commentId,
+          )
+          .toArray();
+      });
+      expect(stored).toHaveLength(1);
+      const key = stored[0]?.actor_key ?? "";
+      expect(key.length).toBeLessThanOrEqual(64);
+      expect(key).not.toContain("Secret Private PAT");
+      expect(key).not.toContain(pat.id);
+
+      // Owner sees their own (truncated/cleaned) PAT label, with opaque agent:<hash> id.
+      const ownerList = await listComments(publicId, owner);
+      const ownerActor =
+        ownerList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0];
+      expect(ownerActor?.name).toContain("Secret Private PAT");
+      expect(ownerActor?.id).toMatch(/^agent:[0-9a-f]{12}$/);
+      expect(ownerActor?.id).not.toContain(owner.userId);
+      expect(ownerActor?.id).not.toContain(pat.id);
+      expect(ownerActor?.id).not.toContain("Secret");
+
+      // Another signed-in teammate sees "<owner>'s agent", NEVER the private PAT label or token/owner IDs.
+      const mateList = await listComments(publicId, teammate);
+      const mateActor =
+        mateList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0];
+      expect(mateActor?.name).toBe("Owner Name's agent");
+      expect(mateActor?.name).not.toContain("Secret");
+      expect(mateActor?.id).toMatch(/^agent:[0-9a-f]{12}$/);
+      expect(mateActor?.id).not.toContain(owner.userId);
+      expect(mateActor?.id).not.toContain(pat.id);
+
+      // Guest viewer sees "Agent", NEVER private PAT label or IDs.
+      const guestList = await listComments(publicId, guest);
+      const guestActor =
+        guestList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0];
+      expect(guestActor?.name).toBe("Agent");
+      expect(guestActor?.id).toMatch(/^agent:[0-9a-f]{12}$/);
+      expect(guestActor?.id).not.toContain(owner.userId);
+      expect(guestActor?.id).not.toContain(pat.id);
+
+      // Anonymous viewer sees "Agent", NEVER private PAT label or IDs.
+      const anonList = await listComments(publicId, null);
+      const anonActor =
+        anonList.threads[0]?.comments[0]?.reactions?.[0]?.actors?.[0];
+      expect(anonActor?.name).toBe("Agent");
+      expect(anonActor?.id).toMatch(/^agent:[0-9a-f]{12}$/);
+      expect(anonActor?.id).not.toContain(owner.userId);
+      expect(anonActor?.id).not.toContain(pat.id);
+
+      // Removing via MCP still matches the bounded key cleanly.
+      const removed = await tool(c, "react_to_comment", {
+        id: publicId,
+        threadId: thread.id,
+        commentId,
+        emoji: "🎉",
+        remove: true,
+      });
+      expect(removed.isError).toBeFalsy();
+      const after = await listComments(publicId, owner);
+      expect(after.threads[0]?.comments[0]).not.toHaveProperty("reactions");
+    } finally {
+      await close(c);
+    }
+  });
+
   it("classifies REST route and MCP tool as artifact write targets in memory-guard", () => {
     const artId = newId();
     expect(

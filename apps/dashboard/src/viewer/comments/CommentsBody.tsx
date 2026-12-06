@@ -1840,7 +1840,7 @@ function CommentRow({
   const askHead = !!c.ask && mode !== "edit";
   return (
     <li
-      className={`group/comment flex flex-col gap-1 transition-opacity${
+      className={`group/comment relative flex flex-col gap-1 transition-opacity${
         isSending(c.id) ? " opacity-60" : ""
       }${
         mentionsMe
@@ -1853,6 +1853,18 @@ function CommentRow({
       aria-busy={isSending(c.id) || undefined}
       data-live={api.live.tint.has(c.id) ? "" : undefined}
     >
+      {canReact && mode === "view" && (
+        <ReactionQuickBar
+          reactions={c.reactions}
+          onToggle={(emoji) =>
+            toggleReaction.mutate({
+              thread: thread.id,
+              comment: c.id,
+              emoji,
+            })
+          }
+        />
+      )}
       <div
         ref={tight.ref}
         data-header-stage={tight.stage}
@@ -1870,18 +1882,6 @@ function CommentRow({
           />
         )}
         <div className="flex shrink-0 items-center gap-1">
-          {canReact && mode === "view" && (
-            <ReactionQuickBar
-              reactions={c.reactions}
-              onToggle={(emoji) =>
-                toggleReaction.mutate({
-                  thread: thread.id,
-                  comment: c.id,
-                  emoji,
-                })
-              }
-            />
-          )}
           {marks && (mentioned.length > 0 || told.length > 0) ? (
             <DeliveryFaces
               mentions={mentioned}

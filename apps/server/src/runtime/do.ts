@@ -3694,7 +3694,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (!(COMMENT_REACTION_EMOJIS as readonly string[]).includes(a.emoji))
       fail("bad_request", "Invalid reaction emoji");
     const actorKey = a.actorKey.trim().slice(0, 128);
-    const actorName = (a.actorName.trim() || "Member").slice(0, 80);
+    // #3999: human names are never stored in DO SQLite (resolved live from D1 users for PII/GDPR compliance).
+    const actorName = actorKey.startsWith("u:")
+      ? ""
+      : (a.actorName.trim() || "Agent").slice(0, 80);
     if (!actorKey) fail("bad_request", "Invalid actor");
     this.ensureSchema();
     const out = this.ctx.storage.transactionSync(() => {

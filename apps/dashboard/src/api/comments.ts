@@ -28,7 +28,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { inboxKey } from "../foryou/api";
 import {
@@ -785,8 +785,9 @@ export const useEditComment = (id: string, guest = false) =>
   );
 
 /** #3999: optimistically toggle a curated emoji reaction on a comment; syncs via server response & live WS. */
-export const useToggleReaction = (id: string, guest = false) =>
-  useRefetching(
+export const useToggleReaction = (id: string, guest = false) => {
+  const inFlightRef = useRef(new Set<string>());
+  const mut = useRefetching(
     id,
     guest,
     false,
@@ -810,6 +811,7 @@ export const useToggleReaction = (id: string, guest = false) =>
             if (c.id !== v.comment) return c;
             const current = c.reactions ?? [];
             const idx = current.findIndex((r) => r.emoji === v.emoji);
+            const myId = me.id ?? "me";
             let next: CommentReaction[];
             if (idx >= 0) {
               const hit = current[idx];
@@ -825,17 +827,13 @@ export const useToggleReaction = (id: string, guest = false) =>
                           count: r.count - 1,
                           reactedByMe: false,
                           actors: r.actors.filter(
-                            (a) =>
-                              a.id !== (me.id ? `u:${me.id}` : "me") &&
-                              a.id !== "me" &&
-                              a.name !== me.name,
+                            (a) => a.id !== myId && a.id !== "me",
                           ),
                         }
                       : r,
                   );
                 }
               } else {
-                const actorId = me.id ? `u:${me.id}` : "me";
                 next = current.map((r, i) =>
                   i === idx
                     ? {
@@ -844,21 +842,20 @@ export const useToggleReaction = (id: string, guest = false) =>
                         reactedByMe: true,
                         actors:
                           r.actors.length < COMMENT_REACTION_ACTORS_CAP
-                            ? [...r.actors, { id: actorId, name: me.name }]
+                            ? [...r.actors, { id: myId, name: me.name }]
                             : r.actors,
                       }
                     : r,
                 );
               }
             } else {
-              const actorId = me.id ? `u:${me.id}` : "me";
               next = [
                 ...current,
                 {
                   emoji: v.emoji,
                   count: 1,
                   reactedByMe: true,
-                  actors: [{ id: actorId, name: me.name }],
+                  actors: [{ id: myId, name: me.name }],
                 },
               ];
             }
@@ -869,25 +866,55 @@ export const useToggleReaction = (id: string, guest = false) =>
             return { ...c, reactions: next };
           }),
         })),
+      // Surgical rollback: restore ONLY the failed emoji so concurrent optimistic
+      // updates on other emojis for the same comment are preserved.
       undo: (list, v, prev) => {
-        const was = prev.threads
+        const wasComment = prev.threads
           .find((t) => t.id === v.thread)
           ?.comments.find((c) => c.id === v.comment);
-        if (!was) return list;
+        if (!wasComment) return list;
+        const prevEmoji = wasComment.reactions?.find(
+          (r) => r.emoji === v.emoji,
+        );
         return mapThread(list, v.thread, (t) => ({
           ...t,
           comments: t.comments.map((c) => {
             if (c.id !== v.comment) return c;
-            if (!was.reactions?.length) {
+            const current = c.reactions ?? [];
+            const idx = current.findIndex((r) => r.emoji === v.emoji);
+            let next: CommentReaction[];
+            if (prevEmoji) {
+              next =
+                idx >= 0
+                  ? current.map((r, i) => (i === idx ? prevEmoji : r))
+                  : [...current, prevEmoji];
+            } else {
+              next = current.filter((r) => r.emoji !== v.emoji);
+            }
+            if (next.length === 0) {
               const { reactions: _omit, ...rest } = c;
               return rest;
             }
-            return { ...c, reactions: was.reactions };
+            return { ...c, reactions: next };
           }),
         }));
       },
     },
   );
+  const mutate: typeof mut.mutate = (v, options) => {
+    const key = `${v.comment}:${v.emoji}`;
+    if (inFlightRef.current.has(key)) return;
+    inFlightRef.current.add(key);
+    mut.mutate(v, {
+      ...options,
+      onSettled: (data, error, vars, onMutateResult, context) => {
+        inFlightRef.current.delete(key);
+        options?.onSettled?.(data, error, vars, onMutateResult, context);
+      },
+    });
+  };
+  return { ...mut, mutate };
+};
 export const useDeleteComment = (
   id: string,
   guest = false,

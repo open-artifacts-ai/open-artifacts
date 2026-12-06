@@ -177,7 +177,11 @@ import {
   matchesAsker,
   personalPick,
 } from "./comment-provenance.js";
-import { reactionsView } from "./comment-reactions.js";
+import {
+  hasAgentReaction,
+  reactionsView,
+  reactionUserIds,
+} from "./comment-reactions.js";
 import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
@@ -654,7 +658,8 @@ const hasAgent = (c: StoredComment): boolean =>
   !!c.mentions?.length ||
   !!c.notified?.length ||
   !!c.ask?.answer?.by.agent ||
-  !!c.ask?.to.some((p) => p.kind === "agent");
+  !!c.ask?.to.some((p) => p.kind === "agent") ||
+  hasAgentReaction(c.reactions);
 
 async function ctxFor(
   env: Env,
@@ -1285,6 +1290,7 @@ function userIds(c: StoredComment, into: Set<string>): void {
   for (const m of c.notified ?? []) if (m.owner) into.add(m.owner);
   for (const id of c.people ?? []) into.add(id);
   if (c.askedBy) into.add(c.askedBy.userId);
+  reactionUserIds(c.reactions, into);
   if (!c.ask) return;
   for (const p of c.ask.to) into.add(p.kind === "user" ? p.key : p.owner);
   if (c.ask.answer?.by.kind === "user") into.add(c.ask.answer.by.ref);
@@ -1822,7 +1828,7 @@ const commentOfRaw = (
         }
       : {}),
     ...(c.reactions?.length
-      ? { reactions: reactionsView(c.reactions, viewer) }
+      ? { reactions: reactionsView(c.reactions, viewer, users) }
       : {}),
   };
 };

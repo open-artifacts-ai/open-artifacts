@@ -20,8 +20,10 @@ export function reactionTooltip(r: CommentReaction): string {
 }
 
 /**
- * Subtle hover/focus quick-reaction bar rendered inline in the comment header
- * action row so it adds zero vertical height to comments.
+ * Subtle hover/focus quick-reaction bar rendered completely out of flow as an
+ * absolute floating pill anchored to the top-right edge of the comment card,
+ * so 0-reaction comments have zero layout shift and never steal width from
+ * the comment header.
  */
 export function ReactionQuickBar({
   reactions,
@@ -34,7 +36,7 @@ export function ReactionQuickBar({
     <fieldset
       data-reaction-bar=""
       aria-label="Quick reactions"
-      className="m-0 flex items-center gap-0.5 border-0 p-0 opacity-0 transition-opacity group-hover/comment:opacity-100 group-focus-within/comment:opacity-100 focus-within:opacity-100"
+      className="pointer-events-none absolute top-0 right-0 z-10 m-0 flex items-center gap-0.5 rounded-full border border-border bg-popover/95 px-1 py-0.5 opacity-0 shadow-sm backdrop-blur-sm transition-opacity group-hover/comment:pointer-events-auto group-hover/comment:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
     >
       {QUICK_REACTION_EMOJIS.map((emoji) => {
         const active =
