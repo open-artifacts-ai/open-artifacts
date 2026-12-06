@@ -3335,8 +3335,143 @@ describe("#2381 S2 the Decisions tab", () => {
     expect(
       within(c).getByRole("button", { name: "Waiting on me 1" }),
     ).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(within(c).getByRole("button", { name: "Split 0" }));
+    fireEvent.click(within(c).getByRole("button", { name: "Split" }));
     expect(c.querySelector("[data-decision]")).toBeNull();
+    expect(c.querySelector("[data-decisions-filter-empty]")?.textContent).toBe(
+      "No split sign-offs on this page.",
+    );
+  });
+
+  it("#3799/#3802 renders split sign-off in the same row shape as decided rows with FaceStack groups", async () => {
+    serveThreads(() => [
+      askThread(
+        { id: "t-split" },
+        {
+          question: "Is the waitlist ready to open?",
+          shape: "signoff",
+          signoffState: "split",
+          to: [maya, sam, priya],
+          decider: undefined,
+          picks: [
+            {
+              by: maya,
+              optionId: "ready",
+              at: "2026-11-05T11:00:00Z",
+              typed: true,
+            },
+            {
+              by: sam,
+              optionId: "ready",
+              at: "2026-11-05T11:05:00Z",
+              typed: true,
+            },
+            {
+              by: priya,
+              optionId: "not_yet",
+              reason: "Check the approval email.",
+              at: "2026-11-05T11:10:00Z",
+              typed: true,
+            },
+          ],
+        },
+      ),
+      decided("done", "Which pricing table?", "2026-11-05T09:00:00Z"),
+    ]);
+    const c = await open();
+    expect(within(c).getByRole("button", { name: "Split 1" })).toBeVisible();
+    const splitRow = c.querySelector('[data-decision="c-ask"]') as HTMLElement;
+    expect(splitRow.className).toContain("decision-row");
+    expect(splitRow.textContent).toContain("Is the waitlist ready to open?");
+    expect(splitRow.textContent).toContain("Not decided");
+    expect(splitRow.querySelector(".decision-tag.split")?.textContent).toBe(
+      "Split",
+    );
+    expect(
+      splitRow.querySelector('[data-signoff-group="ready"]')?.textContent,
+    ).toContain("Ready");
+    expect(
+      splitRow.querySelectorAll('[data-signoff-group="ready"] [data-face]'),
+    ).toHaveLength(2);
+    expect(
+      splitRow.querySelector('[data-signoff-group="not_yet"]')?.textContent,
+    ).toContain("Not yet");
+    expect(
+      splitRow.querySelectorAll('[data-signoff-group="not_yet"] [data-face]'),
+    ).toHaveLength(1);
+    // No em-dash reason line inside the summary row.
+    expect(splitRow.textContent).not.toContain("Check the approval email.");
+    expect(splitRow.textContent).not.toContain("Asked by");
+  });
+
+  it("#3802 includes open asks waiting on someone else, passed asks, and 3+ weigh-in faces", async () => {
+    const me = person("me", "Ada", true);
+    const dana = person("dana", "Dana");
+    const passed = askThread(
+      { id: "t-passed" },
+      {
+        question: "Monthly or yearly shown first?",
+        to: [me, maya],
+        decider: me,
+        role: "decide",
+        handoffs: [{ from: maya, to: me, at: "2026-11-05T12:00:00Z" }],
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    passed.comments[0].id = "c-passed";
+    const otherOpen = askThread(
+      { id: "t-other-open" },
+      {
+        question: "Which pricing table goes on the landing page?",
+        to: [maya, priya],
+        decider: maya,
+        role: undefined,
+        picks: [
+          { by: priya, optionId: "a", at: "2026-11-05T11:30:00Z", typed: true },
+        ],
+      },
+    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
+    otherOpen.comments[0].id = "c-other-open";
+    const manyWeighers = decided(
+      "many",
+      "What do we call the weekly email?",
+      "2026-11-05T08:00:00Z",
+      {},
+      {
+        picks: [
+          { by: sam, optionId: "b", at: "x", typed: true },
+          { by: priya, optionId: "a", at: "x", typed: true },
+          { by: dana, optionId: "b", at: "x", typed: true },
+          { by: maya, optionId: "b", at: "x", typed: true },
+        ],
+      },
+    );
+    serveThreads(() => [manyWeighers, otherOpen, passed]);
+    const c = await open();
+    const rows = [...c.querySelectorAll("[data-decision]")];
+    // Waiting on you first, then other open ask, then decided row.
+    expect(rows.map((r) => r.getAttribute("data-decision"))).toEqual([
+      "c-passed",
+      "c-other-open",
+      "c-many",
+    ]);
+    expect(rows[0]?.textContent).toContain("Waiting on you");
+    expect(rows[0]?.textContent).toContain("You decide");
+    expect(rows[0]?.textContent).toContain("Passed to you by Maya");
+    expect(rows[1]?.textContent).toContain("Waiting on Maya");
+    expect(rows[1]?.textContent).toContain("1 weighed in");
+    expect(rows[2]?.textContent).toContain("3 weighed in, 1 differed");
+    expect(
+      rows[2]?.querySelectorAll("[data-weighed] [data-face]"),
+    ).toHaveLength(3);
+    // "Waiting on me" counts only asks needing the viewer (c-passed), not c-other-open.
+    expect(
+      within(c).getByRole("button", { name: "Waiting on me 1" }),
+    ).toBeVisible();
+    fireEvent.click(within(c).getByRole("button", { name: "Waiting on me 1" }));
+    expect(
+      [...c.querySelectorAll("[data-decision]")].map((r) =>
+        r.getAttribute("data-decision"),
+      ),
+    ).toEqual(["c-passed"]);
   });
   it("says 'No decisions yet' when there are no decisions or asks waiting on me", async () => {
     serveThreads(() => []);

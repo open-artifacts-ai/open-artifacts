@@ -1,4 +1,8 @@
-import { askPictureSummary, type CommentThread } from "@oa/shared";
+import {
+  askPictureSummary,
+  type CommentAuthor,
+  type CommentThread,
+} from "@oa/shared";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -14,12 +18,18 @@ import "./decisions.css";
 import { AuthorFace } from "./AuthorFace";
 import { needsMe } from "./askState";
 import { type Decision, weighIns } from "./decisionsModel";
-import { FaceStack } from "./FaceStack";
+import { type Face, FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
 import { optionIdOf, textOf } from "./ownWords";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
+
+const faceOf = (a: CommentAuthor): Face => ({
+  key: String(a.id ?? a.name),
+  round: a.kind !== "agent",
+  el: <AuthorFace a={a} small />,
+});
 
 /** The nearest ancestor that scrolls (the column, the panel's viewport or the sheet). */
 function scroller(el: HTMLElement | null): HTMLElement | null {
@@ -157,62 +167,176 @@ function Row({
 }) {
   if (d.kind === "waiting") {
     const handoff = d.ask.handoffs?.at(-1);
+    const waitingOnMe = needsMe(d.ask);
+    const isSignoff = d.ask.shape === "signoff";
+    const iDecide =
+      !isSignoff &&
+      (d.ask.role === "decide" ||
+        d.ask.decider?.me === true ||
+        (!d.ask.decider && waitingOnMe));
+    const headline = isSignoff
+      ? waitingOnMe
+        ? "Waiting on you"
+        : "Waiting on sign-off"
+      : iDecide
+        ? "Waiting on you"
+        : d.ask.decider
+          ? `Waiting on ${d.ask.decider.name}`
+          : `Waiting on ${d.ask.to[0]?.name ?? "a decision"}`;
+    const tag = isSignoff
+      ? waitingOnMe
+        ? "Sign off"
+        : undefined
+      : iDecide
+        ? d.ask.role === "decide" || d.ask.decider?.me
+          ? "You decide"
+          : undefined
+        : waitingOnMe
+          ? "Weigh in"
+          : undefined;
+    const weighers = !isSignoff
+      ? (d.ask.picks ?? []).filter((p) =>
+          d.ask.decider?.id ? p.by.id !== d.ask.decider.id : true,
+        )
+      : [];
+    const readyPicks = isSignoff
+      ? (d.ask.picks ?? []).filter((p) => p.optionId === "ready")
+      : [];
+    const parts: { key: string; el: ReactNode }[] = [
+      ...(handoff && !handoff.takeBack
+        ? [
+            {
+              key: "handoff",
+              el: (
+                <span className="inline-flex items-center gap-1.5">
+                  <FaceStack faces={[faceOf(handoff.from)]} />
+                  {handoff.to.me
+                    ? `Passed to you by ${handoff.from.name}`
+                    : `Passed to ${handoff.to.name} by ${handoff.from.name}`}
+                </span>
+              ),
+            },
+          ]
+        : []),
+      ...(readyPicks.length > 0
+        ? [
+            {
+              key: "ready",
+              el: (
+                <span
+                  data-signoff-group="ready"
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <FaceStack
+                    faces={readyPicks.map((p) => faceOf(p.by))}
+                    shown={3}
+                  />
+                  <span>Ready</span>
+                </span>
+              ),
+            },
+          ]
+        : []),
+      ...(weighers.length > 0
+        ? [
+            {
+              key: "weighed",
+              el: (
+                <span
+                  data-weighed=""
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <FaceStack
+                    faces={weighers.map((p) => faceOf(p.by))}
+                    shown={3}
+                  />
+                  <span>{weighers.length} weighed in</span>
+                </span>
+              ),
+            },
+          ]
+        : []),
+      {
+        key: "at",
+        el: <time dateTime={d.at}>{versionDate(d.at)}</time>,
+      },
+    ];
     return (
-      <li data-decision={d.id} className="decision-row">
-        <button type="button" className="w-full text-left" onClick={onOpen}>
-          <span className="block text-[13px] text-muted-foreground">
-            {d.ask.question}
-          </span>
-          <strong>Waiting on you</strong>
-          {d.ask.role === "decide" && (
-            <span className="decision-tag deciding">You decide</span>
-          )}
-          <span className="flex items-center gap-1 text-[12.5px] text-muted-foreground">
-            {handoff?.to.me && !handoff.takeBack && (
-              <>
-                <AuthorFace a={handoff.from} small />
-                Passed to you by {handoff.from.name}
-              </>
-            )}
-            <time dateTime={d.at}>{versionDate(d.at)}</time>
-          </span>
+      <li
+        data-decision={d.id}
+        className="decision-row flex flex-col hover:bg-muted/40"
+      >
+        <p className={`m-0 text-[13px] ${MUTED} break-words`}>
+          {d.ask.question}
+        </p>
+        <button
+          type="button"
+          onClick={onOpen}
+          className={`flex flex-wrap cursor-pointer items-center gap-x-1.5 gap-y-0.5 border-0 bg-transparent p-0 text-left font-semibold text-foreground after:absolute after:inset-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] ${CTXT}`}
+        >
+          <span className="min-w-0 break-words">{headline}</span>
+          {tag && <span className="decision-tag deciding">{tag}</span>}
         </button>
+        <p
+          data-decision-meta=""
+          className={`m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${TXT} ${MUTED}`}
+        >
+          {parts.map((part) => (
+            <span key={part.key}>{part.el}</span>
+          ))}
+        </p>
       </li>
     );
   }
-  if (d.kind === "signoff")
+  if (d.kind === "signoff") {
+    const split = d.ask.signoffState === "split";
     return (
-      <li data-decision={d.id} className="decision-row">
-        <button type="button" onClick={onOpen} className="w-full text-left">
-          <span className="block text-[13px] text-muted-foreground">
-            {d.ask.question}
+      <li
+        data-decision={d.id}
+        className="decision-row flex flex-col hover:bg-muted/40"
+      >
+        <p className={`m-0 text-[13px] ${MUTED} break-words`}>
+          {d.ask.question}
+        </p>
+        <button
+          type="button"
+          onClick={onOpen}
+          className={`flex flex-wrap cursor-pointer items-center gap-x-1.5 gap-y-0.5 border-0 bg-transparent p-0 text-left font-semibold text-foreground after:absolute after:inset-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] ${CTXT}`}
+        >
+          <span className="min-w-0 break-words">
+            {split ? "Not decided" : "Everyone is Ready"}
           </span>
-          <strong>
-            {d.ask.signoffState === "split"
-              ? "Not decided"
-              : "Everyone is Ready"}
-          </strong>
-          {d.ask.signoffState === "split" && (
-            <span className="decision-tag split">Split</span>
-          )}
-          <span className="flex flex-wrap gap-2 text-[12.5px] text-muted-foreground">
-            {(["ready", "not_yet"] as const).map((choice) => {
-              const picks = d.ask.picks?.filter((p) => p.optionId === choice);
-              return picks?.length ? (
-                <span className="inline-flex items-center gap-1" key={choice}>
-                  {picks.map((p) => (
-                    <AuthorFace key={p.by.id ?? p.by.name} a={p.by} small />
-                  ))}
-                  {choice === "ready" ? "Ready" : "Not yet"}
-                </span>
-              ) : null;
-            })}
+          {split && <span className="decision-tag split">Split</span>}
+        </button>
+        <p
+          data-decision-meta=""
+          className={`m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${TXT} ${MUTED}`}
+        >
+          {(["ready", "not_yet"] as const).map((choice) => {
+            const picks = d.ask.picks?.filter((p) => p.optionId === choice);
+            return picks?.length ? (
+              <span
+                className="inline-flex items-center gap-1.5"
+                key={choice}
+                data-signoff-group={choice}
+              >
+                <FaceStack faces={picks.map((p) => faceOf(p.by))} shown={3} />
+                <span>{choice === "ready" ? "Ready" : "Not yet"}</span>
+              </span>
+            ) : null;
+          })}
+          <span>
             <time dateTime={d.at}>{versionDate(d.at)}</time>
           </span>
-          {d.ask.replacedBy && <span>Closed and re-asked</span>}
-        </button>
+        </p>
+        {d.ask.replacedBy && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <Pill data-chip="replaced">Closed and re-asked</Pill>
+          </div>
+        )}
       </li>
     );
+  }
   const { ask, answer, thread } = d;
   const opt = ask.options.find((o) => o.id === optionIdOf(answer));
   const startingOption = ask.options.find(
@@ -250,20 +374,15 @@ function Row({
       </Pill>,
     );
   const by = answer.by;
+  const weighers = (ask.picks ?? []).filter((p) =>
+    by.id ? p.by.id !== by.id : p.by.name !== by.name,
+  );
   const parts: { key: string; el: ReactNode }[] = [
     {
       key: "by",
       el: (
         <span className="inline-flex items-center gap-1.5">
-          <FaceStack
-            faces={[
-              {
-                key: String(by.id ?? by.name),
-                round: by.kind !== "agent",
-                el: <AuthorFace a={by} small />,
-              },
-            ]}
-          />
+          <FaceStack faces={[faceOf(by)]} />
           {by.me ? "You decided" : `${by.name} decided`}
         </span>
       ),
@@ -303,13 +422,14 @@ function Row({
           {
             key: "n",
             el: (
-              <span data-weighed="" className="inline-flex items-center gap-1">
-                {w.n <= 2 &&
-                  ask.picks
-                    ?.filter((p) => p.by.id !== by.id)
-                    .map((p) => (
-                      <AuthorFace key={p.by.id ?? p.by.name} a={p.by} small />
-                    ))}
+              <span
+                data-weighed=""
+                className="inline-flex items-center gap-1.5"
+              >
+                <FaceStack
+                  faces={weighers.map((p) => faceOf(p.by))}
+                  shown={3}
+                />
                 <span>
                   {w.n} weighed in
                   {w.differed > 0 ? `, ${w.differed} differed` : ""}
@@ -448,7 +568,7 @@ export function DecisionsView({
     All: all,
     "Waiting on me": all.filter(
       (d) =>
-        d.kind === "waiting" ||
+        (d.kind === "waiting" && needsMe(d.ask)) ||
         (d.kind === "signoff" && !d.ask.closed && needsMe(d.ask)),
     ),
     Split: all.filter(
@@ -486,31 +606,51 @@ export function DecisionsView({
         </p>
       </div>
     );
+  const shown = groups[filter];
   return (
-    <div ref={root} className="rounded-xl border bg-card">
-      <div className="decision-filters">
-        {(["All", "Waiting on me", "Split"] as const).map((label) => (
-          <button
-            key={label}
-            type="button"
-            aria-pressed={filter === label}
-            onClick={() => setFilter(label)}
-          >
-            {label}
-            {label !== "All" && ` ${groups[label].length}`}
-          </button>
-        ))}
-      </div>
-      <ul aria-label="Decisions" className="m-0 flex list-none flex-col p-0">
-        {groups[filter].map((d) => (
-          <Row
-            key={d.id}
-            d={d}
-            all={all}
-            onOpen={() => openRow(d.id, d.thread)}
-          />
-        ))}
-      </ul>
+    <div ref={root} className="overflow-hidden rounded-xl border bg-card">
+      <fieldset className="decision-filters" aria-label="Filter decisions">
+        {(["All", "Waiting on me", "Split"] as const).map((label) => {
+          const count = groups[label].length;
+          return (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={filter === label}
+              onClick={() => setFilter(label)}
+            >
+              {label}
+              {label !== "All" && count > 0 && (
+                <>
+                  {" "}
+                  <span className="decision-filter-count">{count}</span>
+                </>
+              )}
+            </button>
+          );
+        })}
+      </fieldset>
+      {shown.length > 0 ? (
+        <ul aria-label="Decisions" className="m-0 flex list-none flex-col p-0">
+          {shown.map((d) => (
+            <Row
+              key={d.id}
+              d={d}
+              all={all}
+              onOpen={() => openRow(d.id, d.thread)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p
+          data-decisions-filter-empty=""
+          className={`m-0 border-t border-[var(--oa-border)] px-3 py-4 text-center ${TXT} ${MUTED}`}
+        >
+          {filter === "Split"
+            ? "No split sign-offs on this page."
+            : "Nothing waiting on you."}
+        </p>
+      )}
     </div>
   );
 }
