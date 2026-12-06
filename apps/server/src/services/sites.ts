@@ -77,7 +77,7 @@ export async function upsertSite(
   // The row as it is now: a site may only serve what is public and present.
   const art = await stmt(
     env.DB,
-    `select visibility, format, deleted_at as deletedAt, capabilities,
+    `select visibility, format, native_design as nativeDesign, deleted_at as deletedAt, capabilities,
        data_writers as dataWriters,
        ${sealedRaw()} as sealed
        from artifacts where id = ?1`,
@@ -86,6 +86,7 @@ export async function upsertSite(
     .first<{
       visibility: string;
       format: string;
+      nativeDesign: number;
       deletedAt: number | null;
       capabilities: string;
       dataWriters: string;
@@ -102,7 +103,7 @@ export async function upsertSite(
     );
   if (art.visibility !== "public")
     throw new ApiError("bad_request", "A site must serve a public artifact");
-  if (art.format !== "html")
+  if (art.format !== "html" || art.nativeDesign === 1)
     throw new ApiError("bad_request", "A site must serve an HTML artifact");
   let caps: { db?: boolean; viewer?: boolean } = {};
   try {

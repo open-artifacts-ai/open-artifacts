@@ -4,6 +4,7 @@ import {
   useNavigate,
   useSearch as useRouteSearch,
 } from "@tanstack/react-router";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ArtifactRow } from "./ArtifactRow";
@@ -17,7 +18,19 @@ export function SearchPage() {
   useDocumentTitle("Search");
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
-  const raw = useRouteSearch({ strict: false }) as SearchAddress;
+  const addressed = useRouteSearch({ strict: false }) as SearchAddress;
+  const designEnabled = useFlag("design.enabled");
+  const raw = designEnabled
+    ? addressed
+    : {
+        ...addressed,
+        format: addressed.format === "design" ? undefined : addressed.format,
+        formats:
+          addressed.formats
+            ?.split(",")
+            .filter((f) => f !== "design")
+            .join(",") || undefined,
+      };
   const navigate = useNavigate();
   const set = (search: SearchAddress) =>
     void navigate({ to: "/search", search } as never);

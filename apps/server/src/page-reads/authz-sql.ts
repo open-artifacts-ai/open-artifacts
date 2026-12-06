@@ -125,6 +125,7 @@ export function listFilterSql(
   includeDeleted = false,
   spaceId?: string,
   folderId?: string,
+  format?: ListQuery["format"],
 ): SQL {
   if (c.kind !== "user") return sql`0`;
   const { user } = c;
@@ -180,9 +181,21 @@ export function listFilterSql(
     spaceId === undefined
       ? filter
       : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
-  // #1499: a folder's direct pages (the caller's access to the folder is
-  // checked by the caller of this filter, before it reaches the list).
-  return folderId === undefined
-    ? scoped
-    : (and(eq(artifacts.folderId, folderId), scoped) as SQL);
+  const kind =
+    format === "doc"
+      ? eq(artifacts.doc, 1)
+      : format === "design"
+        ? eq(artifacts.nativeDesign, 1)
+        : format
+          ? and(
+              eq(artifacts.format, format),
+              eq(artifacts.doc, 0),
+              eq(artifacts.nativeDesign, 0),
+            )
+          : undefined;
+  const inFolder =
+    folderId === undefined
+      ? scoped
+      : and(eq(artifacts.folderId, folderId), scoped);
+  return and(inFolder, kind) as SQL;
 }

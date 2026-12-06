@@ -44,6 +44,7 @@ import { GetStarted } from "./GetStarted";
 import { LibraryIcon } from "./icons";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
+import { NewDesign } from "./NewDesign";
 import {
   AGENT_LINE,
   DocsGate,
@@ -179,6 +180,8 @@ export function Library({ scope }: { scope: Scope }) {
     view?: View;
     filter?: string;
   };
+  const designEnabled = useFlag("design.enabled");
+  const format = s.format === "design" && !designEnabled ? undefined : s.format;
   // The root route passes unvalidated params through: a stale filter value is none.
   const filter = s.filter === "needs_answer" ? s.filter : undefined;
   const audienceParsed = AudienceFilterSchema.safeParse(s.audience);
@@ -198,7 +201,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   const q = useLibraryQuery({
     scope,
-    format: s.format,
+    format,
     agent,
     agentVia,
     space: space?.id,
@@ -260,7 +263,7 @@ export function Library({ scope }: { scope: Scope }) {
   const foldersEnabled = useFlag("folders.enabled");
   const [newFolderOpen, setNewFolderOpen] = useState(false);
 
-  const filtered = Boolean(s.format || agent || agentVia || filter || audience);
+  const filtered = Boolean(format || agent || agentVia || filter || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   // Personal-root folder creation is permitted for the personal owner even under a plan cap
@@ -366,7 +369,7 @@ export function Library({ scope }: { scope: Scope }) {
       )}
       <Filters
         outsider={guest}
-        format={s.format}
+        format={format}
         agent={agent}
         agents={agents}
         waiting={filter}
@@ -545,6 +548,9 @@ export function Library({ scope }: { scope: Scope }) {
           )}
         </div>
         <span className="flex-1" />
+        {canCreate && !frozen && (!space || canPublishHere) && (
+          <NewDesign spaceId={uploadSpace} />
+        )}
         {canCreateFolder && (
           <Button
             type="button"

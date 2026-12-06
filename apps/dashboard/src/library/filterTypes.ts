@@ -3,6 +3,7 @@ import type { Format, Page } from "@oa/shared";
 export const typeLabels = {
   html: "Page",
   doc: "Doc",
+  design: "Design",
   pdf: "PDF",
   image: "Image",
   code: "Code",

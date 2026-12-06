@@ -9,6 +9,7 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
+import { useFlag } from "../api/useFlag";
 import { BAR } from "./ui";
 
 const LABEL: Record<Format, string> = {
@@ -18,6 +19,7 @@ const LABEL: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
 };
 // Radix items can't hold "", so "All" travels as a sentinel.
 const ALL = "__all";
@@ -95,6 +97,8 @@ function Choice<T extends string>({
 }
 
 export function Filters(p: FilterProps) {
+  const designEnabled = useFlag("design.enabled");
+  const formats = FORMATS.filter((f) => f.value !== "design" || designEnabled);
   const agents =
     p.agent && !p.agents.includes(p.agent) ? [...p.agents, p.agent] : p.agents;
   return (
@@ -102,7 +106,7 @@ export function Filters(p: FilterProps) {
       {/* Six formats don't fit a phone as toggles: a select there, like Agent. */}
       <Choice
         label="Format"
-        options={FORMATS}
+        options={formats}
         value={p.format ?? ALL}
         onChange={(v) => p.onFormat(v === ALL ? undefined : (v as Format))}
         className="max-[600px]:hidden"
@@ -119,7 +123,7 @@ export function Filters(p: FilterProps) {
           <SelectValue />
         </SelectTrigger>
         <SelectContent position="popper">
-          {FORMATS.map((f) => (
+          {formats.map((f) => (
             <SelectItem key={f.value} value={f.value} className={TEXT}>
               {f.label}
             </SelectItem>

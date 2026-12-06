@@ -1,4 +1,5 @@
 import {
+  DESIGN_PREVIEW,
   EXPIRED_MESSAGE,
   type Format,
   IMAGE_CONTENT_TYPES,
@@ -12,6 +13,11 @@ import { methodNotAllowed, ROBOTS } from "../app.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import { enforceContentPolicy, mw } from "../auth/route-policy.js";
 import { sealedRaw } from "../auth/sealed.js";
+import {
+  decodeArtifactFormat,
+  decodeVersionKind,
+  type PhysicalFormat,
+} from "../db/artifact-format.js";
 import type { Env } from "../env.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
@@ -176,7 +182,9 @@ function lruSet(k: string, v: VersionData): void {
 }
 
 type Row = {
-  format: Format;
+  format: PhysicalFormat;
+  native_design: number;
+  doc: number;
   current_version: number;
   visibility: string;
   deleted_at: number | null;
@@ -188,7 +196,8 @@ type Row = {
   entry?: string;
   manifest?: string;
   language?: string | null;
-  vformat?: Format | null;
+  vformat?: PhysicalFormat | null;
+  vdesign?: number;
 };
 
 // The bound viewer's row by primary key, in the same statement (P3 T11):
@@ -219,28 +228,47 @@ async function load(
   const cached = lruGet(key);
   if (cached) {
     const row = await env.DB.prepare(
-      `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, ${VIEWER_COLS}
+      `select a.format, a.native_design, a.doc, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, ${VIEWER_COLS}
        from artifacts a ${VIEWER_JOIN} where a.id = ?1`,
     )
       .bind(id, uid)
       .first<Row>();
-    return row ? { row, data: cached } : null;
+    return row && (row.native_design === 1) === (cached.format === "design")
+      ? { row, data: cached }
+      : null;
   }
   // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818); public files use isPubliclyServable
   const row = await env.DB.prepare(
-    `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
-       v.format as vformat, ${VIEWER_COLS}
+    `select a.format, a.native_design, a.doc, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
+       v.format as vformat, v.native_design as vdesign, ${SEALED_COL}, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
   )
     .bind(id, uid, v)
     .first<Row>();
-  if (!row || row.entry == null || row.manifest == null) return null;
+  if (
+    !row ||
+    row.entry == null ||
+    row.manifest == null ||
+    row.vdesign === undefined
+  )
+    return null;
+  let format: Format | null;
+  try {
+    const artifact = decodeArtifactFormat(
+      row.format,
+      row.native_design,
+      row.doc,
+    );
+    format = decodeVersionKind(artifact, row.vformat ?? null, row.vdesign);
+  } catch {
+    return null;
+  }
   const entries = JSON.parse(row.manifest) as ManifestEntry[];
   const data: VersionData = {
     entry: row.entry,
     language: row.language ?? null,
-    format: row.vformat ?? null,
+    format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
   lruSet(key, data);
@@ -500,7 +528,17 @@ async function serve(
       ? CACHE_PUBLIC
       : CACHE_SIGNED;
 
-  const format = data.format ?? row.format;
+  let format: Format;
+  try {
+    const artifact = decodeArtifactFormat(
+      row.format,
+      row.native_design,
+      row.doc,
+    );
+    format = data.format ?? artifact;
+  } catch {
+    throw notFound();
+  }
   if (path !== "__view") {
     const e = data.files.get(path);
     if (!e) throw notFound();
@@ -519,7 +557,7 @@ async function serve(
     }
     return serveFile(c, e, cache, e.contentType, mode === "dl");
   }
-  if (format !== "html") {
+  if (format !== "html" && format !== "design") {
     const oa = await loadOa(c.env);
     const page = renderPage(oa, data.entry, format, data.language);
     return new Response(page ?? RENDERER_MISSING, {
@@ -530,13 +568,14 @@ async function serve(
       },
     });
   }
+  const entry = format === "design" ? DESIGN_PREVIEW : data.entry;
   // A nested entry must load from its own directory so relative URLs work.
-  if (data.entry.includes("/"))
+  if (entry.includes("/"))
     return new Response(null, {
       status: 302,
-      headers: { Location: entryLocation(data.entry), "Cache-Control": cache },
+      headers: { Location: entryLocation(entry), "Cache-Control": cache },
     });
-  const e = data.files.get(data.entry);
+  const e = data.files.get(entry);
   if (!e) throw notFound();
   return serveFile(c, e, cache, "text/html");
 }

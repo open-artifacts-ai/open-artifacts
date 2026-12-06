@@ -37,7 +37,7 @@ import {
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError, logWarn } from "../log.js";
+import { logError, logWarn, redact } from "../log.js";
 import {
   fitItemsToBudget,
   type OversizedDataDocSummary,
@@ -2103,26 +2103,58 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (job && indexDue) {
       const same = "where id = 1 and seq = ?";
       const key = [job.seq] as const;
+      let phase: "index" | "success_delete" = "index";
       try {
         await this.indexer(this.env, job.artifactId, job.version);
+        phase = "success_delete";
         this.sql.exec(`delete from index_job ${same}`, ...key);
       } catch (e) {
-        const attempts = job.attempts + 1;
-        if (attempts >= INDEX_MAX_ATTEMPTS) {
-          logError("index_failed", e, {
+        try {
+          const attempts = job.attempts + 1;
+          if (attempts >= INDEX_MAX_ATTEMPTS) {
+            logError("index_failed", e, {
+              artifactId: job.artifactId,
+              version: job.version,
+              attempts,
+            });
+            this.sql.exec(`delete from index_job ${same}`, ...key);
+            await this.markFailed("index_failed", job.artifactId, job.version);
+          } else
+            this.sql.exec(
+              `update index_job set attempts = ?, due = ? ${same}`,
+              attempts,
+              this.now() + indexBackoffMs(attempts),
+              ...key,
+            );
+        } catch (bookkeepingError) {
+          // RPC error forwarding need not preserve AggregateError.errors/cause.
+          // Keep both failures visible through the existing bounded/redacted channel.
+          const detail = {
             artifactId: job.artifactId,
             version: job.version,
-            attempts,
-          });
-          this.sql.exec(`delete from index_job ${same}`, ...key);
-          await this.markFailed("index_failed", job.artifactId, job.version);
-        } else
-          this.sql.exec(
-            `update index_job set attempts = ?, due = ? ${same}`,
-            attempts,
-            this.now() + indexBackoffMs(attempts),
-            ...key,
+            originalUndefined: e === undefined,
+            bookkeepingUndefined: bookkeepingError === undefined,
+          };
+          logError("index_retry_original_failed", e, detail);
+          logError("index_retry_bookkeeping_failed", bookkeepingError, detail);
+          const summary = (failure: unknown) => {
+            if (!(failure instanceof Error)) return typeof failure;
+            const message = redact(String(failure.message));
+            const bounded =
+              message.length > 300
+                ? `${message.slice(0, 180)}…${message.slice(-119)}`
+                : message;
+            return `${redact(String(failure.name)).slice(0, 40)}: ${bounded}`;
+          };
+          throw new AggregateError(
+            [e, bookkeepingError],
+            `index retry bookkeeping failed; phase=${phase}; primary=${summary(e)}; bookkeeping=${summary(bookkeepingError)}`.slice(
+              0,
+              800,
+            ),
+            { cause: e },
           );
+        }
       }
     }
     // The job ended (indexed, or dropped after its attempts): held requests answer.

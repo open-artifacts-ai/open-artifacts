@@ -7,9 +7,17 @@ import { env } from "cloudflare:workers";
 import {
   type ArtifactSummary,
   type CommentList,
+  DESIGN_CREATE_PATH,
+  DESIGN_SOURCE,
+  DesignSnapshotSchema,
+  designAppearanceField,
+  designBoardPath,
+  designElementField,
+  designPath,
   newId,
   R,
   type Share,
+  UploadCreatedSchema,
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
@@ -19,7 +27,14 @@ import { createPat } from "../src/auth/pat.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { purgeNow } from "../src/services/artifacts.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
-import { api, errOf, login, PAID_ENV, runIndex } from "./helpers.js";
+import {
+  api,
+  errOf,
+  fetchAndWait,
+  login,
+  PAID_ENV,
+  runIndex,
+} from "./helpers.js";
 
 const app = createApp();
 const SPACES_ENV = { ...(env as object), FEATURES: "spaces" } as typeof env;
@@ -81,6 +96,212 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
       .bind(restricted.userId)
       .run();
+  });
+
+  it("copies a pinned native Design and its independent assets for a viewer", async () => {
+    const png = Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQDrjwHwAEIAJDihRn9wAAAABJRU5ErkJggg==",
+      ),
+      (char) => char.charCodeAt(0),
+    );
+    const board = crypto.randomUUID();
+    const layer = crypto.randomUUID();
+    const created = await api(app, DESIGN_CREATE_PATH, owner.cookie, {
+      method: "POST",
+      body: {
+        title: "Copyable Design",
+        requestId: crypto.randomUUID(),
+        pages: [
+          {
+            id: crypto.randomUUID(),
+            name: "Catalog",
+            boards: [
+              {
+                id: board,
+                name: "Desktop",
+                device: "desktop",
+                elements: [
+                  { id: layer, kind: "image", label: "Saved version" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json<{ id: string }>();
+    const sha256 = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", png)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const asset = `design/assets/${sha256}.png`;
+    const signed = await api(app, R.uploads, owner.cookie, {
+      method: "POST",
+      body: { artifactId: id, path: asset, size: png.byteLength, sha256 },
+    });
+    expect(signed.status).toBe(201);
+    const { url, uploadId } = UploadCreatedSchema.parse(await signed.json());
+    expect(
+      (
+        await fetchAndWait(
+          app,
+          new Request(url, {
+            method: "PUT",
+            body: png,
+            headers: { "content-length": String(png.byteLength) },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(204);
+    const attached = await api(app, designPath(id), owner.cookie, {
+      method: "POST",
+      body: {
+        requestId: crypto.randomUUID(),
+        baseVersion: 1,
+        changes: [
+          {
+            field: designAppearanceField(layer),
+            revision: null,
+            value: { image: asset },
+          },
+        ],
+        uploads: { [asset]: uploadId },
+      },
+    });
+    expect(attached.status, await attached.clone().text()).toBe(200);
+    const snapshot = async (artifact: string, cookie: string) =>
+      DesignSnapshotSchema.parse(
+        await (await api(app, designPath(artifact), cookie)).json(),
+      );
+    const pinned = await snapshot(id, owner.cookie);
+    const rename = (
+      artifact: string,
+      cookie: string,
+      revision: string | undefined,
+      baseVersion: number,
+      value: string,
+    ) =>
+      api(app, designPath(artifact), cookie, {
+        method: "POST",
+        body: {
+          requestId: crypto.randomUUID(),
+          baseVersion,
+          changes: [{ field: designElementField(layer), revision, value }],
+        },
+      });
+    expect(
+      (
+        await rename(
+          id,
+          owner.cookie,
+          pinned.native?.elements[layer].revision,
+          2,
+          "Newer version",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(app, R.shares(id), owner.cookie, {
+          method: "PUT",
+          body: { email: viewer.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    const request = (cookie: string) =>
+      api(app, R.copyArtifact(id), cookie, {
+        method: "POST",
+        body: { version: 2 },
+      });
+    expect((await request(stranger.cookie)).status).toBe(404);
+    const copied = await request(viewer.cookie);
+    expect(copied.status).toBe(201);
+    const copy = await copied.json<ArtifactSummary>();
+    expect(copy).toMatchObject({
+      format: "design",
+      visibility: "private",
+      currentVersion: 1,
+    });
+    expect((await api(app, designPath(copy.id), owner.cookie)).status).toBe(
+      404,
+    );
+    await runIndex(copy.id);
+    const search = async (cookie: string, query: string) => {
+      const response = await api(
+        app,
+        `${R.search}?q=${encodeURIComponent(query)}`,
+        cookie,
+      );
+      expect(response.status).toBe(200);
+      return (await response.json<{ items: ArtifactSummary[] }>()).items;
+    };
+    const copyHit = (hits: ArtifactSummary[]) =>
+      hits.find(({ id }) => id === copy.id);
+    expect(copyHit(await search(viewer.cookie, "Saved version"))?.format).toBe(
+      "design",
+    );
+    expect(
+      copyHit(await search(viewer.cookie, "Newer version")),
+    ).toBeUndefined();
+    expect(
+      copyHit(await search(owner.cookie, "Saved version")),
+    ).toBeUndefined();
+    expect(
+      (
+        await api(app, R.shares(copy.id), viewer.cookie, {
+          method: "PUT",
+          body: { email: stranger.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      copyHit(await search(stranger.cookie, "Saved version")),
+    ).toMatchObject({
+      format: "design",
+      description: null,
+    });
+    expect((await api(app, designPath(id), stranger.cookie)).status).toBe(404);
+    const paths = [DESIGN_SOURCE, designBoardPath(board), asset];
+    const bytes = (
+      artifact: string,
+      version: number,
+      path: string,
+      cookie: string,
+    ) =>
+      api(app, R.versionFile(artifact, version, path), cookie).then(
+        async (response) => {
+          expect(response.status).toBe(200);
+          return new Uint8Array(await response.arrayBuffer());
+        },
+      );
+    const sourceFiles = await Promise.all(
+      paths.map((path) => bytes(id, 2, path, owner.cookie)),
+    );
+    expect(await purgeNow(env, id)).toBe(true);
+    const copyFiles = await Promise.all(
+      paths.map((path) => bytes(copy.id, 1, path, viewer.cookie)),
+    );
+    expect(copyFiles).toEqual(sourceFiles);
+    expect(copyFiles[2]).toEqual(png);
+    const draft = await snapshot(copy.id, viewer.cookie);
+    expect(draft.native).toEqual(pinned.native);
+    expect(
+      (
+        await rename(
+          copy.id,
+          viewer.cookie,
+          draft.native?.elements[layer].revision,
+          1,
+          "Edited copy",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await snapshot(copy.id, viewer.cookie)).native?.elements[layer].value,
+    ).toBe("Edited copy");
   });
 
   it("viewer, commenter, editor, and owner can copy; copy is private and owned by copier", async () => {

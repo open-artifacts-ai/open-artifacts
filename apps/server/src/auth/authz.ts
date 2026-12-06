@@ -4,7 +4,6 @@ import {
   type AccessLevel,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
-  type ListQuery,
   type Member,
   type ShareRole,
   type SpaceRole,
@@ -15,8 +14,8 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
+import type { artifacts } from "../db/schema.js";
 import {
-  type artifacts,
   directoryMembers,
   orgGroupMappings,
   spaceMembers,

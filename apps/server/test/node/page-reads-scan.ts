@@ -38,6 +38,7 @@ import ts from "typescript";
 export const TABLE_EXPORTS: readonly string[] = [
   "artifacts",
   "versions",
+  "designRequests",
   "versionContributors",
   "shares",
   "legacyViewerComments",
@@ -63,6 +64,7 @@ export const SQL_TABLES: readonly string[] = [
   "artifacts",
   "versions",
   "version_contributors",
+  "design_requests",
   "shares",
   "legacy_viewer_comments",
   "artifact_asks",

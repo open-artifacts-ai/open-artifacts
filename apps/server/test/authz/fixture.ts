@@ -25,7 +25,6 @@ import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
 import { directEnv, hostedEnv, hostedProps } from "../directory-helpers.js";
-import { fetchAndWait } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
   ARTIFACTS,
@@ -105,9 +104,9 @@ const STAGING_SETTINGS: Partial<Env> = {
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
   FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // #1499: the folder surfaces are runtime-flagged off in production; the
-  // authz matrix proves every folder route's policy with the flag on.
-  FLAG_OVERRIDES: "folders.enabled=true",
+  // Folder and Design surfaces default off in production. This matrix
+  // proves their role policies with both on; rollout-off tests stay separate.
+  FLAG_OVERRIDES: "folders.enabled=true,design.enabled=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -166,19 +165,43 @@ export const io: ProbeIO = {
     // The edge sets it on every real request (anonymous socket and write
     // keys); one per request, so no limiter budget is shared across cells.
     if (!h.has("cf-connecting-ip")) h.set("cf-connecting-ip", nextIp());
-    if (!PROPS)
-      return fetchAndWait(worker as never, new Request(req, { headers: h }), E);
+    const ctx = createExecutionContext();
     // Writable, as the platform's are: the MCP route sets ctx.props to the
     // OAuth grant's.
-    const ctx = createExecutionContext();
-    Object.defineProperty(ctx, "props", { value: PROPS, writable: true });
-    const r = await worker.fetch(
-      new Request(req, { headers: h }) as never,
-      E as never,
-      ctx as never,
-    );
-    await waitOnExecutionContext(ctx);
-    return r;
+    if (PROPS)
+      Object.defineProperty(ctx, "props", { value: PROPS, writable: true });
+    const errors: unknown[] = [];
+    let response: Response | undefined;
+    try {
+      response = await worker.fetch(
+        new Request(req, { headers: h }) as never,
+        E as never,
+        ctx as never,
+      );
+      // These stateless POST replies are finite JSON/SSE. Their handlers can
+      // register waitUntil work after fetch returns, while the body is read
+      // (the same lifecycle as mcp-helpers settle()). Finish that body before
+      // draining this exact context. Do not buffer GET streams or sockets.
+      if (req.method === "POST" && new URL(req.url).pathname === "/mcp") {
+        const body = await response.arrayBuffer();
+        response = new Response(body, response);
+      }
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      await waitOnExecutionContext(ctx);
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(
+        errors,
+        "authz request and background work failed",
+      );
+    if (!response) throw new Error("authz request returned no response");
+    return response;
   },
 };
 

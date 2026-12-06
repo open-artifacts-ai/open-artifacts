@@ -50,11 +50,6 @@ function usePausableTimer(ms: number, onExpire: () => void) {
     if (started.current !== null) left.current -= Date.now() - started.current;
     started.current = null;
   };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once per mount
-  useEffect(() => {
-    run();
-    return pause;
-  }, []);
   const hold = () => {
     holds.current++;
     pause();
@@ -63,6 +58,36 @@ function usePausableTimer(ms: number, onExpire: () => void) {
     holds.current = Math.max(0, holds.current - 1);
     if (started.current === null) run();
   };
+  // Removing this note can reflow the title bar and move an open menu under
+  // a touch. Keep its space until the interaction surface has closed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: handlers use refs; subscribe once per note
+  useEffect(() => {
+    let surfaceHeld = false;
+    const sync = () => {
+      const open =
+        document.querySelector(
+          "[role=menu],[role=dialog],[role=alertdialog],[data-oa-composing]",
+        ) !== null;
+      if (open === surfaceHeld) return;
+      surfaceHeld = open;
+      if (open) hold();
+      else release();
+    };
+    sync();
+    run();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["role", "data-oa-composing"],
+    });
+    return () => {
+      observer.disconnect();
+      pause();
+      if (surfaceHeld) holds.current = Math.max(0, holds.current - 1);
+    };
+  }, []);
   return {
     onPointerEnter: hold,
     onPointerLeave: release,

@@ -16,14 +16,21 @@ import {
   type Format,
   type PublishInput,
 } from "@oa/shared";
+import { decodeArtifactFormat } from "../db/artifact-format.js";
 import { ApiError } from "../http/errors.js";
 
 const bad = (path: string, reason: string, message: string) =>
   new ApiError("bad_request", message, { path, reason });
 
 /** The format the API reports for a stored row. */
-export const apiFormat = (format: string, doc: number): Format =>
-  doc === 1 ? "doc" : (format as Format);
+export function apiFormat(
+  format: string,
+  doc: number,
+  nativeDesign: number,
+): Format {
+  const logical = decodeArtifactFormat(format, nativeDesign, doc);
+  return doc === 1 ? "doc" : logical;
+}
 
 /** A doc's sharing fields that don't apply (patch and publish): 400 bad_request with the next step. */
 export function refuseDocSettings(

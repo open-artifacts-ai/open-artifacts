@@ -614,6 +614,15 @@ const PUBLISH_BODY = (spaceId: string) => ({
 /** Text no artifact holds: an edit's `old` that never matches. */
 const EDIT_MISS = "\u0001no-such-text\u0001";
 /** A well-formed id for the use_move probes (never looked up). */
+const DESIGN_REQUEST = "d61fb5cd-0291-4d37-ad8c-e2bd3565e95b";
+const DESIGN_APPLY = {
+  requestId: DESIGN_REQUEST,
+  baseVersion: 1,
+  changes: [{ field: "token.spacing", revision: DESIGN_REQUEST, value: 20 }],
+};
+const DESIGN_UNDO = { requestId: DESIGN_REQUEST, version: 1 };
+const notDesignTool = (o: ToolOut) =>
+  o.isError && /This artifact has no Design properties/.test(o.text);
 const SOME_ID = "AAAAAAAAAAAAAAAA";
 /** A folder name no sibling holds (names are unique among siblings). */
 const uniqFolderName = () =>
@@ -654,6 +663,39 @@ async function moveInPlace(
 
 export const SURFACES: readonly Surface[] = [
   // REST
+  rest(
+    "rest design inspect",
+    "version.file",
+    [`GET ${ARTS}/design`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/design`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
+  rest(
+    "rest design apply",
+    "publish",
+    [`POST ${ARTS}/design`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/design`,
+      () => ({ body: DESIGN_APPLY }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "rest design undo",
+    "publish",
+    [`POST ${ARTS}/design/undo`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/design/undo`,
+      () => ({ body: DESIGN_UNDO }),
+      badRequest,
+    ),
+  ),
   rest("rest get", "view", [`GET ${ARTS}`], read(A, 200)),
   rest(
     "rest patch",
@@ -1415,7 +1457,31 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/doc`],
     read((id) => `${A(id)}/doc`, 400, 426),
   ),
-  // MCP (all 19 tools)
+  // MCP
+  mcp(
+    "design_create",
+    "reach",
+    tool(
+      "design_create",
+      () => ({ title: "Probe", spaceId: SOME_ID, requestId: DESIGN_REQUEST }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "design_inspect",
+    "version.file",
+    tool("design_inspect", (id) => ({ id }), notDesignTool),
+  ),
+  mcp(
+    "design_apply",
+    "publish",
+    tool("design_apply", (id) => ({ id, ...DESIGN_APPLY }), notDesignTool),
+  ),
+  mcp(
+    "design_undo",
+    "publish",
+    tool("design_undo", (id) => ({ id, ...DESIGN_UNDO }), notDesignTool),
+  ),
   mcp(
     "get_artifact",
     "view",
@@ -2571,6 +2637,16 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/notices/guest_summary/dismiss": {
     real: { req: () => ({ path: "" }), allow: ok(204) },
   },
+  "POST /api/v1/design": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: { title: "probe", requestId: crypto.randomUUID() },
+      }),
+      allow: ok(201),
+    },
+  },
   "POST /api/v1/artifacts": {
     refuse: invalid(),
     real: {
@@ -3273,6 +3349,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/integrations/github/events", org("github.read"), [200]],
   ["POST /api/v1/notices/guest_shares/dismiss", org("notices.own")],
   ["POST /api/v1/notices/guest_summary/dismiss", org("notices.manage")],
+  ["POST /api/v1/design", org("artifact.create")],
   ["POST /api/v1/artifacts", org("artifact.create")],
   // #2263: passkeys. A browser session only; the handlers answer 403 to a
   // token, which the matrix reads as a deny for every non-cookie caller.

@@ -122,12 +122,12 @@ const ALLOWED: readonly Site[] = [
     reason: "write path: an address change drops the old address's page rows",
   },
   {
-    file: "services/copy.ts",
+    file: "page-reads/page-copy.ts",
     contains: ".from(shares)",
     reason: "copy carries the source page's own rows to the copy",
   },
   {
-    file: "services/copy.ts",
+    file: "page-reads/page-copy.ts",
     contains: "from shares where artifact_id = ? and email = ?",
     reason: "write path: the ids an audit detail names",
   },
@@ -163,7 +163,7 @@ function reads(): { file: string; line: string }[] {
     if (
       file.startsWith("db/migrations") ||
       file === "db/schema.ts" ||
-      file.startsWith("page-reads/")
+      (file.startsWith("page-reads/") && file !== "page-reads/page-copy.ts")
     )
       continue;
     const text = readFileSync(path, "utf8");

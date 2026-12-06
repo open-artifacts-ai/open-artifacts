@@ -51,6 +51,24 @@ const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
 const WRANGLER = join(SERVER, "node_modules/.bin/wrangler");
 
+/** Run a fixture command against the disposable local D1 and R2 stores. */
+export function runLocalWrangler(...args: string[]) {
+  const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
+  if (!dir) throw new Error("Missing local Playwright store");
+  return execFileSync(
+    WRANGLER,
+    [
+      ...args,
+      "--local",
+      "-c",
+      join(dir, "wrangler.json"),
+      "--persist-to",
+      join(dir, "state"),
+    ],
+    { cwd: SERVER, encoding: "utf8", env: { ...devEnv(), CI: "1" } },
+  );
+}
+
 const run = (cmd: string, args: string[], cwd = ROOT) =>
   execFileSync(cmd, args, { cwd, stdio: "inherit", env: devEnv() });
 
@@ -107,6 +125,8 @@ export function devConfig(): Record<string, unknown> {
   cfg.vars = {
     ...cfg.vars,
     ENVIRONMENT: "dev",
+    // This local fixture exercises Design; production still defaults off.
+    FLAG_OVERRIDES: "design.enabled",
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
@@ -262,6 +282,9 @@ export async function startServer(): Promise<() => Promise<void>> {
       throw new Error(
         `fixtures: wrangler dev is not healthy after Ready\n${readFileSync(logPath, "utf8")}`,
       );
+    // Playwright workers can seed archived fixtures directly in this run's
+    // local store. The running app has no fixture-seeding endpoint.
+    process.env.OA_E2E_LOCAL_STORE_DIR = dir;
     return async () => {
       const gone = exited
         ? Promise.resolve(true)
@@ -373,3 +396,7 @@ export { expect };
 /** The artifact iframe in the viewer. */
 export const artifactFrame = (page: Page) =>
   page.frameLocator("iframe.oa-vframe");
+
+/** macOS WebKit uses Option+Tab to include buttons in keyboard traversal. */
+export const controlTabKey = (browserName: string) =>
+  browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";

@@ -4,6 +4,7 @@ import {
   isExpiredMessage,
   type Me,
   onPrintShortcut,
+  projectDesignComponents,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -11,10 +12,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   type SyntheticEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,6 +31,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -67,6 +72,13 @@ import {
   useCommentsController,
 } from "./comments/useComments";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
+import {
+  DesignCanvas,
+  useDesignCameras,
+  useDesignSnapshot,
+} from "./DesignCanvas";
+import { useDesignViewport } from "./DesignWorkspaceControls";
+import { type DesignSelection, liveDesignSelection } from "./designSelection";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
 import { isDocArtifact, mockDocReadOnly } from "./doc/docMock";
 import { isFresh } from "./doc/fresh";
@@ -87,6 +99,8 @@ import {
   linkHost,
 } from "./navigate";
 import { OlderBanner } from "./OlderBanner";
+import { DesignProperties } from "./panels/DesignProperties";
+import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
@@ -94,6 +108,7 @@ import { SlowNotice } from "./SlowNotice";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
+import { useDesignCommit, useDesignCommitState } from "./useDesignCommit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
@@ -217,10 +232,18 @@ function Viewer({
   onAccessLost,
   onUndelete,
   shown = true,
+  designState,
+  designCameras,
+  designCommitState,
+  designSelection,
 }: {
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
+  designCameras: ReturnType<typeof useDesignCameras>;
+  designCommitState: ReturnType<typeof useDesignCommitState>;
+  designState: [DesignEditorState, Dispatch<SetStateAction<DesignEditorState>>];
+  designSelection: [DesignSelection, Dispatch<SetStateAction<DesignSelection>>];
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
   /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
@@ -264,17 +287,6 @@ function Viewer({
   /** The signed-in viewer's id ("your agent"); never sent to the frame. */
   meId?: string | null;
 }) {
-  const content = useContentUrl(artifact.id, version, gone !== null);
-  const url = safeContentUrl(content.url);
-  if (url) artifactNav.contentOrigin = new URL(url).origin;
-  const signedOut =
-    content.error instanceof ApiClientError && content.error.status === 401;
-  useLoginRedirect(
-    signedOut,
-    chromeless
-      ? fullPath(artifact.id)
-      : viewerPath(artifact.id, explicitVersion ? version : undefined),
-  );
   const theme = useTheme();
   const [el, setEl] = useState<HTMLIFrameElement | null>(null);
   const navigate = useNavigate();
@@ -285,7 +297,6 @@ function Viewer({
     thread?: unknown;
     copied?: unknown;
   };
-  const panelOpen = search.panel === "open";
   const requestedTab: PanelTab = isPanelTab(search.tab)
     ? search.tab
     : "versions";
@@ -308,6 +319,71 @@ function Viewer({
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
+  const versionInfo = useVersionInfo(artifact.id, version).data;
+  const fmt =
+    versionInfo?.format ??
+    (version === artifact.currentVersion ? artifact.format : undefined);
+  const designEnabled = useFlag("design.enabled");
+  const design = fmt === "design" && designEnabled;
+  const minimumDesignVersion =
+    designCommitState.state[0].minimumSourceVersion ?? 0;
+  const snapshot = useDesignSnapshot(
+    artifact.id,
+    explicitVersion ? version : Math.max(version, minimumDesignVersion),
+    design,
+    !explicitVersion,
+  );
+  // A disabled query may still expose cached data from an earlier flag-on view.
+  const source = design ? snapshot.data : undefined;
+  // The native source can advance on a commit receipt before the viewer's
+  // frame version catches up. Mint the immutable URL for that exact source.
+  const content = useContentUrl(
+    artifact.id,
+    source?.native ? source.version : version,
+    gone !== null,
+  );
+  const exactBase =
+    source?.native && content.currentVersion === source.version
+      ? safeContentUrl(content.current)
+      : null;
+  const lastDesignView = useRef<{ source: Snapshot; imageBase: string }>(
+    undefined,
+  );
+  useLayoutEffect(() => {
+    if (!design) lastDesignView.current = undefined;
+    else if (!explicitVersion && source && exactBase)
+      lastDesignView.current = { source, imageBase: exactBase };
+  }, [design, source, exactBase, explicitVersion]);
+  // Keep the displayed Canvas intact while its successor's URL is minted.
+  // Each source travels with its own authorized URL, including during refresh.
+  const retainedDesignView =
+    source?.native && !exactBase && !explicitVersion
+      ? lastDesignView.current
+      : undefined;
+  const canvasSource = retainedDesignView?.source ?? source;
+  const native = canvasSource?.native;
+  const imageBase = retainedDesignView?.imageBase ?? exactBase ?? undefined;
+  const url = safeContentUrl(content.url);
+  if (url) artifactNav.contentOrigin = new URL(url).origin;
+  const signedOut =
+    content.error instanceof ApiClientError && content.error.status === 401;
+  useLoginRedirect(
+    signedOut,
+    chromeless
+      ? fullPath(artifact.id)
+      : viewerPath(artifact.id, explicitVersion ? version : undefined),
+  );
+  const panelOpen =
+    search.panel === "open" && !(native && requestedTab === "properties");
+  const [selection, setSelection] = designSelection;
+  const locateElement = (element: string) => {
+    if (!native) return;
+    const boardId = projectDesignComponents(native).layer(element)?.boardId;
+    const page = native.layout.value.find(({ boards }) =>
+      boards.some(({ id }) => id === boardId),
+    );
+    if (page) setSelection({ page: page.id, element, focus: true });
+  };
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -315,7 +391,6 @@ function Viewer({
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
-  const versionInfo = useVersionInfo(artifact.id, version).data;
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
@@ -328,6 +403,7 @@ function Viewer({
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
+    locateElement,
     openSurface: () => openSurface.current(),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
@@ -373,9 +449,18 @@ function Viewer({
   useCommentsWidthVar(rootRef);
   const tab: PanelTab = !authed
     ? "comments"
-    : requestedTab === "comments" && !commentsTab
+    : (requestedTab === "comments" && !commentsTab) ||
+        (requestedTab === "properties" && (!design || native))
       ? "versions"
       : requestedTab;
+  const propertiesToggle =
+    design && authed && gone === null
+      ? {
+          open: panelOpen && tab === "properties",
+          onClick: () =>
+            setPanel(!(panelOpen && tab === "properties"), "properties"),
+        }
+      : undefined;
   // Closed until asked for (#1731): the Comments button, a selection, a pin or
   // a thread's highlight opens it (each calls openSurface). A list that fails
   // to load opens it too, so the failure and its Retry are seen.
@@ -450,12 +535,18 @@ function Viewer({
   const noteUse = useCallback((cap: keyof Capabilities) => {
     setUsedCaps((prev) => (prev.has(cap) ? prev : new Set(prev).add(cap)));
   }, []);
+  useEffect(() => {
+    if (!native) return;
+    fs.current.nativeDesign = true;
+    fs.current.hello = true;
+    cbs.current.onReady?.();
+  }, [native]);
   // Fixed at mount: a swap shows this layer on load, before its hello.
   const restore = useRef(restoreScroll);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on mount
+  // biome-ignore lint/correctness/useExhaustiveDependencies: register the same native frame when the version changes
   useEffect(() => {
     onFrame?.(fs.current);
-  }, []);
+  }, [version]);
   const touch = useCallback(() => {
     if (fs.current.touched) return;
     fs.current.touched = true;
@@ -518,6 +609,30 @@ function Viewer({
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
   const can = useCan(artifact);
+  const compactDesign = useDesignViewport();
+  const designMode = explicitVersion
+    ? "pinned"
+    : shown &&
+        authed &&
+        can.edit &&
+        !gone &&
+        !chromeless &&
+        !readOnly &&
+        !(design && compactDesign)
+      ? "current"
+      : "read-only";
+  const designCommit = useDesignCommit(
+    artifact.id,
+    designMode,
+    Object.keys(designState[0].draft).length > 0,
+    designCommitState,
+    Object.values(designState[0].imageSelections ?? {}).some(
+      (selection) => selection?.busy,
+    ),
+    native && !exactBase ? undefined : canvasSource?.version,
+    () => onAccessLost?.(),
+  );
+
   // #1100: a collaborative doc is edited in place of the frame. An older
   // version of it (opened from Versions) shows what was saved, read-only, in
   // the frame like any version.
@@ -905,9 +1020,6 @@ function Viewer({
       }}
     />
   );
-  const fmt =
-    vformat ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
   const textFormat = fmt !== "pdf" && fmt !== "image";
   const listButton = commentsOn
     ? surface === "column"
@@ -984,6 +1096,7 @@ function Viewer({
               onVersions={() =>
                 setPanel(!(panelOpen && tab === "versions"), "versions")
               }
+              properties={native ? undefined : propertiesToggle}
               live={
                 <>
                   {slot}
@@ -1127,15 +1240,66 @@ function Viewer({
               />
             </div>
           )}
-          {!isDoc && !url && (content.current || content.error) ? (
+          {!isDoc && native && canvasSource ? (
+            <div className="oa-vmain relative">
+              <DesignCanvas
+                artifactId={artifact.id}
+                commit={designCommit}
+                propertyState={designState[0]}
+                setPropertyState={designState[1]}
+                source={canvasSource}
+                native={native}
+                imageBase={imageBase}
+                selection={liveDesignSelection(selection, native)}
+                onSelect={setSelection}
+                cameras={designCameras}
+                shown={shown}
+                compact={compactDesign}
+                commentsOpen={listShown}
+                commentsDialogOpen={surface === "dialog" && dialogOpen}
+                openComments={
+                  commentsOn ? () => openSurface.current() : undefined
+                }
+                properties={
+                  !chromeless && authed
+                    ? (creatingLayer, shapeSize) => (
+                        <DesignProperties
+                          shapeSize={shapeSize}
+                          creatingLayer={creatingLayer}
+                          id={artifact.id}
+                          version={version}
+                          editable={designMode === "current"}
+                          fixedVersion={explicitVersion}
+                          state={designState[0]}
+                          setState={designState[1]}
+                          replaceImage={selection.replaceImage}
+                          selectedArtboard={selection.artboard}
+                          commit={designCommit}
+                          selection={liveDesignSelection(selection, native)}
+                        />
+                      )
+                    : undefined
+                }
+                comments={cmt}
+                version={canvasSource.version}
+              />
+            </div>
+          ) : !isDoc && design && snapshot.isPending ? (
+            <div className="oa-vmain" aria-busy="true" />
+          ) : !isDoc && !url && (content.current || content.error) ? (
             <ErrorPanel onRetry={() => void content.refresh()} />
           ) : null}
-          {!isDoc && !url && !content.current && !content.error && (
-            <div className="oa-vmain" aria-busy="true">
-              {loader}
-            </div>
-          )}
-          {!isDoc && url && (
+          {!isDoc &&
+            !native &&
+            !(design && snapshot.isPending) &&
+            !url &&
+            !content.current &&
+            !content.error && (
+              <div className="oa-vmain" aria-busy="true">
+                {loader}
+              </div>
+            )}
+          {!isDoc && url && !native && !(design && snapshot.isPending) && (
             <div className="oa-vmain" aria-busy={ready ? undefined : true}>
               {loader}
               {renav && (
@@ -1199,6 +1363,20 @@ function Viewer({
                   </CompactComments>
                 ) : undefined
               }
+              properties={
+                design && !native && authed ? (
+                  <DesignProperties
+                    id={artifact.id}
+                    version={version}
+                    editable={designMode === "current"}
+                    fixedVersion={explicitVersion}
+                    state={designState[0]}
+                    setState={designState[1]}
+                    commit={designCommit}
+                    selection={selection}
+                  />
+                ) : undefined
+              }
               // #2486: between phones and wide windows the open count is on the tab, not in a band.
               commentsCount={
                 surface === "panel" && commentsTab ? cmt.listedOpen : undefined
@@ -1207,6 +1385,17 @@ function Viewer({
               usedCaps={usedCaps}
               onTab={(t) => setPanel(true, t)}
               onClose={() => setPanel(false)}
+              returnFocus={
+                native && tab === "properties"
+                  ? () =>
+                      rootRef.current?.querySelector<HTMLElement>(
+                        "[data-design-primary]",
+                      ) ??
+                      rootRef.current?.querySelector<HTMLElement>(
+                        "[data-artboard-select][aria-pressed=true]",
+                      )
+                  : undefined
+              }
             />
           )}
         </div>
@@ -1254,6 +1443,10 @@ function ArtifactShell({
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
   const colState = useState<boolean | null>(null);
+  const designCameras = useDesignCameras(id);
+  const designState = useState<DesignEditorState>({ draft: {} });
+  const designCommitState = useDesignCommitState();
+  const designSelection = useState<DesignSelection>({});
   // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
   // unsent words; without this a new version reopened on Comments.
   const viewState = useState<PanelView>("comments");
@@ -1277,6 +1470,7 @@ function ArtifactShell({
   /** The shown frame's last scroll position, carried into a live swap. */
   const lastScroll = useRef<ScrollPos | null>(null);
   const shownRef = useRef<number | undefined>(undefined);
+  const nativeLayer = useRef<number | undefined>(undefined);
   const live = useLiveVersions({
     id,
     data,
@@ -1335,6 +1529,11 @@ function ArtifactShell({
     v ??
     (isDocArtifact(data) ? data.currentVersion : live.shown) ??
     data.currentVersion;
+  if (
+    v === undefined &&
+    frames.current.get(shownRef.current ?? -1)?.nativeDesign
+  )
+    nativeLayer.current ??= shownRef.current;
   shownRef.current = version;
   const preload = live.preload?.version;
   const newer = live.latest > (v ?? preload ?? version);
@@ -1373,7 +1572,7 @@ function ArtifactShell({
             // New id/version remounts everything, so a new document never inherits the old bridge.
             // A doc following Current is live in the room: a newer saved
             // version never remounts its editor (caret, focus, cursors).
-            key={`${data.id}:${docFollows ? "doc" : n}`}
+            key={`${data.id}:${docFollows ? "doc" : v === undefined && n === version ? (nativeLayer.current ?? n) : n}`}
             className="oa-vlayer"
             data-preload={n === preload}
             data-arrived={shown && live.leaving !== null}
@@ -1387,6 +1586,10 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              designState={designState}
+              designCameras={designCameras}
+              designCommitState={designCommitState}
+              designSelection={designSelection}
               viewState={viewState}
               chatTextState={chatTextState}
               authed={authed}
