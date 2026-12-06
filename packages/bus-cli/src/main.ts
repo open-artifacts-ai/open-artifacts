@@ -9,6 +9,7 @@ import { agyWatch } from "./commands/agy-watch.ts";
 import { autoUpdate } from "./commands/auto-update.ts";
 import { daemon } from "./commands/daemon.ts";
 import { doctor } from "./commands/doctor.ts";
+import { freehandHello } from "./commands/freehand-hello.ts";
 import { global } from "./commands/global.ts";
 import { install, loginStep } from "./commands/install.ts";
 import { leads } from "./commands/leads.ts";
@@ -162,6 +163,9 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "agy-hello":
       // agy S2: the oa-bus agy plugin's SessionStart hook; OA_BUS_HOME as the adapters read it.
       return agyHello(ctx);
+    case "freehand-hello":
+      // FreeHand on_session_start hook.
+      return freehandHello(ctx);
     case "agy-watch":
       // agy S3: the session's watcher, started once per agy process.
       return agyWatch(ctx);
