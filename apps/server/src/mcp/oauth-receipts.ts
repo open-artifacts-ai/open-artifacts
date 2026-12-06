@@ -18,6 +18,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { GrantIdentity } from "../services/agent-usage.js";
 import { audit, auditText, userActor } from "../services/audit.js";
+import { expireBusRoleProposalsOf } from "../services/bus.js";
 import {
   type MaintenanceCensus,
   type MaintenanceReservation,
@@ -4292,6 +4293,7 @@ type SDKWriterRecord = {
   recovery?: { v: 1; count: number; checked: number; complete?: true };
   gc?: { v: 1; removed: number };
   claim?: string;
+  httpRevoke?: { auditId: string; clientName: string };
 };
 type SDKWriter = {
   record: SDKWriterRecord;
@@ -4315,6 +4317,10 @@ type SDKRequest = {
   failed: boolean;
   error?: unknown;
   deferred: boolean;
+  primaryPending: boolean;
+  primaryReady: Promise<void>;
+  settlePrimary(): void;
+  httpRevocations: Map<string, { clientName: string }>;
 };
 const sdkRequests = new WeakMap<object, SDKRequest>();
 
@@ -4509,12 +4515,25 @@ function sdkWriterGuard(request: SDKRequest, writer: SDKWriter) {
 }
 
 /** Fresh canonical request store; no live route calls this until integration. */
-export function prepareOAuthWriterEnv(env: Env): OAuthEnv {
+export function prepareOAuthWriterEnv(
+  env: Env,
+  options?: { tokenRequest: true },
+): OAuthEnv {
   assertRawAuthorizationBindings(env);
+  if (
+    options &&
+    (Object.keys(options).join(",") !== "tokenRequest" ||
+      options.tokenRequest !== true)
+  )
+    throw unavailable();
   // Bounded maintenance uses its fixed existing owner, never this live mint
   // path. Reject before SQL rather than running an opaque SDK loop in Cron.
   if (maintenanceCensus()) throw unavailable();
   const e = oauthEnv({ ...env });
+  let settlePrimary = () => {};
+  const primaryReady = new Promise<void>((resolve) => {
+    settlePrimary = resolve;
+  });
   const request: SDKRequest = {
     raw: env,
     env: e,
@@ -4525,6 +4544,10 @@ export function prepareOAuthWriterEnv(env: Env): OAuthEnv {
     closed: false,
     failed: false,
     deferred: false,
+    primaryPending: options?.tokenRequest === true,
+    primaryReady,
+    settlePrimary,
+    httpRevocations: new Map(),
   };
   sdkRequests.set(e.OAUTH_KV, request);
   Object.defineProperty(e.OAUTH_KV, "oauthWriterLifecycle", {
@@ -4607,6 +4630,12 @@ export function prepareOAuthWriterEnv(env: Env): OAuthEnv {
 
 async function enterSDKWriter(request: SDKRequest, input: unknown) {
   const target = sdkTarget(input);
+  // A provider getClient can schedule its ordinary90-day renewal before code
+  // verification reaches the primary writer. Wait BEFORE the admission queue
+  // and before acquiring any durable target, so no client-only owner can block
+  // the same original request's atomic user+client admission.
+  if (target.kind === "client-renew" && request.primaryPending)
+    await request.primaryReady;
   let release = () => {};
   const before = request.admissions;
   request.admissions = new Promise<void>((resolve) => {
@@ -4645,7 +4674,17 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
       const { authority } = await oauthStoreAuthority(request.env);
       // A retry of this same provider-verified code/token/client identity can
       // claim its nonproducing ticket; it cannot adopt writing or unknown.
-      const digest = await digestText(JSON.stringify({ ...target, clientId }));
+      const httpRevoke =
+        target.kind === "grant-revoke"
+          ? request.httpRevocations.get(`${target.userId}:${target.grantId}`)
+          : undefined;
+      const digest = await digestText(
+        JSON.stringify({
+          ...target,
+          clientId,
+          ...(httpRevoke ? { completion: "http-grant-revoke" } : {}),
+        }),
+      );
       const userKey = target.userId
           ? controlKey("user", target.userId)
           : undefined,
@@ -4693,9 +4732,9 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
           JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
         ),
         request.env.DB.prepare(`insert into settings(key,value)
-          select ?,json_object('v',1,'owner',?,'kind',?,'clientId',?,'clientGeneration',json_extract(value,'$.generation'),
+          select ?,json_patch(json_object('v',1,'owner',?,'kind',?,'clientId',?,'clientGeneration',json_extract(value,'$.generation'),
             'authority',?,'digest',?,'phase','admitted','count',0,'userId',?,'grantId',?,
-            'userGeneration',(select json_extract(value,'$.generation') from settings where key=?),'registrationDay',?)
+            'userGeneration',(select json_extract(value,'$.generation') from settings where key=?),'registrationDay',?),?)
           from settings where key=? and ${controlShape} and json_extract(value,'$.phase')='open'
           ${userKey ? "and exists(select 1 from settings u where u.key=? and json_valid(u.value) and json_extract(u.value,'$.v')=1 and (json_extract(u.value,'$.phase')='open' or (json_extract(u.value,'$.phase')='closing' and json_extract(u.value,'$.closingPurpose')='replacement')))" : ""}
           on conflict(key) do nothing`).bind(
@@ -4713,6 +4752,16 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
             : new Date(target.registrationDate * 1000)
                 .toISOString()
                 .slice(0, 10),
+          JSON.stringify(
+            httpRevoke
+              ? {
+                  httpRevoke: {
+                    auditId: newId(),
+                    clientName: auditText(httpRevoke.clientName),
+                  },
+                }
+              : {},
+          ),
           clientKey,
           ...(userKey ? [userKey] : []),
         ),
@@ -4770,6 +4819,10 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         policyStamp: stamp ?? undefined,
       };
       request.writers.push(writer);
+    }
+    if (target.kind !== "client-renew") {
+      request.primaryPending = false;
+      request.settlePrimary();
     }
     let done = () => {};
     const settled = new Promise<void>((resolve) => {
@@ -4977,6 +5030,153 @@ export function oauthWriterExecutionContext(
   });
 }
 
+/** Preserve an original OA failure in this SAME live request's durable outcome. */
+export function recordOAuthWriterRequestFailure(
+  env: Env,
+  error: unknown,
+): void {
+  const request = sdkRequests.get(oauthRequestEnv(env).OAUTH_KV as object);
+  if (!request || request.closed) return;
+  if (request.failed && request.error !== error)
+    request.error = new AggregateError(
+      [request.error, error],
+      "oauth_request_failures",
+    );
+  else request.error = error;
+  request.failed = true;
+}
+
+/** Fresh ownGrant's fixed HTTP obligation, before the provider enters. */
+export function enrollHttpGrantRevocation(
+  env: Env,
+  input: { userId: string; grantId: string; clientName: string },
+): void {
+  const request = sdkRequests.get(oauthRequestEnv(env).OAUTH_KV as object);
+  if (
+    !request ||
+    request.closed ||
+    !input ||
+    Object.keys(input).sort().join(",") !== "clientName,grantId,userId" ||
+    !canonicalId(input.userId) ||
+    !canonicalId(input.grantId) ||
+    typeof input.clientName !== "string"
+  )
+    throw unavailable();
+  request.httpRevocations.set(`${input.userId}:${input.grantId}`, {
+    clientName: auditText(input.clientName),
+  });
+}
+function httpRevocationProof(root: SDKWriterRecord) {
+  if (
+    !root.httpRevoke ||
+    root.kind !== "grant-revoke" ||
+    !canonicalId(root.userId) ||
+    !canonicalId(root.grantId) ||
+    Object.keys(root.httpRevoke).sort().join(",") !== "auditId,clientName" ||
+    !canonicalId(root.httpRevoke.auditId) ||
+    typeof root.httpRevoke.clientName !== "string" ||
+    auditText(root.httpRevoke.clientName) !== root.httpRevoke.clientName
+  )
+    throw unavailable();
+  return {
+    key: `oauth:writer-proof:${root.owner}:http-revoke`,
+    value: JSON.stringify({
+      v: 1,
+      kind: "http-grant-revoke",
+      owner: root.owner,
+      userId: root.userId,
+      grantId: root.grantId,
+      auditId: root.httpRevoke.auditId,
+    }),
+  };
+}
+/** Original usage→audit→bus completion, owned through every started branch. */
+export async function completeHttpGrantRevocation(
+  env: Env,
+  input: { userId: string; grantId: string },
+): Promise<void> {
+  const request = sdkRequests.get(oauthRequestEnv(env).OAUTH_KV as object);
+  if (
+    !request ||
+    request.closed ||
+    !input ||
+    Object.keys(input).sort().join(",") !== "grantId,userId"
+  )
+    throw unavailable();
+  const writer = request.writers.find(
+    (w) =>
+      w.record.kind === "grant-revoke" &&
+      w.record.userId === input.userId &&
+      w.record.grantId === input.grantId &&
+      w.record.httpRevoke,
+  );
+  if (!writer || !writer.record.httpRevoke) throw unavailable();
+  const root = writer.record,
+    obligation = writer.record.httpRevoke,
+    proof = httpRevocationProof(root);
+  // Original-owned settlement may finish while a real closer waits. It does
+  // not reopen, mint or borrow current actor policy from a changed generation.
+  const targets = writerTargets(root);
+  const guard = `exists(select 1 from settings where key=? and value=?) and ${targets.map(() => "exists(select 1 from settings where key=? and json_valid(value) and json_extract(value,'$.generation')=? and json_extract(value,'$.producer')=? and json_extract(value,'$.phase') in ('open','closing'))").join(" and ")}`;
+  const args = [
+    writer.key,
+    writer.value,
+    ...targets.flatMap((t) => [t.key, t.generation, root.owner]),
+  ];
+  await request.env.DB.batch([
+    request.env.DB.prepare(
+      `delete from agent_grants where grant_id=? and user_id=? and ${guard}`,
+    ).bind(input.grantId, input.userId, ...args),
+    audit(
+      request.env,
+      "agent.revoke",
+      { type: "agent_grant", id: input.grantId },
+      userActor(input.userId),
+      {
+        id: obligation.auditId,
+        detail: { clientName: obligation.clientName },
+        when: { sql: guard, args },
+      },
+    ),
+  ]);
+  const accounted = await request.env.DB.prepare(
+    `select 1 where ${guard} and exists(select 1 from audit_events where id=? and action='agent.revoke' and actor_id=? and target_id=?) and not exists(select 1 from agent_grants where grant_id=? and user_id=?)`,
+  )
+    .bind(
+      ...args,
+      obligation.auditId,
+      input.userId,
+      input.grantId,
+      input.grantId,
+      input.userId,
+    )
+    .first();
+  if (!accounted) throw unavailable();
+  const bus = await expireBusRoleProposalsOf(env, input.userId, {
+    kind: "grant",
+    id: input.grantId,
+  });
+  if (!bus.complete) throw bus.error;
+  await request.env.DB.prepare(
+    `insert into settings(key,value) select ?,? where ${guard} and exists(select 1 from audit_events where id=? and action='agent.revoke' and actor_id=? and target_id=?) on conflict(key) do nothing`,
+  )
+    .bind(
+      proof.key,
+      proof.value,
+      ...args,
+      obligation.auditId,
+      input.userId,
+      input.grantId,
+    )
+    .run();
+  if (
+    (await request.env.DB.prepare("select value from settings where key=?")
+      .bind(proof.key)
+      .first<string>("value")) !== proof.value
+  )
+    throw unavailable();
+}
+
 /** Original DCR counters plus a positive owner proof in one transaction. */
 export async function trackOAuthWriterRegistration(
   env: Env,
@@ -5043,6 +5243,8 @@ export async function trackOAuthWriterRegistration(
 export async function finishOAuthWriterRequest(env: OAuthEnv) {
   const request = sdkRequests.get(env.OAUTH_KV);
   if (!request || request.closed) throw unavailable();
+  request.primaryPending = false;
+  request.settlePrimary();
   let consumed = 0;
   for (;;) {
     const admissions = request.admissions;
@@ -5095,6 +5297,17 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
             .first())
         )
           writerFailure(request, writer, unavailable());
+        if (writer.record.httpRevoke && writer.record.count > 0) {
+          const proof = httpRevocationProof(writer.record);
+          if (
+            (await request.env.DB.prepare(
+              "select value from settings where key=?",
+            )
+              .bind(proof.key)
+              .first<string>("value")) !== proof.value
+          )
+            writerFailure(request, writer, unavailable());
+        }
         // This witness belongs to the SAME original live request, after every
         // method, admitted effect and captured task settled and admission closed.
         // A recovery invocation's fresh tracker is never such a witness.
@@ -5219,6 +5432,13 @@ export async function recoverSettledOAuthWriter(env: Env) {
         if (root.lifetimeSettled !== true)
           report.outcome = "pending-original-lifetime";
         else if (root.count === 0) report.outcome = "pending-positive-effect";
+        else if (
+          root.httpRevoke &&
+          (await e.DB.prepare("select value from settings where key=?")
+            .bind(httpRevocationProof(root).key)
+            .first<string>("value")) !== httpRevocationProof(root).value
+        )
+          report.outcome = "pending-original-oa-completion";
         else {
           const targets = writerTargets(root),
             encodedTargets = JSON.stringify(targets);
@@ -5746,6 +5966,7 @@ function parseTerminalSDKRecord(
           "phase",
           "count",
           "registrationDay",
+          "httpRevoke",
           "lifetimeSettled",
           "recovery",
           "gc",
@@ -5773,6 +5994,16 @@ function parseTerminalSDKRecord(
       (!canonicalId(root.userId) || !canonicalId(root.userGeneration))) ||
     !Number.isSafeInteger(root.count) ||
     root.count < 0
+  )
+    throw unavailable();
+  if (
+    root.httpRevoke !== undefined &&
+    (root.kind !== "grant-revoke" ||
+      !root.httpRevoke ||
+      Object.keys(root.httpRevoke).sort().join(",") !== "auditId,clientName" ||
+      !canonicalId(root.httpRevoke.auditId) ||
+      typeof root.httpRevoke.clientName !== "string" ||
+      auditText(root.httpRevoke.clientName) !== root.httpRevoke.clientName)
   )
     throw unavailable();
   const userKind = [
@@ -5910,8 +6141,19 @@ export async function collectTerminalOAuthWriter(env: Env) {
             .first<ReceiptRow>();
           const proofPrefix = `oauth:writer-proof:${root.owner}:`,
             proofEnd = `oauth:writer-proof:${root.owner};`;
-          const registeredKey = `${proofPrefix}registered`;
+          let registeredKey = `${proofPrefix}registered`;
           let proofValue: string | null = null;
+          if (root.httpRevoke && root.count > 0 && root.phase !== "aborted") {
+            const proof = httpRevocationProof(root);
+            registeredKey = proof.key;
+            proofValue = proof.value;
+            if (
+              (await e.DB.prepare("select value from settings where key=?")
+                .bind(proof.key)
+                .first<string>("value")) !== proof.value
+            )
+              throw unavailable();
+          }
           if (root.kind === "client-register" && root.phase !== "aborted") {
             if (
               typeof root.registrationDay !== "string" ||

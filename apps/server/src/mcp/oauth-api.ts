@@ -43,6 +43,8 @@ export function providerOptions(
     defaultHandler,
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
+    // Dormant RFC8693 minting is not part of the enrolled canonical writers.
+    allowTokenExchangeGrant: false,
     clientRegistrationEndpoint: OAUTH.register,
     // #3473 (P5): enable OAuth Client ID Metadata Documents (CIMD). Requires
     // the global_fetch_strictly_public compatibility flag for SSRF-safe fetches.

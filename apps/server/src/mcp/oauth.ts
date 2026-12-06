@@ -77,9 +77,12 @@ import {
   checkOAuthWriterAccess,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
+  completeHttpGrantRevocation,
+  enrollHttpGrantRevocation,
   finishOAuthWriterRequest,
   oauthWriterExecutionContext,
   prepareOAuthWriterEnv,
+  recordOAuthWriterRequestFailure,
 } from "./oauth-receipts.js";
 import {
   type OAuthEnv,
@@ -461,12 +464,15 @@ export async function serveAppHost(
     const path = new URL(req.url).pathname;
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env);
-    const store = prepareOAuthWriterEnv(env);
+    const store = prepareOAuthWriterEnv(
+      env,
+      isTokenRequest(req) ? { tokenRequest: true } : undefined,
+    );
     const ownedContext = oauthWriterExecutionContext(store, ctx);
     // OA services keep their original raw domain bindings; canonical OAuth
     // helpers JOIN the one request-private SDK store through this scope.
-    const rawApp = {
-      fetch: (request: Request, _store: Env, context: ExecutionContext) => {
+    const rawApp: ExportedHandler<Env> = {
+      fetch: (request, _store, context) => {
         if (typeof app === "function")
           return new app(context, env).fetch(request);
         if (!app.fetch) throw new Error("oauth_app_handler_missing");
@@ -492,6 +498,7 @@ export async function serveAppHost(
     } catch (error) {
       failed = true;
       failure = error;
+      recordOAuthWriterRequestFailure(store, error);
     }
     try {
       const finished = await finishOAuthWriterRequest(store);
@@ -860,21 +867,21 @@ export function mountOAuth(app: AppType): void {
 
   app.delete(`${R.oauthClients}/:grantId`, async (c) => {
     const { user, grant } = await ownGrant(c);
-    await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
-    await dropGrantUsage(c.env, grant.grantId, user.id, [
-      audit(
-        c.env,
-        "agent.revoke",
-        { type: "agent_grant", id: grant.grantId },
-        userActor(user.id),
-        { detail: { clientName: auditText(grant.clientName) } },
-      ),
-    ]);
-    // #1403: the pending bus role proposals this grant made lapse with it.
-    await expireBusRoleProposalsOf(c.env, user.id, {
-      kind: "grant",
-      id: grant.grantId,
+    enrollHttpGrantRevocation(c.env, {
+      userId: user.id,
+      grantId: grant.grantId,
+      clientName: grant.clientName,
     });
+    try {
+      await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
+      await completeHttpGrantRevocation(c.env, {
+        userId: user.id,
+        grantId: grant.grantId,
+      });
+    } catch (error) {
+      recordOAuthWriterRequestFailure(c.env, error);
+      throw error;
+    }
     return c.body(null, 204);
   });
 }
