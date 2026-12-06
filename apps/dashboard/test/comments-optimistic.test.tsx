@@ -146,6 +146,7 @@ describe("posting shows at once (user request)", () => {
     // At once: shown, marked sending, and the box is empty.
     const row = await within(c).findByText("Hello there");
     expect(row.closest("[data-comment]")).toHaveAttribute("data-sending");
+    expect(row.closest("[data-comment]")).toHaveAttribute("aria-busy", "true");
     expect(box).toHaveValue("");
     // Then the server's comment, still exactly one.
     await waitFor(() =>

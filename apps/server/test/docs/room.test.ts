@@ -3,7 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
@@ -18,6 +18,14 @@ import {
   MAX_SOCKETS_PER_ACTOR,
 } from "../../src/docs/room.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
+
+const originalPlan = env.PLAN;
+beforeAll(() => {
+  (env as { PLAN?: string }).PLAN = "paid";
+});
+afterAll(() => {
+  (env as { PLAN?: string }).PLAN = originalPlan;
+});
 
 let seq = 0;
 const roomStub = () => {
@@ -55,6 +63,7 @@ async function connect(
     doc?: Y.Doc;
     /** Keep the real per-actor full-state budget (default: widened). */
     strict?: boolean;
+    named?: boolean;
   } = {},
 ): Promise<Client> {
   if (!o.strict && !widened.has(stub)) {
@@ -66,6 +75,7 @@ async function connect(
   const headers: Record<string, string> = {
     Upgrade: "websocket",
     [ACTOR_HEADER]: o.actor ?? `u:user-${++seq}`,
+    "X-OA-Doc-Named": o.named === false ? "0" : "1",
     [DOC_ROLE_HEADER]: o.role ?? "edit",
     [AUTHZ_AT_HEADER]: String(o.authzAt ?? Date.now()),
   };
@@ -74,6 +84,9 @@ async function connect(
   const ws = res.webSocket as WebSocket;
   ws.accept();
   const doc = o.doc ?? new Y.Doc();
+  // Direct fixtures follow the app's reservation of the agent namespace.
+  if (!o.doc && doc.clientID >= 0x70000000 && doc.clientID <= 0x7fffffff)
+    doc.clientID += 0x10000000;
   const awareness = new awarenessProtocol.Awareness(doc);
   const texts: string[] = [];
   const hellos: string[] = [];
@@ -981,7 +994,7 @@ describe("DocRoom per-actor budget and authorization time (#2154)", () => {
     await inRoom(stub, (r) => {
       (r as unknown as { now: () => number }).now = () => 9_100_000;
     });
-    const a = await connect(stub, { strict: true, role: "read" });
+    const a = await connect(stub, { strict: true, role: "edit" });
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, 0);
     syncProtocol.writeSyncStep1(enc, new Y.Doc());
@@ -1076,5 +1089,138 @@ describe("DocRoom per-actor budget and authorization time (#2154)", () => {
       ws.accept();
       expect(await closed).toBe(4403);
     }
+  });
+});
+
+describe("Free server update enforcement", () => {
+  for (const plan of [undefined, "free", "paid"] as const) {
+    it(`enforces socket and actor limits with PLAN=${plan}`, async () => {
+      (env as { PLAN?: string }).PLAN = plan;
+      try {
+        const stub = roomStub();
+        const a = await connect(stub, { actor: "u:rate-owner" });
+        const b = await connect(stub, { actor: "u:rate-owner" });
+        const other = await connect(stub, { actor: "u:other-owner" });
+        await inRoom(stub, (r) => {
+          (r as unknown as { now: () => number }).now = () => 1800000000000;
+        });
+        for (let i = 0; i < 4; i++) {
+          type(a, "a");
+          await a.ping();
+        }
+        type(b, "b");
+        if (plan === "paid") {
+          await b.ping();
+          expect(b.texts.some((t) => t.includes("rate_limited"))).toBe(false);
+        } else {
+          await b.closed;
+          expect(b.texts.some((t) => t.includes("rate_limited"))).toBe(true);
+        }
+        type(other, "z");
+        await other.ping();
+        expect(other.texts.some((t) => t.includes("rate_limited"))).toBe(false);
+      } finally {
+        (env as { PLAN?: string }).PLAN = "paid";
+      }
+    });
+  }
+});
+
+it("Free daily socket budget refuses without storage growth and resets at UTC day", async () => {
+  (env as { PLAN?: string }).PLAN = "free";
+  try {
+    const stub = roomStub();
+    const a = await connect(stub);
+    await runInDurableObject(stub, (room, state) => {
+      (room as unknown as { now: () => number }).now = () => 1800000000000;
+      state.storage.sql.exec(
+        "INSERT INTO free_write_budget (id, day, updates) VALUES (1, ?, 2000)",
+        Math.floor(1800000000000 / 86400000),
+      );
+    });
+    const before = await rows(stub);
+    type(a, "rejected");
+    await a.closed;
+    expect(a.texts.some((t) => t.includes("rate_limited"))).toBe(true);
+    expect(await rows(stub)).toBe(before);
+    await inRoom(stub, (room) => {
+      (room as unknown as { now: () => number }).now = () => 1800086400000;
+    });
+    const b = await connect(stub);
+    type(b, "accepted");
+    await b.ping();
+    const c = await connect(stub);
+    expect(textOf(c)).toContain("accepted");
+    expect(textOf(c)).not.toContain("rejected");
+  } finally {
+    (env as { PLAN?: string }).PLAN = "paid";
+  }
+});
+
+describe("awareness wire authorization", () => {
+  it("read sockets cannot introduce awareness, including anonymous readers", async () => {
+    const stub = roomStub();
+    const peer = await connect(stub);
+    for (const actor of ["u:reader", "ip:anonymous"]) {
+      const reader = await connect(stub, { role: "read", actor });
+      reader.ws.send(awFrame([[320, 1, '{"name":"spoof"}']]));
+      await reader.ping();
+    }
+    await peer.ping();
+    expect(peer.awareness.getStates().has(320)).toBe(false);
+  });
+
+  it("rejects room-owned agent IDs while relaying an ordinary client ID", async () => {
+    const stub = roomStub();
+    const writer = await connect(stub);
+    const peer = await connect(stub);
+    writer.ws.send(
+      awFrame([
+        [0x70000000, 1, '{"user":{"kind":"agent","name":"fake"}}'],
+        [0x7fffffff, 1, "null"],
+        [321, 1, '{"name":"writer"}'],
+      ]),
+    );
+    await writer.ping();
+    await peer.ping();
+    expect(peer.awareness.getStates().has(0x70000000)).toBe(false);
+    expect(peer.awareness.getStates().get(321)).toEqual({ name: "writer" });
+  });
+
+  it("projects human awareness before delivering to unnamed sockets", async () => {
+    const stub = roomStub();
+    const writer = await connect(stub);
+    const member = await connect(stub);
+    const outsider = await connect(stub, { role: "read", named: false });
+    writer.ws.send(
+      awFrame([
+        [
+          322,
+          1,
+          JSON.stringify({
+            name: "Private editor",
+            user: {
+              name: "Private editor",
+              linked: true,
+              animal: { id: "secret" },
+            },
+            cursor: { anchor: null, head: null },
+          }),
+        ],
+      ]),
+    );
+    await writer.ping();
+    await member.ping();
+    await outsider.ping();
+    expect(member.awareness.getStates().get(322)).toHaveProperty(
+      "name",
+      "Private editor",
+    );
+    const projected = outsider.awareness.getStates().get(322);
+    expect(projected).toEqual({
+      cursor: { anchor: null, head: null },
+      user: { name: "Someone", color: "#6b7280", kind: "user", cid: 322 },
+    });
+    expect(JSON.stringify(projected)).not.toContain("Private editor");
   });
 });

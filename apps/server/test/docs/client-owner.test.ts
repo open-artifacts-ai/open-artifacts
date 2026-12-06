@@ -52,7 +52,6 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
 });
 
 const T0 = 1_800_000_000_000;

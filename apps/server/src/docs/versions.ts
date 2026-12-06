@@ -34,6 +34,8 @@ export type Contributor = {
   /** The user behind a person, or the token owner an agent acts as. */
   userId?: string | null;
   agentName?: string | null;
+  /** Server-projected public name for room wire frames; never a private PAT label. */
+  agentPublicName?: string | null;
   agentVersion?: string | null;
   agentVia?: string | null;
 };

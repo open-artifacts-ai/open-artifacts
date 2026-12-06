@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { api } from "../api/client";
+import { useFlag } from "../api/useFlag";
 import { isSoloPaused } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
@@ -12,8 +13,8 @@ import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
 
 /** Where "See hosted plans" goes. */
 const HOSTED_URL = "https://open-artifacts.com";
-/** Where "How to turn on Workers Paid" goes (Product). */
-const PAID_URL = "https://open-artifacts.com/docs/self-hosting-costs";
+/** Compatibility link for older servers that report needs_paid. */
+const UPDATE_URL = "https://open-artifacts.com/llms.txt";
 
 /** Guests and restricted (capped) members can't create anywhere, nor can anyone on an unpaid Solo. */
 export function useCanCreate(): boolean {
@@ -35,8 +36,14 @@ export function useCanCreate(): boolean {
 export function FullDocNewDoc({ spaceOf }: { spaceOf: string | undefined }) {
   const me = useMe();
   const canCreate = useCanCreate();
+  const rollout = useFlag("docs.enabled");
   const space = useUploadSpace(spaceOf);
-  if (!canCreate || me.status !== "authed" || me.me.instance.docs !== "on")
+  if (
+    !rollout ||
+    !canCreate ||
+    me.status !== "authed" ||
+    me.me.instance.docs !== "on"
+  )
     return null;
   return (
     <NewDocButton
@@ -70,7 +77,7 @@ const PlusIcon = () => (
 
 /**
  * The Library's New doc button (#1100). On: creates a blank doc and opens it.
- * Needs paid (a self-host on Workers Free): the button stays, and pressing it
+ * Legacy needs_paid response (an older server): the button stays, and pressing it
  * brings the note into view.
  */
 export function NewDocButton({
@@ -88,6 +95,7 @@ export function NewDocButton({
   size?: "sm";
   variant?: "outline";
 }) {
+  const rollout = useFlag("docs.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -133,6 +141,7 @@ export function NewDocButton({
       setBusy(false);
     }
   };
+  if (!rollout && docs !== "needs_paid") return null;
   return (
     <Button
       size={size}
@@ -149,7 +158,7 @@ export function NewDocButton({
   );
 }
 
-/** The note where New doc would work: docs need Workers Paid on a self-host. */
+/** Compatibility note for older servers that report needs_paid. */
 export function DocsGate({
   gateRef,
 }: {
@@ -166,11 +175,11 @@ export function DocsGate({
         id="docs-gate-title"
         className="mb-[4px] text-[length:var(--oa-text-md)] font-semibold"
       >
-        Docs need Cloudflare's Workers Paid plan
+        Update this instance to enable Docs
       </h2>
       <p className="mb-[8px] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
-        Collaborative docs need Cloudflare's Workers Paid plan when you
-        self-host. Or use hosted Open Artifacts: Solo is $1 a month.
+        Docs work on Free and Paid plans. This instance is running an older
+        version; ask its owner to update Open Artifacts.
       </p>
       <p className="mb-[8px] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
         Everything else works as before: pages, files, comments and what your
@@ -178,8 +187,8 @@ export function DocsGate({
       </p>
       <div className="flex flex-wrap gap-[var(--oa-space-2)]">
         <Button asChild size="sm">
-          <a href={PAID_URL} target="_blank" rel="noopener noreferrer">
-            How to turn on Workers Paid
+          <a href={UPDATE_URL} target="_blank" rel="noopener noreferrer">
+            How to update this instance
           </a>
         </Button>
         <Button asChild size="sm" variant="outline">

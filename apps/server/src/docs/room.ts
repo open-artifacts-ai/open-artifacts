@@ -15,6 +15,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   applyDocOps,
   type DocOpError,
+  hasPendingDocUpdates,
   type OpImportChange,
   readDoc,
 } from "@oa/doc-ops";
@@ -23,16 +24,19 @@ import {
   docFromJSON,
   docToYXmlFragment,
   markdownToDoc,
+  yXmlFragmentToDoc,
 } from "@oa/doc-schema";
 import {
   accessChangedCloseReason,
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
+  planOf,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
+import { billingOn } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
@@ -59,6 +63,9 @@ export const DOC_VERSION_HEADER = "X-OA-Doc-Version";
 
 /** Trusted header from the route: the socket's display name (agents). */
 export const DOC_NAME_HEADER = "X-OA-Doc-Name";
+/** Trusted viewer metadata; absent metadata fails closed for pre-upgrade sockets. */
+export const DOC_NAMED_HEADER = "X-OA-Doc-Named";
+export const DOC_VIEWER_HEADER = "X-OA-Doc-Viewer";
 
 /** Automatic versions: after this long without an edit... */
 export const AUTOSAVE_IDLE_MS = 2 * 60_000;
@@ -68,10 +75,15 @@ export const AUTOSAVE_MAX_MS = 30 * 60_000;
 export const SAVE_RETRY_MS = 60_000;
 const MAX_VERSION_NAME = 200;
 
-/** Doc size cap, one for every plan (docs need Workers Paid): snapshot + pending. */
+/** Doc size cap, one for every plan: snapshot + pending. */
 export const DOC_MAX_BYTES = 2 * 1024 * 1024;
-/** The buffer is written as one merged row at most this often. */
+/** The buffer is written as one merged row at most this often (paid/hosted). */
 export const FLUSH_MS = 1000;
+/** Flush cadence on Workers Free (reduces DO alarm/SQLite requests). */
+export const FREE_FLUSH_MS = 2500;
+/** Suggested client batching intervals on Workers Free (sent in hello). */
+export const FREE_UPDATE_BATCH_MS = 300;
+export const FREE_AWARENESS_MS = 1000;
 /** Compact when pending rows exceed this many rows... */
 export const COMPACT_ROWS = 500;
 /** ...or this many bytes. Compaction runs in the flush alarm only. */
@@ -135,9 +147,92 @@ const MAX_NEW_CLIENTS_PER_UPDATE = 16;
 const ACTOR_RE = /^(u|ip|agent):[\x21-\x7e]{1,250}$/;
 
 export const DOC_TOO_LARGE_FRAME =
-  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit. Start a new doc to keep writing."}';
+  '{"type":"error","code":"doc_too_large","message":"This doc is at its 2 MB size limit and is read-only. Start a new doc to keep writing."}';
 /** Awareness frames per socket per second; the excess is dropped. */
 const MAX_AWARENESS_PER_SEC = 10;
+/** Awareness frames per socket per second on Workers Free. */
+const FREE_MAX_AWARENESS_PER_SEC = 2;
+/** How long a transient agent edit cursor stays visible before clearing (#2118). */
+export const AGENT_CURSOR_TTL_MS = 3000;
+
+const AGENT_PALETTE = [
+  "#2563eb",
+  "#c2410c",
+  "#15803d",
+  "#9333ea",
+  "#be185d",
+  "#0e7490",
+  "#a16207",
+];
+
+function agentColor(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return AGENT_PALETTE[h % AGENT_PALETTE.length];
+}
+
+function agentClientId(key: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return 0x70000000 | (h & 0x0fffffff);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function pmPosToRelPosServer(
+  pmNode: ReturnType<typeof yXmlFragmentToDoc>,
+  yParent: Y.XmlFragment | Y.XmlElement,
+  contentStart: number,
+  targetPos: number,
+): Y.RelativePosition | null {
+  const yChildren = yParent.toArray();
+  if (pmNode.isTextblock) {
+    const yText = yChildren.find((c): c is Y.XmlText => c instanceof Y.XmlText);
+    if (
+      yText &&
+      targetPos >= contentStart &&
+      targetPos <= contentStart + pmNode.content.size
+    ) {
+      const offset = Math.max(
+        0,
+        Math.min(yText.length, targetPos - contentStart),
+      );
+      return Y.createRelativePositionFromTypeIndex(yText, offset);
+    }
+    return null;
+  }
+  let pos = contentStart;
+  let yi = 0;
+  for (let i = 0; i < pmNode.childCount; i++) {
+    const child = pmNode.child(i);
+    while (yi < yChildren.length && !(yChildren[yi] instanceof Y.XmlElement)) {
+      yi++;
+    }
+    const yChild = yChildren[yi];
+    if (yChild instanceof Y.XmlElement) {
+      yi++;
+      // A block boundary belongs to the containing fragment/element. Using
+      // its child index also represents append ranges and empty blocks.
+      if (targetPos === pos)
+        return Y.createRelativePositionFromTypeIndex(yParent, yi - 1);
+      if (targetPos === pos + child.nodeSize)
+        return Y.createRelativePositionFromTypeIndex(yParent, yi);
+      if (!child.isLeaf) {
+        const hit = pmPosToRelPosServer(child, yChild, pos + 1, targetPos);
+        if (hit) return hit;
+      }
+    }
+    pos += child.nodeSize;
+  }
+  return null;
+}
 
 /** A frame the room refuses and closes the socket for. */
 class BadFrame extends Error {}
@@ -152,6 +247,9 @@ export type DocRole = "edit" | "read";
 interface Attachment {
   /** May write (set once at accept from the trusted route header). */
   write: boolean;
+  updateAcks?: boolean;
+  named?: boolean;
+  viewerId?: string;
   actor: string;
   /** Display name of an agent socket (trusted header, optional). */
   name?: string;
@@ -234,6 +332,7 @@ function parseContributor(x: unknown): Contributor {
     ...(o.kind === "agent"
       ? {
           agentName: str(o.agentName, 80),
+          agentPublicName: str(o.agentPublicName, 80),
           agentVersion: str(o.agentVersion, 40),
           agentVia: str(o.agentVia, 80),
         }
@@ -247,6 +346,7 @@ function contributorOf(att: Attachment): Contributor {
     return {
       kind: "agent",
       key: att.actor,
+      userId: att.viewerId,
       agentName: att.name ?? null,
     };
   if (att.actor.startsWith("u:")) {
@@ -275,10 +375,29 @@ export class DocRoom extends DurableObject<Env> {
   private synced = new WeakSet<WebSocket>();
   private vs: VsState = freshVs();
   private chain: Promise<unknown> = Promise.resolve();
+  /** Active transient agent cursors awaiting TTL removal (#2118). */
+  private agentCursors = new Map<number, { clock: number; clearAt: number }>();
+
+  private isFreePlan(): boolean {
+    return !billingOn(this.env) && planOf(this.env.PLAN) !== "paid";
+  }
+
+  private flushMs(): number {
+    return this.isFreePlan() ? FREE_FLUSH_MS : FLUSH_MS;
+  }
+
+  private maxAwarenessPerSec(): number {
+    return this.isFreePlan()
+      ? FREE_MAX_AWARENESS_PER_SEC
+      : MAX_AWARENESS_PER_SEC;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS free_write_budget (id INTEGER PRIMARY KEY CHECK (id = 1), day INTEGER NOT NULL, updates INTEGER NOT NULL)",
+    );
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS snapshot (
          id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -312,6 +431,14 @@ export class DocRoom extends DurableObject<Env> {
       .one();
     this.rowCount = rows.n;
     this.rowBytes = rows.b;
+    const cursors = this.sql
+      .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'agent_cursors'")
+      .toArray()[0];
+    if (cursors) {
+      // Only this room writes this metadata. Persisted deadlines let the
+      // already-armed DO alarm remove carets after a hibernation wake.
+      this.agentCursors = new Map(JSON.parse(String(cursors.v)));
+    }
     const vs = this.sql
       .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'vs'")
       .toArray()[0];
@@ -390,10 +517,14 @@ export class DocRoom extends DurableObject<Env> {
       `a:${actor}`,
     ]);
     const rawName = req.headers.get(DOC_NAME_HEADER);
+    const viewerId = req.headers.get(DOC_VIEWER_HEADER);
     const t = this.now();
     server.serializeAttachment({
       write: granted === "edit",
+      updateAcks: new URL(req.url).searchParams.get("acks") === "1",
       actor,
+      named: req.headers.get(DOC_NAMED_HEADER) === "1",
+      ...(viewerId ? { viewerId } : {}),
       ...(rawName ? { name: rawName.slice(0, 80) } : {}),
       t,
       aw: [],
@@ -435,11 +566,22 @@ export class DocRoom extends DurableObject<Env> {
     server.send(
       JSON.stringify({
         type: "hello",
+        ...(new URL(req.url).searchParams.get("acks") === "1"
+          ? { updateAcks: true }
+          : {}),
         role: granted,
         ...(reason ? { reason } : {}),
         bytes: this.storedBytes(),
         cap: DOC_MAX_BYTES,
         version: Number.isSafeInteger(version) && version >= 0 ? version : 0,
+        ...(this.isFreePlan()
+          ? {
+              throttle: {
+                updateMs: FREE_UPDATE_BATCH_MS,
+                awarenessMs: FREE_AWARENESS_MS,
+              },
+            }
+          : {}),
       }),
     );
     // Our state vector: the client answers with what we lack (sync step 2).
@@ -582,7 +724,12 @@ export class DocRoom extends DurableObject<Env> {
     if (decoding.hasContent(dec)) throw new BadFrame("trailing bytes");
     if (!att.write) return;
     if (isEmptyUpdate(update)) return;
-    this.acceptUpdate(ws, att, update);
+    if (this.isFreePlan() && !this.takeUpdateRate(ws, att.actor)) {
+      ws.send(RATE_LIMITED_FRAME);
+      ws.close(1013, "try_again");
+      return;
+    }
+    this.acceptUpdate(ws, att, update, sub === SYNC_UPDATE);
   }
 
   /** clientID -> owning actor, loaded from the clients table on first use. */
@@ -725,13 +872,19 @@ export class DocRoom extends DurableObject<Env> {
     return doc;
   }
 
-  private acceptUpdate(ws: WebSocket, att: Attachment, update: Uint8Array) {
+  private acceptUpdate(
+    ws: WebSocket,
+    att: Attachment,
+    update: Uint8Array,
+    acknowledge = false,
+  ) {
     // Decode the whole update (structs and delete set) before accepting it:
     // parseUpdateMeta skips the delete set, so a truncated update would pass
     // and then wedge every flush, compaction and joiner.
     let structs: { id: { client: number; clock: number }; length: number }[];
     try {
-      structs = Y.decodeUpdate(update).structs;
+      const decoded = Y.decodeUpdate(update);
+      structs = decoded.structs;
     } catch {
       throw new BadFrame("undecodable update");
     }
@@ -748,6 +901,20 @@ export class DocRoom extends DurableObject<Env> {
       }
       ws.send(DOC_TOO_LARGE_FRAME);
       return;
+    }
+    const budgetDay = Math.floor(this.now() / 86_400_000);
+    if (this.isFreePlan()) {
+      const usage = this.sql
+        .exec<{ updates: number }>(
+          "SELECT updates FROM free_write_budget WHERE id = 1 AND day = ?",
+          budgetDay,
+        )
+        .toArray()[0];
+      if ((usage?.updates ?? 0) >= 2000) {
+        ws.send(RATE_LIMITED_FRAME);
+        ws.close(1013, "daily_write_budget");
+        return;
+      }
     }
     const fresh = this.checkClients(ws, att, update, structs);
     // Advance a client's clock only across structs that continue what we
@@ -782,6 +949,12 @@ export class DocRoom extends DurableObject<Env> {
     this.bufferBytes += update.byteLength;
     try {
       this.ctx.storage.transactionSync(() => {
+        if (this.isFreePlan()) {
+          this.sql.exec(
+            "INSERT INTO free_write_budget (id, day, updates) VALUES (1, ?, 1) ON CONFLICT(id) DO UPDATE SET updates = CASE WHEN day = excluded.day THEN updates + 1 ELSE 1 END, day = excluded.day",
+            budgetDay,
+          );
+        }
         this.claimClients(att.actor, fresh);
         this.writeBuffer();
       });
@@ -801,7 +974,8 @@ export class DocRoom extends DurableObject<Env> {
     }
     if (this.rowCount > COMPACT_ROWS || this.rowBytes > COMPACT_ROW_BYTES)
       this.compactPending = true;
-    this.armAlarmLogged(this.now() + FLUSH_MS);
+    this.armAlarmLogged(this.now() + this.flushMs());
+    if (att.updateAcks && acknowledge) ws.send('{"type":"update_ack"}');
     this.touch(contributorOf(att));
     const out = encoding.createEncoder();
     encoding.writeVarUint(out, MSG_SYNC);
@@ -896,6 +1070,25 @@ export class DocRoom extends DurableObject<Env> {
     );
   }
 
+  private updateSocketRate = new WeakMap<
+    WebSocket,
+    { at: number; n: number }
+  >();
+  private updateActorRate = new Map<string, { at: number; n: number }>();
+
+  private takeUpdateRate(ws: WebSocket, actor: string): boolean {
+    const at = Math.floor(this.now() / 1000);
+    for (const [key, value] of this.updateActorRate) {
+      if (value.at !== at) this.updateActorRate.delete(key);
+    }
+    const socket = this.updateSocketRate.get(ws);
+    const socketRate = socket?.at === at ? socket : { at, n: 0 };
+    const actorRate = this.updateActorRate.get(actor) ?? { at, n: 0 };
+    this.updateSocketRate.set(ws, socketRate);
+    this.updateActorRate.set(actor, actorRate);
+    return ++socketRate.n <= 4 && ++actorRate.n <= 4;
+  }
+
   private awRate = new WeakMap<WebSocket, { sec: number; n: number }>();
 
   /** True when another socket announced awareness client `id`. */
@@ -914,12 +1107,12 @@ export class DocRoom extends DurableObject<Env> {
    * peers' client ids. Offending entries are dropped, the rest relayed.
    */
   private onAwareness(ws: WebSocket, att: Attachment, msg: Uint8Array) {
-    if (msg.byteLength > MAX_AWARENESS_BYTES) return;
+    if (!att.write || msg.byteLength > MAX_AWARENESS_BYTES) return;
     // Charge every inbound frame before any parsing or ownership scan.
     const sec = Math.floor(this.now() / 1000);
     const rate = this.awRate.get(ws);
     if (rate && rate.sec === sec) {
-      if (++rate.n > MAX_AWARENESS_PER_SEC) return;
+      if (++rate.n > this.maxAwarenessPerSec()) return;
     } else this.awRate.set(ws, { sec, n: 1 });
     const entries: { id: number; clock: number; state: string }[] = [];
     try {
@@ -946,6 +1139,8 @@ export class DocRoom extends DurableObject<Env> {
     // state must be a JSON object or null.
     let tracked = att.aw.length;
     const keep = entries.filter((e) => {
+      // This namespace is room-owned, even before a particular agent edits.
+      if (e.id >= 0x70000000 && e.id <= 0x7fffffff) return false;
       if (e.state !== "null") {
         try {
           const v: unknown = JSON.parse(e.state);
@@ -985,7 +1180,73 @@ export class DocRoom extends DurableObject<Env> {
       }
     }
     if (changed) ws.serializeAttachment(att);
-    this.broadcast(awarenessFrame(keep), ws);
+    this.broadcastAwareness(
+      keep,
+      ws,
+      att.actor.startsWith("agent:") ? contributorOf(att) : undefined,
+    );
+  }
+
+  /** Awareness identity is projected at the wire, never left to client masking. */
+  private broadcastAwareness(
+    entries: { id: number; clock: number; state: string }[],
+    except: WebSocket | null,
+    agent?: Contributor,
+  ) {
+    const full = awarenessFrame(entries);
+    // Serialize each visibility class once, as ArtifactRuntime does. A busy
+    // room must not parse/stringify the same payload for every viewer.
+    let masked: Uint8Array | undefined;
+    const publicFrame = () =>
+      (masked ??= awarenessFrame(
+        entries.map((entry) => {
+          if (entry.state === "null") return entry;
+          const state = JSON.parse(entry.state);
+          if (agent)
+            return {
+              ...entry,
+              state: JSON.stringify({
+                ...state,
+                user: { ...state.user, name: agent.agentPublicName ?? "Agent" },
+              }),
+            };
+          // No arbitrary user/name/face fields reach anonymous, guest or capped
+          // sockets. Human selections still have a generic caret.
+          return {
+            ...entry,
+            state: JSON.stringify({
+              ...(state.cursor ? { cursor: state.cursor } : {}),
+              user: {
+                name: "Someone",
+                color: "#6b7280",
+                kind: "user",
+                cid: entry.id,
+              },
+            }),
+          };
+        }),
+      ));
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except) continue;
+      try {
+        const viewer = ws.deserializeAttachment() as Attachment | null;
+        if (agent && !viewer?.named) continue;
+        const own = !!agent?.userId && viewer?.viewerId === agent.userId;
+        ws.send((agent ? own : viewer?.named) ? full : publicFrame());
+      } catch {
+        // closed socket
+      }
+    }
+  }
+
+  private persistAgentCursors() {
+    if (this.agentCursors.size === 0)
+      this.sql.exec("DELETE FROM meta WHERE k = 'agent_cursors'");
+    else
+      this.sql.exec(
+        "INSERT OR REPLACE INTO meta (k, v) VALUES ('agent_cursors', ?)",
+        JSON.stringify([...this.agentCursors]),
+      );
   }
 
   private broadcast(msg: Uint8Array | string, except: WebSocket | null) {
@@ -1043,6 +1304,7 @@ export class DocRoom extends DurableObject<Env> {
     // Sockets at their TTL close 4401 (the client reconnects, and the cookie
     // re-authorizes); the alarm re-arms for the oldest remaining one.
     const nextTtl = this.expireSockets();
+    const nextAgent = this.expireAgentCursors();
     try {
       this.flush();
       // A refusal at the cap asked for a squeeze (in memory: if lost, the
@@ -1059,13 +1321,37 @@ export class DocRoom extends DurableObject<Env> {
       // A write or compaction failed: the batch and the owed compaction are
       // kept; retry on the next alarm.
       logError("doc_room_alarm_failed", e);
-      await this.armAlarm(this.now() + FLUSH_MS);
+      await this.armAlarm(this.now() + this.flushMs());
       return;
     } finally {
-      if (nextTtl !== null) await this.armAlarm(nextTtl);
+      const next =
+        nextTtl !== null && nextAgent !== null
+          ? Math.min(nextTtl, nextAgent)
+          : (nextTtl ?? nextAgent);
+      if (next !== null) await this.armAlarm(next);
     }
     this.persistVs();
     await this.autosaveTick();
+  }
+
+  /** Clears expired transient agent edit cursors; returns earliest remaining clearAt. */
+  private expireAgentCursors(): number | null {
+    const now = this.now();
+    const expired: { id: number; clock: number; state: string }[] = [];
+    let next: number | null = null;
+    for (const [id, entry] of this.agentCursors) {
+      if (entry.clearAt <= now) {
+        expired.push({ id, clock: entry.clock, state: "null" });
+        this.agentCursors.delete(id);
+      } else if (next === null || entry.clearAt < next) {
+        next = entry.clearAt;
+      }
+    }
+    if (expired.length > 0) {
+      this.persistAgentCursors();
+      this.broadcastAwareness(expired, null, { kind: "agent", key: "server" });
+    }
+    return next;
   }
 
   /**
@@ -1243,7 +1529,7 @@ export class DocRoom extends DurableObject<Env> {
    */
   noteEdit(by: Contributor) {
     this.touch(parseContributor(by));
-    void this.armAlarm(this.now() + FLUSH_MS);
+    void this.armAlarm(this.now() + this.flushMs());
   }
 
   private persistVs() {
@@ -1413,7 +1699,28 @@ export class DocRoom extends DurableObject<Env> {
             auto: o.name === null,
             by,
           };
-    this.broadcast(JSON.stringify(frame), null);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        const viewer = ws.deserializeAttachment() as Attachment | null;
+        const own = !!author?.userId && viewer?.viewerId === author.userId;
+        const visibleBy = !by
+          ? null
+          : !viewer?.named
+            ? { kind: "person" as const, name: null }
+            : {
+                ...by,
+                name:
+                  by.kind === "agent"
+                    ? own
+                      ? by.name
+                      : (author?.agentPublicName ?? "Agent")
+                    : null,
+              };
+        ws.send(JSON.stringify({ ...frame, by: visibleBy }));
+      } catch {
+        // closing socket
+      }
+    }
     return { version };
   }
 
@@ -1610,29 +1917,48 @@ export class DocRoom extends DurableObject<Env> {
       };
     return this.serial(async () => {
       let savedVersion: number | undefined;
-      if ([...this.vs.who.values()].some((w) => w.c.kind === "person")) {
-        const saved = await this.doSave({
-          name: null,
-          by: null,
-          frame: "saved",
-          auto: true,
-          docSave: { kind: "before_agent", by },
-        });
-        savedVersion = saved?.version;
-      }
       await this.ensureSeeded();
-      const doc = this.serverDoc();
+      const doc = this.loadDoc();
       let update: Uint8Array;
       let applied: number;
       let changes: OpImportChange[];
+      let agentPresence: {
+        anchor: Y.RelativePosition;
+        head: Y.RelativePosition;
+        fromB64: string;
+        toB64: string;
+      } | null = null;
       try {
-        const before = Y.encodeStateVector(doc);
-        const r = applyDocOps(doc, o.ops, {
-          maxBytes: DOC_MAX_BYTES,
-          origin: "edit_doc",
-        });
+        if (hasPendingDocUpdates(doc))
+          return {
+            ok: false as const,
+            error: {
+              code: "doc_not_ready" as const,
+              message:
+                "The doc is still syncing. Wait for its pending updates before editing.",
+            },
+          };
+        doc.clientID = this.serverClientId();
+        // State-vector encoding includes historical deletes. Capture only
+        // updates emitted by this operation's actual transaction instead.
+        const freshUpdates: Uint8Array[] = [];
+        const capture = (delta: Uint8Array) => freshUpdates.push(delta);
+        doc.on("update", capture);
+        const r = (() => {
+          try {
+            return applyDocOps(doc, o.ops, {
+              maxBytes: DOC_MAX_BYTES,
+              origin: "edit_doc",
+            });
+          } finally {
+            doc.off("update", capture);
+          }
+        })();
         if (!r.ok) return r;
-        update = Y.encodeStateAsUpdate(doc, before);
+        update =
+          freshUpdates.length === 0
+            ? new Uint8Array(0)
+            : Y.mergeUpdates(freshUpdates);
         // The cap counts what the room stores, not only this copy.
         if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
           const size = this.storedBytes() + update.byteLength;
@@ -1646,24 +1972,114 @@ export class DocRoom extends DurableObject<Env> {
             },
           };
         }
+        // Save people's text before a real agent change, never for a no-op.
+        // The candidate is private; doSave still reads the unchanged live room.
+        if (
+          update.byteLength > 0 &&
+          [...this.vs.who.values()].some((w) => w.c.kind === "person")
+        ) {
+          const saved = await this.doSave({
+            name: null,
+            by: null,
+            frame: "saved",
+            auto: true,
+            docSave: { kind: "before_agent", by },
+          });
+          savedVersion = saved?.version;
+        }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         applied = r.applied;
         changes = r.changes;
+        if (by.kind === "agent" && r.changedRange) {
+          const frag = docFragment(doc);
+          const pmDoc = yXmlFragmentToDoc(frag);
+          const anchor = pmPosToRelPosServer(
+            pmDoc,
+            frag,
+            0,
+            r.changedRange.from,
+          );
+          const head = pmPosToRelPosServer(pmDoc, frag, 0, r.changedRange.to);
+          if (anchor && head) {
+            agentPresence = {
+              anchor,
+              head,
+              fromB64: bytesToBase64(Y.encodeRelativePosition(anchor)),
+              toB64: bytesToBase64(Y.encodeRelativePosition(head)),
+            };
+          }
+        }
       } finally {
         doc.destroy();
       }
-      if (update.byteLength > 0) {
+      const changed = update.byteLength > 0;
+      if (changed) {
         this.buffer.push(update);
         this.bufferBytes += update.byteLength;
+        // Preserve the room's stream-relay contract: peers see each update
+        // immediately, regardless of which later consumer flushes the buffer.
+        // A relay is not a storage acknowledgment or successful agent caret.
         const out = encoding.createEncoder();
         encoding.writeVarUint(out, MSG_SYNC);
         encoding.writeVarUint(out, SYNC_UPDATE);
         encoding.writeVarUint8Array(out, update);
         this.broadcast(encoding.toUint8Array(out), null);
+        this.noteEdit(by);
       }
-      this.noteEdit(by);
-      // Stored before ok: an eviction after the reply must not lose the edit.
+      // Caret/highlight and HTTP success follow persistence. On failure the
+      // existing buffer retry contract remains, without a success indication.
       this.flush();
+      const clock = this.committedCursorClock();
+      if (
+        by.kind === "agent" &&
+        changed &&
+        agentPresence &&
+        clock !== null &&
+        this.ctx.getWebSockets().length > 0
+      ) {
+        const cid = agentClientId(by.key);
+        const name = by.agentName ?? "Agent";
+        const color = agentColor(String(cid));
+        const user = { name, color, kind: "agent" as const, cid };
+        const clearAt = this.now() + AGENT_CURSOR_TTL_MS;
+        this.agentCursors.set(cid, { clock: clock + 1, clearAt });
+        this.persistAgentCursors();
+        // Broadcast transient agent caret via y-protocols awareness (#2118)...
+        this.broadcastAwareness(
+          [
+            {
+              id: cid,
+              clock,
+              state: JSON.stringify({
+                user,
+                cursor: {
+                  anchor: agentPresence.anchor,
+                  head: agentPresence.head,
+                },
+              }),
+            },
+          ],
+          null,
+          by,
+        );
+        // ...and a lightweight agent_edit frame for transient range highlight.
+        const editFrame = JSON.stringify({
+          type: "agent_edit",
+          agent: { color, kind: "agent", cid },
+          from: agentPresence.fromB64,
+          to: agentPresence.toB64,
+        });
+        for (const ws of this.ctx.getWebSockets()) {
+          try {
+            if (!(ws.deserializeAttachment() as Attachment | null)?.named)
+              continue;
+            ws.send(editFrame);
+          } catch {
+            // closing
+          }
+        }
+        this.armAlarmLogged(clearAt);
+      }
       const row = await this.env.DB.prepare(
         "select current_version as v from artifacts where id = ?",
       )
@@ -1678,6 +2094,28 @@ export class DocRoom extends DurableObject<Env> {
         changes,
       };
     });
+  }
+
+  /** AUTOINCREMENT survives DELETE/compaction/eviction; read only committed IDs. */
+  private committedUpdateSequence(): string {
+    return (
+      this.sql
+        .exec<{ seq: string }>(
+          "SELECT CAST(seq AS TEXT) AS seq FROM sqlite_sequence WHERE name = 'updates'",
+        )
+        .toArray()[0]?.seq ?? "0"
+    );
+  }
+
+  private committedCursorClock(): number | null {
+    // Reserve the next integer for TTL removal. Never wrap a protocol clock;
+    // at numeric exhaustion only this optional transient caret is omitted.
+    const clock = Number(this.committedUpdateSequence()) * 2;
+    return Number.isSafeInteger(clock) &&
+      clock > 0 &&
+      clock < Number.MAX_SAFE_INTEGER
+      ? clock
+      : null;
   }
 
   /** The current version's saved text: Markdown, and doc.json when it has one. */
@@ -1779,7 +2217,7 @@ export class DocRoom extends DurableObject<Env> {
         // The seed reaches storage before the flag: an eviction between the
         // two leaves stored state and no flag, which only gets the flag later.
         this.writeBuffer();
-        void this.armAlarm(this.now() + FLUSH_MS);
+        void this.armAlarm(this.now() + this.flushMs());
       }
     }
     this.sql.exec(

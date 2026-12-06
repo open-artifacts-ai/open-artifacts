@@ -462,7 +462,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.emailEnabled !== undefined)
     me.instance.emailEnabled = opts.emailEnabled;
   me.instance.plan = plan;
-  if (opts.docs) me.instance.docs = opts.docs;
+  if (opts.docs) {
+    me.instance.docs = opts.docs;
+    me.flags["docs.enabled"] = true;
+  }
   if (opts.update !== undefined) me.instance.update = opts.update;
   if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
   const artifacts: ArtifactSummary[] = f.artifacts;

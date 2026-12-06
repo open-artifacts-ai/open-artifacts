@@ -171,6 +171,7 @@ describe("enforcement", () => {
     if (name === "artifact_data_set") args.data = {};
     if (name === "artifact_data_update") args.patch = {};
     if (name === "artifact_data_query") args.query = {};
+    if (name === "edit_doc") args.ops = [{ op: "append", content: "x" }];
     expect(textOf(await tool(c, name, args))).toMatch(/^not_found/);
   });
 

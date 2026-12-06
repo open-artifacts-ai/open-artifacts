@@ -1517,3 +1517,40 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
   });
 });
+
+it.each([false, true])(
+  "folder New page respects docs.enabled=%s even when server Docs capability is on",
+  async (enabled) => {
+    server.use(
+      ...createHandlers({
+        docs: "on",
+        flags: {
+          ...DEFAULT_RUNTIME_FLAGS,
+          "folders.enabled": true,
+          "docs.enabled": enabled,
+        },
+      }),
+    );
+    const postCalls = calls("POST");
+    const pick = vi.spyOn(HTMLInputElement.prototype, "click");
+    try {
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      openDropdown(screen.getByRole("button", { name: /^New$/i }));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: /New page/i }),
+      );
+      if (enabled) {
+        await waitFor(() =>
+          expect(postCalls.some((c) => c.path === R.artifacts)).toBe(true),
+        );
+        expect(pick).not.toHaveBeenCalled();
+      } else {
+        expect(pick).toHaveBeenCalledOnce();
+        expect(postCalls.some((c) => c.path === R.artifacts)).toBe(false);
+      }
+    } finally {
+      pick.mockRestore();
+    }
+  },
+);

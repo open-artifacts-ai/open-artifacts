@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  anchorResponseSchema,
   anchorSchema,
   createTextAnchor,
   createTextResolver,
@@ -634,4 +635,24 @@ describe("partial-match work per resolve pass (#1735)", () => {
       true,
     );
   });
+});
+
+describe("Yjs anchor encoding and response preservation", () => {
+  const text = { kind: "text", version: 1, exact: "a", prefix: "", suffix: "" };
+  it("preserves Yjs positions on forward-compatible responses", () => {
+    const yjs = { from: "AQdkZWZhdWx0AA==", to: "AQdkZWZhdWx0AA==" };
+    expect(
+      anchorResponseSchema.parse({ ...text, yjs, future: "strip" }),
+    ).toEqual({ ...text, yjs });
+    expect(anchorSchema.parse({ ...text, yjs })).toEqual({ ...text, yjs });
+  });
+  it.each(["not base64", "AA", "A===", "AB==", "====", "", "A".repeat(260)])(
+    "rejects invalid encoding %s",
+    (value) => {
+      expect(
+        anchorSchema.safeParse({ ...text, yjs: { from: value, to: value } })
+          .success,
+      ).toBe(false);
+    },
+  );
 });

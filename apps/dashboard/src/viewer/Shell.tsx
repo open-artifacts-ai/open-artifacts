@@ -27,6 +27,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -51,7 +52,7 @@ import {
   PinBar,
   PinBeside,
 } from "./comments/CommentsBody";
-import { quoteToNote } from "./comments/noteQuote";
+import { quoteLines, quoteToNote } from "./comments/noteQuote";
 import {
   CommentsColumn,
   CommentsDialog,
@@ -319,6 +320,7 @@ function Viewer({
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const docsRollout = useFlag("docs.enabled");
   const cmt = useCommentsController({
     artifact,
     version,
@@ -1079,20 +1081,29 @@ function Viewer({
                 title={artifact.title}
                 canEdit={can.edit && !readOnly && !mockDocReadOnly()}
                 viewer={viewer}
-                outsider={!authed || role === "guest"}
+                outsider={!authed || role === "guest" || !!readOnly}
                 onStatus={setDocStatus}
                 onVersion={onDocVersion}
                 onCurrentVersion={onDocCurrentVersion}
+                enhancements={docsRollout}
                 onCommentSelection={
                   cmt.canComment && commentsOn
-                    ? (quote) => {
-                        // #1100: the selection, quoted, in the whole-page
-                        // composer; the list opens wherever it lives.
-                        quoteToNote(artifact.id, quote);
-                        openSurface.current();
+                    ? (anchor) => {
+                        if (docsRollout) cmt.onSelect(anchor);
+                        else {
+                          quoteToNote(artifact.id, quoteLines(anchor.exact));
+                          openSurface.current();
+                        }
                       }
                     : undefined
                 }
+                commentThreads={commentsOn ? cmt.threads : undefined}
+                commentsVisible={listShown}
+                selectedThreadId={cmt.active}
+                draftAnchor={
+                  cmt.draft && "anchor" in cmt.draft ? cmt.draft.anchor : null
+                }
+                onSelectThread={(threadId) => cmt.onOpen(threadId)}
                 fullActions={
                   <>
                     {/* Mounted only when the doc is full and the viewer is signed

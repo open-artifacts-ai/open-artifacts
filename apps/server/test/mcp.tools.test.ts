@@ -22,7 +22,7 @@ import {
   type ToolName,
 } from "../src/mcp/tool-defs.js";
 import manifest from "../src/mcp/tool-manifest.json";
-import { DOC_GATED_TOOLS, docToolOff } from "../src/services/doc-switch.js";
+import { docToolOff } from "../src/services/doc-switch.js";
 import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
 import { login, runIndex } from "./helpers.js";
 import {
@@ -72,6 +72,7 @@ const TOOLS = [
   "edit_comment",
   "place_ask",
   "remove_ask_slot",
+  "edit_doc",
 ];
 /** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
 const SPACES_TOOLS = [...TOOLS, "list_spaces"];
@@ -1009,12 +1010,7 @@ describe("tool manifest", () => {
       ),
     );
     expect(manifest.map((t) => t.name).sort()).toEqual(
-      [
-        ...SPACES_TOOLS,
-        ...BUS_TOOLS,
-        ...GITHUB_TOOLS,
-        ...DOC_GATED_TOOLS.filter((n) => !docToolOff(n)),
-      ].sort(),
+      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
   });
 

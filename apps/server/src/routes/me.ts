@@ -108,7 +108,7 @@ async function toMe(
       mcpUrl: appUrl + MCP_PATH,
       emailEnabled: emailEnabled(c.env),
       plan: planOf(c.env.PLAN),
-      ...(docsState(c.env) ? { docs: docsState(c.env) } : {}),
+      ...(docsState(c.env, flags) ? { docs: docsState(c.env, flags) } : {}),
       // Hosted tenants are upgraded by the platform: no self-host nudge
       // (review item 39).
       update:

@@ -80,6 +80,7 @@ export type DocOpErrorCode =
   | "quote_not_found"
   | "quote_ambiguous"
   | "doc_too_large"
+  | "doc_not_ready"
   | "too_many_ops"
   | "quote_too_long"
   | "invalid_op";

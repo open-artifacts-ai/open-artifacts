@@ -19,17 +19,17 @@ const app = createApp();
 let owner: { cookie: string; userId: string };
 let client: Client;
 
+const savedSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 beforeAll(async () => {
-  // DOC_SWITCH.creation is opened here; a self-host with PLAN=paid has docs.
   (env as { PLAN?: string }).PLAN = "paid";
   owner = await login(`doc-${newId().slice(0, 6).toLowerCase()}@x.com`);
   client = await connect((await createPat(env, owner.userId, "doc")).token);
 });
 afterAll(async () => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedSwitch;
   await close(client);
 });
 
@@ -51,24 +51,19 @@ const makeDoc = async (body: Record<string, unknown> = {}) => {
 const versionCount = async (id: string) =>
   ((await (await get(R.versions(id))).json()) as unknown[]).length;
 
-describe("the gate: hosted, or a self-host on Workers Paid", () => {
+describe("the gate: hosted, Workers Paid, and Workers Free SQLite DO", () => {
   it("docsAvailable by deployment", () => {
     expect(docsAvailable({ HOSTED: "1" })).toBe(true);
     expect(docsAvailable({ PLAN: "paid" })).toBe(true);
-    expect(docsAvailable({ PLAN: "free" })).toBe(false);
-    expect(docsAvailable({})).toBe(false);
+    expect(docsAvailable({ PLAN: "free" })).toBe(true);
+    expect(docsAvailable({})).toBe(true);
   });
 
-  it("a self-host on PLAN=free: docs_need_paid with the next step", async () => {
+  it("a self-host on PLAN=free: allowed via SQLite DO", async () => {
     (env as { PLAN?: string }).PLAN = "free";
     try {
       const r = await post(R.artifacts, { title: "x", format: "doc" });
-      expect(r.status).toBe(400);
-      const e = await errOf(r);
-      expect(e.code).toBe("docs_need_paid");
-      expect(e.message).toBe(
-        "Collaborative docs need Cloudflare's Workers Paid plan. The person who runs this instance turns on Workers Paid in their Cloudflare account, then runs setup again with --upgrade --plan paid.",
-      );
+      expect(r.status, await r.clone().text()).toBe(201);
     } finally {
       (env as { PLAN?: string }).PLAN = "paid";
     }

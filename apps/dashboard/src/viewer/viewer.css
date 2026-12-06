@@ -753,9 +753,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
-/* ProseMirror turns ligatures off; the render keeps them, and "ff"/"fi" change
-   the advance, so a line can wrap one word earlier. Same shaping as the render. */
+/* Keep normal ligatures, matching the render. Disable only editor kerning:
+   Chromium otherwise spends seconds laying out megabyte unbroken text runs. */
 .oa-doc-prose.ProseMirror {
+  font-kerning: none;
   font-variant-ligatures: normal;
   font-feature-settings: normal;
   /* break-spaces counts a space at a line's end toward its width, so a word
@@ -1108,6 +1109,71 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 .oa-doc-selection {
   background-color: color-mix(in srgb, var(--oa-caret) 22%, transparent);
+}
+/* #2535: inline comment & Ask text anchors in collaborative docs. */
+.oa-doc-anchor {
+  background-color: color-mix(in srgb, #f59e0b 20%, transparent);
+  border-bottom: 1.5px solid color-mix(in srgb, #f59e0b 65%, transparent);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.oa-doc-anchor-ask {
+  background-color: color-mix(in srgb, #2563eb 18%, transparent);
+  border-bottom-color: color-mix(in srgb, #2563eb 70%, transparent);
+}
+.oa-doc-anchor-active {
+  background-color: color-mix(in srgb, #f59e0b 38%, transparent);
+}
+.oa-doc-anchor-ask.oa-doc-anchor-active {
+  background-color: color-mix(in srgb, #2563eb 32%, transparent);
+}
+.oa-doc-anchor-draft {
+  background-color: color-mix(in srgb, #f59e0b 28%, transparent);
+  border-bottom-style: dashed;
+}
+.oa-doc-ask-popover {
+  position: absolute;
+  z-index: 20;
+  width: min(340px, calc(100% - 16px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.oa-doc-ask-popover-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+/* #2118 / #1100: transient highlight for recent agent edits. */
+.oa-doc-agent-edit {
+  background-color: color-mix(
+    in srgb,
+    var(--oa-agent-color, #2563eb) 22%,
+    transparent
+  );
+  border-radius: 2px;
+  animation: oa-doc-agent-fade 3s ease-out forwards;
+}
+@keyframes oa-doc-agent-fade {
+  0% {
+    background-color: color-mix(
+      in srgb,
+      var(--oa-agent-color, #2563eb) 28%,
+      transparent
+    );
+  }
+  70% {
+    background-color: color-mix(
+      in srgb,
+      var(--oa-agent-color, #2563eb) 18%,
+      transparent
+    );
+  }
+  100% {
+    background-color: transparent;
+  }
 }
 .oa-doc-keys {
   margin-left: 6px;

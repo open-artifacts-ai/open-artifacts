@@ -55,6 +55,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const me = useMe();
   const { spaces, personalSpaceId, soloPaused } = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
+  const docsEnabled = useFlag("docs.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { isMobile } = useSidebar();
@@ -111,7 +112,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const createNewPage = async () => {
     if (!folder || creatingDoc) return;
     setMobileNewOpen(false);
-    if (docs !== "on") {
+    if (!docsEnabled || docs !== "on") {
       filePickerRef.current?.click();
       return;
     }

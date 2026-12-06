@@ -12,6 +12,7 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import type { AppEnv } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { docsAvailable } from "../services/docs-available.js";
@@ -159,13 +160,14 @@ const fnv = (s: string): string => {
 export async function renderSkill(
   env: SkillEnv,
   harness?: Harness | undefined,
+  creation = false,
 ): Promise<string> {
   const { plan, docBytes } = dataLimits(env);
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
   const docs = docsAvailable(env);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${harness ?? ""}`;
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${creation ? "c" : ""}|${docs ? "d" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -175,6 +177,7 @@ export async function renderSkill(
     docBytes,
     bus,
     docs,
+    creation,
   );
   // The harness note is inserted at render time, before "## Connect", so
   // the template (and every absent-harness byte) stays exactly as it was.
@@ -199,6 +202,7 @@ const fillSkillTokens = (
   docBytes: number,
   bus: boolean,
   docs: boolean,
+  creation: boolean,
 ): Promise<string> =>
   skillName(env.APP_HOST).then((name) => {
     const origin = skillOrigin(env.APP_HOST);
@@ -215,9 +219,11 @@ const fillSkillTokens = (
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
-    return applyDocTools(tpl, docs).replace(
-      /\{\{(\w+)\}\}/g,
-      (m, k: string) => v[k] ?? m,
+    return (
+      applyDocTools(tpl, docs).replace(
+        /\{\{(\w+)\}\}/g,
+        (m, k: string) => v[k] ?? m,
+      ) + (creation ? "" : "\nNew Docs creation is off.\n")
     );
   });
 
@@ -236,19 +242,28 @@ export const parseSkillPart = (
 export async function renderSkillPart(
   part: SkillPart,
   env: SkillEnv,
+  creation = false,
 ): Promise<string> {
   const { plan, docBytes } = dataLimits(env);
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
   const docs = docsAvailable(env);
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}`;
+  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${creation ? "c" : ""}|${docs ? "d" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
     ? SKILL_PART_TEMPLATES[part]
     : SKILL_PART_TEMPLATES_NO_SPACES[part];
-  const out = await fillSkillTokens(tpl, env, plan, docBytes, bus, docs);
+  const out = await fillSkillTokens(
+    tpl,
+    env,
+    plan,
+    docBytes,
+    bus,
+    docs,
+    creation,
+  );
   memo.set(key, out);
   return out;
 }
@@ -269,6 +284,7 @@ type EtagEnv = Pick<
 export const skillEtag = (
   env: EtagEnv,
   harness?: Harness | undefined,
+  creation = false,
 ): string => {
   const { plan, docBytes } = dataLimits(env);
   const doc = docBytes === dataDocLimit(plan) ? "" : `-${docBytes}`;
@@ -276,11 +292,15 @@ export const skillEtag = (
   const tpl = spacesIn(env) ? SKILL_HASH : `nospaces-${SKILL_HASH_NO_SPACES}`;
   const note = harnessNote(harness, busOn(env));
   const docs = docsAvailable(env) ? "-docs" : "";
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${creation ? "-create-docs" : ""}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };
 
 /** ETag for GET /skill/<part>.md (#3169). */
-export const skillPartEtag = (part: SkillPart, env: EtagEnv): string => {
+export const skillPartEtag = (
+  part: SkillPart,
+  env: EtagEnv,
+  creation = false,
+): string => {
   const { plan, docBytes } = dataLimits(env);
   const doc = docBytes === dataDocLimit(plan) ? "" : `-${docBytes}`;
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
@@ -288,7 +308,7 @@ export const skillPartEtag = (part: SkillPart, env: EtagEnv): string => {
     ? SKILL_PART_HASHES[part]
     : `nospaces-${SKILL_PART_HASHES_NO_SPACES[part]}`;
   const docs = docsAvailable(env) ? "-docs" : "";
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${part}-${tpl}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${creation ? "-create-docs" : ""}${docs}-${part}-${tpl}"`;
 };
 
 const serveMarkdown = async (
@@ -315,8 +335,13 @@ const serveMarkdown = async (
 export async function serveSkill(c: Context<AppEnv>) {
   if (!skillEnabled(c.env)) return c.notFound();
   const harness = parseHarness(c.req.query("harness"));
-  return serveMarkdown(c, skillEtag(c.env, harness), () =>
-    renderSkill(c.env, harness),
+  const creation =
+    docsAvailable(c.env) &&
+    (await runtimeFlags(c.env, { id: "anon", role: "guest", email: "" }))[
+      "docs.enabled"
+    ];
+  return serveMarkdown(c, skillEtag(c.env, harness, creation), () =>
+    renderSkill(c.env, harness, creation),
   );
 }
 
@@ -325,7 +350,12 @@ export async function serveSkillPart(c: Context<AppEnv>) {
   if (!skillEnabled(c.env)) return c.notFound();
   const part = parseSkillPart(c.req.param("part"));
   if (!part) return c.notFound();
-  return serveMarkdown(c, skillPartEtag(part, c.env), () =>
-    renderSkillPart(part, c.env),
+  const creation =
+    docsAvailable(c.env) &&
+    (await runtimeFlags(c.env, { id: "anon", role: "guest", email: "" }))[
+      "docs.enabled"
+    ];
+  return serveMarkdown(c, skillPartEtag(part, c.env, creation), () =>
+    renderSkillPart(part, c.env, creation),
   );
 }
