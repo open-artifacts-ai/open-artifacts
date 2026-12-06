@@ -1,19 +1,25 @@
 import { type ArtifactSummary, FLAG_SLUG_URLS, slugPath } from "@oa/shared";
 import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
-import { flagUserOf, runtimeFlags } from "../flags/index.js";
+import { type FlagUser, flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ownerHandleOf } from "../page-reads/index.js";
 
 /**
  * #3997 Slice 2: optional slugged URLs (`/@<handle>/<slug>`) run only when the
  * Quonfig runtime flag is on (default `false` in production).
+ *
+ * Accepts either a full `Caller` (route handlers) or a `FlagUser` (internal
+ * service paths like `publish` from `seedWelcome`, where the member did not
+ * come through `getUser` and therefore carries no authz cap).
  */
 export const isSlugUrlsEnabled = async (
   env: Env,
-  caller: Caller,
+  caller: Caller | FlagUser,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> =>
-  (await runtimeFlags(env, flagUserOf(caller), ctx))[FLAG_SLUG_URLS];
+  (
+    await runtimeFlags(env, "kind" in caller ? flagUserOf(caller) : caller, ctx)
+  )[FLAG_SLUG_URLS];
 
 /**
  * Attach optional `slug` and `slugUrl` metadata to an `ArtifactSummary` when

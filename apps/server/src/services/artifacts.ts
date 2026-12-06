@@ -810,13 +810,13 @@ export async function publish(
     throw notFound();
   }
   if (create) {
-    if (await isSlugUrlsEnabled(env, asUser(user), ctx)) {
+    if (await isSlugUrlsEnabled(env, user, ctx)) {
       await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
     }
   } else if (
     input.title !== undefined &&
     input.title !== prevTitle &&
-    (prevSlug || (await isSlugUrlsEnabled(env, asUser(user), ctx)))
+    (prevSlug || (await isSlugUrlsEnabled(env, user, ctx)))
   ) {
     await assignArtifactSlug(env, prevOwnerId, id, input.title, {
       recordRedirectFrom: prevSlug,
@@ -2870,7 +2870,7 @@ export async function patch(
     if (
       p.title !== undefined &&
       p.title !== a.title &&
-      (a.slug || (await isSlugUrlsEnabled(env, asUser(user), ctx)))
+      (a.slug || (await isSlugUrlsEnabled(env, user, ctx)))
     ) {
       await assignArtifactSlug(env, a.ownerId, id, p.title, {
         recordRedirectFrom: a.slug,
@@ -3142,7 +3142,7 @@ export async function undelete(
     // expired restore mutates nothing and concurrent publishes never 500.
     // Skip slug assignment when the artifact had no slug and the flag is off.
     const shouldRestoreSlug =
-      a.slug !== null || (await isSlugUrlsEnabled(env, asUser(user), ctx));
+      a.slug !== null || (await isSlugUrlsEnabled(env, user, ctx));
     const maxAttempts = shouldRestoreSlug ? MAX_SLUG_ATTEMPTS : 1;
     let r: D1Result | undefined;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
