@@ -4,7 +4,7 @@ import {
   type PdfPageFormat,
   R,
 } from "@oa/shared";
-import { authorize, type Caller } from "../auth/authz.js";
+import { authorize, type Caller, callerOf } from "../auth/authz.js";
 import { contentKey } from "../auth/keys.js";
 import { isPubliclyServable } from "../auth/policy.js";
 import {
@@ -14,14 +14,16 @@ import {
   signContent,
 } from "../content/signing.js";
 import type { Env } from "../env.js";
-import { type FlagUser, flagUserOf, runtimeFlags } from "../flags/index.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { hasArtifactVersion, loadPdfExportRow } from "../page-reads/index.js";
 import { decodeBase64 } from "../util/base64.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
+import { readVersionFile } from "./artifacts.js";
 import { type Cdp, connectCdp, LaunchError } from "./cdp.js";
 import { captureContinue } from "./thumbs.js";
+import { getUserWithEpoch } from "./users.js";
 
 /** Capability-scoped PDF export URLs live for 2 hours (#3996). */
 export const PDF_EXPORT_TTL_SEC = 2 * 60 * 60;
@@ -62,13 +64,32 @@ const READY: Record<string, string> = {
   pdf: 'document.documentElement.hasAttribute("data-oa-rendered") && !!document.querySelector(".page canvas, .oa-error")',
 };
 
-const sameOrigin = (u: string, origin: string) => {
+const STOP_KEY = "browser_stop";
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const isBudgetError = (e: unknown) =>
+  (e as { status?: unknown })?.status === 429 ||
+  /\b429\b|time limit exceeded/i.test(String((e as Error)?.message ?? e));
+
+/**
+ * Strict SSRF allowlist for Browser Rendering during PDF export:
+ * allows ONLY http:/https: requests whose canonical URL starts with
+ * `scope` (the exact `(contentOrigin, artifactId, version)` signed prefix),
+ * or local in-memory `data:` / `blob:` URLs. Rejects `file:`, external hosts,
+ * cloud metadata (`169.254.169.254`), loopback (`127.0.0.1`), path traversal,
+ * and other artifacts on the same content origin.
+ */
+export function isAllowedPdfFetchUrl(reqUrl: string, scope: string): boolean {
+  if (!scope.endsWith("/")) return false;
+  let parsed: URL;
   try {
-    return new URL(u).origin === origin;
+    parsed = new URL(reqUrl);
   } catch {
     return false;
   }
-};
+  if (parsed.protocol === "data:" || parsed.protocol === "blob:") return true;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  return parsed.href.startsWith(scope);
+}
 
 const pollFor = (cond: string, ms: number) =>
   `new Promise((r) => { const end = Date.now() + ${ms}; (function f() {
@@ -239,25 +260,41 @@ export async function mintPdfExport(
   };
 }
 
-/** Safe PDF download filename from artifact title (falls back to id-vN.pdf). */
-export function pdfFilename(
-  title: string | null | undefined,
-  id: string,
-  version: number,
-): string {
-  const clean = (title ?? "")
+/** Strips ASCII control characters (\x00-\x1f, \x7f). */
+function stripControlChars(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0x20 && c !== 0x7f) out += s[i];
+  }
+  return out;
+}
+
+/**
+ * Safe PDF download filename from artifact title. Strips control chars
+ * (\x00-\x1f, \x7f) and filesystem-unsafe chars, and falls back to
+ * "artifact.pdf" when the sanitized stem is empty or dot-only ("." / "..").
+ */
+export function pdfFilename(title: string | null | undefined): string {
+  const clean = stripControlChars(title ?? "")
     .trim()
     .replace(/[/\\?%*:|"<>]/g, "-")
     .replace(/\s+/g, " ")
     .slice(0, 80)
     .trim();
-  const base = clean || `${id}-v${version}`;
-  return base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
+  const stem = clean.toLowerCase().endsWith(".pdf")
+    ? clean.slice(0, -4).trim()
+    : clean;
+  const safeStem = !stem || /^\.+$/.test(stem) ? "artifact" : stem;
+  return `${safeStem}.pdf`;
 }
 
 /**
- * Validates the capability token, re-checks live artifact/user state and
- * Quonfig flag, and renders the artifact version to PDF via Browser Rendering.
+ * Validates the capability token, re-authorizes the viewer LIVE against D1
+ * (enforcing revocation, session epoch, shares, space membership, visibility,
+ * and sealed-folder isolation), checks the Quonfig flag, and returns the PDF
+ * bytes (original R2 bytes for `format === "pdf"`, or Browser Rendering
+ * `Page.printToPDF` for other formats).
  * Throws `not_configured` (503) when `env.BROWSER` is unavailable.
  */
 export async function renderPdfExport(
@@ -287,36 +324,52 @@ export async function renderPdfExport(
   if (!verified) throw notFound();
 
   const { viewer } = verified;
-  const row = await loadPdfExportRow(
-    env,
-    params.id,
-    params.version,
-    viewer?.uid ?? null,
-  );
-
-  if (!row || row.deleted_at != null) throw notFound();
+  let viewerCaller: Caller;
   if (viewer) {
-    if (row.viewer_status !== "active" || row.viewer_epoch !== viewer.epoch)
-      throw notFound();
-  } else if (
-    !isPubliclyServable({
-      visibility: row.visibility,
-      deleted: false,
-      sealed: row.sealed === 1,
-    })
+    const userRow = await getUserWithEpoch(env, viewer.uid);
+    if (!userRow || userRow.sessionEpoch !== viewer.epoch) throw notFound();
+    viewerCaller = callerOf(userRow.user);
+    await authorize(env, viewerCaller, params.id, "view");
+  } else {
+    viewerCaller = { kind: "anonymous" };
+  }
+
+  const row = await loadPdfExportRow(env, params.id, params.version);
+  if (!row || row.deleted_at != null) throw notFound();
+  if (
+    !viewer &&
+    (row.visibility !== "public" ||
+      row.sealed === 1 ||
+      !isPubliclyServable({
+        visibility: row.visibility,
+        deleted: false,
+        sealed: row.sealed === 1,
+      }))
   ) {
     throw notFound();
   }
 
-  const flagUser: FlagUser = viewer
-    ? {
-        id: viewer.uid,
-        role: (row.viewer_role as FlagUser["role"]) ?? "member",
-        email: row.viewer_email ?? "",
-      }
-    : { id: "anon", role: "guest", email: "" };
-  const flags = await runtimeFlags(env, flagUser, ctx);
+  const flags = await runtimeFlags(env, flagUserOf(viewerCaller), ctx);
   if (!flags[PDF_EXPORT_FLAG]) throw notFound();
+
+  const filename = pdfFilename(row.title);
+  const artifactFormat = row.vformat ?? row.format;
+
+  // For native PDF artifacts, return the original PDF bytes directly from R2
+  // instead of re-rendering page 1 through pdf.js + headless Chromium.
+  if (artifactFormat === "pdf") {
+    const { body } = await readVersionFile(
+      env,
+      viewerCaller,
+      params.id,
+      params.version,
+      row.entry,
+    );
+    return {
+      bytes: new Uint8Array(await body.arrayBuffer()),
+      filename,
+    };
+  }
 
   const binding = env.BROWSER;
   if (!binding)
@@ -325,7 +378,19 @@ export async function renderPdfExport(
       "PDF export requires headless browser rendering (BROWSER binding) to be configured on this instance.",
     );
 
-  const artifactFormat = row.vformat ?? row.format;
+  const day = utcDay(now);
+  const stop = await env.DB.prepare(
+    "select 1 x from counters where key = ? and day = ?",
+  )
+    .bind(STOP_KEY, day)
+    .first();
+  if (stop) {
+    throw new ApiError(
+      "rate_limited",
+      "PDF rendering budget exhausted for today; please try again tomorrow.",
+    );
+  }
+
   const { prefix } = await signContent(
     env,
     params.id,
@@ -355,6 +420,18 @@ export async function renderPdfExport(
       params.landscape,
     );
   } catch (e) {
+    if (isBudgetError(e)) {
+      await env.DB.prepare(
+        `insert into counters (key, n, day) values (?1, 1, ?2)
+         on conflict (key) do update set n = 1, day = excluded.day`,
+      )
+        .bind(STOP_KEY, day)
+        .run();
+      throw new ApiError(
+        "rate_limited",
+        "PDF rendering is temporarily rate limited; please try again later.",
+      );
+    }
     logError("pdf_export_failed", e, {
       artifactId: params.id,
       version: params.version,
@@ -371,17 +448,14 @@ export async function renderPdfExport(
     );
   }
 
-  return {
-    bytes,
-    filename: pdfFilename(row.title, params.id, params.version),
-  };
+  return { bytes, filename };
 }
 
 /**
  * Opens an isolated headless browser via CDP (`connectCdp`), loads the
- * artifact content URL with every top-level navigation pinned to
- * `contentOrigin(env)` (no cookies, no internal credentials, popups closed,
- * dialogs dismissed), and prints to PDF via `Page.printToPDF`.
+ * artifact content URL with EVERY request (main frame, child iframes,
+ * OOPIFs, subresources, fetch/XHR, workers) pinned strictly to `capture.scope`
+ * (or safe `data:`/`blob:` URLs), and prints to PDF via `Page.printToPDF`.
  */
 async function printToPdf(
   binding: Fetcher,
@@ -393,7 +467,6 @@ async function printToPdf(
   paperFormat: PdfPageFormat,
   landscape: boolean,
 ): Promise<Uint8Array> {
-  const origin = new URL(url).origin;
   const capture = {
     scope: url.slice(0, url.lastIndexOf("/") + 1),
     value: captureValue,
@@ -428,32 +501,58 @@ async function printToPdf(
     );
     c.on("Target.attachedToTarget", (p) => {
       const t = p.targetInfo as { targetId: string; type: string };
-      if (t.type === "page")
+      if (t.type === "page") {
         void c
           .send("Target.closeTarget", { targetId: t.targetId })
           .catch(() => {});
-      else
-        void c
-          .send("Runtime.runIfWaitingForDebugger", {}, String(p.sessionId))
+        return;
+      }
+      const childSid = String(p.sessionId);
+      void (async () => {
+        await c.send(
+          "Fetch.enable",
+          { patterns: [{ urlPattern: "*" }] },
+          childSid,
+        );
+        await c
+          .send(
+            "Target.setAutoAttach",
+            {
+              autoAttach: true,
+              waitForDebuggerOnStart: true,
+              flatten: true,
+            },
+            childSid,
+          )
           .catch(() => {});
+        await c.send("Runtime.runIfWaitingForDebugger", {}, childSid);
+      })().catch(() => {});
     });
     c.on("Fetch.requestPaused", (p, sid) => {
-      if (sid !== s) return;
+      const targetSid = sid ?? s;
       const reqUrl = (p.request as { url?: string } | undefined)?.url ?? "";
-      if (p.frameId === target && !sameOrigin(reqUrl, origin)) {
-        left = true;
+      if (!isAllowedPdfFetchUrl(reqUrl, capture.scope)) {
+        if (
+          targetSid === s &&
+          p.frameId === target &&
+          p.resourceType === "Document"
+        ) {
+          left = true;
+        }
         void c
           .send(
             "Fetch.failRequest",
             { requestId: p.requestId, errorReason: "BlockedByClient" },
-            s,
+            targetSid,
           )
           .catch(() => {});
-      } else {
-        void c
-          .send("Fetch.continueRequest", captureContinue(p, target, capture), s)
-          .catch(() => {});
+        return;
       }
+      const params =
+        targetSid === s && reqUrl.startsWith(capture.scope)
+          ? captureContinue(p, target, capture)
+          : { requestId: p.requestId };
+      void c.send("Fetch.continueRequest", params, targetSid).catch(() => {});
     });
     c.on("Page.javascriptDialogOpening", (_p, sid) => {
       void c
@@ -474,11 +573,7 @@ async function printToPdf(
         s,
       ),
       c.send("Page.enable", {}, s),
-      c.send(
-        "Fetch.enable",
-        { patterns: [{ urlPattern: "*", resourceType: "Document" }] },
-        s,
-      ),
+      c.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, s),
       c.send(
         "Emulation.setDeviceMetricsOverride",
         {
@@ -523,7 +618,8 @@ async function printToPdf(
     const { frameTree } = await c.send<{
       frameTree: { frame: { url: string } };
     }>("Page.getFrameTree", {}, s);
-    if (!sameOrigin(frameTree.frame.url, origin)) throw offHost();
+    if (!isAllowedPdfFetchUrl(frameTree.frame.url, capture.scope))
+      throw offHost();
 
     const paper = PDF_PAPER_INCHES[paperFormat];
     const { data } = await c.send<{ data: string }>(

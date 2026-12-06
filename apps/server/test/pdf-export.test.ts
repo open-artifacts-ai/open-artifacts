@@ -13,12 +13,16 @@ import {
 import type { Env } from "../src/env.js";
 import { createServer } from "../src/mcp/server.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
+import { createSealedFolder } from "../src/services/folders.js";
 import {
+  isAllowedPdfFetchUrl,
   PDF_EXPORT_TTL_SEC,
   PDF_PAPER_INCHES,
+  pdfFilename,
   signPdfExportToken,
   verifyPdfExportToken,
 } from "../src/services/pdf-export.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -50,6 +54,19 @@ type FakeBrowserOpts = {
   offOriginRedirect?: string;
   /** Fail launch with status. */
   launchStatus?: number;
+  /** Extra paused requests to emit on the main session S1 during Page.navigate. */
+  subresources?: Array<{
+    requestId: string;
+    resourceType: string;
+    url: string;
+    frameId?: string;
+  }>;
+  /** Simulate attaching a child OOPIF/iframe target S2 and emitting paused requests on it. */
+  childIframeRequests?: Array<{
+    requestId: string;
+    resourceType: string;
+    url: string;
+  }>;
 };
 
 function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
@@ -58,8 +75,9 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
     params: Record<string, unknown>;
     sessionId?: string;
   }[] = [];
-  const continued: Record<string, unknown>[] = [];
-  const failed: Record<string, unknown>[] = [];
+  const continued: { params: Record<string, unknown>; sessionId?: string }[] =
+    [];
+  const failed: { params: Record<string, unknown>; sessionId?: string }[] = [];
   let closed = 0;
 
   const binding = {
@@ -114,6 +132,7 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
               break;
             case "Page.navigate": {
               navUrl = String(m.params?.url ?? "");
+              const scope = navUrl.slice(0, navUrl.lastIndexOf("/") + 1);
               // Pause main-frame document request (and optional off-origin redirect).
               emit(
                 "Fetch.requestPaused",
@@ -125,6 +144,32 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
                 },
                 "S1",
               );
+              for (const sub of opts.subresources ?? []) {
+                emit(
+                  "Fetch.requestPaused",
+                  {
+                    requestId: sub.requestId,
+                    frameId: sub.frameId ?? "T1",
+                    resourceType: sub.resourceType,
+                    request: {
+                      url: sub.url.replace("__SCOPE__", scope),
+                      headers: {},
+                    },
+                  },
+                  "S1",
+                );
+              }
+              if (opts.childIframeRequests?.length) {
+                emit(
+                  "Target.attachedToTarget",
+                  {
+                    sessionId: "S2",
+                    targetInfo: { targetId: "T2", type: "iframe" },
+                    waitingForDebugger: true,
+                  },
+                  "S1",
+                );
+              }
               if (opts.offOriginRedirect) {
                 emit(
                   "Fetch.requestPaused",
@@ -141,15 +186,43 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
                 );
               }
               reply({});
-              emit("Page.loadEventFired", {}, "S1");
+              if (!opts.childIframeRequests?.length) {
+                emit("Page.loadEventFired", {}, "S1");
+              }
+              break;
+            }
+            case "Runtime.runIfWaitingForDebugger": {
+              reply({});
+              if (m.sessionId === "S2" && opts.childIframeRequests?.length) {
+                const scope = navUrl.slice(0, navUrl.lastIndexOf("/") + 1);
+                for (const req of opts.childIframeRequests) {
+                  emit(
+                    "Fetch.requestPaused",
+                    {
+                      requestId: req.requestId,
+                      frameId: "T2",
+                      resourceType: req.resourceType,
+                      request: {
+                        url: req.url.replace("__SCOPE__", scope),
+                        headers: {},
+                      },
+                    },
+                    "S2",
+                  );
+                }
+                emit("Page.loadEventFired", {}, "S1");
+              }
               break;
             }
             case "Fetch.continueRequest":
-              continued.push(m.params ?? {});
+              continued.push({
+                params: m.params ?? {},
+                sessionId: m.sessionId,
+              });
               reply({});
               break;
             case "Fetch.failRequest":
-              failed.push(m.params ?? {});
+              failed.push({ params: m.params ?? {}, sessionId: m.sessionId });
               reply({});
               break;
             case "Runtime.evaluate":
@@ -565,7 +638,7 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
     });
     // Verify capture header was injected only on content-origin document
     expect(fake.continued.length).toBeGreaterThanOrEqual(1);
-    const headers = fake.continued[0]?.headers as {
+    const headers = fake.continued[0]?.params.headers as {
       name: string;
       value: string;
     }[];
@@ -638,7 +711,9 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
     // Must not return 200 or leak internal error
     expect(dl.status).toBe(503);
     expect(fake.failed.length).toBeGreaterThanOrEqual(1);
-    expect(fake.failed[0]).toMatchObject({ errorReason: "BlockedByClient" });
+    expect(fake.failed[0]?.params).toMatchObject({
+      errorReason: "BlockedByClient",
+    });
     expect(fake.closed).toBe(1);
   });
 
@@ -676,5 +751,362 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
     await patch(env as Env, owner, pub.id, { visibility: "private" });
     const r2 = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
     expect(r2.status).toBe(404);
+  });
+
+  it("blocks child-iframe/OOPIF and off-scope subresource SSRF while allowing in-scope assets and data:/blob:", async () => {
+    const scope = "https://content.example.com/c/tok123/";
+    expect(isAllowedPdfFetchUrl(`${scope}__view`, scope)).toBe(true);
+    expect(isAllowedPdfFetchUrl(`${scope}assets/app.js`, scope)).toBe(true);
+    expect(isAllowedPdfFetchUrl("data:image/png;base64,AA==", scope)).toBe(
+      true,
+    );
+    expect(
+      isAllowedPdfFetchUrl("blob:https://content.example.com/uuid", scope),
+    ).toBe(true);
+    expect(isAllowedPdfFetchUrl("file:///etc/passwd", scope)).toBe(false);
+    expect(
+      isAllowedPdfFetchUrl("http://169.254.169.254/latest/meta-data/", scope),
+    ).toBe(false);
+    expect(isAllowedPdfFetchUrl("http://127.0.0.1:8080/secret", scope)).toBe(
+      false,
+    );
+    expect(isAllowedPdfFetchUrl("https://evil.example/leak", scope)).toBe(
+      false,
+    );
+    // Same content origin, different artifact/prefix
+    expect(
+      isAllowedPdfFetchUrl(
+        "https://content.example.com/p/other/1/__view",
+        scope,
+      ),
+    ).toBe(false);
+    // Path traversal out of scope
+    expect(isAllowedPdfFetchUrl(`${scope}../other/__view`, scope)).toBe(false);
+
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Subresource & OOPIF SSRF",
+        format: "html",
+        content: "<h1>Test</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser({
+      subresources: [
+        {
+          requestId: "SUB_OK",
+          resourceType: "Stylesheet",
+          url: "__SCOPE__style.css",
+        },
+        {
+          requestId: "SUB_DATA",
+          resourceType: "Image",
+          url: "data:image/png;base64,iVBORw0KGgo=",
+        },
+        {
+          requestId: "SUB_META",
+          resourceType: "Fetch",
+          url: "http://169.254.169.254/latest/meta-data/",
+        },
+        {
+          requestId: "SUB_OTHER_ART",
+          resourceType: "Image",
+          url: "http://content.localhost/p/otherArtifact/1/secret.png",
+        },
+      ],
+      childIframeRequests: [
+        {
+          requestId: "CHILD_EVIL",
+          resourceType: "Document",
+          url: "https://evil.example/ssrf",
+        },
+        {
+          requestId: "CHILD_FILE",
+          resourceType: "XHR",
+          url: "file:///etc/passwd",
+        },
+      ],
+    });
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+
+    // Main session Fetch.enable must intercept ALL resource types (no resourceType filter)
+    const mainFetchEnable = fake.calls.find(
+      (c) => c.method === "Fetch.enable" && c.sessionId === "S1",
+    );
+    expect(mainFetchEnable?.params).toEqual({
+      patterns: [{ urlPattern: "*" }],
+    });
+
+    // Child OOPIF session S2 must enable Fetch BEFORE Runtime.runIfWaitingForDebugger
+    const childFetchIdx = fake.calls.findIndex(
+      (c) => c.method === "Fetch.enable" && c.sessionId === "S2",
+    );
+    const childResumeIdx = fake.calls.findIndex(
+      (c) =>
+        c.method === "Runtime.runIfWaitingForDebugger" && c.sessionId === "S2",
+    );
+    expect(childFetchIdx).toBeGreaterThan(-1);
+    expect(childResumeIdx).toBeGreaterThan(childFetchIdx);
+
+    // All 4 off-scope requests (2 main subresources + 2 child OOPIF) must be aborted
+    const failedIds = fake.failed.map((f) => f.params.requestId);
+    expect(failedIds).toContain("SUB_META");
+    expect(failedIds).toContain("SUB_OTHER_ART");
+    expect(failedIds).toContain("CHILD_EVIL");
+    expect(failedIds).toContain("CHILD_FILE");
+    for (const f of fake.failed) {
+      expect(f.params.errorReason).toBe("BlockedByClient");
+    }
+
+    // In-scope subresource and data: URI continued WITHOUT X-OA-Capture header
+    const subOk = fake.continued.find((c) => c.params.requestId === "SUB_OK");
+    expect(subOk).toBeDefined();
+    expect(subOk?.params.headers).toBeUndefined();
+    const subData = fake.continued.find(
+      (c) => c.params.requestId === "SUB_DATA",
+    );
+    expect(subData).toBeDefined();
+    expect(subData?.params.headers).toBeUndefined();
+  });
+
+  it("refuses /pdf/download immediately after viewer share revocation or post-mint sealing", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Revocable Share",
+        format: "html",
+        content: "<h1>Shared</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    await putShare(env as Env, owner, pub.id, {
+      email: other.email,
+      role: "viewer",
+    });
+
+    const fake = makeFakeBrowser();
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    // Shared viewer mints a 2-hour capability link
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      otherCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+
+    // Works while share is active
+    const ok = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(ok.status).toBe(200);
+
+    // Revoke share -> 2-hour capability link is immediately refused (404)
+    await deleteShare(env as Env, owner, pub.id, other.email);
+    const revoked = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      onEnv,
+    );
+    expect(revoked.status).toBe(404);
+
+    // Re-share and then move into a sealed folder -> immediately refused (404)
+    await putShare(env as Env, owner, pub.id, {
+      email: other.email,
+      role: "viewer",
+    });
+    const mint2 = await api(
+      app,
+      R.artifactPdf(pub.id),
+      otherCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint2.status).toBe(200);
+    const { url: url2 } = (await mint2.json()) as { url: string };
+    const dlUrl2 = new URL(url2);
+
+    const sealed = await createSealedFolder(
+      env as Env,
+      owner.id,
+      null,
+      "Memory",
+    );
+    await (env as Env).DB.prepare(
+      "update artifacts set folder_id = ?1 where id = ?2",
+    )
+      .bind(sealed.id, pub.id)
+      .run();
+
+    const afterSeal = await api(
+      app,
+      dlUrl2.pathname + dlUrl2.search,
+      null,
+      {},
+      onEnv,
+    );
+    expect(afterSeal.status).toBe(404);
+  });
+
+  it("enforces RL_ANON rate limiting and Referrer-Policy: no-referrer on /pdf/download", async () => {
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Rate Limited",
+        format: "html",
+        content: "<h1>RL</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser();
+    const allowEnv = envFlagOn({
+      BROWSER: fake.binding,
+      RL_ANON: { limit: async () => ({ success: true }) } as never,
+    });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      allowEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+
+    // Allowed download sets Referrer-Policy: no-referrer
+    const ok = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      allowEnv,
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("referrer-policy")).toBe("no-referrer");
+
+    // Exhausted RL_ANON returns 429 rate_limited without launching Browser Rendering
+    const callsBefore = fake.calls.length;
+    const denyEnv = envFlagOn({
+      BROWSER: fake.binding,
+      RL_ANON: { limit: async () => ({ success: false }) } as never,
+    });
+    const limited = await api(
+      app,
+      dlUrl.pathname + dlUrl.search,
+      null,
+      {},
+      denyEnv,
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(fake.calls.length).toBe(callsBefore);
+  });
+
+  it("sanitizes control chars and dot-only filenames in Content-Disposition", async () => {
+    expect(pdfFilename("Q4\r\n\x00\x1f\x7f Report")).toBe("Q4 Report.pdf");
+    expect(pdfFilename("")).toBe("artifact.pdf");
+    expect(pdfFilename("   ")).toBe("artifact.pdf");
+    expect(pdfFilename("\r\n\x00\x7f")).toBe("artifact.pdf");
+    expect(pdfFilename(".")).toBe("artifact.pdf");
+    expect(pdfFilename("..")).toBe("artifact.pdf");
+    expect(pdfFilename("...")).toBe("artifact.pdf");
+    expect(pdfFilename(".pdf")).toBe("artifact.pdf");
+    expect(pdfFilename("..pdf")).toBe("artifact.pdf");
+    expect(pdfFilename("Board Deck.pdf")).toBe("Board Deck.pdf");
+
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "..",
+        format: "html",
+        content: "<h1>Dots</h1>",
+        visibility: "private",
+      },
+      null,
+    );
+    const fake = makeFakeBrowser();
+    const onEnv = envFlagOn({ BROWSER: fake.binding });
+
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-disposition")).toBe(
+      `attachment; filename="artifact.pdf"; filename*=UTF-8''artifact.pdf`,
+    );
+  });
+
+  it("returns original PDF bytes directly from R2 for format='pdf' artifacts without Browser Rendering", async () => {
+    const rawPdf = new TextEncoder().encode(
+      "%PDF-1.7\n%original-r2-bytes-marker\n1 0 obj\n<<>>\nendobj\n%%EOF\n",
+    );
+    const rawPdfB64 = btoa(String.fromCharCode(...rawPdf));
+    const pub = await publish(
+      env as Env,
+      owner,
+      {
+        title: "Native PDF",
+        format: "pdf",
+        files: { "document.pdf": { base64: rawPdfB64 } },
+        entry: "document.pdf",
+        visibility: "private",
+      },
+      null,
+    );
+
+    // BROWSER is intentionally undefined: native PDF must bypass Browser Rendering
+    const onEnv = envFlagOn({ BROWSER: undefined });
+    const mint = await api(
+      app,
+      R.artifactPdf(pub.id),
+      ownerCookie,
+      { method: "POST", body: {} },
+      onEnv,
+    );
+    expect(mint.status).toBe(200);
+    const { url } = (await mint.json()) as { url: string };
+    const dlUrl = new URL(url);
+    const dl = await api(app, dlUrl.pathname + dlUrl.search, null, {}, onEnv);
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-type")).toBe("application/pdf");
+    const got = new Uint8Array(await dl.arrayBuffer());
+    expect(new TextDecoder().decode(got)).toBe(
+      new TextDecoder().decode(rawPdf),
+    );
   });
 });

@@ -34,6 +34,7 @@ import {
 import { jsonBody, readCapped } from "../http/body.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
+import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -399,6 +400,22 @@ export function mountArtifacts(app: AppType): void {
   // binds id, version, format, landscape, exp, and optional viewer).
   app.get(`${ARTIFACT}/pdf/download`, async (c) => {
     const id = idParam(c);
+    const rl = c.env.RL_ANON;
+    if (!rl) {
+      if (c.env.ENVIRONMENT !== "dev")
+        throw new ApiError("storage_unavailable", "Rate limiter unavailable");
+    } else {
+      const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
+      const [byIp, byArt] = await Promise.all([
+        rl.limit({ key: `pdf:ip:${ip}` }),
+        rl.limit({ key: `pdf:art:${id}` }),
+      ]);
+      if (!byIp.success || !byArt.success)
+        throw new ApiError(
+          "rate_limited",
+          "Too many PDF exports; try again in a minute",
+        );
+    }
     const token = c.req.query("token") ?? "";
     const vRaw = c.req.query("v") ?? "";
     const formatRaw = c.req.query("format") ?? "Letter";

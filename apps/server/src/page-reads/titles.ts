@@ -60,35 +60,26 @@ export type PdfExportRow = {
   deleted_at: number | null;
   sealed: number;
   vformat: Format | null;
-  viewer_status: string | null;
-  viewer_epoch: number | null;
-  viewer_role: string | null;
-  viewer_email: string | null;
+  entry: string;
 };
 
 const PDF_SEALED_COL = `${sealedRaw("a")} as sealed`;
-const PDF_VIEWER_COLS =
-  "u.status as viewer_status, u.session_epoch as viewer_epoch, u.role as viewer_role, u.email as viewer_email";
-const PDF_VIEWER_JOIN = `left join users u on u.id = ?2 and not (
-    coalesce((select ds.value from directory_state ds where ds.key = 'sync.state'), '') = 'customer_mismatch'
-    and exists (select 1 from identities i where i.user_id = u.id and i.provider = 'google' and i.directory_bound = 1))`;
 
 /**
- * Loads artifact, version, sealed state, and optional bound viewer state in
- * one D1 statement for a verified PDF export capability token (#3996).
+ * Loads artifact, version, entry path, and sealed state in one D1 statement
+ * for a verified PDF export capability token (#3996).
  */
 export async function loadPdfExportRow(
   env: Env,
   id: string,
   version: number,
-  viewerUid: string | null,
 ): Promise<PdfExportRow | null> {
   return env.DB.prepare(
     `select a.title, a.format, a.visibility, a.deleted_at, ${PDF_SEALED_COL},
-       v.format as vformat, ${PDF_VIEWER_COLS}
-     from artifacts a join versions v on v.artifact_id = a.id ${PDF_VIEWER_JOIN}
-     where a.id = ?1 and v.version = ?3`,
+       v.format as vformat, v.entry
+     from artifacts a join versions v on v.artifact_id = a.id
+     where a.id = ?1 and v.version = ?2`,
   )
-    .bind(id, viewerUid, version)
+    .bind(id, version)
     .first<PdfExportRow>();
 }
