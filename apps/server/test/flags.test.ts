@@ -112,6 +112,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     );
     expect(calls).toBe(0);
     expect(out).toEqual({
+      "design.enabled": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": true,
@@ -544,6 +545,7 @@ describe("GET /api/v1/me flags payload", () => {
     const raw = (await r.json()) as unknown;
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
+      "design.enabled": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": false,
