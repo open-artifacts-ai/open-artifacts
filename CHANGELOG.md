@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.361.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.360.0...v0.361.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** wire the memory guard: no general tool or token route writes a memory item ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4024](https://github.com/open-artifacts-ai/open-artifacts/issues/4024)) ([0dcbfa3](https://github.com/open-artifacts-ai/open-artifacts/commit/0dcbfa32cf4c3496532329c6deb8df3a1c4ae7f6))
+
 ## [0.360.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.359.0...v0.360.0) (2026-12-06)
 
 
