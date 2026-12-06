@@ -118,14 +118,15 @@ function FullRoute() {
 
 /** `/sign-in`: the SPA owns the chooser and the code forms. */
 function SignInRoute() {
-  const { error, next, method, via, link, dead } = useSearch({
+  const { error, next, method, via, link, relay, dead } = useSearch({
     strict: false,
   }) as {
     error?: string;
     next?: string;
     method?: string;
-    via?: "access" | "google";
+    via?: string;
     link?: string;
+    relay?: string;
     dead?: string;
   };
   return (
@@ -136,6 +137,7 @@ function SignInRoute() {
       method={method}
       via={via}
       link={link === "1"}
+      relay={relay === "1"}
     />
   );
 }

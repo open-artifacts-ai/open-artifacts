@@ -17,11 +17,22 @@ export const LOGIN = {
     } These were set when ${instance} was created.`,
   google: "Google",
   googleLine: '"Continue with Google", with a work or personal Google account.',
+  microsoft: "Microsoft",
+  microsoftLine:
+    '"Continue with Microsoft", with a work, school, or personal Microsoft account.',
+  github: "GitHub",
+  githubLine: '"Continue with GitHub", with a GitHub account.',
+  apple: "Apple",
+  appleLine: '"Continue with Apple", with an Apple Account.',
   email: "Email code",
   emailLine:
     "A six-digit code sent to their address. For people without a Google account.",
   methodsNote:
     "Shown so you know what your people will see. They can't be changed here yet.",
+  methodsNoteEditable:
+    "Google and email codes are set at setup. Configured additional providers can be turned on or off here.",
+  notConfigured: "Not configured on this instance.",
+  lastMethodNote: "At least one sign-in method must stay on.",
 
   whoTitle: "Who can get in",
   whoSub: "Two ways in. They work together.",
@@ -55,6 +66,7 @@ export const LOGIN = {
 
   pillOn: "on",
   pillOff: "off",
+  pillNotConfigured: "not configured",
   pillAlways: "always on",
   pillSetup: "set at setup",
 } as const;

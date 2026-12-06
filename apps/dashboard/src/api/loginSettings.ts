@@ -39,6 +39,13 @@ export const InviteReachSchema = z.object({
 });
 export type InviteReach = z.infer<typeof InviteReachSchema>;
 
+export type LinkOnlyProvider = "microsoft" | "github" | "apple";
+
+const LoginProviderStateSchema = z.object({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+});
+
 export const LoginSettingsSchema = z.object({
   /** The login domains. */
   domains: z.array(z.string()),
@@ -58,6 +65,14 @@ export const LoginSettingsSchema = z.object({
   seatLimit: z.number().int().positive().nullable(),
   /** #2580: members billed now. */
   members: z.number().int().nonnegative(),
+  /** #3087: per-instance link-only sign-in providers (configured in env and enabled in settings). */
+  providers: z
+    .object({
+      microsoft: LoginProviderStateSchema,
+      github: LoginProviderStateSchema,
+      apple: LoginProviderStateSchema,
+    })
+    .optional(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 export type LoginSettingsPut = {
@@ -65,6 +80,10 @@ export type LoginSettingsPut = {
   domains: string[];
   /** #2580: sent when turning the join on. */
   seatLimit?: number;
+};
+export type LoginProviderPut = {
+  provider: LinkOnlyProvider;
+  enabled: boolean;
 };
 
 export const qkLogin = ["settings-login"] as const;
@@ -79,6 +98,10 @@ export const useLoginSettings = (enabled = true) =>
   });
 
 export const putLoginSettings = (body: LoginSettingsPut) =>
+  api.send("PUT", LOGIN_SETTINGS, body, LoginSettingsSchema);
+
+/** #3087: the owner turns Microsoft, GitHub, or Apple sign-in on or off. */
+export const putLoginProvider = (body: LoginProviderPut) =>
   api.send("PUT", LOGIN_SETTINGS, body, LoginSettingsSchema);
 
 /** #2580: the owner changes the domain join's seat limit. */

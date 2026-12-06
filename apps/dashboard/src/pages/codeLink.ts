@@ -9,22 +9,28 @@ import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { ApiClientError, api } from "../api/client";
 
-/** PROVISIONAL: AUTH.codeLink, GET -> { maskedEmail } or 404. */
-export const CODE_LINK = "/auth/code/link";
-const CodeLinkSchema = z.object({ maskedEmail: z.string().min(1) });
+export const CODE_LINK = AUTH.codeLink;
+const CodeLinkSchema = z.object({
+  maskedEmail: z.string().min(1),
+  /** Apple "Hide my email" relay: user enters their real invited address (#3087). */
+  relay: z.boolean().optional(),
+});
+
+export type CodeLinkInfo = { maskedEmail: string; relay: boolean };
 
 /**
- * The masked address the link names: a string, null when there is no link
- * any more (404: start over), undefined while asking.
+ * The masked address the link names: `{ maskedEmail, relay }`, null when there
+ * is no link any more (404: start over), undefined while asking.
  */
 export function useCodeLink(enabled: boolean) {
   return useQuery({
     enabled,
     queryKey: ["auth", "code-link"],
     retry: false,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<CodeLinkInfo | null> => {
       try {
-        return (await api.get(CODE_LINK, CodeLinkSchema, signal)).maskedEmail;
+        const res = await api.get(CODE_LINK, CodeLinkSchema, signal);
+        return { maskedEmail: res.maskedEmail, relay: res.relay === true };
       } catch (e) {
         if (e instanceof ApiClientError && e.status === 404) return null;
         throw e;
@@ -33,9 +39,10 @@ export function useCodeLink(enabled: boolean) {
   });
 }
 
-/** PROVISIONAL: POST codeRequest { link: true } (no address), same-origin. */
+/** POST codeRequest `{ link: true }` (plus `email` for Apple private relay), same-origin. */
 export const requestLinkedCode = (input: {
   next: string;
+  email?: string;
   turnstileToken?: string;
 }) =>
   api.send(
