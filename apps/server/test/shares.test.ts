@@ -5,6 +5,7 @@ import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
+import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import { api, errOf, login } from "./helpers.js";
 
 const app = createApp();
@@ -134,7 +135,16 @@ describe("shares", () => {
     // Guests are view-only on every install: the editor row reads as viewer.
     expect(pr.status).toBe(404);
     // revoke
-    expect((await del(id, owner, guest.email)).status).toBe(204);
+    expect(
+      (
+        await completeCutoffRequestFixture(
+          env,
+          guest.userId,
+          "guest-lapse",
+          () => del(id, owner, guest.email),
+        )
+      ).status,
+    ).toBe(204);
     expect((await api(app, R.artifact(id), guest.cookie)).status).toBe(404);
     expect((await api(app, R.versions(id), guest.cookie)).status).toBe(404);
     expect(

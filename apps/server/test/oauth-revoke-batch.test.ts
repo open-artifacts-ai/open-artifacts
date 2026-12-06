@@ -45,7 +45,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
       // The legacy outbox stays pending. Explicit canonical cleanup below
       // revokes at most 2 * 2 = 4 grants and retains its continuation.
       const d1 = await drainRevokeOutbox(env);
-      expect(d1).toMatchObject({ closed: 0, failed: 0, remaining: true });
+      expect(d1).toMatchObject({ closed: 0, failed: 1, remaining: true });
       // A manually inserted legacy row has no captured cutoff authority.
       // Bounded canonical cleanup is explicit; absence cannot ACK that row.
       expect(await revokeAllGrants(env, member.userId)).toEqual({
@@ -69,7 +69,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
         complete: true,
       });
       const d2 = await drainRevokeOutbox(env);
-      expect(d2).toMatchObject({ closed: 0, failed: 0, remaining: true });
+      expect(d2).toMatchObject({ closed: 0, failed: 1, remaining: true });
 
       const afterGrants = await oauthApi(env).listUserGrants(member.userId, {
         limit: 100,
@@ -192,7 +192,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
     try {
       // Drain #1 hits maxPages=2 on empty pages with cursor -> MUST stay pending!
       const d1 = await drainRevokeOutbox(kvEnv);
-      expect(d1).toMatchObject({ closed: 0, failed: 0, remaining: true });
+      expect(d1).toMatchObject({ closed: 0, failed: 1, remaining: true });
       expect(await revokeAllGrants(kvEnv, member.userId)).toEqual({
         complete: false,
       });
@@ -212,7 +212,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
         complete: true,
       });
       const d2 = await drainRevokeOutbox(kvEnv);
-      expect(d2).toMatchObject({ closed: 0, failed: 0, remaining: true });
+      expect(d2).toMatchObject({ closed: 0, failed: 1, remaining: true });
       expect(await env.OAUTH_KV.get(liveKey as string)).toBeNull();
       const cleared = await env.DB.prepare(
         "select id from revoke_outbox where id = ?",

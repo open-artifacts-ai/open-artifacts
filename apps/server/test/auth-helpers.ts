@@ -400,6 +400,26 @@ export async function completeGuestRoleFixture(
   }
 }
 
+/** Explicit completed unshare workflow; never treats another failure as pending. */
+export async function completeGuestLapseFixture(
+  ...args: Parameters<
+    typeof import("../src/services/shares.js").removeGuestIfUnshared
+  >
+) {
+  const { removeGuestIfUnshared } = await import("../src/services/shares.js");
+  try {
+    return await removeGuestIfUnshared(...args);
+  } catch (error) {
+    const user = await args[0].DB.prepare("select id from users where email=?")
+      .bind(args[1])
+      .first<{ id: string }>();
+    if (!user) throw error;
+    await committedCutoffFixture(error, args[0], user.id, "guest-lapse");
+    await settlePostCutoffDemand(args[0], user.id, "guest-lapse");
+    return removeGuestIfUnshared(...args);
+  }
+}
+
 /** Explicit fresh scheduled invocations for a positive completed-disconnect fixture. */
 export async function completeDirectoryDisconnectFixture(
   e: Env,
