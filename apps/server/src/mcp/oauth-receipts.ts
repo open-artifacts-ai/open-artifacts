@@ -39,6 +39,7 @@ import {
   finishOAuthWriterOutcome,
   type OAuthEnv,
   type OAuthWriterMutation,
+  oauthCleanupCopySuccessor,
   oauthEffectsFailure,
   oauthEnv,
   oauthStoreAuthority,
@@ -7549,6 +7550,7 @@ type UserGrantRetirementRoot = {
         phase: "committed" | "aborted" | "interrupted";
         proof: string;
       };
+  predecessor?: UserCleanupCheckpoint;
   demand?: { key: string; value: string };
   incomingProducer: null | { family: "writer" | "receipt"; owner: string };
   parentHandoff: { state: "pending" } | { state: "released"; proof: string };
@@ -7741,8 +7743,37 @@ async function admitUserGrantRetirement(
       ]),
     );
     report.owner = owner;
+    let predecessor: UserCleanupCheckpoint | undefined;
+    if (
+      c.phase === "retired" &&
+      c.userCleanup !== undefined &&
+      c.userCleanup.authority !== authority
+    ) {
+      assertKnownUserControl(c, cutoff.id);
+      if (typeof c.userCleanup.authority !== "string") throw unavailable();
+      const prior = parseUserCleanupCheckpoint(
+        c.userCleanup,
+        cutoff.id,
+        c.userCleanup.authority,
+      );
+      report.outcome = "pending";
+      if (
+        prior.generation !== c.generation ||
+        prior.epoch > cutoff.epoch ||
+        !demand ||
+        !(await prepareCopiedUserLineage(
+          e,
+          prior,
+          authority,
+          ckey,
+          controlValue,
+        ))
+      )
+        return finish();
+      predecessor = prior;
+    }
     let completedCheckpoint: UserCleanupCheckpoint | undefined;
-    if (c.phase === "retired" && c.userCleanup !== undefined) {
+    if (!predecessor && c.phase === "retired" && c.userCleanup !== undefined) {
       assertKnownUserControl(c, cutoff.id);
       const checkpoint = parseUserCleanupCheckpoint(
         c.userCleanup,
@@ -7826,11 +7857,9 @@ async function admitUserGrantRetirement(
       // Another real cutoff may follow while the generation remains closed.
       // It gets a new owned root, never an admission/mint/reopen permission.
       if (c.phase !== "retired" || c.userCleanup === undefined) return finish();
-      const checkpoint = parseUserCleanupCheckpoint(
-        c.userCleanup,
-        cutoff.id,
-        authority,
-      );
+      const checkpoint =
+        predecessor ??
+        parseUserCleanupCheckpoint(c.userCleanup, cutoff.id, authority);
       if (
         checkpoint.generation !== c.generation ||
         checkpoint.epoch > cutoff.epoch
@@ -7855,6 +7884,7 @@ async function admitUserGrantRetirement(
               family: c.producerKind === "writer" ? "writer" : "receipt",
               owner: c.producer,
             },
+      ...(predecessor ? { predecessor } : {}),
       ...(demand ? { demand: { key: demand.key, value: demand.value } } : {}),
       parentHandoff: { state: "pending" },
     };
@@ -7883,7 +7913,7 @@ async function admitUserGrantRetirement(
     try {
       const result = await e.DB.batch([
         e.DB.prepare(
-          `insert into settings(key,value) select ?,? where ${unchanged} and exists(select 1 from settings where key=? and value=?)`,
+          `insert into settings(key,value) select ?,? where ${unchanged} and exists(select 1 from settings where key=? and value=?) ${predecessor ? "and exists(select 1 from settings where key=? and value=?) and not exists(select 1 from settings where key=?)" : ""}`,
         ).bind(
           key,
           value,
@@ -7900,6 +7930,13 @@ async function admitUserGrantRetirement(
               ]),
           ckey,
           controlValue,
+          ...(predecessor
+            ? [
+                cleanupLineageKey(predecessor),
+                cleanupLineageValue(predecessor),
+                userRetirementKey(predecessor.owner),
+              ]
+            : []),
         ),
         e.DB.prepare(
           "update settings set value=? where key=? and value=? and changes()=1 and exists(select 1 from settings where key=? and value=?)",
@@ -7986,6 +8023,7 @@ async function parseUserGrantRetirement(
           "collection",
           "reopened",
           "demand",
+          "predecessor",
         ].includes(k),
     )
     .sort()
@@ -8035,6 +8073,18 @@ async function parseUserGrantRetirement(
         r.parentHandoff.proof !== r.terminal?.proof)
   )
     throw unavailable();
+  if (Object.hasOwn(r, "predecessor")) {
+    const p = r.predecessor;
+    if (!p || typeof p.authority !== "string") throw unavailable();
+    parseUserCleanupCheckpoint(p, r.userId, p.authority);
+    if (
+      p.authority === r.authority ||
+      p.generation !== r.generation ||
+      p.epoch > r.cutoff.epoch ||
+      !oauthCleanupCopySuccessor(p.authority, r.authority)
+    )
+      throw unavailable();
+  }
   if (Object.hasOwn(r, "demand")) {
     const d = r.demand;
     if (
@@ -9676,6 +9726,7 @@ function parseUserCleanupCheckpoint(
   return c;
 }
 type UserTerminalMetadata = {
+  lineage: string | null;
   demandRef: string | null;
   control: string | null;
   header: string | null;
@@ -9718,6 +9769,7 @@ function userTerminalKeys(r: UserGrantRetirementRoot) {
           ? sdkWriterKey(incoming.owner)
           : `oauth:receipt:${incoming.owner}`,
     producerRef: userRetirementReference(r)?.key ?? null,
+    lineage: cleanupLineageKey(r),
     effectAfter:
       r.phase === "cleanup-complete" && r.verification?.phase === "effects"
         ? (r.verification.after ?? "")
@@ -9758,6 +9810,7 @@ async function readUserTerminalMetadata(
     (select value from settings where key=json_extract(f,'$.producer')) producer,
     (select value from settings where key=json_extract(f,'$.producerRef')) producerRef,
     (select value from settings where key=json_extract(f,'$.demandRef')) demandRef,
+    (select value from settings where key=json_extract(f,'$.lineage')) lineage,
     (select json_object('key',key,'value',value) from nextEffect) effect,
     (select s.value from settings s,nextEffect t where s.key=json_extract(f,'$.members')||case when json_valid(t.value) then json_extract(t.value,'$.grantId') end) effectMember,
     (select json_object('key',key,'value',value) from nextMember) member,
@@ -9786,6 +9839,7 @@ function userTerminalGuard(
     { key: k.seal, value: m.seal },
     { key: k.reference, value: m.reference },
     { key: k.demandRef, value: m.demandRef },
+    { key: k.lineage, value: m.lineage },
   ];
   return {
     sql: `exists(select 1 from settings where key=? and value=?) and ${snapshots.map(() => "((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))").join(" and ")}
@@ -10235,7 +10289,20 @@ async function runUserRetirementTerminalFrame(
       };
       if (row)
         try {
-          const r = await parseUserGrantRetirement(row, authority),
+          const encoded = JSON.parse(row.value);
+          const historical =
+            stage === "gc" &&
+            typeof encoded?.authority === "string" &&
+            encoded.authority !== authority;
+          if (
+            historical &&
+            !oauthCleanupCopySuccessor(encoded.authority, authority)
+          )
+            throw unavailable();
+          const r = await parseUserGrantRetirement(
+              row,
+              historical ? encoded.authority : authority,
+            ),
             m = await readUserTerminalMetadata(e, r),
             guard = userTerminalGuard(row, r, m);
           report.owner = r.owner;
@@ -10434,15 +10501,24 @@ async function userTerminalCollection(
         control.closer === r.incomingProducer.owner))
   )
     return none;
+  let retainedLineage: UserCleanupCheckpoint | undefined;
+  if (control.userCleanup?.authority !== r.authority && m.lineage !== null) {
+    const prior = readCleanupLineage(m.lineage, r.userId, r.authority);
+    if (
+      prior.generation !== r.generation ||
+      prior.epoch < r.cutoff.epoch ||
+      (prior.owner === r.owner && JSON.stringify(prior) !== JSON.stringify(cp))
+    )
+      return none;
+    retainedLineage = prior;
+  }
   if (control.generation === r.generation) {
     // A later cutoff may own this still-closed generation. Its control keeps
     // a self-contained positive checkpoint, not a live reference to our root.
     // Keep the foreign closer byte-identical and require positive lineage.
-    const successor = parseUserCleanupCheckpoint(
-      control.userCleanup,
-      r.userId,
-      r.authority,
-    );
+    const successor =
+      retainedLineage ??
+      parseUserCleanupCheckpoint(control.userCleanup, r.userId, r.authority);
     if (
       !(
         control.phase === "retired" ||
@@ -10460,7 +10536,8 @@ async function userTerminalCollection(
       return none;
   } else if (
     JSON.stringify(control.userCleanup) !== JSON.stringify(cp) &&
-    !r.reopened
+    !r.reopened &&
+    !retainedLineage
   )
     return none;
   const k = userTerminalKeys(r),
@@ -10861,8 +10938,10 @@ function validDemandKey(key: unknown): key is string {
     /^oauth:cutoff-demand:[A-F0-9]+:[A-F0-9]+$/.test(key)
   );
 }
-const demandCompletionKey = (key: string) =>
+const legacyDemandCompletionKey = (key: string) =>
   key.replace("oauth:cutoff-demand:", "oauth:cutoff-complete:");
+const demandCompletionKey = (key: string, authority: string) =>
+  `${legacyDemandCompletionKey(key)}:a:${hexUTF8(authority)}`;
 function userDemandReference(r: UserGrantRetirementRoot) {
   return r.demand
     ? {
@@ -10886,12 +10965,33 @@ async function readCommittedUserDemand(
 ) {
   const row =
     await e.DB.prepare(`select (select value from settings where key=?) demand,
-    (select value from settings where key=?) receipt`)
-      .bind(key, demandCompletionKey(key))
-      .first<{ demand: string | null; receipt: string | null }>();
+    (select value from settings where key=?) receipt,
+    (select value from settings where key=?) legacyReceipt`)
+      .bind(
+        key,
+        demandCompletionKey(key, authority),
+        legacyDemandCompletionKey(key),
+      )
+      .first<{
+        demand: string | null;
+        receipt: string | null;
+        legacyReceipt: string | null;
+      }>();
   if (!row) throw unavailable();
-  if (row.receipt !== null) {
-    const receipt = JSON.parse(row.receipt);
+  let receiptValue = row.receipt,
+    receiptKey = demandCompletionKey(key, authority);
+  if (receiptValue === null && row.legacyReceipt !== null) {
+    const old = JSON.parse(row.legacyReceipt);
+    if (typeof old?.checkpoint?.authority !== "string") throw unavailable();
+    // Old unqualified records are retained; only same-authority positive
+    // receipts can be used as legacy completion. Never overwrite for a copy.
+    if (old.checkpoint.authority === authority) {
+      receiptValue = row.legacyReceipt;
+      receiptKey = legacyDemandCompletionKey(key);
+    }
+  }
+  if (receiptValue !== null) {
+    const receipt = JSON.parse(receiptValue);
     if (
       Object.keys(receipt).sort().join(",") !== "checkpoint,demand,kind,v" ||
       receipt.v !== 1 ||
@@ -10921,14 +11021,14 @@ async function readCommittedUserDemand(
       await e.DB.prepare(
         "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
       )
-        .bind(key, row.demand, demandCompletionKey(key), row.receipt)
+        .bind(key, row.demand, receiptKey, receiptValue)
         .run();
       const proof =
         await e.DB.prepare(`select (select value from settings where key=?) demand,
         (select value from settings where key=?) receipt`)
-          .bind(key, demandCompletionKey(key))
+          .bind(key, receiptKey)
           .first<{ demand: string | null; receipt: string | null }>();
-      if (!proof || proof.demand !== null || proof.receipt !== row.receipt)
+      if (!proof || proof.demand !== null || proof.receipt !== receiptValue)
         throw unavailable();
     }
     return { ...d, complete: true };
@@ -10994,7 +11094,7 @@ async function finishOwnedUserDemand(
     demand: d.value,
     checkpoint: cp,
   });
-  const receiptKey = demandCompletionKey(d.key);
+  const receiptKey = demandCompletionKey(d.key, r.authority);
   if ((await oauthStoreAuthority(e)).authority !== r.authority)
     throw unavailable();
   // The positive checkpoint was established with both producer families' exact
@@ -11124,7 +11224,7 @@ async function finishLegacyUserDemand(
     demand: demand.value,
     checkpoint: cp,
   });
-  const rkey = demandCompletionKey(demand.key);
+  const rkey = demandCompletionKey(demand.key, cp.authority);
   const out = await e.DB.batch([
     e.DB.prepare(`insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?)
       and exists(select 1 from settings where key=? and value=?)
@@ -11152,4 +11252,134 @@ async function finishLegacyUserDemand(
   )
     throw unavailable();
   return (await readCommittedUserDemand(e, demand.key, cp.authority)).complete;
+}
+
+const cleanupLineageKey = (
+  cp: Pick<UserCleanupCheckpoint, "userId" | "generation" | "authority">,
+) =>
+  `oauth:user-cleanup-lineage:${cp.userId}:${cp.generation}:${hexUTF8(cp.authority)}`;
+const cleanupLineageValue = (cp: UserCleanupCheckpoint) =>
+  JSON.stringify({ v: 1, kind: "copied-user-cleanup", checkpoint: cp });
+function readCleanupLineage(value: string, userId: string, authority: string) {
+  const x = JSON.parse(value);
+  if (
+    !x ||
+    Object.keys(x).sort().join(",") !== "checkpoint,kind,v" ||
+    x.v !== 1 ||
+    x.kind !== "copied-user-cleanup"
+  )
+    throw unavailable();
+  const cp = parseUserCleanupCheckpoint(x.checkpoint, userId, authority);
+  if (value !== cleanupLineageValue(cp)) throw unavailable();
+  return cp;
+}
+/** One historical-proof frame. It never certifies current-authority cleanup. */
+async function prepareCopiedUserLineage(
+  e: OAuthEnv,
+  cp: UserCleanupCheckpoint,
+  currentAuthority: string,
+  ckey: string,
+  controlValue: string,
+) {
+  if (!oauthCleanupCopySuccessor(cp.authority, currentAuthority)) return false;
+  const rootKey = userRetirementKey(cp.owner),
+    lkey = cleanupLineageKey(cp),
+    lvalue = cleanupLineageValue(cp),
+    refKey = `oauth:user-retire-ref:${cp.owner}:demand`;
+  const metadata =
+    await e.DB.prepare(`select (select value from settings where key=?) root,
+    (select value from settings where key=?) lineage,(select value from settings where key=?) reference`)
+      .bind(rootKey, lkey, refKey)
+      .first<{
+        root: string | null;
+        lineage: string | null;
+        reference: string | null;
+      }>();
+  if (!metadata) throw unavailable();
+  if (metadata.lineage !== null && metadata.lineage !== lvalue)
+    throw unavailable();
+  let root: UserGrantRetirementRoot | null = null;
+  if (metadata.root !== null) {
+    root = await parseUserGrantRetirement(
+      { key: rootKey, value: metadata.root },
+      cp.authority,
+    );
+    if (
+      root.phase !== "terminal" ||
+      root.parentHandoff.state !== "released" ||
+      root.parentHandoff.proof !== root.terminal?.proof ||
+      JSON.stringify(userCleanupCheckpoint(root)) !== JSON.stringify(cp)
+    )
+      return false;
+  }
+  const reference = root ? userDemandReference(root) : null;
+  if (metadata.reference !== null && metadata.reference !== reference?.value)
+    throw unavailable();
+  if (metadata.lineage === lvalue && metadata.root === null) return true;
+  if ((await oauthStoreAuthority(e)).authority !== currentAuthority)
+    throw unavailable();
+  const guard = `exists(select 1 from settings where key=? and value=?) and ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))`;
+  const args = [
+    ckey,
+    controlValue,
+    metadata.root,
+    rootKey,
+    rootKey,
+    metadata.root,
+  ];
+  const oldReceipt = root?.demand
+    ? {
+        key: demandCompletionKey(root.demand.key, cp.authority),
+        value: JSON.stringify({
+          v: 1,
+          kind: "user-cutoff-complete",
+          demand: root.demand.value,
+          checkpoint: cp,
+        }),
+      }
+    : null;
+  const writes = [
+    e.DB.prepare(
+      `insert into settings(key,value) select ?,? where ${guard} on conflict(key) do nothing`,
+    ).bind(lkey, lvalue, ...args),
+  ];
+  if (oldReceipt && reference) {
+    writes.push(
+      e.DB.prepare(
+        `insert into settings(key,value) select ?,? where ${guard} and exists(select 1 from settings where key=? and value=?) on conflict(key) do nothing`,
+      ).bind(oldReceipt.key, oldReceipt.value, ...args, lkey, lvalue),
+    );
+    writes.push(
+      e.DB.prepare(
+        `delete from settings where key=? and value=? and ${guard} and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)`,
+      ).bind(
+        reference.key,
+        reference.value,
+        ...args,
+        lkey,
+        lvalue,
+        oldReceipt.key,
+        oldReceipt.value,
+      ),
+    );
+  }
+  await e.DB.batch(writes);
+  const proof =
+    await e.DB.prepare(`select (select value from settings where key=?) lineage,
+    (select value from settings where key=?) reference,(select value from settings where key=?) receipt`)
+      .bind(lkey, refKey, oldReceipt?.key ?? null)
+      .first<{
+        lineage: string | null;
+        reference: string | null;
+        receipt: string | null;
+      }>();
+  if (
+    proof?.lineage !== lvalue ||
+    proof.reference !== null ||
+    (oldReceipt && proof.receipt !== oldReceipt.value)
+  )
+    throw unavailable();
+  // Keep the primary demand. Old terminal GC is a separate bounded frame;
+  // only then may a NEW current-authority cleanup root adopt the same cutoff.
+  return false;
 }

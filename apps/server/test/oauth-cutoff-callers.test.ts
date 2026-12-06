@@ -7,6 +7,7 @@ import { newId } from "@oa/shared";
 import { beforeEach, expect, it } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { oauthApi } from "../src/mcp/oauth-api.js";
 import {
   advanceCutoffUserGrantEffects,
   advanceCutoffUserGrantRetirement,
@@ -16,7 +17,12 @@ import {
   collectTerminalUserGrantRetirement,
   reopenCompletedUserGrantRetirement,
 } from "../src/mcp/oauth-receipts.js";
-import { resetOAuthStoreMarkers } from "../src/mcp/oauth-store.js";
+import {
+  copyKvToD1,
+  oauthCleanupCopySuccessor,
+  oauthStoreAuthority,
+  resetOAuthStoreMarkers,
+} from "../src/mcp/oauth-store.js";
 import {
   maintenanceBudget,
   withMaintenanceBudget,
@@ -25,6 +31,7 @@ import { eraseMember, setUserStatus } from "../src/services/members.js";
 import { removeGuestIfUnshared } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
+import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
 const e: Env = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
 beforeEach(async () => {
@@ -33,7 +40,7 @@ beforeEach(async () => {
   // previous protocol fixtures, like oauth-receipts.test.ts; do not count
   // unrelated prior roots as steps of this scenario's exact GC proof.
   await e.DB.prepare(
-    "delete from settings where key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%' or key like 'oauth:effect:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:control:%' or key like 'oauth:cutoff-demand:%' or key like 'oauth:cutoff-complete:%'",
+    "delete from settings where key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%' or key like 'oauth:effect:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:control:%' or key like 'oauth:cutoff-demand:%' or key like 'oauth:cutoff-complete:%' or key like 'oauth:user-cleanup-lineage:%'",
   ).run();
 });
 async function admin() {
@@ -50,17 +57,19 @@ const demandFor = (userId: string, purpose: string) =>
     .first<{ key: string; value: string }>();
 
 /** Test driver of separate normal stage invocations, never production self-dispatch. */
-async function terminalize(key: string) {
-  const adopt = await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
-    advanceOwnedUserGrantDemand(e, { demandKey: key }),
+async function terminalize(key: string, work: Env = e) {
+  const adopt = await withMaintenanceBudget(
+    maintenanceBudget(work.DB, 35),
+    () => advanceOwnedUserGrantDemand(work, { demandKey: key }),
   );
   expect(adopt).toMatchObject({
     admitted: true,
     value: { operationFailed: false },
   });
   for (let n = 0; n < 8; n++) {
-    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
-      advanceCutoffUserGrantRetirement(e),
+    const out = await withMaintenanceBudget(
+      maintenanceBudget(work.DB, 40),
+      () => advanceCutoffUserGrantRetirement(work),
     );
     expect(out).toMatchObject({
       admitted: true,
@@ -69,8 +78,9 @@ async function terminalize(key: string) {
     if (out.admitted && out.value.outcome === "writers-drained") break;
   }
   for (let n = 0; n < 12; n++) {
-    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
-      advanceCutoffUserGrantEffects(e),
+    const out = await withMaintenanceBudget(
+      maintenanceBudget(work.DB, 43),
+      () => advanceCutoffUserGrantEffects(work),
     );
     expect(out).toMatchObject({
       admitted: true,
@@ -79,8 +89,9 @@ async function terminalize(key: string) {
     if (out.admitted && out.value.outcome === "cleanup-complete") break;
   }
   for (let n = 0; n < 16; n++) {
-    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
-      advanceUserGrantTerminal(e),
+    const out = await withMaintenanceBudget(
+      maintenanceBudget(work.DB, 33),
+      () => advanceUserGrantTerminal(work),
     );
     expect(out).toMatchObject({
       admitted: true,
@@ -89,11 +100,11 @@ async function terminalize(key: string) {
     if (out.admitted && out.value.outcome === "handoff-released") break;
   }
 }
-async function finish(key: string) {
-  await terminalize(key);
+async function finish(key: string, work: Env = e) {
+  await terminalize(key, work);
   expect(
-    await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
-      advanceOwnedUserGrantDemand(e, { demandKey: key }),
+    await withMaintenanceBudget(maintenanceBudget(work.DB, 35), () =>
+      advanceOwnedUserGrantDemand(work, { demandKey: key }),
     ),
   ).toMatchObject({ admitted: true, value: { demandComplete: true } });
 }
@@ -379,4 +390,152 @@ it("keeps a restored user's legitimate reopen pending until the exact captured d
   );
   expect(next.legacyAllowed).toBe(false);
   expect(next.generation).not.toBe(JSON.parse(before).generation);
+});
+
+it("requires a completed canonical copy and a new authority cleanup while retaining the old exact proof", async () => {
+  const old: Env = { ...env, OAUTH_STORE: "kv", OAUTH_STORE_ROLLBACK: "1" };
+  const actor = await admin(),
+    id = await seedUser(`copy-cutoff-${newId()}@example.test`, "member");
+  const client = await oauthApi(old).createClient({
+    clientName: "Copy cleanup",
+    redirectUris: [REDIRECT],
+    grantTypes: ["authorization_code"],
+    responseTypes: ["code"],
+    tokenEndpointAuthMethod: "none",
+  });
+  const proof = await pkce(),
+    url = new URL(`${APP}/oauth/authorize`);
+  url.search = new URLSearchParams({
+    client_id: client.clientId,
+    redirect_uri: REDIRECT,
+    response_type: "code",
+    code_challenge: proof.challenge,
+    code_challenge_method: "S256",
+  }).toString();
+  const request = await oauthApi(old).parseAuthRequest(new Request(url));
+  await oauthApi(old).completeAuthorization({
+    request,
+    userId: id,
+    scope: request.scope,
+    props: { userId: id },
+    metadata: {},
+    revokeExistingGrants: false,
+  });
+  const ctx = createExecutionContext();
+  await expect(
+    setUserStatus(old, id, "suspended", "admin_suspend", actor, ctx),
+  ).rejects.toMatchObject({ code: "storage_unavailable" });
+  await waitOnExecutionContext(ctx);
+  const d = await demandFor(id, "status");
+  if (!d) throw new Error("missing copied demand");
+  await finish(d.key, old);
+  const receipts = () =>
+    e.DB.prepare(
+      "select key,value from settings where key like 'oauth:cutoff-complete:%' and json_extract(value,'$.checkpoint.userId')=? order by key",
+    )
+      .bind(id)
+      .all<{ key: string; value: string }>();
+  const original = (await receipts()).results;
+  expect(original).toHaveLength(1);
+  const oldAuthority = (await oauthStoreAuthority(old)).authority;
+  const dual: Env = { ...old, OAUTH_STORE: "dual" };
+  const pending = createExecutionContext();
+  await expect(
+    setUserStatus(dual, id, "suspended", "admin_suspend", actor, pending),
+  ).rejects.toMatchObject({ code: "storage_unavailable" });
+  await waitOnExecutionContext(pending);
+  const advance = async (work: Env) => {
+    const budget = maintenanceBudget(work.DB, 35);
+    const out = await withMaintenanceBudget(budget, () =>
+      advanceOwnedUserGrantDemand(work, { demandKey: d.key }),
+    );
+    expect(out).toMatchObject({
+      admitted: true,
+      value: { operationFailed: false },
+    });
+    if (!out.admitted) throw new Error("copy stage deferred");
+    expect(budget.census.rejected).toBe(0);
+    return out.value;
+  };
+  expect(
+    oauthCleanupCopySuccessor(
+      oldAuthority,
+      (await oauthStoreAuthority(dual)).authority,
+    ),
+  ).toBe(false);
+  const returnedAuthority = (await oauthStoreAuthority(old)).authority;
+  expect(JSON.parse(returnedAuthority).slice(0, 3)).toEqual(
+    JSON.parse(oldAuthority).slice(0, 3),
+  );
+  expect(returnedAuthority).not.toBe(oldAuthority);
+  const returned = createExecutionContext();
+  await expect(
+    setUserStatus(old, id, "suspended", "admin_suspend", actor, returned),
+  ).rejects.toMatchObject({ code: "storage_unavailable" });
+  await waitOnExecutionContext(returned);
+  expect((await advance(old)).outcome).toBe("pending");
+  expect((await advance(dual)).outcome).toBe("pending");
+  expect((await receipts()).results).toEqual(original);
+  // Actual canonical API, one tiny ordinary page; no delayed write/fault,
+  // production rollout, timing proxy, capacity fixture or copy guard bypass.
+  expect((await copyKvToD1(dual)).nextCursor).toBeNull();
+  const current: Env = {
+    ...dual,
+    OAUTH_STORE: "d1",
+    OAUTH_STORE_ROLLBACK: undefined,
+  };
+  const currentAuthority = (await oauthStoreAuthority(current)).authority;
+  expect(oauthCleanupCopySuccessor(oldAuthority, currentAuthority)).toBe(true);
+  expect((await advance(current)).outcome).toBe("pending");
+  const lineage = (
+    await e.DB.prepare(
+      "select key,value from settings where key like 'oauth:user-cleanup-lineage:%' and json_extract(value,'$.checkpoint.userId')=?",
+    )
+      .bind(id)
+      .all<{ key: string; value: string }>()
+  ).results;
+  expect(lineage).toHaveLength(1);
+  const oldOwner = JSON.parse(original[0].value).checkpoint.owner,
+    oldRoot = `oauth:user-retirement:${oldOwner}`;
+  for (let n = 0; n < 16; n++) {
+    const budget = maintenanceBudget(current.DB, 30);
+    const out = await withMaintenanceBudget(budget, () =>
+      collectTerminalUserGrantRetirement(current),
+    );
+    expect(out).toMatchObject({
+      admitted: true,
+      value: { operationFailed: false },
+    });
+    if (
+      (await e.DB.prepare("select key from settings where key=?")
+        .bind(oldRoot)
+        .first()) === null
+    )
+      break;
+  }
+  expect(
+    await e.DB.prepare("select key from settings where key=?")
+      .bind(oldRoot)
+      .first(),
+  ).toBeNull();
+  expect(await advance(current)).toMatchObject({ outcome: "closed" });
+  expect((await receipts()).results).toEqual(original);
+  await finish(d.key, current);
+  const all = (await receipts()).results;
+  expect(all).toHaveLength(2);
+  expect(all.find((x) => x.key === original[0].key)).toEqual(original[0]);
+  const next = all.find((x) => x.key !== original[0].key);
+  expect(JSON.parse(next?.value ?? "{}").checkpoint.authority).toBe(
+    currentAuthority,
+  );
+  expect(
+    (
+      await e.DB.prepare(
+        "select key,value from settings where key like 'oauth:user-cleanup-lineage:%' and json_extract(value,'$.checkpoint.userId')=?",
+      )
+        .bind(id)
+        .all()
+    ).results,
+  ).toEqual(lineage);
+  expect(await demandFor(id, "status")).toBeNull();
 });

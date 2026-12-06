@@ -490,12 +490,74 @@ export function oauthEffectsFailure(env: OAuthEnv) {
 export async function oauthStoreAuthority(env: Env) {
   const mode = checkedStoreMode(env);
   await checkMarkers(env, mode);
-  const markers = await readMarkers(env.DB);
+  const snapshot = await readMarkerSnapshot(env.DB),
+    markers = snapshot.markers;
   validateMarkers(env, mode, rollbackOn(env), markers);
+  const state = parseAuthorityState(snapshot.authority);
+  if (state.mode !== mode || state.rollback !== rollbackOn(env))
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority changed. Retry the owned work.",
+    );
   return {
     mode,
-    authority: JSON.stringify([mode, rollbackOn(env), markers]),
+    authority: JSON.stringify(
+      state.generation === null
+        ? [mode, rollbackOn(env), markers]
+        : [mode, rollbackOn(env), markers, state.generation],
+    ),
   };
+}
+
+/** Pure copy-lineage check, not user authority or a claim that cleanup ran. */
+export function oauthCleanupCopySuccessor(
+  previous: string,
+  current: string,
+): boolean {
+  const decode = (text: string) => {
+    const value = JSON.parse(text) as [string, boolean, Markers, string?];
+    if (
+      !Array.isArray(value) ||
+      (value.length !== 3 && value.length !== 4) ||
+      !["kv", "dual", "d1"].includes(value[0]) ||
+      typeof value[1] !== "boolean" ||
+      !value[2] ||
+      Object.keys(value[2]).sort().join(",") !== "backfilled,gen,off" ||
+      typeof value[2].backfilled !== "boolean" ||
+      (value[2].off !== null &&
+        (!Number.isSafeInteger(value[2].off) || value[2].off < 0)) ||
+      (value[2].gen !== null &&
+        (typeof value[2].gen !== "string" ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(value[2].gen))) ||
+      (value.length === 4 &&
+        (typeof value[3] !== "string" ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(value[3]))) ||
+      JSON.stringify(value) !== text
+    )
+      throw new Error("invalid_oauth_copy_authority");
+    return value;
+  };
+  try {
+    const p = decode(previous),
+      c = decode(current);
+    if (
+      previous === current ||
+      c[0] === "kv" ||
+      !c[2].backfilled ||
+      c[2].gen === null
+    )
+      return false;
+    // An unchanged completed forward copy can enter d1 or retain its earlier
+    // off stamp. Backward/rollback changes must carry a genuinely fresh copy.
+    const forward =
+      !p[1] &&
+      !c[1] &&
+      p[2].backfilled &&
+      p[2].gen === c[2].gen &&
+      (p[0] === c[0] || (p[0] === "dual" && c[0] === "d1"));
+    return forward || p[2].gen !== c[2].gen;
+  } catch {
+    return false;
+  }
 }
 
 type OAuthPageTarget =
@@ -1362,11 +1424,35 @@ export const KV_WRITES_OFF_KEY = "oauth_kv_writes_off_since";
  */
 export const COPY_GEN_KEY = "oauth_store_copy_gen";
 
-/** Moves only earlier: a later stamp never replaces an earlier one. */
-const STAMP =
-  "insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value where cast(excluded.value as integer) < cast(settings.value as integer)";
-const CLEAR = "delete from settings where key = ?";
-const MARKERS = "select key, value from settings where key in (?, ?, ?)";
+const AUTHORITY_STATE_KEY = "oauth_store_authority_state";
+const MARKERS = "select key, value from settings where key in (?, ?, ?, ?)";
+type AuthorityState = {
+  v: 1;
+  mode: OAuthStoreMode;
+  rollback: boolean;
+  generation: string | null;
+};
+function parseAuthorityState(raw: string | null): AuthorityState {
+  if (raw === null)
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority is missing. Retry the owned work.",
+    );
+  const s = JSON.parse(raw) as AuthorityState;
+  if (
+    !s ||
+    Object.keys(s).sort().join(",") !== "generation,mode,rollback,v" ||
+    s.v !== 1 ||
+    !["kv", "dual", "d1"].includes(s.mode) ||
+    typeof s.rollback !== "boolean" ||
+    (s.generation !== null &&
+      (typeof s.generation !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(s.generation)))
+  )
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority is unknown; it was retained.",
+    );
+  return s;
+}
 
 /**
  * The markers' state; `off` is KV_WRITES_OFF's stamp (epoch ms), `gen` the
@@ -1374,17 +1460,27 @@ const MARKERS = "select key, value from settings where key in (?, ?, ?)";
  */
 type Markers = { backfilled: boolean; off: number | null; gen: string | null };
 
-async function readMarkers(db: D1Database): Promise<Markers> {
+async function readMarkerSnapshot(db: D1Database) {
   const got = await stmt(db, MARKERS)
-    .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY, COPY_GEN_KEY)
+    .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY, COPY_GEN_KEY, AUTHORITY_STATE_KEY)
     .all<{ key: string; value: string }>();
   const m = new Map(got.results.map((r) => [r.key, r.value]));
   const off = Number(m.get(KV_WRITES_OFF_KEY));
-  return {
+  const markers: Markers = {
     backfilled: m.has(BACKFILLED_KEY),
     off: m.has(KV_WRITES_OFF_KEY) && Number.isFinite(off) ? off : null,
     gen: m.get(COPY_GEN_KEY) ?? null,
   };
+  return {
+    markers,
+    authority: m.get(AUTHORITY_STATE_KEY) ?? null,
+    raw: [BACKFILLED_KEY, KV_WRITES_OFF_KEY, COPY_GEN_KEY].map(
+      (k) => m.get(k) ?? null,
+    ),
+  };
+}
+async function readMarkers(db: D1Database): Promise<Markers> {
+  return (await readMarkerSnapshot(db)).markers;
 }
 
 const rollbackOn = (env: Pick<Env, "OAUTH_STORE_ROLLBACK">) =>
@@ -1431,22 +1527,85 @@ async function syncMarkers(
   mode: OAuthStoreMode,
   rollback: boolean,
 ): Promise<void> {
-  const db = env.DB;
-  const m = await readMarkers(db);
+  const db = env.DB,
+    snapshot = await readMarkerSnapshot(db),
+    m = snapshot.markers;
   validateMarkers(env, mode, rollback, m);
-  const writes: D1PreparedStatement[] = [];
-  if (mode === "d1") {
-    if (m.off === null)
-      writes.push(stmt(db, STAMP).bind(KV_WRITES_OFF_KEY, String(Date.now())));
-  } else {
-    if (m.off !== null) writes.push(stmt(db, CLEAR).bind(KV_WRITES_OFF_KEY));
-    if (mode === "kv" && m.backfilled)
-      writes.push(stmt(db, CLEAR).bind(BACKFILLED_KEY));
-    if (mode === "kv" && m.gen !== null)
-      writes.push(stmt(db, CLEAR).bind(COPY_GEN_KEY));
+  const old =
+    snapshot.authority === null
+      ? null
+      : parseAuthorityState(snapshot.authority);
+  const clear: string[] = [];
+  const stamp = mode === "d1" && m.off === null;
+  if (mode !== "d1") {
+    if (m.off !== null) clear.push(KV_WRITES_OFF_KEY);
+    if (mode === "kv" && m.backfilled) clear.push(BACKFILLED_KEY);
+    if (mode === "kv" && m.gen !== null) clear.push(COPY_GEN_KEY);
   }
-  if (writes.length === 1) await (writes[0] as D1PreparedStatement).run();
-  else if (writes.length > 1) await db.batch(writes);
+  const transition =
+    old !== null && (old.mode !== mode || old.rollback !== rollback);
+  if (old && !transition && !stamp && clear.length === 0) return;
+  // A pristine unchanged legacy baseline retains its three-field identity.
+  // Every actual mode/rollback/marker transition receives a fresh generation;
+  // returning to old config can therefore never revive its receipt identity.
+  const next: AuthorityState = {
+    v: 1,
+    mode,
+    rollback,
+    generation:
+      transition || stamp || clear.length > 0
+        ? crypto.randomUUID()
+        : (old?.generation ?? null),
+  };
+  const value = JSON.stringify(next);
+  const writes = [
+    db
+      .prepare(`insert into settings(key,value) select ?,? where
+    ((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
+    and (select value from settings where key=?) is ? and (select value from settings where key=?) is ? and (select value from settings where key=?) is ?
+    on conflict(key) do update set value=excluded.value where settings.value is ?`)
+      .bind(
+        AUTHORITY_STATE_KEY,
+        value,
+        snapshot.authority,
+        AUTHORITY_STATE_KEY,
+        AUTHORITY_STATE_KEY,
+        snapshot.authority,
+        BACKFILLED_KEY,
+        snapshot.raw[0],
+        KV_WRITES_OFF_KEY,
+        snapshot.raw[1],
+        COPY_GEN_KEY,
+        snapshot.raw[2],
+        snapshot.authority,
+      ),
+  ];
+  if (stamp)
+    writes.push(
+      db
+        .prepare(`insert into settings(key,value) select ?,? where changes()=1
+    on conflict(key) do update set value=excluded.value where cast(excluded.value as integer)<cast(settings.value as integer)`)
+        .bind(KV_WRITES_OFF_KEY, String(Date.now())),
+    );
+  if (clear.length)
+    writes.push(
+      db
+        .prepare(
+          "delete from settings where key in (select value from json_each(?)) and changes()=1",
+        )
+        .bind(JSON.stringify(clear)),
+    );
+  // One real DELETE covers only the fixed canonical marker keys. No hidden
+  // batch members: cold snapshot3 + at most2 members + fresh read3 <=8.
+  const out = await db.batch(writes);
+  if (
+    out[0]?.meta.changes !== 1 ||
+    (stamp && out[1]?.meta.changes !== 1) ||
+    (clear.length > 0 && out[1]?.meta.changes !== clear.length)
+  )
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority changed. Retry the owned work.",
+    );
 }
 
 /** This isolate's marker check per database (a refusal is not kept). */
