@@ -116,6 +116,9 @@ function wordScope(caller: Caller, i: ListUserDecisionsInput) {
     sql`w.user_id = ${caller.user.id}`,
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
+    // #3882: pre-fix own-words answers also indexed their mirror reply as a
+    // typed_comment in the same thread; suppress any legacy duplicate row.
+    sql`not (w.kind = 'typed_comment' and exists (select 1 from user_words ow where ow.user_id = w.user_id and ow.artifact_id = w.artifact_id and ow.thread_id = w.thread_id and ow.kind = 'own_words_answer' and ow.text = w.text))`,
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
   if (i.agent) {

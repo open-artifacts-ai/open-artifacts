@@ -2313,6 +2313,8 @@ export type ExtrasOpts = {
   written?: (c: StoredComment) => void;
   /** #2511: the request's own caller, for a replacement on another artifact. */
   caller?: Caller;
+  /** #3882: reply mirrors an own-words decision already indexed on the ask. */
+  ownWordsMirror?: boolean;
 };
 
 type Resolved = {
@@ -3761,10 +3763,13 @@ async function addReplyInner(
   );
   let c: StoredComment;
   try {
+    const actor = actorOf(who);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
         threadId,
-        actor: actorOf(who),
+        actor: opts.ownWordsMirror
+          ? { ...actor, ownWordsMirror: true as const }
+          : actor,
         rate: rateKeyOf(who),
         body: text,
         ...(claim ? { allowEmpty: true } : {}),
@@ -4025,6 +4030,7 @@ export async function answerAsk(
         {},
         {
           moderator: viewer.moderator === true,
+          ...(decided ? { ownWordsMirror: true } : {}),
         },
       );
     } catch (e) {

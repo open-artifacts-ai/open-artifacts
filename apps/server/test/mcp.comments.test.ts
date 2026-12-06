@@ -727,13 +727,24 @@ describe("add_comment with an ask (#1535)", () => {
     expect((await find({ since: found[0]?.at })).entries).toHaveLength(1);
     await decide(first, { ownWords: { text: "Use saffron instead" } });
     expect((await find({ q: "Wide hero" })).entries).toEqual([]);
-    expect((await find({ q: "saffron" })).entries).toContainEqual(
+    expect((await find({ q: "saffron" })).entries).toEqual([
       expect.objectContaining({
+        commentId: first.commentId,
+        threadId: first.threadId,
         kind: "own_words_answer",
         text: "Use saffron instead",
         yes: false,
       }),
-    );
+    ]);
+    expect((await find()).entries).toEqual([
+      expect.objectContaining({
+        commentId: first.commentId,
+        threadId: first.threadId,
+        kind: "own_words_answer",
+        text: "Use saffron instead",
+        yes: false,
+      }),
+    ]);
     const group = await postAsk({
       shape: "signoff",
       question: "Launch review?",
@@ -784,6 +795,148 @@ describe("add_comment with an ask (#1535)", () => {
     );
     expect(removed.ok).toBe(true);
     expect((await find({ q: "saffron" })).entries).toEqual([]);
+  });
+
+  it("lists an own-words answer once in listing and search while keeping plain typed comments (#3882)", async () => {
+    const id = await pub();
+    const ask = sc<{ threadId: string; commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Please pick a rollout cadence",
+        ask: {
+          question: "Which rollout cadence?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "fast", label: "Fast" },
+            { id: "slow", label: "Slow" },
+          ],
+        },
+      }),
+    );
+    const answer = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Ship cardamom on Friday" } },
+      },
+    );
+    expect(answer.status).toBe(200);
+    const answeredAt = (
+      (await answer.json()) as { ask?: { answer?: { at?: string } } }
+    ).ask?.answer?.at;
+    expect(answeredAt).toBeTruthy();
+
+    const find = async (filters: object = {}) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          question: string | null;
+          text: string | null;
+          yes: boolean;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      ).entries;
+
+    // Listing and search each return exactly one entry (own_words_answer), not a duplicate typed_comment.
+    const expectedAnswer = [
+      expect.objectContaining({
+        commentId: ask.commentId,
+        threadId: ask.threadId,
+        kind: "own_words_answer",
+        question: "Which rollout cadence?",
+        text: "Ship cardamom on Friday",
+        yes: false,
+      }),
+    ];
+    expect(await find()).toEqual(expectedAnswer);
+    expect(await find({ q: "cardamom" })).toEqual(expectedAnswer);
+
+    // Extending the own-words answer still yields one own_words_answer entry.
+    const addendum = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          addToAnswer: answeredAt,
+          ownWords: { text: "After staging passes" },
+        },
+      },
+    );
+    expect(addendum.status).toBe(200);
+    const expectedExtended = [
+      expect.objectContaining({
+        commentId: ask.commentId,
+        threadId: ask.threadId,
+        kind: "own_words_answer",
+        question: "Which rollout cadence?",
+        text: "Ship cardamom on Friday\nAfter staging passes",
+        yes: false,
+      }),
+    ];
+    expect(await find()).toEqual(expectedExtended);
+    expect(await find({ q: "staging" })).toEqual(expectedExtended);
+
+    // A legacy duplicate typed_comment row in D1 is also suppressed by both listing and search.
+    await env.DB.prepare(
+      `insert into user_words
+        (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
+       values (?1,?2,'legacy-mirror','typed_comment',?3,'2099-01-01T00:00:00.000Z',null,?4,null,?4,null,null,null,null,0,null,'["cardamom","staging"]','["cardamom","staging"]',null,null)`,
+    )
+      .bind(
+        id,
+        ask.threadId,
+        owner.userId,
+        "Ship cardamom on Friday\nAfter staging passes",
+      )
+      .run();
+    expect(await find()).toEqual(expectedExtended);
+    expect(await find({ q: "cardamom" })).toEqual(expectedExtended);
+
+    // Plain typed comments (both a reply in the same thread and a separate thread) still appear.
+    const reply = await api(
+      app,
+      R.commentReplies(id, ask.threadId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { body: "Separate cardamom follow-up in thread" },
+      },
+    );
+    expect(reply.status).toBe(201);
+    const note = await api(app, comments(id), owner.cookie, {
+      method: "POST",
+      body: {
+        body: "Standalone cardamom note on page",
+        anchor: { kind: "note" },
+      },
+    });
+    expect(note.status).toBe(201);
+
+    const listed = await find();
+    expect(listed).toHaveLength(3);
+    expect(listed.map((e) => [e.kind, e.text])).toEqual([
+      ["typed_comment", "Standalone cardamom note on page"],
+      ["typed_comment", "Separate cardamom follow-up in thread"],
+      ["own_words_answer", "Ship cardamom on Friday\nAfter staging passes"],
+    ]);
+
+    const searched = await find({ q: "cardamom" });
+    expect(searched).toHaveLength(3);
+    expect(searched.map((e) => e.kind).sort()).toEqual([
+      "own_words_answer",
+      "typed_comment",
+      "typed_comment",
+    ]);
   });
 
   it("an owner's PAT asks; REST readers see an ask and the addressee can answer", async () => {
