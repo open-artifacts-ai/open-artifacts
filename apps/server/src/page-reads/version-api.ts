@@ -30,6 +30,6 @@ export const commitNativeVersion: typeof import("./native-state.js").commitNativ
 export const pageVersions: typeof import("./version-projection.js").pageVersions =
   async (...args) =>
     await (await import("./version-projection.js")).pageVersions(...args);
-export const indexPageVersion: typeof import("./version-index.js").indexPageVersion =
-  async (...args) =>
-    await (await import("./version-index.js")).indexPageVersion(...args);
+// The alarm runs inside its artifact DO's I/O context. Resolve this leaf at
+// startup, so returning from indexing never crosses a runtime module loader.
+export { indexPageVersion } from "./version-index.js";
