@@ -40,6 +40,8 @@ const READS: Record<string, string> = {
     "tightens: no guest share notice on hosted (guests there were always capped)",
   "auth/sign-in.ts: authProviders":
     "reports: AuthProviders.hosted (review item 36c)",
+  "cron.ts: daily":
+    "no access change: preserves hosted nightly repeat semantics while the same durable daily owner and pending-work checks still gate completion",
   "cron.ts: run":
     "no access change: hosted's nightly call doesn't mark the day for RECOVERY_CRON, which a hosted install never gets (O1)",
   "page-reads/maintenance-parent.ts: (anonymous)":
