@@ -28,6 +28,7 @@ import {
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
 import { eraseMember, setUserStatus } from "../src/services/members.js";
+import { resetIdentity } from "../src/services/identity.js";
 import { removeGuestIfUnshared } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { seedUser } from "./auth-helpers.js";
@@ -538,4 +539,54 @@ it("requires a completed canonical copy and a new authority cleanup while retain
     ).results,
   ).toEqual(lineage);
   expect(await demandFor(id, "status")).toBeNull();
+});
+
+it("keeps the exact provider link retryable until its distinct reset cleanup completes", async () => {
+  const actor = await admin(),
+    subject = `reset-${newId()}`,
+    id = await seedUser(`reset-cutoff-${newId()}@example.test`, "member", {
+      googleSub: subject,
+    });
+  const token = await createPat(e, id, "reset cleanup");
+  expect(token).toBeTruthy();
+  const linked = () =>
+    e.DB.prepare(
+      "select subject from identities where user_id=? and provider='google'",
+    )
+      .bind(id)
+      .first<string>("subject");
+  await expect(resetIdentity(e, actor, id)).rejects.toMatchObject({
+    code: "storage_unavailable",
+  });
+  expect(await linked()).toBe(subject);
+  const demand = await demandFor(id, "identity-reset");
+  if (!demand) throw new Error("missing reset demand");
+  expect(JSON.parse(demand.value).cutoff.reset).toMatchObject({
+    actorId: actor.id,
+    provider: "google",
+    subject,
+  });
+  await finish(demand.key);
+  expect(await linked()).toBe(subject);
+  await resetIdentity(e, actor, id);
+  expect(await linked()).toBeNull();
+  expect(
+    await e.DB.prepare("select session_epoch from users where id=?")
+      .bind(id)
+      .first("session_epoch"),
+  ).toBe(1);
+  expect(
+    await e.DB.prepare(
+      "select count(*) n from tokens where user_id=? and revoked_at is null",
+    )
+      .bind(id)
+      .first("n"),
+  ).toBe(0);
+  expect(
+    await e.DB.prepare(
+      "select count(*) n from audit_events where action='identity.reset' and target_id=?",
+    )
+      .bind(id)
+      .first("n"),
+  ).toBe(1);
 });

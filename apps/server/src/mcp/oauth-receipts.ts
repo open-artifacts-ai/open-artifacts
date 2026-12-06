@@ -7496,8 +7496,16 @@ export async function collectTerminalClientRetirement(env: Env) {
 }
 
 /** Fixed post-cutoff callers only. Active identity reset has separate authority. */
-type UserGrantRetirementPurpose = PostCutoffGrantCleanupPurpose;
+type UserGrantRetirementPurpose =
+  | PostCutoffGrantCleanupPurpose
+  | "identity-reset";
 type UserGrantCutoff = {
+  reset?: {
+    actorId: string;
+    provider: string;
+    subject: string;
+    created: number;
+  };
   id: string;
   epoch: number;
   status: string;
@@ -7564,8 +7572,10 @@ function validUserGrantCutoff(
 ): boolean {
   if (
     !value ||
-    Object.keys(value).sort().join(",") !==
-      "changed,epoch,erased,guestLapsed,id,role,status" ||
+    Object.keys(value)
+      .filter((key) => key !== "reset")
+      .sort()
+      .join(",") !== "changed,epoch,erased,guestLapsed,id,role,status" ||
     !canonicalId(value.id) ||
     !Number.isSafeInteger(value.epoch) ||
     value.epoch < 0 ||
@@ -7577,6 +7587,25 @@ function validUserGrantCutoff(
     ![0, 1].includes(value.guestLapsed)
   )
     return false;
+  if (purpose === "identity-reset") {
+    const reset = value.reset;
+    return (
+      !!reset &&
+      Object.keys(reset).sort().join(",") ===
+        "actorId,created,provider,subject" &&
+      canonicalId(reset.actorId) &&
+      ["google", "microsoft", "github", "apple", "access"].includes(
+        reset.provider,
+      ) &&
+      typeof reset.subject === "string" &&
+      reset.subject.length > 0 &&
+      reset.subject.length <= 2048 &&
+      Number.isSafeInteger(reset.created) &&
+      reset.created >= 0 &&
+      value.role !== "owner"
+    );
+  }
+  if (value.reset !== undefined) return false;
   return grantCleanupCutoffAllowed(
     { ...value, role: RoleSchema.parse(value.role) },
     purpose,
@@ -8044,6 +8073,7 @@ async function parseUserGrantRetirement(
       "guest-lapse",
       "directory",
       "outbox",
+      "identity-reset",
     ].includes(r.purpose) ||
     !canonicalId(r.userId) ||
     !canonicalId(r.generation) ||
@@ -9715,6 +9745,7 @@ function parseUserCleanupCheckpoint(
       "guest-lapse",
       "directory",
       "outbox",
+      "identity-reset",
     ].includes(c.purpose) ||
     !Number.isSafeInteger(c.epoch) ||
     c.epoch < 0 ||
@@ -11178,6 +11209,68 @@ export async function requireCompletedPostCutoffGrantDemand(
     if (!state.complete) throw userCutoffPending();
   });
   if (!result.admitted) throw userCutoffPending();
+}
+
+/**
+ * Identity's distinct active-user reset authority. The fixed capture reads the
+ * current administrator, target and exact provider link together. It does not
+ * mutate that link or lend its actor authority to a post-cutoff status caller.
+ * The original identity owner rechecks this proof in its five-member batch.
+ */
+export async function requireCompletedIdentityResetGrants(
+  env: Env,
+  input: { userId: string; actorId: string; provider: string },
+) {
+  if (
+    !input ||
+    Object.keys(input).sort().join(",") !== "actorId,provider,userId" ||
+    !canonicalId(input.userId) ||
+    !canonicalId(input.actorId) ||
+    !["google", "microsoft", "github", "apple", "access"].includes(
+      input.provider,
+    )
+  )
+    throw unavailable();
+  // Cold9 + capture1 + demand3 + exact receipt3 + fresh3/consume1/read3 <=23.
+  // A missing receipt returns pending; no provider loop or detached budget.
+  const result = await maintenanceUnit(env, 23, async (reserved) => {
+    const e = oauthEnv(reserved),
+      authority = (await oauthStoreAuthority(e)).authority;
+    const captured = await e.DB.prepare(`with captured as (
+      select json_object('v',1,'purpose','identity-reset','cutoff',json_object(
+        'id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,
+        'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed,
+        'reset',json_object('actorId',a.id,'provider',i.provider,'subject',i.subject,'created',i.created_at))) payload
+      from users u join identities i on i.user_id=u.id and i.provider=?3
+      join users a on a.id=?2 and a.role in ('owner','admin') and a.status='active'
+        and a.erased_at is null and a.guest_lapsed=0
+      where u.id=?1 and u.role<>'owner' and (u.role<>'admin' or a.role='owner')
+    ) insert into settings(key,value)
+      select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured where 1
+      on conflict(key) do update set value=excluded.value where settings.value=excluded.value
+      returning key,value`)
+      .bind(input.userId, input.actorId, input.provider)
+      .first<{ key: string; value: string }>();
+    if (!captured) throw unavailable();
+    const demand = parseUserDemand(captured.key, captured.value);
+    if (!demand.cutoff.reset) throw unavailable();
+    const state = await readCommittedUserDemand(e, demand.key, authority);
+    if (!state.complete) throw userCutoffPending();
+    const key = demandCompletionKey(demand.key, authority);
+    const value = await e.DB.prepare("select value from settings where key=?")
+      .bind(key)
+      .first<string>("value");
+    if (value === null) throw unavailable();
+    return Object.freeze({
+      key,
+      value,
+      epoch: demand.cutoff.epoch,
+      subject: demand.cutoff.reset.subject,
+      created: demand.cutoff.reset.created,
+    });
+  });
+  if (!result.admitted) throw userCutoffPending();
+  return result.value;
 }
 
 /** Exact legacy terminal proof, including the self-contained CP after root GC. */

@@ -28,7 +28,7 @@ import type { VerifiedIdentity } from "../auth/providers/types.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { revokeAllGrants } from "../mcp/oauth-api.js";
+import { requireCompletedIdentityResetGrants } from "../mcp/oauth-receipts.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, inviteAcceptAudit, signInAudit, userActor } from "./audit.js";
 import { directoryAllowsLinkedSignIn } from "./directory.js";
@@ -637,12 +637,32 @@ export async function resetIdentity(
   // is idempotent and a failure leaves D1 untouched, so the admin can retry.
   // The only race left (a promotion between the precheck and the batch)
   // costs the target a forced reconnect, nothing more.
-  await revokeAllGrants(env, userId);
+  const proof = await requireCompletedIdentityResetGrants(env, {
+    userId,
+    actorId: actor.id,
+    provider,
+  });
+  // The cleanup receipt is not actor authority. Recheck the original target
+  // predicate, current administrator and exact captured link in every member.
+  const resettable = `${RESETTABLE} and exists(select 1 from settings where key=?5 and value=?6)
+    and exists(select 1 from identities i join users u on u.id=i.user_id
+      join users a on a.id=?10 and a.role in ('owner','admin') and a.status='active'
+        and a.erased_at is null and a.guest_lapsed=0
+      where u.id=?1 and u.role<>'owner' and (u.role<>'admin' or a.role='owner')
+        and u.session_epoch in (?7,?7+1) and i.provider=?4 and i.subject=?8 and i.created_at=?9)`;
+  const proofArgs = [
+    proof.key,
+    proof.value,
+    proof.epoch,
+    proof.subject,
+    proof.created,
+    actor.id,
+  ];
   const results = await env.DB.batch([
     stmt(
       env.DB,
-      `update tokens set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${RESETTABLE}`,
-    ).bind(userId, Date.now(), owner, provider),
+      `update tokens set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${resettable}`,
+    ).bind(userId, Date.now(), owner, provider, ...proofArgs),
     stmt(
       env.DB,
       // google_relink: the next directory users page relinks this row by
@@ -654,8 +674,8 @@ export async function resetIdentity(
       `update users set session_epoch = session_epoch + 1,
         google_relink = case when ?4 <> 'google' then google_relink
                              when erased_at is null then 1 else 0 end
-        where id = ?1 and ${RESETTABLE}`,
-    ).bind(userId, null, owner, provider),
+        where id = ?1 and ${resettable}`,
+    ).bind(userId, null, owner, provider, ...proofArgs),
     // Directly after the session_epoch update (gated on RESETTABLE): audited
     // only when that update changed the row, i.e. the reset happens.
     audit(
@@ -672,17 +692,20 @@ export async function resetIdentity(
     // RESETTABLE reads that link, so after it this would match nothing.
     stmt(
       env.DB,
-      `update bus_machines set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${RESETTABLE}`,
-    ).bind(userId, Date.now(), owner, provider),
+      `update bus_machines set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${resettable}`,
+    ).bind(userId, Date.now(), owner, provider, ...proofArgs),
     stmt(
       env.DB,
       `delete from identities where provider = ?4
-       and user_id = (select u.id from users u where u.id = ?1 and ${TARGET_OK}) returning 1`,
-    ).bind(userId, null, owner, provider),
+       and user_id = (select u.id from users u where u.id = ?1 and ${TARGET_OK}) and ${resettable} returning 1`,
+    ).bind(userId, null, owner, provider, ...proofArgs),
   ]);
   // results[4]: the link delete's returning row.
   if (!results[4]?.results.length) await refuse();
   // Sessions and tokens are gone: their live sockets close now (P3 T7).
+  // The existing positive retired control remains durable work for the fixed
+  // maintenance reopen stage after this newer epoch. No hidden local budget
+  // or inline second invocation; sockets still close at the original boundary.
   await revokeUserLive(env, userId, "identity reset", ctx);
 }
 
