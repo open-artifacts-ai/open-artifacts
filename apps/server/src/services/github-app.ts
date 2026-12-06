@@ -877,12 +877,22 @@ export async function checkGithubAppPermissions(
   env: Env,
   now = Date.now(),
 ): Promise<void> {
-  if (!githubReadsConfigured(env)) return;
+  await runGithubPermissionMaintenance(env, now);
+}
+
+/** Same verifier/refusal children, with the original owned error in its result. */
+export async function runGithubPermissionMaintenance(
+  env: Env,
+  now = Date.now(),
+): Promise<{ complete: true } | { complete: false; error: unknown }> {
+  if (!githubReadsConfigured(env)) return { complete: true };
   try {
     await verifyGithubAppPermissions(env, undefined, now, true);
-  } catch (e) {
+    return { complete: true };
+  } catch (error) {
     maintenanceFailed();
-    logWarn("github_app_cron_verify_failed", e);
+    logWarn("github_app_cron_verify_failed", error);
+    return { complete: false, error };
   }
 }
 

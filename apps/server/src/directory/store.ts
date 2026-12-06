@@ -4,6 +4,7 @@ import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { directoryClient } from "./client.js";
+import { settledDirectoryReads } from "./reads.js";
 
 // The directory connection at rest, in P3's directory_state key/value table
 // (no migration; T13's DirectorySync reads the same rows):
@@ -288,7 +289,7 @@ export async function expirePending(
   now = Date.now(),
   o: { cron?: boolean } = {},
 ): Promise<boolean> {
-  const [{ sealed }, p] = await Promise.all([
+  const [{ sealed }, p] = await settledDirectoryReads([
     readBinding(env, "pending"),
     readPendingAny(env),
   ]);

@@ -43,6 +43,7 @@ import {
   readHealth,
   readSyncState,
 } from "./health.js";
+import { settledDirectoryReads } from "./reads.js";
 import { startTenantRetirement } from "./retire.js";
 import {
   CONFIRM_TTL_MS,
@@ -640,22 +641,6 @@ export async function disconnectDirectoryMaintenance(
     { kind: "system", id: null },
     { retry: true, notices: true },
   );
-}
-
-/** All fixed reads settle before an owned reservation is released. */
-async function settledDirectoryReads<T extends readonly unknown[]>(
-  reads: { [K in keyof T]: Promise<T[K]> },
-): Promise<T> {
-  const results = await Promise.allSettled(reads);
-  const errors = results
-    .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-    .map((r) => r.reason);
-  if (errors.length === 1) throw errors[0];
-  if (errors.length)
-    throw new AggregateError(errors, "directory_snapshot_failed");
-  return results.map(
-    (r) => (r as PromiseFulfilledResult<unknown>).value,
-  ) as unknown as T;
 }
 
 async function disconnectDirectoryCore(

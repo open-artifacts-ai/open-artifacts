@@ -20,13 +20,13 @@ beforeEach(async () => {
   ).run();
 });
 
-it("finishes the owned day only after every fair inline obligation and all exact child results", async ({
+it("finishes the owned day in one ordinary trigger after all inline obligations and exact child results", async ({
   task,
 }) => {
   const raw: Env = { ...env, HOSTED: "1" };
   const frames: unknown[] = [];
   let done = false;
-  for (let n = 0; n < 4; n++) {
+  for (let n = 0; n < 1; n++) {
     const budget = maintenanceBudget(raw.DB, 47);
     const e = withRetries({ ...raw, DB: budget.DB });
     const result = await withMaintenanceBudget(budget, () =>
@@ -46,7 +46,6 @@ it("finishes the owned day only after every fair inline obligation and all exact
       result.successful,
     );
     done = final.done;
-    if (n < 3) expect(done).toBe(false);
     expect(budget.census.statements).toBeLessThanOrEqual(50);
     expect(budget.census.rejected).toBe(0);
     expect(budget.held).toBe(0);
@@ -61,6 +60,13 @@ it("finishes the owned day only after every fair inline obligation and all exact
     });
   }
   expect(done).toBe(true);
+  expect(
+    JSON.parse(
+      (await raw.DB.prepare(
+        "select value from settings where key='cron_maintenance_cursor'",
+      ).first<string>("value")) ?? "{}",
+    ).mask,
+  ).toBe(15);
   expect(
     JSON.parse(
       (await env.DB.prepare(
