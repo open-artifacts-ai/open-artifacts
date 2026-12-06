@@ -10942,6 +10942,8 @@ async function finishOwnedUserDemand(
     checkpoint: cp,
   });
   const receiptKey = demandCompletionKey(d.key);
+  if ((await oauthStoreAuthority(e)).authority !== r.authority)
+    throw unavailable();
   // The positive checkpoint was established with both producer families' exact
   // terminal handoff. This transaction keeps that proof after producer/root GC.
   const out = await e.DB.batch([

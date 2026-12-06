@@ -439,8 +439,8 @@ describe("patchMember", () => {
     });
   });
 
-  it("keeps repeated guest role cutoffs at one epoch while real changes still end sessions", async () => {
-    const u = await mk("st-guest-epoch");
+  it("keeps repeated legal role patches at one epoch while real changes still end sessions", async () => {
+    const u = await mk("st-role-epoch");
     const epoch = async () =>
       (
         await one<{ epoch: number }>(
@@ -450,9 +450,9 @@ describe("patchMember", () => {
       )?.epoch;
     const initial = await epoch();
     if (initial === undefined) throw new Error("missing epoch");
-    await patchMember(env, u.userId, { role: "guest" }, SYSTEM_ACTOR);
+    await patchMember(env, u.userId, { role: "admin" }, SYSTEM_ACTOR);
     expect(await epoch()).toBe(initial + 1);
-    await patchMember(env, u.userId, { role: "guest" }, SYSTEM_ACTOR);
+    await patchMember(env, u.userId, { role: "admin" }, SYSTEM_ACTOR);
     expect(await epoch()).toBe(initial + 1);
     expect(await auditsFor(u.userId, "user.role")).toHaveLength(1);
     await patchMember(env, u.userId, { role: "member" }, SYSTEM_ACTOR);
