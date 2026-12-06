@@ -364,11 +364,13 @@ describe("FreeHand attestation", () => {
       ok: true,
       cwd: "/tmp/work",
       pid: 5000,
+      webHosted: true,
     });
     expect(attest(mcpHello, depsWithLock)).toEqual({
       ok: true,
       cwd: "/tmp/work",
       pid: 5000,
+      webHosted: true,
     });
     expect(attest(spoofHello, depsWithLock).ok).toBe(false);
 
@@ -382,11 +384,13 @@ describe("FreeHand attestation", () => {
       ok: true,
       cwd: "/tmp/work",
       pid: 5000,
+      webHosted: true,
     });
     expect(attest(mcpHello, depsIdleWeb)).toEqual({
       ok: true,
       cwd: "/tmp/work",
       pid: 5000,
+      webHosted: true,
     });
     expect(attest(spoofHello, depsIdleWeb).ok).toBe(false);
 
@@ -1186,5 +1190,126 @@ describe("runDaemon FreeHand liveness sweep & resumed PID handoff", () => {
     );
     await vi.advanceTimersByTimeAsync(20);
     expect(h.daemon.agents.byRef("fh-web-child-replace")?.live).toBe(false);
+  });
+
+  it("sweeps Web-hosted sessions even if web.json disappears or changes PID between attestation and registration", async () => {
+    const fhHome = makeTempDir();
+    writeSession(fhHome, "fh-toctou-rm", {
+      id: "fh-toctou-rm",
+      cwd: "/tmp/work",
+    });
+    writeSession(fhHome, "fh-toctou-replace", {
+      id: "fh-toctou-replace",
+      cwd: "/tmp/work",
+    });
+    const webServerPid = 5000;
+    const childLockHolderPid = 5050;
+    const callerPid = 5100;
+    const replacementServerPid = 5999;
+
+    const running = new Set([
+      webServerPid,
+      childLockHolderPid,
+      replacementServerPid,
+    ]);
+    let onAfterAttest: (() => void) | undefined;
+
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = await daemonHarness({
+      claude: { syncMs: 20 },
+      freehand: {
+        freehandHome: fhHome,
+        isRunning: (pid) => running.has(pid),
+        lockHolder: (_dir, candidates) =>
+          candidates.includes(childLockHolderPid) ? childLockHolderPid : null,
+      },
+      attest: (hello) => {
+        const res = attest(hello, {
+          freehandHome: fhHome,
+          freehandSessionsDir: join(fhHome, "sessions"),
+          ancestors: () => [callerPid, childLockHolderPid, webServerPid, 1],
+          isRunning: (pid) => running.has(pid),
+          freehandLockHolder: (_dir, candidates) =>
+            candidates.includes(childLockHolderPid) ? childLockHolderPid : null,
+        });
+        onAfterAttest?.();
+        return res;
+      },
+    });
+
+    // Case 1: web.json is removed in the window between attestation and registration
+    // while webServerPid remains alive.
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "tok",
+        pid: webServerPid,
+      }),
+    );
+    onAfterAttest = () => {
+      rmSync(join(fhHome, "web.json"), { force: true });
+    };
+    const c1 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "toctou-1",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-toctou-rm",
+        pid: callerPid,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-toctou-rm" },
+      },
+    });
+    c1.close();
+    expect(h.daemon.agents.byRef("fh-toctou-rm")).toMatchObject({
+      pid: webServerPid,
+      live: true,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.daemon.agents.byRef("fh-toctou-rm")?.live).toBe(false);
+
+    // Case 2: web.json is replaced with a different PID in the window between
+    // attestation and registration while webServerPid remains alive.
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "tok",
+        pid: webServerPid,
+      }),
+    );
+    onAfterAttest = () => {
+      writeFileSync(
+        join(fhHome, "web.json"),
+        JSON.stringify({
+          url: "http://127.0.0.1:8788",
+          token: "tok2",
+          pid: replacementServerPid,
+        }),
+      );
+    };
+    const c2 = await connectDaemon({
+      path: h.socketPath,
+      hello: {
+        v: 1,
+        id: "toctou-2",
+        type: "hello",
+        kind: "freehand",
+        agent_ref: "fh-toctou-replace",
+        pid: callerPid,
+        cwd: "/tmp/work",
+        attest: { session_id: "fh-toctou-replace" },
+      },
+    });
+    c2.close();
+    expect(h.daemon.agents.byRef("fh-toctou-replace")).toMatchObject({
+      pid: webServerPid,
+      live: true,
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.daemon.agents.byRef("fh-toctou-replace")?.live).toBe(false);
   });
 });

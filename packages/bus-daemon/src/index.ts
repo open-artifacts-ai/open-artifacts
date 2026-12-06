@@ -4799,12 +4799,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   oldLockGone(read.rec.sessionDir, prev.pid)));
           if (oldGone) {
             prev.pid = pid;
-            if (
-              read.state === "ok" &&
-              read.rec.pid === undefined &&
-              web !== null &&
-              web.pid === pid
-            ) {
+            if (check.webHosted) {
               freehandWebRefs.add(prev.ref);
             } else {
               freehandWebRefs.delete(prev.ref);
@@ -5036,18 +5031,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           trackAway();
         }
         if (rec.kind === "freehand") {
-          const fhHome = deps.freehand?.freehandHome ?? freehandHome();
-          const fhRunning = deps.freehand?.isRunning ?? isRunning;
-          const fhSessionsDir =
-            deps.freehand?.sessionsDir ?? freehandSessionsDir(fhHome);
-          const read = readFreeHandSession(fhSessionsDir, rec.ref);
-          const web = readFreeHandWebJson(fhHome, { isRunning: fhRunning });
-          if (
-            read.state === "ok" &&
-            read.rec.pid === undefined &&
-            web !== null &&
-            web.pid === pid
-          ) {
+          if (check.webHosted) {
             freehandWebRefs.add(rec.ref);
           } else {
             freehandWebRefs.delete(rec.ref);

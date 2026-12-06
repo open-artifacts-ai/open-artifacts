@@ -72,7 +72,7 @@ export type AttestDeps = {
  * `pid` is the session's process when it is not the adapter (Claude's MCP server).
  */
 export type Attest =
-  | { ok: true; cwd?: string; pid?: number; linkOnly?: true }
+  | { ok: true; cwd?: string; pid?: number; linkOnly?: true; webHosted?: true }
   | { ok: false; reason: string };
 
 let defaultCodex: CodexAttestor | undefined;
@@ -237,7 +237,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   // stays alive, and idle lock release between turns does not evict it.
   const web = readFreeHandWebJson(fhHome, { isRunning: running });
   if (web !== null && chain.includes(web.pid)) {
-    return { ok: true, cwd: rec.cwd, pid: web.pid };
+    return { ok: true, cwd: rec.cwd, pid: web.pid, webHosted: true };
   }
 
   // 2. Otherwise (non-Web PID-less session), require an ancestor actively
