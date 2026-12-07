@@ -26,6 +26,7 @@ import {
   type InviteReach,
   LOGIN_SEAT_LIMIT,
   LOGIN_SETTINGS,
+  type LoginProviderPut,
   type LoginSettings,
   type LoginSettingsPut,
   MEMBERS_REACH,
@@ -162,7 +163,28 @@ export const loginHandlers = (
       HttpResponse.json({ ...settings, applying: false }),
     ),
     http.put(`*${LOGIN_SETTINGS}`, async ({ request }) => {
-      const body = (await request.json()) as LoginSettingsPut;
+      const body = (await request.json()) as
+        | LoginSettingsPut
+        | LoginProviderPut;
+      if ("provider" in body) {
+        if (!reauthed())
+          return error(401, "reauth_required", "Log in again to continue.", {
+            reauthUrl: reauthUrl(),
+          });
+        if (settings.providers) {
+          settings = {
+            ...settings,
+            providers: {
+              ...settings.providers,
+              [body.provider]: {
+                ...settings.providers[body.provider],
+                enabled: body.enabled,
+              },
+            },
+          };
+        }
+        return HttpResponse.json({ ...settings, applying: false });
+      }
       if (body.autoJoin && !settings.autoJoin && !reauthed())
         return error(401, "reauth_required", "Log in again to continue.", {
           reauthUrl: reauthUrl(),

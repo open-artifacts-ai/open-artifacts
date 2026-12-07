@@ -2433,6 +2433,7 @@ export const LoginProviderPutSchema = z.strictObject({
   provider: z.enum(["microsoft", "github", "apple"]),
   enabled: z.boolean(),
 });
+export type LoginProviderPut = z.infer<typeof LoginProviderPutSchema>;
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
