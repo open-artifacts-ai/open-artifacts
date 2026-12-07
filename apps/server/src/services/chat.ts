@@ -283,6 +283,9 @@ export async function chatAgentName(env: Env, owner: string, ref: string) {
   }
 }
 
+export const UNLINKED_CHAT_AGENT_ERROR =
+  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.";
+
 export async function resolveChatBinding(
   env: Env,
   owner: string,
@@ -291,7 +294,9 @@ export async function resolveChatBinding(
   const hub = busOn(env) && busHub(env, owner);
   const binding =
     hub && (await within(hub.chatBinding(selection), lookupBounds.link));
-  if (!binding)
+  if (binding && typeof binding === "object" && binding.error === "unlinked")
+    throw new ApiError("bad_request", UNLINKED_CHAT_AGENT_ERROR);
+  if (typeof binding !== "string")
     throw new ApiError("bad_request", "Choose one of your agents or roles");
   return binding;
 }

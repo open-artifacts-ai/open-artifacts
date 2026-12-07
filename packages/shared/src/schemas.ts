@@ -566,10 +566,11 @@ export type VersionInfo = z.infer<typeof VersionInfoSchema>;
 
 /**
  * A connection, as `versions.agent_via` records it: `g:<grantId>` (an OAuth
- * grant) or `t:<tokenId>` (a personal access token). Both ids are 16
- * characters today (the OAuth provider's [A-Za-z0-9_-], newId's base58).
+ * grant), `t:<tokenId>` (a personal access token), or `m:<machineId>` (a bus
+ * machine token). Ids are 16 characters today (the OAuth provider's
+ * [A-Za-z0-9_-], newId's base58).
  */
-export const AgentViaSchema = z.string().regex(/^[gt]:[A-Za-z0-9_-]{1,64}$/);
+export const AgentViaSchema = z.string().regex(/^[gtm]:[A-Za-z0-9_-]{1,64}$/);
 
 /** #3292 S4: Library "Who can see" filter chips (disjoint partition of visible pages). */
 export const AudienceFilterSchema = z.enum([
@@ -2514,6 +2515,7 @@ export const LoginProviderPutSchema = z.strictObject({
   provider: z.enum(["microsoft", "github", "apple"]),
   enabled: z.boolean(),
 });
+export type LoginProviderPut = z.infer<typeof LoginProviderPutSchema>;
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */

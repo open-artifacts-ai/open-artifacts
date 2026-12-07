@@ -206,7 +206,10 @@ export function requireInteractiveCommit(opts: { interactive: boolean }): void {
   const cred = currentCred();
   if (
     !opts.interactive ||
-    (cred !== null && (cred.kind === "oauth_grant" || cred.kind === "pat"))
+    (cred !== null &&
+      (cred.kind === "oauth_grant" ||
+        cred.kind === "pat" ||
+        cred.kind === "machine"))
   ) {
     throw confirmInApp();
   }

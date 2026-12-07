@@ -1649,6 +1649,87 @@ export function codexConfigHome(dir: string = codexHome()): string | null {
   }
 }
 
+function isArtifactsProxyEntry(entry: Record<string, unknown>): boolean {
+  if (entry.enabled === false) return false;
+  if (typeof entry.command !== "string" || !Array.isArray(entry.args))
+    return false;
+  const args: string[] = [];
+  for (const a of entry.args) {
+    if (typeof a !== "string") return false;
+    args.push(a);
+  }
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "mcp-artifacts") return true;
+    if (args[i] === "mcp" && args[i + 1] === "open-artifacts") return true;
+  }
+  return false;
+}
+
+/**
+ * #3995: extracts the Codex tool namespaces (`mcp__<entry>`) for every enabled
+ * `[mcp_servers.<name>]` entry in `$CODEX_HOME/config.toml` that invokes
+ * `oa-bus mcp-artifacts` (or `oa-bus mcp open-artifacts`). When `expectedBusHome`
+ * is provided, only entries whose `env.OA_BUS_HOME` (or default `busHome()`)
+ * matches `expectedBusHome` are returned.
+ */
+export function parseCodexArtifactsProxyNamespaces(
+  text: string,
+  expectedBusHome?: string,
+): string[] {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  let doc: Record<string, unknown>;
+  try {
+    doc = parseToml(body) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  const servers = record(doc.mcp_servers);
+  if (!servers) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const [name, raw] of Object.entries(servers)) {
+    if (!name || name.length > 128 || out.length >= OA_ENTRIES_MAX) continue;
+    const entry = record(raw);
+    if (!entry || !isArtifactsProxyEntry(entry)) continue;
+    if (expectedBusHome !== undefined) {
+      const env = record(entry.env);
+      const rawHome = env?.OA_BUS_HOME;
+      const entryHome = busHome(
+        typeof rawHome === "string" && rawHome !== ""
+          ? { OA_BUS_HOME: rawHome }
+          : {},
+      );
+      if (entryHome !== expectedBusHome) continue;
+    }
+    const ns = codexEntryNamespace(name);
+    if (ns === CODEX_TOOL_NAMESPACE || seen.has(ns)) continue;
+    seen.add(ns);
+    out.push(ns);
+  }
+  return out;
+}
+
+/**
+ * #3995: reads `$CODEX_HOME/config.toml` (refusing symlinks) and returns the
+ * Codex tool namespaces for any enabled `oa-bus mcp-artifacts` MCP server
+ * entries belonging to `expectedBusHome`. Never throws.
+ */
+export function codexArtifactsProxyNamespaces(
+  dir: string = codexHome(),
+  expectedBusHome?: string,
+): string[] {
+  const path = join(dir, "config.toml");
+  if (!plainFile(path)) return [];
+  try {
+    return parseCodexArtifactsProxyNamespaces(
+      readFileSync(path, "utf8"),
+      expectedBusHome,
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** A Linux st_dev split as /proc/locks prints it (glibc's major/minor). */
 export function devParts(dev: bigint): { major: bigint; minor: bigint } {
   return {

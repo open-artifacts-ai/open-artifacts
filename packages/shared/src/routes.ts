@@ -21,6 +21,8 @@ export const R = {
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
+  /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
+  meDecisions: "/api/v1/me/decisions",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
   meInboxRead: "/api/v1/me/inbox/read",
   /** POST -> 204. Marks every update read. */

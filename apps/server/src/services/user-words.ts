@@ -109,10 +109,14 @@ function entry(env: Env, hit: Hit, agent: AgentAttr | null) {
   };
 }
 
+type ListUserDecisionsOptions = ListUserDecisionsInput & {
+  kinds?: readonly Word["kind"][];
+};
 type ScopeOpts = { excludeMemory?: boolean };
+
 function wordScope(
   caller: Caller,
-  i: ListUserDecisionsInput,
+  i: ListUserDecisionsOptions,
   opts?: ScopeOpts,
 ) {
   if (caller.kind !== "user")
@@ -122,6 +126,14 @@ function wordScope(
     sql`w.user_id = ${caller.user.id}`,
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
+    ...(i.kinds?.length
+      ? [
+          sql`w.kind in (${sql.join(
+            i.kinds.map((k) => sql`${k}`),
+            sql`, `,
+          )})`,
+        ]
+      : []),
     ...(opts?.excludeMemory ? [sql.raw(notSealedRaw())] : []),
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
@@ -159,7 +171,7 @@ const NEWEST = sql`w.at desc,w.artifact_id desc,w.comment_id desc,w.kind desc`;
 async function recentKeywordHits(
   env: Env,
   caller: Caller,
-  i: ListUserDecisionsInput,
+  i: ListUserDecisionsOptions,
   opts?: ScopeOpts,
 ) {
   const scope = wordScope(caller, i, opts);
@@ -293,7 +305,7 @@ async function meaningHits(
 async function rankedHits(
   env: Env,
   caller: Caller,
-  i: ListUserDecisionsInput & { q: string },
+  i: ListUserDecisionsOptions & { q: string },
   opts?: ScopeOpts,
 ) {
   const offset = rankedOffset(i.cursor);
@@ -346,7 +358,7 @@ export async function listUserDecisions(
   env: Env,
   caller: Caller,
   agent: AgentAttr | null,
-  input: ListUserDecisionsInput,
+  input: ListUserDecisionsOptions,
   opts?: ScopeOpts,
 ) {
   if (input.q) {

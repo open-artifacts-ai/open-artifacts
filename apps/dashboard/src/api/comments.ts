@@ -25,6 +25,7 @@ import {
 } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
+import { decisionsKey } from "../decisions/api";
 import { inboxKey } from "../foryou/api";
 import {
   isAnonToken,
@@ -262,6 +263,8 @@ const useRefetching = <V, T>(
       void invalidateAskSlots(qc);
       // #3017: an answered, withdrawn or resolved ask leaves the Inbox without reload.
       void qc.invalidateQueries({ queryKey: inboxKey });
+      // #2456 Phase 2: answering or changing an ask refreshes the Decisions view immediately.
+      void qc.invalidateQueries({ queryKey: decisionsKey });
       void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       return qc.invalidateQueries({ queryKey: commentsKey(id) });
     },

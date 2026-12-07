@@ -238,6 +238,11 @@ const WIDENS: Readonly<Record<string, string>> = {
   // (trashFolder, mergeFolder) run its statements (LAPSE_CAPTURE first) inside withRevokeDrain.
   "page-reads/folders-lifecycle.ts:guestLapseStmts":
     "statement builder only; callers trashFolder and mergeFolder execute it inside withRevokeDrain",
+  // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
+  // its WHERE clause so restricted members don't crowd out eligible editors;
+  // it writes nothing (getUsers/accessLevels still authorize every candidate).
+  "services/mention-candidates.ts:mentionCandidates":
+    "a read: filters restricted members from the all-members candidate scan",
 };
 
 /** Exempt from the scan: the primitives themselves. */

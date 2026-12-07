@@ -229,6 +229,7 @@ export type Access = {
   /** The page's folder is sealed (memory): see CanCtx.sealed. */
   sealed: boolean;
   spaceRank: number;
+  allMembersRole: SpaceRole | null;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
 const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
@@ -295,6 +296,7 @@ export function accessOf(
         commenterPath: row.commenterPath === 1,
         sealed: !!row.sealed,
         spaceRank: row.spaceRank,
+        allMembersRole: (row.allMembersRole as SpaceRole | null) ?? null,
       }
     : null;
 }

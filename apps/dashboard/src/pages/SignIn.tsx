@@ -9,7 +9,10 @@ import {
   SIGN_IN_PAGE,
   type SignInError,
   SignInErrorSchema,
+  type SignInVia,
+  SignInViaSchema,
 } from "../api/contract";
+import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { safeNext } from "../auth/safeNext";
 import { Notice } from "../layout/Notice";
 import { useDocumentTitle, useInstanceName } from "../layout/useDocumentTitle";
@@ -120,12 +123,26 @@ function Shell({
  */
 export const needsCode = (email: string) =>
   `Google couldn't confirm ${email}. We'll email a code to that address. After that, Google works.`;
+/** #3087: provider-neutral needs_code copy when multiple or non-Google providers are enabled. */
+export const NEEDS_CODE_NEUTRAL =
+  "We couldn't confirm your sign-in automatically. Sign in once with an email code to link this account.";
+/**
+ * #3087: Apple "Hide my email" private relay needs the user's real invited
+ * address so a login code can confirm and link their Apple account.
+ */
+export const appleRelayNotice = (maskedEmail: string) =>
+  `Apple shared a private relay address (${maskedEmail}). Enter the email address your invite or share was sent to, and we'll email you a code to link your Apple account.`;
+export const APPLE_RELAY_NO_CODES =
+  "Apple shared a private relay address that doesn't match an account here, and email codes are off. Try signing in with another method or ask your admin.";
 /**
  * OA Product: needs_code with codes off. The server sends no link then (no
  * cookie, so no address): this line, and Try another account.
  */
 export const NEEDS_CODE_NO_CODES =
   "Google couldn't confirm that address. Ask whoever invited you or shared this page to use your Gmail or Google Workspace address.";
+/** #3087: provider-neutral needs_code with codes off when non-Google providers are enabled. */
+export const NEEDS_CODE_NO_CODES_NEUTRAL =
+  "We couldn't confirm that address automatically, and email codes are off. Try signing in with another method or ask your admin.";
 export const WRONG_ACCOUNT =
   "That Google account doesn't have access. Log in with the account for the address this page was shared with, or get a code at that address.";
 /** OA Product: (b) with codes off. */
@@ -165,7 +182,7 @@ const errorCopy = (
   error: SignInError,
   name: string,
   domain?: string,
-  via?: "access" | "google",
+  via?: SignInVia,
 ) => {
   switch (error) {
     case "tenant":
@@ -173,16 +190,20 @@ const errorCopy = (
         ? `That Google account isn't part of ${name}. Use your ${domain} account.`
         : `That Google account isn't part of ${name}. Use your work Google account.`;
     case "identity_conflict":
-      return "This email is linked to a different Google account. Ask your admin to reset the link.";
+      return via && via !== "google" && via !== "access"
+        ? `This email is linked to a different ${PROVIDER_LABEL[via]} account. Ask your admin to reset the link.`
+        : "This email is linked to a different Google account. Ask your admin to reset the link.";
     case "removed":
       return `Your access to ${name} was removed. Ask your admin if this is a mistake.`;
-    // `via` says which sign-in refused (#799); an older server sends neither.
+    // `via` says which sign-in refused (#799, #3087); an older server sends neither.
     case "no_access":
-      return via === "access"
-        ? "Your organization's single sign-on didn't let you in. Ask your admin for access, then try again."
-        : via === "google"
-          ? "This Google account doesn't have access here yet. Ask an admin to invite you, or log in with another Google account."
-          : "You don't have access here yet. Ask an admin to invite you, then try again.";
+      if (via === "access")
+        return "Your organization's single sign-on didn't let you in. Ask your admin for access, then try again.";
+      if (via === "google")
+        return "This Google account doesn't have access here yet. Ask an admin to invite you, or log in with another Google account.";
+      if (via === "microsoft" || via === "github" || via === "apple")
+        return `This ${PROVIDER_LABEL[via]} account doesn't have access here yet. Ask an admin to invite you, or log in with another account.`;
+      return "You don't have access here yet. Ask an admin to invite you, then try again.";
     case "expired":
       return "Login took too long. Try again.";
     case "needs_code":
@@ -285,6 +306,7 @@ function HostedSignIn({
   method,
   via,
   link,
+  relay,
   deadLink,
 }: {
   providers: AuthProviders;
@@ -294,9 +316,11 @@ function HostedSignIn({
   next: string;
   /** #2590 G2: needs_code came with link=1 (the server holds the address). */
   link?: boolean;
+  /** #3087: Apple Hide My Email private relay (?relay=1). */
+  relay?: boolean;
   method?: "code";
   /** Which sign-in refused a no_access. */
-  via?: "access" | "google";
+  via?: SignInVia;
 }) {
   const name = useInstanceName();
   const [step, setStep] = useState<"email" | "code">("email");
@@ -308,11 +332,29 @@ function HostedSignIn({
     (p): p is Extract<typeof p, { id: "google" }> =>
       p.id === "google" && safeNext(p.start) === p.start,
   );
+  const microsoft = providers.providers.find(
+    (p): p is Extract<typeof p, { id: "microsoft" }> =>
+      p.id === "microsoft" && safeNext(p.start) === p.start,
+  );
+  const github = providers.providers.find(
+    (p): p is Extract<typeof p, { id: "github" }> =>
+      p.id === "github" && safeNext(p.start) === p.start,
+  );
+  const apple = providers.providers.find(
+    (p): p is Extract<typeof p, { id: "apple" }> =>
+      p.id === "apple" && safeNext(p.start) === p.start,
+  );
   const access = providers.providers.find(
     (p): p is Extract<typeof p, { id: "access" }> =>
       p.id === "access" && safeNext(p.start) === p.start,
   );
   const email = providers.providers.find((p) => p.id === "email");
+  const oauthProviders = [google, microsoft, github, apple].filter(
+    (p): p is NonNullable<typeof p> => p !== undefined,
+  );
+  const extraOAuth = [microsoft, github, apple].filter(
+    (p): p is NonNullable<typeof p> => p !== undefined,
+  );
   // #2590 G2: the masked address the link names (PROVISIONAL, codeLink.ts).
   const navigate = useNavigate();
   const wantLink = error === "needs_code" && link === true && !!email;
@@ -353,7 +395,7 @@ function HostedSignIn({
       </div>
     )
   );
-  const secondary = Boolean(google || email);
+  const secondary = Boolean(oauthProviders.length > 0 || email);
   const accessButton = access && (
     <Button
       asChild
@@ -369,7 +411,7 @@ function HostedSignIn({
   );
 
   // Access only: one button.
-  if (!google && !email && accessButton)
+  if (oauthProviders.length === 0 && !email && accessButton)
     return (
       <>
         <h1>Log in to {name}</h1>
@@ -379,7 +421,7 @@ function HostedSignIn({
       </>
     );
 
-  if (!google && !email)
+  if (oauthProviders.length === 0 && !email)
     return (
       <>
         <h1>Log in to {name}</h1>
@@ -387,8 +429,8 @@ function HostedSignIn({
       </>
     );
 
-  // Trial: no Google yet, so codes are the main way in.
-  if (!google && email)
+  // Trial: no OAuth providers yet, so codes are the main way in.
+  if (oauthProviders.length === 0 && email)
     return (
       <>
         <h1>Log in to {name}</h1>
@@ -418,15 +460,22 @@ function HostedSignIn({
   // link=1): the masked address the server holds, and a code for it when
   // codes are on; with codes off, only what to ask for.
   // #2590 G2 (a) with codes off: no link, no address (OA Product).
-  if (error === "needs_code" && !email)
+  if (error === "needs_code" && !email) {
+    const googleOnly = Boolean(googleHref) && extraOAuth.length === 0;
     return (
       <>
         <h1>Log in to {name}</h1>
         <div className="mt-3">
-          <Notice tone="info">{NEEDS_CODE_NO_CODES}</Notice>
+          <Notice tone="info">
+            {relay
+              ? APPLE_RELAY_NO_CODES
+              : googleOnly
+                ? NEEDS_CODE_NO_CODES
+                : NEEDS_CODE_NO_CODES_NEUTRAL}
+          </Notice>
         </div>
-        {/* Design: a quiet way to try again with Google. */}
-        {googleHref && (
+        {/* Design: a quiet way to try again with Google when Google-only; otherwise all enabled providers + back link so never a dead end. */}
+        {googleOnly && googleHref ? (
           <Button
             asChild
             variant="outline"
@@ -435,11 +484,53 @@ function HostedSignIn({
           >
             <a href={googleHref}>Try another account</a>
           </Button>
+        ) : (
+          <>
+            {oauthProviders.length > 0 && (
+              <div className="mt-4 grid gap-3">
+                {oauthProviders.map((p) => (
+                  <Button
+                    key={p.id}
+                    asChild
+                    variant="outline"
+                    className="oa-split-btn"
+                  >
+                    <a href={startHref(p.start, next)}>
+                      <ProviderGlyph
+                        provider={p.id}
+                        className="size-[18px] shrink-0"
+                      />
+                      <span>Continue with {PROVIDER_LABEL[p.id]}</span>
+                    </a>
+                  </Button>
+                ))}
+              </div>
+            )}
+            {accessButton}
+            <p style={{ margin: "16px 0 0", fontSize: 13 }}>
+              <Link to={SIGN_IN_PAGE as string} search={{ next }}>
+                <span aria-hidden="true">‹ </span>Back to sign in
+              </Link>
+            </p>
+          </>
         )}
       </>
     );
+  }
 
-  if (linked)
+  if (linked) {
+    const isRelay = linked.data?.relay === true;
+    const linkNotice = linked.data
+      ? isRelay
+        ? appleRelayNotice(linked.data.maskedEmail)
+        : linked.data.provider === "google"
+          ? needsCode(linked.data.maskedEmail)
+          : linked.data.provider
+            ? `${PROVIDER_LABEL[linked.data.provider]} couldn't confirm ${linked.data.maskedEmail}. We'll email a code to that address. After that, ${PROVIDER_LABEL[linked.data.provider]} works.`
+            : google && extraOAuth.length === 0
+              ? needsCode(linked.data.maskedEmail)
+              : NEEDS_CODE_NEUTRAL
+      : null;
     return (
       <>
         <h1>Log in to {name}</h1>
@@ -447,9 +538,9 @@ function HostedSignIn({
           <p aria-busy="true" className="oa-split-sub" />
         ) : linked.data && email ? (
           <>
-            {step === "email" && (
+            {step === "email" && linkNotice && (
               <div className="mt-3 mb-4">
-                <Notice tone="info">{needsCode(linked.data)}</Notice>
+                <Notice tone="info">{linkNotice}</Notice>
               </div>
             )}
             <CodeSignIn
@@ -458,7 +549,10 @@ function HostedSignIn({
               googleHref={googleHref}
               onStep={onStep}
               variant="guest"
-              link={{ maskedEmail: linked.data }}
+              link={{
+                maskedEmail: linked.data.maskedEmail,
+                ...(isRelay ? { relay: true } : {}),
+              }}
               onStartOver={startOver}
               submitLabel="Email me a code"
             />
@@ -469,6 +563,7 @@ function HostedSignIn({
         )}
       </>
     );
+  }
 
   // #2590 G2 (b): Google said no_access, they used another account. Try
   // another, or get a code at the shared address (no link: an empty field).
@@ -537,7 +632,7 @@ function HostedSignIn({
           onStep={onStep}
           variant="guest"
         />
-        {step === "email" && (
+        {step === "email" && googleHref && (
           <p className="oa-note">
             {domain
               ? `Have ${/^[aeiou]/i.test(domain) ? "an" : "a"} ${domain} account?`
@@ -555,27 +650,51 @@ function HostedSignIn({
   // "Try another account" action the share-link page has (same Google start).
   const wrongGoogle = error === "no_access" && via === "google";
 
-  // Google, plus login codes when they're on (#3179): codes are a normal
-  // way in for members, never a guest-only path.
+  // Google and/or Microsoft/GitHub/Apple (#3087), plus login codes when
+  // they're on (#3179): codes are a normal way in for members, never a
+  // guest-only path.
   const googleAccount = domain
     ? `your ${domain} Google account`
     : "your Google account";
+  const subtitle = google
+    ? guests
+      ? `Use ${googleAccount} or a login code.`
+      : `Use ${googleAccount}.`
+    : guests
+      ? "Choose a sign-in method or get a login code."
+      : "Choose a sign-in method.";
   return (
     <>
       <h1>Log in to {name}</h1>
       {banner}
-      <p className="oa-split-sub">
-        {guests
-          ? `Use ${googleAccount} or a login code.`
-          : `Use ${googleAccount}.`}
-      </p>
-      <Button asChild className="oa-split-btn">
-        <a href={googleHref}>
-          {wrongGoogle ? "Try another account" : "Continue with Google"}
-        </a>
-      </Button>
+      <p className="oa-split-sub">{subtitle}</p>
+      <div className="grid gap-3">
+        {oauthProviders.map((p, index) => {
+          const isGoogle = p.id === "google";
+          const label =
+            isGoogle && wrongGoogle
+              ? "Try another account"
+              : `Continue with ${PROVIDER_LABEL[p.id]}`;
+          return (
+            <Button
+              key={p.id}
+              asChild
+              variant={index === 0 ? "default" : "outline"}
+              className="oa-split-btn"
+            >
+              <a href={startHref(p.start, next)}>
+                <ProviderGlyph
+                  provider={p.id}
+                  className="size-[18px] shrink-0"
+                />
+                <span>{label}</span>
+              </a>
+            </Button>
+          );
+        })}
+      </div>
       {/* #3029: only the plain page, not a share link or a refusal. */}
-      {!error && !isPageLink(next) && (
+      {google && !error && !isPageLink(next) && (
         <p
           data-invited-help=""
           style={{
@@ -597,7 +716,9 @@ function HostedSignIn({
           }}
         >
           <p style={{ margin: "0 0 12px", fontSize: 13 }}>
-            No Google account? We'll email you a login code.
+            {google && extraOAuth.length === 0
+              ? "No Google account? We'll email you a login code."
+              : "Prefer an email code? We'll email you a login code."}
           </p>
           <Button asChild variant="outline" className="oa-split-btn">
             <Link to={SIGN_IN_PAGE as string} search={{ method: "code", next }}>
@@ -621,6 +742,7 @@ export function SignIn({
   method,
   via,
   link,
+  relay,
   dead,
 }: {
   /** #3029: ?dead=1, the dashboard had no route for the address asked. */
@@ -628,15 +750,19 @@ export function SignIn({
   error?: string;
   next?: string;
   method?: string;
-  via?: "access" | "google";
+  via?: string;
   /** #2590 G2: ?link=1, the server holds a refused guest's address. */
   link?: boolean;
+  /** #3087: ?relay=1, Apple Hide My Email private relay link flow. */
+  relay?: boolean;
 }) {
   useDocumentTitle("Log in");
   const providers = useAuthProviders();
   const parsed =
     error !== undefined ? SignInErrorSchema.safeParse(error) : null;
   const shownError = parsed ? (parsed.success ? parsed.data : "failed") : null;
+  const parsedVia = via !== undefined ? SignInViaSchema.safeParse(via) : null;
+  const safeVia = parsedVia?.success ? parsedVia.data : undefined;
   // #3029: the dashboard itself sent an anonymous visitor here from a path it
   // has no route for (?dead=1); server redirects never carry the flag. A
   // `next` wins: dead=1 beside one is not ours, so it is ignored.
@@ -670,8 +796,9 @@ export function SignIn({
         next={safeNext(next)}
         deadLink={deadLink}
         method={method === "code" ? "code" : undefined}
-        via={via}
+        via={safeVia}
         link={link}
+        relay={relay}
       />
     </Shell>
   );

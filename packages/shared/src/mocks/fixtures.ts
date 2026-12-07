@@ -478,6 +478,7 @@ export const fixtures: {
       name: "manager",
       agentId: "BaA1nPqRsTu4vWxY",
       holderName: "oa-manager",
+      holderLinked: true,
       vacant: false,
       lastHolderName: null,
       freedAt: null,
