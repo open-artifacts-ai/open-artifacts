@@ -411,6 +411,289 @@ describe("codexAttestor.discover (#3393)", () => {
   );
 });
 
+describe("Codex /new pane handover (#3927)", () => {
+  async function paneHarness(paneGraceMs?: number) {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-bh3927-");
+    const starts = new Map<string, { pane: string; order: number }>();
+    let port: number | undefined;
+    const open = async (target: { namespace?: string; newHub?: true } = {}) => {
+      const h = await daemonHarness(
+        {
+          announcedFile: join(myBusHome, "announced.json"),
+          restoreFile: join(myBusHome, "restore-sessions.json"),
+          attest: undefined,
+          resolveNamespace: () => ({
+            namespace: target.namespace ?? "ns",
+            global: false,
+            source: "cwd",
+          }),
+          codex: {
+            home: w.codexDir,
+            agentsFile: join(myBusHome, "codex-agents.json"),
+            busHome: myBusHome,
+            discover: true,
+            configHome: () => myBusHome,
+            watchLocks: false,
+            procs: w.procs,
+            holding: w.holding,
+            holdersOf: w.holdersOf,
+            ...(paneGraceMs === undefined ? {} : { paneGraceMs }),
+            paneStarts: (_home, refs, pid) =>
+              new Map(
+                [...starts].filter(([ref]) => pid === P && refs.includes(ref)),
+              ),
+            retryMs: 0,
+            relockEvery: 1,
+          },
+        },
+        { ...(port !== undefined && !target.newHub ? { port } : {}) },
+      );
+      const address = h.wss.address();
+      if (address && typeof address !== "string") port = address.port;
+      h.toDaemon({
+        type: "hello_ok",
+        id: "welcome",
+        machine_id: "1".repeat(16),
+        machine_label: "laptop",
+        server_version: "1",
+        caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
+      });
+      await h.barrier();
+      return h;
+    };
+    const h = await open();
+    writeFileSync(
+      join(w.codexDir, "session_index.jsonl"),
+      [
+        { id: THREAD, thread_name: "Initial title" },
+        { id: THREAD, thread_name: "Platform" },
+      ]
+        .map((row) => `${JSON.stringify(row)}\n`)
+        .join(""),
+    );
+    const discover = async (
+      thread: string,
+      pane: string | undefined,
+      order: number,
+      cwd = CWD,
+    ) => {
+      if (pane !== undefined) starts.set(thread, { pane, order });
+      writeThread(w.codexDir, thread, { meta: { cwd, source: "cli" } });
+      // The shared app server keeps earlier writer locks after /new.
+      w.state.locks.set(thread, [P]);
+      h.daemon.syncNow();
+      await h.barrier();
+    };
+    return { h, discover, starts, open, w };
+  }
+
+  it("moves the assigned name to /new while both locks stay held; a late hook and sweep leave the old chat closed", async () => {
+    const { h, discover } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    const old = h.of("agent_up").find((f) => f.agent_ref === THREAD);
+    if (!old) throw new Error("Missing first registration");
+    expect(old).toMatchObject({ proposed_name: "Platform", name_chosen: true });
+    h.toDaemon({
+      id: old.id,
+      type: "agent_ok",
+      agent_ref: THREAD,
+      bus_name: "Platform West",
+    });
+    await h.barrier();
+
+    await discover(THREAD2, "%1", 2);
+    expect(
+      h.of("agent_up").filter((f) => f.agent_ref === THREAD2),
+    ).toMatchObject([{ proposed_name: "Platform West", replaces: THREAD }]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+    expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+    const before = h.of("agent_up").length;
+    await daemonHabits({ path: h.socketPath, codexThread: THREAD });
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(h.of("agent_up").slice(before)).toEqual([]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+  });
+
+  it("keeps a replaced chat closed across daemon restart and lets a new Codex process resume it independently", async () => {
+    const { h, discover, starts, open, w } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    await discover(THREAD2, "%1", 2);
+    const replacement = h.of("agent_up").find((f) => f.replaces === THREAD);
+    if (!replacement) throw new Error("Missing replacement");
+    h.toDaemon({
+      id: replacement.id,
+      type: "agent_ok",
+      agent_ref: THREAD2,
+      bus_name: "Platform",
+    });
+    await h.barrier();
+    await stopAll();
+    starts.clear(); // The creation logs rotated, but both locks are still held.
+    const restarted = await open();
+    restarted.daemon.syncNow();
+    await restarted.barrier();
+    expect(restarted.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+    expect(restarted.of("agent_up").some((f) => f.agent_ref === THREAD)).toBe(
+      false,
+    );
+    expect(restarted.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+
+    const otherPid = P + 1;
+    w.state.procs.set(otherPid, {
+      ppid: 1,
+      start: START,
+      comm: "/opt/codex/bin/codex",
+    });
+    w.state.locks.set(THREAD, [otherPid]);
+    await daemonHabits({ path: restarted.socketPath, codexThread: THREAD });
+    await restarted.barrier();
+    expect(restarted.daemon.agents.byRef(THREAD)).toMatchObject({
+      live: true,
+      pid: otherPid,
+    });
+    const up = restarted.of("agent_up").filter((f) => f.agent_ref === THREAD);
+    expect(up).toHaveLength(1);
+    expect(up[0]).not.toHaveProperty("replaces");
+    expect(restarted.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+  });
+
+  it("replays an unacknowledged handover across a restart, clears it on ack, and preserves the name through the new automatic title", async () => {
+    const { h, discover, open, w } = await paneHarness();
+    const index = join(w.codexDir, "session_index.jsonl");
+    // The old chat's name is its automatic title, so name_chosen must remain false.
+    writeFileSync(
+      index,
+      JSON.stringify({ id: THREAD, thread_name: "Release work" }),
+    );
+    await discover(THREAD, "%1", 1);
+    expect(h.of("agent_up")[0]).not.toHaveProperty("name_chosen");
+    await discover(THREAD2, "%1", 2);
+    expect(h.of("agent_up").at(-1)).toMatchObject({
+      replaces: THREAD,
+      proposed_name: "Release work",
+    });
+    await stopAll();
+
+    const pending = await open();
+    const replay = pending.of("agent_up").find((f) => f.agent_ref === THREAD2);
+    if (!replay) throw new Error("Missing restored registration");
+    expect(replay).toMatchObject({
+      replaces: THREAD,
+      proposed_name: "Release work",
+    });
+    expect(replay).not.toHaveProperty("name_chosen");
+    pending.toDaemon({
+      id: replay.id,
+      type: "agent_ok",
+      agent_ref: THREAD2,
+      bus_name: "Release work",
+    });
+    await pending.barrier();
+    await stopAll();
+
+    writeFileSync(
+      index,
+      JSON.stringify({ id: THREAD2, thread_name: "New automatic title" }),
+    );
+    const settled = await open();
+    settled.daemon.syncNow();
+    await settled.barrier();
+    const up = settled.of("agent_up").find((f) => f.agent_ref === THREAD2);
+    expect(up).toMatchObject({ proposed_name: "Release work" });
+    expect(up).not.toHaveProperty("replaces");
+    expect(settled.of("rename")).toEqual([]);
+    writeFileSync(
+      index,
+      [
+        { id: THREAD2, thread_name: "New automatic title" },
+        { id: THREAD2, thread_name: "Explicit rename" },
+      ]
+        .map((row) => JSON.stringify(row))
+        .join("\n"),
+    );
+    settled.daemon.syncNow();
+    await settled.barrier();
+    expect(settled.of("rename")).toMatchObject([
+      {
+        agent_ref: THREAD2,
+        proposed_name: "Explicit rename",
+        name_chosen: true,
+      },
+    ]);
+  });
+
+  it.each([{ namespace: "other" }, { newHub: true as const }])(
+    "never replays a pending handover after its target changes (%j)",
+    async (target) => {
+      const { h, open, discover } = await paneHarness();
+      await discover(THREAD, "%1", 1);
+      await discover(THREAD2, "%1", 2);
+      expect(h.of("agent_up").at(-1)).toHaveProperty("replaces", THREAD);
+      await stopAll();
+      const moved = await open(target);
+      const up = moved.of("agent_up").find((f) => f.agent_ref === THREAD2);
+      expect(up).toMatchObject({ proposed_name: "codex" });
+      expect(up).not.toHaveProperty("replaces");
+    },
+  );
+
+  it("waits for pane evidence that arrives after the new thread's writer lock", async () => {
+    const { h, discover, starts } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    const first = h.of("agent_up").find((f) => f.agent_ref === THREAD);
+    if (!first) throw new Error("Missing first registration");
+    h.toDaemon({
+      id: first.id,
+      type: "agent_ok",
+      agent_ref: THREAD,
+      bus_name: "Platform",
+    });
+    await h.barrier();
+    await discover(THREAD2, undefined, 2);
+    expect(h.of("agent_up").some((f) => f.agent_ref === THREAD2)).toBe(false);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    starts.set(THREAD2, { pane: "%1", order: 2 });
+    h.daemon.syncNow();
+    await h.barrier();
+    expect(
+      h.of("agent_up").filter((f) => f.agent_ref === THREAD2),
+    ).toMatchObject([{ proposed_name: "Platform", replaces: THREAD }]);
+    expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+  });
+
+  it.each([
+    { why: "another pane", pane: "%2", cwd: CWD },
+    { why: "another working folder", pane: "%1", cwd: "/work/other" },
+    { why: "no pane evidence", pane: undefined, cwd: CWD },
+  ])(
+    "keeps the existing chat when the new thread has $why",
+    async ({ pane, cwd }) => {
+      const { h, discover } = await paneHarness(
+        pane === undefined ? 0 : undefined,
+      );
+      await discover(THREAD, "%1", 1);
+      await discover(THREAD2, pane, 2, cwd);
+      const up = h.of("agent_up").find((f) => f.agent_ref === THREAD2);
+      expect(up).toMatchObject({ proposed_name: "codex" });
+      expect(up).not.toHaveProperty("replaces");
+      expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    },
+  );
+
+  it.each([1, 2])(
+    "a lock discovered late (order %i) cannot replace the already visible chat (order 2)",
+    async (order) => {
+      const { h, discover } = await paneHarness();
+      await discover(THREAD2, "%1", 2);
+      await discover(THREAD, "%1", order);
+      expect(h.of("agent_up").some((f) => f.replaces === THREAD2)).toBe(false);
+      expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+    },
+  );
+});
+
 describe("daemon Codex first-write registration (#3393)", () => {
   it("registers a fresh Codex thread automatically (no oa_bus call, no /hooks), persists it, and reuses it on later hello", async () => {
     const w = makeWorld();
