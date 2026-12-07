@@ -13,6 +13,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import {
   makeFolder,
@@ -30,7 +31,7 @@ import { putShare } from "../src/services/shares.js";
 import { transferArtifact, transferPersonal } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import { fakeAssets } from "./assets-stub.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { api, fetchAndWait, login, requestCallerFor } from "./helpers.js";
 
 const app = createApp();
 const INDEX =
@@ -628,7 +629,13 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
   it("copyArtifact assigns a unique slug to the duplicated artifact", async () => {
     const title = `Template Doc ${tag}`;
     const orig = await createArtifact(alice, title, "public");
-    const copy = await copyArtifact(ON, alice.user, orig.id, { title }, null);
+    const copy = await copyArtifact(
+      ON,
+      requestCallerFor(callerOf(alice.user)),
+      orig.id,
+      { title },
+      null,
+    );
 
     const origSlug = slugify(title);
     const rCopy = await req(
