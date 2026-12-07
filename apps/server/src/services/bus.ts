@@ -1881,18 +1881,17 @@ export async function listBusRoles(
       BUS_HUB_TIMEOUT_MS,
     );
     if (r === null) return none;
-    const [roles, { proposals, expired, holders, transferContext }] = r;
+    const [roles, { proposals, expired, transferContext }] = r;
     await auditExpired(env, userId, expired);
-    const visible = proposals.filter((p) => memberHandlesProposal(p, holders));
     const counts = await transferCountsFor(
       env,
       userId,
-      visible,
+      proposals,
       transferContext,
     );
     return {
       roles,
-      proposals: visible.map((p) => {
+      proposals: proposals.map((p) => {
         const transfer = counts.get(p.id);
         return transfer ? { ...p, transfer } : p;
       }),
@@ -2842,18 +2841,6 @@ const DECIDE_REFUSALS: Record<ProposalRefusalReason, string> = {
   role_limit: ROLE_REFUSALS.role_limit,
 };
 
-function memberHandlesProposal(
-  p: BusRoleProposal,
-  holders: Record<string, { live: boolean }>,
-) {
-  return (
-    p.status !== "pending" ||
-    p.action !== "repoint" ||
-    !p.priorAgentId ||
-    !holders[p.priorAgentId]?.live
-  );
-}
-
 /**
  * #3314: computes how many open asks, queued mentions, and followed pages a
  * pending repoint proposal moves to the successor, using the same ownership
@@ -2993,10 +2980,7 @@ export async function pendingRoleCards(
     if (r === null) return [];
     await auditExpired(env, userId, r.expired);
     const visible = r.proposals.filter(
-      (p) =>
-        p.status === "pending" &&
-        Date.parse(p.expiresAt) > now &&
-        memberHandlesProposal(p, r.holders),
+      (p) => p.status === "pending" && Date.parse(p.expiresAt) > now,
     );
     const counts = await transferCountsFor(
       env,
