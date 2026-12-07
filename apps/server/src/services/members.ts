@@ -63,6 +63,7 @@ import {
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
+  ERASE_USER_WORDS_SQL,
   notSealedSql,
   purgeSealed as purgeSealedImpl,
   SEALED_PURGE_LIMITS,
@@ -1244,6 +1245,7 @@ const ERASE_WIPES = [
   // #1218: the words they gave for forgetting a memory item (the users row
   // stays, so the cascade never fires).
   `delete from memory_forgets where user_id = ?1`,
+  ERASE_USER_WORDS_SQL,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
   `delete from follows where user_id = ?1`,
@@ -1305,7 +1307,7 @@ export async function claimErase(
  * address; 409 member_owns_artifacts { live, deleted }; 409
  * erase_in_progress when a bounded purge of their sealed folders left more
  * (the claim holds, restore is refused, the retry resumes). Idempotent: an
- * erased row resolves with nothing written. The route allows only an
+ * erased row can retry projection and hub cleanup. The route allows only an
  * interactive cookie session; SYSTEM_ACTOR is the test hooks' people purge
  * (#2680), audited as system.
  */
@@ -1388,11 +1390,16 @@ export async function eraseMember(
   }
   const errors: unknown[] = [];
   try {
-    if (needsRecapture)
+    if (needsRecapture) {
+      // Older erasures could leave indexed words on pages owned by others.
+      // Keep retry cleanup in this protected tail so live and bus cleanup
+      // are both attempted even when projection or demand storage rejects.
+      await stmt(env.DB, ERASE_USER_WORDS_SQL).bind(id).run();
       await postCutoffGrantDemandStatement(env, {
         userId: id,
         purpose: "erase",
       }).run();
+    }
     await requireCompletedPostCutoffGrantDemand(env, {
       userId: id,
       purpose: "erase",

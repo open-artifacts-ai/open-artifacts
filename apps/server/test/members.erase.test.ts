@@ -21,6 +21,8 @@ import { applyUsers } from "../src/directory/apply.js";
 import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
+import { runtimeStub } from "../src/runtime/do.js";
+import { purgeNow } from "../src/services/artifacts.js";
 import {
   claimErase,
   eraseMember,
@@ -512,6 +514,64 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
       ).toEqual({ user_id: u.userId });
     },
   );
+
+  it("erases indexed words, skips their old comments on replay, and purges the remaining page keywords", async () => {
+    const u = await login(uniq("er-words"), "member");
+    const page = await art(owner.userId, owner.userId);
+    const stub = runtimeStub(OFF, page);
+    for (const [ref, body] of [
+      [u.userId, "saffron"],
+      [owner.userId, "cobalt"],
+    ] as const) {
+      await stub.commentsAdd({
+        actor: { kind: "user", ref, typed: true },
+        rate: ref,
+        anchor: { kind: "note" },
+        version: 1,
+        body,
+      });
+    }
+    const words = (userId: string) =>
+      count(
+        "select count(*) n from user_words where artifact_id=? and user_id=?",
+        page,
+        userId,
+      );
+    // Read the child table directly so orphan keywords would also fail.
+    const terms = (term: string) =>
+      count("select count(*) n from user_words_search where term=?", term);
+    expect(await words(u.userId)).toBe(1);
+    expect(await terms("saffron")).toBe(2);
+    expect((await remove(u.userId, admin.cookie)).status).toBe(204);
+    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    expect(await words(u.userId)).toBe(0);
+    expect(await terms("saffron")).toBe(0);
+
+    expect(await words(owner.userId)).toBe(1);
+    expect(await terms("cobalt")).toBe(2);
+    for (let retry = 0; retry < 2; retry++) {
+      expect(await stub.backfillWords(0)).toBeNull();
+      expect(await words(u.userId)).toBe(0);
+      expect(await terms("saffron")).toBe(0);
+      expect(await words(owner.userId)).toBe(1);
+      expect(await terms("cobalt")).toBe(2);
+    }
+    // A repeat erase also cleans up entries written by a pre-fix installation.
+    await env.DB.prepare(
+      `insert into user_words(artifact_id,thread_id,comment_id,kind,user_id,at,text,guest_text,eligible,keywords,guest_keywords)
+       values(?,'old','old','typed_comment',?,'now','saffron','saffron',0,'["saffron"]','["saffron"]')`,
+    )
+      .bind(page, u.userId)
+      .run();
+    expect(await terms("saffron")).toBe(2);
+    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    expect(await terms("saffron")).toBe(0);
+    expect(await words(u.userId)).toBe(0);
+    expect(await terms("cobalt")).toBe(2);
+    expect(await purgeNow(OFF, page)).toBe(true);
+    expect(await words(owner.userId)).toBe(0);
+    expect(await terms("cobalt")).toBe(0);
+  });
 
   it("audited once as user.erased by the admin, with no address or name in the row", async () => {
     const u = await fullyLoaded();

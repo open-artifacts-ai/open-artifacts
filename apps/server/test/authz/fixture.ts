@@ -1,8 +1,5 @@
 // P3 T16: builds the matrix world described in expect.ts (workerd only).
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
+import { waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   OPTOUT_CHECK_PATH,
@@ -29,7 +26,7 @@ import {
 } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
 import { directEnv, hostedEnv, hostedProps } from "../directory-helpers.js";
-import { fetchAndWait } from "../helpers.js";
+import { createTrackedExecutionContext, fetchAndWait } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
   ARTIFACTS,
@@ -174,8 +171,7 @@ export const io: ProbeIO = {
       return fetchAndWait(worker as never, new Request(req, { headers: h }), E);
     // Writable, as the platform's are: the MCP route sets ctx.props to the
     // OAuth grant's.
-    const ctx = createExecutionContext();
-    Object.defineProperty(ctx, "props", { value: PROPS, writable: true });
+    const ctx = createTrackedExecutionContext(PROPS, true);
     const r = await worker.fetch(
       new Request(req, { headers: h }) as never,
       E as never,

@@ -59,7 +59,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [2a53f7454804] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "ROUTE_POLICY [ca4809baf738] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
       "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
     },
   },
@@ -310,8 +310,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [df5669aa5e18] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [e8ba9a5cc724] return `${header("Import artifacts from past chats")}...': 4,
-      'renderSkillTemplate [8d719a412b70] return `--- name: ${T("name")} description: "Open Art...': 4,
-      "renderSkillTemplate [affc3e695698] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [7696fb638d96] return `--- name: ${T("name")} description: "Open Art...': 3,
+      "renderSkillTemplate [658ad74197ba] export function renderSkillTemplate(spaces = true): s...": 1,
     },
   },
   "mcp/skill.generated.ts": {
@@ -320,8 +320,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "SKILL_PART_TEMPLATES [00256400dc25] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
       "SKILL_PART_TEMPLATES_NO_SPACES [7f689e02c1c2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
-      "SKILL_TEMPLATE [942397285c54] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [768e9129c6aa] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
   },
   "mcp/skill.ts": {
@@ -535,7 +535,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "<imports>": 4,
       agentCandidateSql: 1,
       agentViaSql: 2,
-      allocateVersion: 55,
+      allocateVersion: 54,
       artifactFilterConditions: 24,
       changedNotices: 2,
       copiedFromDescription: 2,

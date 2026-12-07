@@ -27,6 +27,7 @@ export {
   sealedSql,
 } from "./sealed.js";
 
+export { ERASE_USER_WORDS_SQL } from "./decisions.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {
