@@ -58,8 +58,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [4f7c7b2b688b] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
-      "TOOL_POLICY [aa4945984b52] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
+      "ROUTE_POLICY [0c79ce6e250b] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "TOOL_POLICY [78e316b8f707] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
     },
   },
@@ -319,8 +319,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [472eceb835c9] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [3ee585d259b4] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [cba0d259d7cc] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [b87998f9ca69] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -374,8 +374,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: "MCP tool descriptions (copy)",
     statements: {
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
-      "NO_SPACES_TEXT [800ef477cda9] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
-      'TOOL_DEFS [c074d9ce9aa3] export const TOOL_DEFS = [ { name: "design_create", i...': 14,
+      "NO_SPACES_TEXT [912b458e0eaa] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
+      'TOOL_DEFS [a5dbb9e758a6] export const TOOL_DEFS = [ { name: "design_create", i...': 14,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
       "defOf [7f77464ff60a] if (!d) throw new Error(`unknown tool ${name}`);": 1,
       "defOf [c3e4c2326b21] return d as Extract<ToolDef, { name: N }>;": 1,
