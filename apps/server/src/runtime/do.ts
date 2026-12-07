@@ -5,6 +5,8 @@ import {
   ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
+  COMMENT_REACTION_EMOJIS,
+  type CommentReactionEmoji,
   DATA_LIMIT_DEFAULTS,
   type DataChange,
   DataChangeSchema,
@@ -128,6 +130,7 @@ import {
   touchThread,
   withdrawAsk,
   withdrawTargets,
+  withExtras,
 } from "./comments-store.js";
 import {
   INDEX_REPORT_MS,
@@ -3755,6 +3758,125 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.indexedWords(out);
   }
 
+  /** #3999: toggle a curated emoji reaction on a comment; broadcasts live to connected viewers. */
+  toggleReaction(a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    rate?: string;
+  }): { comment: StoredComment; added: boolean } {
+    return this.mutateReaction({ ...a, mode: "toggle" });
+  }
+
+  /** #3999: idempotently add or remove a curated emoji reaction on a comment (used by MCP react_to_comment). */
+  setReaction(a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    active: boolean;
+    rate?: string;
+  }): { comment: StoredComment; added: boolean; changed: boolean } {
+    return this.mutateReaction({
+      ...a,
+      mode: a.active ? "add" : "remove",
+    });
+  }
+
+  private mutateReaction(a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    mode: "toggle" | "add" | "remove";
+    rate?: string;
+  }): { comment: StoredComment; added: boolean; changed: boolean } {
+    if (!(COMMENT_REACTION_EMOJIS as readonly string[]).includes(a.emoji))
+      fail("bad_request", "Invalid reaction emoji");
+    const actorKey = a.actorKey.trim().slice(0, 128);
+    // #3999: human names are never stored in DO SQLite (resolved live from D1 users for PII/GDPR compliance).
+    const actorName = actorKey.startsWith("u:")
+      ? ""
+      : (a.actorName.trim() || "Agent").slice(0, 80);
+    if (!actorKey) fail("bad_request", "Invalid actor");
+    this.ensureSchema();
+    const out = this.ctx.storage.transactionSync(() => {
+      if (a.rate) this.countComment(a.rate, false);
+      const row = this.sql
+        .exec<{
+          id: string;
+          thread_id: string;
+          body: string;
+          author: string;
+          created_at: string;
+          edited_at: string | null;
+          deleted_at: string | null;
+        }>(
+          "select id, thread_id, body, author, created_at, edited_at, deleted_at from comments where id = ? and thread_id = ?",
+          a.commentId,
+          a.threadId,
+        )
+        .toArray()[0];
+      if (!row) fail("not_found", "Not found");
+      if (row.deleted_at) fail("forbidden", "This comment has been deleted");
+      const existing =
+        this.sql
+          .exec<{ c: number }>(
+            "select 1 as c from comment_reactions where comment_id = ? and actor_key = ? and emoji = ?",
+            a.commentId,
+            actorKey,
+            a.emoji,
+          )
+          .toArray().length > 0;
+      const wantAdd = a.mode === "toggle" ? !existing : a.mode === "add";
+      let changed = false;
+      if (wantAdd && !existing) {
+        const total =
+          this.sql
+            .exec<{ n: number }>(
+              "select count(*) as n from comment_reactions where comment_id = ?",
+              a.commentId,
+            )
+            .toArray()[0]?.n ?? 0;
+        if (total >= 500)
+          fail("rate_limited", "Too many reactions on this comment");
+        this.sql.exec(
+          "insert into comment_reactions (comment_id, thread_id, actor_key, actor_name, emoji, created_at) values (?,?,?,?,?,?)",
+          a.commentId,
+          a.threadId,
+          actorKey,
+          actorName,
+          a.emoji,
+          this.iso(),
+        );
+        changed = true;
+      } else if (!wantAdd && existing) {
+        this.sql.exec(
+          "delete from comment_reactions where comment_id = ? and actor_key = ? and emoji = ?",
+          a.commentId,
+          actorKey,
+          a.emoji,
+        );
+        changed = true;
+      }
+      const comment = withExtras(this.sql, a.threadId, {
+        id: row.id,
+        body: row.body,
+        author: JSON.parse(row.author) as StoredActor,
+        createdAt: row.created_at,
+        editedAt: row.edited_at,
+        ...(row.deleted_at ? { deleted: true as const } : {}),
+      });
+      return { comment, added: wantAdd, changed };
+    });
+    if (out.changed) this.broadcastComments();
+    return out;
+  }
+
   /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
   async commentsImport(threads: ImportThread[]): Promise<void> {
     if (threads.length === 0) return;
@@ -3839,6 +3961,8 @@ type RpcMethods =
   | "commentsStatus"
   | "commentsEdit"
   | "commentsDelete"
+  | "toggleReaction"
+  | "setReaction"
   | "backfillWords"
   | "dedupLegacyMirrors"
   | "commentsImport"

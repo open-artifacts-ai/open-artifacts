@@ -1371,6 +1371,18 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
+  // #3999: toggle a curated emoji reaction on a comment. A malformed id stops at 400.
+  rest(
+    "comments reactions toggle",
+    "comments.write",
+    [`POST ${ARTS}/comments/:threadId/:commentId/reactions`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/comments/${BAD}/${BAD}/reactions`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   rest(
     "artifact mention candidates",
     "comments.write",
@@ -1777,6 +1789,15 @@ export const SURFACES: readonly Surface[] = [
     tool(
       "edit_comment",
       (id) => ({ id, threadId: SOME_ID, commentId: SOME_ID, body: "x" }),
+      (o) => o.isError && /^not_found: No such thread/.test(o.text),
+    ),
+  ),
+  mcp(
+    "react_to_comment",
+    "comments.write",
+    tool(
+      "react_to_comment",
+      (id) => ({ id, threadId: SOME_ID, commentId: SOME_ID, emoji: "👍" }),
       (o) => o.isError && /^not_found: No such thread/.test(o.text),
     ),
   ),

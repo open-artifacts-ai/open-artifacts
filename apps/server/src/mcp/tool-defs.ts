@@ -40,6 +40,7 @@ import {
   PublishToolInputNeedPaidSchema,
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
+  ReactToCommentInputSchema,
   RemoveAskSlotInputSchema,
   RenameFolderToolInputSchema,
   ResolveCommentInputSchema,
@@ -343,6 +344,18 @@ export const TOOL_DEFS = [
     },
     description:
       "Open Artifacts: edit the text of your own comment (the agent that wrote it, or the person it acts for); it then shows as edited. `body` is 1 to 2,000 characters. An ask's question and options are never editable once posted: withdraw it, or post an ask that replaces it. Get threadId and commentId from list_comments.",
+  },
+  {
+    name: "react_to_comment",
+    inputSchema: ReactToCommentInputSchema,
+    example: {
+      id: ID,
+      threadId: "9Kd3mXc7KpR4tWbZ",
+      commentId: "Bd4mXc7KpR4tWbZ9",
+      emoji: "👍",
+    },
+    description:
+      "Open Artifacts: add or remove an emoji reaction on a comment (👍, 👀, ✅, 🎉, ❤️, 🚀, 🤔, 👎). Idempotently adds the reaction by default, or removes it when `remove: true`. Use this to acknowledge a comment cleanly without posting a noisy reply. Get threadId and commentId from list_comments.",
   },
   {
     name: "place_ask",
