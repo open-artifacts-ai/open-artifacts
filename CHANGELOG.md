@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.367.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.366.0...v0.367.0) (2026-12-07)
+
+
+### Features
+
+* **asks:** live reference chips and ask list blocks (Refs [#2456](https://github.com/open-artifacts-ai/open-artifacts/issues/2456)) ([#4074](https://github.com/open-artifacts-ai/open-artifacts/issues/4074)) ([8a13ee4](https://github.com/open-artifacts-ai/open-artifacts/commit/8a13ee472b3ef65e7637c4bf46cd32ad52644399))
+* **bus:** wire FreeHand, OpenCode, Pi, and omp into local MCP proxy (Refs [#3995](https://github.com/open-artifacts-ai/open-artifacts/issues/3995)) ([#4075](https://github.com/open-artifacts-ai/open-artifacts/issues/4075)) ([0aae64e](https://github.com/open-artifacts-ai/open-artifacts/commit/0aae64e5efffde9b6d909af24bb0ce7616e86ed0))
+
+
+### Bug Fixes
+
+* **dashboard:** name the asker once in For you rows ([#3842](https://github.com/open-artifacts-ai/open-artifacts/issues/3842)) ([#4060](https://github.com/open-artifacts-ai/open-artifacts/issues/4060)) ([ffa3c50](https://github.com/open-artifacts-ai/open-artifacts/commit/ffa3c50ccfa90cb510485d06f399c691a5f386bf))
+
 ## [0.366.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.1...v0.366.0) (2026-12-07)
 
 
