@@ -160,8 +160,7 @@ export function useLiveAsks(
           }
           return { ...page, items };
         }
-        if (pageParam === 0 && page.nextOffset !== null && page.asOf)
-          cutoff.current = page.asOf;
+        if (pageParam === 0 && page.asOf) cutoff.current = page.asOf;
         return page;
       }
       const items = await api.get(
