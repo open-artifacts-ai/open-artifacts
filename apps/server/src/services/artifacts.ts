@@ -725,7 +725,8 @@ export async function getSummary(
   }
   const by = await sharedByName(env, caller, id, r.shareRole);
   if (by) decorated.sharedBy = by;
-  return decorated;
+  const { attachArtifactFolderRefs } = await import("./folder-read.js");
+  return attachArtifactFolderRefs(env, caller, r.artifact, r.sealed, decorated);
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */

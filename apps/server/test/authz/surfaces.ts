@@ -1520,6 +1520,11 @@ export const SURFACES: readonly Surface[] = [
   mcp("trash_folder", "folder.write", folderTool("trash_folder"), "data"),
   mcp("restore_folder", "folder.write", folderTool("restore_folder"), "data"),
   mcp(
+    "suggest_folder",
+    "reach",
+    tool("suggest_folder", () => ({ title: "Roadmap" })),
+  ),
+  mcp(
     "list_versions",
     "versions",
     tool("list_versions", (id) => ({ id })),
@@ -1946,6 +1951,10 @@ export type OrgReal = {
   publicArtifactId: string;
   /** #1499: a live folder in the caller's My Artifacts (a placeholder if they cannot make one). */
   folderId: string;
+  /** #1499: a second live folder in the caller's My Artifacts, used as a merge target. */
+  mergeTargetFolderId: string;
+  /** #1499: a signed merge undo token for the caller's My Artifacts. */
+  mergeUndoToken: string;
   /** #1499: a trashed folder in the caller's My Artifacts. */
   trashedFolderId: string;
   /** #1499: a live folder in the caller's My Artifacts with a share row for probe-share@example.com. */
@@ -2886,6 +2895,21 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  "POST /api/v1/folders/suggest": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { title: "Roadmap" } }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/merge/undo": {
+    refuse: invalid(),
+    real: {
+      needs: ["mergeUndoToken"],
+      req: (r) => ({ path: "", body: { undoToken: r.mergeUndoToken } }),
+      allow: ok(200),
+    },
+  },
   "PATCH /api/v1/folders/:id": {
     refuse: invalid(),
     real: {
@@ -2918,6 +2942,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       req: (r) => ({
         path: `/api/v1/folders/${r.folderId}/move`,
         body: { parentId: null },
+      }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/merge": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId", "mergeTargetFolderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/merge`,
+        body: { targetFolderId: r.mergeTargetFolderId },
       }),
       allow: ok(200),
     },
@@ -3243,12 +3278,15 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // no session is refused 401).
   ["GET /api/v1/folders", U, [200]],
   ["POST /api/v1/folders", U],
+  ["POST /api/v1/folders/suggest", U],
+  ["POST /api/v1/folders/merge/undo", U],
   ["GET /api/v1/folders/:id", U, [404]],
   ["PATCH /api/v1/folders/:id", U],
   ["GET /api/v1/folders/:id/children", U, [404]],
   ["POST /api/v1/folders/:id/trash", U],
   ["POST /api/v1/folders/:id/restore", U],
   ["POST /api/v1/folders/:id/move", U],
+  ["POST /api/v1/folders/:id/merge", U],
   ["GET /api/v1/folders/:id/shares", U, [404]],
   ["PUT /api/v1/folders/:id/shares", U],
   ["DELETE /api/v1/folders/:id/shares/:email", U],

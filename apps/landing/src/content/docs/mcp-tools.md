@@ -25,6 +25,8 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 | `edits` | Optional, with `id` instead of `content` or `files`: 1 to 64 `{ "old": "...", "new": "..." }` changes to the entry file of an html, markdown or code artifact. The server applies them in order to the current version and publishes the next one, reusing every other file. Each `old` must occur exactly once in the text at its step, or nothing is published and the call fails with edit_failed, naming the edit's index. Not with `entry`, `format` or `language`. It checks the version it read, as `expectedVersion` does; a stated `expectedVersion` must match it. |
 | `spaceId` | Optional, new artifacts only. Publishes into a shared space where you're an editor or manager. Leave it out to publish to your personal space. On an existing artifact it fails with use_move; move it instead. |
 | `folderId` | Optional, new artifacts only. Files the new artifact in this folder, in the folder's space. A `spaceId` naming another space fails with folder_space_mismatch. On an existing artifact it fails with use_move. |
+| `folderPath` | Optional, new artifacts only. Slash-separated path to an existing non-sealed folder (for example `"Engineering/RFCs"`) in the target space. Cannot be combined with `folderId`, never resolves sealed folders, and fails with use_move on an existing artifact. |
+| `autoFile` | Optional, new artifacts only. When `true` and neither `folderId` nor `folderPath` is passed, files the new artifact into the best-matching non-sealed folder in the target space when confidence is high enough; leaves it unfiled if no confident match exists. Never files into sealed folders. Fails with use_move on an existing artifact. |
 | `visibility` | `private`, `team`, or `public`. A new artifact without it gets the instance's default visibility, which is `private` unless an admin changed it. |
 | `capabilities` | The [runtime API](/docs/runtime-api/) features the page may use: `{ "db": true, "viewer": true, "storage": true }`. Each defaults to `false`. |
 | `dataWriters` | Who can change the page's live data: `viewers` (anyone who can view it) or `editors`. Defaults to `viewers`. |
@@ -88,6 +90,7 @@ Search indexes each publish asynchronously, so a new version becomes searchable 
 
 - `create_folder`: makes a folder in My Artifacts, or inside another folder with `parentId`. Folders nest up to 20 levels. Names are 1 to 120 characters, with no slash, and unique among siblings.
 - `rename_folder`, `trash_folder`, `restore_folder`: rename a folder, or move it and everything in it to the trash and back.
+- `suggest_folder`: suggests matching non-sealed folders in your space (or `spaceId`) for a page's `title`, `description`, and `format`, plus a contextual new-folder name. Never suggests sealed folders. Pass a suggested folder's id as `folderId` to `publish_artifact`, or pass `autoFile: true` to auto-file when confident.
 - `search_artifacts` and `list_artifacts` take `folderId`. A folder you cannot open answers like one that does not exist.
 
 ## Versions
