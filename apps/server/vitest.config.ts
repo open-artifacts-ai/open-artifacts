@@ -21,6 +21,8 @@ export default defineConfig({
     // Correctness, not speed: the matrix suites (list.spaces) run past the 5 s
     // default on a loaded machine. Budgets live in the cpu configs.
     testTimeout: 20_000,
+    // Applying 76+ D1 migrations in test/setup.ts beforeAll can exceed Vitest's 10 s default under parallel CI load.
+    hookTimeout: 30_000,
     // Wall-clock budgets run alone (vitest.cpu.config.ts), never under suite
     // load; code-cpu runs in Node (vitest.codecpu.config.ts).
     exclude: [
