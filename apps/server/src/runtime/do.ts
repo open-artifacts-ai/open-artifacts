@@ -2158,8 +2158,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
         next,
         indexDue && pendingThumb.attempts === 0 ? this.now() : pendingThumb.due,
       );
-    // Mutations can commit and arm a retry while the jobs above await I/O.
-    if (this.wordArtifactId() && this.wordsPending())
+    // A mutation may still be awaiting its alarm write before committing dirty rows.
+    if (
+      this.wordArtifactId() &&
+      (this.wordPreparing > 0 || this.wordsPending())
+    )
       next = Math.min(next, this.wordRetry()?.due ?? Number.POSITIVE_INFINITY);
     if (next !== Number.POSITIVE_INFINITY)
       await this.ctx.storage.setAlarm(next);
@@ -2436,6 +2439,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.commentRate.set(k, n);
   }
 
+  private wordPreparing = 0;
+
   private wordRetry(): WordRetry | undefined {
     return this.ctx.storage.kv.get<WordRetry>("wordsRetry");
   }
@@ -2447,10 +2452,21 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (this.ctx.id.name && !this.ctx.storage.kv.get("wordsArtifactId"))
       this.ctx.storage.kv.put("wordsArtifactId", this.ctx.id.name);
     const retry = this.wordRetry();
-    if (retry?.due != null && this.wordsPending()) return this.armAt(retry.due);
+    if (retry?.due != null && (this.wordPreparing > 1 || this.wordsPending()))
+      return this.armAt(retry.due);
     const due = this.now() + WORD_RETRY_MS;
     this.ctx.storage.kv.put("wordsRetry", { failures: 0, due });
     await this.armAt(due);
+  }
+
+  private async wordMutation<T>(mutate: () => T): Promise<T> {
+    this.wordPreparing++;
+    try {
+      await this.prepareWordMutation();
+      return this.ctx.storage.transactionSync(mutate);
+    } finally {
+      this.wordPreparing--;
+    }
   }
 
   private async indexedWords<T>(result: T): Promise<T> {
@@ -2488,6 +2504,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
               ? null
               : this.now() + WORD_RETRY_MS * 2 ** (failures - 1);
           this.ctx.storage.kv.put("wordsRetry", { failures, due });
+        } else {
+          const due = this.wordRetry()?.due;
+          if (due != null) await this.armAt(due);
         }
         return;
       }
@@ -2496,7 +2515,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         const due = this.now() + WORD_RETRY_MS;
         this.ctx.storage.kv.put("wordsRetry", { failures: 0, due });
         if (!fromAlarm) await this.armAt(due);
-      } else {
+      } else if (this.wordPreparing === 0) {
         this.ctx.storage.kv.delete("wordsRetry");
         if (
           !fromAlarm &&
@@ -2518,8 +2537,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       )
       .toArray();
     if (!rows.length && !this.wordsPending()) return null;
-    await this.prepareWordMutation();
-    this.ctx.storage.transactionSync(() => {
+    await this.wordMutation(() => {
       for (const row of rows)
         this.sql.exec(
           "insert or replace into dirty_words values (?,?)",
@@ -2662,8 +2680,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     participants?: StoredParticipant[];
   }): Promise<StoredThread> {
     this.checkBody(a.body, a.allowEmpty);
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate);
       const t = insertThread(this.sql, this.iso(), a);
       if (a.participants) addParticipants(this.sql, t.id, a.participants);
@@ -2688,8 +2705,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     request?: { commentId: string; key: string; sessionKey?: string };
   }): Promise<StoredComment> {
     this.checkBody(a.body, a.allowEmpty);
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       if (!threadExists(this.sql, a.threadId)) fail("not_found", "Not found");
       if (replyCount(this.sql, a.threadId) >= COMMENTS_MAX_REPLIES)
         fail("conflict", "This thread has reached its reply limit");
@@ -2765,8 +2781,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     unchanged: boolean;
     decided: boolean;
   }> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
@@ -2970,8 +2985,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       rate: string;
     },
   ): Promise<StoredComment> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
@@ -3037,8 +3051,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     by: StoredActor;
     rate: string;
   }): Promise<StoredComment> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
@@ -3082,8 +3095,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     rate: string;
     replacedBy?: { artifactId: string; threadId: string; commentId: string };
   }): Promise<{ comment: StoredComment; changed: boolean }> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
       let changed: boolean;
       try {
@@ -3227,8 +3239,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** #2733: hold every other person's participant for this comment in the same step (fail closed). */
     hold?: { commentId: string; author: string };
   }): Promise<StoredParticipant[]> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() =>
+    const out = await this.wordMutation(() =>
       takeThreadReply(
         this.sql,
         a.threadId,
@@ -3249,8 +3260,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     keys: string[];
   }): Promise<void> {
-    await this.prepareWordMutation();
-    this.ctx.storage.transactionSync(() =>
+    await this.wordMutation(() =>
       releaseHeldTargets(this.sql, a.commentId, a.keys),
     );
     this.broadcastComments();
@@ -3315,8 +3325,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     key: string;
     targets: { commentId: string; kind: "mention" | "asker" | "reply" }[];
   }): Promise<void> {
-    await this.prepareWordMutation();
-    this.ctx.storage.transactionSync(() =>
+    await this.wordMutation(() =>
       withdrawTargets(this.sql, a.threadId, a.key, a.targets),
     );
     this.broadcastComments();
@@ -3467,8 +3476,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     keys: ReturnType<typeof heldOf>;
     comment: StoredComment | null;
   }> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       const ok = releaseHeld(
         this.sql,
         a.threadId,
@@ -3496,10 +3504,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     keys: string[];
   }): Promise<void> {
-    await this.prepareWordMutation();
-    this.ctx.storage.transactionSync(() =>
-      finishHeld(this.sql, a.commentId, a.keys),
-    );
+    await this.wordMutation(() => finishHeld(this.sql, a.commentId, a.keys));
     this.broadcastComments();
     return this.syncWords();
   }
@@ -3586,8 +3591,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     guestShare?: boolean;
   }): Promise<StoredComment> {
     this.checkBody(a.body);
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
         .exec<{
@@ -3674,8 +3678,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     rate?: string;
     guestShare?: boolean;
   }): Promise<{ root: boolean }> {
-    await this.prepareWordMutation();
-    const out = this.ctx.storage.transactionSync(() => {
+    const out = await this.wordMutation(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
         .exec<{ author: string }>(
@@ -3731,8 +3734,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
   async commentsImport(threads: ImportThread[]): Promise<void> {
     if (threads.length === 0) return;
-    await this.prepareWordMutation();
-    this.ctx.storage.transactionSync(() => {
+    await this.wordMutation(() => {
       importThreads(this.sql, threads);
     });
     return this.syncWords(1);

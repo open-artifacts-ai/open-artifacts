@@ -59,12 +59,29 @@ it("replays an interrupted D1 replacement on a cold alarm without another edit",
     "create trigger interrupt_words before insert on user_words when new.text='replacement' begin select raise(abort,'interrupted'); end",
   ).run();
   try {
-    await stub(id).commentsEdit({
-      threadId: thread.id,
-      commentId,
-      by: actor(),
-      typed: true,
-      body: "replacement",
+    await runInDurableObject(stub(id), async (runtime, state) => {
+      // Consume the pre-commit wake so the failed D1 flush must re-arm it.
+      const setAlarm = state.storage.setAlarm.bind(state.storage);
+      const alarm = vi
+        .spyOn(state.storage, "setAlarm")
+        .mockImplementationOnce(async (due) => {
+          await setAlarm(due);
+          await state.storage.deleteAlarm();
+        });
+      try {
+        await runtime.commentsEdit({
+          threadId: thread.id,
+          commentId,
+          by: actor(),
+          typed: true,
+          body: "replacement",
+        });
+        expect(await state.storage.getAlarm()).toBe(
+          state.storage.kv.get<{ due: number }>("wordsRetry")?.due,
+        );
+      } finally {
+        alarm.mockRestore();
+      }
     });
     expect((await stub(id).commentsGet(thread.id)).comments[0]?.body).toBe(
       "replacement",
@@ -94,17 +111,28 @@ it("replays an interrupted D1 replacement on a cold alarm without another edit",
   expect(await runDurableObjectAlarm(cold)).toBe(false);
 });
 
-it("wakes after a comment commits even when the request stops before indexing", async () => {
+it("keeps the retry through an alarm before commit and an interruption after commit", async () => {
   const id = await page();
   const thread = await add(id, "before");
   await runInDurableObject(stub(id), async (runtime, state) => {
     await state.storage.deleteAlarm();
-    // Broadcasting follows the comment transaction and precedes the D1 flush.
-    const sockets = vi
-      .spyOn(state, "getWebSockets")
-      .mockImplementationOnce(() => {
-        throw new Error("request interrupted");
+    const setAlarm = state.storage.setAlarm.bind(state.storage);
+    const preparing = vi
+      .spyOn(state.storage, "setAlarm")
+      .mockImplementationOnce(async (due) => {
+        await setAlarm(due);
+        expect(
+          state.storage.sql.exec("select * from dirty_words").toArray(),
+        ).toEqual([]);
+        await runtime.alarm();
+        expect(await state.storage.getAlarm()).toBe(Number(due));
       });
+    // The edit broadcasts after commit. Let the alarm read sockets normally.
+    const sockets = vi.spyOn(state, "getWebSockets").mockImplementation(() => {
+      if (state.storage.sql.exec("select 1 from dirty_words").toArray().length)
+        throw new Error("request interrupted");
+      return [];
+    });
     try {
       await expect(
         runtime.commentsEdit({
@@ -116,6 +144,7 @@ it("wakes after a comment commits even when the request stops before indexing", 
         }),
       ).rejects.toThrow("request interrupted");
     } finally {
+      preparing.mockRestore();
       sockets.mockRestore();
     }
   });
