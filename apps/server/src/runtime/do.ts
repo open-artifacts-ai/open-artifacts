@@ -2577,7 +2577,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
           row.thread_id,
         );
     });
-    await this.syncWords();
+    // One fixed backfill frame: each flush has at most one retryable
+    // legacy-copy read (3 attempts) and two non-retried D1 batch members.
+    // Eight flushes stay within 40 statements; ordinary mutations keep
+    // their existing flush behavior. Dirty work is never a terminal page.
+    await this.syncWords(8);
+    if (this.wordsPending()) return rows.at(-1)?.n ?? after;
     return rows.length === 20 ? (rows.at(-1)?.n ?? null) : null;
   }
 
