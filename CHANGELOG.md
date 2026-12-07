@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.373.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.3...v0.373.0) (2026-12-07)
+
+
+### Features
+
+* **streams:** bind STREAM_HUB after v0.372.3 unbound v6 bridge ([#4016](https://github.com/open-artifacts-ai/open-artifacts/issues/4016)) ([#4102](https://github.com/open-artifacts-ai/open-artifacts/issues/4102)) ([f44d7a0](https://github.com/open-artifacts-ai/open-artifacts/commit/f44d7a035bfba331076fa808994ee802378c045d))
+
 ## [0.372.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.2...v0.372.3) (2026-12-07)
 
 
