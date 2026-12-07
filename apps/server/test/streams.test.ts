@@ -745,8 +745,12 @@ describe("StreamHub Durable Object (#3998)", () => {
 });
 
 describe("Stream routes & stream_health MCP tool (#3998)", () => {
-  it("fails closed (404 / isError) when artifacts.streams is false (default)", async () => {
-    const owner = await login("streams-off@example.com", "owner");
+  it.each([
+    ["flag-off", () => env],
+    ["unbound", () => ({ ...streamsEnv(), STREAM_HUB: undefined })],
+  ] as const)("fails closed for %s", async (scenario, getEnv) => {
+    const e = getEnv();
+    const owner = await login(`streams-${scenario}@example.com`, "owner");
     const artId = await createStreamArtifact(owner.cookie, {
       streams: ["metrics"],
       visibility: "public",
@@ -758,6 +762,7 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
         `https://app.localhost${R.artifactStream(artId, "metrics")}`,
         { headers: { Upgrade: "websocket", Cookie: owner.cookie } },
       ),
+      e,
     );
     expect(viewerWs.status).toBe(404);
 
@@ -766,6 +771,7 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
       R.artifactStreamAction(artId, "metrics"),
       owner.cookie,
       { method: "POST", body: { action: "pause" } },
+      e,
     );
     expect(actionRes.status).toBe(404);
 
@@ -774,25 +780,39 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
       new Request(`https://app.localhost${R.streamProducer("metrics")}`, {
         headers: { Upgrade: "websocket", Cookie: owner.cookie },
       }),
+      e,
     );
     expect(prodWs.status).toBe(404);
 
-    const healthRes = await api(app, R.streamHealth("metrics"), owner.cookie);
+    const healthRes = await api(
+      app,
+      R.streamHealth("metrics"),
+      owner.cookie,
+      {},
+      e,
+    );
     expect(healthRes.status).toBe(404);
 
-    // Unauthenticated callers ALSO get 404 (not 401) when flag is off.
+    // Unauthenticated callers ALSO get 404 (not 401) when streams are disabled.
     const unauthProdWs = await fetchAndWait(
       app,
       new Request(`https://app.localhost${R.streamProducer("metrics")}`, {
         headers: { Upgrade: "websocket" },
       }),
+      e,
     );
     expect(unauthProdWs.status).toBe(404);
 
-    const unauthHealthRes = await api(app, R.streamHealth("metrics"), null);
+    const unauthHealthRes = await api(
+      app,
+      R.streamHealth("metrics"),
+      null,
+      {},
+      e,
+    );
     expect(unauthHealthRes.status).toBe(404);
 
-    // MCP stream_health tool also fails closed when flag is off.
+    // MCP stream_health tool also fails closed when streams are disabled.
     const patRes = await api(app, R.tokens, owner.cookie, {
       method: "POST",
       body: { label: "stream-off-pat" },
@@ -820,6 +840,7 @@ describe("Stream routes & stream_health MCP tool (#3998)", () => {
           params: { name: "stream_health", arguments: { stream: "metrics" } },
         }),
       }),
+      e,
     );
     expect(mcpRes.status).toBe(200);
     const mcpText = await mcpRes.text();

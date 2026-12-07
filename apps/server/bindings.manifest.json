@@ -176,11 +176,6 @@
       "section": "vars",
       "reason": "Optional comma-separated custom site hostnames; defaults to none when unset."
     },
-    "STREAM_HUB": {
-      "category": "optional_provisioned",
-      "section": "durable_objects",
-      "reason": "Optional Durable Object namespace for live telemetry streams (#3998); stream routes and stream_health fail closed when unbound or artifacts.streams is false."
-    },
     "USER_PRESENCE": {
       "category": "optional_provisioned",
       "section": "durable_objects",

@@ -343,6 +343,30 @@ describe("DocRoom (#1100 tag v5, ships unbound; the doc route binds DOC_ROOM lat
   }
 });
 
+describe("StreamHub v6 bridge (#1315)", () => {
+  const template = JSON.parse(
+    strip(
+      readFileSync(join(root, "apps/server/wrangler.template.jsonc"), "utf8"),
+    ),
+  );
+  for (const [name, config] of [
+    ["staging", env],
+    ["template", template],
+  ] as const) {
+    it(`${name}: migrates StreamHub after v5 without binding it`, () => {
+      expect(config.migrations[4].tag).toBe("v5");
+      expect(config.migrations[5]).toEqual({
+        tag: "v6",
+        new_sqlite_classes: ["StreamHub"],
+      });
+      // #1315 step 2 restores the binding after the unbound v6 release ships.
+      expect(config.durable_objects.bindings).not.toContainEqual(
+        expect.objectContaining({ class_name: "StreamHub" }),
+      );
+    });
+  }
+});
+
 describe("DOCS_PREVIEW is an unsupported preview", () => {
   // A plain runtime var that opens doc creation (docCreationOpen), also in a
   // release bundle. This repo's public configs and setup steps must not set it
