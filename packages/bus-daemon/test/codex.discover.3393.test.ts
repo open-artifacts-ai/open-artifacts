@@ -2,7 +2,9 @@
 // their first OA write, without requiring a prior oa_bus tool call or /hooks
 // trust (and also immediately on SessionStart when /hooks is trusted).
 import {
+  appendFileSync,
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -14,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
-import { daemonHabits, type Hello } from "@oa/bus-ipc";
+import { daemonHabits, daemonRegisterLaunch, type Hello } from "@oa/bus-ipc";
 import { BUS_CAPS, canonicalArgsSha256 } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexAgents } from "../src/codex-agents.ts";
@@ -97,8 +99,13 @@ function writeThread(
   if (!opts.skipRollout) {
     const day = join(codexDir, "sessions", "2026", "11", "29");
     mkdirSync(day, { recursive: true });
+    const file = join(day, `rollout-2026-11-29T01-00-00-${id}.jsonl`);
+    if (opts.call && existsSync(file)) {
+      appendFileSync(file, oaBusCall(opts.call));
+      return;
+    }
     writeFileSync(
-      join(day, `rollout-2026-11-29T01-00-00-${id}.jsonl`),
+      file,
       metaOf(id, opts.meta) + (opts.call ? oaBusCall(opts.call) : ""),
     );
   }
@@ -412,7 +419,7 @@ describe("codexAttestor.discover (#3393)", () => {
 });
 
 describe("Codex /new pane handover (#3927)", () => {
-  async function paneHarness(paneGraceMs?: number) {
+  async function paneHarness(paneGraceMs?: number, routed = true) {
     const w = makeWorld();
     const myBusHome = tmp("ob-bh3927-");
     const starts = new Map<string, { pane: string; order: number }>();
@@ -432,7 +439,7 @@ describe("Codex /new pane handover (#3927)", () => {
             home: w.codexDir,
             agentsFile: join(myBusHome, "codex-agents.json"),
             busHome: myBusHome,
-            discover: true,
+            discover: routed,
             configHome: () => myBusHome,
             watchLocks: false,
             procs: w.procs,
@@ -485,8 +492,113 @@ describe("Codex /new pane handover (#3927)", () => {
       h.daemon.syncNow();
       await h.barrier();
     };
-    return { h, discover, starts, open, w };
+    let callSequence = 0;
+    const connect = (thread: string) => {
+      const call = `call_${++callSequence}`;
+      writeThread(w.codexDir, thread, { call });
+      w.state.locks.set(thread, [P]);
+      return h.adapter(thread, {
+        kind: "codex",
+        pid: ADAPTER,
+        cwd: CWD,
+        proposed_name: "codex",
+        codex: {
+          thread_id: thread,
+          call_id: call,
+          ppid: P,
+          thread_source: "user",
+        },
+      });
+    };
+    const registerReplacement = async (replacesRef: string) => {
+      expect(
+        await daemonRegisterLaunch({
+          path: h.socketPath,
+          mode: "replace",
+          kind: "codex",
+          roleName: "Release",
+          cwd: CWD,
+          replacesRef,
+        }),
+      ).toMatchObject({ ok: true });
+    };
+    return { h, discover, starts, open, w, connect, registerReplacement };
   }
+
+  it.each(["retired", "previously unseen"])(
+    "a pending replacement survives discovery and hello from a %s stale chat",
+    async (stale) => {
+      const { h, discover, connect, registerReplacement } = await paneHarness();
+      if (stale === "retired") await discover(THREAD, "%1", 1);
+      await discover(THREAD2, "%1", 2);
+      await registerReplacement(THREAD2);
+      await discover(THREAD, "%1", 1);
+      expect(h.daemon.agents.byRef(THREAD)?.live).not.toBe(true);
+      await expect(connect(THREAD)).rejects.toThrow("replaced in its pane");
+      await discover(SUBAGENT, "%1", 3);
+      expect(h.of("agent_up").at(-1)).toMatchObject({
+        agent_ref: SUBAGENT,
+        proposed_name: "Release",
+        replaces: THREAD2,
+      });
+    },
+  );
+
+  it("a new chat in an explicitly replaced holder's pane joins independently", async () => {
+    const { h, discover, registerReplacement } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    await registerReplacement(THREAD);
+    await discover(THREAD2, "%2", 2);
+    expect(h.of("agent_up").at(-1)).toMatchObject({
+      agent_ref: THREAD2,
+      proposed_name: "Release",
+      replaces: THREAD,
+    });
+    await discover(SUBAGENT, "%1", 3);
+    const up = h.of("agent_up").at(-1);
+    expect(up).toMatchObject({ agent_ref: SUBAGENT, proposed_name: "codex" });
+    expect(up).not.toHaveProperty("replaces");
+  });
+
+  it.each(["lock removed", "deadline expired"])(
+    "prunes an abandoned hello wait on a second home (%s)",
+    async (reason) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const { h, starts, connect, w } = await paneHarness(1000, false);
+      starts.set(THREAD, { pane: "%1", order: 1 });
+      await connect(THREAD);
+      await expect(connect(THREAD2)).rejects.toThrow("Waiting for Codex");
+      if (reason === "lock removed") {
+        rmSync(join(w.codexDir, "thread-writer-locks", `${THREAD2}.lock`));
+        w.state.locks.delete(THREAD2);
+      }
+      vi.setSystemTime(
+        Date.now() + (reason === "lock removed" ? 2000 : 62_000),
+      );
+      h.daemon.syncNow();
+      await expect(connect(THREAD2)).rejects.toThrow("Waiting for Codex");
+      starts.set(THREAD2, { pane: "%1", order: 2 });
+      await connect(THREAD2);
+      await h.barrier();
+      expect(h.of("agent_up").at(-1)).toMatchObject({
+        agent_ref: THREAD2,
+        replaces: THREAD,
+      });
+    },
+  );
+
+  it("resumes a known chat immediately when its creation trace is missing", async () => {
+    const { h, discover, starts, connect, w } = await paneHarness();
+    await discover(THREAD, "%1", 1);
+    await discover(THREAD2, "%2", 2);
+    w.state.locks.delete(THREAD2);
+    h.daemon.syncNow();
+    expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(false);
+    starts.delete(THREAD2);
+    await connect(THREAD2);
+    expect(h.daemon.agents.byRef(THREAD2)?.live).toBe(true);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+  });
 
   it("moves the assigned name to /new while both locks stay held; a late hook and sweep leave the old chat closed", async () => {
     const { h, discover } = await paneHarness();

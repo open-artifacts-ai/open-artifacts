@@ -2127,7 +2127,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       latest = a;
       latestOrder = prior.order;
     }
-    if (waitForTrace && !latest) {
+    if (waitForTrace && !latest && !agents.byRef(ref)) {
       // Codex batches the creation span into SQLite several seconds after
       // taking the writer lock. The first up must carry replaces.
       const deadline = paneWait.get(ref) ?? Date.now() + paneGraceMs;
@@ -2151,6 +2151,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     )
       return undefined;
     if (pane.order < latestOrder) return "stale";
+    // An explicit launch chooses its own address. A former holder can still
+    // establish ordering in its pane, but cannot give that address away again.
+    if (takenOver.has(latest.ref) || pendingLaunches.hasFor("codex", cwd))
+      return undefined;
     return pane.order > latestOrder ? latest : undefined;
   };
   const retireCodexPredecessor = (old: AgentRecord) => {
@@ -5078,9 +5082,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const codexStart =
           hello.kind === "codex" ? codexCheck.startOf(pid) : undefined;
         const priorCodex =
-          codexStart &&
-          (!prev || !prev.live) &&
-          !pendingLaunches.hasFor("codex", cwd)
+          codexStart && (!prev || !prev.live)
             ? codexPredecessor(
                 hello.agent_ref,
                 pid,
@@ -6283,9 +6285,14 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const codexName = codexTitle?.name ?? prev?.sessionName;
       const baseProposed = codexName ?? "codex";
       const baseChosen = codexNameChosen(prev, codexTitle);
-      const predecessor = pendingLaunches.hasFor("codex", cwd)
-        ? undefined
-        : codexPredecessor(thread, pid, start, cwd, instance, ns);
+      const predecessor = codexPredecessor(
+        thread,
+        pid,
+        start,
+        cwd,
+        instance,
+        ns,
+      );
       if (predecessor === "wait" || predecessor === "stale") continue;
       const old = prev ? undefined : predecessor;
       const launched = old
@@ -6905,13 +6912,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const waiting = [...paneWait.keys()];
       discoverCodex(waiting);
       probeCodexControl(waiting.filter((t) => paneWait.has(t)));
-      for (const [t, deadline] of paneWait)
-        if (
-          !existsSync(join(cxHome, "thread-writer-locks", t + ".lock")) ||
-          Date.now() - deadline > 60_000
-        )
-          paneWait.delete(t);
     }
+    for (const [t, deadline] of paneWait)
+      if (
+        !existsSync(join(cxHome, "thread-writer-locks", t + ".lock")) ||
+        Date.now() - deadline > 60_000
+      )
+        paneWait.delete(t);
     discoverCodexTick(relockTick);
     rehomeCodex();
     renameCodexThreads();

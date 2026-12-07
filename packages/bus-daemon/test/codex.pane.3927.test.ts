@@ -185,6 +185,32 @@ describe("the Codex TUI connection recorded at thread creation", () => {
     },
   );
 
+  it.each(["2", "3"])(
+    "checks navigation after /new on connection %s before handing over",
+    (connection) => {
+      const { d, db, add, receipt } = fixture();
+      try {
+        add(FIRST, span(FIRST));
+        add(SECOND, span(SECOND));
+        const afterNew =
+          Math.floor(
+            Number.parseInt(SECOND.slice(0, 13).replace("-", ""), 16) / 1000,
+          ) + 2;
+        receipt(
+          `app-server request: thread/resume connection_id=ConnectionId(${connection}) request_id=Integer(8)`,
+          afterNew,
+        );
+        const starts = codexPaneStarts(d, [FIRST, SECOND], PID);
+        expect(starts.size).toBe(2);
+        expect(starts.get(FIRST)?.pane === starts.get(SECOND)?.pane).toBe(
+          connection !== "2",
+        );
+      } finally {
+        db.close();
+      }
+    },
+  );
+
   it("navigation on a sibling connection or in message text is unrelated", () => {
     const { d, db, add, receipt } = fixture();
     try {

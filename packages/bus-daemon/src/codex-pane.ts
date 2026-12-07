@@ -36,13 +36,10 @@ function readNavigation(
   starts: Map<string, CodexPaneStart>,
 ): void {
   const times = [...requests.values()].map((s) => Math.floor(s.order / 1000));
-  const rows = query.all(
-    processUuid,
-    Math.min(...times) - 60,
-    Math.max(...times),
-    evidenceRows,
-  );
-  const runs = new Map<string, string>();
+  const rows = query.all(processUuid, Math.min(...times) - 60, evidenceRows);
+  // Only the run still selected on a connection can prove a handover.
+  // Keep individual starts from completed runs as independent pane evidence.
+  const runs = new Map<string, StartRequest[]>();
   for (const { body } of rows) {
     if (typeof body !== "string") continue;
     const match = navigation.exec(body);
@@ -66,12 +63,22 @@ function readNavigation(
       runs.delete(connection);
       continue;
     }
-    const first = runs.get(connection) ?? start.thread;
-    runs.set(connection, first);
+    const run = runs.get(connection) ?? [];
+    run.push(start);
+    runs.set(connection, run);
     starts.set(start.thread, {
-      pane: `${start.pane}/${first}`,
+      pane: `${start.pane}/${start.thread}`,
       order: start.order,
     });
+  }
+  for (const run of runs.values()) {
+    const first = run[0];
+    if (!first) continue;
+    for (const start of run)
+      starts.set(start.thread, {
+        pane: `${start.pane}/${first.thread}`,
+        order: start.order,
+      });
   }
 }
 
@@ -125,7 +132,7 @@ export function codexPaneStarts(
            select ts, ts_nanos, id, case when target = 'codex_app_server::message_processor'
              then substr(feedback_log_body, 1, 320) end as body
            from logs indexed by idx_logs_process_uuid_threadless_ts
-           where thread_id is null and process_uuid = ? and ts between ? and ?
+           where thread_id is null and process_uuid = ? and ts >= ?
            order by ts desc, ts_nanos desc, id desc limit ?
          )
          select body from recent where body like 'app-server request: thread/%'
