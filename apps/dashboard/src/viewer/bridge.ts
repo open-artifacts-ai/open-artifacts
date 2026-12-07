@@ -15,8 +15,10 @@ import {
   PageSchema,
   PROTOCOL_ASK_MARK,
   PROTOCOL_ASK_SLOTS,
+  PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_LIVE_ASKS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -58,10 +60,15 @@ export type AskSlotRect = {
   width: number;
   height: number;
 };
+export type ReportedAskSlot = Extract<
+  ArtifactToShell,
+  { type: "ask.slots" }
+>["slots"][number];
 type Viewer = { email: string; name: string | null };
 type Theme = "light" | "dark";
 
 export interface BridgeOptions {
+  liveAsks?: boolean;
   iframe: HTMLIFrameElement;
   /** The content URL: the bridge loads it into `iframe` with a fresh nonce. */
   url: string;
@@ -130,7 +137,7 @@ export interface BridgeOptions {
   /** A pointer went down in the frame (outside the runtime's own button). */
   onCommentAway?: () => void;
   /** #2426 B: where the page's `[data-oa-ask]` slots are, in frame-viewport pixels (a frame that said protocol 8 or more). */
-  onAskSlots?: (slots: { key: string; rect: AskSlotRect }[]) => void;
+  onAskSlots?: (slots: ReportedAskSlot[]) => void;
   onCommentPin?: (
     pin: Exclude<
       Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
@@ -615,7 +622,11 @@ export function createBridge(opts: BridgeOptions) {
         // #2408: a runtime adds newer fields only for a shell that says it knows them.
         // Only to a runtime that can read it (an older one would drop it).
         if (frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
-          reply({ oa: 1, type: "shell.protocol", protocol: PROTOCOL_VERSION });
+          reply({
+            oa: 1,
+            type: "shell.protocol",
+            protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+          });
         onHello?.();
         break;
       case "call":
@@ -669,7 +680,15 @@ export function createBridge(opts: BridgeOptions) {
       case "ask.slots":
         // #2426 B: only from a frame that said it knows slots (an older one has none to report).
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
-          opts.onAskSlots?.(m.slots.slice(0, ASK_SLOTS_MAX));
+          opts.onAskSlots?.(
+            m.slots
+              .filter(
+                (s) =>
+                  !s.kind ||
+                  (opts.liveAsks && frameProtocol >= PROTOCOL_LIVE_ASKS),
+              )
+              .slice(0, ASK_SLOTS_MAX),
+          );
         break;
       case "comment.escape":
         opts.onCommentEscape?.();
@@ -778,6 +797,16 @@ export function createBridge(opts: BridgeOptions) {
             if (frameProtocol >= PROTOCOL_PIN_CHANGED) return t;
             const { changed: _c, ...rest } = t;
             return rest;
+          })
+          .map((t) => {
+            if (
+              frameProtocol >= PROTOCOL_BLOCK_ANCHORS ||
+              t.anchor.kind !== "text" ||
+              !("blockId" in t.anchor)
+            )
+              return t;
+            const { blockId: _bid, ...anchor } = t.anchor;
+            return { ...t, anchor };
           }),
         ...(ghost && !ghost.path
           ? {
@@ -788,7 +817,14 @@ export function createBridge(opts: BridgeOptions) {
             }
           : {}),
         // Same rule as `changed`: only for a runtime that knows the field.
-        ...(draft && frameProtocol >= PROTOCOL_COMMENT_DRAFT ? { draft } : {}),
+        ...(draft && frameProtocol >= PROTOCOL_COMMENT_DRAFT
+          ? {
+              draft:
+                frameProtocol >= PROTOCOL_BLOCK_ANCHORS || !("blockId" in draft)
+                  ? draft
+                  : (({ blockId: _bid, ...rest }) => rest)(draft),
+            }
+          : {}),
       });
     },
     /** #1732: the reader tapped "Comment on selection"; the frame runs its own Comment path. */

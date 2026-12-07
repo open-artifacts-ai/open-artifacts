@@ -24,40 +24,86 @@ import {
   revisionSql,
 } from "./user-word-recall.js";
 
-/** One bounded page batch per tick. Compare-and-swap keeps overlapping ticks from rewinding progress. */
+const RETRY_PREFIX = "user_words_retry:";
+const BACKFILL_BATCH = 8;
+
+/** Scan each page once, then cycle through unfinished pages, one comment batch per page per tick. */
 export async function backfillUserWords(env: Env, marker: string) {
+  // Older markers can point partway through the first page in the batch.
   const cursor = JSON.parse(marker) as {
     artifactId: string;
     after: number | null;
+    retry?: boolean;
   };
-  const { results } = await env.DB.prepare(
-    cursor.after !== null
-      ? "select id from artifacts where id >= ? order by id limit 8"
-      : "select id from artifacts where id > ? order by id limit 8",
-  )
-    .bind(cursor.artifactId)
-    .all<{ id: string }>();
-  let next: { artifactId: string; after: number | null } | null = null;
-  for (const { id } of results) {
-    const after = await runtimeStub(env, id).backfillWords(
-      id === cursor.artifactId ? (cursor.after ?? 0) : 0,
+  const { results } = cursor.retry
+    ? await env.DB.prepare(
+        "select substr(key, length(?1)+1) as id, cast(value as integer) as offset from settings where key glob ?2 and key > ?3 order by key limit ?4",
+      )
+        .bind(
+          RETRY_PREFIX,
+          RETRY_PREFIX + "*",
+          RETRY_PREFIX + cursor.artifactId,
+          BACKFILL_BATCH,
+        )
+        .all<{ id: string; offset?: number }>()
+    : await env.DB.prepare(
+        cursor.after !== null
+          ? "select id from artifacts where id >= ? order by id limit ?"
+          : "select id from artifacts where id > ? order by id limit ?",
+      )
+        .bind(cursor.artifactId, BACKFILL_BATCH)
+        .all<{ id: string; offset?: number }>();
+  const writes: D1PreparedStatement[] = [];
+  const current =
+    "exists (select 1 from settings where key='user_words_backfill' and value=?)";
+  for (const { id, offset } of results) {
+    let after: number | null =
+      offset ?? (id === cursor.artifactId ? (cursor.after ?? 0) : 0);
+    try {
+      after = await runtimeStub(env, id).backfillWords(after);
+    } catch (error) {
+      logWarn("user_words_backfill_page_failed", {
+        artifactId: id,
+        code: error instanceof Error ? error.name : "error",
+      });
+    }
+    if (after !== null)
+      writes.push(
+        env.DB.prepare(
+          `insert or replace into settings (key,value) select ?,? where ${current}`,
+        ).bind(RETRY_PREFIX + id, String(after), marker),
+      );
+    else if (cursor.retry)
+      writes.push(
+        env.DB.prepare(`delete from settings where key=? and ${current}`).bind(
+          RETRY_PREFIX + id,
+          marker,
+        ),
+      );
+  }
+  if (cursor.retry && !cursor.artifactId && !results.length) {
+    writes.push(
+      env.DB.prepare(
+        "delete from settings where key='user_words_backfill' and value=?",
+      ).bind(marker),
     );
-    next = { artifactId: id, after };
-    if (after !== null) break;
-  }
-  if (next && (next.after !== null || results.length === 8)) {
-    await env.DB.prepare(
-      "update settings set value=? where key='user_words_backfill' and value=?",
-    )
-      .bind(JSON.stringify(next), marker)
-      .run();
   } else {
-    await env.DB.prepare(
-      "delete from settings where key='user_words_backfill' and value=?",
-    )
-      .bind(marker)
-      .run();
+    const full = results.length === BACKFILL_BATCH;
+    const next = {
+      artifactId: full ? results[results.length - 1]!.id : "",
+      after: null,
+      retry: cursor.retry || !full,
+      // Retry passes wrap around; distinguish them even at the same cursor.
+      revision: crypto.randomUUID(),
+    };
+    writes.push(
+      env.DB.prepare(
+        "update settings set value=? where key='user_words_backfill' and value=?",
+      ).bind(JSON.stringify(next), marker),
+    );
   }
+  // Persist the outstanding offsets and move the cursor together, only for the tick that still owns it.
+  await env.DB.batch(writes);
 }
 
 /**
@@ -109,10 +155,14 @@ function entry(env: Env, hit: Hit, agent: AgentAttr | null) {
   };
 }
 
+type ListUserDecisionsOptions = ListUserDecisionsInput & {
+  kinds?: readonly Word["kind"][];
+};
 type ScopeOpts = { excludeMemory?: boolean };
+
 function wordScope(
   caller: Caller,
-  i: ListUserDecisionsInput,
+  i: ListUserDecisionsOptions,
   opts?: ScopeOpts,
 ) {
   if (caller.kind !== "user")
@@ -122,6 +172,14 @@ function wordScope(
     sql`w.user_id = ${caller.user.id}`,
     sql`artifacts.comments=1`,
     sql`${levelSql(caller)} is not null`,
+    ...(i.kinds?.length
+      ? [
+          sql`w.kind in (${sql.join(
+            i.kinds.map((k) => sql`${k}`),
+            sql`, `,
+          )})`,
+        ]
+      : []),
     ...(opts?.excludeMemory ? [sql.raw(notSealedRaw())] : []),
   ];
   if (i.artifactId) filters.push(sql`w.artifact_id=${i.artifactId}`);
@@ -159,7 +217,7 @@ const NEWEST = sql`w.at desc,w.artifact_id desc,w.comment_id desc,w.kind desc`;
 async function recentKeywordHits(
   env: Env,
   caller: Caller,
-  i: ListUserDecisionsInput,
+  i: ListUserDecisionsOptions,
   opts?: ScopeOpts,
 ) {
   const scope = wordScope(caller, i, opts);
@@ -293,7 +351,7 @@ async function meaningHits(
 async function rankedHits(
   env: Env,
   caller: Caller,
-  i: ListUserDecisionsInput & { q: string },
+  i: ListUserDecisionsOptions & { q: string },
   opts?: ScopeOpts,
 ) {
   const offset = rankedOffset(i.cursor);
@@ -346,7 +404,7 @@ export async function listUserDecisions(
   env: Env,
   caller: Caller,
   agent: AgentAttr | null,
-  input: ListUserDecisionsInput,
+  input: ListUserDecisionsOptions,
   opts?: ScopeOpts,
 ) {
   if (input.q) {

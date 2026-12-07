@@ -420,6 +420,8 @@ export const artifacts = sqliteTable(
     folderId: text("folder_id").references((): AnySQLiteColumn => folders.id),
     /** #1499: the folder whose trashing took this page; null otherwise. */
     deletedVia: text("deleted_via"),
+    /** #3997: optional URL-safe slug, unique per owner among live artifacts. */
+    slug: text("slug"),
   },
   (t) => [
     // Partial indexes only (#248): every index entry is a billed D1 row write,
@@ -459,6 +461,9 @@ export const artifacts = sqliteTable(
     index("artifacts_folder_trashed")
       .on(t.folderId)
       .where(sql`${t.folderId} is not null and ${t.deletedAt} is not null`),
+    uniqueIndex("artifacts_owner_slug_live_idx")
+      .on(t.ownerId, t.slug)
+      .where(sql`${t.slug} is not null and ${t.deletedAt} is null`),
     check("artifacts_thumbnail_check", sql`${t.hasThumbnail} in (0, 1)`),
     check(
       "artifacts_capabilities_json_check",
@@ -1910,6 +1915,25 @@ export const confirmEffectMembers = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.tokenId, t.classKey, t.userId] }),
     index("confirm_effect_members_created").on(t.createdAt),
+  ],
+);
+
+/** #3997 Slice 2: permanent 308 redirects from previous artifact slugs on rename. */
+export const artifactSlugRedirects = sqliteTable(
+  "artifact_slug_redirects",
+  {
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    oldSlug: text("old_slug").notNull(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ownerId, t.oldSlug] }),
+    index("artifact_slug_redirects_artifact_idx").on(t.artifactId),
   ],
 );
 

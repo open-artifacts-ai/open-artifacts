@@ -66,6 +66,7 @@ import { logError } from "../log.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   captureMovedPages,
+  deleteTransferredSlugRedirectsStmt,
   moveArtifactGate,
   TRANSFER_PERSONAL_REASON,
   transferPersonalGate,
@@ -2039,7 +2040,7 @@ export async function transferArtifact(
       }),
       stmt(
         env.DB,
-        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null
+        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null, slug = null
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
       ).bind(toUserId, id, user.id),
@@ -2066,6 +2067,12 @@ export async function transferArtifact(
         `delete from shares where artifact_id = ?1
         and email = (select email from users where id = ?2) and ${theirs}`,
       ).bind(id, toUserId),
+      deleteTransferredSlugRedirectsStmt(
+        env,
+        user.id,
+        toUserId,
+        JSON.stringify([id]),
+      ),
     ]),
   );
   if (!out[2]?.meta.changes) {
@@ -2245,6 +2252,7 @@ export async function transferPersonal(
   const move = stmt(
     env.DB,
     `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
+        slug = case when ?6 = 1 then null else slug end,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2
         and exists (select 1 from spaces where id = ?3 and deleted_at is null
@@ -2287,6 +2295,9 @@ export async function transferPersonal(
         },
       ),
       stmt(env.DB, DEPARTED_COUNTS).bind(fromUserId),
+      ...(input.to.kind === "user"
+        ? [deleteTransferredSlugRedirectsStmt(env, fromUserId, ownerId, ids)]
+        : []),
     ]),
   );
   const moved = out[2]?.meta.changes ?? 0;

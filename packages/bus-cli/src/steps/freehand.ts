@@ -276,25 +276,30 @@ export function isOurFreehandHook(
 }
 
 /**
- * The `mcp_servers.oa_bus` stdio entry for FreeHand.
+ * The persistent FreeHand stdio entries for the bus and the artifacts proxy.
  * Pins `FREEHAND_SESSION: "${FREEHAND_SESSION}"` in `env` so FreeHand includes
  * the expanded session path in its persistent proxy key, preventing two
  * simultaneous sessions in the same cwd from sharing one proxy / bus identity.
  */
-export function freehandOaBusEntry(
+function persistentFreehandEntry(
   busBin: string[],
+  args: string[],
   busHome?: string,
 ): Record<string, unknown> {
   const [command, ...rest] = busBin;
   return {
     command,
-    args: [...rest, "mcp", "freehand"],
+    args: [...rest, ...args],
     persistent: true,
     env: {
       FREEHAND_SESSION: "${FREEHAND_SESSION}",
       ...(busHome ? { OA_BUS_HOME: busHome } : {}),
     },
   };
+}
+
+export function freehandOaBusEntry(busBin: string[], busHome?: string) {
+  return persistentFreehandEntry(busBin, ["mcp", "freehand"], busHome);
 }
 
 /** Whether an `mcp_servers.oa_bus` entry belongs to oa-bus. */
@@ -320,36 +325,12 @@ export function isOurFreehandMcp(
   return false;
 }
 
-/** Normalizes a hub origin into its Streamable HTTP MCP URL (`<hub>/mcp`). */
-export function freehandOpenArtifactsUrl(hub: string): string {
-  return `${hub.replace(/\/+$/, "")}/mcp`;
-}
-
-/**
- * Builds the `mcp_servers["open-artifacts"]` entry for FreeHand:
- * Streamable HTTP URL for OAuth, plus optional `Authorization: Bearer ${OA_PAT}`
- * fallback header for FreeHand builds without MCP OAuth.
- */
-export function freehandOpenArtifactsEntry(
-  hub: string,
-  opts: { patHeader?: boolean } = {},
-): Record<string, unknown> {
-  return {
-    url: freehandOpenArtifactsUrl(hub),
-    ...(opts.patHeader
-      ? { headers: { Authorization: "Bearer ${OA_PAT}" } }
-      : {}),
-  };
-}
-
 export type FreeHandInstallDeps = {
   home: string;
   busHome?: string;
   env?: Env;
   busBin: string[];
   hub?: string;
-  /** Include `Authorization: Bearer ${OA_PAT}` header on installer-created `open-artifacts` entry (defaults to true when `env.OA_PAT` is set). */
-  patHeader?: boolean;
 };
 
 export type FreeHandInstallResult = {
@@ -406,6 +387,8 @@ function writeHookPromotedMarker(markerPath: string, cfgPath: string): void {
 }
 
 type OpenArtifactsMarker = {
+  /** While replacing a managed entry, either version may still be on disk. */
+  previous?: Record<string, unknown>;
   configFile: string;
   entry: Record<string, unknown>;
 };
@@ -420,11 +403,20 @@ function readOpenArtifactsMarker(
       typeof raw.configFile === "string" &&
       isPlainObject(raw.entry)
     ) {
-      return { configFile: raw.configFile, entry: raw.entry };
+      return {
+        configFile: raw.configFile,
+        entry: raw.entry,
+        ...(isPlainObject(raw.previous) ? { previous: raw.previous } : {}),
+      };
     }
   } catch {}
   return null;
 }
+
+const markedEntry = (marker: OpenArtifactsMarker, current: unknown) =>
+  isDeepStrictEqual(current, marker.entry) ||
+  (marker.previous !== undefined &&
+    isDeepStrictEqual(current, marker.previous));
 
 function writeOpenArtifactsMarker(
   markerPath: string,
@@ -530,8 +522,7 @@ export function removeFreehandHabits(agentsMdPath: string): {
  * Configures FreeHand for oa-bus:
  * - `$FREEHAND_HOME/config.json`: surgically updates `hooks.on_session_start`,
  *   `mcp_servers.oa_bus` (stdio with `persistent: true` + `FREEHAND_SESSION`),
- *   and `mcp_servers.open-artifacts` (Streamable HTTP URL, with optional PAT
- *   fallback header, never clobbering existing user config), preserving user
+ *   and `mcp_servers.open-artifacts` (persistent machine proxy), preserving user
  *   formatting and unrelated keys.
  * - `$FREEHAND_HOME/AGENTS.md`: managed bus-habits block with ownership markers.
  */
@@ -549,6 +540,8 @@ export function installFreehand(
 
   const origDoc = read.state === "ok" ? read.doc : {};
   let text = read.state === "ok" ? read.text : "{}\n";
+  const markerPath = openArtifactsMarkerPath(deps.home, deps.busHome);
+  let committedMarker: OpenArtifactsMarker | undefined;
 
   const ownership: FreeHandOwnershipOpts = {
     busBin: deps.busBin,
@@ -617,20 +610,31 @@ export function installFreehand(
       );
     }
 
-    // 3. mcp_servers["open-artifacts"] (never clobber existing user config)
-    if (deps.hub && curMcp["open-artifacts"] === undefined) {
-      const usePatHeader = deps.patHeader ?? Boolean(env.OA_PAT?.trim());
-      const desiredOa = freehandOpenArtifactsEntry(deps.hub, {
-        patHeader: usePatHeader,
-      });
-      text = setJsoncValue(text, ["mcp_servers", "open-artifacts"], desiredOa);
-      writeOpenArtifactsMarker(
-        openArtifactsMarkerPath(deps.home, deps.busHome),
-        {
-          configFile: resolve(cfgPath),
-          entry: desiredOa,
-        },
+    if (deps.hub) {
+      const current = curMcp["open-artifacts"];
+      const marker = readOpenArtifactsMarker(markerPath);
+      const managed =
+        marker?.configFile === resolve(cfgPath) && markedEntry(marker, current);
+      const desired = persistentFreehandEntry(
+        deps.busBin,
+        ["mcp-artifacts", "--instance", deps.hub],
+        deps.busHome,
       );
+      if (
+        (current === undefined || managed) &&
+        !isDeepStrictEqual(current, desired)
+      ) {
+        text = setJsoncValue(text, ["mcp_servers", "open-artifacts"], desired);
+        const next = { configFile: resolve(cfgPath), entry: desired };
+        if (managed && isPlainObject(current)) {
+          writeOpenArtifactsMarker(markerPath, { ...next, previous: current });
+          committedMarker = next;
+        } else {
+          writeOpenArtifactsMarker(markerPath, next);
+        }
+      } else if (managed && marker.previous) {
+        committedMarker = { configFile: resolve(cfgPath), entry: desired };
+      }
     }
   }
 
@@ -640,6 +644,8 @@ export function installFreehand(
     writeAtomic(read.state === "ok" ? targetOf(cfgPath) : cfgPath, text);
     changed = true;
   }
+
+  if (committedMarker) writeOpenArtifactsMarker(markerPath, committedMarker);
 
   // 4. AGENTS.md managed habits block
   const agentsPath = freehandAgentsMdFile(deps.home, env);
@@ -669,6 +675,7 @@ export function uninstallFreehand(deps: {
     env,
   };
   const cfgPath = freehandConfigFile(deps.home, env);
+  let removeMarker = false;
   const markerPath = openArtifactsMarkerPath(deps.home, deps.busHome);
   const hookMarkerPath = hookPromotedMarkerPath(deps.home, deps.busHome);
   let changed = false;
@@ -712,12 +719,10 @@ export function uninstallFreehand(deps: {
       }
       const marker = readOpenArtifactsMarker(markerPath);
       if (marker && marker.configFile === resolve(cfgPath)) {
-        if (
-          isDeepStrictEqual(orig.mcp_servers["open-artifacts"], marker.entry)
-        ) {
+        if (markedEntry(marker, orig.mcp_servers["open-artifacts"])) {
           text = removeJsoncValue(text, ["mcp_servers", "open-artifacts"]);
         }
-        rmSync(markerPath, { force: true });
+        removeMarker = true;
       }
       text = removeIfEmpty(text, ["mcp_servers"]);
     }
@@ -726,6 +731,7 @@ export function uninstallFreehand(deps: {
       writeAtomic(targetOf(cfgPath), text);
       changed = true;
     }
+    if (removeMarker) rmSync(markerPath, { force: true });
   }
 
   const agentsPath = freehandAgentsMdFile(deps.home, env);

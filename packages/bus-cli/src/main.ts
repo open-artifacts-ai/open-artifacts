@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openCodeLinkHello } from "@oa/bus-adapter-opencode";
 import { markLive } from "@oa/bus-daemon";
 import { copyFor, useBusCmd } from "./bus-cmd.ts";
 import { add } from "./commands/add.ts";
@@ -112,6 +113,7 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
           alongside: cmd.alongside,
           habits: cmd.habits,
           ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
+          ...(cmd.ssh ? { ssh: cmd.ssh } : {}),
           json: cmd.json,
         },
         ctx,
@@ -147,6 +149,18 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       // The adapter servers read OA_BUS_HOME themselves.
       if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
       return mcp(cmd.harness, ctx);
+    case "mcp-artifacts": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startArtifactsProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startArtifactsProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
     case "rules":
       return rules(cmd, ctx);
     case "mcp-proof":

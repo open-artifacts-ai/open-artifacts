@@ -6,7 +6,12 @@ import {
   Hello,
 } from "@oa/bus-ipc";
 import { LIMITS } from "@oa/bus-protocol";
-import type { OpenCodeSession } from "./session.ts";
+import {
+  type OpenCodeSession,
+  opencodeApi,
+  type RootDeps,
+  rootSession,
+} from "./session.ts";
 
 export { TOOLS, type ToolResult };
 
@@ -61,6 +66,17 @@ export function helloFor(
     caps,
     attest: { session_id: sessionId },
   });
+}
+
+/** Resolve each stdio MCP call independently because an OpenCode service hosts many TUIs. */
+export async function openCodeLinkHello(
+  id: string,
+  deps: RootDeps = { api: opencodeApi },
+): Promise<Hello | undefined> {
+  const session = await rootSession(id, deps);
+  return session?.directory
+    ? helloFor(id, session, [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin])
+    : undefined;
 }
 
 /**

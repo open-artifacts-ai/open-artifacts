@@ -18,6 +18,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
   const chat = useChat(id, "open");
   const qc = useQueryClient();
   const [picking, setPicking] = useState(false);
+  const [sendSeq, setSendSeq] = useState(0);
   const refresh = () => qc.invalidateQueries({ queryKey: chatKey(id) });
   const say = useMutation({
     mutationFn: (input: ChatSendInput) =>
@@ -36,6 +37,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
     onSuccess: (_message, { draftId }) => {
       // Only the draft that was sent: words typed since (even the same ones) stay.
       comments.clearChatDraft(draftId);
+      setSendSeq((n) => n + 1);
       return refresh();
     },
   });
@@ -79,6 +81,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         viewerId={comments.viewerId}
         ownerId={comments.chatOwnerId}
         ownerName={comments.chatOwnerName}
+        sendSeq={sendSeq}
       />
       {/* #3823: after the messages, as the mock draws it. */}
       {!conversation.answering && conversation.agent !== null && (

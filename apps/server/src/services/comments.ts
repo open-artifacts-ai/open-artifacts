@@ -1972,8 +1972,8 @@ export async function listThread(
   viewer: CommentViewer,
   threadId: string,
   commentId?: string,
-  opts?: { withCursor?: boolean },
-): Promise<CommentList> {
+  opts?: { withCursor?: boolean; withPassMembers?: boolean },
+): Promise<CommentList & { passMembers?: string[] }> {
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
   // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
@@ -2013,11 +2013,18 @@ export async function listThread(
     kept = { ...t, comments: t.comments.filter((_, n) => keep.has(n)) };
   }
   const threads = await threadViews(env, artifactId, [kept], viewer);
+  const target =
+    opts?.withPassMembers && commentId !== undefined
+      ? t.comments.find((c) => c.id === commentId)
+      : undefined;
   return {
     threads,
     open: t.status === "open" ? 1 : 0,
     truncated,
     ...(opts?.withCursor ? { cursor: encodeCommentCursor(latest) } : {}),
+    ...(target?.ask
+      ? { passMembers: [...askMembers(target.ask, target.author.ref)] }
+      : {}),
   };
 }
 
@@ -4792,16 +4799,17 @@ function withdrawOnce(
   hub: NonNullable<ReturnType<typeof busHub>>,
   req: Parameters<NonNullable<ReturnType<typeof busHub>>["withdrawHeld"]>[0],
 ) {
+  // A local binding can throw synchronously. Start the timeout only once we have an RPC to race.
+  const timeoutMs = withdrawHeldTimeout.ms;
+  const withdrawal = hub.withdrawHeld(req);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, rej) => {
     timer = setTimeout(
       () => rej(new Error("withdrawHeld timed out")),
-      withdrawHeldTimeout.ms,
+      timeoutMs,
     );
   });
-  return Promise.race([hub.withdrawHeld(req), timeout]).finally(() =>
-    clearTimeout(timer),
-  );
+  return Promise.race([withdrawal, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** #2240: the participant wrote this comment (same member, same bus identity or name). */

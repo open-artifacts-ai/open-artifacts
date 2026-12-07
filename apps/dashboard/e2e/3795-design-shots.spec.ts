@@ -33,7 +33,10 @@ for (const w of [1280, 390]) {
           .getByRole("button", { name: /asks? for you$|comments/i })
           .first()
           .click();
-      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
+      // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
+        w >= 960 ? 2 : 1,
+      );
 
       // 1 Decider, "Sam sees: weighing in": one click records the view.
       const weigh = page

@@ -6,6 +6,7 @@ import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
 import {
   agoText,
+  askQuestion,
   backText,
   contextLine,
   safePath,
@@ -24,15 +25,6 @@ const TAB =
 
 const BADGE =
   "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--oa-sunken)] px-1.5 font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]";
-
-/** Extracts the question body from an ask item's server-formatted text (`"{name} asks: {question}"`). */
-export function askQuestion(x: InboxItem): string {
-  if (x.actor) {
-    const prefix = `${x.actor.name} asks: `;
-    if (x.text.startsWith(prefix)) return x.text.slice(prefix.length);
-  }
-  return x.text;
-}
 
 /** Who asked: person or agent, and for whom when an agent acts for someone. */
 export function askerLabel(actor: InboxItem["actor"]): string {
