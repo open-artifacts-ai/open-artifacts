@@ -199,3 +199,16 @@ export {
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
+export {
+  assignArtifactSlug,
+  clearSlugRedirectIfLiveStmt,
+  deleteTransferredSlugRedirectsStmt,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
+  ownerHandleOf,
+  pickRestoreSlug,
+  type PublicPageOg,
+  publicOgForPage,
+  type ResolvedSlugTarget,
+  resolveSlugTarget,
+} from "./slugs.js";

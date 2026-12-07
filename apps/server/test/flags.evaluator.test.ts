@@ -65,6 +65,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "asks.phase2": false,
+      "artifacts.slug_urls": false,
     });
   });
 
