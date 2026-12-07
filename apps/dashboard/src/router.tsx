@@ -24,6 +24,7 @@ import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
+import { DecisionsPage } from "./decisions/DecisionsPage";
 import { FolderView } from "./folders/FolderView";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import { AppLayout } from "./layout/AppLayout";
@@ -175,6 +176,17 @@ const inbox = createRoute({
   component: function InboxRoute() {
     const { tab } = useSearch({ strict: false }) as { tab?: InboxTab };
     return <InboxPage tab={tab} />;
+  },
+});
+
+/** #2456 Phase 2 Slice A: dedicated Decisions view, gated behind Quonfig `asks.phase2`. */
+const decisions = createRoute({
+  getParentRoute: () => root,
+  path: "/decisions",
+  component: function DecisionsRoute() {
+    const on = useFlag("asks.phase2");
+    if (!on) return <NotFound />;
+    return <DecisionsPage />;
   },
 });
 
@@ -503,6 +515,7 @@ const routeTree = root.addChildren([
   library("/shared", "shared"),
   library("/team", "team"),
   inbox,
+  decisions,
   search,
   archived,
   trash,

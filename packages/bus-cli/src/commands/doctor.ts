@@ -631,6 +631,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
 
   // Not a pass or a warning: the habits are the user's choice either way.
   say(ctx, habitsLine(ctx));
+  if (m.state === "ok" && !m.revoked) {
+    if (m.open) {
+      warn([
+        `${machineFile} is readable by other users; run chmod 600 ${machineFile}.`,
+      ]);
+    }
+    say(
+      ctx,
+      `Local MCP proxy: ${ctx.busCmd} mcp-artifacts (ready for ${hostOf(m.hub)})`,
+    );
+  }
   if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
     say(ctx, menubarLine(ctx));
 

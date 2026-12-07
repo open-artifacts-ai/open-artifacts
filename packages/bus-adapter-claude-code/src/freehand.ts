@@ -134,6 +134,12 @@ export function discoverFreeHandSession(
 export function freehandHello(
   session: FreeHandMcpSession,
   callerPid: number = process.pid,
+  caps: string[] = [
+    ADAPTER_CAPS.mailbox,
+    ADAPTER_CAPS.pending,
+    ADAPTER_CAPS.follow,
+    ADAPTER_CAPS.reach,
+  ],
 ): Hello {
   return Hello.parse({
     v: 1,
@@ -145,12 +151,7 @@ export function freehandHello(
     pid: callerPid,
     cwd: session.cwd,
     proposed_name: fitName(session.title ?? "freehand", 64) || "freehand",
-    caps: [
-      ADAPTER_CAPS.mailbox,
-      ADAPTER_CAPS.pending,
-      ADAPTER_CAPS.follow,
-      ADAPTER_CAPS.reach,
-    ],
+    caps,
     attest: {
       session_id: session.id,
       ...(session.procStart !== undefined
