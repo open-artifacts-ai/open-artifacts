@@ -332,18 +332,14 @@ export function allocateVersion(
         ...afterArgs,
         ...guardArgs,
       ),
-    ...(via
-      ? [
-          countVersionStmt(
-            db,
-            via,
-            a.userId,
-            a.id,
-            a.now,
-            storage.nativeDesign === 1,
-          ),
-        ]
-      : []),
+    ...countVersionStmt(
+      db,
+      via,
+      a.userId,
+      a.id,
+      a.now,
+      storage.nativeDesign === 1,
+    ),
   ];
 }
 

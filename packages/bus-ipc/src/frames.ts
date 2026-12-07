@@ -416,6 +416,13 @@ export const AdapterLinkProof = z
     ...base,
     type: z.literal("link_proof"),
     hash: LinkProofHashSchema,
+    /**
+     * #3995: expected Open Artifacts instance origin (`https://host[:port]` or
+     * loopback `http://`). When present, the daemon binds the proof ONLY if the
+     * agent's lane hub origin matches `origin`; otherwise it replies
+     * `bound: false` without binding on the wrong instance.
+     */
+    origin: z.string().min(1).max(256).optional(),
   })
   .strict();
 export type AdapterLinkProof = z.infer<typeof AdapterLinkProof>;
