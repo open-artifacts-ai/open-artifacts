@@ -155,6 +155,7 @@ export function createOaBusPlugin(deps: V1PluginDeps = {}): V1Plugin {
       connect,
       sdk: input.client,
       defaultDirectory: input.directory,
+      busHome: busHomeDir(env),
       mcpOrigin: () => readV1Origin(busHomeDir(env)),
       ...deps.busDeps,
     });

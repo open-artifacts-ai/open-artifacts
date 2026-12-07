@@ -151,11 +151,13 @@ export function CodeSignIn({
   /** "trial": codes are the main way in. "guest": the `?method=code` page next to Google. */
   variant?: "trial" | "guest";
   /**
-   * #2590 G2: a guest Google turned away. The address is the server's (the
-   * oa_glink cookie); the page shows it masked and asks for a code with
-   * { link: true }, never the address itself.
+   * #2590 G2: a guest Google (or Microsoft/GitHub/Apple, #3087) turned away.
+   * The address is the server's (the oa_glink cookie); the page shows it masked
+   * and asks for a code with { link: true }, never the address itself — except
+   * for Apple "Hide my email" (`relay: true`), where the user enters their real
+   * invited address to confirm.
    */
-  link?: { maskedEmail: string };
+  link?: { maskedEmail: string; relay?: boolean };
   /** "Use a different email" leaves the page (the link mode has no field). */
   onStartOver?: () => void;
   /** The send button's words, when the page names them. */
@@ -232,6 +234,7 @@ export function CodeSignIn({
       const res = link
         ? await requestLinkedCode({
             next: body.next ?? "/",
+            ...(link.relay ? { email: address } : {}),
             ...(token ? { turnstileToken: token } : {}),
           })
         : await requestCode(body);
@@ -460,7 +463,9 @@ export function CodeSignIn({
   }
 
   // #2590 G2: the address is the server's; show it, send for it.
-  if (link)
+  // Apple "Hide my email" (`link.relay`) falls through to the email input form
+  // below so the user can enter their real invited email address (#3087).
+  if (link && !link.relay)
     return (
       <form
         onSubmit={(e) => {

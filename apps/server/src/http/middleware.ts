@@ -601,8 +601,10 @@ const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
  */
 const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/api\/v1\/folders$/],
+  ["POST", /^\/api\/v1\/folders\/suggest$/],
+  ["POST", /^\/api\/v1\/folders\/merge\/undo$/],
   ["PATCH", /^\/api\/v1\/folders\/[^/]+$/],
-  ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore)$/],
+  ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore|merge)$/],
 ];
 
 /** The billing routes a plan-capped owner or admin may still POST. */

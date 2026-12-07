@@ -22,7 +22,12 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
-import { useFolder, useFolderChildren, useTrashFolder } from "../api/folders";
+import {
+  useFolder,
+  useFolderChildren,
+  useRestoreFolder,
+  useTrashFolder,
+} from "../api/folders";
 import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
@@ -37,6 +42,7 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { DropZone } from "../upload/DropZone";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
+import { FolderMergeDialog } from "./FolderMergeDialog";
 import { FolderMoveDialog } from "./FolderMoveDialog";
 import { FolderNameDialog } from "./FolderNameDialog";
 import { FolderShareDialog } from "./FolderShareDialog";
@@ -47,6 +53,10 @@ type ActiveDialog =
   | {
       kind: "move";
       folder: Pick<Folder, "id" | "name" | "parentId" | "spaceId">;
+    }
+  | {
+      kind: "merge";
+      folder: Pick<Folder, "id" | "name" | "spaceId">;
     }
   | { kind: "share"; folder: Pick<Folder, "id" | "name"> }
   | { kind: "trash"; folder: Pick<Folder, "id" | "name" | "parentId"> };
@@ -65,6 +75,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     enabled: folderQ.isSuccess,
   });
   const trashFolder = useTrashFolder();
+  const restoreFolder = useRestoreFolder();
 
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
   const [mobileNewOpen, setMobileNewOpen] = useState(false);
@@ -159,7 +170,33 @@ export function FolderView({ folderId }: { folderId: string }) {
   ) => {
     try {
       await trashFolder.mutateAsync(target.id);
-      toast({ title: `Moved "${target.name}" to Trash.`, tone: "success" });
+      toast({
+        title: `Moved "${target.name}" to Trash.`,
+        tone: "success",
+        duration: 10_000,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            void restoreFolder
+              .mutateAsync(target.id)
+              .then(() => {
+                toast({
+                  title: `Restored "${target.name}".`,
+                  tone: "success",
+                });
+              })
+              .catch((err) => {
+                toast({
+                  title:
+                    err instanceof ApiClientError
+                      ? err.message
+                      : `Couldn't restore "${target.name}".`,
+                  tone: "danger",
+                });
+              });
+          },
+        },
+      });
       setDialog(null);
       if (target.id === folderId) {
         if (target.parentId) {
@@ -325,6 +362,13 @@ export function FolderView({ folderId }: { folderId: string }) {
                     onSelect={() => setDialog({ kind: "move", folder })}
                   >
                     Move…
+                  </DropdownMenuItem>
+                )}
+                {canMove && canTrash && (
+                  <DropdownMenuItem
+                    onSelect={() => setDialog({ kind: "merge", folder })}
+                  >
+                    Merge into…
                   </DropdownMenuItem>
                 )}
                 {canShare && (
@@ -527,6 +571,15 @@ export function FolderView({ folderId }: { folderId: string }) {
                           Move…
                         </DropdownMenuItem>
                       )}
+                      {canMove && canTrash && (
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            setDialog({ kind: "merge", folder: sub })
+                          }
+                        >
+                          Merge into…
+                        </DropdownMenuItem>
+                      )}
                       {canShare && (
                         <DropdownMenuItem
                           onSelect={() =>
@@ -675,6 +728,24 @@ export function FolderView({ folderId }: { folderId: string }) {
             currentParentId: dialog.folder.parentId,
           }}
           onClose={() => setDialog(null)}
+        />
+      )}
+      {foldersEnabled && dialog?.kind === "merge" && (
+        <FolderMergeDialog
+          source={{
+            id: dialog.folder.id,
+            name: dialog.folder.name,
+            spaceId: dialog.folder.spaceId ?? folder.spaceId,
+          }}
+          spaceLabel={spaceLabel}
+          onClose={() => setDialog(null)}
+          onMerged={(targetId) => {
+            if (dialog.folder.id === folderId) {
+              void navigate({
+                to: `/f/${encodeURIComponent(targetId)}` as string,
+              });
+            }
+          }}
         />
       )}
       {foldersEnabled && dialog?.kind === "share" && (

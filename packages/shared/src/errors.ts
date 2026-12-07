@@ -125,6 +125,9 @@ export const ERROR_CODES = [
   "memory_full",
   // Server-side PDF export (#3996).
   "not_configured",
+  // E-signing (#4005).
+  "human_session_required",
+  "esigning_unavailable",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -324,6 +327,10 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   memory_full: 409,
   /** Server-side PDF export (#3996): headless browser rendering is not configured on this instance. */
   not_configured: 503,
+  /** E-signing (#4005): signing or declining requires an interactive human browser session, never a PAT, OAuth token, or agent. */
+  human_session_required: 403,
+  /** E-signing (#4005): signing keys are not configured for this environment. */
+  esigning_unavailable: 503,
 };
 
 /**

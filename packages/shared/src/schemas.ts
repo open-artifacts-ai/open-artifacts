@@ -25,6 +25,7 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
+import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -109,6 +110,10 @@ export const CapabilitiesSchema = z.object({
   db: z.boolean().default(false),
   viewer: z.boolean().default(false),
   storage: z.boolean().default(false),
+  streams: z
+    .array(StreamNameSchema)
+    .max(STREAM_MAX_CAPABILITY_NAMES)
+    .optional(),
 });
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
@@ -116,6 +121,10 @@ export const CapabilitiesPatchSchema = z.strictObject({
   db: z.boolean().optional(),
   viewer: z.boolean().optional(),
   storage: z.boolean().optional(),
+  streams: z
+    .array(StreamNameSchema)
+    .max(STREAM_MAX_CAPABILITY_NAMES)
+    .optional(),
 });
 export type CapabilitiesPatch = z.infer<typeof CapabilitiesPatchSchema>;
 
@@ -229,6 +238,19 @@ const publishShape = (format: typeof FormatSchema) =>
      * only: with the id of an existing artifact it is 400 use_move.
      */
     folderId: z.string().optional(),
+    /**
+     * #1499 Slice 2A: slash-separated path of an existing non-sealed folder
+     * (e.g. "Engineering/RFCs") in the target space. Create only; ignored/404
+     * when `folders.enabled` is off. Never resolves sealed folders.
+     */
+    folderPath: z.string().max(500).optional(),
+    /**
+     * #1499 Slice 2A: when true on create (without folderId/folderPath) and
+     * `folders.enabled` is on, automatically file into the best-matching
+     * non-sealed folder in the target space when confidence is sufficient.
+     * Strictly never files into sealed folders.
+     */
+    autoFile: z.boolean().optional(),
     /**
      * #1216: publish only if this is still the artifact's current version, else
      * 409 version_conflict (the message gives the current version). Needs `id`.
@@ -414,6 +436,14 @@ export const PageAgentSchema = z.object({
 });
 export type PageAgent = z.infer<typeof PageAgentSchema>;
 
+/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
+export const FolderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+});
+export type FolderSummary = z.infer<typeof FolderSummarySchema>;
+
 export const ArtifactSummarySchema = z.object({
   archived: z.boolean().optional(),
   id: z.string(),
@@ -476,6 +506,16 @@ export const ArtifactSummarySchema = z.object({
    * names them ("Shared by {name} · You're a guest").
    */
   sharedBy: z.object({ name: z.string() }).optional(),
+  /** #3997: human-readable URL slug (present when artifacts.slug_urls is on). */
+  slug: z.string().optional(),
+  /** #3997: slugged artifact path `/@<handle>/<slug>` when owner has a handle and artifacts.slug_urls is on. */
+  slugUrl: z.string().optional(),
+  /** #1499 Slice 2A: the page's live folder (rule 10: only when folders.enabled is on and caller has folder access). */
+  folder: FolderSummarySchema.optional(),
+  /** #1499 Slice 2A: visible folder breadcrumb from the highest folder the caller can open down to `folder`. */
+  folderBreadcrumb: z.array(FolderSummarySchema).optional(),
+  /** #1499 Slice 2A: true when the page lives inside a sealed folder (cannot be moved). */
+  folderSealed: z.boolean().optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -539,10 +579,11 @@ export type VersionInfo = z.infer<typeof VersionInfoSchema>;
 
 /**
  * A connection, as `versions.agent_via` records it: `g:<grantId>` (an OAuth
- * grant) or `t:<tokenId>` (a personal access token). Both ids are 16
- * characters today (the OAuth provider's [A-Za-z0-9_-], newId's base58).
+ * grant), `t:<tokenId>` (a personal access token), or `m:<machineId>` (a bus
+ * machine token). Ids are 16 characters today (the OAuth provider's
+ * [A-Za-z0-9_-], newId's base58).
  */
-export const AgentViaSchema = z.string().regex(/^[gt]:[A-Za-z0-9_-]{1,64}$/);
+export const AgentViaSchema = z.string().regex(/^[gtm]:[A-Za-z0-9_-]{1,64}$/);
 
 /** #3292 S4: Library "Who can see" filter chips (disjoint partition of visible pages). */
 export const AudienceFilterSchema = z.enum([
@@ -737,14 +778,6 @@ export const FolderSchema = z.object({
 });
 export type Folder = z.infer<typeof FolderSchema>;
 
-/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
-export const FolderSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  parentId: z.string().nullable(),
-});
-export type FolderSummary = z.infer<typeof FolderSummarySchema>;
-
 /** Explicit folder action permissions computed from server authority rules. */
 export const FolderCanSchema = z.object({
   rename: z.boolean(),
@@ -844,6 +877,68 @@ export const MoveArtifactFolderInputSchema = z.strictObject({
 export type MoveArtifactFolderInput = z.infer<
   typeof MoveArtifactFolderInputSchema
 >;
+
+/** POST R.suggestFolder: smart non-sealed folder suggestions for publishing/filing (#1499 Slice 2A). */
+export const SuggestFolderInputSchema = z.strictObject({
+  title: z.string().max(200).optional(),
+  description: z.string().max(1000).optional(),
+  format: FormatSchema.optional(),
+  spaceId: z.string().optional(),
+  limit: z.number().int().min(1).max(10).optional(),
+});
+export type SuggestFolderInput = z.infer<typeof SuggestFolderInputSchema>;
+
+export const FolderSuggestionSchema = z.object({
+  folder: FolderSummarySchema,
+  /** Full path from space root, e.g. "Engineering / RFCs". */
+  path: z.string(),
+  /** Match score in [0, 1]. */
+  score: z.number().min(0).max(1),
+  /** Short human-readable match reason. */
+  reason: z.string(),
+});
+export type FolderSuggestion = z.infer<typeof FolderSuggestionSchema>;
+
+export const SuggestFolderResultSchema = z.object({
+  suggestions: z.array(FolderSuggestionSchema),
+  /** Contextual suggested name for "+ New folder" when filing an unfiled artifact. */
+  suggestedNewName: z.string().nullable(),
+});
+export type SuggestFolderResult = z.infer<typeof SuggestFolderResultSchema>;
+
+/** POST R.mergeFolder(id): merge source folder into target folder in the same space (#1499 Slice 2A). */
+export const MergeFolderInputSchema = z.strictObject({
+  /** Destination normal folder in the same space. */
+  targetFolderId: z.string().min(1),
+  /** Required to commit (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+});
+export type MergeFolderInput = z.infer<typeof MergeFolderInputSchema>;
+
+export const MergeFolderResultSchema = z.object({
+  targetFolder: FolderSchema,
+  mergedFolderId: z.string(),
+  movedArtifacts: z.number().int().nonnegative(),
+  movedSubfolders: z.number().int().nonnegative(),
+  /** Bounded signed undo token (null if the merge exceeded the undo snapshot item cap). */
+  undoToken: z.string().nullable(),
+  /** ISO expiry of undoToken (null when undoToken is null). */
+  undoExpiresAt: z.string().nullable(),
+});
+export type MergeFolderResult = z.infer<typeof MergeFolderResultSchema>;
+
+/** POST R.undoMergeFolder: undo a recent folder merge (#1499 Slice 2A). */
+export const UndoMergeFolderInputSchema = z.strictObject({
+  undoToken: z.string().min(1).max(16_384),
+});
+export type UndoMergeFolderInput = z.infer<typeof UndoMergeFolderInputSchema>;
+
+export const UndoMergeFolderResultSchema = z.object({
+  restoredFolder: FolderSchema,
+  restoredArtifacts: z.number().int().nonnegative(),
+  restoredSubfolders: z.number().int().nonnegative(),
+});
+export type UndoMergeFolderResult = z.infer<typeof UndoMergeFolderResultSchema>;
 
 export const AccessChangeRoleCountSchema = z.object({
   role: ShareRoleSchema,
@@ -1543,6 +1638,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * self-reported by the agent ("agent says"), absent when none.
  */
 export const BusAgentSchema = z.object({
+  sessionName: z.string().optional(),
   id: z.string(),
   namespace: z.string(),
   name: z.string(),
@@ -2465,6 +2561,7 @@ export const LoginProviderPutSchema = z.strictObject({
   provider: z.enum(["microsoft", "github", "apple"]),
   enabled: z.boolean(),
 });
+export type LoginProviderPut = z.infer<typeof LoginProviderPutSchema>;
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
@@ -2496,3 +2593,50 @@ export const SitePutSchema = z.strictObject({
   robotsIndex: z.boolean().optional(),
 });
 export type SitePut = z.infer<typeof SitePutSchema>;
+
+/** #3999: curated safe emoji allowlist for comment reactions. */
+export const COMMENT_REACTION_EMOJIS = [
+  "👍",
+  "👀",
+  "✅",
+  "🎉",
+  "❤️",
+  "🚀",
+  "🤔",
+  "👎",
+] as const;
+export type CommentReactionEmoji = (typeof COMMENT_REACTION_EMOJIS)[number];
+export const CommentReactionEmojiSchema = z.enum(COMMENT_REACTION_EMOJIS);
+
+/** Maximum number of actor names returned per emoji reaction pill. */
+export const COMMENT_REACTION_ACTORS_CAP = 20;
+
+export const CommentReactionActorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+});
+export type CommentReactionActor = z.infer<typeof CommentReactionActorSchema>;
+
+export const CommentReactionSchema = z.object({
+  emoji: CommentReactionEmojiSchema,
+  count: z.number().int().min(1),
+  reactedByMe: z.boolean(),
+  actors: z.array(CommentReactionActorSchema).max(COMMENT_REACTION_ACTORS_CAP),
+});
+export type CommentReaction = z.infer<typeof CommentReactionSchema>;
+
+/** POST R.commentReactions body (#3999). */
+export const ToggleReactionBodySchema = z.strictObject({
+  emoji: CommentReactionEmojiSchema,
+});
+export type ToggleReactionBody = z.infer<typeof ToggleReactionBodySchema>;
+
+/** POST R.commentReactions response (#3999). */
+export const ToggleReactionResultSchema = z.object({
+  threadId: z.string(),
+  commentId: z.string(),
+  emoji: CommentReactionEmojiSchema,
+  reacted: z.boolean(),
+  reactions: z.array(CommentReactionSchema).optional(),
+});
+export type ToggleReactionResult = z.infer<typeof ToggleReactionResultSchema>;

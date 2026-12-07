@@ -65,6 +65,8 @@ export {
   type SignInError,
   SignInErrorSchema,
   type SignInProviderId,
+  type SignInVia,
+  SignInViaSchema,
   SPACE_MANAGER_FIELDS,
   SPACE_MANAGER_MAPPING_ROLES,
   type Space,

@@ -1,4 +1,6 @@
 import {
+  type AgentKind,
+  AgentKindSchema,
   AgentRefSchema,
   CODEX_SPAWNED_SOURCES,
   CodexDirectCallIdSchema,
@@ -8,6 +10,7 @@ import {
   CodexThreadIdSchema,
   CodexToolNameSchema,
   canonicalArgsSha256,
+  LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
   LINK_WHY_HEADER,
@@ -210,7 +213,9 @@ export type BusHubRpc = {
   ): Promise<
     "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
   >;
-  chatBinding(selection: string): Promise<string | null>;
+  chatBinding(
+    selection: string,
+  ): Promise<string | { error: "unlinked" } | null>;
   chatTarget(ref: string): Promise<{
     namespace: string;
     name: string;
@@ -1669,21 +1674,30 @@ export async function linkRequest(
   late?: LateVersion;
   /** #3593: the body holds a tools/call of a write tool. */
   writeCall?: boolean;
+  /** #3995: true when the caller explicitly presented a proof token/arg. */
+  proofAttempted?: boolean;
+  /** #3995: validated harness kind from X-OA-Agent-Link-Kind (stripped from req). */
+  linkKind?: AgentKind;
 }> {
   const header = req.headers.get(LINK_PROOF_HEADER);
   const rawLinkWhy = req.headers.get(LINK_WHY_HEADER);
+  const rawLinkKind = req.headers.get(LINK_KIND_HEADER);
   const parsedLinkWhy =
     rawLinkWhy !== null ? LinkProofReasonSchema.safeParse(rawLinkWhy) : null;
   const linkWhy = parsedLinkWhy?.success ? parsedLinkWhy.data : undefined;
+  const parsedLinkKind =
+    rawLinkKind !== null ? AgentKindSchema.safeParse(rawLinkKind) : null;
+  const linkKind = parsedLinkKind?.success ? parsedLinkKind.data : undefined;
   let out = req;
   let argProof: unknown;
   let poisoned = false;
   let bodyText: string | undefined;
   try {
-    if (header !== null || rawLinkWhy !== null) {
+    if (header !== null || rawLinkWhy !== null || rawLinkKind !== null) {
       const headers = new Headers(req.headers);
       headers.delete(LINK_PROOF_HEADER);
       headers.delete(LINK_WHY_HEADER);
+      headers.delete(LINK_KIND_HEADER);
       out = new Request(req, { headers });
     }
     if (req.method === "POST" && req.body) {
@@ -1718,14 +1732,15 @@ export async function linkRequest(
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
   const writeCall = bodyHasWriteCall(bodyText);
   const proof = header !== null ? header : argProof;
+  const kindField = linkKind !== undefined ? { linkKind } : {};
   if (proof === undefined) {
     if (busOn(env)) {
       const r = await linkWithoutProof(env, userId, bodyText, ctx);
       if (!r.identity && linkWhy !== undefined)
-        return { req: out, why: linkWhy, writeCall };
-      return { req: out, ...r, writeCall };
+        return { req: out, why: linkWhy, writeCall, ...kindField };
+      return { req: out, ...r, writeCall, ...kindField };
     }
-    return { req: out };
+    return { req: out, ...kindField };
   }
   const r = await lookupProof(
     env,
@@ -1734,7 +1749,7 @@ export async function linkRequest(
     () => bodyHasToolsCall(bodyText),
     ctx,
   );
-  return { req: out, ...r, writeCall };
+  return { req: out, ...r, writeCall, proofAttempted: true, ...kindField };
 }
 
 /**
@@ -1879,18 +1894,17 @@ export async function listBusRoles(
       BUS_HUB_TIMEOUT_MS,
     );
     if (r === null) return none;
-    const [roles, { proposals, expired, holders, transferContext }] = r;
+    const [roles, { proposals, expired, transferContext }] = r;
     await auditExpired(env, userId, expired);
-    const visible = proposals.filter((p) => memberHandlesProposal(p, holders));
     const counts = await transferCountsFor(
       env,
       userId,
-      visible,
+      proposals,
       transferContext,
     );
     return {
       roles,
-      proposals: visible.map((p) => {
+      proposals: proposals.map((p) => {
         const transfer = counts.get(p.id);
         return transfer ? { ...p, transfer } : p;
       }),
@@ -2840,18 +2854,6 @@ const DECIDE_REFUSALS: Record<ProposalRefusalReason, string> = {
   role_limit: ROLE_REFUSALS.role_limit,
 };
 
-function memberHandlesProposal(
-  p: BusRoleProposal,
-  holders: Record<string, { live: boolean }>,
-) {
-  return (
-    p.status !== "pending" ||
-    p.action !== "repoint" ||
-    !p.priorAgentId ||
-    !holders[p.priorAgentId]?.live
-  );
-}
-
 /**
  * #3314: computes how many open asks, queued mentions, and followed pages a
  * pending repoint proposal moves to the successor, using the same ownership
@@ -2991,10 +2993,7 @@ export async function pendingRoleCards(
     if (r === null) return [];
     await auditExpired(env, userId, r.expired);
     const visible = r.proposals.filter(
-      (p) =>
-        p.status === "pending" &&
-        Date.parse(p.expiresAt) > now &&
-        memberHandlesProposal(p, r.holders),
+      (p) => p.status === "pending" && Date.parse(p.expiresAt) > now,
     );
     const counts = await transferCountsFor(
       env,

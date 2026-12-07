@@ -38,6 +38,7 @@ import {
   useEditComment,
   useReply,
   useSetThreadStatus,
+  useToggleReaction,
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
@@ -68,6 +69,7 @@ import {
   unmatchedMessage,
 } from "./asks";
 import { ChatPanel } from "./ChatPanel";
+import { ReactionPills, ReactionQuickBar } from "./CommentReactions";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   clearCommentDraft,
@@ -836,6 +838,14 @@ function CommentComposer({
     });
   }, [refreshNonce]);
   const waitingForFreshAgents = refreshNonce !== settledNonce;
+  // #3855: agents are still loading both on the initial fetch (before data or
+  // error has settled) and during a reopen refresh (`waitingForFreshAgents`).
+  const agentsLoading =
+    peopleOn &&
+    !agentsNotFound &&
+    (waitingForFreshAgents ||
+      agentsQ.isFetching ||
+      (!agentsQ.isSuccess && !agentsQ.isError));
   const pickerAgents =
     waitingForFreshAgents || agentsQ.isError ? [] : (agents ?? []);
   const mentionedNow = mentionedKeys(text, pool);
@@ -960,14 +970,18 @@ function CommentComposer({
     // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
     const ranked = rankMentionsWithRecency(baseList, recentKeys);
     if (ranked.items.length > 0) return ranked;
-    // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
+    // #3855: while agents are still loading for a typed query, keep the menu
+    // open in its loading state instead of flashing "No one called …".
+    if (query.trim() !== "" && agentsLoading) return ranked;
+    // #3376: show "No one called '<q>' here" only once both agents and people
+    // have settled with no matches.
     if (
       query.trim() !== "" &&
-      !waitingForFreshAgents &&
+      !agentsLoading &&
       (!peopleOn || candidatesSettled)
     )
       return ranked;
-    return pickerAgents.length ? ranked : null;
+    return null;
   })();
   const matches = found?.items ?? [];
   const recentCount = found?.recentCount ?? 0;
@@ -1505,6 +1519,7 @@ function CommentComposer({
           recentCount={recentCount}
           active={activeIdx}
           query={query ?? ""}
+          loading={agentsLoading}
           onPick={pick}
           onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
@@ -1863,12 +1878,19 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
+  const toggleReaction = useToggleReaction(api.artifactId, api.guest);
   const guestShare = api.outsider && !api.guest;
   const del = useDeleteComment(api.artifactId, api.guest, guestShare);
   const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
   const any = c.can.edit || c.can.delete;
+  const canReact =
+    !api.guest &&
+    !api.outsider &&
+    !api.capped &&
+    api.canComment &&
+    !isSending(c.id);
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
   const marks = !api.guest && !api.capped && c.author.kind !== "agent";
   const problems = allProblems.get(c.id);
@@ -1887,7 +1909,7 @@ function CommentRow({
   const askHead = !!c.ask && mode !== "edit";
   return (
     <li
-      className={`flex flex-col gap-1 transition-opacity${
+      className={`group/comment relative flex flex-col gap-1 transition-opacity${
         isSending(c.id) ? " opacity-60" : ""
       }${
         mentionsMe
@@ -1900,6 +1922,18 @@ function CommentRow({
       aria-busy={isSending(c.id) || undefined}
       data-live={api.live.tint.has(c.id) ? "" : undefined}
     >
+      {canReact && mode === "view" && (
+        <ReactionQuickBar
+          reactions={c.reactions}
+          onToggle={(emoji) =>
+            toggleReaction.mutate({
+              thread: thread.id,
+              comment: c.id,
+              emoji,
+            })
+          }
+        />
+      )}
       <div
         ref={tight.ref}
         data-header-stage={tight.stage}
@@ -2088,6 +2122,17 @@ function CommentRow({
             />
           </>
         )}
+        <ReactionPills
+          reactions={c.reactions}
+          canReact={canReact}
+          onToggle={(emoji) =>
+            toggleReaction.mutate({
+              thread: thread.id,
+              comment: c.id,
+              emoji,
+            })
+          }
+        />
         <Delivery
           c={c}
           guest={api.guest}
@@ -2151,13 +2196,21 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
       ? `Line ${a.block.line}`
       : null;
   const original =
-    state === "partial" || state === "collapsed" || state === "orphan";
+    state === "partial" ||
+    state === "collapsed" ||
+    state === "block" ||
+    state === "orphan";
   return (
     <div className="flex flex-col gap-1">
       {where && <p className={`${TXT} ${MUTED}`}>{where}</p>}
       {state === "partial" && (
         <p className={`${TXT} ${MUTED}`}>
           Text changed since this {isAsk ? "ask" : "comment"}
+        </p>
+      )}
+      {state === "block" && (
+        <p className={`${TXT} ${MUTED}`} data-oa-anchor-state="block">
+          Anchored to updated block
         </p>
       )}
       <QuoteBar>

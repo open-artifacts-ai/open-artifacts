@@ -55,8 +55,8 @@ describe("MCP surface is vendor-neutral", () => {
 
   it.each([
     // The bus's tool too: the test pool binds BUS_HUB (#1372), plus 5 GitHub tools (#2619).
-    ["spaces off", "", 42],
-    ["spaces on", "spaces", 43],
+    ["spaces off", "", 45],
+    ["spaces on", "spaces", 46],
   ] as const)(
     "everything the server sends (%s): tools, schemas, instructions, resources",
     async (_, features, n) => {

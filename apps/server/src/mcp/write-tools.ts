@@ -26,6 +26,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "resolve_comment",
   "withdraw_ask",
   "edit_comment",
+  "react_to_comment",
   "place_ask",
   "remove_ask_slot",
   "bus_role_propose",
@@ -36,6 +37,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_artifact",
   "download_pdf",
   "get_folder",
+  "suggest_folder",
   "list_artifacts",
   "search_artifacts",
   "list_versions",
@@ -53,6 +55,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "github_list_releases",
   "github_get_file",
   "github_get_diff",
+  "stream_health",
 ]);
 
 /**
