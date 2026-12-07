@@ -385,28 +385,20 @@ export type FreeHandSocketCandidate = {
   mcpDir?: string;
 };
 
-export type FreeHandListeningSocket = {
+type InodeListeningSocket = {
   path: string;
-  /**
-   * Filesystem VFS inode (`lstat(path).ino`) reported by the OS probe
-   * (Linux `ss -xlneHO` `UNIX_DIAG` `udiag_vfs_ino`, or `lsof -F i`).
-   * Required for on-disk socket correlation; entries lacking it fail closed.
-   */
+  /** Filesystem inode reported by the OS probe. */
   inode: bigint;
-  /**
-   * True when `inode` is a 32-bit unsigned VFS inode (Linux
-   * `struct unix_diag_vfs.udiag_vfs_ino` is `__u32`), compared against
-   * `st.ino & 0xffffffffn` (and requires `dev` alongside it).
-   */
+  /** Linux UNIX_DIAG reports the low 32 bits and requires a device match. */
   inode32?: boolean;
-  /**
-   * Filesystem device (`lstat(path).dev`) when reported (`lsof -F D`, or Linux
-   * `ss -xlneHO` `dev:<hi>/<lo>`).
-   */
   dev?: bigint | { hi: bigint; lo: bigint };
-  /** Linux sockfs inode from `/proc/<pid>/fd` + `/proc/net/unix`. */
+  /** Linux sockfs inode from /proc/<pid>/fd and /proc/net/unix. */
   socketInode?: string;
 };
+
+export type FreeHandListeningSocket =
+  | InodeListeningSocket
+  | { path: string; macVerifiedListener: true };
 
 export type FreeHandPersistentDeps = {
   platform?: NodeJS.Platform;
@@ -422,7 +414,7 @@ export type FreeHandPersistentDeps = {
    * to the SHA-256 socket signature proof).
    */
   procEnv?: (pid: number) => Record<string, string> | null;
-  /** Override listing a PID's bound listening `AF_UNIX` sockets (with VFS inode). */
+  /** Override listing a PID's bound listening `AF_UNIX` sockets. */
   listeningUnixSockets?: (
     pid: number,
   ) => readonly FreeHandListeningSocket[] | null;
@@ -1318,7 +1310,7 @@ export function linuxListeningUnixSockets(
   pid: number,
   procRoot = "/proc",
   opts: { ssOutput?: string | null } = {},
-): FreeHandListeningSocket[] | null {
+): InodeListeningSocket[] | null {
   const inodes = new Set<string>();
   try {
     const fdDir = join(procRoot, String(pid), "fd");
@@ -1353,7 +1345,7 @@ export function linuxListeningUnixSockets(
 
   const ownedInodes = new Set(owned.map((e) => e.socketInode));
   const vfsMap = parseSsUnixListeningVfs(ssText, ownedInodes);
-  const out: FreeHandListeningSocket[] = [];
+  const out: InodeListeningSocket[] = [];
   for (const entry of owned) {
     const vfs = vfsMap.get(entry.socketInode);
     if (!vfs || vfs.path !== entry.path) continue;
@@ -1368,202 +1360,89 @@ export function linuxListeningUnixSockets(
   return out;
 }
 
-const LSOF_ALLOWED_PROTOS = new Set(["STREAM", "UNIX", "LOCAL"]);
-const LSOF_NON_LISTENING_STATE_SUFFIX =
-  /\s+\((?:CONNECTED|ESTABLISHED|CLOSE|CLOSED|CLOSE_WAIT|CLOSING|LAST_ACK|FIN_WAIT_1|FIN_WAIT_2|SYN_SENT|SYN_RECV|TIME_WAIT|UNBOUND|BOUND)\)$/i;
+function normalizeMacPcb(hex: string): string {
+  return hex.replace(/^0+/, "").toLowerCase();
+}
 
-/**
- * Extracts listening filesystem `AF_UNIX` stream sockets from
- * `lsof -nP -a -p <pid> -U -F pftDiPTn`.
- * Fails closed unless a record carries a numeric FD, explicit `tunix` file
- * type, positive `TST=LISTEN` kernel state, and a positive VFS inode (`i`).
- * Rejects path-only records, literal `(LISTEN)` filename suffixes without
- * `TST=LISTEN`, non-stream types/protocols, peer pointers (`->`), deleted
- * sockets, non-`LISTEN` states, and malformed/conflicting fields; preserves
- * `dev` (`D`) whenever emitted.
- */
+/** Darwin reports a bound vnode and connection pointer, but no listen flag or VFS inode. */
+function macNetstatBoundStreams(text: string): Map<string, string> {
+  const paths = new Map<string, string>();
+  const seen = new Set<string>();
+  // Address Type Recv-Q Send-Q Inode Conn Refs Nextref [Addr]
+  const row =
+    /^\s*([\da-f]+)\s+(\S+)\s+\d+\s+\d+\s+([\da-f]+)\s+([\da-f]+)\s+[\da-f]+\s+[\da-f]+(?:\s+([\s\S]*))?$/i;
+  for (const raw of text.split("\n")) {
+    const match = row.exec(raw.replace(/\r$/, ""));
+    if (!match) continue;
+    const pcb = normalizeMacPcb(match[1] as string);
+    if (!pcb) continue;
+    // Paths can contain newlines. Count even unnamed and non-stream rows so
+    // a second row for the same PCB cannot supply a fabricated binding.
+    if (seen.has(pcb)) {
+      paths.delete(pcb);
+      continue;
+    }
+    seen.add(pcb);
+    const [, , type, vnode, conn, addr] = match;
+    if (
+      type === "stream" &&
+      !/^0+$/.test(vnode as string) &&
+      /^0+$/.test(conn as string) &&
+      addr?.startsWith("/")
+    ) {
+      paths.set(pcb, addr);
+    }
+  }
+  return paths;
+}
+
 export function parseLsofUnixSockets(
   text: string,
-  expectedPid?: number,
+  expectedPid: number,
+  netstat: string,
 ): FreeHandListeningSocket[] {
+  const boundStreams = macNetstatBoundStreams(netstat);
   const out: FreeHandListeningSocket[] = [];
-  let currentPid: number | undefined;
-  let fd: string | undefined;
-  let fileType: string | undefined;
-  let proto: string | undefined;
-  let tpiState: string | undefined;
-  let hasBadState = false;
-  let hasBadField = false;
-  let inode: bigint | undefined;
-  let dev: bigint | undefined;
-  let name: string | undefined;
-
-  const resetFd = () => {
-    fd = undefined;
-    fileType = undefined;
-    proto = undefined;
-    tpiState = undefined;
-    hasBadState = false;
-    hasBadField = false;
-    inode = undefined;
-    dev = undefined;
-    name = undefined;
-  };
+  let ownsProcess = false;
+  let numericFd = false;
+  const fields = new Map<string, string>();
 
   const flush = () => {
-    if (fd === undefined || name === undefined || hasBadField) {
-      resetFd();
-      return;
-    }
-    if (expectedPid !== undefined && currentPid !== expectedPid) {
-      resetFd();
-      return;
-    }
-    if (!/^\d+$/.test(fd)) {
-      resetFd();
-      return;
-    }
-    if (fileType?.toLowerCase() !== "unix") {
-      resetFd();
-      return;
-    }
-    if (proto !== undefined && !LSOF_ALLOWED_PROTOS.has(proto.toUpperCase())) {
-      resetFd();
-      return;
-    }
+    const path = fields.get("n");
+    const device = fields.get("d");
     if (
-      hasBadState ||
-      tpiState?.toUpperCase() !== "LISTEN" ||
-      inode === undefined
+      !numericFd ||
+      fields.get("t") !== "unix" ||
+      !device ||
+      !/^0x[\da-f]+$/i.test(device) ||
+      /^0x0+$/i.test(device) ||
+      !path?.startsWith("/") ||
+      path.includes("->") ||
+      path.includes("\0")
     ) {
-      resetFd();
       return;
     }
-    let path = name;
-    if (!path.startsWith("/") || path.includes("\0") || path.includes("->")) {
-      resetFd();
-      return;
+    const addr = boundStreams.get(normalizeMacPcb(device.slice(2)));
+    if (!addr) return;
+    if (path !== addr) {
+      const canonical = canonicalSockPath(path);
+      if (!canonical || canonical !== canonicalSockPath(addr)) return;
     }
-    if (
-      path.endsWith(" (deleted)") ||
-      LSOF_NON_LISTENING_STATE_SUFFIX.test(path)
-    ) {
-      resetFd();
-      return;
-    }
-    path = path.replace(/\s+\(LISTEN\)$/i, "");
-    const typeSuffix = /\s+type=([A-Za-z0-9_]+)$/i.exec(path);
-    if (typeSuffix) {
-      if ((typeSuffix[1] as string).toUpperCase() !== "STREAM") {
-        resetFd();
-        return;
-      }
-      path = path.slice(0, typeSuffix.index);
-    }
-    if (
-      !path.startsWith("/") ||
-      path.endsWith(" (deleted)") ||
-      LSOF_NON_LISTENING_STATE_SUFFIX.test(path)
-    ) {
-      resetFd();
-      return;
-    }
-    out.push({
-      path,
-      inode,
-      ...(dev !== undefined ? { dev } : {}),
-    });
-    resetFd();
+    out.push({ path, macVerifiedListener: true });
   };
 
   for (const raw of text.split("\n")) {
     const line = raw.replace(/\r$/, "");
-    if (!line) continue;
-    const tag = line[0];
-    const val = line.slice(1);
-    switch (tag) {
-      case "p": {
-        flush();
-        const parsed = Number(val);
-        currentPid =
-          /^\d+$/.test(val) && Number.isSafeInteger(parsed)
-            ? parsed
-            : undefined;
-        break;
-      }
-      case "f":
-        flush();
-        fd = val;
-        break;
-      case "t":
-        if (
-          fileType !== undefined &&
-          fileType.toLowerCase() !== val.toLowerCase()
-        ) {
-          hasBadField = true;
-        }
-        fileType = val;
-        break;
-      case "P":
-        if (val.length > 0) {
-          if (
-            proto !== undefined &&
-            proto.toUpperCase() !== val.toUpperCase()
-          ) {
-            hasBadField = true;
-          }
-          proto = val;
-        }
-        break;
-      case "T":
-        if (val.startsWith("ST=")) {
-          const st = val.slice(3);
-          if (
-            tpiState !== undefined &&
-            tpiState.toUpperCase() !== st.toUpperCase()
-          ) {
-            hasBadState = true;
-          }
-          tpiState = st;
-        }
-        break;
-      case "i":
-        if (/^\d+$/.test(val)) {
-          const parsedIno = BigInt(val);
-          if (
-            parsedIno === 0n ||
-            (inode !== undefined && inode !== parsedIno)
-          ) {
-            hasBadField = true;
-          } else {
-            inode = parsedIno;
-          }
-        } else {
-          hasBadField = true;
-        }
-        break;
-      case "D":
-        if (/^0x[0-9a-f]+$/i.test(val)) {
-          const parsedDev = BigInt(val);
-          if (parsedDev !== 0n) {
-            if (dev !== undefined && dev !== parsedDev) {
-              hasBadField = true;
-            } else {
-              dev = parsedDev;
-            }
-          }
-        } else if (val.length > 0) {
-          hasBadField = true;
-        }
-        break;
-      case "n":
-        if (name !== undefined) {
-          hasBadField = true;
-        }
-        name = val;
-        break;
-      default:
-        break;
+    const tag = line.charAt(0);
+    const value = line.slice(1);
+    if (tag === "p" || tag === "f") {
+      flush();
+      fields.clear();
+      if (tag === "p") ownsProcess = value === String(expectedPid);
+      numericFd = tag === "f" && ownsProcess && /^\d+$/.test(value);
+    } else if (numericFd && (tag === "t" || tag === "d" || tag === "n")) {
+      if (fields.has(tag)) numericFd = false;
+      fields.set(tag, value);
     }
   }
   flush();
@@ -1608,29 +1487,32 @@ function posixProcUid(pid: number): { ruid: number; euid: number } | null {
   return { ruid, euid };
 }
 
-function macListeningUnixSockets(
+function runMacSocketTool(tool: string, args: string[]): string {
+  return execFileSync(systemTool(tool), args, {
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: FREEHAND_PROC_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+}
+
+export function macListeningUnixSockets(
   pid: number,
+  run = runMacSocketTool,
 ): FreeHandListeningSocket[] | null {
   try {
-    const out = execFileSync(
-      systemTool("lsof"),
-      ["-nP", "-a", "-p", String(pid), "-U", "-F", "pftDiPTn"],
-      {
-        encoding: "utf8",
-        timeout: FREEHAND_PROC_TIMEOUT_MS,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    return parseLsofUnixSockets(out, pid);
-  } catch (e) {
-    const err = e as {
-      status?: number | null;
-      signal?: string | null;
-      stdout?: unknown;
-    };
-    if (err.status === 1 && err.signal === null) {
-      return parseLsofUnixSockets(String(err.stdout ?? ""), pid);
-    }
+    const lsof = run("lsof", [
+      "-nP",
+      "-a",
+      "-p",
+      String(pid),
+      "-U",
+      "-F",
+      "pftdn",
+    ]);
+    const netstat = run("netstat", ["-an", "-f", "unix"]);
+    return parseLsofUnixSockets(lsof, pid, netstat);
+  } catch {
     return null;
   }
 }
@@ -1693,8 +1575,17 @@ function listeningSocketMatchesDisk(
   entry: FreeHandListeningSocket,
   entryCanon: string,
   disk: VerifiedDiskSocket,
+  platform: NodeJS.Platform,
 ): boolean {
   if (entryCanon !== disk.canonical) return false;
+  // Disk snapshots catch replacements during the probe. Darwin cannot link
+  // the PCB to the on-disk inode to detect an earlier same-path replacement.
+  if ("macVerifiedListener" in entry)
+    return (
+      platform === "darwin" &&
+      entry.macVerifiedListener === true &&
+      !("inode" in entry)
+    );
   if (typeof entry.inode !== "bigint") return false;
   if (entry.inode32) {
     if (entry.dev === undefined || entry.inode !== (disk.ino & 0xffffffffn)) {
@@ -1778,8 +1669,7 @@ function verifySocketFileOnDisk(
  * 5. `daemonPid` actively holds a listening `AF_UNIX` `SOCK_STREAM` socket at the
  *    exact expected `<short>-<sig>.sock` (or `> 96`-byte `fh-mcp-<uid>-<sig>.sock`)
  *    path for `sessionDir`, matched to the on-disk non-symlink mode-`0600` socket
- *    by VFS inode (plus `dev` on Linux via `ss` and whenever reported by `lsof`
- *    on macOS) and owned by the daemon's UID; fails closed without inode evidence.
+ *    by Linux VFS inode/device or macOS PCB and pathname, and owned by the daemon's UID.
  */
 export function verifyFreehandPersistentDaemon(opts: {
   callerPid: number;
@@ -1962,7 +1852,7 @@ export function verifyFreehandPersistentDaemon(opts: {
       return false;
     }
     return listeningEntries.some(({ entry, canon }) =>
-      listeningSocketMatchesDisk(entry, canon, after),
+      listeningSocketMatchesDisk(entry, canon, after, platform),
     );
   });
   if (!matched) {

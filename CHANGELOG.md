@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.368.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.1...v0.368.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus-daemon:** verify macOS FreeHand persistent Unix listeners via lsof PCB + netstat ([#4079](https://github.com/open-artifacts-ai/open-artifacts/issues/4079)) ([b04f0db](https://github.com/open-artifacts-ai/open-artifacts/commit/b04f0db8c0cae53b7284f7bf1219b442151b3c41))
+
 ## [0.368.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.0...v0.368.1) (2026-12-07)
 
 
