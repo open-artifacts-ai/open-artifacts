@@ -85,7 +85,10 @@ describe("personal access tokens", () => {
       actor_cred_kind: "session",
       target_type: "token",
     });
-    expect(JSON.parse(c?.detail ?? "")).toEqual({ label: "ci box" });
+    expect(JSON.parse(c?.detail ?? "")).toEqual({
+      label: "ci box",
+      scope: "full",
+    });
     clean(c, [t.token, member.cookie]);
 
     const d = await api(app, R.token(t.id), member.cookie, {

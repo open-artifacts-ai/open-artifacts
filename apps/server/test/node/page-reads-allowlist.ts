@@ -59,7 +59,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [813a6f06a6e1] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "ROUTE_POLICY [2a53f7454804] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
       "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
     },
   },
@@ -214,7 +214,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [c742506c6625] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [f853b31ccd2d] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -294,7 +294,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       createServer: 5,
-      enforceToolPolicy: 19,
+      enforceToolPolicy: 18,
       notLinkedRefusal: 2,
       ownReservation: 1,
       withUnlinkedNote: 3,
@@ -318,8 +318,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [11f4ee1d86fc] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [8333b937b518] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [00256400dc25] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [7f689e02c1c2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [942397285c54] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [768e9129c6aa] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },

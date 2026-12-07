@@ -8,7 +8,7 @@ import {
 
 /** Where the frame says a thread sits (a hint from page code, never trusted for anything but order). */
 export type FramePosition = {
-  state: "exact" | "partial" | "collapsed" | "orphan" | "pin";
+  state: "exact" | "partial" | "collapsed" | "block" | "orphan" | "pin";
   top: number | null;
   x?: number;
   y?: number;

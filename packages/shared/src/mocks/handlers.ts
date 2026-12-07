@@ -53,6 +53,7 @@ import {
 import type { RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import type { SignInMethod } from "../hosted/auth.js";
 import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
@@ -118,6 +119,7 @@ import {
 } from "../sniff.js";
 import { createAgentAsksMock } from "./agent-asks.js";
 import { createCommentMock } from "./comments.js";
+import { createEsigningMock, type EsigningMockOptions } from "./esigning.js";
 import type { ArtifactEventsMock } from "./events.js";
 import {
   BUS_FIXTURE_NOW,
@@ -151,6 +153,7 @@ export type MockOptions = {
   picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentPass?: "overflow" | "short";
   commentMatrix?: boolean;
   /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
   commentBarsAs?: string;
@@ -240,9 +243,11 @@ export type MockOptions = {
   /** #2619: initial GitHub App and connected repositories state. */
   github?: GithubMockOptions;
   /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
-  flags?: Partial<RuntimeFlags>;
+  flags?: Partial<RuntimeFlags> & Record<string, boolean>;
   /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is true). */
   seedFolders?: boolean;
+  /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
+  esigning?: boolean | EsigningMockOptions;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -459,12 +464,39 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const { latencyMs = 0, quotaExceeded = false, plan = "free" } = opts;
   const f = structuredClone(fixtures);
   const me = f.me;
+  let signInMethods: SignInMethod[] = [
+    {
+      provider: "google",
+      linkedAt: "2026-10-01T12:00:00.000Z",
+      current: true,
+      usable: true,
+      removable: true,
+    },
+    ...(opts.emailEnabled === false
+      ? []
+      : [
+          {
+            provider: "email" as const,
+            linkedAt: null,
+            current: false,
+            usable: true,
+            removable: false,
+          },
+        ]),
+  ];
   if (opts.emailEnabled !== undefined)
     me.instance.emailEnabled = opts.emailEnabled;
   me.instance.plan = plan;
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
   if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
+  const esigningFlagOn = Boolean(
+    opts.esigning ||
+      (me.flags as Record<string, boolean> | undefined)?.["artifacts.esigning"],
+  );
+  if (esigningFlagOn) {
+    (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
+  }
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -644,6 +676,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         name: agent.name,
         agentId: agent.id,
         holderName: agent.name,
+        holderLinked: Boolean(agent.linked),
         autoName: true,
         vacant: gone,
         lastHolderName: null,
@@ -1094,6 +1127,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedPicturedAsks: opts.picturedAsks,
     seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedPass: opts.commentPass,
     seedMatrix: opts.commentMatrix,
     seedBarsAs: opts.commentBarsAs,
     seedSignoffWaiting: opts.commentSignoffWaiting,
@@ -1132,6 +1166,22 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     askOpen: commentMock.askOpen,
   });
+  const esigningMock = createEsigningMock({
+    enabled: esigningFlagOn,
+    options: typeof opts.esigning === "object" ? opts.esigning : undefined,
+    getCaller: () => ({
+      id: me.user.id,
+      email: me.user.email,
+      name: me.user.name ?? me.user.email,
+      authMethod: "magic_link",
+    }),
+    getArtifact: (id) => {
+      const a = artifacts.find((x) => x.id === id);
+      return a
+        ? { id: a.id, title: a.title, currentVersion: a.currentVersion }
+        : undefined;
+    },
+  });
   return [
     ...pre,
     ...forYouMock.handlers,
@@ -1139,6 +1189,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ...(h?.handlers ?? folders.handlers),
     ...passkeyMock.handlers,
     ...githubMock.handlers,
+    ...esigningMock.handlers,
     ...commentMock.handlers,
     // #2512: with a For you variant, Me carries the inbox counts for the bell.
     http.get("*/api/v1/me", () => {
@@ -1148,6 +1199,32 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #3087 slice 7: the caller's own sign-in methods.
+    http.get(`*${R.meSignInMethods}`, () =>
+      HttpResponse.json({ methods: signInMethods }),
+    ),
+    http.delete("*/api/v1/me/sign-in-methods/:provider", ({ params }) => {
+      const provider = String(params.provider);
+      const target = signInMethods.find(
+        (m) => m.provider === provider && m.linkedAt !== null,
+      );
+      if (!target) return notFound();
+      if (!target.removable)
+        return err(
+          "conflict",
+          "Your organization manages this Google sign-in. Ask an admin to change it.",
+          { reason: "directory_managed" },
+        );
+      const remainingUsable = signInMethods.filter(
+        (m) => m.provider !== provider && m.usable,
+      );
+      if (remainingUsable.length === 0)
+        return err("conflict", "You cannot remove your only sign-in method", {
+          reason: "last_method",
+        });
+      signInMethods = signInMethods.filter((m) => m.provider !== provider);
+      return HttpResponse.json({ signedOut: true });
+    }),
     http.patch("*/api/v1/me", async ({ request }) => {
       const r = await body(request, MePatchSchema);
       if (r.error) return r.error;
@@ -1856,13 +1933,32 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             return notFound();
           if (chatAgent === null) chatBindings.delete(a.id);
           else {
-            if (
-              !busAgents.some(
-                (agent) => agent.linked && agent.id === chatAgent,
-              ) &&
-              !busRoles.some((role) => `role:${role.id}` === chatAgent)
-            )
-              return badRequest("Choose one of your agents or roles");
+            if (chatAgent.startsWith("role:")) {
+              const role = busRoles.find((r) => `role:${r.id}` === chatAgent);
+              if (!role)
+                return badRequest("Choose one of your agents or roles");
+              const holder = role.agentId
+                ? busAgents.find((agent) => agent.id === role.agentId)
+                : undefined;
+              const holderLinked =
+                role.holderLinked !== undefined
+                  ? role.holderLinked
+                  : holder
+                    ? Boolean(holder.linked)
+                    : true;
+              if (role.agentId && !holderLinked)
+                return badRequest(
+                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
+                );
+            } else {
+              const agent = busAgents.find((x) => x.id === chatAgent);
+              if (!agent)
+                return badRequest("Choose one of your agents or roles");
+              if (!agent.linked)
+                return badRequest(
+                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
+                );
+            }
             chatBindings.set(a.id, chatAgent);
           }
         }
@@ -2439,6 +2535,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         createdAt: iso(),
         lastUsedAt: null,
         versionsPublished: 0,
+        scope: r.data.scope ?? "full",
       };
       tokens.push(t);
       return HttpResponse.json({ ...t, token: newPat() }, { status: 201 });

@@ -107,6 +107,12 @@ import {
   restoreEntry as restoreCxEntry,
 } from "./codex-proof.ts";
 import {
+  hasFreehand,
+  installFreehand,
+  isFreehandConfigured,
+  uninstallFreehand,
+} from "./freehand.ts";
+import {
   HERMES_NO_CLI,
   hermesPluginDir,
   installHermes,
@@ -163,7 +169,8 @@ export type Harness =
   | "codex"
   | "hermes"
   | "openclaw"
-  | "antigravity";
+  | "antigravity"
+  | "freehand";
 
 export type AdapterDeps = {
   /** The user's home: harness configs live under it. */
@@ -258,6 +265,7 @@ const HARNESSES: Harness[] = [
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
 ];
 
 /** CyberStrike's config root: $CYBERSTRIKE_CONFIG_DIR, else $XDG_CONFIG_HOME/cyberstrike, else ~/.config/cyberstrike. */
@@ -1303,6 +1311,20 @@ const install: Record<Harness, Step> = {
       return "done" as const;
     });
   },
+
+  async freehand(deps, notes) {
+    if (!hasFreehand(deps)) return "absent";
+    const r = installFreehand({
+      home: deps.home,
+      busHome: deps.busHome,
+      env: deps.env,
+      busBin: deps.busBin,
+      hub: deps.hub,
+    });
+    notes.push(...r.notes);
+    if (!r.ok) throw new Error(r.notes[0] ?? "FreeHand config is malformed");
+    return "done";
+  },
 };
 
 // Uninstall works from the files, so it also cleans up after a harness the
@@ -1516,6 +1538,17 @@ const uninstall: Record<Harness, Step> = {
       return saved || put || plugin ? "done" : "none";
     });
   },
+
+  async freehand(deps, notes) {
+    const r = uninstallFreehand({
+      home: deps.home,
+      busHome: deps.busHome,
+      busBin: deps.busBin,
+      env: deps.env,
+    });
+    notes.push(...r.notes);
+    return r.changed ? "done" : "none";
+  },
 };
 
 async function each(
@@ -1701,7 +1734,9 @@ export function checkAdapters(
               deps.which(h) && !openclawNix(deps.env)
             : h === "antigravity"
               ? hasAgy(deps)
-              : deps.which(h))
+              : h === "freehand"
+                ? hasFreehand(deps)
+                : deps.which(h))
       ? "absent"
       : safely(ok)
         ? "configured"
@@ -1777,6 +1812,14 @@ export function checkAdapters(
             ? undefined
             : agyPluginFiles(deps.busBin, agyHookHome(deps)),
         ) === "current",
+    ),
+    freehand: state("freehand", () =>
+      isFreehandConfigured({
+        home: deps.home,
+        busHome: deps.busHome,
+        ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
+        env: deps.env,
+      }),
     ),
   };
 }

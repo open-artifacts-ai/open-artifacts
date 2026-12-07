@@ -7,6 +7,7 @@ import {
   type Member,
   type MentionCandidate,
   type MentionCandidates,
+  type PassCandidates,
 } from "@oa/shared";
 import { accessLevels, callerOf } from "../auth/authz.js";
 import { pageGranteesRaw } from "../auth/grants.js";
@@ -115,9 +116,17 @@ export async function mentionCandidates(
   rawQ: string,
   now = Date.now(),
   threadId?: string,
-  pass?: { within?: string[] },
+  pass?: {
+    within?: string[];
+    onAsk?: string[];
+    ownerId?: string;
+    sharedSpace?: {
+      spaceId: string;
+      allMembersEdit: boolean;
+    };
+  },
   decidersOnly = false,
-): Promise<MentionCandidates> {
+): Promise<MentionCandidates | PassCandidates> {
   if (pass ? isGuestUser(me) : isOutsideUser(env, me)) return { items: [] };
   const q = rawQ.trim().toLowerCase();
   if (q.length > MENTION_CANDIDATES_Q_MAX)
@@ -129,6 +138,97 @@ export async function mentionCandidates(
     ])) !== -1
   )
     throw new ApiError("rate_limited", "Too many searches. Try again shortly.");
+
+  if (pass?.onAsk) {
+    // At ten participants only people already on the ask remain eligible.
+    const named = new Map(pass.onAsk.map((id, i) => [id, i]));
+    // Personal pages need only their owner and explicit/inherited shares.
+    // Shared spaces can also grant edit access through space_members, org group
+    // mappings, or their all_members_role (bounded by SCAN).
+    const possibleEditors =
+      pass.within ??
+      (pass.sharedSpace
+        ? [
+            ...(
+              await stmt(
+                env.DB,
+                `select distinct u.id from users u
+                  where u.status = 'active' and u.id <> ?2
+                    and (
+                      lower(u.email) in (select email from (${pageGranteesRaw("?1")}))
+                      or u.id in (
+                        select sm.user_id from space_members sm
+                         where sm.space_id = ?3 and sm.role in ('editor', 'manager')
+                      )
+                      or u.id in (
+                        select dm.user_id from org_group_mappings ogm
+                          cross join directory_members dm on dm.group_id = ogm.group_id
+                         where ogm.role in ('editor', 'manager')
+                      )
+                    )
+                  order by u.name, u.id limit ?4`,
+              )
+                .bind(artifactId, me.id, pass.sharedSpace.spaceId, SCAN)
+                .all<{ id: string }>()
+            ).results.map((u) => u.id),
+            ...(pass.sharedSpace.allMembersEdit
+              ? (
+                  await stmt(
+                    env.DB,
+                    `select u.id from users u
+                      where u.status = 'active' and u.id <> ?1
+                        and u.role in ('owner', 'admin', 'member')
+                        and u.restricted_manual = 0 and u.restricted_sync = 0
+                      order by u.name, u.id limit ?2`,
+                  )
+                    .bind(me.id, SCAN)
+                    .all<{ id: string }>()
+                ).results.map((u) => u.id)
+              : []),
+          ]
+        : [
+            ...(pass.ownerId ? [pass.ownerId] : []),
+            ...(
+              await stmt(
+                env.DB,
+                `select u.id from (${pageGranteesRaw("?1")}) g
+                   join users u on lower(u.email) = g.email
+                  where u.status = 'active' and u.id <> ?2`,
+              )
+                .bind(artifactId, me.id)
+                .all<{ id: string }>()
+            ).results.map((u) => u.id),
+          ]);
+    const ids = new Set([...possibleEditors, ...named.keys()]);
+    ids.delete(me.id);
+    const members = await getUsers(env, [...ids]);
+    const people = [...members.values()];
+    const levels = await accessLevels(env, people.map(callerOf), artifactId);
+    const guests = new Set<string>();
+    const visible = people.filter((p, i) => {
+      if (eligibleDecider(p, levels[i]?.level)) return true;
+      if (!named.has(p.id) || !levels[i] || !isGuestUser(p)) return false;
+      guests.add(p.id);
+      return true;
+    });
+    const faces = await askerFaces(
+      env,
+      viewer,
+      visible.map((u) => ({ kind: "user", ref: u.id })),
+    );
+    const items = faces.map((p) => ({
+      ...p,
+      ...(p.id && guests.has(p.id) ? { guest: true as const } : {}),
+    }));
+    items.sort(
+      (a, b) =>
+        (named.get(a.id ?? "") ?? named.size) -
+          (named.get(b.id ?? "") ?? named.size) ||
+        a.name.localeCompare(b.name) ||
+        (a.id ?? "").localeCompare(b.id ?? ""),
+    );
+    return { items };
+  }
 
   if (q.length === 0) {
     const { threadIds, pageIds, orderedIds } = await defaultCandidateOrder(

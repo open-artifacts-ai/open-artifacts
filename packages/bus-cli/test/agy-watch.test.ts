@@ -65,18 +65,22 @@ const table: Record<number, { ppid: number; name: string }> = {
   [AGY]: { ppid: 1, name: "/Users/u/.local/bin/agy" },
 };
 const starts = new Map<number, string>();
-const chain = (pid: number) => {
-  const out: number[] = [];
-  for (
-    let p: number | undefined = pid;
-    p && p > 1 && out.length < 12;
-    p = table[p]?.ppid
-  )
-    out.push(p);
-  return out;
-};
 
-async function setup() {
+async function setup(agyName = "/Users/u/.local/bin/agy") {
+  const procTable: Record<number, { ppid: number; name: string }> = {
+    ...table,
+    [AGY]: { ppid: 1, name: agyName },
+  };
+  const procChain = (pid: number) => {
+    const out: number[] = [];
+    for (
+      let p: number | undefined = pid;
+      p && p > 1 && out.length < 12;
+      p = procTable[p]?.ppid
+    )
+      out.push(p);
+    return out;
+  };
   starts.clear();
   starts.set(AGY, "t0");
   starts.set(W1, "w1");
@@ -85,9 +89,9 @@ async function setup() {
     homeLookup: () => ({ instance: "main" as const }),
     attest: (hello) =>
       attest(hello, {
-        comm: (pid) => table[pid]?.name ?? null,
+        comm: (pid) => procTable[pid]?.name ?? null,
         procStart: (pid) => starts.get(pid) ?? null,
-        ancestors: chain,
+        ancestors: procChain,
       }),
     antigravity: {
       isRunning: (pid) => starts.has(pid),
@@ -898,6 +902,143 @@ describe("oa-bus agy-watch (agy S3)", () => {
     expect(agyWatchStep(line)).toContain("BypassSandbox: true");
     expect(agyWatchStep(line).endsWith(line)).toBe(true);
   });
+
+  it("runs under Antigravity Desktop language_server and calls it (or ANTIGRAVITY_AGENTAPI_EXE) to send", async () => {
+    const DESKTOP_LS =
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server";
+    const localTable: Record<number, { ppid: number; name: string }> = {
+      ...table,
+      [AGY]: { ppid: 1, name: DESKTOP_LS },
+    };
+    const { ctx, h, send, acked, up, calls, agyTakes } =
+      await setup(DESKTOP_LS);
+    let tick = () => {};
+    const run = agyWatch(ctx, {
+      proc: (p) => localTable[p] ?? null,
+      procStart: (p) => starts.get(p) ?? null,
+      ppid: SHELL,
+      pid: W1,
+      env: { ...ENV, ANTIGRAVITY_AGENTAPI_EXE: DESKTOP_LS },
+      send: async (bin, conversation, text): Promise<SendResult> => {
+        agyTakes(bin, conversation, text);
+        return { ok: true };
+      },
+      mailbox: () => "absent",
+      now: () => 1_000_000,
+      connect: (hello) => connectDaemon({ path: h.socketPath, hello }),
+      rejoin: async (hello) => {
+        (await connectDaemon({ path: h.socketPath, hello })).close();
+      },
+      every: (_ms, fn) => {
+        tick = fn;
+        return () => {};
+      },
+      log: () => {},
+      onStop: () => {},
+    });
+    await up();
+    const id = send("hello desktop");
+    await vi.waitFor(() => expect(acked(id)).toBe(1));
+    expect(calls[0]?.bin).toBe(DESKTOP_LS);
+    starts.delete(AGY);
+    tick();
+    expect(await run).toBe(0);
+  });
+
+  it("falls back to ANTIGRAVITY_AGENTAPI_EXE only when it is an absolute Antigravity binary", async () => {
+    const DESKTOP_LS =
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server";
+    const localTable: Record<number, { ppid: number; name: string }> = {
+      ...table,
+      [AGY]: { ppid: 1, name: "agy" },
+    };
+    const { ctx, h, send, acked, up, calls, agyTakes } = await setup("agy");
+    let tick = () => {};
+    const run = agyWatch(ctx, {
+      proc: (p) => localTable[p] ?? null,
+      procStart: (p) => starts.get(p) ?? null,
+      ppid: SHELL,
+      pid: W1,
+      env: { ...ENV, ANTIGRAVITY_AGENTAPI_EXE: DESKTOP_LS },
+      send: async (bin, conversation, text): Promise<SendResult> => {
+        agyTakes(bin, conversation, text);
+        return { ok: true };
+      },
+      mailbox: () => "absent",
+      now: () => 1_000_000,
+      connect: (hello) => connectDaemon({ path: h.socketPath, hello }),
+      rejoin: async (hello) => {
+        (await connectDaemon({ path: h.socketPath, hello })).close();
+      },
+      every: (_ms, fn) => {
+        tick = fn;
+        return () => {};
+      },
+      log: () => {},
+      onStop: () => {},
+    });
+    await up();
+    const id = send("via env exe");
+    await vi.waitFor(() => expect(acked(id)).toBe(1));
+    expect(calls[0]?.bin).toBe(DESKTOP_LS);
+    starts.delete(AGY);
+    tick();
+    expect(await run).toBe(0);
+  });
+
+  it.each([
+    ["relative path", "Antigravity.app/Contents/Resources/bin/language_server"],
+    ["non-Antigravity binary", "/bin/sh"],
+    ["non-Antigravity language_server", "/usr/local/bin/language_server"],
+    [
+      "trailing slash path",
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server/",
+    ],
+    [
+      "dot-dot traversal path",
+      "/Applications/Antigravity.app/../../usr/local/bin/language_server",
+    ],
+  ])(
+    "rejects unsafe ANTIGRAVITY_AGENTAPI_EXE (%s) and falls back to agy",
+    async (_label, badExe) => {
+      const localTable: Record<number, { ppid: number; name: string }> = {
+        ...table,
+        [AGY]: { ppid: 1, name: "agy" },
+      };
+      const { ctx, h, send, acked, up, calls, agyTakes } = await setup("agy");
+      let tick = () => {};
+      const run = agyWatch(ctx, {
+        proc: (p) => localTable[p] ?? null,
+        procStart: (p) => starts.get(p) ?? null,
+        ppid: SHELL,
+        pid: W1,
+        env: { ...ENV, ANTIGRAVITY_AGENTAPI_EXE: badExe },
+        send: async (bin, conversation, text): Promise<SendResult> => {
+          agyTakes(bin, conversation, text);
+          return { ok: true };
+        },
+        mailbox: () => "absent",
+        now: () => 1_000_000,
+        connect: (hello) => connectDaemon({ path: h.socketPath, hello }),
+        rejoin: async (hello) => {
+          (await connectDaemon({ path: h.socketPath, hello })).close();
+        },
+        every: (_ms, fn) => {
+          tick = fn;
+          return () => {};
+        },
+        log: () => {},
+        onStop: () => {},
+      });
+      await up();
+      const id = send("reject bad exe");
+      await vi.waitFor(() => expect(acked(id)).toBe(1));
+      expect(calls[0]?.bin).toBe("agy");
+      starts.delete(AGY);
+      tick();
+      expect(await run).toBe(0);
+    },
+  );
 
   it("#3583: survives transient ProcStartUnknownError on liveness ticks, keeps delivering, and still exits on genuine exit or PID reuse", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

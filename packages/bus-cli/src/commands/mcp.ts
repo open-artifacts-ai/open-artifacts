@@ -10,6 +10,7 @@ export const MCP_SERVER = {
   opencode: () => import("@oa/bus-adapter-opencode/main"),
   codex: () => import("@oa/bus-adapter-claude-code/codex"),
   antigravity: () => import("@oa/bus-adapter-claude-code/antigravity"),
+  freehand: () => import("@oa/bus-adapter-claude-code/freehand"),
 } as const;
 
 type McpHarness = keyof typeof MCP_SERVER;

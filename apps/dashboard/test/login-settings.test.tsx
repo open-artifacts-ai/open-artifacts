@@ -5,6 +5,7 @@
 import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { LOGIN_SETTINGS } from "../src/api/loginSettings";
 import {
@@ -20,6 +21,7 @@ import {
   DOMAIN_OFF,
   domainList,
   EMAIL_CODE_LINE,
+  LOGIN,
   reachLine,
   SAVE,
   saveLine,
@@ -164,6 +166,14 @@ describe("Settings > Login, per state", () => {
         "Any address, at any company. Only that exact address gets in, with an email code sent to it. Remove them in Members and it stops working.",
       ),
     ).toBeVisible();
+  });
+
+  it("Google and email both off: does not claim everyone uses an email code", () => {
+    expect(
+      LOGIN.methodsSub("Acme Artifacts", { google: false, email: false }),
+    ).toBe(
+      "Everyone who can get in uses the enabled sign-in methods for Acme Artifacts.",
+    );
   });
 });
 
@@ -854,5 +864,162 @@ describe("the first-invite step", () => {
     expect(
       within(d).getByRole("heading", { name: "Invite people" }),
     ).toBeVisible();
+  });
+});
+
+describe("Settings > Login provider toggles (#3087)", () => {
+  const baseSettings = (providers: {
+    microsoft: { configured: boolean; enabled: boolean };
+    github: { configured: boolean; enabled: boolean };
+    apple: { configured: boolean; enabled: boolean };
+  }) => ({
+    ...scenarioSettings("owner-off"),
+    providers,
+  });
+
+  it("owner sees switches for configured providers, not-configured pill for unconfigured, and toggles GitHub on", async () => {
+    let state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    const puts = calls("PUT");
+    mountHosted(
+      "/settings/login",
+      { providers: ["google", "microsoft", "email"] },
+      undefined,
+      [
+        http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+        http.put(`*${LOGIN_SETTINGS}`, async ({ request }) => {
+          const body = (await request.json()) as {
+            provider: "microsoft" | "github" | "apple";
+            enabled: boolean;
+          };
+          state = {
+            ...state,
+            providers: {
+              ...state.providers,
+              [body.provider]: {
+                ...state.providers[body.provider],
+                enabled: body.enabled,
+              },
+            },
+          };
+          return HttpResponse.json(state);
+        }),
+      ],
+    );
+
+    const msSwitch = await screen.findByRole("switch", { name: "Microsoft" });
+    const ghSwitch = screen.getByRole("switch", { name: "GitHub" });
+    expect(msSwitch).toHaveAttribute("aria-checked", "true");
+    expect(ghSwitch).toHaveAttribute("aria-checked", "false");
+
+    const appleRow = document.querySelector("[data-row=apple]") as HTMLElement;
+    expect(within(appleRow).getByText("not configured")).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "Apple" })).toBeNull();
+
+    fireEvent.click(ghSwitch);
+    await waitFor(() =>
+      expect(puts.find((c) => c.path === LOGIN_SETTINGS)?.body).toEqual({
+        provider: "github",
+        enabled: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("switch", { name: "GitHub" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+  });
+
+  it("refuses to disable the last active sign-in method", async () => {
+    const state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    const puts = calls("PUT");
+    mountHosted("/settings/login", { providers: ["microsoft"] }, undefined, [
+      http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+      http.put(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+    ]);
+
+    const msSwitch = await screen.findByRole("switch", { name: "Microsoft" });
+    expect(msSwitch).toHaveAttribute("aria-checked", "true");
+    expect(msSwitch).toBeDisabled();
+    expect(
+      screen.getByText("At least one sign-in method must stay on."),
+    ).toBeVisible();
+
+    fireEvent.click(msSwitch);
+    expect(puts.filter((c) => c.path === LOGIN_SETTINGS)).toHaveLength(0);
+  });
+
+  it("admin sees read-only status pills for providers and no toggle switches", async () => {
+    const state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    mountHosted(
+      "/settings/login",
+      { providers: ["google", "microsoft", "email"], actAs: "admin" },
+      undefined,
+      [http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state))],
+    );
+
+    await screen.findByRole("heading", { name: "How people log in" });
+    expect(screen.queryByRole("switch", { name: "Microsoft" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "GitHub" })).toBeNull();
+    const msRow = document.querySelector("[data-row=microsoft]") as HTMLElement;
+    const ghRow = document.querySelector("[data-row=github]") as HTMLElement;
+    const appleRow = document.querySelector("[data-row=apple]") as HTMLElement;
+    expect(within(msRow).getByText("on")).toBeVisible();
+    expect(within(ghRow).getByText("off")).toBeVisible();
+    expect(within(appleRow).getByText("not configured")).toBeVisible();
+  });
+
+  it("401 reauth_required on provider toggle shows warning notice with same-origin Sign in again link", async () => {
+    const state = baseSettings({
+      microsoft: { configured: true, enabled: true },
+      github: { configured: true, enabled: false },
+      apple: { configured: false, enabled: false },
+    });
+    mountHosted(
+      "/settings/login",
+      { providers: ["google", "microsoft", "email"] },
+      undefined,
+      [
+        http.get(`*${LOGIN_SETTINGS}`, () => HttpResponse.json(state)),
+        http.put(`*${LOGIN_SETTINGS}`, () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "reauth_required",
+                message: "Fresh sign-in required",
+                details: {
+                  reauthUrl:
+                    "/auth/login/google?reauth=1&next=%2Fsettings%2Flogin",
+                },
+              },
+            },
+            { status: 401 },
+          ),
+        ),
+      ],
+    );
+
+    fireEvent.click(await screen.findByRole("switch", { name: "GitHub" }));
+    expect(
+      await screen.findByText("Confirm it's you to continue"),
+    ).toBeVisible();
+    const link = screen.getByRole("link", { name: "Sign in again" });
+    const parsed = new URL(link.getAttribute("href") ?? "", location.origin);
+    expect(parsed.origin).toBe(location.origin);
+    expect(`${parsed.pathname}${parsed.search}`).toBe(
+      "/auth/login/google?reauth=1&next=%2Fsettings%2Flogin",
+    );
   });
 });

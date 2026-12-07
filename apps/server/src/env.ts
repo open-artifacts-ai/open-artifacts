@@ -228,7 +228,8 @@ export interface Env {
   EMAIL_FROM?: string;
   /**
    * Direct sign-in (auth/config.ts). Comma list of "access", "google",
-   * "email"; unset means "access" (Cloudflare Access, today's behaviour).
+   * "microsoft", "github", "apple", "email"; unset means "access" (Cloudflare
+   * Access, today's behaviour).
    */
   AUTH_PROVIDERS?: string;
   /** Comma list of verified domains: the Google `hd` allow-list and code domains. */
@@ -244,6 +245,16 @@ export interface Env {
   /** "on": domain members may sign in with emailed codes (trial; only while Google is off). */
   EMAIL_CODE_DOMAIN?: string;
   GOOGLE_CLIENT_ID?: string;
+  /** Microsoft Entra ID multi-tenant OIDC client id (#3087). */
+  MICROSOFT_CLIENT_ID?: string;
+  /** GitHub OAuth2 app client id (#3087). */
+  GITHUB_CLIENT_ID?: string;
+  /** Apple Services ID (client_id) for Sign in with Apple (#3087). */
+  APPLE_CLIENT_ID?: string;
+  /** Apple Developer Team ID (iss claim for ES256 client secret JWT; #3087). */
+  APPLE_TEAM_ID?: string;
+  /** Apple Sign-in key ID (kid header for ES256 client secret JWT; #3087). */
+  APPLE_KEY_ID?: string;
   /** Hosted broker origin (https); set, it selects the broker transport. */
   AUTH_BROKER_URL?: string;
   /**
@@ -305,6 +316,14 @@ export interface Env {
   ACCESS_CLIENT_SECRET: string;
   /** Google client secret (direct transport only). */
   GOOGLE_CLIENT_SECRET?: string;
+  /** Microsoft OIDC client secret (direct transport only; #3087). */
+  MICROSOFT_CLIENT_SECRET?: string;
+  /** GitHub OAuth2 client secret (direct transport only; #3087). */
+  GITHUB_CLIENT_SECRET?: string;
+  /** Pre-signed Apple client secret JWT (direct transport; #3087). */
+  APPLE_CLIENT_SECRET?: string;
+  /** Apple ES256 PKCS#8 private key PEM for signing client secret JWTs (#3087). */
+  APPLE_PRIVATE_KEY?: string;
   /** Ed25519 private key, PKCS#8 DER base64url (broker transport). */
   BROKER_SIGNING_KEY?: string;
   /**

@@ -131,9 +131,29 @@ export const ForgetMemoryInputSchema = z
   .strict();
 export type ForgetMemoryInput = z.infer<typeof ForgetMemoryInputSchema>;
 
-// NOTE: there is deliberately no SaveMemoryInputSchema yet. Its `alwaysOn`
-// field is an open question and `projectFolder` is superseded by the layout
-// (see "Changes since 11-03" in the design doc); add it when step 4 is built.
+export const SaveMemoryInputSchema = z
+  .object({
+    project: ProjectKeySchema.optional(),
+    id: IdSchema.optional(),
+    expectedVersion: z.number().int().min(1).optional(),
+    title: z.string().trim().min(1).max(MEMORY_LIMITS.titleMax),
+    summary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(MEMORY_LIMITS.summaryMax)
+      .refine((s) => !/[\r\n]/.test(s), "one line"),
+    /** Bytes are checked by checkMemoryCaps (too_large), not by zod. */
+    body: z.string(),
+    confirmNew: z.boolean().optional(),
+  })
+  // alwaysOn is held: strict makes it bad_request today, and adding it later is additive.
+  .strict()
+  .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), {
+    message: "expectedVersion goes with id",
+    path: ["expectedVersion"],
+  });
+export type SaveMemoryInput = z.infer<typeof SaveMemoryInputSchema>;
 
 // Output shapes follow "Tool contracts" in
 // docs/superpowers/specs/2026-11-03-shared-memory-design.md field by field.

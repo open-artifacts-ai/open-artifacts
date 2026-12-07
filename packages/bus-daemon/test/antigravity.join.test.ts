@@ -393,6 +393,25 @@ describe("an agy conversation survives a daemon restart (agy S2)", () => {
     );
     expect(await upFor(two.h, A)).toMatchObject({ kind: "antigravity" });
   });
+
+  it("restores a conversation hosted by Antigravity Desktop language_server", async () => {
+    const f = files();
+    const one = await setup(f);
+    os.comm.set(
+      AGY,
+      "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+    );
+    await one.hook();
+    await upFor(one.h, A);
+    await stopAll();
+    const two = await setup(f, false);
+    expect(two.h.daemon.agents.byRef(A)).toMatchObject({
+      kind: "antigravity",
+      live: true,
+      pid: AGY,
+      procStart: "t0",
+    });
+  });
 });
 describe("the bus rules for an agy conversation (agy S4, #3043)", () => {
   /** What the hook does at SessionStart: hello, then the rules, then close. */

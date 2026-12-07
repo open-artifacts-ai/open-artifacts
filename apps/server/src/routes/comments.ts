@@ -36,7 +36,7 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { readCapped } from "../http/body.js";
+import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
@@ -99,7 +99,7 @@ const AGENTS = `${ART}/agents`;
 const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
-const MAX_BODY = 32 * 1024;
+const MAX_BODY = JSON_BODY_MAX;
 
 /** Thread and comment ids are ids; anything else is not a resource. */
 const idParam = (c: Context<AppEnv>, name: string): string => {
@@ -909,7 +909,13 @@ export function mountComments(app: AppType): void {
   // #2770, #3376: who can be @mentioned: any member who can comment on the page
   // may search readers of the page. Guests and outside members name no one.
   app.post(`${ART}/mention-candidates`, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const user = c.var.user;
     if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
@@ -917,6 +923,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const pass = raw.data.passFor;
     let passWithin: string[] | undefined;
+    let onAsk: string[] | undefined;
     if (pass) {
       if (
         !viewer.interactive ||
@@ -931,11 +938,16 @@ export function mountComments(app: AppType): void {
         viewer,
         pass.threadId,
         pass.commentId,
+        { withPassMembers: pass.rows },
       );
       const ask = result.threads[0]?.comments.find(
         (row) => row.id === pass.commentId,
       )?.ask;
       if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
+      if (pass.rows) {
+        if (!ask.canPass) return c.json({ items: [] });
+        onAsk = ask.passWithin ?? result.passMembers ?? [];
+      }
       passWithin = ask.passWithin;
     }
     return c.json(
@@ -947,7 +959,22 @@ export function mountComments(app: AppType): void {
         raw.data.q,
         undefined,
         pass?.threadId ?? raw.data.threadId,
-        pass ? { within: passWithin } : undefined,
+        pass
+          ? {
+              within: passWithin,
+              onAsk,
+              ownerId: artifact.ownerId,
+              sharedSpace:
+                !proof.personal && artifact.spaceId
+                  ? {
+                      spaceId: artifact.spaceId,
+                      allMembersEdit:
+                        proof.allMembersRole === "editor" ||
+                        proof.allMembersRole === "manager",
+                    }
+                  : undefined,
+            }
+          : undefined,
         raw.data.decidersOnly,
       ),
     );

@@ -22,9 +22,13 @@ const READS: Record<string, string> = {
     "fail closed: hosted installs admit by invite only, never by domain",
   "auth/config.ts: googleConfig":
     "fail closed: hosted Google login requires the broker transport",
+  "auth/config.ts: directProviderConfig":
+    "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
+  "auth/config.ts: appleConfig":
+    "fail closed: hosted Apple login requires the broker transport (#3087)",
   "services/hosted-optout.ts: hostedOptoutOn":
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
-  "services/identity.ts: codesAvailable":
+  "auth/config.ts: codesAvailable":
     "fail closed: hosted code login requires Turnstile, so email sign-in is not usable without it (#3087)",
   "services/login.ts: loginEditable":
     "tightens (#2520, #2802): only a hosted install whose invocation carries the platform's LOGIN gate and LOGIN_EDITABLE prop may change its login domains; self-host sets them in setup, hosted without the gate (prod, until it is bound) changes nothing",
@@ -42,6 +46,7 @@ const READS: Record<string, string> = {
     "reports: AuthProviders.hosted (review item 36c)",
   "cron.ts: daily":
     "no access change: preserves hosted nightly repeat semantics while the same durable daily owner and pending-work checks still gate completion",
+  "auth/sign-in.ts: authProvidersLive": "reports: AuthProviders.hosted (#3087)",
   "cron.ts: run":
     "no access change: hosted's nightly call doesn't mark the day for RECOVERY_CRON, which a hosted install never gets (O1)",
   "page-reads/maintenance-parent.ts: (anonymous)":

@@ -767,6 +767,16 @@ export const StatusReply = z.object({
       }),
     )
     .optional(),
+  /**
+   * #3880: set when `fs.watch` failed with EMFILE or ENOSPC and the daemon fell
+   * back to polling. Absent from older daemons and when native watching works.
+   */
+  watch_fallback: z
+    .object({
+      code: z.enum(["EMFILE", "ENOSPC"]),
+      path: z.string().optional(),
+    })
+    .optional(),
 });
 export type StatusReply = z.infer<typeof StatusReply>;
 

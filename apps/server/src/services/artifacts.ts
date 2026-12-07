@@ -66,7 +66,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
+import { notSealedPageSql, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -85,7 +85,14 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
-import { inTrashedFolder, sharedByName } from "../page-reads/index.js";
+import {
+  inTrashedFolder,
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+  sharedByName,
+  withMemoryShapeGuard,
+} from "../page-reads/index.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
@@ -166,6 +173,39 @@ const PIN_CHAT = Symbol("pin-chat");
 const PIN_CHAT_SQL =
   "chat = case when chat is null and comments = 1 then 1 else chat end";
 const CAPS = { db: false, viewer: false, storage: false };
+
+/** The one file of a memory page (#1218): its only file, its entry. */
+export const MEMORY_FILE = "memory.md";
+
+const memoryShapeRefusal = () =>
+  new ApiError(
+    "memory_folder",
+    "A memory page is one memory.md file, markdown only, with no live data, viewer or storage. Write one markdown memory.md file and leave capabilities off.",
+  );
+
+/** A write to a sealed page: exactly one memory.md, markdown, entry memory.md. */
+function refuseMemoryShape(v: {
+  format: string;
+  entry: string;
+  paths: readonly string[];
+}): void {
+  if (
+    v.format !== "markdown" ||
+    v.entry !== MEMORY_FILE ||
+    v.paths.length !== 1 ||
+    v.paths[0] !== MEMORY_FILE
+  )
+    throw memoryShapeRefusal();
+}
+
+/** A sealed page's capabilities stay off: any of db, viewer, storage turned on is refused. */
+function refuseMemoryCaps(caps: Record<string, unknown> | undefined): void {
+  if (
+    caps &&
+    (caps.db === true || caps.viewer === true || caps.storage === true)
+  )
+    throw memoryShapeRefusal();
+}
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
 const changedNotices = (
@@ -354,6 +394,8 @@ export async function publish(
   let seen = 0;
   /** `cas` guards the visibility; it may also carry the version (#1216). */
   let visCas = false;
+  /** An existing page in a sealed folder: its versions stay one markdown memory.md (#1218). */
+  let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
@@ -389,6 +431,7 @@ export async function publish(
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
+      sealedPage = access.sealed;
       if (input.spaceId !== undefined)
         throw new ApiError(
           "use_move",
@@ -497,6 +540,14 @@ export async function publish(
   // A new doc: its Markdown as one file (an existing id never gets here).
   if (!plan && asDoc) plan = planFiles(docPlanInput(input));
   if (!plan) throw notFound();
+  if (sealedPage) {
+    refuseMemoryShape({
+      format: plan.format,
+      entry: plan.entry,
+      paths: plan.files.map((f) => f.path),
+    });
+    refuseMemoryCaps({ ...capabilities, ...input.capabilities });
+  }
   if (expected !== undefined)
     cas = {
       before: [
@@ -704,15 +755,21 @@ export async function publish(
       language: plan.language,
       message: input.message ?? null,
       extra,
-      guard,
-      guardArgs,
+      ...withMemoryShapeGuard(
+        sealedPage,
+        plan.format,
+        plan.entry,
+        guard,
+        guardArgs,
+      ),
       cas,
     }),
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
   if (visAudit) stmts.push(visAudit);
-  stmts.push(seedSearchStmt(db, id));
+  // #1218: a sealed memory scope's cap is checked in this same batch.
+  stmts.push(seedSearchStmt(db, id), ...scopeCapStatements(db, id));
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
   // never writes one.
@@ -741,6 +798,8 @@ export async function publish(
   } catch (e) {
     await cleanup();
     const msg = String((e as Error)?.message);
+    // #1218: a version that would push a sealed memory scope past its cap.
+    if (isScopeCap(e)) throw scopeFullRefusal("this version");
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",
@@ -780,6 +839,8 @@ export async function publish(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    // The row's own memory guard stopped it: a capability turned on meanwhile.
+    if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
       throw visCas
         ? changed()
@@ -1878,13 +1939,20 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
  * listFilterSql, whose per-branch `deleted_at is null` lets SQLite use the
  * partial live indexes; order is the keyset (updated_at desc, id desc).
  */
-export function listQuery(env: Env, caller: Caller, q: ListQuery) {
+export function listQuery(
+  env: Env,
+  caller: Caller,
+  q: ListQuery,
+  opts?: { excludeMemory?: boolean },
+) {
   const db = getDb(env);
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
     eq(artifacts.archived, q.archived ? 1 : 0),
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
+    // #1218: agents and tokens never list memory items (server-set, not input).
+    opts?.excludeMemory ? notSealedPageSql() : undefined,
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
   conds.push(...artifactFilterConditions(caller, q));
@@ -1965,7 +2033,7 @@ export async function list(
   caller: Caller,
   qIn: ListQuery,
   /** `folder`: the folder as already opened for this request (listFolderChildren). */
-  opts?: { maxBytes?: number; folder?: FolderAccess },
+  opts?: { maxBytes?: number; folder?: FolderAccess; excludeMemory?: boolean },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1978,7 +2046,11 @@ export async function list(
       throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
-    const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));
+    const access =
+      opts?.folder ??
+      (await openFolder(env, caller, q.folderId, {
+        excludeMemory: opts?.excludeMemory,
+      }));
     await checkFolderSpace(env, caller, access, q.spaceId);
     q = { ...q, scope: "all", spaceId: access.folder.spaceId };
   } else if (q.spaceId !== undefined) {
@@ -1997,7 +2069,9 @@ export async function list(
   const entries: ListEntry[] = [];
   let nextCursor: string | null = null;
   if (q.agent === undefined) {
-    const rows = await listQuery(env, caller, q);
+    const rows = await listQuery(env, caller, q, {
+      excludeMemory: opts?.excludeMemory,
+    });
     const page = rows.slice(0, q.limit);
     const last = page[page.length - 1];
     // The level comes from SQL (levelSql, decide's twin). Belt and braces with
@@ -2039,11 +2113,12 @@ export async function list(
     let budgetCut = false;
     let scanCursor = q.cursor;
     for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
-      const raw = await listQuery(env, caller, {
-        ...q,
-        cursor: scanCursor,
-        limit: batchLimit,
-      });
+      const raw = await listQuery(
+        env,
+        caller,
+        { ...q, cursor: scanCursor, limit: batchLimit },
+        { excludeMemory: opts?.excludeMemory },
+      );
       const moreInSql = raw.length > batchLimit;
       let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
       if (batch.length === 0) break;
@@ -2569,10 +2644,17 @@ export async function restoreVersion(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ): Promise<PublishResult> {
-  const { artifact } = await authorize(env, asUser(user), id, "restore");
+  const { artifact, sealed } = await authorize(
+    env,
+    asUser(user),
+    id,
+    "restore",
+  );
   // #2140: a doc restores through its room (unsaved edits saved, one live
   // edit, "Restored v{v}"), never as a whole-content rewrite.
   if (artifact.doc === 1) {
+    // A memory page is never a doc (#1218).
+    if (sealed) throw memoryShapeRefusal();
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
@@ -2590,23 +2672,43 @@ export async function restoreVersion(
       format: Format;
     }>();
   if (!src) throw notFound();
-  const now = Date.now();
-  const res = await env.DB.batch<{ current_version: number }>([
-    ...allocateVersion(env.DB, {
-      id,
-      now,
-      agent,
-      userId: user.id,
+  if (sealed) {
+    refuseMemoryShape({
       format: src.format,
       entry: src.entry,
-      manifest: src.manifest,
-      language: src.language,
-      message: `Restored v${v}`,
-    }),
-    seedSearchStmt(env.DB, id),
-  ]);
+      paths: (JSON.parse(src.manifest) as { path: string }[]).map(
+        (e) => e.path,
+      ),
+    });
+    refuseMemoryCaps(
+      JSON.parse(artifact.capabilities) as Record<string, unknown>,
+    );
+  }
+  const now = Date.now();
+  let res: D1Result<{ current_version: number }>[];
+  try {
+    res = await env.DB.batch<{ current_version: number }>([
+      ...allocateVersion(env.DB, {
+        id,
+        now,
+        agent,
+        userId: user.id,
+        format: src.format,
+        entry: src.entry,
+        manifest: src.manifest,
+        language: src.language,
+        message: `Restored v${v}`,
+        ...withMemoryShapeGuard(sealed, src.format, src.entry),
+      }),
+      seedSearchStmt(env.DB, id),
+      ...scopeCapStatements(env.DB, id),
+    ]);
+  } catch (e) {
+    if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
+    throw e;
+  }
   const version = res[0]?.results[0]?.current_version;
-  if (version === undefined) throw notFound();
+  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,
@@ -2728,6 +2830,8 @@ export async function patch(
   const { level, artifact: a } = access;
   // A sealed folder's page stays private (memory, #1218).
   refuseSealedVisibility(access, p.visibility);
+  // ... and keeps its runtime capabilities off, whatever route sends them.
+  if (access.sealed) refuseMemoryCaps(p.capabilities);
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
   refuseSuspendedPublic(user, p.visibility);
@@ -2810,9 +2914,14 @@ export async function patch(
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
-      batch.push(syncTitleStmt(env, id));
-    const res =
-      batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+      batch.push(syncTitleStmt(env, id), ...scopeCapStatements(env.DB, id));
+    let res: D1Result | undefined;
+    try {
+      res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+    } catch (e) {
+      if (isScopeCap(e)) throw scopeFullRefusal("this change");
+      throw e;
+    }
     if (p.chatAgent !== undefined && !res?.meta.changes) throw changed();
     if (cas && !res?.meta.changes) {
       const live = await env.DB.prepare(
@@ -2947,7 +3056,16 @@ export async function softDelete(
   user: Member,
   id: string,
   ctx?: Ctx,
-  opts: { expectedVersion?: number; reason?: string } = {},
+  opts: {
+    expectedVersion?: number;
+    reason?: string;
+    /**
+     * #1218: statements added to the delete's batch, built from this call's
+     * stamp. Each must test that the row holds `deleted_at = stamp`, so a
+     * lost race writes nothing.
+     */
+    extraStatements?: (stamp: number) => D1PreparedStatement[];
+  } = {},
 ): Promise<void> {
   const { expectedVersion: ev, reason } = opts;
   if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
@@ -3014,6 +3132,7 @@ export async function softDelete(
     env.DB.prepare(
       `delete from follows where artifact_id = ? and exists (select 1 from artifacts where ${mine})`,
     ).bind(id, ...mineArgs),
+    ...(opts.extraStatements?.(now) ?? []),
   ]);
   if (!res[0]?.meta.changes) {
     // Nothing changed. Read it back with the same authority pin so a caller
@@ -3073,28 +3192,35 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
-    // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
-    const [r] = await env.DB.batch([
-      env.DB.prepare(
-        `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
+    let r: D1Result | undefined;
+    try {
+      // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
+      [r] = await env.DB.batch([
+        env.DB.prepare(
+          `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
           where id = ? and deleted_at >= ?
             and (folder_id is null or exists (select 1 from folders f
               where f.id = artifacts.folder_id and f.deleted_at is null))`,
-      ).bind(Date.now(), id, cutoff),
-      // Only when this call restored it (#824).
-      audit(
-        env,
-        "artifact.undelete",
-        { type: "artifact", id },
-        userActor(user.id),
-        { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
-      ),
-      env.DB.prepare(
-        `update versions set text_indexed = 0, index_failed = 0
+        ).bind(Date.now(), id, cutoff),
+        // Only when this call restored it (#824).
+        audit(
+          env,
+          "artifact.undelete",
+          { type: "artifact", id },
+          userActor(user.id),
+          { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
+        ),
+        env.DB.prepare(
+          `update versions set text_indexed = 0, index_failed = 0
          where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
-      ).bind(id),
-      seedSearchStmt(env.DB, id),
-    ]);
+        ).bind(id),
+        seedSearchStmt(env.DB, id),
+        ...scopeCapStatements(env.DB, id),
+      ]);
+    } catch (e) {
+      if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
+      throw e;
+    }
     if (!r?.meta.changes) {
       if (await inTrashedFolder(env, id)) throw parentInTrash();
       throw notFound();
