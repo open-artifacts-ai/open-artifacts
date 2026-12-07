@@ -7,6 +7,8 @@ import {
   SelectValue,
 } from "@oa/ui/shadcn";
 
+import type { ReactNode } from "react";
+
 export function OptionSelect({
   label,
   value,
@@ -17,7 +19,7 @@ export function OptionSelect({
 }: {
   label: string;
   value: string | null;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; content?: ReactNode }[];
   placeholder?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
@@ -36,9 +38,10 @@ export function OptionSelect({
           <SelectItem
             key={o.value}
             value={o.value}
+            textValue={o.label}
             className="text-[length:var(--oa-text-sm)]"
           >
-            {o.label}
+            {o.content ?? o.label}
           </SelectItem>
         ))}
       </SelectContent>

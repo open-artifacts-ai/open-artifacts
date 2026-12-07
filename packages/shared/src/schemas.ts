@@ -25,6 +25,7 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
+import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -109,6 +110,10 @@ export const CapabilitiesSchema = z.object({
   db: z.boolean().default(false),
   viewer: z.boolean().default(false),
   storage: z.boolean().default(false),
+  streams: z
+    .array(StreamNameSchema)
+    .max(STREAM_MAX_CAPABILITY_NAMES)
+    .optional(),
 });
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
@@ -116,6 +121,10 @@ export const CapabilitiesPatchSchema = z.strictObject({
   db: z.boolean().optional(),
   viewer: z.boolean().optional(),
   storage: z.boolean().optional(),
+  streams: z
+    .array(StreamNameSchema)
+    .max(STREAM_MAX_CAPABILITY_NAMES)
+    .optional(),
 });
 export type CapabilitiesPatch = z.infer<typeof CapabilitiesPatchSchema>;
 
@@ -1629,6 +1638,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * self-reported by the agent ("agent says"), absent when none.
  */
 export const BusAgentSchema = z.object({
+  sessionName: z.string().optional(),
   id: z.string(),
   namespace: z.string(),
   name: z.string(),

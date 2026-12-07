@@ -36,6 +36,7 @@ export type { Env } from "./env.js";
 export { validateHostedEnv } from "./hosted-env.js";
 export { ArtifactRuntime } from "./runtime/do.js";
 export { UserPresence } from "./runtime/presence.js";
+export { StreamHub } from "./streams/hub.js";
 
 // #1317: server notices go to the member's BusHub (a member without a bus drops them).
 installDelivery(hubNoticeDelivery);

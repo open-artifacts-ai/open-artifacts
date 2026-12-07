@@ -48,7 +48,9 @@ import {
   type ClientFrame,
   ClientFrameSchema,
   CodexThreadIdSchema,
+  candidateName,
   type DeliverFrame,
+  FALLBACK_BUS_NAME,
   frameId,
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
@@ -1185,6 +1187,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (rec.replaces !== undefined && !lane.helloed) return false;
     const id = frameId();
     const kind = rec.kind;
+    const localTitle =
+      lane.sessionName &&
+      rec.sessionName &&
+      rec.sessionName !== rec.proposedName
+        ? candidateName(rec.sessionName)
+        : undefined;
     lane.upIds.set(id, { ref: rec.ref, kind });
     const sent = sendOn(
       lane,
@@ -1195,6 +1203,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         agent_ref: rec.ref,
         kind,
         proposed_name: fitName(rec.proposedName, 64),
+        ...(localTitle && localTitle !== FALLBACK_BUS_NAME
+          ? { session_name: localTitle }
+          : {}),
         namespace: rec.namespace,
         global: rec.global,
         ...(rec.nameChosen && lane.nameChosen
@@ -3953,25 +3964,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               }
               flushUpdateReports();
             }
-            // Handovers that waited for this: announce them now (#1582).
-            for (const rec of agents.all())
+            // The first announcement precedes capability negotiation. Replay
+            // handovers and any title metadata this hub now accepts.
+            for (const rec of agents.all()) {
+              if (!rec.live || laneOfRef(rec.ref) !== lane) continue;
               if (
-                rec.live &&
-                rec.replaces !== undefined &&
-                laneOfRef(rec.ref) === lane
+                rec.replaces !== undefined ||
+                (lane.nameChosen && rec.nameChosen) ||
+                (lane.sessionName &&
+                  rec.sessionName &&
+                  rec.sessionName !== rec.proposedName)
               )
                 announceUp(rec);
-            // #2311: agent_up went out in onOpen, before this hello_ok said the
-            // hub takes name_chosen: say it again for a session the user named.
-            if (lane.nameChosen)
-              for (const rec of agents.all())
-                if (
-                  rec.live &&
-                  rec.nameChosen &&
-                  rec.replaces === undefined &&
-                  laneOfRef(rec.ref) === lane
-                )
-                  announceUp(rec);
+            }
             // #3208: the open-time sessions frame went before hello_ok, so gone
             // was omitted; send it now that the hub listed sessions_gone.
             if (

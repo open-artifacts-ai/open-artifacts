@@ -3,6 +3,7 @@ import type { DirectorySync } from "./directory/sync-do.js";
 import type { DocRoom } from "./docs/room.js";
 import type { ArtifactRuntime } from "./runtime/do.js";
 import type { UserPresence } from "./runtime/presence.js";
+import type { StreamHub } from "./streams/hub.js";
 
 export interface Env {
   DB: D1Database;
@@ -82,6 +83,11 @@ export interface Env {
    * route binds and uses it; bound only in the test pool for now.
    */
   DOC_ROOM?: DurableObjectNamespace<DocRoom>;
+  /**
+   * One StreamHub DO per (ownerId, streamName) (streams/hub.ts, #3998).
+   * Optional and gated behind Quonfig `artifacts.streams` (default false).
+   */
+  STREAM_HUB?: DurableObjectNamespace<StreamHub>;
   ASSETS: Fetcher;
   /**
    * Anonymous limiter, 30 per key per minute (wrangler `ratelimits`): anonymous
