@@ -5,6 +5,7 @@ import { type Item as InboxItem, readItem } from "../src/foryou/contract";
 import {
   agoText,
   askComment,
+  askQuestion,
   awayText,
   backText,
   bellName,
@@ -91,6 +92,14 @@ describe("Later", () => {
 });
 
 describe("asks", () => {
+  it("removes only the exact asker prefix and preserves the question", () => {
+    const question = "What if Sam asks: ship it?";
+    const ask = item({ id: "ask:c1", text: `OA Manager asks: ${question}` });
+    expect(askQuestion(ask)).toBe(question);
+    expect(askQuestion({ ...ask, text: question })).toBe(question);
+    expect(askQuestion({ ...ask, actor: null })).toBe(ask.text);
+  });
+
   it("finds the comment from the item id", () => {
     expect(askComment(item({ id: "ask:c1" }))).toBe("c1");
     expect(askComment(item({ id: "itm:x", kind: "mention" }))).toBeNull();
