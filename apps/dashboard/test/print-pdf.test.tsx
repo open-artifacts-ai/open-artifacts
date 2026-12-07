@@ -11,8 +11,9 @@ import {
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
 import { TitleBar } from "../src/viewer/TitleBar";
-import { installHarness, mount, server, wrapper } from "./harness";
+import { installHarness, lastClient, mount, server, wrapper } from "./harness";
 
 installHarness();
 
@@ -47,6 +48,10 @@ function mockFlags(pdfExportEnabled: boolean) {
 describe("Viewer print CSS & Download PDF menu (#3996)", () => {
   it("keeps the existing native browser Print while excluding server PDF export", async () => {
     mockFlags(true);
+    lastClient.setQueryData(qk.me, {
+      ...fixtures.me,
+      flags: { ...DEFAULT_RUNTIME_FLAGS, "artifacts.pdf_export": true },
+    });
     const onPrint = vi.fn();
     const root = createRootRoute({
       component: () => (
